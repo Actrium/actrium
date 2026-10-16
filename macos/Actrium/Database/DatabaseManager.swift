@@ -30,7 +30,7 @@ final class DatabaseManager {
     }
 
     static func appDataDirectory(in applicationSupport: URL) -> URL {
-        applicationSupport.appendingPathComponent("Actro", isDirectory: true)
+        ApplePersistentStoragePaths.applicationDirectory(in: applicationSupport)
     }
 
     private static func defaultDatabasePath() -> String {
@@ -43,7 +43,7 @@ final class DatabaseManager {
             try? fileManager.createDirectory(at: appFolder, withIntermediateDirectories: true)
         }
 
-        return appFolder.appendingPathComponent("actro.db").path
+        return ApplePersistentStoragePaths.appDatabasePath(in: appFolder)
     }
 
     private func createTables() {

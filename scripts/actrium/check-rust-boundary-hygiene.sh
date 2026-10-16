@@ -873,6 +873,7 @@ apple_allowed_actriumcore_import_files=(
   "macos/Actrium/Database/GuestStorageDatabase.swift"
   "macos/Actrium/Database/StorageMigrationConsent.swift"
   "macos/Actrium/Settings/Sync/BrowserSyncCredentialsProvider.swift"
+  "macos/Actrium/Settings/Sync/BrowserSyncProviderSettingsStore.swift"
   "macos/Actrium/Settings/Sync/BrowserSyncProviderConnectionPlanner.swift"
 )
 

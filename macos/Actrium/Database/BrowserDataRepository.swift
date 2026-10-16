@@ -23,7 +23,7 @@ final class BrowserDataRepository {
     // kind; within a session it reflects the last round's provider error
     // classification. Serialized through an actor-free serial queue because
     // the local-folder cycle can be invoked from concurrent UI actions.
-    private let providerStateQueue = DispatchQueue(label: "io.actrium.actro.browserSync.localFolderProvider")
+    private let providerStateQueue = DispatchQueue(label: "io.actrium.browserSync.localFolderProvider")
     private var lastProviderErrorKindStorage: String?
 
     private init() {
@@ -363,13 +363,11 @@ final class BrowserDataRepository {
         }
     }
 
-    /// Restorable session tabs: web pages plus actr:// instance addresses and
-    /// actro:// package addresses (15-B B7 — previously only http/https were
-    /// persisted, so ActorIds never survived restarts).
+    /// Restorable session tabs include web pages, Actor instances and local packages.
     static func isSessionRestorableURL(_ url: URL) -> Bool {
         let scheme = url.scheme?.lowercased()
         return scheme == "http" || scheme == "https"
-            || scheme == "actr" || scheme == "actro"
+            || scheme == "actr" || scheme == "file"
     }
 
     struct RestoredSessionTab {
@@ -421,7 +419,7 @@ final class BrowserDataRepository {
         )
         // Core's session normalization accepts only about/http/https/file
         // (browser_data.rs normalize_session_address); AppleCore therefore
-        // persists snapshots containing actr:// / actro:// tabs verbatim
+        // persists snapshots containing actr:// tabs verbatim
         // (AppleBrowserStorageDatabase.coreNormalizedSessionSnapshot returns
         // nil) so instance addresses survive restarts (15-B B7). Extending the
         // Core whitelist itself still belongs to the Rust side (team A, out of scope here).
@@ -440,7 +438,7 @@ final class BrowserDataRepository {
     private static func databasePath() -> String {
         let fileManager = FileManager.default
         let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let appFolder = appSupport.appendingPathComponent("Actro", isDirectory: true)
+        let appFolder = ApplePersistentStoragePaths.applicationDirectory(in: appSupport)
         if !fileManager.fileExists(atPath: appFolder.path) {
             try? fileManager.createDirectory(at: appFolder, withIntermediateDirectories: true)
         }
@@ -521,7 +519,7 @@ final class BrowserDataRepository {
 
     private func stableIdentifierBytes(for value: String) -> [UInt8] {
         let first = fnv1a64(value.utf8)
-        let second = fnv1a64(("actro:" + value).utf8)
+        let second = fnv1a64(("actrium:" + value).utf8)
         var bytes = [UInt8](repeating: 0, count: 16)
         for index in 0..<8 {
             bytes[index] = UInt8((first >> UInt64((7 - index) * 8)) & 0xff)

@@ -289,9 +289,7 @@ struct ActrPackagePipelineTests {
     @Test func restoredPackageTabKeepsPersistedSessionTitle() throws {
         let packageDir = try makeDevelopmentPackage()
         defer { try? FileManager.default.removeItem(at: packageDir) }
-        let packageAddress = try #require(
-            ActriumAppURLScheme.appURL(filePath: packageDir.path)
-        ).absoluteString
+        let packageAddress = packageDir.absoluteString
         let viewModel = BrowserViewModel(saveBrowserSession: { _, _ in })
         // A guest-set dynamic title must survive a restart restore even
         // though importACTRPackage titles the tab with the manifest name.
@@ -310,9 +308,7 @@ struct ActrPackagePipelineTests {
     @Test func inPlacePackageNavigationRejectsPreviousContentTitle() throws {
         let packageDir = try makeDevelopmentPackage()
         defer { try? FileManager.default.removeItem(at: packageDir) }
-        let packageAddress = try #require(
-            ActriumAppURLScheme.appURL(filePath: packageDir.path)
-        ).absoluteString
+        let packageAddress = packageDir.absoluteString
         let viewModel = BrowserViewModel(saveBrowserSession: { _, _ in })
         let tabId = try #require(viewModel.currentTabId)
 

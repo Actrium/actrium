@@ -115,7 +115,7 @@ enum TabOutlineItem: Equatable, Hashable {
 // MARK: - Pasteboard Type
 
 extension NSPasteboard.PasteboardType {
-    static let tabOutlineItem = NSPasteboard.PasteboardType("com.actro.tabOutlineItem")
+    static let tabOutlineItem = NSPasteboard.PasteboardType("io.actrium.tabOutlineItem")
 }
 
 // MARK: - NSViewRepresentable

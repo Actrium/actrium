@@ -347,7 +347,7 @@ class StartPageModule: NSObject {
         NSLog("[StartPageModule] Opening URL: \(urlString)")
 
         NativeHostTransport.post(
-            name: "com.actro.openURLFromStartPage",
+            name: "io.actrium.openURLFromStartPage",
             userInfo: ["url": urlString]
         )
     }
@@ -372,7 +372,7 @@ class HistoryModule: NSObject {
     @objc
     func openHistoryItem(_ tabId: String, _ itemId: String) {
         RendererProcessController.sendHostEvent(
-            name: "com.actro.openHistoryItem",
+            name: "io.actrium.openHistoryItem",
             userInfo: ["itemId": itemId],
             tabId: tabId
         )
@@ -381,7 +381,7 @@ class HistoryModule: NSObject {
     @objc
     func deleteHistoryItem(_ tabId: String, _ itemId: String) {
         RendererProcessController.sendHostEvent(
-            name: "com.actro.deleteHistoryItem",
+            name: "io.actrium.deleteHistoryItem",
             userInfo: ["itemId": itemId],
             tabId: tabId
         )
@@ -390,7 +390,7 @@ class HistoryModule: NSObject {
     @objc
     func restoreGroup(_ tabId: String, _ groupId: String) {
         RendererProcessController.sendHostEvent(
-            name: "com.actro.restoreHistoryGroup",
+            name: "io.actrium.restoreHistoryGroup",
             userInfo: ["groupId": groupId],
             tabId: tabId
         )
@@ -398,7 +398,7 @@ class HistoryModule: NSObject {
 
     @objc
     func clearHistory(_ tabId: String) {
-        RendererProcessController.sendHostEvent(name: "com.actro.clearHistory", tabId: tabId)
+        RendererProcessController.sendHostEvent(name: "io.actrium.clearHistory", tabId: tabId)
     }
 
     @objc
@@ -430,7 +430,7 @@ class BookmarksModule: NSObject {
     @objc
     func openBookmark(_ tabId: String, _ bookmarkId: String) {
         RendererProcessController.sendHostEvent(
-            name: "com.actro.openBookmark",
+            name: "io.actrium.openBookmark",
             userInfo: ["bookmarkId": bookmarkId],
             tabId: tabId
         )
@@ -439,7 +439,7 @@ class BookmarksModule: NSObject {
     @objc
     func deleteBookmark(_ tabId: String, _ bookmarkId: String) {
         RendererProcessController.sendHostEvent(
-            name: "com.actro.deleteBookmark",
+            name: "io.actrium.deleteBookmark",
             userInfo: ["bookmarkId": bookmarkId],
             tabId: tabId
         )
@@ -502,7 +502,7 @@ class NativeLogger: NSObject {
         }
         // Send log to host process for DevTools Console
         DistributedNotificationCenter.default().postNotificationName(
-            NSNotification.Name("com.actro.xpcLog"),
+            NSNotification.Name("io.actrium.xpcLog"),
             object: nil,
             userInfo: [
                 "level": level,
