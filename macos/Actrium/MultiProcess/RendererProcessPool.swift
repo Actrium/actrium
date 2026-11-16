@@ -699,7 +699,10 @@ final class RendererProcessPool: ObservableObject {
             }
         }
 
-        worker.connection.onHostEvent = { [weak self, weak worker] name, userInfoJSON, tab in
+        worker.connection.onHostEvent = RealmServiceBindings.shared.handlingDiscoveryEvents(on: worker.connection) { [weak self, weak worker] tabId in
+            guard let self, let worker else { return false }
+            return worker.id == self.systemWorkerId && self.worker(for: tabId) === worker
+        } otherwise: { [weak self, weak worker] name, userInfoJSON, tab in
             if name == "com.actrium.rendererCursor" {
                 guard let self, let worker, let id = UUID(uuidString: tab), self.worker(for: id) === worker,
                       let payload = try? JSONDecoder().decode([String: String].self, from: Data(userInfoJSON.utf8)),

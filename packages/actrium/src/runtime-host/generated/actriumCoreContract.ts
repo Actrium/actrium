@@ -16,7 +16,8 @@ export type SystemAppType =
   | 'globalSearch'
   | 'login'
   | 'debug'
-  | 'startPage';
+  | 'startPage'
+  | 'actrDiscovery';
 
 export const SYSTEM_APP_TYPES = [
   'history',
@@ -27,6 +28,7 @@ export const SYSTEM_APP_TYPES = [
   'login',
   'debug',
   'startPage',
+  'actrDiscovery',
 ] as const satisfies readonly SystemAppType[];
 
 export const SYSTEM_APP_INFO: Record<SystemAppType, { title: string; aboutUrl: string }> = {
@@ -38,6 +40,7 @@ export const SYSTEM_APP_INFO: Record<SystemAppType, { title: string; aboutUrl: s
   login: { title: 'Login', aboutUrl: 'about:login' },
   debug: { title: 'Debug', aboutUrl: 'about:debug' },
   startPage: { title: 'New Tab', aboutUrl: 'about:blank' },
+  actrDiscovery: { title: 'ACTR Discovery', aboutUrl: 'about:actr-discovery' },
 };
 
 export const ASSET_EXTENSIONS = [

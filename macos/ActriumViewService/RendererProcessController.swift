@@ -311,6 +311,7 @@ final class RendererProcessController {
     private let arguments: Arguments
     private let connection: IPCHelperConnection
     private var serviceCalls: [UUID: (RealmServiceReply) -> Void] = [:]
+    private lazy var realmDiscovery = RealmDiscoveryClient(connection: connection)
     private lazy var localStorage = GuestLocalStorageClient(connection: connection)
 
     static func callLocalStorage(
@@ -634,6 +635,13 @@ final class RendererProcessController {
             reply(RealmServiceAttachmentUnregisterReply(id: call.id, failure: RealmServiceFailure(error: error)))
         }
     }
+
+    static func discoveryClient(for tabId: String) -> RealmDiscoveryClient? {
+        guard let controller = RendererProcessLifetime.shared.controller,
+              controller.surfaces[tabId] != nil else { return nil }
+        return controller.realmDiscovery
+    }
+
     private let reactNativeHost = ServiceReactNativeHost.shared
     private var surfaces: [String: RendererTabSurface] = [:]
     private var isTerminating = false
@@ -711,6 +719,7 @@ final class RendererProcessController {
         }
         connection.onHostEvent = { [weak self] name, json, tabId in
             guard let self else { return }
+            if realmDiscovery.receive(name: name, json: json) { return }
             if name == GuestLocalStorageCall.responseEvent {
                 localStorage.receive(json: json, tabId: tabId)
                 return

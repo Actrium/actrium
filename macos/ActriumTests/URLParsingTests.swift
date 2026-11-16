@@ -1,3 +1,5 @@
+import ActrBindings
+import ActriumCore
 import Foundation
 import Testing
 @testable import Actrium
@@ -49,6 +51,24 @@ struct URLParsingTests {
     @Test func parseURL_aboutURL_passesThrough() {
         let url = vm.parseURL("about:blank")
         #expect(url?.absoluteString == "about:blank")
+    }
+
+    @Test func actrDiscoveryNavigatesInTheCurrentTab() throws {
+        let sourceId = try #require(vm.currentTabId)
+        let bindings = RealmServiceBindings.shared
+        bindings.attach(try makeRealmBinding(), to: sourceId)
+        defer { bindings.remove(sourceId) }
+        let other = vm.addNewTab(focusAddressBar: false)
+        vm.switchToTab(id: sourceId)
+
+        vm.navigateCurrentTab(to: "about:actr-discovery")
+
+        #expect(vm.currentTab?.systemTabType?.rawValue == "actrDiscovery")
+        #expect(vm.currentTab?.url?.absoluteString == "about:actr-discovery")
+        #expect(vm.currentTab?.contentType == .reactNative(bundleFingerprint: "system.actrDiscovery"))
+        #expect(vm.currentTabId == sourceId)
+        #expect(vm.tabs.map(\.id) == [sourceId, other.id])
+        #expect(bindings.binding(for: sourceId) == nil)
     }
 
     @Test func parseURL_actriumScheme_passesThrough() {
@@ -120,5 +140,27 @@ struct URLParsingTests {
         #expect(url != nil)
         let str = url!.absoluteString
         #expect(str.contains("google.com") || str.contains("bing.com") || str.contains("duckduckgo.com"))
+    }
+
+    private func makeRealmBinding() throws -> RealmServiceBinding {
+        let profile = RealmProfileInfo(
+            realmName: "demo@example.test", displayName: "Demo", status: "active", sequence: 1,
+            primaryPackage: "service", frontPackage: "front", packages: [],
+            packageHref: "https://example.test/front.actr", packageSha256: "",
+            packageType: "example.test/front@1.0.0", serviceHref: "https://example.test/service.actr",
+            serviceSha256: "", serviceType: "example.test/service@1.0.0",
+            issuerUrl: "https://example.test/issuer", providerId: "example.test"
+        )
+        let body = Data(#"{"provider":{"signaling":[{"url":"wss://example.test","priority":0}],"ice":[]}}"#.utf8)
+        return try RealmServiceBinding(
+            profile: profile, verifiedProfileBody: body, front: Data(),
+            metadata: ActriumSessionMetadata(
+                program: ProgramRelease(publisher: "example.test", name: "service", version: "1.0.0"),
+                packageDigest: Data(), guestDigest: Data(), protocolFingerprint: Data(),
+                runtime: ActriumRuntime(actriumVersion: "1.0.0", frontHostApi: "1.0", keelApi: "1.0"),
+                programCapabilities: [], routes: []
+            ),
+            trustedFrontKey: Data(), capabilitiesJSON: #"{"hostModules":{}}"#, permissions: []
+        )
     }
 }
