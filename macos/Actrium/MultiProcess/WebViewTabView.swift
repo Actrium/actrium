@@ -1246,6 +1246,7 @@ final class WebViewHolderManager {
         }
     }
 
+
     func holder(for tabId: UUID) -> WebViewHolder {
         if let existing = holders[tabId] {
             return existing
