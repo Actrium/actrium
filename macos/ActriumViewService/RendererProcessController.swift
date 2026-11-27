@@ -201,6 +201,22 @@ private func actrium_innerTextViewTarget(_ responder: NSResponder) -> NSResponde
 /// Entry-point and lifecycle owner for a manually spawned Renderer Helper.
 @MainActor
 final class RendererProcessController {
+
+    /// Mirror a diagnostic line to the shared debug file. The unified log
+    /// redacts this process's NSLog text, so cross-process timelines are
+    /// reconstructed from the file instead.
+    nonisolated static func appendDebugLog(_ message: String) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss.SSS"
+        let line = "[\(formatter.string(from: Date()))] \(message)\n"
+        if let handle = FileHandle(forWritingAtPath: "/tmp/actrium_ipc_debug.log") {
+            handle.seekToEndOfFile()
+            handle.write(line.data(using: .utf8) ?? Data())
+            handle.closeFile()
+        } else {
+            FileManager.default.createFile(atPath: "/tmp/actrium_ipc_debug.log", contents: line.data(using: .utf8))
+        }
+    }
     nonisolated static let rendererIdArgument = "--renderer-id"
     nonisolated static let fingerprintArgument = "--fingerprint"
     nonisolated static let ipcStdinArgument = "--ipc-stdin"
@@ -636,6 +652,15 @@ final class RendererProcessController {
     }
     private let reactNativeHost = ServiceReactNativeHost.shared
     private var surfaces: [String: RendererTabSurface] = [:]
+    /// Last size applied through the viewport channel, per tab. Once a
+    /// viewport update has been applied, the viewport channel owns the
+    /// surface size: a config (loadContent) that raced with a newer viewport
+    /// update must not snap the surface back to a stale width.
+    private var lastViewportSizes: [String: CGSize] = [:]
+    /// Latest unapplied viewport request per tab. New requests overwrite the
+    /// pending one so the main thread only ever applies the newest size.
+    private var pendingViewportRequests: [String: (size: CGSize, requestId: UInt32, isOverviewMode: Bool)] = [:]
+    private var viewportApplyScheduled = false
     private var isTerminating = false
 
     private init(arguments: Arguments) {
@@ -695,6 +720,9 @@ final class RendererProcessController {
     }
 
     private func configureIPC() {
+        IPCHelperConnection.onIncomingFrame = { bytes in
+            Self.appendDebugLog("📥 [SVC] frame received: bytes=\(bytes)")
+        }
         NSWindow.actrium_installFirstResponderHook()
         NotificationCenter.default.addObserver(
             forName: ActriumFirstResponderDidChangeNotification,
@@ -853,13 +881,30 @@ final class RendererProcessController {
         }
 
         connection.onTabUpdateViewport = { [weak self] tabId, width, height, requestId, overview in
+            guard let self else { return }
+            // Coalesce viewport requests per tab: while the main thread is
+            // busy applying one size, newer sizes replace the queued one
+            // instead of stacking behind it. Superseded intermediate sizes
+            // are dropped so a slow layout can never delay the final size.
+            self.pendingViewportRequests[tabId] = (
+                size: CGSize(width: width, height: height),
+                requestId: requestId,
+                isOverviewMode: overview
+            )
+            guard !self.viewportApplyScheduled else { return }
+            self.viewportApplyScheduled = true
             DispatchQueue.main.async {
-                self?.updateViewport(
-                    tabId: tabId,
-                    size: CGSize(width: width, height: height),
-                    requestId: requestId,
-                    isOverviewMode: overview
-                )
+                self.viewportApplyScheduled = false
+                let pending = self.pendingViewportRequests
+                self.pendingViewportRequests.removeAll()
+                for (tabId, request) in pending {
+                    self.updateViewport(
+                        tabId: tabId,
+                        size: request.size,
+                        requestId: request.requestId,
+                        isOverviewMode: request.isOverviewMode
+                    )
+                }
             }
         }
 
@@ -962,7 +1007,10 @@ final class RendererProcessController {
         let surface: RendererTabSurface
         if let existing = surfaces[tabId] {
             surface = existing
-            surface.resize(to: size)
+            // The viewport channel owns the size of a live surface. Prefer
+            // the last applied viewport size so a stale config racing with a
+            // newer viewport update cannot resize the surface backwards.
+            surface.resize(to: lastViewportSizes[tabId] ?? size)
         } else {
             let entry = reactNativeHost.createRendererEntry(tabId: tabId, size: size)
             guard let created = RendererTabSurface(tabId: tabId, entry: entry, size: size) else {
@@ -980,6 +1028,21 @@ final class RendererProcessController {
             }
 
             if success {
+                // The viewport channel owns the size of a live surface. A
+                // config that raced with a newer viewport update carries a
+                // stale containerSize and poisons entry.containerSize, the
+                // containerWidth/Height props, and the JS Dimensions; re-assert
+                // the last applied viewport size so a stale config can never
+                // leave the guest laid out at an old width.
+                if let viewportSize = self.lastViewportSizes[tabId] {
+                    let overview = surface.entry.currentProperties["isOverviewMode"] as? Bool ?? false
+                    self.reactNativeHost.resizeRendererEntry(
+                        tabId: tabId,
+                        size: viewportSize,
+                        requestId: 0,
+                        isOverviewMode: overview
+                    )
+                }
                 surface.commit()
                 self.publishAccessibilityTree(tabId: tabId)
                 try? self.connection.sendSurfaceUpdated(
@@ -1006,9 +1069,18 @@ final class RendererProcessController {
         guard let surface = surfaces[tabId],
               size.width > 0,
               size.height > 0 else {
+            NSLog(
+                "📐 [SVC] updateViewport dropped: tab=%@ size=%.0fx%.0f hasSurface=%d surfaces=%d",
+                String(tabId.prefix(8)),
+                size.width, size.height,
+                surfaces[tabId] != nil ? 1 : 0,
+                surfaces.count
+            )
+            Self.appendDebugLog("📐 [SVC] updateViewport dropped: tab=\(String(tabId.prefix(8))) size=\(Int(size.width))x\(Int(size.height)) hasSurface=\(surfaces[tabId] != nil) surfaces=\(surfaces.count)")
             return
         }
 
+        lastViewportSizes[tabId] = size
         surface.resize(to: size)
         reactNativeHost.resizeRendererEntry(
             tabId: tabId,
@@ -1083,6 +1155,7 @@ final class RendererProcessController {
         cancelGuestMenu(tabId)
         attachmentCache?.close(tabId: tabId)
         failPendingAttachmentCalls(tabId: tabId)
+        lastViewportSizes.removeValue(forKey: tabId)
         if let surface = surfaces.removeValue(forKey: tabId) {
             // Before the hierarchy is detached: afterwards backing.window is
             // nil and no prune can reach the tab's composition entries, while

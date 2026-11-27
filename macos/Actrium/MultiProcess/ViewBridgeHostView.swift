@@ -2174,6 +2174,7 @@ struct UnifiedReactNativeLayer: View {
                     coordinator: coordinator,
                     size: currentSize,
                     allowsHitTesting: isFocused && !isTransitioning,
+                    isFocusedTab: isFocused && !isOverviewMode,
                     config: currentRendererConfig
                 )
                 .frame(width: currentSize.width, height: currentSize.height, alignment: .topLeading)
