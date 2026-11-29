@@ -192,6 +192,9 @@ final class RendererProcessPool: ObservableObject {
         RealmServiceBindings.shared.eventHandler = { tabId, event in
             RendererProcessPool.shared.forwardServiceEvent(event, tabId: tabId)
         }
+        RealmServiceBindings.shared.replyStreamHandler = { tabId, event in
+            await RendererProcessPool.shared.forwardReplyChunk(event, tabId: tabId)
+        }
         setupMemoryPressureHandling()
     }
 
@@ -203,6 +206,34 @@ final class RendererProcessPool: ObservableObject {
             userInfoJSON: String(decoding: data, as: UTF8.self),
             tabId: tabId.uuidString
         )
+    }
+
+    private func forwardReplyChunk(_ event: RealmServiceEvent, tabId: UUID) async {
+        let bindings = RealmServiceBindings.shared
+        guard let worker = worker(for: tabId) else {
+            _ = bindings.failReplyStream(event.subscriptionId, tabId: tabId)
+            return
+        }
+        let epoch = rendererEpoch[tabId] ?? 0
+        do {
+            try await worker.connection.sendRealmServiceEvent(event, tabId: tabId.uuidString)
+        } catch {
+            guard self.worker(for: tabId) === worker,
+                  Self.rendererEpochIsCurrent(capturedEpoch: epoch, currentEpoch: rendererEpoch[tabId]),
+                  bindings.failReplyStream(event.subscriptionId, tabId: tabId) else { return }
+            let failure = RealmServiceFailure(
+                code: "realm_service_stream_delivery_failed", message: "Could not deliver the Service reply: \(error.localizedDescription)"
+            )
+            let failedEvent = RealmServiceEvent(
+                subscriptionId: event.subscriptionId, event: event.event, payload: Data(),
+                sequence: event.sequence, failure: failure
+            )
+            do {
+                try await worker.connection.sendRealmServiceEvent(failedEvent, tabId: tabId.uuidString)
+            } catch {
+                AppLogger.reactNative.error("Could not report Service reply failure: \(error.localizedDescription)")
+            }
+        }
     }
 
     // MARK: - Allocation

@@ -39,3 +39,30 @@ test('unregisters a native subscription that resolves after the bridge closes', 
   await expect(registration).rejects.toThrow('cancelled');
   expect(released).toEqual(['late']);
 });
+
+test('delivers a native stream failure to its subscribers and retires that registration', async () => {
+  const listeners = new Set<(event: unknown) => void>();
+  const seen: (string | undefined)[] = [];
+  const released: string[] = [];
+  let attempt = 0;
+  let stopWatching = 0;
+  const streams = new NativeServiceStreams('one', {
+    subscribeServiceStream: async () => String(++attempt),
+    unsubscribeServiceEvents: (_tabId, id) => { released.push(id); },
+  }, (handler) => {
+    listeners.add(handler);
+    return () => { listeners.delete(handler); };
+  });
+  streams.subscribe(({ error }) => seen.push(error));
+  streams.subscribe(({ error }) => seen.push(error));
+  await streams.register('reply', () => () => { stopWatching += 1; });
+  const event = { tabId: 'one', streamId: 'reply', subscriptionId: '1', sequence: '2', payloadBase64: '' };
+  for (const listener of listeners) listener({ ...event, error: 'IPC queue full' });
+  await Promise.resolve();
+  for (const listener of listeners) listener(event);
+  expect(seen).toEqual(['IPC queue full', 'IPC queue full']);
+  expect(stopWatching).toBe(1);
+  expect(released).toEqual([]);
+  await expect(streams.register('reply')).resolves.toBeUndefined();
+  streams.dispose();
+});

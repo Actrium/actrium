@@ -23,12 +23,17 @@ public struct RealmServiceEvent: Codable, Sendable {
     public let event: String
     public let payload: Data
     public let sequence: UInt64?
+    public let failure: RealmServiceFailure?
 
-    public init(subscriptionId: UUID, event: String, payload: Data, sequence: UInt64? = nil) {
+    public init(
+        subscriptionId: UUID, event: String, payload: Data,
+        sequence: UInt64? = nil, failure: RealmServiceFailure? = nil
+    ) {
         self.subscriptionId = subscriptionId
         self.event = event
         self.payload = payload
         self.sequence = sequence
+        self.failure = failure
     }
 }
 

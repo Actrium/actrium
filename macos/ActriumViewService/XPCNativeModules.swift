@@ -56,6 +56,9 @@ final class RealmService: RCTEventEmitter {
             if let sequence = event.sequence {
                 body["streamId"] = event.event
                 body["sequence"] = String(sequence)
+                if let failure = event.failure {
+                    body["error"] = failure.message
+                }
             }
             instance.sendEvent(withName: "realmServiceEvent", body: body)
         }

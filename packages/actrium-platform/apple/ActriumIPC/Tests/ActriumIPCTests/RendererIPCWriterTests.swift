@@ -192,6 +192,82 @@ final class RendererIPCWriterTests: XCTestCase {
         XCTAssertEqual(sequences, [1, 2])
     }
 
+    func testPausedRendererKeepsHostResponsiveAndDeliversRepliesThenControlFrame() async throws {
+        let (host, renderer) = try pausedRenderer()
+        defer { renderer.disconnect(); host.stop() }
+        let subscription = UUID()
+        let payload = Data(repeating: 0xFF, count: RealmServiceCall.maxStreamChunkBytes)
+        let responsive = expectation(description: "Host runs another main-actor task")
+        let drained = expectation(description: "Renderer receives the final control frame")
+        var sequences: [UInt64] = []
+        renderer.onHostEvent = { name, json, _ in
+            if name == "drained" {
+                drained.fulfill()
+            } else if name == RealmServiceEventSubscription.eventEvent {
+                do {
+                    let reply = try JSONDecoder().decode(RealmServiceEvent.self, from: Data(json.utf8))
+                    XCTAssertEqual(reply.payload, payload)
+                    XCTAssertEqual(reply.subscriptionId, subscription)
+                    sequences.append(try XCTUnwrap(reply.sequence))
+                } catch {
+                    XCTFail("Failed to decode the stream reply: \(error)")
+                }
+            }
+        }
+        for sequence in 1...2 {
+            try host.enqueueRealmServiceEvent(
+                RealmServiceEvent(subscriptionId: subscription, event: "reply", payload: payload, sequence: UInt64(sequence)),
+                tabId: "one"
+            ) { error in XCTAssertNil(error) }
+        }
+        try host.sendHostEvent(name: "drained", userInfoJSON: "{}", tabId: "one")
+        DispatchQueue.main.async { responsive.fulfill() }
+        await fulfillment(of: [responsive], timeout: 1)
+        try renderer.connect()
+        await fulfillment(of: [drained], timeout: 15)
+        XCTAssertEqual(sequences, [1, 2])
+    }
+
+    func testOversizedReplyReportsItsErrorAndLeavesOtherHostFramesUsable() async throws {
+        let (host, renderer) = try pausedRenderer()
+        defer { renderer.disconnect(); host.stop() }
+        let failed = expectation(description: "Host can identify the rejected reply")
+        let received = expectation(description: "The next valid frame is delivered")
+        let event = RealmServiceEvent(
+            subscriptionId: UUID(), event: "reply", payload: Data(count: IPCFrameLimits.maxFrameBytes), sequence: 1
+        )
+        renderer.onHostEvent = { name, _, _ in
+            XCTAssertEqual(name, "ok")
+            received.fulfill()
+        }
+        try host.enqueueRealmServiceEvent(event, tabId: "one") { error in
+            guard case IPCError.frameTooLarge? = error else {
+                XCTFail("Expected frameTooLarge, got \(String(describing: error))")
+                failed.fulfill()
+                return
+            }
+            failed.fulfill()
+        }
+        try host.sendHostEvent(name: "ok", userInfoJSON: "{}", tabId: "one")
+        try renderer.connect()
+        await fulfillment(of: [failed, received], timeout: 3)
+    }
+
+    private func pausedRenderer() throws -> (IPCConnection, IPCHelperConnection) {
+        var descriptors: [Int32] = [-1, -1]
+        guard Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else {
+            throw IPCError.socketCreationFailed(errno)
+        }
+        let host = IPCConnection(tabId: "tab", connectedSocket: descriptors[0])
+        let renderer = IPCHelperConnection(tabId: "tab", connectedSocket: descriptors[1])
+        var bytes: Int32 = 128 * 1024
+        guard setsockopt(descriptors[0], SOL_SOCKET, SO_SNDBUF, &bytes, socklen_t(MemoryLayout.size(ofValue: bytes))) == 0 else {
+            throw IPCError.socketCreationFailed(errno)
+        }
+        try host.start()
+        return (host, renderer)
+    }
+
     private func streamCall(sequence: UInt64, timeoutMs: Int) -> RealmServiceCall {
         RealmServiceCall(
             id: UUID(), route: "example.Service.Upload",

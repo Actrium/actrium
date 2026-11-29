@@ -41,8 +41,9 @@ export type ServiceEvent = {
 };
 
 export type ServiceStreamInput = { streamId: string };
-export type ServiceStreamChunk = ServiceStreamInput & { sequence: string; payloadBase64: string };
-export type ServiceStreamSendInput = ServiceStreamChunk & { route: string };
+type ServiceStreamPayload = ServiceStreamInput & { sequence: string; payloadBase64: string };
+export type ServiceStreamChunk = ServiceStreamPayload & { error?: string };
+export type ServiceStreamSendInput = ServiceStreamPayload & { route: string };
 const maxServiceStreamPayload = 7 * 1024 * 1024;
 
 function parseServiceStreamInput(value: unknown): ServiceStreamInput {
@@ -540,7 +541,11 @@ export const contract = defineKeelContract({
             if (!/^(0|[1-9][0-9]{0,19})$/.test(sequence) || BigInt(sequence) > 18446744073709551615n) {
               throw new Error('Invalid Service DataStream sequence.');
             }
-            return { streamId, sequence, payloadBase64: requireBase64(chunk.payloadBase64, 'Service DataStream payload') };
+            const payloadBase64 = requireBase64(chunk.payloadBase64, 'Service DataStream payload');
+            const error = chunk.error === undefined
+              ? undefined
+              : requireString(chunk.error, 'Service DataStream error');
+            return error === undefined ? { streamId, sequence, payloadBase64 } : { streamId, sequence, payloadBase64, error };
           },
         },
       }),

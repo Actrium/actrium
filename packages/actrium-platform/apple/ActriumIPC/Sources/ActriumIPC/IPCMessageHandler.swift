@@ -187,6 +187,39 @@ public final class IPCConnection {
         try sendOneWay(message)
     }
 
+    public func enqueueRealmServiceEvent(
+        _ event: RealmServiceEvent, tabId: String,
+        completion: @escaping @MainActor @Sendable (Error?) -> Void
+    ) throws {
+        let retainedBytes = MemoryLayout<RealmServiceEvent>.stride + event.payload.count
+            + event.event.utf8.count + tabId.utf8.count + (event.failure?.message.utf8.count ?? 0)
+        try server.enqueueSend(bytes: retainedBytes, policy: event.failure == nil ? .request : .required) {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .withoutEscapingSlashes
+            let json = try String(decoding: encoder.encode(event), as: UTF8.self)
+            var message = Actrium_Ipc_IPCMessage()
+            message.hostEvent.name = RealmServiceEventSubscription.eventEvent
+            message.hostEvent.userInfoJson = json
+            message.hostEvent.tabID = tabId
+            return try message.serializedData()
+        } completion: { error in
+            DispatchQueue.main.async { completion(error) }
+        }
+    }
+
+    public func sendRealmServiceEvent(_ event: RealmServiceEvent, tabId: String) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            do {
+                try enqueueRealmServiceEvent(event, tabId: tabId) { error in
+                    if let error { continuation.resume(throwing: error) }
+                    else { continuation.resume() }
+                }
+            } catch {
+                continuation.resume(throwing: error)
+            }
+        }
+    }
+
     /// Execute JavaScript
     public func executeJS(_ code: String, tabId: String = "") async throws -> String {
         var msg = Actrium_Ipc_IPCMessage()
@@ -288,19 +321,26 @@ public final class IPCConnection {
         msg.id = requestId
 
         return try await withCheckedThrowingContinuation { continuation in
+            let deadline = DispatchTime.now() + .seconds(10)
             pendingRequests[requestId] = continuation
+            DispatchQueue.main.asyncAfter(deadline: deadline) { [weak self] in
+                self?.pendingRequests.removeValue(forKey: requestId)?.resume(throwing: IPCError.timeout)
+            }
 
             do {
                 let data = try msg.serializedData()
-                try server.send(data)
+                guard data.count < IPCFrameLimits.maxFrameBytes else { throw IPCError.frameTooLarge }
+                try server.enqueueSend(
+                    bytes: data.count + MemoryLayout<UInt32>.size, policy: .required, { data },
+                    beginSend: { .now() < deadline }
+                ) { [weak self] error in
+                    guard let error else { return }
+                    DispatchQueue.main.async { [weak self] in
+                        self?.pendingRequests.removeValue(forKey: requestId)?.resume(throwing: error)
+                    }
+                }
             } catch {
-                pendingRequests.removeValue(forKey: requestId)
-                continuation.resume(throwing: error)
-            }
-
-            // Timeout, replies, and stop all remove requests on the main actor.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
-                self?.pendingRequests.removeValue(forKey: requestId)?.resume(throwing: IPCError.timeout)
+                pendingRequests.removeValue(forKey: requestId)?.resume(throwing: error)
             }
         }
     }

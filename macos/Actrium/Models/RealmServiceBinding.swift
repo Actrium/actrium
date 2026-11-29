@@ -132,6 +132,7 @@ final class RealmServiceBindings {
     private var eventGeneration: UInt64 = 0
     private var bindingEventGenerations: [UUID: UInt64] = [:]
     var eventHandler: ((UUID, RealmServiceEvent) -> Void)?
+    var replyStreamHandler: ((UUID, RealmServiceEvent) async -> Void)?
 
     func binding(for tabId: UUID) -> RealmServiceBinding? {
         bindings[tabId] as? RealmServiceBinding
@@ -322,11 +323,18 @@ final class RealmServiceBindings {
         }
     }
 
-    private func publishReplyChunk(_ chunk: ActrBindings.DataChunk, subscriptionId: UUID) {
+    private func publishReplyChunk(_ chunk: ActrBindings.DataChunk, subscriptionId: UUID) async {
         guard let stream = replyStreams[subscriptionId] else { return }
-        eventHandler?(stream.tabId, RealmServiceEvent(
+        // The stream worker awaits delivery, so later frames cannot pass a failed frame.
+        await replyStreamHandler?(stream.tabId, RealmServiceEvent(
             subscriptionId: subscriptionId, event: chunk.streamId, payload: chunk.payload, sequence: chunk.sequence
         ))
+    }
+
+    func failReplyStream(_ subscriptionId: UUID, tabId: UUID) -> Bool {
+        guard replyStreams[subscriptionId]?.tabId == tabId else { return false }
+        unsubscribe(subscriptionId, tabId: tabId)
+        return true
     }
 
     private func retireReplyStreams(for tabId: UUID) {

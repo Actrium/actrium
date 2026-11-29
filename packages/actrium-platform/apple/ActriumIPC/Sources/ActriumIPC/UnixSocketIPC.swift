@@ -90,6 +90,33 @@ private final class IPCSocket: @unchecked Sendable {
         }
     }
 
+    func enqueueSend(
+        bytes: Int, policy: IPCWritePolicy, on writer: DispatchQueue,
+        prepare: @escaping @Sendable () throws -> Data?,
+        beginSend: @escaping @Sendable () -> Bool = { true },
+        completion: @escaping @Sendable (Error?) -> Void,
+        onAccessibilityRefresh: @escaping @Sendable () -> Void = {}
+    ) throws {
+        guard !isStopped else { throw IPCError.notConnected }
+        do {
+            try writeBacklog.enqueue(bytes: bytes, policy: policy, on: writer, perform: {
+                do {
+                    guard !self.isStopped else { throw IPCError.notConnected }
+                    if let data = try prepare(), beginSend() { try self.send(data) }
+                    return nil
+                } catch {
+                    // A partial frame cannot be followed by another frame on this connection.
+                    if case IPCError.writeFailed = error { self.stop() }
+                    return error
+                }
+            }, completion: completion, onAccessibilityRefresh: onAccessibilityRefresh)
+        } catch IPCError.sendQueueFull {
+            // A required message cannot be silently lost.
+            if policy.isRequired { stop() }
+            throw IPCError.sendQueueFull
+        }
+    }
+
     func acceptClient() throws -> IPCSocket {
         // A bounded poll also handles platforms where shutdown does not wake a
         // listening socket. Nonblocking accept cannot outlive that cancellation.
@@ -148,7 +175,7 @@ enum IPCWritePolicy: Sendable {
     }
 }
 
-/// Serializes the renderer's writes without retaining unbounded Dispatch work.
+/// Serializes writes for one IPC connection without retaining unbounded Dispatch work.
 /// The lock protects queue state only. The drain never holds it during I/O.
 private final class IPCWriteBacklog: @unchecked Sendable {
     private struct Write {
@@ -312,6 +339,7 @@ final class IPCServer {
     private var client: IPCSocket?
     private nonisolated let outgoing = IPCSocketSlot()
     private let queue = DispatchQueue(label: "io.actrium.actro.ipc.server")
+    private nonisolated let writer = DispatchQueue(label: "io.actrium.actro.ipc.server.writer", qos: .userInitiated)
 
     var onMessage: ((Data) -> Void)?
     var onConnected: (() -> Void)?
@@ -369,7 +397,21 @@ final class IPCServer {
         if let socketPath { IPCSocketPath.cleanup(socketPath) }
     }
 
-    nonisolated func send(_ data: Data) throws { try outgoing.send(data) }
+    nonisolated func send(_ data: Data) throws {
+        guard data.count < IPCFrameLimits.maxFrameBytes else { throw IPCError.frameTooLarge }
+        try enqueueSend(bytes: data.count + MemoryLayout<UInt32>.size, policy: .required, { data }) { _ in }
+    }
+
+    nonisolated func enqueueSend(
+        bytes: Int, policy: IPCWritePolicy, _ prepare: @escaping @Sendable () throws -> Data?,
+        beginSend: @escaping @Sendable () -> Bool = { true },
+        completion: @escaping @Sendable (Error?) -> Void
+    ) throws {
+        try outgoing.connectedSocket().enqueueSend(
+            bytes: bytes, policy: policy, on: writer, prepare: prepare,
+            beginSend: beginSend, completion: completion
+        )
+    }
 
     private func acceptNext(_ socket: IPCSocket) {
         queue.async { [weak self] in
@@ -505,29 +547,15 @@ final class IPCClient {
         completion: @escaping @Sendable (Error?) -> Void
     ) throws {
         let socket = try outgoing.connectedSocket()
-        guard !socket.isStopped else { throw IPCError.notConnected }
-        do {
-            try socket.writeBacklog.enqueue(bytes: bytes, policy: policy, on: writer, perform: {
-                do {
-                    guard !socket.isStopped else { throw IPCError.notConnected }
-                    if let data = try prepare(), beginSend() { try socket.send(data) }
-                    return nil
-                } catch {
-                    // A partial frame cannot be followed by another frame on this connection.
-                    if case IPCError.writeFailed = error { socket.stop() }
-                    return error
-                }
-            }, completion: completion, onAccessibilityRefresh: { [weak self] in
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.connection === socket, !socket.isStopped,
-                          socket.writeBacklog.takeAccessibilityRefresh() else { return }
-                    self.onAccessibilityRefresh?()
-                }
-            })
-        } catch IPCError.sendQueueFull {
-            // Notify the Host of a connection failure rather than losing a required reply.
-            if policy.isRequired { socket.stop() }
-            throw IPCError.sendQueueFull
+        try socket.enqueueSend(
+            bytes: bytes, policy: policy, on: writer, prepare: prepare,
+            beginSend: beginSend, completion: completion
+        ) { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.connection === socket, !socket.isStopped,
+                      socket.writeBacklog.takeAccessibilityRefresh() else { return }
+                self.onAccessibilityRefresh?()
+            }
         }
     }
 }

@@ -743,6 +743,9 @@ final class RendererProcessController {
             if name == RealmServiceEventSubscription.eventEvent,
                let event = try? JSONDecoder().decode(RealmServiceEvent.self, from: Data(json.utf8)),
                let tabId = self.serviceEventTabs[event.subscriptionId] {
+                if event.failure != nil {
+                    self.serviceEventTabs.removeValue(forKey: event.subscriptionId)
+                }
                 RealmService.emit(event, tabId: tabId)
                 return
             }

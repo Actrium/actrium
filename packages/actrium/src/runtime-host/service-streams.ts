@@ -49,21 +49,31 @@ export class NativeServiceStreams {
     if (registration) this.unregisterRegistration(streamId, registration);
   }
 
-  private unregisterRegistration(streamId: string, registration: StreamRegistration): void {
+  private unregisterRegistration(
+    streamId: string, registration: StreamRegistration, releaseNative = true,
+  ): void {
     if (this.streams.get(streamId) !== registration) return;
     this.streams.delete(streamId);
     registration.stopWatching?.();
-    if (registration.id) this.native.unsubscribeServiceEvents(this.tabId, registration.id);
+    if (releaseNative && registration.id) {
+      this.native.unsubscribeServiceEvents(this.tabId, registration.id);
+    }
   }
 
   subscribe(handler: (chunk: ServiceStreamChunk) => void): () => void {
     return this.listen((value) => {
       if (!value || typeof value !== 'object') return;
       const event = value as Partial<ServiceStreamChunk> & { tabId?: string; subscriptionId?: string };
-      if (event.tabId !== this.tabId || !event.streamId || !event.subscriptionId ||
-          this.streams.get(event.streamId)?.id !== event.subscriptionId) return;
+      if (event.tabId !== this.tabId || !event.streamId || !event.subscriptionId) return;
+      const registration = this.streams.get(event.streamId);
+      if (registration?.id !== event.subscriptionId) return;
       const parse = contract.hostModules['host:service-stream'].onChunk.schema!.parseEvent!;
-      handler(parse(event));
+      const chunk = parse(event);
+      if (chunk.error !== undefined) {
+        // Let every listener receive the terminal failure before retiring the registration.
+        queueMicrotask(() => this.unregisterRegistration(chunk.streamId, registration, false));
+      }
+      handler(chunk);
     });
   }
 
