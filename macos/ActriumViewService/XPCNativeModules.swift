@@ -171,6 +171,31 @@ final class RealmService: RCTEventEmitter {
         }
     }
 
+    @objc(sendServiceStreamChunk:route:streamId:sequence:payloadBase64:timeoutMs:resolver:rejecter:)
+    func sendServiceStreamChunk(
+        _ tabId: String, route: String, streamId: String, sequence: String, payloadBase64: String,
+        timeoutMs: NSNumber, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        guard let sequence = UInt64(sequence), sequence > 0,
+              !route.isEmpty, route.utf8.count <= 256,
+              RealmServiceEventSubscription.isValidStreamID(streamId),
+              !payloadBase64.isEmpty, payloadBase64.utf8.count <= RealmServiceStreamSend.maxEncodedBytes,
+              (1...300_000).contains(timeoutMs.intValue) else {
+            reject("invalid_service_stream_chunk", "Invalid Service DataStream send arguments.", nil)
+            return
+        }
+        let request = RealmServiceStreamSend(
+            route: route, streamId: streamId, sequence: sequence,
+            payloadBase64: payloadBase64, timeoutMs: timeoutMs.intValue
+        )
+        DispatchQueue.main.async {
+            RendererProcessController.sendRealmServiceStream(tabId: tabId, request: request) { reply in
+                if let failure = reply.failure { reject(failure.code, failure.message, nil) }
+                else { resolve(nil) }
+            }
+        }
+    }
+
     private static func discoveryResult(_ snapshot: RealmDiscoverySnapshot) -> [String: Any] {
         var result: [String: Any] = [
             "realm": snapshot.realm,

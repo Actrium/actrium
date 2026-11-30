@@ -66,6 +66,9 @@ impl MessageDispatcher for EchoDispatcher {
         match envelope.route_key.as_str() {
             "echo" => Ok(envelope.payload.unwrap_or_default()),
             reply_stream::ROUTE => reply_stream::dispatch(ctx, workload.reply_ready.clone()),
+            reply_stream::UPLOAD_ROUTE => {
+                reply_stream::prepare_upload(ctx, workload.reply_ready.clone()).await
+            }
             other => Err(actr_protocol::ActrError::InvalidArgument(format!(
                 "unknown route: {other}"
             ))),

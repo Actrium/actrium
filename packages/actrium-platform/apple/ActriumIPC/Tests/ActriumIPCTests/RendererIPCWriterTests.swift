@@ -136,6 +136,48 @@ final class RendererIPCWriterTests: XCTestCase {
         await fulfillment(of: [disconnected], timeout: 3)
     }
 
+    func testExpiredStreamSendLeavesAnotherTabsOrdinaryRequestUsable() async throws {
+        let (host, renderer) = try pausedConnection()
+        defer { renderer.disconnect(); host.stop() }
+        let streams = RealmServiceStreamSender(connection: renderer)
+        let expired = expectation(description: "Queued stream expires before writing")
+        let ordinary = expectation(description: "Second tab sends an ordinary RPC")
+        host.onHostEvent = { name, _, tab in
+            XCTAssertNotEqual(name, RealmServiceStreamSend.requestEvent)
+            if name == RealmServiceCall.requestEvent {
+                XCTAssertEqual(tab, "two")
+                ordinary.fulfill()
+            }
+        }
+        let call = RealmServiceStreamSend(route: "upload", streamId: "one", sequence: 1, payloadBase64: "YQ==", timeoutMs: 50)
+        streams.send(call, tabId: "one") { reply in
+            XCTAssertEqual(reply.failure?.code, "realm_service_timeout")
+            expired.fulfill()
+        }
+        try renderer.sendHostEvent(name: RealmServiceCall.requestEvent, userInfoJSON: "{}", tabId: "two")
+        await fulfillment(of: [expired], timeout: 2)
+        try host.start()
+        await fulfillment(of: [ordinary], timeout: 3)
+    }
+
+    func testStreamSendTimeoutOnceTheHostHasTheRequestIsUncertain() async throws {
+        let (host, renderer) = try pausedConnection()
+        defer { renderer.disconnect(); host.stop() }
+        let streams = RealmServiceStreamSender(connection: renderer)
+        let arrived = expectation(description: "Host receives the stream send")
+        let outcome = expectation(description: "Renderer reports uncertainty")
+        host.onHostEvent = { name, _, _ in
+            if name == RealmServiceStreamSend.requestEvent { arrived.fulfill() }
+        }
+        try host.start()
+        let call = RealmServiceStreamSend(route: "upload", streamId: "one", sequence: 1, payloadBase64: "YQ==", timeoutMs: 500)
+        streams.send(call, tabId: "one") { reply in
+            XCTAssertEqual(reply.failure?.code, "delivery_uncertain")
+            outcome.fulfill()
+        }
+        await fulfillment(of: [arrived, outcome], timeout: 3, enforceOrder: true)
+    }
+
     private func pausedHost(writeTimeout: DispatchTimeInterval = .seconds(10)) throws
         -> (IPCConnection, IPCHelperConnection) {
         var descriptors: [Int32] = [-1, -1]

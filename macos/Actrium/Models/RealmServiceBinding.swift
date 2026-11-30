@@ -313,6 +313,13 @@ final class RealmServiceBindings {
         }
     }
 
+    func sendStreamChunk(_ chunk: RealmServiceStreamSend, tabId: UUID) async throws {
+        guard let binding = bindings[tabId] as? RealmServiceBinding else {
+            throw RealmServiceError(message: "The tab has no Realm Service.")
+        }
+        try await binding.sendStreamChunk(chunk)
+    }
+
     func call(_ request: RealmServiceCall, tabId: UUID) async throws -> Data {
         guard let binding = bindings[tabId] else {
             throw RealmServiceError(message: "The tab has no Realm Service.")
@@ -750,6 +757,9 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     let routes: Set<String>
     private let routeCapabilities: [String: String]
     private let events: Set<String>
+    private typealias LegacyUploads = RealmServiceLegacyUploads<RuntimeConnection>
+    private var legacyUploads = LegacyUploads()
+    private let streamSendAllowed: Bool
     private let replyStreamsAllowed: Bool
     private struct ReplyStream {
         let streamId: String
@@ -807,6 +817,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             trustedFrontKey: trustedFrontKey,
             routes: declaredRoutes,
             events: Set(services.flatMap { $0.events ?? [] }),
+            streamSendAllowed: streamRPC.contains("send")
+                && permissions.contains(where: { ["host:service-stream", "host:service-stream.send"].contains($0) }),
             replyStreamsAllowed: streamRPC.contains("register")
                 && permissions.contains(where: { ["host:service-stream", "host:service-stream.register"].contains($0) })
         )
@@ -822,6 +834,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         trustedFrontKey: Data,
         routes: Set<String>,
         events: Set<String>,
+        streamSendAllowed: Bool,
         replyStreamsAllowed: Bool
     ) throws {
         self.connection = connection
@@ -840,6 +853,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         }
         self.events = events
         self.replyStreamsAllowed = replyStreamsAllowed
+        self.streamSendAllowed = streamSendAllowed
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
@@ -876,7 +890,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         return try RealmServiceBinding(
             connection: connection, profile: profile, front: front, metadata: metadata, frontType: frontType,
             serviceType: serviceType, trustedFrontKey: trustedFrontKey, routes: routes, events: events,
-            replyStreamsAllowed: replyStreamsAllowed
+            streamSendAllowed: streamSendAllowed, replyStreamsAllowed: replyStreamsAllowed
         )
     }
 
@@ -892,6 +906,12 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         guard !stopped, routes.contains(request.route),
               (1...300_000).contains(request.timeoutMs), request.payload.count <= 1_048_576 else {
             throw RealmServiceError(message: "The Service call is outside this tab's declared capabilities.")
+        }
+        if streamSendAllowed, request.route == LegacyUploads.begin {
+            return try await beginLegacyUpload(request)
+        }
+        if streamSendAllowed, let pinnedResult = try await callPinnedUpload(request) {
+            return pinnedResult
         }
         let eventGeneration = await eventPeers.activeGeneration()
         let connection = try await selectReplyConnection(eventGeneration: eventGeneration)
@@ -1053,6 +1073,73 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
 
     private static func renderActorId(_ id: ActrBindings.ActrId) -> String {
         "\(String(id.serialNumber, radix: 16)).\(id.realm)"
+    }
+
+    private func beginLegacyUpload(_ request: RealmServiceCall) async throws -> Data {
+        try legacyUploads.reserveBegin()
+        defer { legacyUploads.finishBegin() }
+        let generation = await eventPeers.activeGeneration()
+        let peer = try await selectReplyConnection(eventGeneration: generation)
+        let response = try await callUpload(request, peer: peer)
+        guard !stopped else { throw CancellationError() }
+        try legacyUploads.register(response, peer: peer)
+        return response
+    }
+
+    private func callPinnedUpload(_ request: RealmServiceCall) async throws -> Data? {
+        let isFinish = request.route == LegacyUploads.finish
+        guard isFinish || request.route == LegacyUploads.cancel else { return nil }
+        let stream = try ResponsesUploadRouting_StreamRequest(serializedBytes: request.payload).streamID
+        guard let peer = legacyUploads.peer(for: stream) else {
+            if isFinish { throw RealmServiceError(message: "The Service upload stream is no longer active.") }
+            return nil
+        }
+        let response = try await callUpload(request, peer: peer)
+        if isFinish { try legacyUploads.finish(stream, response: response) }
+        else { legacyUploads.cancel(stream) }
+        return response
+    }
+
+    private func callUpload(_ request: RealmServiceCall, peer: RuntimeConnection) async throws -> Data {
+        try await peer.call(
+            route: request.route, capability: routeCapabilities[request.route] ?? "service",
+            payload: request.payload, timeoutMs: UInt64(request.timeoutMs)
+        )
+    }
+
+    func sendStreamChunk(_ request: RealmServiceStreamSend) async throws {
+        guard streamSendAllowed, !stopped, routes.contains(request.route), request.sequence > 0,
+              RealmServiceEventSubscription.isValidStreamID(request.streamId) else {
+            throw RealmServiceError(message: "The Service upload send is outside this tab's declared capabilities.")
+        }
+        guard request.route == LegacyUploads.begin else {
+            throw RealmServiceError(message: "The Host does not support Service stream sends for this route.")
+        }
+        guard let peer = legacyUploads.peer(for: request.streamId) else {
+            throw RealmServiceError(message: "The Service upload stream is no longer active.")
+        }
+        guard request.remainingMilliseconds > 0 else { throw ActrBindings.ActrError.TimedOut }
+        guard request.payloadBase64.utf8.count <= RealmServiceStreamSend.maxEncodedBytes,
+              let payload = Data(base64Encoded: request.payloadBase64),
+              !payload.isEmpty, payload.count <= RealmServiceStreamSend.maxPayloadBytes else {
+            throw RealmServiceError(message: "Invalid Service DataStream payload.")
+        }
+        let remaining = request.remainingMilliseconds
+        guard remaining > 0 else { throw ActrBindings.ActrError.TimedOut }
+        let chunk = ActrBindings.DataChunk(
+            streamId: request.streamId, sequence: request.sequence, payload: payload, metadata: [],
+            timestampMs: Int64(Date().timeIntervalSince1970 * 1000)
+        )
+        if let session = peer.session {
+            try await session.sendDataChunk(
+                route: request.route, capability: routeCapabilities[request.route] ?? "service",
+                chunk: chunk, payloadType: .streamReliable, timeoutMs: remaining
+            )
+        } else {
+            try await peer.reference.sendDataChunkWithTimeout(
+                target: peer.target, chunk: chunk, payloadType: .streamReliable, timeoutMs: remaining
+            )
+        }
     }
 
     func prepareLocalFront() async throws {
@@ -1664,6 +1751,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     func stop() async {
         stopped = true
         publishedRuntimeID.withLock { $0 = nil }
+        legacyUploads.clear()
         replyPeerMonitor?.cancel()
         replyPeerMonitor = nil
         for id in Array(replyStreams.keys) {

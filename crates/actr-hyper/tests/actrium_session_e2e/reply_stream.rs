@@ -17,6 +17,9 @@ use super::{
 };
 
 pub(super) const ROUTE: &str = "echo.stream";
+pub(super) const UPLOAD_ROUTE: &str = "echo.upload";
+const UPLOAD_ID: &str = "echo-upload";
+const UPLOAD_CAPABILITY: &str = "host:service-stream.send";
 const STREAM_ID: &str = "echo-reply";
 const ACK: &[u8] = b"accepted";
 const TEXT: &[u8] = b"background reply";
@@ -76,6 +79,22 @@ pub(super) fn dispatch<C: Context>(ctx: &C, reply_ready: Arc<Notify>) -> ActorRe
         }
     });
     Ok(Bytes::from_static(ACK))
+}
+
+pub(super) async fn prepare_upload<C: Context>(
+    ctx: &C,
+    received: Arc<Notify>,
+) -> ActorResult<Bytes> {
+    ctx.register_stream(UPLOAD_ID.into(), move |chunk, _| {
+        let received = Arc::clone(&received);
+        Box::pin(async move {
+            assert_eq!(chunk.payload, Bytes::from_static(b"file chunk"));
+            received.notify_one();
+            Ok(())
+        })
+    })
+    .await?;
+    Ok(Bytes::from_static(UPLOAD_ID.as_bytes()))
 }
 
 pub(super) async fn verify(
@@ -178,6 +197,35 @@ async fn ordinary_relay_replies_after_ack() {
     );
     reply_ready.notify_one();
     expect_reply(&mut receive, &target).await;
+    let peer = Dest::Peer(target);
+    let upload = context
+        .call_raw(
+            &peer,
+            UPLOAD_ROUTE.into(),
+            PayloadType::RpcReliable,
+            Bytes::new(),
+            10_000,
+        )
+        .await
+        .unwrap();
+    assert_eq!(upload, UPLOAD_ID.as_bytes());
+    context
+        .send_data_chunk_with_budget(
+            &peer,
+            DataChunk {
+                stream_id: UPLOAD_ID.into(),
+                sequence: 1,
+                payload: Bytes::from_static(b"file chunk"),
+                ..Default::default()
+            },
+            PayloadType::StreamReliable,
+            Duration::from_secs(15),
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), reply_ready.notified())
+        .await
+        .expect("the selected Service receives the upload");
     for node in [front, service] {
         node.shutdown();
         node.wait_for_shutdown().await;
@@ -200,8 +248,11 @@ async fn start_ordinary_service(
             guest_digest: params.guest_digest,
             protocol_fingerprint: params.protocol_fingerprint,
             runtime: params.runtime,
-            program_capabilities: BTreeSet::from([READ.to_owned()]),
-            routes: BTreeMap::from([(ROUTE.to_owned(), BTreeSet::from([READ.to_owned()]))]),
+            program_capabilities: BTreeSet::from([READ.to_owned(), UPLOAD_CAPABILITY.to_owned()]),
+            routes: BTreeMap::from([
+                (ROUTE.to_owned(), BTreeSet::from([READ.to_owned()])),
+                (UPLOAD_ROUTE.to_owned(), BTreeSet::from([READ.to_owned()])),
+            ]),
         })
         .start()
         .await

@@ -40,6 +40,26 @@ type ServiceStreamPayload = ServiceStreamInput & { sequence: string; payloadBase
 export type ServiceStreamChunk = ServiceStreamPayload & { error?: string; errorCode?: string };
 const parsedStreamChunks = new WeakSet<object>();
 
+export type ServiceStreamSendInput = ServiceStreamPayload & { route: string; timeoutMs?: number };
+
+function parseServiceStreamSend(value: unknown): ServiceStreamSendInput {
+  const { streamId } = parseServiceStreamInput(value);
+  const input = asObject(value, 'Service DataStream send');
+  const route = requireString(input.route, 'Service DataStream route');
+  const sequence = parseServiceStreamSequence(input.sequence);
+  const payloadBase64 = requireString(input.payloadBase64, 'Service DataStream payload');
+  if (route.length > 256 || sequence === '0' || payloadBase64.length > Math.ceil(FILE_IMPORT_MAX_BYTES / 3) * 4
+      || !isValidBase64(payloadBase64) || base64DecodedLength(payloadBase64) > FILE_IMPORT_MAX_BYTES) {
+    throw new Error('Invalid Service DataStream chunk.');
+  }
+  const timeoutMs = input.timeoutMs;
+  if (timeoutMs === undefined) return { route, streamId, sequence, payloadBase64 };
+  if (typeof timeoutMs !== 'number' || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_SERVICE_TIMEOUT_MS) {
+    throw new Error('Invalid Service DataStream send timeout.');
+  }
+  return { route, streamId, sequence, payloadBase64, timeoutMs };
+}
+
 function parseServiceStreamInput(value: unknown): ServiceStreamInput {
   const input = asObject(value, 'Service DataStream');
   const streamId = requireString(input.streamId, 'Service DataStream ID');
@@ -456,6 +476,7 @@ export const contract = defineKeelContract({
       }),
     },
     'host:service-stream': {
+      send: rpc<ServiceStreamSendInput, void>({ schema: { parseInput: parseServiceStreamSend } }),
       register: rpc<ServiceStreamInput, void>({ schema: { parseInput: parseServiceStreamInput } }),
       unregister: rpc<ServiceStreamInput, void>({ schema: { parseInput: parseServiceStreamInput } }),
       onChunk: subscription<ServiceStreamChunk>({

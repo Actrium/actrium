@@ -865,6 +865,32 @@ impl ActrRefWrapper {
         Ok(())
     }
 
+    /// Send a chunk to the selected peer within the remaining caller budget.
+    pub async fn send_data_chunk_with_timeout(
+        &self,
+        target: ActrId,
+        chunk: crate::types::DataChunk,
+        payload_type: PayloadType,
+        timeout_ms: u64,
+    ) -> ActrResult<()> {
+        if !(1..=300_000).contains(&timeout_ms) {
+            return Err(ActrError::InvalidArgument {
+                msg: "Invalid DataStream send timeout".into(),
+            });
+        }
+        self.inner
+            .app_context()
+            .await
+            .send_data_chunk_with_budget(
+                &Dest::Peer(target.into()),
+                chunk.into(),
+                payload_type.into(),
+                std::time::Duration::from_millis(timeout_ms),
+            )
+            .await?;
+        Ok(())
+    }
+
     /// Register a DataChunk callback for a stream ID.
     pub async fn register_stream(
         &self,

@@ -251,7 +251,7 @@ final class RendererProcessPool: ObservableObject {
 
     private func sendReplyChunk(_ event: RealmServiceEvent, connection: IPCConnection, tabId: UUID) async throws {
         guard let sequence = event.sequence, event.payload.count <= RealmServiceReplyChunk.maxPayloadBytes else {
-            throw IPCError.frameTooLarge
+            throw ActriumIPC.IPCError.frameTooLarge
         }
         let retainedBytes = event.payload.count + event.event.utf8.count + (event.failure?.message.utf8.count ?? 0)
         try await connection.sendHostStreamEvent(
@@ -850,6 +850,12 @@ final class RendererProcessPool: ObservableObject {
                 )
                 return
             }
+            if name == RealmServiceStreamSend.requestEvent {
+                guard let self, let worker, let tabId = UUID(uuidString: tab), self.worker(for: tabId) === worker else { return }
+                let epoch = self.rendererEpoch[tabId] ?? 0
+                Task { await self.handleStreamSend(userInfoJSON, tabId: tabId, worker: worker, epoch: epoch) }
+                return
+            }
             if name == RealmServiceCall.requestEvent {
                 guard let self, let worker, let tabId = UUID(uuidString: tab),
                       self.worker(for: tabId) === worker,
@@ -1004,6 +1010,37 @@ final class RendererProcessPool: ObservableObject {
                 ? -1
                 : worker.process.terminationStatus
             self.handleTermination(of: worker, status: status)
+        }
+    }
+
+    private func handleStreamSend(_ json: String, tabId: UUID, worker: Worker, epoch: Int) async {
+        let request: RealmServiceStreamSend
+        do {
+            request = try await Task.detached {
+                try JSONDecoder().decode(RealmServiceStreamSend.self, from: Data(json.utf8))
+            }.value
+        } catch {
+            AppLogger.reactNative.warning("Invalid Service stream send request: \(error.localizedDescription)")
+            return
+        }
+        guard self.worker(for: tabId) === worker,
+              Self.rendererEpochIsCurrent(capturedEpoch: epoch, currentEpoch: rendererEpoch[tabId]) else { return }
+        let reply: RealmServiceReply
+        do {
+            try await RealmServiceBindings.shared.sendStreamChunk(request, tabId: tabId)
+            reply = RealmServiceReply(id: request.id, payload: Data())
+        } catch {
+            reply = RealmServiceReply(id: request.id, failure: RealmServiceFailure(serviceError: error))
+        }
+        guard self.worker(for: tabId) === worker,
+              Self.rendererEpochIsCurrent(capturedEpoch: epoch, currentEpoch: rendererEpoch[tabId]) else { return }
+        do {
+            try worker.connection.sendHostEvent(
+                name: RealmServiceStreamSend.responseEvent,
+                userInfoJSON: String(decoding: JSONEncoder().encode(reply), as: UTF8.self), tabId: tabId.uuidString
+            )
+        } catch {
+            AppLogger.reactNative.warning("Could not send Service stream outcome: \(error.localizedDescription)")
         }
     }
 

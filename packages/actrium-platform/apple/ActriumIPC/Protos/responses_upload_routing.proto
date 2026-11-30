@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+package responses_upload_routing;
+
+// Wire fields used by the Host to keep legacy Responses uploads on one Actor.
+message BeginResult {
+  oneof outcome {
+    UploadStream stream = 1;
+    bytes error = 2;
+  }
+}
+
+message UploadStream {
+  string stream_id = 1;
+}
+
+message StreamRequest {
+  string stream_id = 1;
+}
+
+message FinishResult {
+  oneof outcome {
+    string file_id = 1;
+    bytes error = 2;
+  }
+}

@@ -658,15 +658,40 @@ impl RuntimeContext {
             .await
     }
 
+    /// Send a DataChunk with a caller-supplied end-to-end budget.
+    pub async fn send_data_chunk_with_budget(
+        &self,
+        target: &Dest,
+        chunk: DataChunk,
+        payload_type: PayloadType,
+        budget: std::time::Duration,
+    ) -> ActorResult<()> {
+        let deadline = crate::transport::RpcDeadline::from_duration(budget);
+        self.send_data_chunk_until(target, chunk, payload_type, deadline, None)
+            .await
+    }
+
     pub(crate) async fn send_data_chunk_scoped(
         &self,
         target: &Dest,
-        mut chunk: DataChunk,
+        chunk: DataChunk,
         payload_type: PayloadType,
         scope: Option<&RequestScope>,
     ) -> ActorResult<()> {
         let deadline =
             crate::transport::RpcDeadline::from_duration(crate::transport::DATA_CHUNK_SEND_TIMEOUT);
+        self.send_data_chunk_until(target, chunk, payload_type, deadline, scope)
+            .await
+    }
+
+    async fn send_data_chunk_until(
+        &self,
+        target: &Dest,
+        mut chunk: DataChunk,
+        payload_type: PayloadType,
+        deadline: crate::transport::RpcDeadline,
+        scope: Option<&RequestScope>,
+    ) -> ActorResult<()> {
         let deadline = scope.map_or(deadline, |scope| {
             crate::transport::RpcDeadline::at(deadline.instant().min(scope.deadline()))
         });
