@@ -358,6 +358,7 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
                 let lastActivation = null;
                 const notify = (form, url) => {
                     if (!url) return;
+                    observeShadowSubmission(form);
                     const id = `${activationPrefix}-${++activationSequence}`;
                     lastActivation = { id, form, url, submitted: false };
                     window.webkit.messageHandlers.actriumTrustedFormActivation.postMessage({ id, url });
@@ -368,19 +369,38 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
                     lastActivation = null;
                     window.webkit.messageHandlers.actriumFormActivationRevoked.postMessage({ id, url });
                 };
-                const retractUnlessSubmitted = (form, event) => {
-                    const inShadowTree = form.getRootNode() instanceof ShadowRoot;
+                const handleSubmission = event => {
+                    if (!event.isTrusted || !(event.target instanceof HTMLFormElement)) return;
+                    const form = event.target;
+                    const activation = lastActivation;
+                    if (!activation || activation.form !== form) return;
+                    activation.submitted = true;
                     setTimeout(() => {
-                        // Every native form submission in the light DOM fires
-                        // submit synchronously before this task. No submit
-                        // means the activation never became a navigation —
-                        // whether the page prevented click, keydown or
-                        // keypress, validation failed, or the form was
-                        // disconnected. Submit and invalid do not cross a
-                        // shadow boundary, so there only the composed
-                        // activation's own cancellation is observable.
-                        if (!lastActivation || lastActivation.form !== form) return;
-                        if (event.defaultPrevented || (!inShadowTree && !lastActivation.submitted)) revoke(form);
+                        // Retract the activation this submit actually
+                        // consumed, not a newer one posted before the task.
+                        if (event.defaultPrevented && lastActivation && lastActivation.id === activation.id) revoke(form);
+                    }, 0);
+                };
+                const observedShadowForms = new WeakSet();
+                const observeShadowSubmission = form => {
+                    if (!(form.getRootNode() instanceof ShadowRoot) || observedShadowForms.has(form)) return;
+                    observedShadowForms.add(form);
+                    // Submit is not composed, so the window listener cannot
+                    // see a shadow form. The activation has already resolved
+                    // that form; observe it directly in this isolated world.
+                    form.addEventListener("submit", handleSubmission, true);
+                };
+                const retractUnlessSubmitted = (form, event) => {
+                    const activation = lastActivation;
+                    setTimeout(() => {
+                        // Every native submission fires submit synchronously
+                        // before this task, either at window or at the shadow
+                        // form's direct listener. No submit means the
+                        // activation never became a navigation — or a page
+                        // listener preempted ours — so withdraw it
+                        // conservatively. Never withdraw a newer activation.
+                        if (!activation || !lastActivation || lastActivation.id !== activation.id) return;
+                        if (event.defaultPrevented || !activation.submitted) revoke(form);
                     }, 0);
                 };
                 window.addEventListener("click", event => {
@@ -410,17 +430,10 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
                     const form = event.target instanceof HTMLElement ? event.target.form : null;
                     if (form) revoke(form);
                 }, true);
-                // A submission the page prevents never navigates. Capture it
-                // before stopPropagation can hide it, then retract only once
-                // dispatch has completed. Shadow-tree submissions cannot be
-                // seen here (submit is not composed), so a prevented shadow
-                // form still leaves its activation to expire.
-                window.addEventListener("submit", event => {
-                    if (!event.isTrusted || !(event.target instanceof HTMLFormElement)) return;
-                    const form = event.target;
-                    if (lastActivation && lastActivation.form === form) lastActivation.submitted = true;
-                    setTimeout(() => { if (event.defaultPrevented) revoke(form); }, 0);
-                }, true);
+                // In the light DOM, capture before stopPropagation can hide
+                // the submission. Shadow forms are observed directly when
+                // their activation is posted.
+                window.addEventListener("submit", handleSubmission, true);
             })();
             """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Self.linkActivationWorld))
 
@@ -1106,11 +1119,10 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
         // activation and this policy decision.
         guard activation.sourceIsMainFrame == action.sourceFrame.isMainFrame else { return false }
         // Only a navigation to the activated form's own submission address
-        // consumes the token, so a stale activation — say, a click whose
-        // submission the page prevented inside a shadow tree, where the
-        // revocation listener cannot see the submit event — cannot
-        // legitimize an unrelated automatic submission. A GET submission
-        // replaces the query, so match everything up to it.
+        // consumes the token, so even an activation whose cancellation could
+        // not be observed cannot legitimize an automatic submission to a
+        // different address. A GET submission replaces the query, so match
+        // everything up to it.
         func base(_ url: URL) -> String {
             var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
             components?.query = nil

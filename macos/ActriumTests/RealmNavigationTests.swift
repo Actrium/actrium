@@ -424,6 +424,83 @@ final class RealmNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testPreventedShadowDOMSubmissionDoesNotLegitimizeAnAutomaticOne() async throws {
+        let documents = try discoveryDocuments(membership: "invite-only")
+        let profile = NavigationGate()
+        defer { profile.release() }
+        let view = BrowserViewModel(
+            realmPreferences: try makePreferences(),
+            realmTrustDirectory: realmTrustDirectory,
+            fetchRealmDocument: { url, _ in
+                if url.path == "/realm/echo" { await profile.wait() }
+                return try XCTUnwrap(documents[url.absoluteString])
+            },
+            confirmRealmMembership: { _ in false },
+            saveBrowserSession: { _, _ in }
+        )
+        view.navigateCurrentTab(to: "https://old.example/")
+        let tabId = try XCTUnwrap(view.currentTabId)
+        let holder = WebViewHolder()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 240, height: 160),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = holder.webView
+        defer { window.close() }
+        let pageReady = expectation(description: "The shadow and light forms finished loading")
+        holder.onNavigationFinished = { _, _ in pageReady.fulfill() }
+        // The shadow form's prevented submit never reaches window. A direct
+        // listener on that already-resolved form must retract its activation
+        // before the light form's same-address automatic submission.
+        holder.webView.loadHTMLString("""
+            <div id="host"></div>
+            <script>
+            document.getElementById("host").attachShadow({mode: "open"}).innerHTML =
+                `<form action="about:blank" method="get" onsubmit="event.preventDefault(); setTimeout(() => window.__prevented = true, 0)">
+                 <input type="submit" style="position:fixed;left:0;top:0;width:240px;height:80px">
+                 </form>`;
+            </script>
+            <form id="b" action="about:blank" method="get">
+            <input type="hidden" name="q" value="auto">
+            </form>
+            """, baseURL: nil)
+        await fulfillment(of: [pageReady], timeout: 15)
+        let submitted = expectation(description: "The automatic submission navigated")
+        holder.onNavigationFinished = { _, url in
+            guard url?.absoluteString == "about:blank?q=auto" else { return }
+            submitted.fulfill()
+        }
+        holder.onUserInitiatedMainFrameNavigation = {
+            XCTFail("A prevented shadow submission legitimized an automatic submission")
+            view.webTabDidActivateLink(tabId)
+        }
+        view.navigateCurrentTab(to: realmURI)
+        try await waitUntil { profile.waiting }
+
+        let activationTime = ContinuousClock.now
+        let click = NSPoint(x: 120, y: 120)
+        let timestamp = ProcessInfo.processInfo.systemUptime
+        let mouseDown = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: click, modifierFlags: [], timestamp: timestamp,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+        ))
+        let mouseUp = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseUp, location: click, modifierFlags: [], timestamp: timestamp,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0
+        ))
+        holder.webView.mouseDown(with: mouseDown)
+        holder.webView.mouseUp(with: mouseUp)
+        try await waitForPreventedSubmission(in: holder, activatedAt: activationTime)
+        _ = try await holder.webView.evaluateJavaScript("document.getElementById('b').submit()")
+        await fulfillment(of: [submitted], timeout: 5)
+        profile.release()
+
+        try await waitUntil { view.pendingRealmInvite(for: tabId) != nil }
+        XCTAssertEqual(view.pendingInviteRedeem?.uri, realmURI)
+    }
+
+    @MainActor
     func testFormWithAnActionNamedFieldSubmissionSupersedesAPendingRealmLoad() async throws {
         try await assertNoEnrollment { view in
             let tabId = try XCTUnwrap(view.currentTabId)
@@ -2015,8 +2092,11 @@ final class RealmNavigationTests: XCTestCase {
     }
 
     @MainActor
-    private func waitForPreventedSubmission(in holder: WebViewHolder) async throws {
-        let deadline = ContinuousClock.now + .seconds(3)
+    private func waitForPreventedSubmission(
+        in holder: WebViewHolder,
+        activatedAt: ContinuousClock.Instant? = nil
+    ) async throws {
+        let deadline = activatedAt.map { $0 + .seconds(1) } ?? (ContinuousClock.now + .seconds(3))
         var prevented = false
         while !prevented && ContinuousClock.now < deadline {
             prevented = (try? await holder.webView.evaluateJavaScript("window.__prevented === true")) as? Bool ?? false
