@@ -59,6 +59,7 @@
 //! A worker is never resurrected after its channel closes: once unregistered or
 //! shut down, a stream stays gone until explicitly re-registered.
 
+use actr_protocol::prost::Message as _;
 use actr_protocol::{ActorResult, ActrError, ActrId, DataChunk, PayloadType};
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
@@ -179,8 +180,11 @@ impl WorkerDone {
         self.finished.load(Ordering::Acquire)
     }
 
-    fn subscribe(&self) -> watch::Receiver<bool> {
-        self.done_tx.subscribe()
+    async fn wait(&self) {
+        let mut done = self.done_tx.subscribe();
+        if !self.is_finished() {
+            let _ = done.changed().await;
+        }
     }
 
     fn mark_finished(&self) {
@@ -194,6 +198,7 @@ struct StreamEntry {
     callback: Option<DataChunkCallback>,
     owner: Option<ActrId>,
     worker: Option<StreamWorker>,
+    max_chunk_bytes: Option<usize>,
 }
 
 #[derive(Default)]
@@ -406,6 +411,33 @@ impl DataChunkRegistry {
         } else {
             None
         };
+        self.register_callback(stream_id, callback, owner, false, None)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "oci-engine"))]
+    pub(crate) fn register_for_peer(
+        &self,
+        stream_id: String,
+        callback: DataChunkCallback,
+        peer: &ActrId,
+    ) -> ActorResult<()> {
+        self.register_callback(
+            stream_id,
+            callback,
+            Some(peer.clone()),
+            true,
+            Some(actr_protocol::oci::MAX_STREAM_CHUNK_BYTES),
+        )
+    }
+
+    fn register_callback(
+        &self,
+        stream_id: String,
+        callback: DataChunkCallback,
+        owner: Option<ActrId>,
+        exclusive: bool,
+        max_chunk_bytes: Option<usize>,
+    ) -> ActorResult<()> {
         let mut state = self
             .inner
             .state
@@ -420,6 +452,11 @@ impl DataChunkRegistry {
         }
 
         let entry = state.streams.entry(stream_id.clone()).or_default();
+        if exclusive && entry.callback.is_some() {
+            return Err(ActrError::InvalidArgument(
+                "Stream is already registered".into(),
+            ));
+        }
         if entry.owner.is_some() && entry.owner != owner {
             return Err(ActrError::PermissionDenied(
                 "The stream is registered to another Actor".into(),
@@ -427,6 +464,7 @@ impl DataChunkRegistry {
         }
         entry.owner = owner;
         entry.callback = Some(callback);
+        entry.max_chunk_bytes = max_chunk_bytes;
         tracing::info!("📡 Registered data stream handler: {}", stream_id);
         Ok(())
     }
@@ -446,13 +484,35 @@ impl DataChunkRegistry {
         stream_id: &str,
         caller: Option<&ActrId>,
     ) -> ActorResult<()> {
+        self.begin_unregister(stream_id, caller).map(drop)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "oci-engine"))]
+    pub(crate) fn unregister_for_peer(
+        &self,
+        stream_id: &str,
+        peer: &ActrId,
+    ) -> ActorResult<impl Future<Output = ()> + use<>> {
+        let worker = self.begin_unregister(stream_id, Some(peer))?;
+        Ok(async move {
+            if let Some(worker) = worker {
+                worker.wait().await;
+            }
+        })
+    }
+
+    fn begin_unregister(
+        &self,
+        stream_id: &str,
+        caller: Option<&ActrId>,
+    ) -> ActorResult<Option<Arc<WorkerDone>>> {
         let mut state = self
             .inner
             .state
             .lock()
             .expect("data stream registry state poisoned");
 
-        let should_remove = if let Some(entry) = state.streams.get_mut(stream_id) {
+        let draining = if let Some(entry) = state.streams.get_mut(stream_id) {
             if let (Some(caller), Some(owner)) = (caller, entry.owner.as_ref())
                 && caller != owner
             {
@@ -461,27 +521,22 @@ impl DataChunkRegistry {
                 ));
             }
             entry.callback = None;
-            if let Some(worker) = entry.worker.as_mut() {
-                // Dropping the sender closes the worker queue after any
-                // dispatch clones complete. The handle stays tracked so a
-                // re-register cannot create a concurrent same-stream worker.
+            entry.worker.as_mut().and_then(|worker| {
+                // Dispatchers holding a sender may finish enqueuing. Keep this
+                // worker tracked until those accepted chunks have drained.
                 worker.tx.take();
-            }
-
-            entry
-                .worker
-                .as_ref()
-                .is_none_or(|worker| worker.done.is_finished())
+                (!worker.done.is_finished()).then(|| Arc::clone(&worker.done))
+            })
         } else {
-            false
+            None
         };
 
-        if should_remove {
+        if draining.is_none() {
             state.streams.remove(stream_id);
         }
 
         tracing::info!("🚫 Unregistered data stream handler: {}", stream_id);
-        Ok(())
+        Ok(draining)
     }
 
     /// Force-close the registry during synchronous teardown.
@@ -563,7 +618,7 @@ impl DataChunkRegistry {
             .and_then(|guard| guard.stream_alias(&chunk.stream_id))
             .unwrap_or_else(|| chunk.stream_id.clone());
 
-        let (tx, callback) = match self.worker_tx(&stream_id, &sender_id).await {
+        let (tx, callback) = match self.worker_tx(&stream_id, &sender_id, &chunk).await {
             Some(worker) => worker,
             None => return,
         };
@@ -700,6 +755,7 @@ impl DataChunkRegistry {
         &self,
         stream_id: &str,
         sender: &ActrId,
+        chunk: &DataChunk,
     ) -> Option<(mpsc::Sender<QueuedChunk>, DataChunkCallback)> {
         loop {
             let wait_for = {
@@ -717,15 +773,25 @@ impl DataChunkRegistry {
                     return None;
                 }
 
-                let Some(callback) = state
+                let Some(entry) = state
                     .streams
                     .get(stream_id)
                     .filter(|entry| entry.owner.as_ref().is_none_or(|owner| owner == sender))
-                    .and_then(|entry| entry.callback.clone())
                 else {
                     tracing::warn!("⚠️ No callback registered for stream: {}", stream_id);
                     return None;
                 };
+                let Some(callback) = entry.callback.clone() else {
+                    tracing::warn!("⚠️ No callback registered for stream: {}", stream_id);
+                    return None;
+                };
+                if entry
+                    .max_chunk_bytes
+                    .is_some_and(|max| chunk.encoded_len() > max)
+                {
+                    tracing::warn!(stream_id, "data stream chunk exceeds subscription limit");
+                    return None;
+                }
 
                 let mut should_spawn = false;
                 let wait_for = {
@@ -762,12 +828,8 @@ impl DataChunkRegistry {
             };
 
             if let Some(done) = wait_for {
-                let mut done_rx = done.subscribe();
-                if done.is_finished() {
-                    continue;
-                }
                 tokio::select! {
-                    _ = done_rx.changed() => {}
+                    _ = done.wait() => {}
                     _ = self.inner.shutdown.cancelled() => return None,
                 }
             }

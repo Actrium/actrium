@@ -156,6 +156,8 @@ the same verified OCI archive digest.
 | `net.https` | Signed terminal aliases and matching host grants for exact URLs, methods, and data classes. |
 | `actor.receive` | Signed local unary routes and existing Hyper inbound ACL checks. |
 | `actor.call` | Signed dependency aliases, routes and locks, plus host grants for exact Actor identities. |
+| `actor.stream.receive` | Register a DataStream callback for a deployment-granted peer. |
+| `actor.stream.send` | Send DataChunks to deployment-granted peers from an active invocation. |
 
 The two filesystem access modes are mutually exclusive. A data grant has
 `path`, `access`, `max-bytes`, and `max-inodes` under `[hyper.oci.data]`.
@@ -173,6 +175,38 @@ For Actor RPC, add entries under `[[hyper.oci.actors]]` with `alias`, exact
 by the deploying host and must match the signed dependency lock.
 Set `allow-tell = true` to allow one-way sends on the granted routes. The OCI v1
 Guest handles RETURN unary RPC and TELL on the reliable lane.
+
+To grant DataStream access, add the corresponding required capabilities to the
+signed manifest and the deployment's `allowed-capabilities`. Bind each direction
+to a concrete Actor in the same Realm:
+
+```toml
+[[hyper.oci.streams]]
+peer = "123.example@realm.example"
+receive = true
+send = false
+```
+
+`Context::register_stream` selects the invocation caller if it has a receive
+grant, or the sole eligible receive peer otherwise. Register the stream before
+requesting data from that peer. The sender must also pass Hyper's inbound
+stream policy. With `[service_authorization]`, the policy accepts streams only
+from the selected Front type and requires its package to grant stream sending
+or attachment uploads. An OCI receive grant for a separate inference Actor
+still requires an inbound policy that accepts that Actor.
+
+Hyper delivers callbacks independently of RPC replies. A subscription can
+outlive its registering invocation. Unregister stops new chunks from joining
+the subscription. Already accepted chunks still run on the old callback while
+the Guest session remains open. If a callback times out, Hyper fails the Guest
+session and closes its subscriptions. Callbacks run without a new outbound
+invocation scope.
+
+`Context::send_data_chunk` supports reliable and latency-first stream lanes.
+Sending requires both a signed send capability and a peer-specific send grant.
+Deployments using a custom RPC egress policy cannot add OCI stream send grants
+until that policy supports stream authorization. Stream IDs, chunk sizes,
+subscriptions, and concurrent callback deliveries are bounded.
 
 An SDK host can construct a Hyper with an explicit trust provider and use
 `Node::attach_oci`, or verify once with `Hyper::verify_oci_package` and pass

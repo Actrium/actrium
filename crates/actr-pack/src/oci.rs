@@ -27,6 +27,8 @@ pub const OCI_ARM64_PLATFORM: &str = "linux/arm64";
 pub const DATA_READ_ONLY: &str = "fs.data.read-only";
 pub const DATA_READ_WRITE: &str = "fs.data.read-write";
 pub const ACTOR_RECEIVE: &str = "actor.receive";
+pub const STREAM_RECEIVE: &str = "actor.stream.receive";
+pub const STREAM_SEND: &str = "actor.stream.send";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -102,6 +104,8 @@ pub(crate) fn validate_oci_manifest(manifest: &ActorPackageManifest) -> Result<(
             DATA_READ_ONLY
                 | DATA_READ_WRITE
                 | ACTOR_RECEIVE
+                | STREAM_RECEIVE
+                | STREAM_SEND
                 | egress::ACTOR_CALL_CAPABILITY
                 | egress::HTTPS_CAPABILITY
         ) || !capabilities.insert(capability.as_str())

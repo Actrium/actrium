@@ -5,12 +5,17 @@ use std::io;
 use prost::{Enumeration, Message, Oneof};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::{ActorResult, ActrError, ActrId, ActrType, ConnectionNotReadyInfo, RpcEnvelope};
+use crate::{
+    ActorResult, ActrError, ActrId, ActrType, ConnectionNotReadyInfo, DataChunk, RpcEnvelope,
+};
 
 pub const MAJOR: u32 = 1;
 pub const MINOR: u32 = 0;
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_HOST_REQUESTS: usize = 32;
+pub const MAX_STREAMS: usize = 128;
+pub const MAX_STREAM_DELIVERIES: usize = 32;
+pub const MAX_STREAM_CHUNK_BYTES: usize = 64 * 1024;
 pub const SESSION_BYTES: usize = 16;
 pub const SOCKET_ENV: &str = "ACTR_OCI_SOCKET";
 pub const GUEST_SOCKET_PATH: &str = "/run/actr/guest.sock";
@@ -21,7 +26,7 @@ pub struct Frame {
     pub session: Vec<u8>,
     #[prost(uint64, tag = "2")]
     pub sequence: u64,
-    #[prost(oneof = "Body", tags = "3,4,5,6,7,8,9,10")]
+    #[prost(oneof = "Body", tags = "3,4,5,6,7,8,9,10,11,12,13")]
     pub body: Option<Body>,
 }
 
@@ -43,6 +48,12 @@ pub enum Body {
     Shutdown(Empty),
     #[prost(message, tag = "10")]
     ShutdownAck(Empty),
+    #[prost(message, tag = "11")]
+    StreamDelivery(StreamDelivery),
+    #[prost(message, tag = "12")]
+    StreamResult(OperationResult),
+    #[prost(message, tag = "13")]
+    StreamClosed(StreamClosed),
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -166,6 +177,35 @@ pub struct HostRequest {
     pub payload: Vec<u8>,
     #[prost(int64, tag = "8")]
     pub timeout_ms: i64,
+    #[prost(string, tag = "9")]
+    pub stream_id: String,
+    #[prost(uint64, tag = "10")]
+    pub subscription: u64,
+    #[prost(enumeration = "crate::PayloadType", tag = "11")]
+    pub payload_type: i32,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct StreamDelivery {
+    #[prost(uint64, tag = "1")]
+    pub subscription: u64,
+    #[prost(message, optional, tag = "2")]
+    pub sender: Option<ActrId>,
+    #[prost(message, optional, tag = "3")]
+    pub chunk: Option<DataChunk>,
+}
+
+/// The registry has drained all deliveries for this subscription.
+#[derive(Clone, PartialEq, Message)]
+pub struct StreamClosed {
+    #[prost(string, tag = "1")]
+    pub stream_id: String,
+    #[prost(uint64, tag = "2")]
+    pub subscription: u64,
+}
+
+pub fn valid_stream_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enumeration)]
@@ -177,6 +217,9 @@ pub enum HostOperation {
     Resolve = 3,
     Discover = 4,
     Https = 5,
+    RegisterStream = 6,
+    UnregisterStream = 7,
+    SendStream = 8,
 }
 
 #[derive(Clone, PartialEq, Message)]
