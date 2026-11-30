@@ -228,7 +228,7 @@ final class RendererProcessPool: ObservableObject {
                 code: "realm_service_stream_delivery_failed", message: "Could not deliver the Service reply: \(error.localizedDescription)"
             )
             guard let failedEvent = bindings.retireReplyForFailure(
-                failure, subscriptionId: event.subscriptionId, expectedTab: tabId
+                failure, subscriptionId: event.subscriptionId, expectedTab: tabId, replacingSequence: event.sequence
             ) else { return }
             do {
                 try await worker.connection.sendRealmServiceEvent(failedEvent, tabId: tabId.uuidString)

@@ -382,14 +382,16 @@ final class RealmServiceBindings {
     }
 
     func retireReplyForFailure(
-        _ failure: RealmServiceFailure, subscriptionId: UUID, expectedTab: UUID? = nil
+        _ failure: RealmServiceFailure, subscriptionId: UUID, expectedTab: UUID? = nil,
+        replacingSequence: UInt64? = nil
     ) -> RealmServiceEvent? {
         guard let stream = replyStreams[subscriptionId],
               expectedTab == nil || expectedTab == stream.tabId,
               failReplyStream(subscriptionId, tabId: stream.tabId) else { return nil }
-        let sequence = stream.lastSequence < UInt64.max ? stream.lastSequence + 1 : UInt64.max
+        let nextSequence = stream.lastSequence < UInt64.max ? stream.lastSequence + 1 : UInt64.max
         return RealmServiceEvent(
-            subscriptionId: subscriptionId, event: stream.key.streamId, payload: Data(), sequence: sequence, failure: failure
+            subscriptionId: subscriptionId, event: stream.key.streamId, payload: Data(),
+            sequence: replacingSequence ?? nextSequence, failure: failure
         )
     }
 

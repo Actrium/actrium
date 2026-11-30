@@ -242,6 +242,24 @@ struct RealmServiceBindingLifecycleTests {
         #expect(await replacement.replyRegistrationCount == 1)
     }
 
+    @Test func deliveryFailureUsesTheSequenceOfTheFrameItReplaces() async throws {
+        let bindings = RealmServiceBindings()
+        let binding = ControlledRealmServiceBinding()
+        let tab = UUID()
+        let request = RealmServiceEventSubscription(id: UUID(), streamId: "reply")
+        let failure = RealmServiceFailure(code: "realm_service_stream_delivery_failed", message: "Reply failed")
+        bindings.attach(binding, to: tab)
+        try await bindings.subscribe(request, tabId: tab)
+
+        let event = try #require(bindings.retireReplyForFailure(
+            failure, subscriptionId: request.id, expectedTab: tab, replacingSequence: 7
+        ))
+        #expect(event.sequence == 7)
+        #expect(event.failure?.code == failure.code)
+        await binding.waitForReplyTeardown()
+        await binding.finishReplyTeardown()
+    }
+
     @Test func cancelledReplyRegistrationStillUnregistersAfterNativeCompletion() async throws {
         let bindings = RealmServiceBindings()
         let binding = ControlledRealmServiceBinding()
