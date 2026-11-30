@@ -1,6 +1,6 @@
 # Actr Issuer
 
-初始草案。协议标识为 `actr-issuer/1`。Issuer 为DNS Realm 分配 ActrId，签发 Actr 凭据、短期 TURN 凭据和续期 token。
+初始草案。协议标识为 `actr-issuer/1`。Issuer 为 DNS Realm 分配 ActrId，签发 Actr 凭据、短期 TURN 凭据和续期 token。
 
 ## 1. 服务发现与请求
 
@@ -14,8 +14,9 @@ Authority 可在 `/.well-known/actr` 的 `services` 中公布 Issuer。参见 [A
 }
 ```
 
-接入DNS Realm 时，Host 从已验签的 Realm Profile 取 `issuer.url`，去掉末尾的 `/` 后拼接下表中的路径。请求使用 HTTPS POST，
-请求体为 `application/x-protobuf`。消息定义见 [actr.proto](../../crates/actr-protocol/proto/actr.proto)。
+接入 DNS Realm 时，Host 从已验签的 Realm Profile 取 `issuer.url`，去掉末尾的 `/` 后拼接下表中的路径。请求使用 HTTPS POST，
+请求体为 `application/x-protobuf`。消息字段、编号和编码以 [actr.proto](../../crates/actr-protocol/proto/actr.proto) 为准，
+主要消息见[第 6 节](#6-protobuf-定义)。HTTP 路径、鉴权、状态码和重试规则由本草案约定。
 
 | 路径 | 请求 | 响应 |
 | --- | --- | --- |
@@ -84,3 +85,147 @@ AFP 还须检查 Actr 当前的密钥绑定和撤销状态。撤销客户端密�
 Signaling 断开现有连接并拒绝重连，TURN 拒绝新分配并释放已有分配。成员仍在 Realm 时，可用自己的另一把有效密钥重签。
 ActrId 本身已被撤销时，Issuer 拒绝续期和重签。Issuer 在提交续期或重签前再次检查这些状态。
 AFP 之外的对端用已接受的 Profile 验签，客户端密钥撤销后，旧凭据在对端到期失效。参见 [Realm Membership 的撤销规则](realm-membership.zh.md#6-actor-credential-与-membership)。
+
+## 6. Protobuf 定义
+
+以下摘录保留仓库中 proto2 声明的字段名、类型和编号。客户端使用完整的 `actr.proto` 编解码，其中也定义了 `ServiceSpec` 与 `Acl`。
+
+### 6.1 注册、续期和重签
+
+```proto
+syntax = "proto2";
+
+package actr;
+
+import "google/protobuf/timestamp.proto";
+
+enum RegisterAuthMode {
+  REGISTER_AUTH_MODE_UNSPECIFIED = 0;
+  REGISTER_AUTH_MODE_PACKAGE = 1;
+  REGISTER_AUTH_MODE_LINKED = 2;
+  REGISTER_AUTH_MODE_OPEN_SERVICE = 3;
+}
+
+message RegisterRequest {
+  required ActrType actr_type = 1;
+  required string realm = 2;
+  optional ServiceSpec service_spec = 3;
+  optional Acl acl = 4;
+  optional string service = 5;
+  optional string ws_address = 6;
+  optional bytes manifest_raw = 10;
+  optional bytes publisher_signature = 11;
+  optional string target = 13;
+  optional RegisterAuthMode auth_mode = 14;
+  reserved 12;
+  reserved "psk_token";
+  reserved 15, 16, 17;
+  reserved "publisher_auth_signature", "publisher_auth_signed_at", "publisher_auth_nonce";
+  optional bytes signing_public_key = 18;
+  optional bytes actor_public_key = 19;
+  optional bytes actor_key_proof = 20;
+}
+
+message RegisterResponse {
+  message RegisterOk {
+    required ActrId        actr_id                          = 1;
+    required AIdCredential credential                       = 2;
+    required TurnCredential turn_credential                 = 3;
+    optional google.protobuf.Timestamp credential_expires_at = 4;
+    required uint32        signaling_heartbeat_interval_secs = 5;
+    required bytes         signing_pubkey                   = 6;
+    required uint32        signing_key_id                   = 7;
+    optional bytes         renewal_token                    = 12;
+    optional google.protobuf.Timestamp renewal_token_expires_at = 13;
+    reserved 10, 11;
+    reserved "psk", "psk_expires_at";
+  }
+  oneof result {
+    RegisterOk success = 1;
+    ErrorResponse error = 2;
+  }
+}
+
+message RenewCredentialRequest {
+  required ActrId actr_id = 1;
+  required bytes renewal_token = 2;
+  required bytes attempt_id = 3;
+}
+
+message RenewCredentialResponse {
+  oneof result {
+    RegisterResponse.RegisterOk success = 1;
+    ErrorResponse error = 2;
+  }
+}
+
+message ReissueCredentialRequest {
+  required ActrId actr_id = 1;
+  required RegisterRequest registration = 2;
+  optional bytes renewal_proof = 3;
+  required bytes attempt_id = 4;
+}
+
+message ErrorResponse {
+  required uint32 code = 1;
+  required string message = 2;
+}
+```
+
+### 6.2 Actr 身份与凭据
+
+```proto
+message ActrType {
+  required string publisher = 1;
+  required string name = 2;
+  required string version = 3;
+}
+
+message ActrId {
+  required string realm = 1;
+  required uint64 serial_number = 2;
+  reserved 3;
+  reserved "type";
+}
+
+enum MemberRole {
+  MEMBER_ROLE_UNSPECIFIED = 0;
+  MEMBER_ROLE_OWNER = 1;
+  MEMBER_ROLE_EDITOR = 2;
+  MEMBER_ROLE_VIEWER = 3;
+}
+
+message IdentityClaims {
+  required string   realm      = 1;
+  required string   actor_id   = 2;
+  required uint64   expires_at = 3;
+  required uint32   protocol_version = 4;
+  required string   issuer     = 5;
+  required string   provider   = 6;
+  required string   audience   = 7;
+  required ActrType actor_type = 8;
+  required string   member     = 9;
+  required string   client_key = 10;
+  required MemberRole role     = 11;
+  optional bool     development = 12;
+  optional bytes    actor_public_key = 13;
+}
+
+message AIdCredential {
+  required uint32 key_id    = 1;
+  required bytes  claims    = 2;
+  required bytes  signature = 3;
+}
+
+message TurnCredential {
+  required string username   = 1;
+  required string password   = 2;
+  required uint64 expires_at = 3;
+  required uint32 protocol_version = 4;
+  reserved 5;
+  reserved "realm_id";
+  required string provider   = 6;
+  required string audience   = 7;
+  required string realm      = 8;
+}
+```
