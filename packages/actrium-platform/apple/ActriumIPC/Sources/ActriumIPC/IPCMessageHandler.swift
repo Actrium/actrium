@@ -172,7 +172,7 @@ public final class IPCConnection {
         msg.updateViewport.requestID = requestId
         msg.updateViewport.isOverviewMode = isOverviewMode
 
-        try sendOneWay(msg)
+        try sendOneWay(msg, policy: .hostUpdate(.viewport(tabId)))
     }
 
     /// Send input event
@@ -180,7 +180,8 @@ public final class IPCConnection {
         var msg = Actrium_Ipc_IPCMessage()
         msg.inputEvent = event
 
-        try sendOneWay(msg)
+        let policy: IPCWritePolicy = event.type == .mouseMove ? .hostUpdate(.mouseMove(event.tabID)) : .required
+        try sendOneWay(msg, policy: policy)
     }
 
     public func sendHostEvent(name: String, userInfoJSON: String, tabId: String) throws {
@@ -194,44 +195,56 @@ public final class IPCConnection {
     func enqueueHostStreamEvent(
         name: String, tabId: String, retainedBytes: Int, terminal: Bool = false,
         encode: @escaping @Sendable () throws -> String,
+        expectedConnection: UUID? = nil, deadline: DispatchTime? = nil,
+        pending: IPCPendingStreamWrite? = nil,
         completion: @escaping @Sendable (Error?) -> Void = { _ in }
     ) throws {
         guard retainedBytes >= 0, retainedBytes < IPCFrameLimits.maxFrameBytes else { throw IPCError.frameTooLarge }
         let bytes = retainedBytes + name.utf8.count + tabId.utf8.count + 64
-        try server.enqueueSend(bytes: bytes, policy: terminal ? .terminal : .request, {
+        let isCancelled: (@Sendable () -> Bool)?
+        if let pending {
+            isCancelled = { !pending.isWaiting }
+        } else {
+            isCancelled = nil
+        }
+        try server.enqueueSend(bytes: bytes, policy: terminal ? .terminal : .stream, {
+            guard pending?.isWaiting != false else { return nil }
             var message = Actrium_Ipc_IPCMessage()
             message.hostEvent.name = name
             message.hostEvent.userInfoJson = try encode()
             message.hostEvent.tabID = tabId
             return try message.serializedData()
-        }, completion: completion)
+        }, beginSend: {
+            guard let pending, let deadline else { return true }
+            return pending.begin(before: deadline)
+        }, deadline: deadline, expectedConnection: expectedConnection,
+           isCancelled: isCancelled, completion: completion)
     }
 
-    /// Sends an ordered stream event and waits for the writer's outcome.
-    /// Admission is retried only if no bytes were written.
+    /// Sends a stream frame within one deadline that covers admission, encoding, and writing.
     public func sendHostStreamEvent(
         name: String, tabId: String, retainedBytes: Int, terminal: Bool = false,
         encode: @escaping @Sendable () throws -> String
     ) async throws {
-        let deadline = DispatchTime.now() + IPCServer.frameWriteTimeout
+        let deadline = server.streamWriteDeadline()
+        let connection = try server.connectionIdentity()
         while true {
             try Task.checkCancellation()
+            guard .now() < deadline else { throw IPCError.writeTimedOut }
+            let pending = IPCPendingStreamWrite()
             do {
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    do {
-                        try enqueueHostStreamEvent(
-                            name: name, tabId: tabId, retainedBytes: retainedBytes, terminal: terminal, encode: encode
-                        ) { error in
-                            if let error { continuation.resume(throwing: error) }
-                            else { continuation.resume() }
-                        }
-                    } catch {
-                        continuation.resume(throwing: error)
-                    }
+                try await pending.wait(until: deadline) { completion in
+                    try enqueueHostStreamEvent(
+                        name: name, tabId: tabId, retainedBytes: retainedBytes, terminal: terminal, encode: encode,
+                        expectedConnection: connection, deadline: deadline, pending: pending, completion: completion
+                    )
                 }
                 return
-            } catch IPCError.sendQueueFull where .now() < deadline {
-                try await Task.sleep(for: .milliseconds(25))
+            } catch IPCError.sendQueueFull {
+                let now = DispatchTime.now()
+                guard now < deadline else { throw IPCError.writeTimedOut }
+                let remaining = deadline.uptimeNanoseconds - now.uptimeNanoseconds
+                try await Task.sleep(nanoseconds: min(25_000_000, remaining))
             }
         }
     }
@@ -347,7 +360,7 @@ public final class IPCConnection {
                 let data = try msg.serializedData()
                 guard data.count < IPCFrameLimits.maxFrameBytes else { throw IPCError.frameTooLarge }
                 try server.enqueueSend(
-                    bytes: data.count + MemoryLayout<UInt32>.size, policy: .request,
+                    bytes: data.count + MemoryLayout<UInt32>.size, policy: .controlRequest,
                     { data }, beginSend: { .now() < deadline }
                 ) { [weak self] error in
                     guard let error else { return }
@@ -361,9 +374,9 @@ public final class IPCConnection {
         }
     }
 
-    private func sendOneWay(_ message: Actrium_Ipc_IPCMessage) throws {
+    private func sendOneWay(_ message: Actrium_Ipc_IPCMessage, policy: IPCWritePolicy = .required) throws {
         let data = try message.serializedData()
-        try server.send(data)
+        try server.send(data, policy: policy)
     }
 
     private func handleMessage(_ data: Data) {

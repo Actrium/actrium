@@ -57,6 +57,7 @@ enum IPCSocketPath {
 /// serialized by `sendLock`. Shutdown wakes I/O without recycling its descriptor.
 private final class IPCSocket: @unchecked Sendable {
     let descriptor: Int32
+    let identity = UUID()
     let writeBacklog = IPCWriteBacklog()
     private let writeTimeout: DispatchTimeInterval?
     private let stateLock = NSLock()
@@ -110,10 +111,10 @@ private final class IPCSocket: @unchecked Sendable {
         }
     }
 
-    func send(_ data: Data) throws {
+    func send(_ data: Data, deadline: DispatchTime? = nil) throws {
         try sendLock.withLock {
             guard !isStopped else { throw IPCError.notConnected }
-            let deadline = writeTimeout.map { DispatchTime.now() + $0 }
+            let deadline = deadline ?? writeTimeout.map { DispatchTime.now() + $0 }
             try sendFrame(to: descriptor, data: data, deadline: deadline)
         }
     }
@@ -122,15 +123,16 @@ private final class IPCSocket: @unchecked Sendable {
         bytes: Int, policy: IPCWritePolicy, on writer: DispatchQueue,
         prepare: @escaping @Sendable () throws -> Data?,
         beginSend: @escaping @Sendable () -> Bool = { true },
+        deadline: DispatchTime? = nil, isCancelled: (@Sendable () -> Bool)? = nil,
         completion: @escaping @Sendable (Error?) -> Void,
         onAccessibilityRefresh: @escaping @Sendable () -> Void = {}
     ) throws {
         guard !isStopped else { throw IPCError.notConnected }
         do {
-            try writeBacklog.enqueue(bytes: bytes, policy: policy, on: writer, perform: {
+            try writeBacklog.enqueue(bytes: bytes, policy: policy, on: writer, isCancelled: isCancelled, perform: {
                 do {
                     guard !self.isStopped else { throw IPCError.notConnected }
-                    if let data = try prepare(), beginSend() { try self.send(data) }
+                    if let data = try prepare(), beginSend() { try self.send(data, deadline: deadline) }
                     return nil
                 } catch is IPCWriteTimeoutBeforeFrame {
                     if policy.isRequired { self.stop() }
@@ -169,194 +171,6 @@ private final class IPCSocket: @unchecked Sendable {
             return socket
         }
         throw IPCError.connectionClosed
-    }
-}
-
-/// One marker per live tab. A discarded snapshot does not retain its payload.
-public final class AccessibilitySnapshotDelivery: @unchecked Sendable {
-    private let lock = NSLock()
-    private var needsRefresh = false
-
-    public init() {}
-
-    public func takeRefreshRequest() -> Bool {
-        lock.withLock {
-            defer { needsRefresh = false }
-            return needsRefresh
-        }
-    }
-
-    fileprivate func setNeedsRefresh(_ needed: Bool) {
-        lock.withLock { needsRefresh = needed }
-    }
-}
-
-enum IPCWritePolicy: Sendable {
-    case required
-    case terminal
-    case request
-    case accessibilitySnapshot(String, AccessibilitySnapshotDelivery?)
-
-    var isRequired: Bool {
-        if case .required = self { return true }
-        return false
-    }
-
-    var isTerminal: Bool {
-        if case .terminal = self { return true }
-        return false
-    }
-
-    var snapshotTabId: String? {
-        if case .accessibilitySnapshot(let tabId, _) = self { return tabId }
-        return nil
-    }
-}
-
-/// Serializes writes for one IPC connection without retaining unbounded Dispatch work.
-/// The lock protects queue state only. The drain never holds it during I/O.
-private final class IPCWriteBacklog: @unchecked Sendable {
-    private struct Write {
-        let bytes: Int
-        let policy: IPCWritePolicy
-        let perform: @Sendable () -> Error?
-        let completion: @Sendable (Error?) -> Void
-    }
-
-    private enum Refresh {
-        case none, pending, scheduled
-    }
-
-    // Allow two full frames and reserve another for required messages.
-    static let terminalByteLimit = 64 * 1024
-    private static let frameBytes = IPCFrameLimits.maxFrameBytes + MemoryLayout<UInt32>.size
-    private let lock = NSLock()
-    private var pending: [Write] = []
-    private var occupiedBytes = 0
-    private var occupiedFrames = 0
-    private var terminalBytes = 0
-    private var terminalFrames = 0
-    private var draining = false
-    private var refresh = Refresh.none
-
-    func enqueue(
-        bytes: Int, policy: IPCWritePolicy, on queue: DispatchQueue,
-        perform: @escaping @Sendable () -> Error?, completion: @escaping @Sendable (Error?) -> Void,
-        onAccessibilityRefresh: @escaping @Sendable () -> Void
-    ) throws {
-        let write = Write(bytes: bytes, policy: policy, perform: perform, completion: completion)
-        let startDrain = try lock.withLock {
-            guard try admit(write) else { return false }
-            if write.policy.isTerminal {
-                terminalBytes += write.bytes
-                terminalFrames += 1
-            } else {
-                occupiedBytes += write.bytes
-                occupiedFrames += 1
-            }
-            pending.append(write)
-            guard !draining else { return false }
-            draining = true
-            return true
-        }
-        if startDrain { queue.async { self.drain(onAccessibilityRefresh: onAccessibilityRefresh) } }
-    }
-
-    private func admit(_ write: Write) throws -> Bool {
-        switch write.policy {
-        case .accessibilitySnapshot(let tabId, let delivery):
-            if let previous = pending.firstIndex(where: { $0.policy.snapshotTabId == tabId }) {
-                release(pending.remove(at: previous))
-            }
-            guard hasRoom(for: write) else {
-                markDroppedSnapshot(write)
-                return false
-            }
-            delivery?.setNeedsRefresh(false)
-            return true
-        case .required:
-            while !hasRoom(for: write), let snapshot = pending.firstIndex(where: { $0.policy.snapshotTabId != nil }) {
-                let dropped = pending.remove(at: snapshot)
-                release(dropped)
-                markDroppedSnapshot(dropped)
-            }
-        case .request, .terminal:
-            break
-        }
-        guard hasRoom(for: write) else { throw IPCError.sendQueueFull }
-        return true
-    }
-
-    private func hasRoom(for write: Write) -> Bool {
-        let byteLimit: Int
-        let frameLimit: Int
-        switch write.policy {
-        case .terminal:
-            return write.bytes <= Self.terminalByteLimit - terminalBytes && terminalFrames < 32
-        case .required:
-            byteLimit = Self.frameBytes * 3
-            frameLimit = IPCFrameLimits.maxQueuedRendererFrames
-        case .request, .accessibilitySnapshot:
-            byteLimit = Self.frameBytes * 2
-            frameLimit = IPCFrameLimits.maxQueuedNonRequiredFrames
-        }
-        return write.bytes <= byteLimit - occupiedBytes && occupiedFrames < frameLimit
-    }
-
-    private func drain(onAccessibilityRefresh: () -> Void) {
-        while let write = next() {
-            let error = write.perform()
-            let shouldRefresh = lock.withLock {
-                release(write)
-                guard refresh == .pending, canRefreshSnapshot else { return false }
-                refresh = .scheduled
-                return true
-            }
-            write.completion(error)
-            if shouldRefresh { onAccessibilityRefresh() }
-        }
-    }
-
-    private var canRefreshSnapshot: Bool {
-        // Leave room for any permitted snapshot before asking the renderer to rebuild it.
-        occupiedBytes <= Self.frameBytes && occupiedFrames < IPCFrameLimits.maxQueuedNonRequiredFrames
-    }
-
-    private func markDroppedSnapshot(_ write: Write) {
-        guard case .accessibilitySnapshot(_, let delivery?) = write.policy else { return }
-        delivery.setNeedsRefresh(true)
-        if refresh == .none { refresh = .pending }
-    }
-
-    func takeAccessibilityRefresh() -> Bool {
-        lock.withLock {
-            guard refresh == .scheduled else { return false }
-            // A refill before the main actor runs defers the refresh until room returns.
-            guard canRefreshSnapshot else {
-                refresh = .pending
-                return false
-            }
-            refresh = .none
-            return true
-        }
-    }
-
-    private func next() -> Write? {
-        lock.withLock {
-            if !pending.isEmpty { return pending.removeFirst() }
-            draining = false
-            return nil
-        }
-    }
-
-    private func release(_ write: Write) {
-        if write.policy.isTerminal {
-            terminalBytes -= write.bytes
-            terminalFrames -= 1
-            return
-        }
-        occupiedBytes -= write.bytes
-        occupiedFrames -= 1
     }
 }
 
@@ -463,22 +277,31 @@ final class IPCServer {
         if let socketPath { IPCSocketPath.cleanup(socketPath) }
     }
 
-    nonisolated func send(_ data: Data) throws {
+    nonisolated func send(_ data: Data, policy: IPCWritePolicy = .required) throws {
         guard data.count < IPCFrameLimits.maxFrameBytes else { throw IPCError.frameTooLarge }
-        try enqueueSend(bytes: data.count + MemoryLayout<UInt32>.size, policy: .required, { data }) { _ in }
+        try enqueueSend(bytes: data.count + MemoryLayout<UInt32>.size, policy: policy, { data }) { _ in }
+    }
+
+    func streamWriteDeadline() -> DispatchTime { .now() + writeTimeout }
+
+    nonisolated func connectionIdentity() throws -> UUID {
+        try outgoing.connectedSocket().identity
     }
 
     nonisolated func enqueueSend(
         bytes: Int, policy: IPCWritePolicy, _ prepare: @escaping @Sendable () throws -> Data?,
         beginSend: @escaping @Sendable () -> Bool = { true },
-        completion: @escaping @Sendable (Error?) -> Void
+        deadline: DispatchTime? = nil, expectedConnection: UUID? = nil,
+        isCancelled: (@Sendable () -> Bool)? = nil, completion: @escaping @Sendable (Error?) -> Void
     ) throws {
         if policy.isTerminal, bytes > IPCWriteBacklog.terminalByteLimit {
             throw IPCError.frameTooLarge
         }
-        try outgoing.connectedSocket().enqueueSend(
+        let socket = try outgoing.connectedSocket()
+        guard expectedConnection == nil || expectedConnection == socket.identity else { throw IPCError.connectionClosed }
+        try socket.enqueueSend(
             bytes: bytes, policy: policy, on: writer, prepare: prepare,
-            beginSend: beginSend, completion: completion
+            beginSend: beginSend, deadline: deadline, isCancelled: isCancelled, completion: completion
         )
     }
 

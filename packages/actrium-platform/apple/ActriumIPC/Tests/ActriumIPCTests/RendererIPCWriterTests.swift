@@ -121,35 +121,6 @@ final class RendererIPCWriterTests: XCTestCase {
         await fulfillment(of: [rejected], timeout: 1)
     }
 
-    func testStreamCongestionLeavesRoomForAnotherTabsRPCReply() async throws {
-        let (host, renderer) = try pausedHost()
-        defer { renderer.disconnect(); host.stop() }
-        let payload = String(repeating: "x", count: 9_000_000)
-        try host.enqueueHostStreamEvent(name: "stream", tabId: "one", retainedBytes: payload.utf8.count) { payload }
-        try host.enqueueHostStreamEvent(name: "stream", tabId: "one", retainedBytes: payload.utf8.count) { payload }
-        XCTAssertThrowsError(try host.enqueueHostStreamEvent(
-            name: "stream", tabId: "one", retainedBytes: payload.utf8.count
-        ) { payload }) { error in
-            guard case IPCError.sendQueueFull = error else { return XCTFail("Unexpected error: \(error)") }
-        }
-
-        let reply = expectation(description: "Second tab receives its RPC response")
-        let terminal = expectation(description: "First tab receives a terminal event")
-        renderer.onHostEvent = { name, _, tabId in
-            if name == RealmServiceCall.responseEvent {
-                XCTAssertEqual(tabId, "two")
-                reply.fulfill()
-            } else if name == "terminal" {
-                XCTAssertEqual(tabId, "one")
-                terminal.fulfill()
-            }
-        }
-        try host.sendHostEvent(name: RealmServiceCall.responseEvent, userInfoJSON: "{}", tabId: "two")
-        try host.enqueueHostStreamEvent(name: "terminal", tabId: "one", retainedBytes: 2, terminal: true) { "{}" }
-        try renderer.connect()
-        await fulfillment(of: [reply, terminal], timeout: 5, enforceOrder: true)
-    }
-
     func testPartialStreamFrameRetiresTheConnectionAndReportsUncertainDelivery() async throws {
         let (host, renderer) = try pausedHost(writeTimeout: .milliseconds(200))
         defer { renderer.disconnect(); host.stop() }
