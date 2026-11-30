@@ -253,12 +253,39 @@ final class RendererIPCWriterTests: XCTestCase {
         await fulfillment(of: [failed, received], timeout: 3)
     }
 
-    private func pausedRenderer() throws -> (IPCConnection, IPCHelperConnection) {
+    func testPermanentlyPausedRendererTimesOutAndRetiresTheSocket() async throws {
+        let (host, renderer) = try pausedRenderer(writeTimeout: .milliseconds(200))
+        defer { renderer.disconnect(); host.stop() }
+        let disconnected = expectation(description: "The Host retires the stalled renderer socket")
+        let settled = expectation(description: "The awaited reply send finishes with a timeout")
+        host.onDisconnected = { disconnected.fulfill() }
+        let event = RealmServiceEvent(
+            subscriptionId: UUID(), event: "reply", payload: Data(count: 1024 * 1024), sequence: 1
+        )
+        let delivery = Task {
+            defer { settled.fulfill() }
+            do {
+                try await host.sendRealmServiceEvent(event, tabId: "one")
+                XCTFail("A permanently paused reader cannot receive the complete reply")
+            } catch IPCError.writeTimedOut {
+                // The renderer never starts reading.
+            } catch {
+                XCTFail("Expected a write timeout, got \(error)")
+            }
+        }
+        await fulfillment(of: [disconnected, settled], timeout: 3)
+        XCTAssertThrowsError(try host.sendHostEvent(name: "control", userInfoJSON: "{}", tabId: "one"))
+        host.stop()
+        await delivery.value
+    }
+
+    private func pausedRenderer(writeTimeout: DispatchTimeInterval = .seconds(10)) throws
+        -> (IPCConnection, IPCHelperConnection) {
         var descriptors: [Int32] = [-1, -1]
         guard Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else {
             throw IPCError.socketCreationFailed(errno)
         }
-        let host = IPCConnection(tabId: "tab", connectedSocket: descriptors[0])
+        let host = IPCConnection(tabId: "tab", connectedSocket: descriptors[0], writeTimeout: writeTimeout)
         let renderer = IPCHelperConnection(tabId: "tab", connectedSocket: descriptors[1])
         var bytes: Int32 = 128 * 1024
         guard setsockopt(descriptors[0], SOL_SOCKET, SO_SNDBUF, &bytes, socklen_t(MemoryLayout.size(ofValue: bytes))) == 0 else {

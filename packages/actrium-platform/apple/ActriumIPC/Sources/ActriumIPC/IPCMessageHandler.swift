@@ -48,10 +48,14 @@ public final class IPCConnection {
     /// Creates the Broker side of a connection over an already-connected Unix
     /// socket. This is used when the Renderer inherits the peer descriptor at
     /// launch, avoiding any filesystem IPC path.
-    public init(tabId: String, connectedSocket: Int32) {
+    public convenience init(tabId: String, connectedSocket: Int32) {
+        self.init(tabId: tabId, connectedSocket: connectedSocket, writeTimeout: IPCServer.frameWriteTimeout)
+    }
+
+    init(tabId: String, connectedSocket: Int32, writeTimeout: DispatchTimeInterval) {
         self.tabId = tabId
         self.filesystemSocketPath = nil
-        self.server = IPCServer(connectedSocket: connectedSocket)
+        self.server = IPCServer(connectedSocket: connectedSocket, writeTimeout: writeTimeout)
 
         configureServerCallbacks()
     }
