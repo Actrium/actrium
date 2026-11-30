@@ -179,6 +179,7 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
     }
 
     private struct TrustedFormActivation {
+        let actionURL: URL
         let expiresAt: ContinuousClock.Instant
     }
 
@@ -293,27 +294,38 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
         // form. form.submit() and requestSubmit() produce neither. Clicks and
         // keydowns are composed events, so they reach this listener even from
         // shadow trees — unlike submit, which does not cross the boundary.
-        // Observe in an isolated world so page scripts cannot forge the
-        // activation or the message.
+        // The activation carries the form's submission address, read from
+        // content attributes (a control named "action" shadows the IDL
+        // property), so a stale activation cannot legitimize an unrelated
+        // automatic submission. Main frame only: an iframe's activation must
+        // not vouch for a main-frame submission it has nothing to do with.
         userContentController.add(self, contentWorld: Self.linkActivationWorld, name: Self.formActivationMessage)
         userContentController.addUserScript(WKUserScript(source: """
             (() => {
                 const isSubmitControl = node =>
                     (node instanceof HTMLInputElement && (node.type === "submit" || node.type === "image")) ||
                     (node instanceof HTMLButtonElement && node.type !== "button" && node.type !== "reset");
-                const notify = () =>
-                    window.webkit.messageHandlers.actriumTrustedFormActivation.postMessage("activation");
+                const resolveURL = raw => {
+                    if (!raw) return document.URL;
+                    try { return new URL(raw, document.baseURI).href; } catch (e) { return null; }
+                };
+                const notify = url => {
+                    if (url) window.webkit.messageHandlers.actriumTrustedFormActivation.postMessage(url);
+                };
                 window.addEventListener("click", event => {
-                    if (event.isTrusted && event.composedPath().some(isSubmitControl)) notify();
+                    if (!event.isTrusted) return;
+                    const control = event.composedPath().find(isSubmitControl);
+                    if (!control || !control.form) return;
+                    const override = control.getAttribute("formaction");
+                    notify(resolveURL(override !== null ? override : control.form.getAttribute("action")));
                 }, true);
                 window.addEventListener("keydown", event => {
-                    if (event.isTrusted && event.key === "Enter"
-                        && event.composedPath().some(node => node instanceof HTMLFormElement)) {
-                        notify();
-                    }
+                    if (!event.isTrusted || event.key !== "Enter") return;
+                    const form = event.composedPath().find(node => node instanceof HTMLFormElement);
+                    if (form) notify(resolveURL(form.getAttribute("action")));
                 }, true);
             })();
-            """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Self.linkActivationWorld))
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Self.linkActivationWorld))
 
         // Inject script to observe theme color
         let script = """
@@ -967,7 +979,7 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
                     // the pending Realm load. form.submit() and
                     // requestSubmit() produce no such activation, so neither
                     // reaches this branch.
-                    if consumeTrustedFormActivation() {
+                    if consumeTrustedFormActivation(for: navigationAction) {
                         onUserInitiatedMainFrameNavigation?()
                     }
                 default:
@@ -985,10 +997,24 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
         decisionHandler(.allow)
     }
 
-    private func consumeTrustedFormActivation() -> Bool {
-        guard let activation = trustedFormActivation else { return false }
-        defer { trustedFormActivation = nil }
-        return activation.expiresAt > ContinuousClock.now
+    private func consumeTrustedFormActivation(for action: WKNavigationAction) -> Bool {
+        guard let activation = trustedFormActivation,
+              activation.expiresAt > ContinuousClock.now,
+              let requestURL = action.request.url else { return false }
+        // Only a navigation to the activated form's own submission address
+        // consumes the token, so a stale activation — say, a submit the page
+        // prevented for validation — cannot legitimize an unrelated
+        // automatic submission. A GET submission replaces the query, so
+        // match everything up to it.
+        func base(_ url: URL) -> String {
+            var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            components?.query = nil
+            components?.fragment = nil
+            return components?.url?.absoluteString ?? url.absoluteString
+        }
+        guard base(requestURL) == base(activation.actionURL) else { return false }
+        trustedFormActivation = nil
+        return true
     }
 
     private func consumeTrustedLinkActivation(for action: WKNavigationAction) -> Bool {
@@ -1848,8 +1874,8 @@ extension WebViewHolder: WKScriptMessageHandler {
                 )
             }
         } else if message.name == Self.formActivationMessage {
-            if message.body as? String == "activation" {
-                trustedFormActivation = TrustedFormActivation(expiresAt: ContinuousClock.now + .seconds(1))
+            trustedFormActivation = (message.body as? String).flatMap { URL(string: $0) }.map {
+                TrustedFormActivation(actionURL: $0, expiresAt: ContinuousClock.now + .seconds(1))
             }
         } else if message.name == "actriumThemeColor", let colorHex = message.body as? String {
             if colorHex.hasPrefix("#") {

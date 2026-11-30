@@ -424,6 +424,145 @@ final class RealmNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testPreventedSubmissionDoesNotLegitimizeAnAutomaticOne() async throws {
+        let documents = try discoveryDocuments(membership: "invite-only")
+        let profile = NavigationGate()
+        defer { profile.release() }
+        let view = BrowserViewModel(
+            realmPreferences: try makePreferences(),
+            realmTrustDirectory: realmTrustDirectory,
+            fetchRealmDocument: { url, _ in
+                if url.path == "/realm/echo" { await profile.wait() }
+                return try XCTUnwrap(documents[url.absoluteString])
+            },
+            confirmRealmMembership: { _ in false },
+            saveBrowserSession: { _, _ in }
+        )
+        view.navigateCurrentTab(to: "https://old.example/")
+        let tabId = try XCTUnwrap(view.currentTabId)
+        let holder = WebViewHolder()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 240, height: 160),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = holder.webView
+        defer { window.close() }
+        let pageReady = expectation(description: "The two-form page finished loading")
+        holder.onNavigationFinished = { _, _ in pageReady.fulfill() }
+        // Form A is prevented (SPA validation); its activation must not
+        // legitimize the automatic submission of form B to another address.
+        holder.webView.loadHTMLString("""
+            <form action="about:srcdoc" method="get" onsubmit="event.preventDefault()">
+            <input type="submit" style="position:fixed;left:0;top:0;width:240px;height:80px">
+            </form>
+            <form id="b" action="about:blank" method="get">
+            <input type="hidden" name="q" value="auto">
+            </form>
+            """, baseURL: nil)
+        await fulfillment(of: [pageReady], timeout: 15)
+        let submitted = expectation(description: "The automatic submission navigated")
+        holder.onNavigationFinished = { _, url in
+            guard url?.absoluteString == "about:blank?q=auto" else { return }
+            submitted.fulfill()
+        }
+        holder.onUserInitiatedMainFrameNavigation = {
+            XCTFail("A stale prevented activation legitimized an automatic submission")
+            view.webTabDidActivateLink(tabId)
+        }
+        view.navigateCurrentTab(to: realmURI)
+        try await waitUntil { profile.waiting }
+
+        let click = NSPoint(x: 120, y: 120)
+        let timestamp = ProcessInfo.processInfo.systemUptime
+        let mouseDown = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: click, modifierFlags: [], timestamp: timestamp,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+        ))
+        let mouseUp = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseUp, location: click, modifierFlags: [], timestamp: timestamp,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0
+        ))
+        holder.webView.mouseDown(with: mouseDown)
+        holder.webView.mouseUp(with: mouseUp)
+        _ = try await holder.webView.evaluateJavaScript("document.getElementById('b').submit()")
+        await fulfillment(of: [submitted], timeout: 5)
+        profile.release()
+
+        try await waitUntil { view.pendingRealmInvite(for: tabId) != nil }
+        XCTAssertEqual(view.pendingInviteRedeem?.uri, realmURI)
+    }
+
+    @MainActor
+    func testIframeActivationDoesNotLegitimizeAMainFrameSubmission() async throws {
+        let documents = try discoveryDocuments(membership: "invite-only")
+        let profile = NavigationGate()
+        defer { profile.release() }
+        let view = BrowserViewModel(
+            realmPreferences: try makePreferences(),
+            realmTrustDirectory: realmTrustDirectory,
+            fetchRealmDocument: { url, _ in
+                if url.path == "/realm/echo" { await profile.wait() }
+                return try XCTUnwrap(documents[url.absoluteString])
+            },
+            confirmRealmMembership: { _ in false },
+            saveBrowserSession: { _, _ in }
+        )
+        view.navigateCurrentTab(to: "https://old.example/")
+        let tabId = try XCTUnwrap(view.currentTabId)
+        let holder = WebViewHolder()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 240, height: 160),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = holder.webView
+        defer { window.close() }
+        let pageReady = expectation(description: "The iframe page finished loading")
+        holder.onNavigationFinished = { _, _ in pageReady.fulfill() }
+        // A trusted activation inside the iframe must not vouch for a
+        // scripted main-frame submission.
+        holder.webView.loadHTMLString("""
+            <iframe style="position:fixed;left:0;top:0;width:240px;height:80px;border:0"
+             srcdoc="&lt;form action='about:blank' method='get'>&lt;input type='submit' style='position:fixed;left:0;top:0;width:240px;height:80px'>&lt;/form>"></iframe>
+            <form id="b" action="about:blank" method="get">
+            <input type="hidden" name="q" value="mainframe">
+            </form>
+            """, baseURL: nil)
+        await fulfillment(of: [pageReady], timeout: 15)
+        let submitted = expectation(description: "The scripted main-frame submission navigated")
+        holder.onNavigationFinished = { _, url in
+            guard url?.absoluteString == "about:blank?q=mainframe" else { return }
+            submitted.fulfill()
+        }
+        holder.onUserInitiatedMainFrameNavigation = {
+            XCTFail("An iframe activation legitimized a main-frame submission")
+            view.webTabDidActivateLink(tabId)
+        }
+        view.navigateCurrentTab(to: realmURI)
+        try await waitUntil { profile.waiting }
+
+        let click = NSPoint(x: 120, y: 130)
+        let timestamp = ProcessInfo.processInfo.systemUptime
+        let mouseDown = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: click, modifierFlags: [], timestamp: timestamp,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+        ))
+        let mouseUp = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseUp, location: click, modifierFlags: [], timestamp: timestamp,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0
+        ))
+        holder.webView.mouseDown(with: mouseDown)
+        holder.webView.mouseUp(with: mouseUp)
+        _ = try await holder.webView.evaluateJavaScript("document.getElementById('b').requestSubmit()")
+        await fulfillment(of: [submitted], timeout: 5)
+        profile.release()
+
+        try await waitUntil { view.pendingRealmInvite(for: tabId) != nil }
+        XCTAssertEqual(view.pendingInviteRedeem?.uri, realmURI)
+    }
+
+    @MainActor
     func testScriptedRequestSubmitKeepsAPendingRealmLoad() async throws {
         let documents = try discoveryDocuments(membership: "invite-only")
         let profile = NavigationGate()
