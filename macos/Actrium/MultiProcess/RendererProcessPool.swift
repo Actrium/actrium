@@ -218,6 +218,10 @@ final class RendererProcessPool: ObservableObject {
         do {
             try await worker.connection.sendRealmServiceEvent(event, tabId: tabId.uuidString)
         } catch {
+            if event.failure != nil {
+                AppLogger.reactNative.error("Could not report Service reply failure: \(error.localizedDescription)")
+                return
+            }
             guard self.worker(for: tabId) === worker,
                   Self.rendererEpochIsCurrent(capturedEpoch: epoch, currentEpoch: rendererEpoch[tabId]),
                   bindings.failReplyStream(event.subscriptionId, tabId: tabId) else { return }

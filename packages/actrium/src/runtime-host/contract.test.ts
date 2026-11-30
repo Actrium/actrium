@@ -79,6 +79,21 @@ test('Service DataStream accepts a full file-sized chunk and rejects invalid Bas
   expect(() => parse({ ...chunk, payloadBase64: 'abc\n' })).toThrow();
 });
 
+test('Service DataStream rejects both decoded overflows that share the limit’s Base64 length', () => {
+  const send = contract.hostModules['host:service-stream'].send.schema!.parseInput!;
+  const bytes = 7 * 1024 * 1024;
+  for (const extra of [1, 2]) {
+    expect(() => {
+      send({
+        route: 'notes.Upload',
+        streamId: 'stream',
+        sequence: '1',
+        payloadBase64: Buffer.alloc(bytes + extra).toString('base64'),
+      });
+    }).toThrow('payload size');
+  }
+});
+
 describe('host:service contract', () => {
   test('call accepts a valid request and keeps the route opaque', () => {
     const parsed = call.schema?.parseInput?.({

@@ -4,12 +4,14 @@ import Foundation
 import Testing
 @testable import Actrium
 
-private actor ControlledRealmServiceBinding: RealmServiceBindingHandle {
+private actor ControlledRealmServiceBinding: RealmServiceReplyStreaming {
     let id = UUID()
     private var subscribeContinuation: CheckedContinuation<Void, Error>?
     private var subscribeGeneration: UInt64 = 0
     private var completesSubscribeImmediately = false
     private(set) var suspendCount = 0
+    private var replyTeardown: CheckedContinuation<Void, Never>?
+    private(set) var replyRegistrationCount = 0
 
     func call(_ request: RealmServiceCall) async throws -> Data {
         Data()
@@ -77,6 +79,28 @@ private actor ControlledRealmServiceBinding: RealmServiceBindingHandle {
     func cancelAttachmentUploads() async {}
 
     func stop() {}
+
+    func registerReplyStream(
+        _ streamId: String, subscriptionId: UUID,
+        deliver: @escaping @Sendable (ActrBindings.DataChunk) async -> Void,
+        fail: @escaping @Sendable (RealmServiceFailure) async -> Void
+    ) async throws {
+        replyRegistrationCount += 1
+    }
+
+    func unregisterReplyStream(_ subscriptionId: UUID) async {
+        await withCheckedContinuation { replyTeardown = $0 }
+    }
+
+    func waitForReplyTeardown() async {
+        while replyTeardown == nil { await Task.yield() }
+    }
+
+    func finishReplyTeardown() {
+        let pending = replyTeardown
+        replyTeardown = nil
+        pending?.resume()
+    }
 }
 
 private final class ControlledEventReference: RealmServiceEventReference, @unchecked Sendable {
@@ -156,6 +180,50 @@ private final class ControlledEventReference: RealmServiceEventReference, @unche
 
 @MainActor
 struct RealmServiceBindingLifecycleTests {
+    @Test func immediateReplyResubscribeWaitsForNativeTeardown() async throws {
+        let bindings = RealmServiceBindings()
+        let binding = ControlledRealmServiceBinding()
+        let tab = UUID()
+        let first = RealmServiceEventSubscription(id: UUID(), streamId: "reply")
+        let second = RealmServiceEventSubscription(id: UUID(), streamId: "reply")
+        bindings.attach(binding, to: tab)
+        try await bindings.subscribe(first, tabId: tab)
+        bindings.unsubscribe(first.id, tabId: tab)
+        await binding.waitForReplyTeardown()
+
+        let registration = Task { try await bindings.subscribe(second, tabId: tab) }
+        await Task.yield()
+        #expect(await binding.replyRegistrationCount == 1)
+        await binding.finishReplyTeardown()
+        try await registration.value
+        #expect(await binding.replyRegistrationCount == 2)
+    }
+
+    @Test func replacingTheBindingRetiresTheOldReplyWithAnExplicitError() async throws {
+        let bindings = RealmServiceBindings()
+        let original = ControlledRealmServiceBinding()
+        let replacement = ControlledRealmServiceBinding()
+        let tab = UUID()
+        let first = RealmServiceEventSubscription(id: UUID(), streamId: "reply")
+        let (events, delivery) = AsyncStream<RealmServiceEvent>.makeStream()
+        bindings.replyStreamHandler = { tabId, event in
+            #expect(tabId == tab)
+            delivery.yield(event)
+            delivery.finish()
+        }
+        bindings.attach(original, to: tab)
+        try await bindings.subscribe(first, tabId: tab)
+        #expect(try await bindings.replaceConnection(original, with: replacement, tabId: tab) { true })
+        var iterator = events.makeAsyncIterator()
+        let event = try #require(await iterator.next())
+        #expect(event.subscriptionId == first.id)
+        #expect(event.failure?.code == "realm_service_peer_changed")
+        await original.waitForReplyTeardown()
+        await original.finishReplyTeardown()
+        try await bindings.subscribe(.init(id: UUID(), streamId: "reply"), tabId: tab)
+        #expect(await replacement.replyRegistrationCount == 1)
+    }
+
     @Test func connectionReplacementPreservesSubscriptionsOnlyForTheCurrentNavigation() async throws {
         let bindings = RealmServiceBindings()
         let original = ControlledRealmServiceBinding()

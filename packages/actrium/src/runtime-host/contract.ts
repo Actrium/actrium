@@ -3,6 +3,7 @@ import { isAllowedThumbnailBase64 } from './image-asset';
 
 import {
   ATTACHMENT_UPLOAD_MAX_BYTES,
+  base64DecodedLength,
   type AttachmentUploadType,
   parseAttachmentUploadInput,
   parseAttachmentUploadType,
@@ -44,13 +45,21 @@ export type ServiceStreamInput = { streamId: string };
 type ServiceStreamPayload = ServiceStreamInput & { sequence: string; payloadBase64: string };
 export type ServiceStreamChunk = ServiceStreamPayload & { error?: string };
 export type ServiceStreamSendInput = ServiceStreamPayload & { route: string };
-const maxServiceStreamPayload = 7 * 1024 * 1024;
 
 function parseServiceStreamInput(value: unknown): ServiceStreamInput {
   const input = asObject(value, 'Service DataStream');
   const streamId = requireString(input.streamId, 'Service DataStream ID');
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(streamId)) throw new Error('Invalid Service DataStream ID.');
   return { streamId };
+}
+
+function parseServiceStreamSequence(value: unknown, allowZero: boolean): string {
+  const sequence = requireString(value, 'Service DataStream sequence');
+  if ((!allowZero && sequence === '0') ||
+      !/^(0|[1-9][0-9]{0,19})$/.test(sequence) || BigInt(sequence) > 18446744073709551615n) {
+    throw new Error('Invalid Service DataStream sequence.');
+  }
+  return sequence;
 }
 
 /**
@@ -520,15 +529,12 @@ export const contract = defineKeelContract({
             const { streamId } = parseServiceStreamInput(value);
             const input = asObject(value, 'Service DataStream send');
             const route = requireString(input.route, 'Service DataStream route');
-            const sequence = requireString(input.sequence, 'Service DataStream sequence');
-            if (!/^[1-9][0-9]{0,19}$/.test(sequence) || BigInt(sequence) > 18446744073709551615n) {
-              throw new Error('Invalid outbound Service DataStream sequence.');
-            }
-            const payloadBase64 = requireString(input.payloadBase64, 'Service DataStream payload');
-            if (!payloadBase64 || payloadBase64.length > Math.ceil(maxServiceStreamPayload / 3) * 4) {
+            const sequence = parseServiceStreamSequence(input.sequence, false);
+            const payloadBase64 = requireBase64(input.payloadBase64, 'Service DataStream payload');
+            if (!payloadBase64 || base64DecodedLength(payloadBase64) > ATTACHMENT_UPLOAD_MAX_BYTES) {
               throw new Error('Invalid outbound Service DataStream payload size.');
             }
-            return { route, streamId, sequence, payloadBase64: requireBase64(payloadBase64, 'Service DataStream payload') };
+            return { route, streamId, sequence, payloadBase64 };
           },
         },
       }),
@@ -537,10 +543,7 @@ export const contract = defineKeelContract({
           parseEvent: (value) => {
             const { streamId } = parseServiceStreamInput(value);
             const chunk = asObject(value, 'Service DataStream chunk');
-            const sequence = requireString(chunk.sequence, 'Service DataStream sequence');
-            if (!/^(0|[1-9][0-9]{0,19})$/.test(sequence) || BigInt(sequence) > 18446744073709551615n) {
-              throw new Error('Invalid Service DataStream sequence.');
-            }
+            const sequence = parseServiceStreamSequence(chunk.sequence, true);
             const payloadBase64 = requireBase64(chunk.payloadBase64, 'Service DataStream payload');
             const error = chunk.error === undefined
               ? undefined

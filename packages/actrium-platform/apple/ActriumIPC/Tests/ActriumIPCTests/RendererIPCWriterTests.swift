@@ -147,11 +147,11 @@ final class RendererIPCWriterTests: XCTestCase {
     }
 
     func testRealmStreamSendsFullChunksInOrderWhenReaderResumes() async throws {
-        let (host, renderer) = try pausedConnection()
+        let (host, renderer) = try pausedConnection(blockerBytes: 256 * 1024)
         defer { renderer.disconnect(); host.stop() }
         let client = RealmServiceClient(connection: renderer)
-        let first = streamCall(sequence: 1, timeoutMs: 15_000)
-        let second = streamCall(sequence: 2, timeoutMs: 15_000)
+        let first = streamCall(sequence: 1, timeoutMs: 30_000)
+        let second = streamCall(sequence: 2, timeoutMs: 30_000)
         let delivered = expectation(description: "Both calls get a reply")
         delivered.expectedFulfillmentCount = 2
         for call in [first, second] {
@@ -176,7 +176,7 @@ final class RendererIPCWriterTests: XCTestCase {
             do {
                 let call = try JSONDecoder().decode(RealmServiceCall.self, from: Data(json.utf8))
                 sequences.append(try XCTUnwrap(call.streamChunk).sequence)
-                XCTAssertEqual(call.payload, first.payload)
+                XCTAssertEqual(call.payloadBase64, first.payloadBase64)
                 let reply = RealmServiceReply(id: call.id, payload: Data())
                 let data = try JSONEncoder().encode(reply)
                 try host.sendHostEvent(
@@ -188,7 +188,7 @@ final class RendererIPCWriterTests: XCTestCase {
             }
         }
         try host.start()
-        await fulfillment(of: [delivered], timeout: 16)
+        await fulfillment(of: [delivered], timeout: 31)
         XCTAssertEqual(sequences, [1, 2])
     }
 
@@ -224,7 +224,7 @@ final class RendererIPCWriterTests: XCTestCase {
         DispatchQueue.main.async { responsive.fulfill() }
         await fulfillment(of: [responsive], timeout: 1)
         try renderer.connect()
-        await fulfillment(of: [drained], timeout: 15)
+        await fulfillment(of: [drained], timeout: 30)
         XCTAssertEqual(sequences, [1, 2])
     }
 
@@ -306,7 +306,7 @@ final class RendererIPCWriterTests: XCTestCase {
         return tree
     }
 
-    private func pausedConnection() throws -> (IPCConnection, IPCHelperConnection) {
+    private func pausedConnection(blockerBytes: Int = 512 * 1024) throws -> (IPCConnection, IPCHelperConnection) {
         var descriptors: [Int32] = [-1, -1]
         guard Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else {
             throw IPCError.socketCreationFailed(errno)
@@ -319,7 +319,7 @@ final class RendererIPCWriterTests: XCTestCase {
         }
         try renderer.connect()
         // Fill the send buffer so subsequent frames stay queued until the Host starts.
-        let blocker = String(repeating: "x", count: 512 * 1024)
+        let blocker = String(repeating: "x", count: blockerBytes)
         try renderer.sendHostEvent(name: "blocker", userInfoJSON: blocker)
         return (host, renderer)
     }

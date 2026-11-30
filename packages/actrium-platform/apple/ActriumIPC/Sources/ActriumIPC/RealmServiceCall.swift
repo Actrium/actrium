@@ -7,9 +7,14 @@ public struct RealmServiceCall: Codable, Sendable {
 
     public let id: UUID
     public let route: String
-    public let payload: Data
+    public let payloadBase64: String
     public let timeoutMs: Int
     public let streamChunk: StreamChunk?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, route, timeoutMs, streamChunk
+        case payloadBase64 = "payload"
+    }
 
     public struct StreamChunk: Codable, Sendable {
         public let id: String
@@ -22,9 +27,15 @@ public struct RealmServiceCall: Codable, Sendable {
     }
 
     public init(id: UUID, route: String, payload: Data, timeoutMs: Int, streamChunk: StreamChunk? = nil) {
+        self.init(
+            id: id, route: route, payloadBase64: payload.base64EncodedString(), timeoutMs: timeoutMs, streamChunk: streamChunk
+        )
+    }
+
+    public init(id: UUID, route: String, payloadBase64: String, timeoutMs: Int, streamChunk: StreamChunk? = nil) {
         self.id = id
         self.route = route
-        self.payload = payload
+        self.payloadBase64 = payloadBase64
         self.timeoutMs = timeoutMs
         self.streamChunk = streamChunk
     }

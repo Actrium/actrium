@@ -93,7 +93,7 @@ public final class RealmServiceClient {
     }
 
     private static func retainedBytes(_ call: RealmServiceCall) -> Int {
-        MemoryLayout<RealmServiceCall>.stride + call.route.utf8.count + call.payload.count
+        MemoryLayout<RealmServiceCall>.stride + call.route.utf8.count + call.payloadBase64.utf8.count
             + (call.streamChunk?.id.utf8.count ?? 0)
     }
 

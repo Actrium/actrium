@@ -89,13 +89,14 @@ final class RealmService: RCTEventEmitter {
     ) {
         let maxBase64Bytes = (RealmServiceCall.maxStreamChunkBytes + 2) / 3 * 4
         guard let sequence = UInt64(sequence), sequence > 0,
-              payloadBase64.utf8.count <= maxBase64Bytes,
-              let payload = Data(base64Encoded: payloadBase64) else {
+              !payloadBase64.isEmpty, payloadBase64.utf8.count <= maxBase64Bytes else {
             reject("invalid_service_stream_chunk", "Invalid Service DataStream send arguments.", nil)
             return
         }
         let chunk = RealmServiceCall.StreamChunk(id: streamId, sequence: sequence)
-        let call = RealmServiceCall(id: UUID(), route: route, payload: payload, timeoutMs: 10_000, streamChunk: chunk)
+        let call = RealmServiceCall(
+            id: UUID(), route: route, payloadBase64: payloadBase64, timeoutMs: 10_000, streamChunk: chunk
+        )
         submit(tabId, call: call, resolve: { _ in resolve(nil) }, reject: reject)
     }
 

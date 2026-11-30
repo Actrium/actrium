@@ -885,6 +885,9 @@ impl PeerTransport {
         progress: &DeliveryProgressCell,
     ) -> NetworkResult<()> {
         // Inbound Relay connections can be live before the destination pool adopts them.
+        // Actrium admits the request for this verified channel generation. A
+        // rekey or reconnect creates a different authorization context, so a
+        // deferred reply must fail rather than switch to an ordinary route.
         let dest = Dest::Peer(channel.peer_actor_id.clone());
         let unavailable = || {
             NetworkError::SecureChannelNotReady(
