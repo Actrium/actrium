@@ -713,7 +713,7 @@ final class RealmNavigationTests: XCTestCase {
         // the automatic submission of form B to the same address must not
         // consume it.
         holder.webView.loadHTMLString("""
-            <form action="about:blank" method="get" onsubmit="event.preventDefault()">
+            <form action="about:blank" method="get" onsubmit="event.preventDefault(); setTimeout(() => window.__prevented = true, 0)">
             <input type="submit" style="position:fixed;left:0;top:0;width:240px;height:80px">
             </form>
             <form id="b" action="about:blank" method="get">
@@ -745,6 +745,164 @@ final class RealmNavigationTests: XCTestCase {
         ))
         holder.webView.mouseDown(with: mouseDown)
         holder.webView.mouseUp(with: mouseUp)
+        // Wait until the page observed the prevented submission. The
+        // retraction timer was queued ahead of the page's flag timer (the
+        // capture listener runs first), and the retraction message precedes
+        // this poll's response on the script message channel, so the token
+        // is already gone before form B submits.
+        try await waitForPreventedSubmission(in: holder)
+        _ = try await holder.webView.evaluateJavaScript("document.getElementById('b').submit()")
+        await fulfillment(of: [submitted], timeout: 5)
+        profile.release()
+
+        try await waitUntil { view.pendingRealmInvite(for: tabId) != nil }
+        XCTAssertEqual(view.pendingInviteRedeem?.uri, realmURI)
+    }
+
+    @MainActor
+    func testReturnOnANonSubmittingControlDoesNotVouchForAnAutomaticSubmission() async throws {
+        let documents = try discoveryDocuments(membership: "invite-only")
+        let profile = NavigationGate()
+        defer { profile.release() }
+        let view = BrowserViewModel(
+            realmPreferences: try makePreferences(),
+            realmTrustDirectory: realmTrustDirectory,
+            fetchRealmDocument: { url, _ in
+                if url.path == "/realm/echo" { await profile.wait() }
+                return try XCTUnwrap(documents[url.absoluteString])
+            },
+            confirmRealmMembership: { _ in false },
+            saveBrowserSession: { _, _ in }
+        )
+        view.navigateCurrentTab(to: "https://old.example/")
+        let tabId = try XCTUnwrap(view.currentTabId)
+        let holder = WebViewHolder()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 240, height: 160),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = holder.webView
+        defer { window.close() }
+        let pageReady = expectation(description: "The form page finished loading")
+        holder.onNavigationFinished = { _, _ in pageReady.fulfill() }
+        // Return on a plain button submits nothing — only text-entry fields
+        // submit implicitly — so it must not vouch for the automatic
+        // submission of form B to the same address that follows.
+        holder.webView.loadHTMLString("""
+            <form action="about:blank" method="get">
+            <input type="button" value="plain" autofocus>
+            </form>
+            <form id="b" action="about:blank" method="get">
+            <input type="hidden" name="q" value="auto">
+            </form>
+            """, baseURL: nil)
+        await fulfillment(of: [pageReady], timeout: 15)
+        let submitted = expectation(description: "The automatic submission navigated")
+        holder.onNavigationFinished = { _, url in
+            guard url?.absoluteString == "about:blank?q=auto" else { return }
+            submitted.fulfill()
+        }
+        holder.onUserInitiatedMainFrameNavigation = {
+            XCTFail("A keystroke on a plain button vouched for an automatic submission")
+            view.webTabDidActivateLink(tabId)
+        }
+        view.navigateCurrentTab(to: realmURI)
+        try await waitUntil { profile.waiting }
+
+        let timestamp = ProcessInfo.processInfo.systemUptime
+        let keyDown = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: timestamp,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r",
+            isARepeat: false, keyCode: 36
+        ))
+        let keyUp = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyUp, location: .zero, modifierFlags: [], timestamp: timestamp,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r",
+            isARepeat: false, keyCode: 36
+        ))
+        holder.webView.keyDown(with: keyDown)
+        holder.webView.keyUp(with: keyUp)
+        _ = try await holder.webView.evaluateJavaScript("document.getElementById('b').submit()")
+        await fulfillment(of: [submitted], timeout: 5)
+        profile.release()
+
+        try await waitUntil { view.pendingRealmInvite(for: tabId) != nil }
+        XCTAssertEqual(view.pendingInviteRedeem?.uri, realmURI)
+    }
+
+    @MainActor
+    func testAPropagationStoppedPreventedSubmissionRetractsItsActivation() async throws {
+        let documents = try discoveryDocuments(membership: "invite-only")
+        let profile = NavigationGate()
+        defer { profile.release() }
+        let view = BrowserViewModel(
+            realmPreferences: try makePreferences(),
+            realmTrustDirectory: realmTrustDirectory,
+            fetchRealmDocument: { url, _ in
+                if url.path == "/realm/echo" { await profile.wait() }
+                return try XCTUnwrap(documents[url.absoluteString])
+            },
+            confirmRealmMembership: { _ in false },
+            saveBrowserSession: { _, _ in }
+        )
+        view.navigateCurrentTab(to: "https://old.example/")
+        let tabId = try XCTUnwrap(view.currentTabId)
+        let holder = WebViewHolder()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 240, height: 160),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = holder.webView
+        defer { window.close() }
+        let pageReady = expectation(description: "The two-form page finished loading")
+        holder.onNavigationFinished = { _, _ in pageReady.fulfill() }
+        // stopPropagation keeps the prevented submit event from bubbling to
+        // window, but the retraction reads defaultPrevented after dispatch
+        // completes, so the activation is still withdrawn and form B's
+        // automatic submission to the same address must not consume it.
+        holder.webView.loadHTMLString("""
+            <form action="about:blank" method="get" onsubmit="event.preventDefault(); event.stopPropagation(); setTimeout(() => window.__prevented = true, 0)">
+            <input type="submit" style="position:fixed;left:0;top:0;width:240px;height:80px">
+            </form>
+            <form id="b" action="about:blank" method="get">
+            <input type="hidden" name="q" value="auto">
+            </form>
+            """, baseURL: nil)
+        await fulfillment(of: [pageReady], timeout: 15)
+        let submitted = expectation(description: "The automatic submission navigated")
+        holder.onNavigationFinished = { _, url in
+            guard url?.absoluteString == "about:blank?q=auto" else { return }
+            submitted.fulfill()
+        }
+        holder.onUserInitiatedMainFrameNavigation = {
+            XCTFail("A retracted activation legitimized an automatic submission")
+            view.webTabDidActivateLink(tabId)
+        }
+        view.navigateCurrentTab(to: realmURI)
+        try await waitUntil { profile.waiting }
+
+        let click = NSPoint(x: 120, y: 120)
+        let timestamp = ProcessInfo.processInfo.systemUptime
+        let mouseDown = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: click, modifierFlags: [], timestamp: timestamp,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+        ))
+        let mouseUp = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseUp, location: click, modifierFlags: [], timestamp: timestamp,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0
+        ))
+        holder.webView.mouseDown(with: mouseDown)
+        holder.webView.mouseUp(with: mouseUp)
+        // Wait until the page observed the prevented submission. The
+        // retraction timer was queued ahead of the page's flag timer (the
+        // capture listener runs first), and the retraction message precedes
+        // this poll's response on the script message channel, so the token
+        // is already gone before form B submits.
+        try await waitForPreventedSubmission(in: holder)
         _ = try await holder.webView.evaluateJavaScript("document.getElementById('b').submit()")
         await fulfillment(of: [submitted], timeout: 5)
         profile.release()
@@ -1584,6 +1742,17 @@ final class RealmNavigationTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         _ = try XCTUnwrap(condition() ? true : nil, "Timed out waiting for \(label)")
+    }
+
+    @MainActor
+    private func waitForPreventedSubmission(in holder: WebViewHolder) async throws {
+        let deadline = ContinuousClock.now + .seconds(3)
+        var prevented = false
+        while !prevented && ContinuousClock.now < deadline {
+            prevented = (try? await holder.webView.evaluateJavaScript("window.__prevented === true")) as? Bool ?? false
+            if !prevented { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        _ = try XCTUnwrap(prevented ? true : nil, "Timed out waiting for the prevented submission")
     }
 
     private func makePreferences() throws -> UserDefaults {

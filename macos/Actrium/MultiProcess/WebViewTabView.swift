@@ -291,16 +291,18 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
 
         // A real form submission is always preceded by a trusted activation:
         // a click on a submit control (mouse, or Space activating the focused
-        // button, which synthesizes a trusted click), or Return inside the
-        // form — except in multiline fields, where Return inserts a newline
-        // and never submits. form.submit() and requestSubmit() produce
-        // neither. Clicks and keydowns are composed events, so they reach
-        // this listener even from open shadow trees — unlike submit, which
-        // does not cross the boundary. The activation carries the form's
-        // submission address, read from content attributes (a control named
-        // "action" shadows the IDL property), so a stale activation cannot
-        // legitimize an unrelated automatic submission — which is also what
-        // makes observing every frame safe: an iframe's activation names the
+        // button, which synthesizes a trusted click), or Return inside a
+        // text-entry field, the only target where Enter submits implicitly —
+        // in a textarea it inserts a newline, and on a select, a plain
+        // button, a link, or a checkbox it submits nothing.
+        // form.submit() and requestSubmit() produce neither. Clicks and
+        // keydowns are composed events, so they reach this listener even
+        // from open shadow trees — unlike submit, which does not cross the
+        // boundary. The activation carries the form's submission address,
+        // read from content attributes (a control named "action" shadows
+        // the IDL property), so a stale activation cannot legitimize an
+        // unrelated automatic submission — which is also what makes
+        // observing every frame safe: an iframe's activation names the
         // iframe form's own address, and an iframe form with target="_top"
         // navigates the main frame to exactly that address.
         userContentController.add(self, contentWorld: Self.linkActivationWorld, name: Self.formActivationMessage)
@@ -310,8 +312,9 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
                 const isSubmitControl = node =>
                     (node instanceof HTMLInputElement && (node.type === "submit" || node.type === "image")) ||
                     (node instanceof HTMLButtonElement && node.type !== "button" && node.type !== "reset");
-                const isMultilineInput = node =>
-                    node instanceof HTMLTextAreaElement || (node instanceof HTMLElement && node.isContentEditable);
+                const isTextEntry = node =>
+                    node instanceof HTMLInputElement &&
+                    ["text", "search", "tel", "url", "email", "password", "number"].includes(node.type);
                 const resolveURL = raw => {
                     if (!raw) return document.URL;
                     try { return new URL(raw, document.baseURI).href; } catch (e) { return null; }
@@ -332,25 +335,30 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
                 window.addEventListener("keydown", event => {
                     if (!event.isTrusted || event.key !== "Enter") return;
                     const path = event.composedPath();
-                    if (isMultilineInput(path[0])) return;
+                    if (!isTextEntry(path[0])) return;
                     const form = path.find(node => node instanceof HTMLFormElement);
                     if (form) notify(submissionURL(form, null));
                 }, true);
                 // A submission the page cancels for validation or async
                 // handling never navigates, so its activation would linger
                 // and could vouch for an unrelated automatic submission to
-                // the same address. This bubble-phase listener runs after
-                // every page handler, so defaultPrevented is final here;
-                // retract the activation. Shadow-tree submissions never
-                // reach this listener (submit is not composed), so a
-                // prevented shadow form still leaves its activation to
-                // expire.
+                // the same address. Capture the event before any page
+                // handler can stop its propagation, and check
+                // defaultPrevented from a task: microtasks run between
+                // listeners, long before the page's own handlers have set
+                // the flag, while a task runs after the whole dispatch.
+                // Shadow-tree submissions never reach this listener
+                // (submit is not composed), so a prevented shadow form
+                // still leaves its activation to expire.
                 window.addEventListener("submit", event => {
-                    if (!event.isTrusted || !event.defaultPrevented) return;
-                    if (!(event.target instanceof HTMLFormElement)) return;
-                    const url = submissionURL(event.target, event.submitter);
-                    if (url) window.webkit.messageHandlers.actriumFormActivationRevoked.postMessage(url);
-                });
+                    if (!event.isTrusted) return;
+                    setTimeout(() => {
+                        if (!event.defaultPrevented) return;
+                        if (!(event.target instanceof HTMLFormElement)) return;
+                        const url = submissionURL(event.target, event.submitter);
+                        if (url) window.webkit.messageHandlers.actriumFormActivationRevoked.postMessage(url);
+                    }, 0);
+                }, true);
             })();
             """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Self.linkActivationWorld))
 
