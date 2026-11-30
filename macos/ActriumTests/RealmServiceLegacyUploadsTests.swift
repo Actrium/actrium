@@ -40,6 +40,15 @@ struct RealmServiceLegacyUploadsTests {
         #expect(uploads.peer(for: "upload-id") == nil)
     }
 
+    @Test func expiresIdlePinsWithoutBreakingAnActiveUpload() throws {
+        var uploads = RealmServiceLegacyUploads<String>()
+        let started = ContinuousClock.now
+        try uploads.register(ack("upload-id"), peer: "service-A", now: started)
+        #expect(uploads.peer(for: "upload-id", now: started + .seconds(299)) == "service-A")
+        #expect(uploads.peer(for: "upload-id", now: started + .seconds(598)) == "service-A")
+        #expect(uploads.peer(for: "upload-id", now: started + .seconds(898)) == nil)
+    }
+
     private func ack(_ id: String) throws -> Data {
         var stream = ResponsesUploadRouting_UploadStream()
         stream.streamID = id

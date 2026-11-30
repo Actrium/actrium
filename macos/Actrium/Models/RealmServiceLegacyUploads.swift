@@ -26,21 +26,22 @@ nonisolated struct RealmServiceLegacyUploads<Peer> {
 
     mutating func finishBegin() { beginning -= 1 }
 
-    mutating func register(_ ack: Data, peer: Peer) throws {
+    mutating func register(_ ack: Data, peer: Peer, now: ContinuousClock.Instant = .now) throws {
         let response = try ResponsesUploadRouting_BeginResult(serializedBytes: ack)
         guard case .stream(let stream) = response.outcome else { return }
         guard RealmServiceEventSubscription.isValidStreamID(stream.streamID), pins[stream.streamID] == nil else {
             throw RealmServiceError(message: "The Service returned an invalid or already active upload stream ID.")
         }
-        pins[stream.streamID] = Pin(peer: peer, expiration: .now + .seconds(300))
+        pins[stream.streamID] = Pin(peer: peer, expiration: now + .seconds(300))
     }
 
-    mutating func peer(for streamId: String) -> Peer? {
+    mutating func peer(for streamId: String, now: ContinuousClock.Instant = .now) -> Peer? {
         guard let pin = pins[streamId] else { return nil }
-        guard pin.expiration > .now else {
+        guard pin.expiration > now else {
             pins.removeValue(forKey: streamId)
             return nil
         }
+        pins[streamId] = Pin(peer: pin.peer, expiration: now + .seconds(300))
         return pin.peer
     }
 
