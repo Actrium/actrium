@@ -279,6 +279,43 @@ final class RendererIPCWriterTests: XCTestCase {
         await delivery.value
     }
 
+    func testOneTabCannotExhaustRealmServicePendingCallsForAnotherTab() async throws {
+        let (host, renderer) = try pausedRenderer()
+        defer { renderer.disconnect(); host.stop() }
+        try renderer.connect()
+        let client = RealmServiceClient(connection: renderer)
+        renderer.onHostEvent = { _, json, tabId in client.receive(json: json, tabId: tabId) }
+        let admitted = expectation(description: "Second tab receives an independent RPC result")
+        host.onHostEvent = { name, json, tabId in
+            guard name == RealmServiceCall.requestEvent, tabId == "two" else { return }
+            do {
+                let request = try JSONDecoder().decode(RealmServiceCall.self, from: Data(json.utf8))
+                let reply = RealmServiceReply(id: request.id, payload: Data())
+                try host.sendHostEvent(
+                    name: RealmServiceCall.responseEvent,
+                    userInfoJSON: String(decoding: JSONEncoder().encode(reply), as: UTF8.self),
+                    tabId: tabId
+                )
+            } catch {
+                XCTFail("Could not send the second tab's reply: \(error)")
+            }
+        }
+        for _ in 0..<32 {
+            client.send(RealmServiceCall(id: UUID(), route: "echo", payload: Data(), timeoutMs: 10_000), tabId: "one") { _ in }
+        }
+        let rejected = expectation(description: "The first tab hits its own limit")
+        client.send(RealmServiceCall(id: UUID(), route: "echo", payload: Data(), timeoutMs: 10_000), tabId: "one") {
+            XCTAssertEqual($0.failure?.code, "realm_service_busy")
+            rejected.fulfill()
+        }
+        client.send(RealmServiceCall(id: UUID(), route: "echo", payload: Data(), timeoutMs: 10_000), tabId: "two") {
+            XCTAssertEqual($0.payload, Data())
+            admitted.fulfill()
+        }
+        await fulfillment(of: [rejected, admitted], timeout: 3)
+        client.close(tabId: "one")
+    }
+
     private func pausedRenderer(writeTimeout: DispatchTimeInterval = .seconds(10)) throws
         -> (IPCConnection, IPCHelperConnection) {
         var descriptors: [Int32] = [-1, -1]

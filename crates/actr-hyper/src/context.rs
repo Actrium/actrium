@@ -6,7 +6,6 @@ use crate::inbound::{DataChunkRegistry, MediaFrameRegistry};
 use crate::lifecycle::session_state::{SessionPhase, SessionState};
 use crate::outbound::Gate;
 use crate::service_lookup::{SERVICE_CANDIDATE_COUNT, select_service};
-use crate::transport::VerifiedPeerContext;
 use crate::wire::webrtc::SignalingClient;
 #[cfg(feature = "opentelemetry")]
 use crate::wire::webrtc::trace::inject_span_context_to_rpc;
@@ -43,7 +42,6 @@ pub struct RuntimeContext {
     self_id: ActrId,
     caller_id: Option<ActrId>,
     request_id: String,
-    reply_stream_channel: Option<Arc<VerifiedPeerContext>>,
     inproc_gate: Gate,          // Shell/Local calls - immediately available
     outproc_gate: Option<Gate>, // Remote Actor calls - lazily initialized
     data_chunk_registry: Arc<DataChunkRegistry>, // DataChunk callback registry
@@ -182,7 +180,6 @@ impl RuntimeContext {
             self_id,
             caller_id,
             request_id,
-            reply_stream_channel: None,
             inproc_gate,
             outproc_gate,
             data_chunk_registry,
@@ -207,14 +204,6 @@ impl RuntimeContext {
     /// the absolute deadline.
     pub(crate) fn with_scope(mut self, scope: Arc<crate::request_scope::RequestScope>) -> Self {
         self.scope = Some(scope);
-        self
-    }
-
-    pub(crate) fn with_reply_stream_channel(
-        mut self,
-        channel: Option<Arc<VerifiedPeerContext>>,
-    ) -> Self {
-        self.reply_stream_channel = channel;
         self
     }
 
@@ -1168,31 +1157,6 @@ impl Context for RuntimeContext {
             chunk.sequence,
             payload.len()
         );
-
-        // Host-signed attachment results use their own session route.
-        if let Some(channel) = &self.reply_stream_channel
-            && matches!(target, Dest::Peer(peer) if peer == &channel.peer_actor_id)
-            && !chunk
-                .metadata
-                .iter()
-                .any(|entry| entry.key == crate::actrium::metadata::SESSION_ID)
-        {
-            let Gate::Peer(gate) = gate else {
-                return Err(ActrError::Internal(
-                    "Verified stream replies require a peer gate".into(),
-                ));
-            };
-            return gate
-                .send_verified_reply_chunk_until(
-                    channel,
-                    payload_type,
-                    stream_id,
-                    Bytes::from(payload),
-                    deadline,
-                    &operation_id,
-                )
-                .await;
-        }
 
         gate.send_data_chunk(
             target_id,

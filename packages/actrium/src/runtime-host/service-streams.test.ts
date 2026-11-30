@@ -42,7 +42,7 @@ test('unregisters a native subscription that resolves after the bridge closes', 
 
 test('delivers a native stream failure to its subscribers and retires that registration', async () => {
   const listeners = new Set<(event: unknown) => void>();
-  const seen: (string | undefined)[] = [];
+  const seen: { error?: string; errorCode?: string }[] = [];
   const released: string[] = [];
   let attempt = 0;
   let stopWatching = 0;
@@ -53,14 +53,17 @@ test('delivers a native stream failure to its subscribers and retires that regis
     listeners.add(handler);
     return () => { listeners.delete(handler); };
   });
-  streams.subscribe(({ error }) => seen.push(error));
-  streams.subscribe(({ error }) => seen.push(error));
+  streams.subscribe(({ error, errorCode }) => seen.push({ error, errorCode }));
+  streams.subscribe(({ error, errorCode }) => seen.push({ error, errorCode }));
   await streams.register('reply', () => () => { stopWatching += 1; });
   const event = { tabId: 'one', streamId: 'reply', subscriptionId: '1', sequence: '2', payloadBase64: '' };
-  for (const listener of listeners) listener({ ...event, error: 'IPC queue full' });
+  for (const listener of listeners) {
+    listener({ ...event, error: 'IPC queue full', errorCode: 'realm_service_stream_delivery_failed' });
+  }
   await Promise.resolve();
   for (const listener of listeners) listener(event);
-  expect(seen).toEqual(['IPC queue full', 'IPC queue full']);
+  const failure = { error: 'IPC queue full', errorCode: 'realm_service_stream_delivery_failed' };
+  expect(seen).toEqual([failure, failure]);
   expect(stopWatching).toBe(1);
   expect(released).toEqual([]);
   await expect(streams.register('reply')).resolves.toBeUndefined();

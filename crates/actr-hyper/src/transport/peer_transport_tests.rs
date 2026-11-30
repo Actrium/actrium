@@ -56,7 +56,6 @@ async fn test_has_dest() {
 struct CountingWire {
     conn_type: ConnType,
     identity: Option<WireIdentity>,
-    verified: Option<Arc<VerifiedPeerContext>>,
     lifecycle: Option<WebRtcTransportLifecycle>,
     close_count: Arc<AtomicUsize>,
     close_notify: Notify,
@@ -154,7 +153,6 @@ impl CountingWire {
         Self {
             conn_type,
             identity,
-            verified: None,
             lifecycle: None,
             close_count: Arc::new(AtomicUsize::new(0)),
             close_notify: Notify::new(),
@@ -204,10 +202,6 @@ impl WireHandle for CountingWire {
 
     fn identity(&self) -> Option<WireIdentity> {
         self.identity.clone()
-    }
-
-    fn verified_peer_context(&self) -> Option<Arc<VerifiedPeerContext>> {
-        self.verified.clone()
     }
 
     fn webrtc_transport_lifecycle(&self) -> Option<WebRtcTransportLifecycle> {
@@ -336,73 +330,6 @@ impl WireBuilder for ExistingConnectionFactory {
         self.existing_calls.fetch_add(1, Ordering::AcqRel);
         Ok(vec![self.wire.clone()])
     }
-}
-
-#[tokio::test]
-async fn verified_reply_cannot_cross_a_rekeyed_channel() {
-    let admitted = VerifiedPeerContext {
-        local_actor_id: ActrId {
-            serial_number: 1,
-            ..ActrId::default()
-        },
-        peer_actor_id: ActrId {
-            serial_number: 2,
-            ..ActrId::default()
-        },
-        peer_actor_type: actr_protocol::ActrType::default(),
-        peer_member: "member".into(),
-        peer_client_key: "client".into(),
-        peer_role: "front".into(),
-        peer_actor_public_key: vec![7; 32],
-        channel_id: "channel-1".into(),
-        channel_generation: 1,
-        transcript_digest: vec![8; 32],
-        local_runtime_instance_id: "runtime-local".into(),
-        peer_runtime_instance_id: "runtime-peer".into(),
-        peer_credential_expires_at_epoch_secs: 4_000_000_000,
-        current_policy_binding: vec![9; 32],
-        current_state_binding: vec![10; 32],
-    };
-    let rekeyed = VerifiedPeerContext {
-        channel_generation: 2,
-        transcript_digest: vec![11; 32],
-        ..admitted.clone()
-    };
-    let mut wire = CountingWire::new(ConnType::WebSocket, None);
-    wire.verified = Some(Arc::new(rekeyed.clone()));
-    let factory = Arc::new(ExistingConnectionFactory {
-        normal_calls: AtomicUsize::new(0),
-        existing_calls: AtomicUsize::new(0),
-        wire: Arc::new(wire),
-    });
-    let manager = PeerTransport::new(admitted.local_actor_id.clone(), factory.clone());
-    let progress = crate::transport::new_delivery_progress_cell();
-    let attempted = manager
-        .send_verified_reply_chunk(
-            &admitted,
-            PayloadType::StreamReliable,
-            bytes::Bytes::from_static(b"old reply"),
-            &progress,
-        )
-        .await;
-    assert!(matches!(
-        attempted,
-        Err(NetworkError::SecureChannelNotReady(_))
-    ));
-    assert_eq!(
-        crate::transport::observed_delivery_progress(&progress),
-        None
-    );
-    manager
-        .send_verified_reply_chunk(
-            &rekeyed,
-            PayloadType::StreamReliable,
-            bytes::Bytes::from_static(b"current reply"),
-            &progress,
-        )
-        .await
-        .unwrap();
-    assert_eq!(factory.normal_calls.load(Ordering::Acquire), 0);
 }
 
 struct FailingExistingConnectionFactory;

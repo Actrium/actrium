@@ -507,7 +507,7 @@ async fn attach_and_session_signed_business_call_over_verified_relay() {
     let reply_ready = Arc::new(tokio::sync::Notify::new());
     let (service, service_actor_id) =
         start_service_node(&server, &service_dir, reply_ready.clone()).await;
-    let (front, router) = reply_stream::start_front_node(&server, &front_dir).await;
+    let front = reply_stream::start_front_node(&server, &front_dir).await;
 
     tokio::time::timeout(Duration::from_secs(30), async {
         while server.relay_connection_count() != 2 {
@@ -546,7 +546,7 @@ async fn attach_and_session_signed_business_call_over_verified_relay() {
     .expect("session-signed business call succeeds");
     assert_eq!(response, payload, "echo returns the signed request payload");
 
-    reply_stream::verify(&front, &router, &service_actor_id, &session, &reply_ready).await;
+    reply_stream::verify(&front, &service_actor_id, &session, &reply_ready).await;
 
     // A fire-and-forget tell is admitted by the same Guard pipeline.
     session

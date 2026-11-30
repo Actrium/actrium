@@ -219,7 +219,7 @@ final class RendererProcessPool: ObservableObject {
             try await worker.connection.sendRealmServiceEvent(event, tabId: tabId.uuidString)
         } catch {
             if event.failure != nil {
-                AppLogger.reactNative.error("Could not report Service reply failure: \(error.localizedDescription)")
+                retireWorkerAfterReplyFailure(worker, tabId: tabId, epoch: epoch, error: error)
                 return
             }
             guard self.worker(for: tabId) === worker,
@@ -235,9 +235,17 @@ final class RendererProcessPool: ObservableObject {
             do {
                 try await worker.connection.sendRealmServiceEvent(failedEvent, tabId: tabId.uuidString)
             } catch {
-                AppLogger.reactNative.error("Could not report Service reply failure: \(error.localizedDescription)")
+                retireWorkerAfterReplyFailure(worker, tabId: tabId, epoch: epoch, error: error)
             }
         }
+    }
+
+    private func retireWorkerAfterReplyFailure(_ worker: Worker, tabId: UUID, epoch: Int, error: Error) {
+        guard self.worker(for: tabId) === worker,
+              Self.rendererEpochIsCurrent(capturedEpoch: epoch, currentEpoch: rendererEpoch[tabId]) else { return }
+        AppLogger.reactNative.error("Could not report Service reply failure: \(error.localizedDescription)")
+        // A renderer that cannot learn the terminal result cannot safely keep these streams alive.
+        terminate(worker, reason: "Service reply delivery failed")
     }
 
     // MARK: - Allocation

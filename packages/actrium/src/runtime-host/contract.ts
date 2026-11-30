@@ -43,7 +43,7 @@ export type ServiceEvent = {
 
 export type ServiceStreamInput = { streamId: string };
 type ServiceStreamPayload = ServiceStreamInput & { sequence: string; payloadBase64: string };
-export type ServiceStreamChunk = ServiceStreamPayload & { error?: string };
+export type ServiceStreamChunk = ServiceStreamPayload & { error?: string; errorCode?: string };
 export type ServiceStreamSendInput = ServiceStreamPayload & { route: string };
 
 function parseServiceStreamInput(value: unknown): ServiceStreamInput {
@@ -545,10 +545,12 @@ export const contract = defineKeelContract({
             const chunk = asObject(value, 'Service DataStream chunk');
             const sequence = parseServiceStreamSequence(chunk.sequence, true);
             const payloadBase64 = requireBase64(chunk.payloadBase64, 'Service DataStream payload');
-            const error = chunk.error === undefined
-              ? undefined
-              : requireString(chunk.error, 'Service DataStream error');
-            return error === undefined ? { streamId, sequence, payloadBase64 } : { streamId, sequence, payloadBase64, error };
+            const payload = { streamId, sequence, payloadBase64 };
+            if (chunk.error === undefined) return payload;
+            const error = requireString(chunk.error, 'Service DataStream error');
+            if (chunk.errorCode === undefined) return { ...payload, error };
+            const errorCode = requireString(chunk.errorCode, 'Service DataStream error code');
+            return { ...payload, error, errorCode };
           },
         },
       }),

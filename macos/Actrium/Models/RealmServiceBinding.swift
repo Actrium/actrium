@@ -344,7 +344,7 @@ final class RealmServiceBindings {
             try await registration.value
             guard replyStreams[subscriptionId]?.binding === binding else { throw CancellationError() }
         } catch {
-            replyStreams.removeValue(forKey: subscriptionId)
+            _ = failReplyStream(subscriptionId, tabId: tabId)
             throw error
         }
     }
@@ -718,6 +718,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         var connection: RuntimeConnection?
         var registered = false
         var cancelled = false
+        var tearingDown = false
         var peerLost = false
     }
     private var replyStreams: [UUID: ReplyStream] = [:]
@@ -877,9 +878,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
                 payload: payload, timeoutMs: UInt64(request.timeoutMs)
             )
         } catch {
-            if case ActrBindings.ActrError.ConnectionNotReady = error {
-                failReplies(for: connection.target)
-            }
+            handleReplyPeerFailure(error, target: connection.target)
             throw error
         }
     }
@@ -896,10 +895,26 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             streamId: chunk.id, sequence: chunk.sequence, payload: payload, metadata: [],
             timestampMs: Int64(Date().timeIntervalSince1970 * 1000)
         )
-        try await connection.sendDataChunk(
-            dataChunk, route: request.route, capability: routeCapabilities[request.route] ?? "service",
+        try await sendDataChunk(
+            dataChunk, using: connection, route: request.route, capability: routeCapabilities[request.route] ?? "service",
             timeoutMs: UInt64(request.timeoutMs)
         )
+    }
+
+    private func sendDataChunk(
+        _ chunk: ActrBindings.DataChunk, using connection: RuntimeConnection,
+        route: String, capability: String, timeoutMs: UInt64
+    ) async throws {
+        do {
+            try await connection.sendDataChunk(chunk, route: route, capability: capability, timeoutMs: timeoutMs)
+        } catch {
+            handleReplyPeerFailure(error, target: connection.target)
+            throw error
+        }
+    }
+
+    private func handleReplyPeerFailure(_ error: Error, target: ActrBindings.ActrId) {
+        if case ActrBindings.ActrError.ConnectionNotReady = error { failReplies(for: target) }
     }
 
     private static func decodePayload(_ base64: String, maxBytes: Int) throws -> Data {
@@ -990,8 +1005,15 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         fail: @escaping @Sendable (RealmServiceFailure) async -> Void
     ) async throws {
         guard replyStreamsAllowed, !stopped,
-              streamId.range(of: #"\A[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) != nil,
-              !replyStreams.values.contains(where: { $0.streamId == streamId }) else {
+              streamId.range(of: #"\A[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) != nil else {
+            throw RealmServiceError(message: "The Service DataStream cannot be registered.")
+        }
+        // An earlier failed native teardown still owns this ID. Retry it
+        // before asking Rust to reserve the same ID again.
+        if let old = replyStreams.first(where: { $0.value.streamId == streamId && $0.value.cancelled }) {
+            try await finishReplyTeardown(old.key)
+        }
+        guard !stopped, !replyStreams.values.contains(where: { $0.streamId == streamId }) else {
             throw RealmServiceError(message: "The Service DataStream cannot be registered.")
         }
         replyStreams[subscriptionId] = ReplyStream(streamId: streamId, fail: fail)
@@ -1003,30 +1025,42 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             }
             replyStreams[subscriptionId]?.connection = connection
             let callback = RealmServiceDataChunkCallback(expectedSender: connection.target, onChunk: deliver)
-            try await connection.reference.registerServiceStream(
-                streamId: streamId, service: connection.target, callback: callback
-            )
+            // Let the native call report its result even if the renderer
+            // cancels while the registration is in flight.
+            try await Task {
+                try await connection.reference.registerServiceStream(
+                    streamId: streamId, service: connection.target, callback: callback
+                )
+            }.value
+            replyStreams[subscriptionId]?.registered = true
             if stopped || Task.isCancelled || replyStreams[subscriptionId]?.cancelled == true {
-                try await connection.reference.unregisterStream(streamId: streamId)
                 throw CancellationError()
             }
-            replyStreams[subscriptionId]?.registered = true
         } catch {
-            replyStreams.removeValue(forKey: subscriptionId)
+            if replyStreams[subscriptionId]?.registered != true {
+                replyStreams.removeValue(forKey: subscriptionId)
+            }
             throw error
         }
     }
 
     func unregisterReplyStream(_ subscriptionId: UUID) async {
-        guard let stream = replyStreams[subscriptionId], !stream.cancelled else { return }
+        guard replyStreams[subscriptionId] != nil else { return }
         replyStreams[subscriptionId]?.cancelled = true
-        guard stream.registered, let reference = stream.connection?.reference else { return }
-        defer { replyStreams.removeValue(forKey: subscriptionId) }
         do {
-            try await reference.unregisterStream(streamId: stream.streamId)
+            try await finishReplyTeardown(subscriptionId)
         } catch {
             NSLog("Could not unregister Service DataStream: %@", error.localizedDescription)
         }
+    }
+
+    private func finishReplyTeardown(_ subscriptionId: UUID) async throws {
+        guard let stream = replyStreams[subscriptionId], stream.registered, !stream.tearingDown,
+              let reference = stream.connection?.reference else { return }
+        replyStreams[subscriptionId]?.tearingDown = true
+        defer { replyStreams[subscriptionId]?.tearingDown = false }
+        try await Task { try await reference.unregisterStream(streamId: stream.streamId) }.value
+        replyStreams.removeValue(forKey: subscriptionId)
     }
 
     private func failReplies(for target: ActrBindings.ActrId) {
@@ -1200,8 +1234,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             )
             do {
                 let route = RealmServiceAttachmentUploadPolicy.transportRoute
-                try await connection.sendDataChunk(
-                    chunk, route: route, capability: routeCapabilities[route] ?? "service",
+                try await sendDataChunk(
+                    chunk, using: connection, route: route, capability: routeCapabilities[route] ?? "service",
                     timeoutMs: UInt64(RealmServiceAttachmentIPC.chunkTimeoutMs)
                 )
             } catch {

@@ -326,6 +326,15 @@ pub trait IncomingGuard: Send + Sync + 'static {
         request: IncomingStreamChunk<'_>,
     ) -> Result<(), IncomingGuardError>;
 
+    /// Check a chunk whose sender owns the Host reply callback selected by
+    /// the stream registry. Other guards apply their ordinary stream policy.
+    async fn check_registered_reply_stream(
+        &self,
+        request: IncomingStreamChunk<'_>,
+    ) -> Result<(), IncomingGuardError> {
+        self.check_stream(request).await
+    }
+
     /// Bind callbacks registered during a peer operation to its transport caller.
     fn binds_streams_to_caller(&self) -> bool {
         false

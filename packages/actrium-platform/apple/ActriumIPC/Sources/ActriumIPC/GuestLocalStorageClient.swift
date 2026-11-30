@@ -6,28 +6,8 @@ public final class GuestLocalStorageClient {
         case tooLarge
     }
 
-    private final class SendState: @unchecked Sendable {
-        private let lock = NSLock()
-        private var started = false
-
-        func begin(before deadline: UInt64) -> Bool {
-            lock.withLock {
-                guard DispatchTime.now().uptimeNanoseconds < deadline else { return false }
-                started = true
-                return true
-            }
-        }
-
-        var hasStarted: Bool { lock.withLock { started } }
-    }
-
-    private struct Pending {
-        let tabId: String
-        let complete: (GuestLocalStorageReply) -> Void
-    }
-
     private let connection: IPCHelperConnection
-    private var pending: [UUID: Pending] = [:]
+    private let pending = IPCPendingRequests<GuestLocalStorageReply>(limit: 128)
     private var queuedSends = 0
 
     public init(connection: IPCHelperConnection) {
@@ -42,26 +22,25 @@ public final class GuestLocalStorageClient {
             reply(.expiredBeforeStart(id: call.id))
             return
         }
-        guard pending.count < 128, queuedSends < 128 else {
+        let id = call.id
+        let timeout = GuestLocalStorageReply.timedOut(call)
+        let deadline = DispatchTime(uptimeNanoseconds: call.deadlineUptimeNanoseconds)
+        guard queuedSends < 128, let state = pending.register(
+            id: id, tabId: tabId, deadline: deadline,
+            timeout: { $0 ? timeout : .expiredBeforeStart(id: id) }, reply: reply
+        ) else {
             reply(GuestLocalStorageReply(id: call.id, error: "Too many pending local storage operations."))
             return
-        }
-        let id = call.id
-        let state = SendState()
-        let timeout = GuestLocalStorageReply.timedOut(call)
-        pending[id] = Pending(tabId: tabId, complete: reply)
-        DispatchQueue.main.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: call.deadlineUptimeNanoseconds)) {
-            [weak self] in
-            self?.complete(state.hasStarted ? timeout : .expiredBeforeStart(id: id))
         }
         queuedSends += 1
         do {
             try connection.enqueueHostEvent(
                 name: GuestLocalStorageCall.requestEvent, tabId: tabId, retainedBytes: Self.retainedBytes(call)
             ) {
-                try Self.prepareJSON(call)
+                guard state.canSend() else { return nil }
+                return try Self.prepareJSON(call)
             } beginSend: {
-                state.begin(before: call.deadlineUptimeNanoseconds)
+                state.begin()
             } completion: { [weak self] error in
                 DispatchQueue.main.async { [weak self] in self?.sendFinished(id: id, error: error) }
             }
@@ -70,9 +49,7 @@ public final class GuestLocalStorageClient {
         }
     }
 
-    private nonisolated static func prepareJSON(_ call: GuestLocalStorageCall) throws -> String? {
-        let deadline = call.deadlineUptimeNanoseconds
-        guard DispatchTime.now().uptimeNanoseconds < deadline else { return nil }
+    private nonisolated static func prepareJSON(_ call: GuestLocalStorageCall) throws -> String {
         let data = try JSONEncoder().encode(call)
         guard data.count <= call.operation.maxRequestBytes else { throw RequestError.tooLarge }
         return String(decoding: data, as: UTF8.self)
@@ -101,12 +78,11 @@ public final class GuestLocalStorageClient {
     }
 
     public func receive(json: String, tabId: String) {
-        guard let reply = try? JSONDecoder().decode(GuestLocalStorageReply.self, from: Data(json.utf8)),
-              pending[reply.id]?.tabId == tabId else { return }
-        complete(reply)
+        guard let reply = try? JSONDecoder().decode(GuestLocalStorageReply.self, from: Data(json.utf8)) else { return }
+        pending.complete(id: reply.id, tabId: tabId, reply: reply)
     }
 
     private func complete(_ reply: GuestLocalStorageReply) {
-        pending.removeValue(forKey: reply.id)?.complete(reply)
+        pending.complete(id: reply.id, reply: reply)
     }
 }

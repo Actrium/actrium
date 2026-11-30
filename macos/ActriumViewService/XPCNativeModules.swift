@@ -50,7 +50,6 @@ final class RealmService: RCTEventEmitter {
             var body = [
                 "tabId": tabId,
                 "subscriptionId": event.subscriptionId.uuidString,
-                "event": event.event,
                 "payloadBase64": event.payload.base64EncodedString(),
             ]
             if let sequence = event.sequence {
@@ -58,7 +57,10 @@ final class RealmService: RCTEventEmitter {
                 body["sequence"] = String(sequence)
                 if let failure = event.failure {
                     body["error"] = failure.message
+                    body["errorCode"] = failure.code
                 }
+            } else {
+                body["event"] = event.event
             }
             instance.sendEvent(withName: "realmServiceEvent", body: body)
         }

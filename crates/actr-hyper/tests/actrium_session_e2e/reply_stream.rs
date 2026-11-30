@@ -30,10 +30,7 @@ impl FrontEventListener for IgnoreEvents {
     fn on_event(&self, _event: FrontServiceEvent) {}
 }
 
-pub(super) async fn start_front_node(
-    server: &TestSignalingServer,
-    dir: &TempDir,
-) -> (ActrRef, FrontEventRouter) {
+pub(super) async fn start_front_node(server: &TestSignalingServer, dir: &TempDir) -> ActrRef {
     let registered = register_node(server, dir, front_type(), EchoWorkload::default()).await;
     let policies = ServicePolicies {
         membership: Arc::new(AllowPolicies),
@@ -52,12 +49,11 @@ pub(super) async fn start_front_node(
     )
     .unwrap();
     let router = FrontEventRouter::new([], Arc::new(IgnoreEvents));
-    let front = registered
-        .with_actrium_front(service, router.clone())
+    registered
+        .with_actrium_front(service, router)
         .start()
         .await
-        .unwrap();
-    (front, router)
+        .unwrap()
 }
 
 pub(super) fn dispatch<C: Context>(ctx: &C, reply_ready: Arc<Notify>) -> ActorResult<Bytes> {
@@ -99,14 +95,10 @@ pub(super) async fn prepare_upload<C: Context>(ctx: &C, ready: Arc<Notify>) -> A
 
 pub(super) async fn verify(
     front: &ActrRef,
-    router: &FrontEventRouter,
     service: &ActrId,
     session: &Arc<ActriumPeerSession>,
     reply_ready: &Notify,
 ) {
-    router
-        .register_stream(STREAM_ID.into(), service.clone())
-        .unwrap();
     let mut receive = register_reply(front, service).await;
     assert_eq!(
         session
@@ -123,7 +115,6 @@ pub(super) async fn verify(
         .unregister_stream(STREAM_ID)
         .await
         .unwrap();
-    router.unregister_stream(STREAM_ID);
 }
 
 async fn register_reply(

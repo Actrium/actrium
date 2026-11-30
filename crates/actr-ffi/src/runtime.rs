@@ -881,9 +881,6 @@ impl ActrRefWrapper {
 
     /// Unregister a DataChunk callback for a stream ID.
     pub async fn unregister_stream(&self, stream_id: String) -> ActrResult<()> {
-        if let Some(router) = &self.front_event_router {
-            router.unregister_stream(&stream_id);
-        }
         self.inner.unregister_stream(&stream_id).await?;
         Ok(())
     }
@@ -895,23 +892,16 @@ impl ActrRefWrapper {
         service: ActrId,
         callback: Box<dyn crate::context::DataChunkCallback>,
     ) -> ActrResult<()> {
-        let router =
-            self.front_event_router
-                .as_ref()
-                .ok_or_else(|| ActrError::InvalidArgument {
-                    msg: "This actor was not created as a Front".into(),
-                })?;
-        let context = self.inner.app_context().await;
-        let service: actr_protocol::ActrId = service.into();
-        router.register_stream(stream_id.clone(), service.clone())?;
-        if let Err(error) = context.register_peer_stream(
-            stream_id.clone(),
-            service,
-            bridge_data_chunk_callback(callback),
-        ) {
-            router.unregister_stream(&stream_id);
-            return Err(error.into());
+        if self.front_event_router.is_none() {
+            return Err(ActrError::InvalidArgument {
+                msg: "This actor was not created as a Front".into(),
+            });
         }
+        self.inner.app_context().await.register_peer_stream(
+            stream_id,
+            service.into(),
+            bridge_data_chunk_callback(callback),
+        )?;
         Ok(())
     }
 

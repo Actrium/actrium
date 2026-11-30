@@ -11,6 +11,8 @@ private actor ControlledRealmServiceBinding: RealmServiceReplyStreaming {
     private var completesSubscribeImmediately = false
     private(set) var suspendCount = 0
     private var replyTeardown: CheckedContinuation<Void, Never>?
+    private var pendingReplyRegistration: CheckedContinuation<Void, Never>?
+    private var pausesNextReplyRegistration = false
     private(set) var replyRegistrationCount = 0
 
     func call(_ request: RealmServiceCall) async throws -> Data {
@@ -86,6 +88,22 @@ private actor ControlledRealmServiceBinding: RealmServiceReplyStreaming {
         fail: @escaping @Sendable (RealmServiceFailure) async -> Void
     ) async throws {
         replyRegistrationCount += 1
+        if pausesNextReplyRegistration {
+            pausesNextReplyRegistration = false
+            await withCheckedContinuation { pendingReplyRegistration = $0 }
+        }
+    }
+
+    func pauseNextReplyRegistration() { pausesNextReplyRegistration = true }
+
+    func waitForPendingReplyRegistration() async {
+        while pendingReplyRegistration == nil { await Task.yield() }
+    }
+
+    func finishPendingReplyRegistration() {
+        let pending = pendingReplyRegistration
+        pendingReplyRegistration = nil
+        pending?.resume()
     }
 
     func unregisterReplyStream(_ subscriptionId: UUID) async {
@@ -222,6 +240,28 @@ struct RealmServiceBindingLifecycleTests {
         await original.finishReplyTeardown()
         try await bindings.subscribe(.init(id: UUID(), streamId: "reply"), tabId: tab)
         #expect(await replacement.replyRegistrationCount == 1)
+    }
+
+    @Test func cancelledReplyRegistrationStillUnregistersAfterNativeCompletion() async throws {
+        let bindings = RealmServiceBindings()
+        let binding = ControlledRealmServiceBinding()
+        let tab = UUID()
+        let first = RealmServiceEventSubscription(id: UUID(), streamId: "reply")
+        await binding.pauseNextReplyRegistration()
+        bindings.attach(binding, to: tab)
+        let pending = Task { try await bindings.subscribe(first, tabId: tab) }
+        await binding.waitForPendingReplyRegistration()
+        bindings.unsubscribe(first.id, tabId: tab)
+        let replacement = Task {
+            try await bindings.subscribe(.init(id: UUID(), streamId: "reply"), tabId: tab)
+        }
+        await binding.finishPendingReplyRegistration()
+        await binding.waitForReplyTeardown()
+        #expect(await binding.replyRegistrationCount == 1)
+        await binding.finishReplyTeardown()
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        try await replacement.value
+        #expect(await binding.replyRegistrationCount == 2)
     }
 
     @Test func connectionReplacementPreservesSubscriptionsOnlyForTheCurrentNavigation() async throws {

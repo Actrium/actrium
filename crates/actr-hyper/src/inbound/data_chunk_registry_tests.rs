@@ -195,6 +195,29 @@ async fn peer_reply_registration_is_exclusive_and_discarded_on_unregister() {
     assert_eq!(first_probe.completions(), vec![1]);
 }
 
+#[tokio::test]
+async fn peer_reply_registration_rejects_replays_and_resets_on_replacement() {
+    let reg = DataChunkRegistry::new();
+    let peer = ActrId::default();
+    let (callback, _, mut probe) = Harness::new();
+    reg.register_peer_stream("reply".into(), peer.clone(), callback.clone())
+        .unwrap();
+
+    for sequence in [10, 8, 10, 8, 300, 12, 301] {
+        reg.dispatch(chunk_seq("reply", sequence), peer.clone(), RELIABLE)
+            .await;
+    }
+    for expected in [10, 8, 300, 301] {
+        assert_eq!(probe.wait_done().await, expected);
+    }
+
+    reg.unregister("reply");
+    reg.register_peer_stream("reply".into(), peer.clone(), callback)
+        .unwrap();
+    reg.dispatch(chunk_seq("reply", 10), peer, RELIABLE).await;
+    assert_eq!(probe.wait_done().await, 10);
+}
+
 #[test]
 fn clear_removes_all_streams_and_closes_registry() {
     let reg = DataChunkRegistry::new();
