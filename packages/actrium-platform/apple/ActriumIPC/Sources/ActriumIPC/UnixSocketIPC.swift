@@ -345,7 +345,7 @@ final class IPCServer {
     private var client: IPCSocket?
     private nonisolated let outgoing = IPCSocketSlot()
     private let queue = DispatchQueue(label: "io.actrium.actro.ipc.server")
-    private nonisolated let writer = DispatchQueue(label: "io.actrium.actro.ipc.server.writer", qos: .userInitiated)
+    private nonisolated let writer = DispatchQueue(label: "io.actrium.ipc.server.writer", qos: .userInitiated)
 
     var onMessage: ((Data) -> Void)?
     var onConnected: (() -> Void)?
