@@ -4,6 +4,7 @@ public struct RealmDiscoveryRequest: Codable, Sendable {
     public static let requestEvent = "com.actrium.realmDiscovery.request"
     public static let responseEvent = "com.actrium.realmDiscovery.response"
     public static let timeout: TimeInterval = 30
+    public static let graphTimeout: TimeInterval = 60
 
     public enum Operation: Codable, Sendable {
         case listTabs
@@ -36,13 +37,13 @@ public struct RealmDiscoveryTab: Codable, Sendable {
 public struct RealmDiscoverySnapshot: Codable, Equatable, Sendable {
     public let realm: String
     public let frontType: String
-    public let frontId: String
+    public let frontId: String?
     public let serviceType: String
     public let serviceId: String?
     public let dependencies: [RealmDiscoveryDependency]
 
     public init(
-        realm: String, frontType: String, frontId: String,
+        realm: String, frontType: String, frontId: String?,
         serviceType: String, serviceId: String?, dependencies: [RealmDiscoveryDependency]
     ) {
         self.realm = realm
@@ -68,9 +69,16 @@ public struct RealmDiscoveryDependency: Codable, Equatable, Sendable {
     }
 }
 
+public enum RealmDiscoveryProgress: Codable, Equatable, Sendable {
+    case profile(RealmDiscoverySnapshot)
+    case connected(frontId: String, serviceId: String)
+    case dependencies([RealmDiscoveryDependency])
+}
+
 public struct RealmDiscoveryReply: Codable, Sendable {
     public enum Payload: Codable, Sendable {
         case tabs([RealmDiscoveryTab])
+        case progress(RealmDiscoveryProgress)
         case snapshot(RealmDiscoverySnapshot)
         case failure(RealmServiceFailure)
     }

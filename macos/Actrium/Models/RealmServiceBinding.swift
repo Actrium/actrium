@@ -190,12 +190,17 @@ final class RealmServiceBindings {
             }
             guard let self, let tabId = UUID(uuidString: tab), ownsTab(tabId) else { return }
             Task { [weak connection] in
-                do {
-                    let reply = try await self.discoveryReply(to: json, from: tabId)
-                    guard ownsTab(tabId) else { return }
-                    try connection?.sendHostEvent(
+                let send: @MainActor (String) throws -> Void = { reply in
+                    guard ownsTab(tabId), let connection else { throw CancellationError() }
+                    try connection.sendHostEvent(
                         name: RealmDiscoveryRequest.responseEvent, userInfoJSON: reply, tabId: tab
                     )
+                }
+                do {
+                    let reply = try await self.discoveryReply(to: json, from: tabId, publish: send)
+                    try send(reply)
+                } catch is CancellationError {
+                    return
                 } catch {
                     AppLogger.reactNative.warning("Could not reply to ACTR discovery: \(error.localizedDescription)")
                 }
@@ -203,20 +208,29 @@ final class RealmServiceBindings {
         }
     }
 
-    func discoveryReply(to requestJSON: String, from tabId: UUID) async throws -> String {
+    func discoveryReply(
+        to requestJSON: String, from tabId: UUID, publish: @escaping @MainActor (String) throws -> Void = { _ in }
+    ) async throws -> String {
         let request = try JSONDecoder().decode(RealmDiscoveryRequest.self, from: Data(requestJSON.utf8))
         let payload: RealmDiscoveryReply.Payload
         do {
-            payload = try await discoveryPayload(for: request.operation, from: tabId)
+            payload = try await discoveryPayload(for: request.operation, from: tabId) { update in
+                try publish(Self.encodeDiscoveryReply(id: request.id, payload: .progress(update)))
+            }
         } catch {
             payload = .failure(RealmServiceFailure(serviceError: error))
         }
-        let reply = RealmDiscoveryReply(id: request.id, payload: payload)
+        return try Self.encodeDiscoveryReply(id: request.id, payload: payload)
+    }
+
+    private static func encodeDiscoveryReply(id: UUID, payload: RealmDiscoveryReply.Payload) throws -> String {
+        let reply = RealmDiscoveryReply(id: id, payload: payload)
         return String(decoding: try JSONEncoder().encode(reply), as: UTF8.self)
     }
 
     private func discoveryPayload(
-        for operation: RealmDiscoveryRequest.Operation, from tabId: UUID
+        for operation: RealmDiscoveryRequest.Operation, from tabId: UUID,
+        publish: @escaping @MainActor (RealmDiscoveryProgress) throws -> Void
     ) async throws -> RealmDiscoveryReply.Payload {
         let tabs = openTabs()
         guard tabs.contains(where: { $0.id == tabId && $0.systemTabType == .actrDiscovery }) else {
@@ -237,14 +251,23 @@ final class RealmServiceBindings {
             guard binding.id == sourceBindingId else {
                 throw RealmServiceError(message: "The selected Realm Front changed. Return to Realm Tabs and select it again.")
             }
-            let snapshot = try await binding.discover()
-            let currentTabs = openTabs()
-            guard currentTabs.contains(where: { $0.id == tabId && $0.systemTabType == .actrDiscovery }),
-                  currentTabs.contains(where: { $0.id == sourceTabId }),
-                  self.binding(for: sourceTabId) === binding else {
-                throw RealmServiceError(message: "The selected Realm tab or Discovery page is no longer available.")
+            let snapshot = try await binding.discover { update in
+                try await MainActor.run {
+                    try self.validateDiscoverySource(binding, sourceTabId: sourceTabId, discoveryTabId: tabId)
+                    try publish(update)
+                }
             }
+            try validateDiscoverySource(binding, sourceTabId: sourceTabId, discoveryTabId: tabId)
             return .snapshot(snapshot)
+        }
+    }
+
+    private func validateDiscoverySource(_ binding: RealmServiceBinding, sourceTabId: UUID, discoveryTabId: UUID) throws {
+        let tabs = openTabs()
+        guard tabs.contains(where: { $0.id == discoveryTabId && $0.systemTabType == .actrDiscovery }),
+              tabs.contains(where: { $0.id == sourceTabId }),
+              self.binding(for: sourceTabId) === binding else {
+            throw RealmServiceError(message: "The selected Realm tab or Discovery page is no longer available.")
         }
     }
 
@@ -794,71 +817,100 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
         )
     }
 
-    func discover() async throws -> RealmDiscoverySnapshot {
+    func discover(publish: @escaping DiscoveryPublisher) async throws -> RealmDiscoverySnapshot {
         guard !stopped else { throw CancellationError() }
-        let connection = try await readyConnection()
-        guard !stopped else { throw CancellationError() }
-        let reference = connection.reference
-        let snapshot = try await Self.discoverySnapshot(
-            in: profile, front: reference.actorId(), connectedService: connection.target
-        ) { type in
-            try await reference.discover(targetType: type, count: 1).first
+        let snapshot = try await Self.discoverySnapshot(in: profile, publish: publish) {
+            let connection = try await self.readyConnection()
+            let reference = connection.reference
+            return (
+                front: reference.actorId(), service: connection.target,
+                lookup: { type in try await reference.discover(targetType: type, count: 1).first }
+            )
         }
         guard !stopped else { throw CancellationError() }
         return snapshot
     }
 
     typealias DiscoveryLookup = @Sendable (ActrBindings.ActrType) async throws -> ActrBindings.ActrId?
+    typealias DiscoveryPublisher = @Sendable (RealmDiscoveryProgress) async throws -> Void
+
+    private struct DiscoveryTarget: Sendable {
+        let actorType: String
+        let aliases: [String]
+
+        func rows(actorId: String? = nil, errorMessage: String? = nil) -> [RealmDiscoveryDependency] {
+            aliases.map {
+                RealmDiscoveryDependency(alias: $0, actorType: actorType, actorId: actorId, errorMessage: errorMessage)
+            }
+        }
+    }
 
     static func discoverySnapshot(
-        in profile: RealmProfileInfo, front: ActrBindings.ActrId, connectedService: ActrBindings.ActrId,
-        lookup: @escaping DiscoveryLookup
+        in profile: RealmProfileInfo, publish: @escaping DiscoveryPublisher,
+        connect: () async throws -> (front: ActrBindings.ActrId, service: ActrBindings.ActrId, lookup: DiscoveryLookup)
     ) async throws -> RealmDiscoverySnapshot {
-        let dependencies = try await discoverDependencies(in: profile, lookup: lookup)
+        let targets = try discoveryTargets(in: profile)
+        let declarations = targets.flatMap { $0.rows() }.sorted { $0.alias < $1.alias }
+        try await publish(.profile(RealmDiscoverySnapshot(
+            realm: profile.realmName, frontType: profile.packageType, frontId: nil,
+            serviceType: profile.serviceType, serviceId: nil, dependencies: declarations
+        )))
+        let (front, connectedService, lookup) = try await connect()
+        let frontId = renderActorId(front)
+        let serviceId = renderActorId(connectedService)
+        try await publish(.connected(frontId: frontId, serviceId: serviceId))
+        let dependencies = try await discoverDependencies(targets, publish: publish, lookup: lookup)
         return RealmDiscoverySnapshot(
             realm: front.realm,
             frontType: profile.packageType,
-            frontId: Self.renderActorId(front),
+            frontId: frontId,
             serviceType: profile.serviceType,
-            serviceId: renderActorId(connectedService),
+            serviceId: serviceId,
             dependencies: dependencies
         )
     }
 
     static func discoverDependencies(
-        in profile: RealmProfileInfo, lookup: @escaping DiscoveryLookup
+        in profile: RealmProfileInfo, publish: @escaping DiscoveryPublisher = { _ in }, lookup: @escaping DiscoveryLookup
     ) async throws -> [RealmDiscoveryDependency] {
+        try await discoverDependencies(discoveryTargets(in: profile), publish: publish, lookup: lookup)
+    }
+
+    private static func discoveryTargets(in profile: RealmProfileInfo) throws -> [DiscoveryTarget] {
         guard let service = profile.packages.first(where: { $0.reference == profile.primaryPackage }) else {
             throw RealmServiceError(message: "The verified Realm Profile is missing its primary package.")
         }
         let groups = Dictionary(grouping: service.dependencies, by: \.targetPackage)
-        let targets = try groups.map { reference, dependencies in
+        return try groups.map { reference, dependencies in
             guard let package = profile.packages.first(where: { $0.reference == reference }) else {
                 throw RealmServiceError(message: "The verified Realm Profile is missing dependency package \(reference).")
             }
-            return (type: package.actorType, dependencies: dependencies)
+            return DiscoveryTarget(actorType: package.actorType, aliases: dependencies.map(\.alias))
         }
+    }
 
-        return await withTaskGroup(of: [RealmDiscoveryDependency].self) { group in
+    private static func discoverDependencies(
+        _ targets: [DiscoveryTarget], publish: @escaping DiscoveryPublisher, lookup: @escaping DiscoveryLookup
+    ) async throws -> [RealmDiscoveryDependency] {
+        try await withThrowingTaskGroup(of: [RealmDiscoveryDependency].self) { group in
             for target in targets {
                 group.addTask {
                     let outcome: (id: String?, error: String?)
                     do {
-                        let parts = try ActriumCore.parseActrActorType(raw: target.type)
+                        let parts = try ActriumCore.parseActrActorType(raw: target.actorType)
                         let type = ActrBindings.ActrType(publisher: parts.publisher, name: parts.name, version: parts.version)
                         outcome = (try await findActor(type, lookup: lookup).map(renderActorId), nil)
                     } catch {
                         outcome = (nil, error.localizedDescription)
                     }
-                    return target.dependencies.map {
-                        RealmDiscoveryDependency(
-                            alias: $0.alias, actorType: target.type, actorId: outcome.id, errorMessage: outcome.error
-                        )
-                    }
+                    return target.rows(actorId: outcome.id, errorMessage: outcome.error)
                 }
             }
             var results: [RealmDiscoveryDependency] = []
-            for await result in group { results.append(contentsOf: result) }
+            for try await result in group {
+                try await publish(.dependencies(result))
+                results.append(contentsOf: result)
+            }
             return results.sorted { $0.alias < $1.alias }
         }
     }

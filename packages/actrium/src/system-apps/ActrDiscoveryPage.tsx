@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { NativeModules, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { NativeEventEmitter, NativeModules, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 type Snapshot = {
   realm: string;
   frontType: string;
-  frontId: string;
+  frontId?: string;
   serviceType: string;
   serviceId?: string;
   dependencies: ServiceDependency[];
@@ -21,17 +21,30 @@ type RealmTab = { tabId: string; bindingId: string; title: string; realm: string
 
 type RealmDiscoveryBridge = {
   listDiscoveryTabs: (tabId: string) => Promise<RealmTab[]>;
-  discover: (tabId: string, sourceTabId: string, sourceBindingId: string) => Promise<Snapshot>;
+  discover: (tabId: string, sourceTabId: string, sourceBindingId: string, requestId: number) => Promise<Snapshot>;
 };
 
+type DiscoveryProgress =
+  | { kind: 'profile'; snapshot: Snapshot }
+  | { kind: 'connected'; frontId: string; serviceId: string }
+  | { kind: 'dependencies'; dependencies: ServiceDependency[] };
+type GraphContent = {
+  kind: 'graph';
+  snapshot: Snapshot;
+  pendingAliases: ReadonlySet<string>;
+  discovering: boolean;
+  error?: string;
+};
 type Content =
   | { kind: 'tabs'; tabs: RealmTab[] }
-  | { kind: 'graph'; snapshot: Snapshot };
+  | GraphContent;
 
 type State =
   | { status: 'loading' }
   | { status: 'ready'; content: Content }
   | { status: 'error'; message: string };
+
+let nextDiscoveryRequestId = 0;
 
 function ActorNode({
   label, type, id, missing = 'Not discovered', error,
@@ -46,7 +59,8 @@ function ActorNode({
   );
 }
 
-function ServiceDependencies({ dependencies }: { dependencies: ServiceDependency[] }) {
+function ServiceDependencies({ snapshot, pendingAliases, discovering }: GraphContent) {
+  const { dependencies } = snapshot;
   if (dependencies.length === 0) {
     return <Text style={styles.graphNote}>No Service dependencies listed in the Realm Profile.</Text>;
   }
@@ -72,7 +86,9 @@ function ServiceDependencies({ dependencies }: { dependencies: ServiceDependency
               label={dependency.alias}
               type={dependency.actorType}
               id={dependency.actorId}
-              missing={dependency.errorMessage ? 'Front could not query this type' : 'Not discovered by Front'}
+              missing={pendingAliases.has(dependency.alias)
+                ? (discovering ? 'Discovering…' : 'Not checked')
+                : (dependency.errorMessage ? 'Front could not query this type' : 'Not discovered by Front')}
               error={dependency.errorMessage}
             />
           </View>
@@ -83,22 +99,53 @@ function ServiceDependencies({ dependencies }: { dependencies: ServiceDependency
   );
 }
 
-function DependencyGraph({ snapshot }: { snapshot: Snapshot }) {
+function DependencyGraph(graph: GraphContent) {
+  const { snapshot, discovering } = graph;
+  const missing = discovering ? 'Connecting…' : 'Connection unavailable';
   return (
     <View style={styles.graph}>
-      <ActorNode label="Front ACTR" type={snapshot.frontType} id={snapshot.frontId} />
+      <ActorNode label="Front ACTR" type={snapshot.frontType} id={snapshot.frontId} missing={missing} />
       <View style={styles.edgeSlot}>
-        {snapshot.serviceId && (
-          <View accessible accessibilityLabel="Front ACTR depends on Service ACTR" style={styles.edge}>
-            <View style={styles.edgeLine} />
-            <View style={styles.arrowhead} />
-          </View>
-        )}
+        <View accessible accessibilityLabel="Realm Profile dependency from Front ACTR to Service ACTR" style={styles.edge}>
+          <View style={styles.edgeLine} />
+          <View style={styles.arrowhead} />
+        </View>
       </View>
-      <ActorNode label="Service ACTR" type={snapshot.serviceType} id={snapshot.serviceId} />
-      <ServiceDependencies dependencies={snapshot.dependencies} />
+      <ActorNode label="Service ACTR" type={snapshot.serviceType} id={snapshot.serviceId} missing={missing} />
+      <ServiceDependencies {...graph} />
     </View>
   );
+}
+
+function applyDiscoveryProgress(state: State, update: DiscoveryProgress): State {
+  if (update.kind === 'profile' && state.status !== 'ready') {
+    return {
+      status: 'ready',
+      content: {
+        kind: 'graph',
+        snapshot: update.snapshot,
+        discovering: state.status === 'loading',
+        pendingAliases: new Set(update.snapshot.dependencies.map(dependency => dependency.alias)),
+        error: state.status === 'error' ? state.message : undefined,
+      },
+    };
+  }
+  if (state.status !== 'ready' || state.content.kind !== 'graph' || !state.content.discovering) {
+    return state;
+  }
+  const graph = state.content;
+  if (update.kind === 'connected') {
+    const snapshot = { ...graph.snapshot, frontId: update.frontId, serviceId: update.serviceId };
+    return { status: 'ready', content: { ...graph, snapshot } };
+  }
+  if (update.kind === 'dependencies') {
+    const results = new Map(update.dependencies.map(dependency => [dependency.alias, dependency]));
+    const pendingAliases = new Set(graph.pendingAliases);
+    for (const alias of results.keys()) pendingAliases.delete(alias);
+    const dependencies = graph.snapshot.dependencies.map(dependency => results.get(dependency.alias) ?? dependency);
+    return { status: 'ready', content: { ...graph, pendingAliases, snapshot: { ...graph.snapshot, dependencies } } };
+  }
+  return state;
 }
 
 function useDiscoveryContent(tabId: string, source: RealmTab | null) {
@@ -112,19 +159,35 @@ function useDiscoveryContent(tabId: string, source: RealmTab | null) {
       setState({ status: 'error', message: 'ACTR discovery is unavailable in this renderer.' });
       return;
     }
+    const requestId = ++nextDiscoveryRequestId;
+    const progress = source && new NativeEventEmitter(NativeModules.RealmService).addListener(
+      'realmDiscoveryProgress',
+      (event: { requestId: number; update: DiscoveryProgress }) => {
+        if (active && event.requestId === requestId) {
+          setState(current => applyDiscoveryProgress(current, event.update));
+        }
+      },
+    );
     const request = source
-      ? service.discover(tabId, source.tabId, source.bindingId).then<Content>(snapshot => ({ kind: 'graph', snapshot }))
+      ? service.discover(tabId, source.tabId, source.bindingId, requestId).then<Content>(snapshot => ({
+          kind: 'graph', snapshot, pendingAliases: new Set<string>(), discovering: false,
+        }))
       : service.listDiscoveryTabs(tabId).then<Content>(tabs => ({ kind: 'tabs', tabs }));
     void request.then(
       content => { if (active) setState({ status: 'ready', content }); },
       (error: unknown) => {
         if (active) {
           const message = error instanceof Error ? error.message : 'ACTR discovery failed.';
-          setState({ status: 'error', message });
+          setState(current => current.status === 'ready' && current.content.kind === 'graph'
+            ? { status: 'ready', content: { ...current.content, discovering: false, error: message } }
+            : { status: 'error', message });
         }
       },
     );
-    return () => { active = false; };
+    return () => {
+      active = false;
+      progress?.remove();
+    };
   }, [tabId, source, refresh]);
 
   const reload = () => {
@@ -156,6 +219,9 @@ function DiscoveryView({
   tabId, source, onSelect,
 }: { tabId: string; source: RealmTab | null; onSelect: (tab: RealmTab | null) => void }) {
   const { state, reload } = useDiscoveryContent(tabId, source);
+  const graph = state.status === 'ready' && state.content.kind === 'graph' ? state.content : undefined;
+  const loading = state.status === 'loading' || graph?.discovering === true;
+  const error = state.status === 'error' ? state.message : graph?.error;
 
   return (
     <ScrollView style={styles.page} contentContainerStyle={styles.content}>
@@ -171,19 +237,19 @@ function DiscoveryView({
         )}
         <Pressable
           accessibilityRole="button"
-          disabled={state.status === 'loading'}
+          disabled={loading}
           onPress={reload}
-          style={[styles.refresh, state.status === 'loading' && styles.disabled]}
+          style={[styles.refresh, loading && styles.disabled]}
         >
           <Text style={styles.refreshText}>Refresh</Text>
         </Pressable>
       </View>
       {state.status === 'loading' && (
-        <Text style={styles.message}>{source ? 'Discovering Service ACTR…' : 'Loading open Realm tabs…'}</Text>
+        <Text style={styles.message}>{source ? 'Loading Realm Profile…' : 'Loading open Realm tabs…'}</Text>
       )}
-      {state.status === 'error' && <Text accessibilityRole="alert" style={styles.message}>{state.message}</Text>}
+      {error && <Text accessibilityRole="alert" style={styles.message}>{error}</Text>}
       {state.status === 'ready' && (state.content.kind === 'graph'
-        ? <DependencyGraph snapshot={state.content.snapshot} />
+        ? <DependencyGraph {...state.content} />
         : <RealmTabList tabs={state.content.tabs} onSelect={onSelect} />)}
     </ScrollView>
   );

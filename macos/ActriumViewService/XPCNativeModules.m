@@ -49,6 +49,7 @@ RCT_EXTERN_METHOD(listDiscoveryTabs:(NSString *)tabId
 RCT_EXTERN_METHOD(discover:(NSString *)tabId
                   sourceTabId:(NSString *)sourceTabId
                   sourceBindingId:(NSString *)sourceBindingId
+                  requestId:(NSNumber *)requestId
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 

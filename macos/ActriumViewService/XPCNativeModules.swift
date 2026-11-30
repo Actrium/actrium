@@ -99,11 +99,12 @@ final class RealmService: RCTEventEmitter {
         requestDiscovery(tabId, operation: .listTabs, resolve: resolve, reject: reject)
     }
 
-    @objc(discover:sourceTabId:sourceBindingId:resolver:rejecter:)
+    @objc(discover:sourceTabId:sourceBindingId:requestId:resolver:rejecter:)
     func discover(
         _ tabId: String,
         sourceTabId: String,
         sourceBindingId: String,
+        requestId: NSNumber,
         resolver resolve: @escaping RCTPromiseResolveBlock,
         rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
@@ -112,12 +113,14 @@ final class RealmService: RCTEventEmitter {
             return
         }
         requestDiscovery(
-            tabId, operation: .discover(sourceTabId: source, sourceBindingId: binding), resolve: resolve, reject: reject
+            tabId, operation: .discover(sourceTabId: source, sourceBindingId: binding),
+            progressId: requestId, resolve: resolve, reject: reject
         )
     }
 
     private func requestDiscovery(
         _ tabId: String, operation: RealmDiscoveryRequest.Operation,
+        progressId: NSNumber? = nil,
         resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
     ) {
         DispatchQueue.main.async {
@@ -125,7 +128,7 @@ final class RealmService: RCTEventEmitter {
                 reject("discovery_tab_unavailable", "The ACTR Discovery tab is unavailable.", nil)
                 return
             }
-            client.request(tabId: tabId, operation: operation) { reply in
+            client.request(tabId: tabId, operation: operation) { [weak self] reply in
                 switch reply.payload {
                 case .tabs(let tabs):
                     resolve(tabs.map {
@@ -138,6 +141,11 @@ final class RealmService: RCTEventEmitter {
                     })
                 case .snapshot(let snapshot):
                     resolve(Self.discoveryResult(snapshot))
+                case .progress(let update):
+                    guard let self, let progressId, self.hasListeners else { return }
+                    self.sendEvent(withName: "realmDiscoveryProgress", body: [
+                        "requestId": progressId, "update": Self.discoveryProgress(update),
+                    ])
                 case .failure(let failure):
                     reject(failure.code, failure.message, nil)
                 }
@@ -149,17 +157,30 @@ final class RealmService: RCTEventEmitter {
         var result: [String: Any] = [
             "realm": snapshot.realm,
             "frontType": snapshot.frontType,
-            "frontId": snapshot.frontId,
             "serviceType": snapshot.serviceType,
-            "dependencies": snapshot.dependencies.map { dependency in
-                var fields = ["alias": dependency.alias, "actorType": dependency.actorType]
-                fields["actorId"] = dependency.actorId
-                fields["errorMessage"] = dependency.errorMessage
-                return fields
-            },
+            "dependencies": snapshot.dependencies.map(discoveryDependency),
         ]
-        if let serviceId = snapshot.serviceId { result["serviceId"] = serviceId }
+        result["frontId"] = snapshot.frontId
+        result["serviceId"] = snapshot.serviceId
         return result
+    }
+
+    private static func discoveryProgress(_ update: RealmDiscoveryProgress) -> [String: Any] {
+        switch update {
+        case .profile(let snapshot):
+            return ["kind": "profile", "snapshot": discoveryResult(snapshot)]
+        case .connected(let frontId, let serviceId):
+            return ["kind": "connected", "frontId": frontId, "serviceId": serviceId]
+        case .dependencies(let dependencies):
+            return ["kind": "dependencies", "dependencies": dependencies.map(discoveryDependency)]
+        }
+    }
+
+    private static func discoveryDependency(_ dependency: RealmDiscoveryDependency) -> [String: String] {
+        var fields = ["alias": dependency.alias, "actorType": dependency.actorType]
+        fields["actorId"] = dependency.actorId
+        fields["errorMessage"] = dependency.errorMessage
+        return fields
     }
 
     @objc(subscribeServiceEvents:events:resolver:rejecter:)
@@ -291,7 +312,7 @@ final class RealmService: RCTEventEmitter {
         }
     }
 
-    override func supportedEvents() -> [String]! { ["realmServiceEvent"] }
+    override func supportedEvents() -> [String]! { ["realmServiceEvent", "realmDiscoveryProgress"] }
     override func startObserving() { hasListeners = true }
     override func stopObserving() { hasListeners = false }
 
@@ -545,7 +566,11 @@ final class RealmDiscoveryClient {
                 tabId: tabId
             )
             requests[request.id] = reply
-            DispatchQueue.main.asyncAfter(deadline: .now() + RealmDiscoveryRequest.timeout) { [weak self] in
+            let timeout = switch operation {
+            case .listTabs: RealmDiscoveryRequest.timeout
+            case .discover: RealmDiscoveryRequest.graphTimeout
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
                 let failure = RealmServiceFailure(code: "discovery_timeout", message: "The ACTR discovery request timed out.")
                 self?.requests.removeValue(forKey: request.id)?(
                     RealmDiscoveryReply(id: request.id, payload: .failure(failure))
@@ -559,7 +584,11 @@ final class RealmDiscoveryClient {
     func receive(name: String, json: String) -> Bool {
         guard name == RealmDiscoveryRequest.responseEvent else { return false }
         if let reply = try? JSONDecoder().decode(RealmDiscoveryReply.self, from: Data(json.utf8)) {
-            requests.removeValue(forKey: reply.id)?(reply)
+            if case .progress = reply.payload {
+                requests[reply.id]?(reply)
+            } else {
+                requests.removeValue(forKey: reply.id)?(reply)
+            }
         }
         return true
     }
