@@ -58,12 +58,15 @@ enum IPCSocketPath {
 private final class IPCSocket: @unchecked Sendable {
     let descriptor: Int32
     let writeBacklog = IPCWriteBacklog()
+    private let writeTimeout: DispatchTimeInterval?
     private let stateLock = NSLock()
     private let sendLock = NSLock()
+    private let readSlots = DispatchSemaphore(value: IPCFrameLimits.maxQueuedReadFrames)
     private var stopped = false
 
-    init(_ descriptor: Int32) {
+    init(_ descriptor: Int32, writeTimeout: DispatchTimeInterval? = nil) {
         self.descriptor = descriptor
+        self.writeTimeout = writeTimeout
     }
 
     deinit {
@@ -80,17 +83,77 @@ private final class IPCSocket: @unchecked Sendable {
             stopped = true
             // The read/write owner closes the descriptor after its syscall exits.
             _ = Darwin.shutdown(descriptor, SHUT_RDWR)
+            // The reader may be waiting for the main actor to release a slot.
+            readSlots.signal()
+        }
+    }
+
+    func readFrames(_ deliver: @escaping @MainActor @Sendable (Data) -> Void) throws {
+        let slots = readSlots
+        while !isStopped {
+            slots.wait()
+            guard !isStopped else {
+                slots.signal()
+                return
+            }
+            let data: Data
+            do {
+                data = try readFrame(from: descriptor)
+            } catch {
+                slots.signal()
+                throw error
+            }
+            DispatchQueue.main.async {
+                defer { slots.signal() }
+                deliver(data)
+            }
         }
     }
 
     func send(_ data: Data) throws {
         try sendLock.withLock {
             guard !isStopped else { throw IPCError.notConnected }
-            try sendFrame(to: descriptor, data: data)
+            let deadline = writeTimeout.map { DispatchTime.now() + $0 }
+            try sendFrame(to: descriptor, data: data, deadline: deadline)
         }
     }
 
-    func acceptClient() throws -> IPCSocket {
+    func enqueueSend(
+        bytes: Int, policy: IPCWritePolicy, on writer: DispatchQueue,
+        prepare: @escaping @Sendable () throws -> Data?,
+        beginSend: @escaping @Sendable () -> Bool = { true },
+        completion: @escaping @Sendable (Error?) -> Void,
+        onAccessibilityRefresh: @escaping @Sendable () -> Void = {}
+    ) throws {
+        guard !isStopped else { throw IPCError.notConnected }
+        do {
+            try writeBacklog.enqueue(bytes: bytes, policy: policy, on: writer, perform: {
+                do {
+                    guard !self.isStopped else { throw IPCError.notConnected }
+                    if let data = try prepare(), beginSend() { try self.send(data) }
+                    return nil
+                } catch is IPCWriteTimeoutBeforeFrame {
+                    if policy.isRequired { self.stop() }
+                    return IPCError.writeTimedOut
+                } catch {
+                    // A partial frame cannot be followed by another frame on this connection.
+                    switch error {
+                    case IPCError.writeFailed, IPCError.writeDeliveryUncertain:
+                        self.stop()
+                    default:
+                        break
+                    }
+                    return error
+                }
+            }, completion: completion, onAccessibilityRefresh: onAccessibilityRefresh)
+        } catch IPCError.sendQueueFull {
+            // A required message cannot be silently lost.
+            if policy.isRequired { stop() }
+            throw IPCError.sendQueueFull
+        }
+    }
+
+    func acceptClient(writeTimeout: DispatchTimeInterval) throws -> IPCSocket {
         // A bounded poll also handles platforms where shutdown does not wake a
         // listening socket. Nonblocking accept cannot outlive that cancellation.
         while !isStopped {
@@ -101,12 +164,8 @@ private final class IPCSocket: @unchecked Sendable {
             let accepted = Darwin.accept(descriptor, nil, nil)
             if accepted < 0 && (errno == EAGAIN || errno == EINTR) { continue }
             guard accepted >= 0 else { throw IPCError.connectionClosed }
-            let socket = IPCSocket(accepted)
-            let flags = fcntl(accepted, F_GETFL)
-            guard flags >= 0, fcntl(accepted, F_SETFL, flags & ~O_NONBLOCK) >= 0 else {
-                throw IPCError.socketCreationFailed(errno)
-            }
-            try configureConnectedSocket(accepted)
+            let socket = IPCSocket(accepted, writeTimeout: writeTimeout)
+            try configureConnectedSocket(accepted, nonBlocking: true)
             return socket
         }
         throw IPCError.connectionClosed
@@ -134,11 +193,17 @@ public final class AccessibilitySnapshotDelivery: @unchecked Sendable {
 
 enum IPCWritePolicy: Sendable {
     case required
+    case terminal
     case request
     case accessibilitySnapshot(String, AccessibilitySnapshotDelivery?)
 
     var isRequired: Bool {
         if case .required = self { return true }
+        return false
+    }
+
+    var isTerminal: Bool {
+        if case .terminal = self { return true }
         return false
     }
 
@@ -148,7 +213,7 @@ enum IPCWritePolicy: Sendable {
     }
 }
 
-/// Serializes the renderer's writes without retaining unbounded Dispatch work.
+/// Serializes writes for one IPC connection without retaining unbounded Dispatch work.
 /// The lock protects queue state only. The drain never holds it during I/O.
 private final class IPCWriteBacklog: @unchecked Sendable {
     private struct Write {
@@ -163,11 +228,14 @@ private final class IPCWriteBacklog: @unchecked Sendable {
     }
 
     // Allow two full frames and reserve another for required messages.
+    static let terminalByteLimit = 64 * 1024
     private static let frameBytes = IPCFrameLimits.maxFrameBytes + MemoryLayout<UInt32>.size
     private let lock = NSLock()
     private var pending: [Write] = []
     private var occupiedBytes = 0
     private var occupiedFrames = 0
+    private var terminalBytes = 0
+    private var terminalFrames = 0
     private var draining = false
     private var refresh = Refresh.none
 
@@ -179,8 +247,13 @@ private final class IPCWriteBacklog: @unchecked Sendable {
         let write = Write(bytes: bytes, policy: policy, perform: perform, completion: completion)
         let startDrain = try lock.withLock {
             guard try admit(write) else { return false }
-            occupiedBytes += write.bytes
-            occupiedFrames += 1
+            if write.policy.isTerminal {
+                terminalBytes += write.bytes
+                terminalFrames += 1
+            } else {
+                occupiedBytes += write.bytes
+                occupiedFrames += 1
+            }
             pending.append(write)
             guard !draining else { return false }
             draining = true
@@ -207,7 +280,7 @@ private final class IPCWriteBacklog: @unchecked Sendable {
                 release(dropped)
                 markDroppedSnapshot(dropped)
             }
-        case .request:
+        case .request, .terminal:
             break
         }
         guard hasRoom(for: write) else { throw IPCError.sendQueueFull }
@@ -215,9 +288,18 @@ private final class IPCWriteBacklog: @unchecked Sendable {
     }
 
     private func hasRoom(for write: Write) -> Bool {
-        let required = write.policy.isRequired
-        let byteLimit = Self.frameBytes * (required ? 3 : 2)
-        let frameLimit = required ? IPCFrameLimits.maxQueuedRendererFrames : IPCFrameLimits.maxQueuedNonRequiredFrames
+        let byteLimit: Int
+        let frameLimit: Int
+        switch write.policy {
+        case .terminal:
+            return write.bytes <= Self.terminalByteLimit - terminalBytes && terminalFrames < 32
+        case .required:
+            byteLimit = Self.frameBytes * 3
+            frameLimit = IPCFrameLimits.maxQueuedRendererFrames
+        case .request, .accessibilitySnapshot:
+            byteLimit = Self.frameBytes * 2
+            frameLimit = IPCFrameLimits.maxQueuedNonRequiredFrames
+        }
         return write.bytes <= byteLimit - occupiedBytes && occupiedFrames < frameLimit
     }
 
@@ -268,6 +350,11 @@ private final class IPCWriteBacklog: @unchecked Sendable {
     }
 
     private func release(_ write: Write) {
+        if write.policy.isTerminal {
+            terminalBytes -= write.bytes
+            terminalFrames -= 1
+            return
+        }
         occupiedBytes -= write.bytes
         occupiedFrames -= 1
     }
@@ -306,22 +393,29 @@ private final class IPCSocketSlot: @unchecked Sendable {
 /// Lifecycle and callbacks are main-actor isolated; blocking I/O owns a socket snapshot.
 @MainActor
 final class IPCServer {
+    static let frameWriteTimeout: DispatchTimeInterval = .seconds(10)
     private let socketPath: String?
+    private let writeTimeout: DispatchTimeInterval
     private var inheritedSocket: IPCSocket?
     private var listener: IPCSocket?
     private var client: IPCSocket?
     private nonisolated let outgoing = IPCSocketSlot()
     private let queue = DispatchQueue(label: "io.actrium.actro.ipc.server")
+    private nonisolated let writer = DispatchQueue(label: "io.actrium.ipc.server.writer", qos: .userInitiated)
 
     var onMessage: ((Data) -> Void)?
     var onConnected: (() -> Void)?
     var onDisconnected: (() -> Void)?
 
-    init(socketPath: String) { self.socketPath = socketPath }
+    init(socketPath: String) {
+        self.socketPath = socketPath
+        self.writeTimeout = Self.frameWriteTimeout
+    }
 
-    init(connectedSocket: Int32) {
+    init(connectedSocket: Int32, writeTimeout: DispatchTimeInterval = IPCServer.frameWriteTimeout) {
         self.socketPath = nil
-        self.inheritedSocket = connectedSocket >= 0 ? IPCSocket(connectedSocket) : nil
+        self.writeTimeout = writeTimeout
+        self.inheritedSocket = connectedSocket >= 0 ? IPCSocket(connectedSocket, writeTimeout: writeTimeout) : nil
     }
 
     deinit {
@@ -334,7 +428,7 @@ final class IPCServer {
         guard listener == nil, client == nil else { return }
         if let inheritedSocket {
             self.inheritedSocket = nil
-            try configureConnectedSocket(inheritedSocket.descriptor)
+            try configureConnectedSocket(inheritedSocket.descriptor, nonBlocking: true)
             activate(inheritedSocket)
             return
         }
@@ -369,12 +463,29 @@ final class IPCServer {
         if let socketPath { IPCSocketPath.cleanup(socketPath) }
     }
 
-    nonisolated func send(_ data: Data) throws { try outgoing.send(data) }
+    nonisolated func send(_ data: Data) throws {
+        guard data.count < IPCFrameLimits.maxFrameBytes else { throw IPCError.frameTooLarge }
+        try enqueueSend(bytes: data.count + MemoryLayout<UInt32>.size, policy: .required, { data }) { _ in }
+    }
+
+    nonisolated func enqueueSend(
+        bytes: Int, policy: IPCWritePolicy, _ prepare: @escaping @Sendable () throws -> Data?,
+        beginSend: @escaping @Sendable () -> Bool = { true },
+        completion: @escaping @Sendable (Error?) -> Void
+    ) throws {
+        if policy.isTerminal, bytes > IPCWriteBacklog.terminalByteLimit {
+            throw IPCError.frameTooLarge
+        }
+        try outgoing.connectedSocket().enqueueSend(
+            bytes: bytes, policy: policy, on: writer, prepare: prepare,
+            beginSend: beginSend, completion: completion
+        )
+    }
 
     private func acceptNext(_ socket: IPCSocket) {
-        queue.async { [weak self] in
+        queue.async { [weak self, writeTimeout] in
             do {
-                let accepted = try socket.acceptClient()
+                let accepted = try socket.acceptClient(writeTimeout: writeTimeout)
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.listener === socket else { return }
                     self.activate(accepted)
@@ -394,12 +505,9 @@ final class IPCServer {
         outgoing.replace(with: socket)
         queue.async { [weak self] in
             do {
-                while !socket.isStopped {
-                    let data = try readFrame(from: socket.descriptor)
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, self.client === socket else { return }
-                        self.onMessage?(data)
-                    }
+                try socket.readFrames { [weak self] data in
+                    guard let self, self.client === socket else { return }
+                    self.onMessage?(data)
                 }
             } catch {
                 // EOF and local shutdown both finish this socket generation.
@@ -470,12 +578,9 @@ final class IPCClient {
         outgoing.replace(with: socket)
         queue.async { [weak self] in
             do {
-                while !socket.isStopped {
-                    let data = try readFrame(from: socket.descriptor)
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, self.connection === socket else { return }
-                        self.onMessage?(data)
-                    }
+                try socket.readFrames { [weak self] data in
+                    guard let self, self.connection === socket else { return }
+                    self.onMessage?(data)
                 }
             } catch {
                 // EOF and local shutdown both finish this socket generation.
@@ -505,29 +610,15 @@ final class IPCClient {
         completion: @escaping @Sendable (Error?) -> Void
     ) throws {
         let socket = try outgoing.connectedSocket()
-        guard !socket.isStopped else { throw IPCError.notConnected }
-        do {
-            try socket.writeBacklog.enqueue(bytes: bytes, policy: policy, on: writer, perform: {
-                do {
-                    guard !socket.isStopped else { throw IPCError.notConnected }
-                    if let data = try prepare(), beginSend() { try socket.send(data) }
-                    return nil
-                } catch {
-                    // A partial frame cannot be followed by another frame on this connection.
-                    if case IPCError.writeFailed = error { socket.stop() }
-                    return error
-                }
-            }, completion: completion, onAccessibilityRefresh: { [weak self] in
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.connection === socket, !socket.isStopped,
-                          socket.writeBacklog.takeAccessibilityRefresh() else { return }
-                    self.onAccessibilityRefresh?()
-                }
-            })
-        } catch IPCError.sendQueueFull {
-            // Notify the Host of a connection failure rather than losing a required reply.
-            if policy.isRequired { socket.stop() }
-            throw IPCError.sendQueueFull
+        try socket.enqueueSend(
+            bytes: bytes, policy: policy, on: writer, prepare: prepare,
+            beginSend: beginSend, completion: completion
+        ) { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.connection === socket, !socket.isStopped,
+                      socket.writeBacklog.takeAccessibilityRefresh() else { return }
+                self.onAccessibilityRefresh?()
+            }
         }
     }
 }
@@ -552,12 +643,16 @@ private func socketAddress(_ path: String) throws -> sockaddr_un {
 enum IPCFrameLimits {
     /// Exclusive payload bound shared by the writer and both readers.
     static let maxFrameBytes = 10_000_000
+    /// The main actor can handle one frame while the reader buffers the next.
+    static let maxQueuedReadFrames = 2
     static let maxQueuedRendererFrames = 256
     static let maxQueuedNonRequiredFrames = maxQueuedRendererFrames - 32
 }
 
+private struct IPCWriteTimeoutBeforeFrame: Error {}
+
 /// Send a length-prefixed frame
-private func sendFrame(to fd: Int32, data: Data) throws {
+private func sendFrame(to fd: Int32, data: Data, deadline: DispatchTime?) throws {
     // Reject before writing any bytes. A peer that rejects an oversized frame
     // closes the connection, which would also interrupt every other tab hosted
     // by the same worker.
@@ -565,20 +660,26 @@ private func sendFrame(to fd: Int32, data: Data) throws {
         throw IPCError.frameTooLarge
     }
 
-    // Write length (4 bytes, big-endian)
+    // The header and body share one deadline, even if the reader drains a little at a time.
     var length = UInt32(data.count).bigEndian
-    try withUnsafeBytes(of: &length) { ptr in
-        try writeExactly(to: fd, buffer: ptr.baseAddress!, count: 4)
-    }
-
-    // Write data
-    try data.withUnsafeBytes { ptr in
-        try writeExactly(to: fd, buffer: ptr.baseAddress!, count: data.count)
+    var headerWritten = 0
+    do {
+        try withUnsafeBytes(of: &length) { ptr in
+            try writeExactly(to: fd, buffer: ptr.baseAddress!, count: 4, deadline: deadline, totalWritten: &headerWritten)
+        }
+        try data.withUnsafeBytes { ptr in
+            var bodyWritten = 0
+            try writeExactly(to: fd, buffer: ptr.baseAddress!, count: data.count, deadline: deadline, totalWritten: &bodyWritten)
+        }
+    } catch IPCError.writeTimedOut where headerWritten == 0 {
+        throw IPCWriteTimeoutBeforeFrame()
+    } catch let error where headerWritten > 0 {
+        throw IPCError.writeDeliveryUncertain(error.localizedDescription)
     }
 }
 
 /// Prevent process-wide SIGPIPE termination and handle short writes correctly.
-private func configureConnectedSocket(_ fd: Int32) throws {
+private func configureConnectedSocket(_ fd: Int32, nonBlocking: Bool = false) throws {
     var enabled: Int32 = 1
     let result = withUnsafePointer(to: &enabled) {
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, $0, socklen_t(MemoryLayout<Int32>.size))
@@ -586,16 +687,24 @@ private func configureConnectedSocket(_ fd: Int32) throws {
     guard result == 0 else {
         throw IPCError.socketCreationFailed(errno)
     }
+    if nonBlocking {
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) >= 0 else {
+            throw IPCError.socketCreationFailed(errno)
+        }
+    }
 }
 
-private func writeExactly(to fd: Int32, buffer: UnsafeRawPointer, count: Int) throws {
-    var totalWritten = 0
+private func writeExactly(to fd: Int32, buffer: UnsafeRawPointer, count: Int, deadline: DispatchTime?, totalWritten: inout Int) throws {
     while totalWritten < count {
-        let written = Darwin.write(
-            fd,
-            buffer.advanced(by: totalWritten),
-            count - totalWritten
-        )
+        let start = buffer.advanced(by: totalWritten)
+        let remaining = count - totalWritten
+        if let deadline, DispatchTime.now() >= deadline { throw IPCError.writeTimedOut }
+        let written = Darwin.write(fd, start, remaining)
+        if let deadline, written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
+            try waitUntilWritable(fd, deadline: deadline)
+            continue
+        }
         if written < 0, errno == EINTR {
             continue
         }
@@ -606,17 +715,43 @@ private func writeExactly(to fd: Int32, buffer: UnsafeRawPointer, count: Int) th
     }
 }
 
+private func waitUntilWritable(_ fd: Int32, deadline: DispatchTime) throws {
+    while true {
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard now < deadline.uptimeNanoseconds else { throw IPCError.writeTimedOut }
+        let remaining = deadline.uptimeNanoseconds - now
+        let timeout = Int32(clamping: max(1, remaining / 1_000_000))
+        var event = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        let ready = Darwin.poll(&event, 1, timeout)
+        if ready > 0 { return }
+        if ready < 0 && errno != EINTR { throw IPCError.writeFailed(errno) }
+    }
+}
+
 /// Read exactly `count` bytes from fd, handling short reads
 private func readExactly(from fd: Int32, buffer: UnsafeMutableRawPointer, count: Int) throws {
     var totalRead = 0
     while totalRead < count {
         let bytesRead = read(fd, buffer.advanced(by: totalRead), count - totalRead)
         if bytesRead < 0 && errno == EINTR { continue }
+        if bytesRead < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
+            try waitUntilReadable(fd)
+            continue
+        }
         if bytesRead <= 0 {
             // 0 = EOF, -1 = error
             throw IPCError.connectionClosed
         }
         totalRead += bytesRead
+    }
+}
+
+private func waitUntilReadable(_ fd: Int32) throws {
+    var event = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+    while true {
+        let ready = Darwin.poll(&event, 1, -1)
+        if ready > 0 { return }
+        if ready < 0 && errno != EINTR { throw IPCError.connectionClosed }
     }
 }
 
@@ -652,6 +787,8 @@ public enum IPCError: Error, LocalizedError {
     case connectFailed(Int32)
     case notConnected
     case writeFailed(Int32)
+    case writeTimedOut
+    case writeDeliveryUncertain(String)
     case connectionClosed
     case invalidFrameLength
     case frameTooLarge
@@ -673,6 +810,10 @@ public enum IPCError: Error, LocalizedError {
             return "Not connected"
         case .writeFailed(let errno):
             return "Write failed: \(errno)"
+        case .writeTimedOut:
+            return "IPC frame write timed out before any bytes were sent"
+        case .writeDeliveryUncertain(let detail):
+            return "IPC frame delivery is uncertain: \(detail)"
         case .connectionClosed:
             return "Connection closed"
         case .invalidFrameLength:
