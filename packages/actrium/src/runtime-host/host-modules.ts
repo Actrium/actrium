@@ -265,6 +265,7 @@ export function createHostModules(options: {
         );
       },
       unregister: async ({ streamId }) => {
+        await options.authorizeCapability('host:service-stream.unregister');
         requireServiceStreams().unregister(streamId);
       },
       send: async (input) => {
@@ -272,7 +273,38 @@ export function createHostModules(options: {
         if (!options.sendServiceStreamChunk) throw new Error('Service DataStream sending is unavailable.');
         await options.sendServiceStreamChunk(input);
       },
-      onChunk: (handler) => requireServiceStreams().subscribe(handler),
+      onChunk: (handler) => {
+        const streams = requireServiceStreams();
+        const capability = 'host:service-stream.onChunk';
+        let closed = false;
+        let unsubscribe: (() => void) | undefined;
+        let stopWatching: (() => void) | undefined;
+        let untrack: (() => void) | undefined;
+        const cleanup = () => {
+          if (closed) return;
+          closed = true;
+          stopWatching?.();
+          unsubscribe?.();
+          untrack?.();
+        };
+        const stopTracking = options.trackServiceEventSubscription?.(cleanup);
+        if (closed) stopTracking?.();
+        else untrack = stopTracking;
+        void options.authorizeCapability(capability).then(() => {
+          if (closed) return;
+          const stop = options.onCapabilityRevoked?.(capability, cleanup);
+          if (closed) {
+            stop?.();
+            return;
+          }
+          stopWatching = stop;
+          unsubscribe = streams.subscribe(handler);
+        }).catch((error) => {
+          console.warn('[Actrium] Service DataStream subscription failed:', error);
+          cleanup();
+        });
+        return cleanup;
+      },
     },
     'host:assets': {
       read: async () => {

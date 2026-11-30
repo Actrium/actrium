@@ -118,7 +118,8 @@ final class RealmService: RCTEventEmitter {
                         userInfo["details"] = failure.details
                         return NSError(domain: failure.domain ?? "RealmService", code: 1, userInfo: userInfo)
                     }
-                    reject("realm_service_call_failed", response.error ?? "The Service call failed.", error)
+                    let code = call.streamChunk == nil ? nil : response.failure?.code
+                    reject(code ?? "realm_service_call_failed", response.error ?? "The Service call failed.", error)
                 }
             }
         }

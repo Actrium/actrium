@@ -381,10 +381,11 @@ final class RealmServiceBindings {
         await replyStreamHandler?(tabId, event)
     }
 
-    private func retireReplyForFailure(
-        _ failure: RealmServiceFailure, subscriptionId: UUID
+    func retireReplyForFailure(
+        _ failure: RealmServiceFailure, subscriptionId: UUID, expectedTab: UUID? = nil
     ) -> RealmServiceEvent? {
         guard let stream = replyStreams[subscriptionId],
+              expectedTab == nil || expectedTab == stream.tabId,
               failReplyStream(subscriptionId, tabId: stream.tabId) else { return nil }
         let sequence = stream.lastSequence < UInt64.max ? stream.lastSequence + 1 : UInt64.max
         return RealmServiceEvent(
@@ -675,12 +676,17 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         }
 
         func sendDataChunk(
-            _ chunk: ActrBindings.DataChunk, route: String, capability: String, timeoutMs: UInt64
+            _ chunk: ActrBindings.DataChunk, route: String, capability: String, timeoutMs: UInt64,
+            enforceTimeout: Bool = false
         ) async throws {
             if let session {
                 try await session.sendDataChunk(
                     route: route, capability: capability, chunk: chunk,
                     payloadType: .streamReliable, timeoutMs: timeoutMs
+                )
+            } else if enforceTimeout {
+                try await reference.sendDataChunkWithTimeout(
+                    target: target, chunk: chunk, payloadType: .streamReliable, timeoutMs: timeoutMs
                 )
             } else {
                 try await reference.sendDataChunk(target: target, chunk: chunk, payloadType: .streamReliable)
@@ -738,6 +744,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     private var attachmentDeliveries: [UUID: @Sendable (RealmServiceAttachmentResultEvent) -> Void] = [:]
     private var startup: (id: UUID, task: Task<RuntimeConnection, Error>)?
     private var recovery: (id: UUID, task: Task<RuntimeConnection, Error>, discoversTarget: Bool)?
+    private var pinnedRecovery: (id: UUID, target: ActrBindings.ActrId, task: Task<RuntimeConnection, Error>)?
     /// The detached old session retained while a verified Local Front
     /// replacement attaches. Ordinary calls stay blocked until commit/rollback.
     private var localFrontHandoff: RuntimeConnection?
@@ -887,15 +894,19 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             throw RealmServiceError(message: "The Service DataStream send is outside this tab's declared capabilities.")
         }
         let payload = try Self.decodePayload(request.payloadBase64, maxBytes: RealmServiceCall.maxStreamChunkBytes)
-        let connection = try await readyConnection()
+        guard request.remainingStreamTimeoutMs() > 0 else { throw ActrBindings.ActrError.TimedOut }
+        let generation = await eventPeers.activeGeneration()
+        let connection = try await selectReplyConnection(eventGeneration: generation)
         guard !stopped else { throw CancellationError() }
+        let remaining = request.remainingStreamTimeoutMs()
+        guard remaining > 0 else { throw ActrBindings.ActrError.TimedOut }
         let dataChunk = ActrBindings.DataChunk(
             streamId: chunk.id, sequence: chunk.sequence, payload: payload, metadata: [],
             timestampMs: Int64(Date().timeIntervalSince1970 * 1000)
         )
         try await connection.sendDataChunk(
             dataChunk, route: request.route, capability: routeCapabilities[request.route] ?? "service",
-            timeoutMs: UInt64(request.timeoutMs)
+            timeoutMs: remaining, enforceTimeout: true
         )
     }
 
@@ -1100,7 +1111,10 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     }
 
     private func selectReplyConnection(eventGeneration: UInt64? = nil) async throws -> RuntimeConnection {
-        let connection = try await RealmServiceReplySelection.resolve(pinned: { activeReplyConnection }) {
+        let connection = try await RealmServiceReplySelection.resolve(pinned: {
+            guard let connection = activeReplyConnection, connection.session == nil else { return nil }
+            return connection
+        }) {
             try await readyConnection(resolveTargetForCall: true, eventGeneration: eventGeneration)
         }
         guard !stopped else { throw CancellationError() }
@@ -1437,7 +1451,9 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         guard localFrontHandoff == nil else {
             throw RealmServiceError(message: "The Local Front is refreshing its Service session.")
         }
-        if let activeReplyConnection { return activeReplyConnection }
+        if let pinned = activeReplyConnection {
+            return pinned.session == nil ? pinned : try await recoverPinnedSession(pinned)
+        }
         if let recovery {
             if resolveTargetForCall && !recovery.discoversTarget {
                 let id = recovery.id
@@ -1650,7 +1666,33 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             .contains(where: { message.contains($0) })
     }
 
-    private func resumeOrReattach(_ connection: RuntimeConnection) async throws -> RuntimeConnection {
+    private func recoverPinnedSession(_ connection: RuntimeConnection) async throws -> RuntimeConnection {
+        if let recovery = pinnedRecovery, recovery.target == connection.target {
+            return try await recovery.task.value
+        }
+        pinnedRecovery?.task.cancel()
+        let id = UUID()
+        let task = Task<RuntimeConnection, Error> {
+            let recovered = try await self.resumeOrReattach(connection, keepingTarget: true)
+            guard !self.stopped, !Task.isCancelled, self.activeReplyConnection?.target == connection.target else {
+                if let replacement = recovered.session, replacement !== connection.session {
+                    try? await replacement.detach()
+                }
+                throw CancellationError()
+            }
+            self.startup = (id, Task { recovered })
+            for (key, stream) in self.replyStreams where stream.connection?.target == connection.target
+                && !stream.cancelled && !stream.peerLost {
+                self.replyStreams[key]?.connection = recovered
+            }
+            return recovered
+        }
+        pinnedRecovery = (id, connection.target, task)
+        defer { if pinnedRecovery?.id == id { pinnedRecovery = nil } }
+        return try await task.value
+    }
+
+    private func resumeOrReattach(_ connection: RuntimeConnection, keepingTarget: Bool = false) async throws -> RuntimeConnection {
         guard let session = connection.session else { return connection }
         do {
             try await session.resume()
@@ -1659,9 +1701,13 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             return connection
         } catch {
             guard Self.requiresReattach(error) else { throw error }
-            if let activeReplyConnection { return activeReplyConnection }
+            if !keepingTarget, let activeReplyConnection { return activeReplyConnection }
             try? await session.detach()
-            let replacement = try await openConnection(using: connection.reference)
+            let replacement = if keepingTarget {
+                try await openConnection(using: connection.reference, target: connection.target)
+            } else {
+                try await openConnection(using: connection.reference)
+            }
             do {
                 try Task.checkCancellation()
                 guard !stopped else { throw CancellationError() }
@@ -1821,6 +1867,9 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
 
     func stop() async {
         stopped = true
+        let pinnedRecovery = self.pinnedRecovery
+        pinnedRecovery?.task.cancel()
+        _ = await pinnedRecovery?.task.result
         replyPeerMonitor?.cancel()
         replyPeerMonitor = nil
         for id in Array(replyStreams.keys) {

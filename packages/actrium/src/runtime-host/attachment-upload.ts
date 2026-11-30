@@ -35,7 +35,7 @@ export const ATTACHMENT_UPLOAD_MAX_BYTES = 7 * 1024 * 1024;
  * quadratically on multi-megabyte payloads and overflows the engine on
  * inputs near the 7 MiB cap.
  */
-function isValidBase64(text: string): boolean {
+export function isValidBase64(text: string): boolean {
   const length = text.length;
   if (length % 4 !== 0) return false;
   const dataLength = length - (text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0);

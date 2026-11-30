@@ -3,6 +3,16 @@ import XCTest
 @testable import ActriumIPC
 
 final class RealmServiceReplyTests: XCTestCase {
+    func testStreamDeadlineSurvivesIPCAndAccountsForElapsedTime() throws {
+        let call = RealmServiceCall(id: UUID(), route: "echo", payload: Data([1]), timeoutMs: 10_000,
+                                    streamChunk: .init(id: "reply", sequence: 1))
+        let end = DispatchTime(uptimeNanoseconds: 11_000_000_000)
+        let wire = try JSONEncoder().encode(call.withStreamDeadline(end))
+        let decoded = try JSONDecoder().decode(RealmServiceCall.self, from: wire)
+        XCTAssertEqual(decoded.remainingStreamTimeoutMs(now: .init(uptimeNanoseconds: 4_500_000_000)), 6_500)
+        XCTAssertEqual(decoded.remainingStreamTimeoutMs(now: end), 0)
+    }
+
     func testFailurePreservesUpstreamCodeAndDetailsAcrossIPC() throws {
         let id = UUID()
         let failure = RealmServiceFailure(

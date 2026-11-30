@@ -184,11 +184,24 @@ public final class IPCConnection {
     }
 
     public func sendHostEvent(name: String, userInfoJSON: String, tabId: String) throws {
+        try sendOneWay(hostEvent(name: name, userInfoJSON: userInfoJSON, tabId: tabId))
+    }
+
+    public func sendRealmServiceReply(_ reply: RealmServiceReply, tabId: String) throws {
+        let json = try String(decoding: JSONEncoder().encode(reply), as: UTF8.self)
+        let message = hostEvent(name: RealmServiceCall.responseEvent, userInfoJSON: json, tabId: tabId)
+        let data = try message.serializedData()
+        guard data.count < IPCFrameLimits.maxFrameBytes else { throw IPCError.frameTooLarge }
+        // The request has its own reply deadline, so admission failure does not require a shared disconnect.
+        try server.enqueueSend(bytes: data.count + MemoryLayout<UInt32>.size, policy: .request, { data }) { _ in }
+    }
+
+    private func hostEvent(name: String, userInfoJSON: String, tabId: String) -> Actrium_Ipc_IPCMessage {
         var message = Actrium_Ipc_IPCMessage()
         message.hostEvent.name = name
         message.hostEvent.userInfoJson = userInfoJSON
         message.hostEvent.tabID = tabId
-        try sendOneWay(message)
+        return message
     }
 
     public func enqueueRealmServiceEvent(
@@ -198,7 +211,7 @@ public final class IPCConnection {
         guard event.payload.count <= RealmServiceCall.maxStreamChunkBytes else { throw IPCError.frameTooLarge }
         let retainedBytes = MemoryLayout<RealmServiceEvent>.stride + event.payload.count
             + event.event.utf8.count + tabId.utf8.count + (event.failure?.message.utf8.count ?? 0)
-        try server.enqueueSend(bytes: retainedBytes, policy: event.failure == nil ? .request : .required) {
+        try server.enqueueSend(bytes: retainedBytes, policy: event.failure == nil ? .request : .terminal) {
             let encoder = JSONEncoder()
             encoder.outputFormatting = .withoutEscapingSlashes
             let json = try String(decoding: encoder.encode(event), as: UTF8.self)
@@ -213,6 +226,19 @@ public final class IPCConnection {
     }
 
     public func sendRealmServiceEvent(_ event: RealmServiceEvent, tabId: String) async throws {
+        let deadline = DispatchTime.now() + IPCServer.frameWriteTimeout
+        while true {
+            do {
+                try await writeRealmServiceEvent(event, tabId: tabId)
+                return
+            } catch IPCError.sendQueueFull where event.failure != nil && .now() < deadline {
+                // Wait for the reserved terminal queue without retiring a healthy socket.
+                try await Task.sleep(for: .milliseconds(25))
+            }
+        }
+    }
+
+    private func writeRealmServiceEvent(_ event: RealmServiceEvent, tabId: String) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             do {
                 try enqueueRealmServiceEvent(event, tabId: tabId) { error in
@@ -336,7 +362,7 @@ public final class IPCConnection {
                 let data = try msg.serializedData()
                 guard data.count < IPCFrameLimits.maxFrameBytes else { throw IPCError.frameTooLarge }
                 try server.enqueueSend(
-                    bytes: data.count + MemoryLayout<UInt32>.size, policy: .required, { data },
+                    bytes: data.count + MemoryLayout<UInt32>.size, policy: .request, { data },
                     beginSend: { .now() < deadline }
                 ) { [weak self] error in
                     guard let error else { return }

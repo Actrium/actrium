@@ -6,7 +6,9 @@ export interface NativeServiceStreamModule {
 }
 
 type ChunkHandler = (chunk: ServiceStreamChunk) => void;
-type EarlyFrame = { subscriptionId: string; chunk: ServiceStreamChunk; listeners: ChunkHandler[] };
+type EarlyFrame = {
+  subscriptionId: string; chunk: ServiceStreamChunk; listeners: ChunkHandler[]; releaseNative?: boolean;
+};
 type EarlyFrames = { frames: EarlyFrame[]; characters: number };
 type StreamRegistration = {
   id?: string;
@@ -21,6 +23,7 @@ export class NativeServiceStreams {
   private readonly streams = new Map<string, StreamRegistration>();
   private readonly pendingNative = new Map<string, Promise<void>>();
   private readonly listeners = new Set<ChunkHandler>();
+  private readonly deferredFailures = new Map<string, ServiceStreamChunk>();
   private stopListening?: () => void;
   private earlyFrames = 0;
   private earlyCharacters = 0;
@@ -38,6 +41,7 @@ export class NativeServiceStreams {
   ): Promise<void> {
     if (this.disposed) throw new Error('The Service DataStream bridge is closed.');
     if (this.streams.has(streamId)) throw new Error('Service DataStream is already registered.');
+    this.deferredFailures.delete(streamId);
     const registration: StreamRegistration = {};
     this.streams.set(streamId, registration);
     try {
@@ -82,7 +86,7 @@ export class NativeServiceStreams {
     }
     for (const frame of this.takeEarlyFrames(registration)) {
       if (frame.subscriptionId !== id) continue;
-      this.deliver(registration, frame.chunk, frame.listeners);
+      this.dispatchFrame(registration, frame);
       if (frame.chunk.error !== undefined) throw new Error(frame.chunk.error);
       if (this.streams.get(streamId) !== registration) {
         throw new Error('Service DataStream registration was cancelled.');
@@ -91,6 +95,7 @@ export class NativeServiceStreams {
   }
 
   unregister(streamId: string): void {
+    this.deferredFailures.delete(streamId);
     const registration = this.streams.get(streamId);
     if (registration) this.unregisterRegistration(streamId, registration);
   }
@@ -123,33 +128,70 @@ export class NativeServiceStreams {
   private receive(value: unknown): void {
     if (!value || typeof value !== 'object') return;
     const event = value as Partial<ServiceStreamChunk> & { tabId?: string; subscriptionId?: string };
-    if (event.tabId !== this.tabId || !event.streamId || !event.subscriptionId) return;
+    if (event.tabId !== this.tabId || typeof event.streamId !== 'string' || typeof event.subscriptionId !== 'string') return;
     const registration = this.streams.get(event.streamId);
-    if (!registration || (registration.id !== event.subscriptionId && !registration.early)) return;
-    if (this.listeners.size === 0 && event.error === undefined) return;
+    if (!registration || (registration.id ? registration.id !== event.subscriptionId : !registration.early)) return;
     const parse = contract.hostModules['host:service-stream'].onChunk.schema!.parseEvent!;
-    const chunk = parse(event);
-    const listeners = [...this.listeners];
-    const early = registration.early;
-    if (!early) {
-      this.deliver(registration, chunk, listeners);
+    let frame: EarlyFrame;
+    try {
+      frame = { subscriptionId: event.subscriptionId, chunk: parse(event), listeners: [...this.listeners] };
+    } catch {
+      frame = {
+        subscriptionId: event.subscriptionId, listeners: [...this.listeners], releaseNative: true,
+        chunk: {
+          streamId: event.streamId, sequence: '0', payloadBase64: '',
+          error: 'The Service reply contained an invalid chunk.', errorCode: 'realm_service_stream_invalid_chunk',
+        },
+      };
+    }
+    if (registration.id) {
+      if (this.listeners.size > 0) this.flushRegistration(event.streamId, registration);
+      if (this.streams.get(event.streamId) === registration) this.dispatchFrame(registration, frame);
       return;
     }
+    if (!this.bufferFrame(registration, frame)) this.takeEarlyFrames(registration);
+  }
+
+  private bufferFrame(registration: StreamRegistration, frame: EarlyFrame): boolean {
+    const { chunk, subscriptionId } = frame;
     const characters = chunk.payloadBase64.length + chunk.streamId.length + chunk.sequence.length
-      + event.subscriptionId.length + (chunk.error?.length ?? 0) + (chunk.errorCode?.length ?? 0);
+      + subscriptionId.length + (chunk.error?.length ?? 0) + (chunk.errorCode?.length ?? 0);
     if (this.earlyFrames >= maxEarlyFrames || this.earlyCharacters + characters > maxEarlyCharacters) {
-      this.takeEarlyFrames(registration);
-      return;
+      return false;
     }
-    early.frames.push({ subscriptionId: event.subscriptionId, chunk, listeners });
+    const early = registration.early ??= { frames: [], characters: 0 };
+    early.frames.push(frame);
     early.characters += characters;
     this.earlyFrames += 1;
     this.earlyCharacters += characters;
+    return true;
   }
 
-  private deliver(registration: StreamRegistration, chunk: ServiceStreamChunk, listeners: ChunkHandler[]): void {
+  private dispatchFrame(registration: StreamRegistration, frame: EarlyFrame): void {
+    let { chunk, releaseNative } = frame;
+    const listeners = frame.listeners.filter((listener) => this.listeners.has(listener));
+    const recipients = listeners.length ? listeners : [...this.listeners];
+    if (recipients.length === 0 && chunk.error === undefined) {
+      if (this.bufferFrame(registration, frame)) return;
+      chunk = {
+        streamId: chunk.streamId, sequence: chunk.sequence, payloadBase64: '',
+        error: 'The Service reply buffer is full.', errorCode: 'realm_service_stream_buffer_full',
+      };
+      releaseNative = true;
+    }
+    this.deliver(chunk, recipients, registration);
+    if (chunk.error === undefined) return;
+    if (recipients.length === 0) {
+      const oldest = this.deferredFailures.keys().next().value;
+      if (this.deferredFailures.size >= maxEarlyFrames && oldest !== undefined) this.deferredFailures.delete(oldest);
+      this.deferredFailures.set(chunk.streamId, { ...chunk, payloadBase64: '', error: chunk.error.slice(0, 1024) });
+    }
+    this.unregisterRegistration(chunk.streamId, registration, releaseNative === true);
+  }
+
+  private deliver(chunk: ServiceStreamChunk, listeners: ChunkHandler[], registration?: StreamRegistration): void {
     for (const listener of listeners) {
-      if (this.streams.get(chunk.streamId) !== registration) return;
+      if (registration && this.streams.get(chunk.streamId) !== registration) return;
       if (!this.listeners.has(listener)) continue;
       try {
         listener(chunk);
@@ -157,7 +199,6 @@ export class NativeServiceStreams {
         console.warn('[Actrium] Service DataStream handler failed:', error);
       }
     }
-    if (chunk.error !== undefined) this.unregisterRegistration(chunk.streamId, registration, false);
   }
 
   private startListening(): void {
@@ -182,15 +223,36 @@ export class NativeServiceStreams {
       this.listeners.delete(listener);
       throw error;
     }
+    // Do not call Guest code until the owner has received its cleanup handle.
+    queueMicrotask(() => this.flushAvailableFrames());
     return () => {
       if (this.listeners.delete(listener)) this.stopListeningIfIdle();
     };
+  }
+
+  private flushAvailableFrames(): void {
+    if (this.listeners.size === 0) return;
+    for (const [streamId, failure] of this.deferredFailures) {
+      this.deferredFailures.delete(streamId);
+      this.deliver(failure, [...this.listeners]);
+    }
+    for (const [streamId, registration] of this.streams) {
+      if (registration.id && this.listeners.size > 0) this.flushRegistration(streamId, registration);
+    }
+  }
+
+  private flushRegistration(streamId: string, registration: StreamRegistration): void {
+    for (const frame of this.takeEarlyFrames(registration)) {
+      if (this.streams.get(streamId) !== registration) break;
+      this.dispatchFrame(registration, frame);
+    }
   }
 
   dispose(): void {
     this.disposed = true;
     for (const streamId of this.streams.keys()) this.unregister(streamId);
     this.listeners.clear();
+    this.deferredFailures.clear();
     this.stopListeningIfIdle();
   }
 }

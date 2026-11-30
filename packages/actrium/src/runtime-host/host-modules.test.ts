@@ -102,7 +102,7 @@ test('Service stream revocation stops delivery and removes the watcher on unregi
   const event = { ...input, tabId: 'tab', subscriptionId: '1', sequence: '1', payloadBase64: '' };
   await stream.register(input);
   listener?.(event);
-  expect(watchers.size).toBe(1);
+  expect(watchers.size).toBe(2);
   for (const revoke of watchers) revoke();
   listener?.({ ...event, sequence: '2' });
   await stream.register(input);
@@ -111,6 +111,31 @@ test('Service stream revocation stops delivery and removes the watcher on unregi
   expect(released).toEqual(['1', '2']);
   expect(watchers.size).toBe(0);
   stop?.();
+});
+
+test('checks the runtime grant before subscribing or unregistering a Service stream', async () => {
+  let emit!: (event: unknown) => void;
+  const received: string[] = [];
+  const releases: string[] = [];
+  const bridge = new NativeServiceStreams('tab', {
+    subscribeServiceStream: async () => 'id',
+    unsubscribeServiceEvents: (_tab, id) => { releases.push(id); },
+  }, (listener) => {
+    emit = listener;
+    return () => {};
+  });
+  const stream = createTestHostModules({ serviceStreams: bridge, authorizeCapability: async (capability) => {
+    if (capability !== 'host:service-stream.register') throw new Error('denied');
+  } })['host:service-stream'];
+  const stop = stream.onChunk((chunk) => received.push(chunk.sequence));
+  await stream.register({ streamId: 'reply' });
+  emit({ tabId: 'tab', subscriptionId: 'id', streamId: 'reply', sequence: '1', payloadBase64: '' });
+  await expect(stream.unregister({ streamId: 'reply' })).rejects.toThrow('denied');
+  expect(received).toEqual([]);
+  expect(releases).toEqual([]);
+  stop?.();
+  bridge.dispose();
+  expect(releases).toEqual(['id']);
 });
 
 test('synchronous Service stream revocation prevents native startup', async () => {

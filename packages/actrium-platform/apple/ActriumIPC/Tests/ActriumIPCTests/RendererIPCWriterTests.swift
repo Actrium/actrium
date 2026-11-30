@@ -146,6 +146,29 @@ final class RendererIPCWriterTests: XCTestCase {
         await fulfillment(of: [drained], timeout: 3)
     }
 
+    func testRealmStreamTimeoutAfterIPCWriteReportsUncertainDelivery() async throws {
+        let (host, renderer) = try pausedRenderer()
+        defer { renderer.disconnect(); host.stop() }
+        try renderer.connect()
+        let client = RealmServiceClient(connection: renderer)
+        let received = expectation(description: "Host receives the send and its deadline")
+        let timedOut = expectation(description: "Renderer reports uncertain delivery without a Host reply")
+        let call = RealmServiceCall(id: UUID(), route: "echo", payload: Data([1]), timeoutMs: 500,
+                                    streamChunk: .init(id: "reply", sequence: 1))
+        host.onHostEvent = { name, json, _ in
+            guard name == RealmServiceCall.requestEvent else { return }
+            let request = try? JSONDecoder().decode(RealmServiceCall.self, from: Data(json.utf8))
+            XCTAssertEqual(request?.id, call.id)
+            XCTAssertNotNil(request?.streamDeadlineUptimeNanoseconds)
+            received.fulfill()
+        }
+        client.send(call, tabId: "one") { reply in
+            XCTAssertEqual(reply.failure?.code, "delivery_uncertain")
+            timedOut.fulfill()
+        }
+        await fulfillment(of: [received, timedOut], timeout: 3, enforceOrder: true)
+    }
+
     func testRealmStreamSendsFullChunksInOrderWhenReaderResumes() async throws {
         let (host, renderer) = try pausedConnection(blockerBytes: 256 * 1024)
         defer { renderer.disconnect(); host.stop() }
@@ -275,6 +298,33 @@ final class RendererIPCWriterTests: XCTestCase {
         try renderer.connect()
         await fulfillment(of: [received], timeout: 5)
         XCTAssertEqual(incoming, [1, 2, 3])
+    }
+
+    func testCongestedRequestsLeaveCapacityForTerminalStreamEvents() async throws {
+        let (host, renderer) = try pausedRenderer()
+        defer { renderer.disconnect(); host.stop() }
+        try host.sendHostEvent(name: "blocker", userInfoJSON: String(repeating: "x", count: 512 * 1024), tabId: "one")
+        for _ in 1..<IPCFrameLimits.maxQueuedRendererFrames {
+            try host.sendHostEvent(name: "control", userInfoJSON: "{}", tabId: "one")
+        }
+        do {
+            _ = try await host.executeJS("1 + 1")
+            XCTFail("Expected request admission to fail")
+        } catch IPCError.sendQueueFull {
+            // No frame was written, so the renderer remains usable.
+        }
+        XCTAssertThrowsError(try host.sendRealmServiceReply(.init(id: UUID(), payload: Data()), tabId: "one")) { error in
+            guard case IPCError.sendQueueFull = error else { return XCTFail("Unexpected error: \(error)") }
+        }
+        let terminal = expectation(description: "Terminal frame survives control queue saturation")
+        renderer.onHostEvent = { name, _, _ in
+            if name == RealmServiceEventSubscription.eventEvent { terminal.fulfill() }
+        }
+        let failure = RealmServiceFailure(code: "delivery_failed", message: "Reply failed")
+        try host.enqueueRealmServiceEvent(.init(subscriptionId: UUID(), event: "reply", payload: Data(),
+                                                sequence: 1, failure: failure), tabId: "one") { XCTAssertNil($0) }
+        try renderer.connect()
+        await fulfillment(of: [terminal], timeout: 5)
     }
 
     func testOversizedReplyReportsItsErrorAndLeavesOtherHostFramesUsable() async throws {

@@ -223,15 +223,13 @@ final class RendererProcessPool: ObservableObject {
                 return
             }
             guard self.worker(for: tabId) === worker,
-                  Self.rendererEpochIsCurrent(capturedEpoch: epoch, currentEpoch: rendererEpoch[tabId]),
-                  bindings.failReplyStream(event.subscriptionId, tabId: tabId) else { return }
+                  Self.rendererEpochIsCurrent(capturedEpoch: epoch, currentEpoch: rendererEpoch[tabId]) else { return }
             let failure = RealmServiceFailure(
                 code: "realm_service_stream_delivery_failed", message: "Could not deliver the Service reply: \(error.localizedDescription)"
             )
-            let failedEvent = RealmServiceEvent(
-                subscriptionId: event.subscriptionId, event: event.event, payload: Data(),
-                sequence: event.sequence, failure: failure
-            )
+            guard let failedEvent = bindings.retireReplyForFailure(
+                failure, subscriptionId: event.subscriptionId, expectedTab: tabId
+            ) else { return }
             do {
                 try await worker.connection.sendRealmServiceEvent(failedEvent, tabId: tabId.uuidString)
             } catch {
@@ -922,13 +920,12 @@ final class RendererProcessPool: ObservableObject {
                         AppLogger.reactNative.warning("Realm Service call failed: \(error.localizedDescription)")
                         response = RealmServiceReply(id: request.id, failure: RealmServiceFailure(serviceError: error))
                     }
-                    guard let self, let worker, self.worker(for: tabId) === worker,
-                          let data = try? JSONEncoder().encode(response) else { return }
-                    try? worker.connection.sendHostEvent(
-                        name: RealmServiceCall.responseEvent,
-                        userInfoJSON: String(decoding: data, as: UTF8.self),
-                        tabId: tab
-                    )
+                    guard let self, let worker, self.worker(for: tabId) === worker else { return }
+                    do {
+                        try worker.connection.sendRealmServiceReply(response, tabId: tab)
+                    } catch {
+                        AppLogger.reactNative.warning("Could not enqueue Realm Service response: \(error.localizedDescription)")
+                    }
                 }
                 return
             }

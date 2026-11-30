@@ -19,9 +19,10 @@ public struct RealmServiceCall: Codable, Sendable {
     public let payloadBase64: String
     public let timeoutMs: Int
     public let streamChunk: StreamChunk?
+    public let streamDeadlineUptimeNanoseconds: UInt64?
 
     private enum CodingKeys: String, CodingKey {
-        case id, route, timeoutMs, streamChunk
+        case id, route, timeoutMs, streamChunk, streamDeadlineUptimeNanoseconds
         case payloadBase64 = "payload"
     }
 
@@ -41,12 +42,29 @@ public struct RealmServiceCall: Codable, Sendable {
         )
     }
 
-    public init(id: UUID, route: String, payloadBase64: String, timeoutMs: Int, streamChunk: StreamChunk? = nil) {
+    public init(
+        id: UUID, route: String, payloadBase64: String, timeoutMs: Int, streamChunk: StreamChunk? = nil,
+        streamDeadlineUptimeNanoseconds: UInt64? = nil
+    ) {
         self.id = id
         self.route = route
         self.payloadBase64 = payloadBase64
         self.timeoutMs = timeoutMs
         self.streamChunk = streamChunk
+        self.streamDeadlineUptimeNanoseconds = streamDeadlineUptimeNanoseconds
+    }
+
+    func withStreamDeadline(_ deadline: DispatchTime) -> Self {
+        guard streamChunk != nil else { return self }
+        return Self(id: id, route: route, payloadBase64: payloadBase64, timeoutMs: timeoutMs,
+                    streamChunk: streamChunk, streamDeadlineUptimeNanoseconds: deadline.uptimeNanoseconds)
+    }
+
+    public func remainingStreamTimeoutMs(now: DispatchTime = .now()) -> UInt64 {
+        guard timeoutMs > 0 else { return 0 }
+        guard let end = streamDeadlineUptimeNanoseconds else { return UInt64(timeoutMs) }
+        guard end > now.uptimeNanoseconds else { return 0 }
+        return min(UInt64(timeoutMs), (end - now.uptimeNanoseconds) / 1_000_000)
     }
 }
 

@@ -4,6 +4,7 @@ import { isAllowedThumbnailBase64 } from './image-asset';
 import {
   ATTACHMENT_UPLOAD_MAX_BYTES,
   base64DecodedLength,
+  isValidBase64,
   type AttachmentUploadType,
   parseAttachmentUploadInput,
   parseAttachmentUploadType,
@@ -49,6 +50,7 @@ export type ServiceStreamInput = { streamId: string };
 type ServiceStreamPayload = ServiceStreamInput & { sequence: string; payloadBase64: string };
 /** macOS receives up to 7 MiB of data per Realm Service reply chunk. */
 export type ServiceStreamChunk = ServiceStreamPayload & { error?: string; errorCode?: string };
+const parsedStreamChunks = new WeakSet<object>();
 /** Counts against the same macOS pending request budget as Service calls. */
 export type ServiceStreamSendInput = ServiceStreamPayload & { route: string };
 
@@ -265,15 +267,12 @@ function parseTTSSpeakInput(value: unknown): TTSSpeakInput {
   return locale === undefined ? { text, voice } : { text, locale, voice };
 }
 
-const NON_BASE64_CHARACTER = /[^A-Za-z0-9+/]/;
-
 /** Upper bound so a Guest cannot overflow the host setTimeout clamp. */
 const MAX_SERVICE_TIMEOUT_MS = 300_000;
 
 function requireBase64(value: unknown, label: string): string {
   const text = requireString(value, label, true);
-  const padding = text.endsWith('==') ? 2 : Number(text.endsWith('='));
-  if (text.length % 4 !== 0 || NON_BASE64_CHARACTER.test(text.slice(0, text.length - padding))) {
+  if (!isValidBase64(text)) {
     throw new Error(
       `${label} must be standard base64 (RFC 4648, padded)`
     );
@@ -549,14 +548,17 @@ export const contract = defineKeelContract({
           parseEvent: (value) => {
             const { streamId } = parseServiceStreamInput(value);
             const chunk = asObject(value, 'Service DataStream chunk');
+            if (parsedStreamChunks.has(chunk)) return chunk as ServiceStreamChunk;
             const sequence = parseServiceStreamSequence(chunk.sequence, true);
             const payloadBase64 = requireBase64(chunk.payloadBase64, 'Service DataStream payload');
-            const payload = { streamId, sequence, payloadBase64 };
-            if (chunk.error === undefined) return payload;
-            const error = requireString(chunk.error, 'Service DataStream error');
-            if (chunk.errorCode === undefined) return { ...payload, error };
-            const errorCode = requireString(chunk.errorCode, 'Service DataStream error code');
-            return { ...payload, error, errorCode };
+            const error = optionalString(chunk.error, 'Service DataStream error');
+            const errorCode = error === undefined ? undefined : optionalString(chunk.errorCode, 'Service DataStream error code');
+            const payload = Object.freeze({ streamId, sequence, payloadBase64,
+              ...(error === undefined ? {} : { error }), ...(errorCode === undefined ? {} : { errorCode }),
+            });
+            // The same immutable frame passes through the native listener and the Guest dispatch boundary.
+            parsedStreamChunks.add(payload);
+            return payload;
           },
         },
       }),

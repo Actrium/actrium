@@ -132,6 +132,9 @@ private final class IPCSocket: @unchecked Sendable {
                     guard !self.isStopped else { throw IPCError.notConnected }
                     if let data = try prepare(), beginSend() { try self.send(data) }
                     return nil
+                } catch is IPCWriteTimeoutBeforeFrame {
+                    if policy.isRequired { self.stop() }
+                    return IPCError.writeTimedOut
                 } catch {
                     // A partial frame cannot be followed by another frame on this connection.
                     switch error {
@@ -190,6 +193,7 @@ public final class AccessibilitySnapshotDelivery: @unchecked Sendable {
 
 enum IPCWritePolicy: Sendable {
     case required
+    case terminal
     case request
     case accessibilitySnapshot(String, AccessibilitySnapshotDelivery?)
 
@@ -257,7 +261,7 @@ private final class IPCWriteBacklog: @unchecked Sendable {
             }
             delivery?.setNeedsRefresh(false)
             return true
-        case .required:
+        case .required, .terminal:
             while !hasRoom(for: write), let snapshot = pending.firstIndex(where: { $0.policy.snapshotTabId != nil }) {
                 let dropped = pending.remove(at: snapshot)
                 release(dropped)
@@ -271,9 +275,20 @@ private final class IPCWriteBacklog: @unchecked Sendable {
     }
 
     private func hasRoom(for write: Write) -> Bool {
-        let required = write.policy.isRequired
-        let byteLimit = Self.frameBytes * (required ? 3 : 2)
-        let frameLimit = required ? IPCFrameLimits.maxQueuedRendererFrames : IPCFrameLimits.maxQueuedNonRequiredFrames
+        let byteLimit: Int
+        let frameLimit: Int
+        switch write.policy {
+        case .terminal:
+            // Keep capacity for stream failures even after ordinary control traffic fills its reserve.
+            byteLimit = Self.frameBytes * 3 + 64 * 1024
+            frameLimit = IPCFrameLimits.maxQueuedRendererFrames + 32
+        case .required:
+            byteLimit = Self.frameBytes * 3
+            frameLimit = IPCFrameLimits.maxQueuedRendererFrames
+        case .request, .accessibilitySnapshot:
+            byteLimit = Self.frameBytes * 2
+            frameLimit = IPCFrameLimits.maxQueuedNonRequiredFrames
+        }
         return write.bytes <= byteLimit - occupiedBytes && occupiedFrames < frameLimit
     }
 
@@ -615,6 +630,8 @@ enum IPCFrameLimits {
     static let maxQueuedNonRequiredFrames = maxQueuedRendererFrames - 32
 }
 
+private struct IPCWriteTimeoutBeforeFrame: Error {}
+
 /// Send a length-prefixed frame
 private func sendFrame(to fd: Int32, data: Data, deadline: DispatchTime?) throws {
     // Reject before writing any bytes. A peer that rejects an oversized frame
@@ -626,13 +643,19 @@ private func sendFrame(to fd: Int32, data: Data, deadline: DispatchTime?) throws
 
     // The header and body share one deadline, even if the reader drains a little at a time.
     var length = UInt32(data.count).bigEndian
-    try withUnsafeBytes(of: &length) { ptr in
-        try writeExactly(to: fd, buffer: ptr.baseAddress!, count: 4, deadline: deadline)
+    var headerWritten = 0
+    do {
+        try withUnsafeBytes(of: &length) { ptr in
+            try writeExactly(to: fd, buffer: ptr.baseAddress!, count: 4, deadline: deadline, totalWritten: &headerWritten)
+        }
+    } catch IPCError.writeTimedOut where headerWritten == 0 {
+        throw IPCWriteTimeoutBeforeFrame()
     }
 
     // Write data
     try data.withUnsafeBytes { ptr in
-        try writeExactly(to: fd, buffer: ptr.baseAddress!, count: data.count, deadline: deadline)
+        var bodyWritten = 0
+        try writeExactly(to: fd, buffer: ptr.baseAddress!, count: data.count, deadline: deadline, totalWritten: &bodyWritten)
     }
 }
 
@@ -653,8 +676,7 @@ private func configureConnectedSocket(_ fd: Int32, nonBlocking: Bool = false) th
     }
 }
 
-private func writeExactly(to fd: Int32, buffer: UnsafeRawPointer, count: Int, deadline: DispatchTime?) throws {
-    var totalWritten = 0
+private func writeExactly(to fd: Int32, buffer: UnsafeRawPointer, count: Int, deadline: DispatchTime?, totalWritten: inout Int) throws {
     while totalWritten < count {
         let start = buffer.advanced(by: totalWritten)
         let remaining = count - totalWritten

@@ -17,8 +17,11 @@ public final class RealmServiceClient {
         }
         let deadline = DispatchTime.now() + .milliseconds(call.timeoutMs)
         guard let state = pending.register(
-            id: id, tabId: tabId, deadline: deadline, timeout: { _ in
-                Self.failure(id, code: "realm_service_timeout", "The Service call timed out.")
+            id: id, tabId: tabId, deadline: deadline, timeout: { started in
+                if started && call.streamChunk != nil {
+                    return Self.failure(id, code: "delivery_uncertain", "The Service DataStream send timed out after writing began. Delivery is uncertain.")
+                }
+                return Self.failure(id, code: "realm_service_timeout", "The Service call timed out.")
             }, reply: reply
         ) else {
             reply(Self.failure(id, code: "realm_service_busy", "Too many pending Service calls."))
@@ -31,7 +34,7 @@ public final class RealmServiceClient {
                 guard state.canSend() else { return nil }
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = .withoutEscapingSlashes
-                return try String(decoding: encoder.encode(call), as: UTF8.self)
+                return try String(decoding: encoder.encode(call.withStreamDeadline(deadline)), as: UTF8.self)
             } beginSend: {
                 // Check again after encoding so an expired request cannot start writing.
                 state.begin()

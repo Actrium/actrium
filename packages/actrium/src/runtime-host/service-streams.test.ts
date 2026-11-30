@@ -1,6 +1,73 @@
 import { expect, test } from 'bun:test';
 import { NativeServiceStreams } from './service-streams';
 
+test('replays registered data that arrived before the first chunk listener', async () => {
+  let emit!: (event: unknown) => void;
+  const received: string[] = [];
+  const streams = new NativeServiceStreams('one', {
+    subscribeServiceStream: async () => 'current',
+    unsubscribeServiceEvents: () => {},
+  }, (listener) => {
+    emit = listener;
+    return () => {};
+  });
+  await streams.register('reply');
+  emit({ tabId: 'one', subscriptionId: 'current', streamId: 'reply', sequence: '1', payloadBase64: 'AA==' });
+  const stop = streams.subscribe((chunk) => received.push(chunk.sequence));
+  emit({ tabId: 'one', subscriptionId: 'current', streamId: 'reply', sequence: '2', payloadBase64: 'AA==' });
+  expect(received).toEqual(['1', '2']);
+  stop();
+  streams.dispose();
+});
+
+test('contains invalid native chunks and releases only the affected registration', async () => {
+  let emit!: (event: unknown) => void;
+  const failures: string[] = [];
+  const releases: string[] = [];
+  let attempt = 0;
+  const streams = new NativeServiceStreams('one', {
+    subscribeServiceStream: async () => String(++attempt),
+    unsubscribeServiceEvents: (_tab, id) => { releases.push(id); },
+  }, (listener) => {
+    emit = listener;
+    return () => {};
+  });
+  streams.subscribe((chunk) => failures.push(chunk.errorCode ?? chunk.streamId));
+  await streams.register('reply');
+  await streams.register('other');
+  const frame = { tabId: 'one', subscriptionId: '1', streamId: 'reply', sequence: '1', payloadBase64: 'bad!' };
+  expect(() => emit(frame)).not.toThrow();
+  emit({ ...frame, subscriptionId: '2', streamId: 'other', payloadBase64: 'AA==' });
+  expect(failures).toEqual(['realm_service_stream_invalid_chunk', 'other']);
+  expect(releases).toEqual(['1']);
+  streams.dispose();
+});
+
+test('does not apply a malformed chunk from an older subscription during registration', async () => {
+  let emit!: (event: unknown) => void;
+  let accept!: (id: string) => void;
+  const received: string[] = [];
+  const released: string[] = [];
+  const streams = new NativeServiceStreams('one', {
+    subscribeServiceStream: () => new Promise((resolve) => { accept = resolve; }),
+    unsubscribeServiceEvents: (_tab, id) => { released.push(id); },
+  }, (listener) => {
+    emit = listener;
+    return () => {};
+  });
+  streams.subscribe((chunk) => received.push(chunk.errorCode ?? chunk.sequence));
+  const pending = streams.register('reply');
+  const frame = { tabId: 'one', streamId: 'reply', sequence: '1' };
+  emit({ ...frame, subscriptionId: 'old', payloadBase64: 'bad!' });
+  emit({ ...frame, subscriptionId: 'current', payloadBase64: 'AA==' });
+  accept('current');
+  await pending;
+  expect(received).toEqual(['1']);
+  expect(released).toEqual([]);
+  streams.dispose();
+  expect(released).toEqual(['current']);
+});
+
 test('routes chunks only to the tab and registration that own the stream', async () => {
   const seen: string[] = [];
   let listener: ((event: unknown) => void) | undefined;
