@@ -3910,7 +3910,8 @@ async fn native_package_explicit_reply_releases_dispatch_for_final_chunk() {
     let library = target_dir.join("debug").join(library);
     let binary = std::fs::read(library).expect("read native fixture");
     let dir = tempfile::tempdir().unwrap();
-    let signing_key = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+    let signing_key =
+        ed25519_dalek::SigningKey::from_bytes(&rand::Rng::r#gen(&mut rand::rngs::OsRng));
     let trust = crate::StaticTrust::new(signing_key.verifying_key().to_bytes()).unwrap();
     let hyper = crate::Hyper::new(crate::HyperConfig::new(dir.path(), Arc::new(trust)))
         .await

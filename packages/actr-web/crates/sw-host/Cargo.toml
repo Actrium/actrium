@@ -27,7 +27,7 @@ actr-mailbox-web = { path = "../mailbox-web" }
 
 # Package verification (replaces the old JS verifyActrPackage)
 actr-pack = { path = "../../../../crates/actr-pack", version = "0.10.7" }
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 sha2 = "0.10"
 base64 = "0.22"
 

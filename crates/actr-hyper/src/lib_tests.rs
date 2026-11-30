@@ -17,7 +17,7 @@ pub(crate) async fn attach_wasi_fixture(
     use actr_pack::{ActorPackOptions, ActorPackageManifest};
     use std::collections::BTreeMap;
 
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let mut manifest = ActorPackageManifest::from_toml(include_str!(
         "../../actr-pack/tests/fixtures/registration-v2.toml"
     ))
@@ -77,7 +77,7 @@ async fn metadata_only_contract_does_not_enable_scoped_runtime() {
     }
 
     let root = TempDir::new().unwrap();
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let mut manifest = ActorPackageManifest::from_toml(include_str!(
         "../../actr-pack/tests/fixtures/registration-v2.toml"
     ))
@@ -453,7 +453,7 @@ async fn wasi_data_attach_rejects_required_write_with_a_read_only_grant() {
 }
 
 fn dev_config(dir: &TempDir) -> HyperConfig {
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let pubkey = signing_key.verifying_key().to_bytes();
     HyperConfig::new(
         dir.path(),
@@ -465,7 +465,7 @@ fn dev_config(dir: &TempDir) -> HyperConfig {
 async fn init_creates_data_dir_and_instance_id() {
     let dir = TempDir::new().unwrap();
     let sub = dir.path().join("subdir/nested");
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let config = HyperConfig::new(
         &sub,
         Arc::new(crate::verify::StaticTrust::new(signing_key.verifying_key().to_bytes()).unwrap()),
@@ -826,7 +826,7 @@ async fn v2_registration_preserves_original_material_for_credential_recovery() {
     use actr_pack::{ActorPackOptions, ActorPackageManifest};
     use std::collections::BTreeMap;
 
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let source = include_str!("../../actr-pack/tests/fixtures/registration-v2.toml");
     let package = actr_pack::pack_actor_package(&ActorPackOptions {
         manifest: ActorPackageManifest::from_toml(source).unwrap(),
@@ -1009,7 +1009,7 @@ fn fake_dynclib_manifest() -> PackageManifest {
 #[cfg(feature = "dynclib-engine")]
 fn fake_dynclib_package_bytes(binary_bytes: &[u8]) -> (Vec<u8>, PackageManifest) {
     let manifest = fake_dynclib_manifest();
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let package_bytes = actr_pack::pack(&actr_pack::PackOptions {
         manifest: manifest.clone(),
         binary_bytes: binary_bytes.to_vec(),
@@ -1141,7 +1141,7 @@ fn fake_v2_native_package(
 #[tokio::test]
 async fn v2_native_package_loading_is_gated_by_dynclib_engine() {
     let dir = TempDir::new().unwrap();
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let package = fake_v2_native_package(&key, |_| {});
     let trust = StaticTrust::new(key.verifying_key().to_bytes()).unwrap();
     let config = HyperConfig::new(dir.path().join("hyper"), Arc::new(trust));
@@ -1164,8 +1164,8 @@ async fn v2_native_package_loading_is_gated_by_dynclib_engine() {
 #[tokio::test]
 async fn v2_native_package_rejects_untrusted_signature_before_loading() {
     let dir = TempDir::new().unwrap();
-    let key = SigningKey::generate(&mut OsRng);
-    let other_key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let other_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let package = fake_v2_native_package(&other_key, |_| {});
     let trust = StaticTrust::new(key.verifying_key().to_bytes()).unwrap();
     let config = HyperConfig::new(dir.path(), Arc::new(trust));
@@ -1201,7 +1201,7 @@ async fn v2_native_package_rejects_unsupported_host_requirements_before_loading(
         ),
     ] {
         let dir = TempDir::new().unwrap();
-        let key = SigningKey::generate(&mut OsRng);
+        let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let package = fake_v2_native_package(&key, |manifest| {
             manifest.host.api = api.into();
             manifest.host.required_capabilities = required.into_iter().map(String::from).collect();

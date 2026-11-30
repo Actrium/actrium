@@ -5,7 +5,7 @@ async fn cache_returns_cached_key_without_http() {
     use ed25519_dalek::SigningKey;
     use rand::rngs::OsRng;
 
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let verifying_key = signing_key.verifying_key();
     let key_b64 = base64::engine::general_purpose::STANDARD.encode(verifying_key.to_bytes());
 
@@ -68,7 +68,7 @@ async fn get_or_fetch_with_key_id_hits_cache_on_second_call() {
     use ed25519_dalek::SigningKey;
     use rand::rngs::OsRng;
 
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let key_b64 =
         base64::engine::general_purpose::STANDARD.encode(signing_key.verifying_key().to_bytes());
 

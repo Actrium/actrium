@@ -56,7 +56,7 @@ pub fn verify_signature(
 /// Returns (private_key_b64, public_key_b64).
 #[cfg(test)]
 pub fn generate_keypair() -> (String, String) {
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let verifying_key = signing_key.verifying_key();
     let private_b64 = base64::engine::general_purpose::STANDARD.encode(signing_key.to_bytes());
     let public_b64 = base64::engine::general_purpose::STANDARD.encode(verifying_key.to_bytes());
