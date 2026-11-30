@@ -68,10 +68,7 @@ pub(crate) struct PendingCallGuard {
 impl PendingCallGuard {
     pub(crate) fn new(shared: Arc<Shared>, request_id: String, pending: PendingCall) -> Self {
         shared.pending().insert(request_id.clone(), pending);
-        Self {
-            shared,
-            request_id,
-        }
+        Self { shared, request_id }
     }
 }
 

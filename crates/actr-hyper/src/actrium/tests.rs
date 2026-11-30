@@ -21,9 +21,7 @@ use ed25519_dalek::SigningKey;
 
 use super::metadata;
 use super::peer::business_metadata;
-use super::service::{
-    ActriumServiceRegistry, PendingCall, PendingCallGuard, Shared as PeerShared,
-};
+use super::service::{ActriumServiceRegistry, PendingCall, PendingCallGuard, Shared as PeerShared};
 use crate::lifecycle::{
     IncomingDispatchRequest, IncomingGuard, IncomingMetadata, IncomingStreamChunk, SessionRegistry,
 };
@@ -208,10 +206,7 @@ fn service() -> InMemorySessionService {
             keel_api: "1".into(),
         }],
         program_capabilities: BTreeSet::from([READ.to_string()]),
-        routes: BTreeMap::from([(
-            ROUTE.to_string(),
-            BTreeSet::from([READ.to_string()]),
-        )]),
+        routes: BTreeMap::from([(ROUTE.to_string(), BTreeSet::from([READ.to_string()]))]),
         attachment_policy: AttachmentPolicy::Exclusive,
         lease_duration: std::time::Duration::from_secs(60),
         heartbeat_interval: std::time::Duration::from_secs(5),

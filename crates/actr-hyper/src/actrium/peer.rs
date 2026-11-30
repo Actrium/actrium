@@ -32,8 +32,8 @@ use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use super::service::{PendingCall, PendingCallGuard, Shared as PeerShared, TakeoverPayload};
 use super::metadata;
+use super::service::{PendingCall, PendingCallGuard, Shared as PeerShared, TakeoverPayload};
 use crate::actr_ref::ActrRef;
 use crate::outbound::PeerGate;
 use crate::transport::{PeerTransport, RpcDeadline, VerifiedPeerContext};
