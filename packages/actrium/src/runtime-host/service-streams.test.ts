@@ -141,3 +141,61 @@ test('delivers a native stream failure to its subscribers and retires that regis
   await expect(streams.register('reply')).resolves.toBeUndefined();
   streams.dispose();
 });
+
+test('retires streams after their last chunk listener unsubscribes', async () => {
+  const listeners = new Set<(event: unknown) => void>();
+  const released: string[] = [];
+  let attempt = 0;
+  let stopWatching = 0;
+  let delivered = 0;
+  const streams = new NativeServiceStreams('one', {
+    subscribeServiceStream: async () => String(++attempt),
+    unsubscribeServiceEvents: (_tabId, id) => { released.push(id); },
+  }, (handler) => {
+    listeners.add(handler);
+    return () => { listeners.delete(handler); };
+  });
+  const unsubscribe = streams.subscribe(() => { delivered += 1; });
+  await streams.register('reply', () => () => { stopWatching += 1; });
+  await streams.register('other');
+  unsubscribe();
+  for (const listener of listeners) {
+    listener({
+      tabId: 'one', streamId: 'reply', subscriptionId: '1', sequence: '1', payloadBase64: '',
+      error: 'Service is unavailable', errorCode: 'realm_service_peer_lost',
+    });
+  }
+
+  await expect(streams.register('reply')).resolves.toBeUndefined();
+  expect(delivered).toBe(0);
+  expect(stopWatching).toBe(1);
+  streams.unregister('reply');
+  expect(listeners.size).toBe(1);
+  streams.unregister('other');
+  expect(listeners.size).toBe(0);
+  expect(released).toEqual(['3', '2']);
+  streams.dispose();
+});
+
+test('observes native failure before a stream has any chunk listeners', async () => {
+  let emit: ((event: unknown) => void) | undefined;
+  const released: string[] = [];
+  const streams = new NativeServiceStreams('one', {
+    subscribeServiceStream: async () => {
+      emit?.({
+        tabId: 'one', streamId: 'reply', subscriptionId: 'early', sequence: '1', payloadBase64: '',
+        error: 'Service is unavailable', errorCode: 'realm_service_peer_lost',
+      });
+      return 'early';
+    },
+    unsubscribeServiceEvents: (_tabId, id) => { released.push(id); },
+  }, (listener) => {
+    emit = listener;
+    return () => { emit = undefined; };
+  });
+
+  await expect(streams.register('reply')).rejects.toThrow('Service is unavailable');
+  expect(emit).toBeUndefined();
+  expect(released).toEqual([]);
+  streams.dispose();
+});

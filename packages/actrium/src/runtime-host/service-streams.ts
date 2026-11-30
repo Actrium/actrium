@@ -53,6 +53,7 @@ export class NativeServiceStreams {
       if (this.streams.get(streamId) !== registration) {
         throw new Error('Service DataStream registration was cancelled.');
       }
+      this.startListening();
       const pending = this.registerNative(streamId, registration);
       // Replacements wait for the native cleanup. The original caller still
       // receives the outcome of its own registration.
@@ -101,9 +102,13 @@ export class NativeServiceStreams {
     if (this.streams.get(streamId) !== registration) return;
     this.streams.delete(streamId);
     this.takeEarlyFrames(registration);
-    registration.stopWatching?.();
-    if (releaseNative && registration.id) {
-      this.native.unsubscribeServiceEvents(this.tabId, registration.id);
+    try {
+      registration.stopWatching?.();
+      if (releaseNative && registration.id) {
+        this.native.unsubscribeServiceEvents(this.tabId, registration.id);
+      }
+    } finally {
+      this.stopListeningIfIdle();
     }
   }
 
@@ -122,6 +127,7 @@ export class NativeServiceStreams {
     if (event.tabId !== this.tabId || !event.streamId || !event.subscriptionId) return;
     const registration = this.streams.get(event.streamId);
     if (!registration || (registration.id !== event.subscriptionId && !registration.early)) return;
+    if (this.listeners.size === 0 && event.error === undefined) return;
     const parse = contract.hostModules['host:service-stream'].onChunk.schema!.parseEvent!;
     const chunk = parse(event);
     const listeners = [...this.listeners];
@@ -156,20 +162,30 @@ export class NativeServiceStreams {
     if (chunk.error !== undefined) this.unregisterRegistration(chunk.streamId, registration, false);
   }
 
+  private startListening(): void {
+    this.stopListening ??= this.listen((value) => this.receive(value));
+  }
+
+  private stopListeningIfIdle(): void {
+    // A terminal event must retire a registration even without a Guest listener.
+    if (this.streams.size > 0 || this.listeners.size > 0) return;
+    const stop = this.stopListening;
+    this.stopListening = undefined;
+    stop?.();
+  }
+
   subscribe(handler: ChunkHandler): () => void {
     if (this.disposed) return () => {};
     const listener: ChunkHandler = (chunk) => handler(chunk);
     this.listeners.add(listener);
     try {
-      this.stopListening ??= this.listen((value) => this.receive(value));
+      this.startListening();
     } catch (error) {
       this.listeners.delete(listener);
       throw error;
     }
     return () => {
-      if (!this.listeners.delete(listener) || this.listeners.size > 0) return;
-      this.stopListening?.();
-      this.stopListening = undefined;
+      if (this.listeners.delete(listener)) this.stopListeningIfIdle();
     };
   }
 
@@ -177,7 +193,6 @@ export class NativeServiceStreams {
     this.disposed = true;
     for (const streamId of this.streams.keys()) this.unregister(streamId);
     this.listeners.clear();
-    this.stopListening?.();
-    this.stopListening = undefined;
+    this.stopListeningIfIdle();
   }
 }
