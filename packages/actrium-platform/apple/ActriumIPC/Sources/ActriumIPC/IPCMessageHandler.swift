@@ -48,10 +48,14 @@ public final class IPCConnection {
     /// Creates the Broker side of a connection over an already-connected Unix
     /// socket. This is used when the Renderer inherits the peer descriptor at
     /// launch, avoiding any filesystem IPC path.
-    public init(tabId: String, connectedSocket: Int32) {
+    public convenience init(tabId: String, connectedSocket: Int32) {
+        self.init(tabId: tabId, connectedSocket: connectedSocket, writeTimeout: IPCServer.frameWriteTimeout)
+    }
+
+    init(tabId: String, connectedSocket: Int32, writeTimeout: DispatchTimeInterval) {
         self.tabId = tabId
         self.filesystemSocketPath = nil
-        self.server = IPCServer(connectedSocket: connectedSocket)
+        self.server = IPCServer(connectedSocket: connectedSocket, writeTimeout: writeTimeout)
 
         configureServerCallbacks()
     }
@@ -180,11 +184,37 @@ public final class IPCConnection {
     }
 
     public func sendHostEvent(name: String, userInfoJSON: String, tabId: String) throws {
+        try sendOneWay(Self.hostEvent(name: name, userInfoJSON: userInfoJSON, tabId: tabId))
+    }
+
+    /// Wait for the queued event to be written so callers can stop producing replies after a failed write.
+    public func sendHostEventAndWait(
+        name: String, userInfoJSON: String, tabId: String,
+        validate: @escaping @Sendable () throws -> Void = {}
+    ) async throws {
+        let data = try Self.hostEvent(name: name, userInfoJSON: userInfoJSON, tabId: tabId).serializedData()
+        guard data.count < IPCFrameLimits.maxFrameBytes else { throw IPCError.frameTooLarge }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            do {
+                try server.enqueueSend(bytes: data.count + MemoryLayout<UInt32>.size, policy: .required, {
+                    try validate()
+                    return data
+                }) { error in
+                    if let error { continuation.resume(throwing: error) }
+                    else { continuation.resume() }
+                }
+            } catch {
+                continuation.resume(throwing: error)
+            }
+        }
+    }
+
+    private static func hostEvent(name: String, userInfoJSON: String, tabId: String) -> Actrium_Ipc_IPCMessage {
         var message = Actrium_Ipc_IPCMessage()
         message.hostEvent.name = name
         message.hostEvent.userInfoJson = userInfoJSON
         message.hostEvent.tabID = tabId
-        try sendOneWay(message)
+        return message
     }
 
     /// Execute JavaScript
@@ -288,19 +318,26 @@ public final class IPCConnection {
         msg.id = requestId
 
         return try await withCheckedThrowingContinuation { continuation in
+            let deadline = DispatchTime.now() + .seconds(10)
             pendingRequests[requestId] = continuation
+            DispatchQueue.main.asyncAfter(deadline: deadline) { [weak self] in
+                self?.pendingRequests.removeValue(forKey: requestId)?.resume(throwing: IPCError.timeout)
+            }
 
             do {
                 let data = try msg.serializedData()
-                try server.send(data)
+                guard data.count < IPCFrameLimits.maxFrameBytes else { throw IPCError.frameTooLarge }
+                try server.enqueueSend(
+                    bytes: data.count + MemoryLayout<UInt32>.size, policy: .required, { data },
+                    beginSend: { .now() < deadline }
+                ) { [weak self] error in
+                    guard let error else { return }
+                    DispatchQueue.main.async { [weak self] in
+                        self?.pendingRequests.removeValue(forKey: requestId)?.resume(throwing: error)
+                    }
+                }
             } catch {
-                pendingRequests.removeValue(forKey: requestId)
-                continuation.resume(throwing: error)
-            }
-
-            // Timeout, replies, and stop all remove requests on the main actor.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
-                self?.pendingRequests.removeValue(forKey: requestId)?.resume(throwing: IPCError.timeout)
+                pendingRequests.removeValue(forKey: requestId)?.resume(throwing: error)
             }
         }
     }

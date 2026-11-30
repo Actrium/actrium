@@ -148,6 +148,26 @@ function applyDiscoveryProgress(state: State, update: DiscoveryProgress): State 
   return state;
 }
 
+function discoveryFailed(state: State, error: unknown): State {
+  const message = error instanceof Error ? error.message : 'ACTR discovery failed.';
+  if (state.status !== 'ready' || state.content.kind !== 'graph') {
+    return { status: 'error', message };
+  }
+  const graph = { ...state.content, discovering: false, error: message };
+  if ((error as { code?: string } | null)?.code !== 'discovery_service_changed') {
+    return { status: 'ready', content: graph };
+  }
+  const dependencies = graph.snapshot.dependencies.map(({ alias, actorType }) => ({ alias, actorType }));
+  return {
+    status: 'ready',
+    content: {
+      ...graph,
+      snapshot: { ...graph.snapshot, frontId: undefined, serviceId: undefined, dependencies },
+      pendingAliases: new Set(dependencies.map(dependency => dependency.alias)),
+    },
+  };
+}
+
 function useDiscoveryContent(tabId: string, source: RealmTab | null) {
   const [state, setState] = useState<State>({ status: 'loading' });
   const [refresh, setRefresh] = useState(0);
@@ -176,12 +196,7 @@ function useDiscoveryContent(tabId: string, source: RealmTab | null) {
     void request.then(
       content => { if (active) setState({ status: 'ready', content }); },
       (error: unknown) => {
-        if (active) {
-          const message = error instanceof Error ? error.message : 'ACTR discovery failed.';
-          setState(current => current.status === 'ready' && current.content.kind === 'graph'
-            ? { status: 'ready', content: { ...current.content, discovering: false, error: message } }
-            : { status: 'error', message });
-        }
+        if (active) setState(current => discoveryFailed(current, error));
       },
     );
     return () => {

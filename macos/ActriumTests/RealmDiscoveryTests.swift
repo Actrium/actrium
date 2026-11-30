@@ -2,6 +2,7 @@ import ActrBindings
 import ActriumCore
 import ActriumIPC
 import Foundation
+import os
 import Testing
 @testable import Actrium
 
@@ -126,10 +127,15 @@ struct RealmDiscoveryTests {
     ) async throws -> RealmDiscoveryReply.Payload {
         let request = RealmDiscoveryRequest(id: UUID(), operation: operation)
         let data = try JSONEncoder().encode(request)
-        let response = try await bindings.discoveryReply(to: String(decoding: data, as: UTF8.self), from: tabId) { json in
+        let response = try await bindings.discoveryReply(
+            to: String(decoding: data, as: UTF8.self), from: tabId
+        ) { json, validate in
+            try validate()
             let update = try JSONDecoder().decode(RealmDiscoveryReply.self, from: Data(json.utf8))
             #expect(update.id == request.id)
-            try publish(update.payload)
+            if case .progress = update.payload {
+                try publish(update.payload)
+            }
         }
         let reply = try JSONDecoder().decode(RealmDiscoveryReply.self, from: Data(response.utf8))
         #expect(reply.id == request.id)
@@ -162,7 +168,7 @@ struct RealmDiscoveryTests {
             .init(alias: "warm-worker", targetPackage: "worker"),
         ])
 
-        let results = try await RealmServiceBinding.discoverDependencies(in: profile, publish: { update in
+        let results = try await RealmServiceBinding.discoverDependencies(in: profile, publish: { update, _ in
             await updates.record(update)
         }) { type in
             try await lookup.discover(type)
@@ -198,19 +204,20 @@ struct RealmDiscoveryTests {
         let lookup = FrontLookup(realm: realm)
         let updates = DiscoveryUpdates()
         let profile = profile(dependencies: [.init(alias: "worker", targetPackage: "worker")])
-        let snapshot = try await RealmServiceBinding.discoverySnapshot(
-            in: profile, publish: { await updates.record($0) }
+        let result = try await RealmServiceBinding.discoverySnapshot(
+            in: profile, publish: { update, _ in await updates.record(update) }
         ) {
             RealmServiceBinding.DiscoveryConnection(
                 front: ActrId(realm: realm, serialNumber: 1),
                 service: ActrId(realm: realm, serialNumber: 2),
                 prepareService: { target in #expect(target == ActrId(realm: realm, serialNumber: 2)) },
-                lookup: { try await lookup.discover($0) }
+                lookup: { try await lookup.discover($0) },
+                validate: {}
             )
         }
 
-        #expect(snapshot.serviceId == "2.\(realm)")
-        #expect(snapshot.dependencies.map(\.actorId) == ["2a.\(realm)"])
+        #expect(result.snapshot.serviceId == "2.\(realm)")
+        #expect(result.snapshot.dependencies.map(\.actorId) == ["2a.\(realm)"])
         let requests = await lookup.requests
         #expect(requests == ["worker"])
         let progress = await updates.values
@@ -228,16 +235,19 @@ struct RealmDiscoveryTests {
             lookup: { _ in
                 Issue.record("This Profile has no dependency lookups")
                 return nil
-            }
+            },
+            validate: {}
         )
         let profile = profile(dependencies: [])
-        let first = try await RealmServiceBinding.discoverySnapshot(in: profile, publish: { _ in }) { connection }
-        #expect(first.serviceId == "2.\(realm)")
+        let first = try await RealmServiceBinding.discoverySnapshot(in: profile, publish: { _, _ in }) { connection }
+        #expect(first.snapshot.serviceId == "2.\(realm)")
 
         await peer.disconnect()
         let updates = DiscoveryUpdates()
         do {
-            _ = try await RealmServiceBinding.discoverySnapshot(in: profile, publish: { await updates.record($0) }) {
+            _ = try await RealmServiceBinding.discoverySnapshot(in: profile, publish: { update, _ in
+                await updates.record(update)
+            }) {
                 connection
             }
             Issue.record("Expected the cached Service check to fail")
@@ -256,12 +266,48 @@ struct RealmDiscoveryTests {
         #expect(graph.serviceId == nil)
     }
 
+    @Test func invalidatesTheGraphWhenServiceChangesDuringDependencyLookup() async throws {
+        let realm = "demo@example.test"
+        let serviceA = ActrId(realm: realm, serialNumber: 2)
+        let serviceB = ActrId(realm: realm, serialNumber: 3)
+        let currentService = OSAllocatedUnfairLock(initialState: serviceA)
+        let updates = DiscoveryUpdates()
+        let profile = profile(dependencies: [.init(alias: "worker", targetPackage: "worker")])
+
+        do {
+            _ = try await RealmServiceBinding.discoverySnapshot(in: profile, publish: { update, _ in
+                await updates.record(update)
+            }) {
+                RealmServiceBinding.DiscoveryConnection(
+                    front: ActrId(realm: realm, serialNumber: 1), service: serviceA,
+                    prepareService: { _ in },
+                    lookup: { _ in
+                        currentService.withLock { $0 = serviceB }
+                        return ActrId(realm: realm, serialNumber: 42)
+                    },
+                    validate: {
+                        guard currentService.withLock({ $0 }) == serviceA else {
+                            throw RealmDiscoveryConnectionChanged()
+                        }
+                    }
+                )
+            }
+            Issue.record("Expected the stale graph to fail")
+        } catch is RealmDiscoveryConnectionChanged {
+            let progress = await updates.values
+            #expect(progress.count == 2)
+            #expect(progress.last == .connected(frontId: "1.\(realm)", serviceId: "2.\(realm)"))
+        }
+    }
+
     @Test func publishesTheDeclaredGraphBeforeAttemptingAnOfflineConnection() async throws {
         let updates = DiscoveryUpdates()
         let profile = profile(dependencies: [.init(alias: "worker", targetPackage: "worker")])
 
         do {
-            _ = try await RealmServiceBinding.discoverySnapshot(in: profile, publish: { await updates.record($0) }) {
+            _ = try await RealmServiceBinding.discoverySnapshot(in: profile, publish: { update, _ in
+                await updates.record(update)
+            }) {
                 let published = await updates.values
                 #expect(published.count == 1)
                 throw RealmServiceError(message: "Primary Service offline")
