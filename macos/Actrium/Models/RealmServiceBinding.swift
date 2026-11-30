@@ -791,27 +791,34 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
 
     func discover() async throws -> RealmDiscoverySnapshot {
         guard !stopped else { throw CancellationError() }
-        let reference = try await readyConnection().reference
+        let connection = try await readyConnection()
         guard !stopped else { throw CancellationError() }
-        let lookup: DiscoveryLookup = { type in
+        let reference = connection.reference
+        let snapshot = try await Self.discoverySnapshot(
+            in: profile, front: reference.actorId(), connectedService: connection.target
+        ) { type in
             try await reference.discover(targetType: type, count: 1).first
         }
-        async let service = Self.findActor(serviceType, lookup: lookup)
-        async let mapped = Self.discoverDependencies(in: profile, lookup: lookup)
-        let (target, dependencies) = try await (service, mapped)
         guard !stopped else { throw CancellationError() }
-        let front = reference.actorId()
+        return snapshot
+    }
+
+    typealias DiscoveryLookup = @Sendable (ActrBindings.ActrType) async throws -> ActrBindings.ActrId?
+
+    static func discoverySnapshot(
+        in profile: RealmProfileInfo, front: ActrBindings.ActrId, connectedService: ActrBindings.ActrId,
+        lookup: @escaping DiscoveryLookup
+    ) async throws -> RealmDiscoverySnapshot {
+        let dependencies = try await discoverDependencies(in: profile, lookup: lookup)
         return RealmDiscoverySnapshot(
             realm: front.realm,
             frontType: profile.packageType,
             frontId: Self.renderActorId(front),
             serviceType: profile.serviceType,
-            serviceId: target.map(Self.renderActorId),
+            serviceId: renderActorId(connectedService),
             dependencies: dependencies
         )
     }
-
-    typealias DiscoveryLookup = @Sendable (ActrBindings.ActrType) async throws -> ActrBindings.ActrId?
 
     static func discoverDependencies(
         in profile: RealmProfileInfo, lookup: @escaping DiscoveryLookup

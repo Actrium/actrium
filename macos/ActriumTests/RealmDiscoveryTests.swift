@@ -98,6 +98,24 @@ struct RealmDiscoveryTests {
         #expect(try JSONDecoder().decode(RealmDiscoverySnapshot.self, from: encoded) == snapshot)
     }
 
+    @Test func displaysTheConnectedServiceWhenDiscoveryWouldReturnADifferentService() async throws {
+        let realm = "demo@example.test"
+        let lookup = FrontLookup(realm: realm)
+        let profile = profile(dependencies: [.init(alias: "worker", targetPackage: "worker")])
+        let snapshot = try await RealmServiceBinding.discoverySnapshot(
+            in: profile,
+            front: ActrId(realm: realm, serialNumber: 1),
+            connectedService: ActrId(realm: realm, serialNumber: 2)
+        ) { type in
+            try await lookup.discover(type)
+        }
+
+        #expect(snapshot.serviceId == "2.\(realm)")
+        #expect(snapshot.dependencies.map(\.actorId) == ["2a.\(realm)"])
+        let requests = await lookup.requests
+        #expect(requests == ["worker"])
+    }
+
     @Test func doesNotQueryWhenThePrimaryServiceHasNoMappings() async throws {
         let lookup = FrontLookup(realm: "demo@example.test")
         let results = try await RealmServiceBinding.discoverDependencies(in: profile(dependencies: [])) { type in
@@ -146,6 +164,8 @@ private actor FrontLookup {
     func discover(_ type: ActrType) throws -> ActrId? {
         requests.append(type.name)
         switch type.name {
+        case "service":
+            return ActrId(realm: realm, serialNumber: 3)
         case "worker":
             return ActrId(realm: realm, serialNumber: 42)
         case "cache":
