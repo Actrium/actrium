@@ -59,17 +59,20 @@
 //! A worker is never resurrected after its channel closes: once unregistered or
 //! shut down, a stream stays gone until explicitly re-registered.
 
-use actr_protocol::{ActorResult, ActrId, DataChunk, PayloadType};
+use actr_protocol::{ActorResult, ActrError, ActrId, DataChunk, PayloadType};
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio_util::sync::CancellationToken;
+
+use crate::lifecycle::{IncomingGuard, IncomingStreamChunk};
+use crate::transport::VerifiedPeerContext;
 
 /// Default per-stream bounded queue depth.
 ///
@@ -105,6 +108,7 @@ pub(crate) type DataChunkCallback =
 struct QueuedChunk {
     chunk: DataChunk,
     sender_id: ActrId,
+    peer_context: Option<Arc<VerifiedPeerContext>>,
     callback: DataChunkCallback,
 }
 
@@ -188,6 +192,7 @@ impl WorkerDone {
 #[derive(Default)]
 struct StreamEntry {
     callback: Option<DataChunkCallback>,
+    owner: Option<ActrId>,
     worker: Option<StreamWorker>,
 }
 
@@ -204,6 +209,7 @@ struct RegistryInner {
     queue_depth: usize,
     panic_count: Arc<AtomicU64>,
     dropped_count: Arc<AtomicU64>,
+    incoming_guard: RwLock<Option<Arc<dyn IncomingGuard>>>,
 }
 
 /// DataChunkRegistry - Stream chunk callback manager
@@ -257,8 +263,68 @@ impl DataChunkRegistry {
                 queue_depth,
                 panic_count: Arc::new(AtomicU64::new(0)),
                 dropped_count: Arc::new(AtomicU64::new(0)),
+                incoming_guard: RwLock::new(None),
             }),
         }
+    }
+
+    pub(crate) fn set_incoming_guard(&self, guard: Option<Arc<dyn IncomingGuard>>) {
+        *self
+            .inner
+            .incoming_guard
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = guard;
+    }
+
+    async fn authorize_chunk(
+        inner: &RegistryInner,
+        chunk: &mut DataChunk,
+        sender_id: &ActrId,
+        peer_context: &Option<Arc<VerifiedPeerContext>>,
+    ) -> bool {
+        let guard = inner
+            .incoming_guard
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let Some(guard) = guard else {
+            return true;
+        };
+        if let Err(error) = guard
+            .check_stream(
+                IncomingStreamChunk::new(chunk, sender_id).with_peer_context(peer_context.clone()),
+            )
+            .await
+        {
+            tracing::warn!(
+                stream_id = %chunk.stream_id,
+                sequence = chunk.sequence,
+                guard_code = error.code.as_str(),
+                "incoming stream chunk rejected by current policy"
+            );
+            return false;
+        }
+        true
+    }
+
+    pub(crate) async fn authenticate_outgoing_chunk(
+        &self,
+        target: &ActrId,
+        chunk: &mut DataChunk,
+    ) -> ActorResult<()> {
+        let guard = self
+            .inner
+            .incoming_guard
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let Some(guard) = guard else {
+            return Ok(());
+        };
+        guard
+            .authenticate_stream(target, chunk)
+            .await
+            .map_err(|error| error.into_actr_error())
     }
 
     /// Number of callback panics isolated so far (observability / metric hook).
@@ -315,7 +381,31 @@ impl DataChunkRegistry {
     /// # Arguments
     /// - `stream_id`: stream identifier (must be globally unique)
     /// - `callback`: data stream handler callback
+    #[cfg(test)]
     pub(crate) fn register(&self, stream_id: String, callback: DataChunkCallback) {
+        self.register_for_caller(stream_id, callback, None).unwrap();
+    }
+
+    pub(crate) fn register_for_caller(
+        &self,
+        stream_id: String,
+        callback: DataChunkCallback,
+        caller: Option<&ActrId>,
+    ) -> ActorResult<()> {
+        let bind_to_caller = self
+            .inner
+            .incoming_guard
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .is_some_and(|guard| guard.binds_streams_to_caller());
+        let owner = if bind_to_caller {
+            Some(caller.cloned().ok_or_else(|| {
+                ActrError::PermissionDenied("Stream registration requires a peer caller".into())
+            })?)
+        } else {
+            None
+        };
         let mut state = self
             .inner
             .state
@@ -326,11 +416,19 @@ impl DataChunkRegistry {
                 stream_id = %stream_id,
                 "data stream registry is shut down; ignoring register"
             );
-            return;
+            return Ok(());
         }
 
-        state.streams.entry(stream_id.clone()).or_default().callback = Some(callback);
+        let entry = state.streams.entry(stream_id.clone()).or_default();
+        if entry.owner.is_some() && entry.owner != owner {
+            return Err(ActrError::PermissionDenied(
+                "The stream is registered to another Actor".into(),
+            ));
+        }
+        entry.owner = owner;
+        entry.callback = Some(callback);
         tracing::info!("📡 Registered data stream handler: {}", stream_id);
+        Ok(())
     }
 
     /// Unregister stream callback (drain semantics)
@@ -338,7 +436,16 @@ impl DataChunkRegistry {
     /// Removes the callback and drops the stored worker sender. The worker
     /// drains any already-queued chunks and then exits on its own; it is never
     /// resurrected.
+    #[cfg(test)]
     pub(crate) fn unregister(&self, stream_id: &str) {
+        self.unregister_for_caller(stream_id, None).unwrap();
+    }
+
+    pub(crate) fn unregister_for_caller(
+        &self,
+        stream_id: &str,
+        caller: Option<&ActrId>,
+    ) -> ActorResult<()> {
         let mut state = self
             .inner
             .state
@@ -346,6 +453,13 @@ impl DataChunkRegistry {
             .expect("data stream registry state poisoned");
 
         let should_remove = if let Some(entry) = state.streams.get_mut(stream_id) {
+            if let (Some(caller), Some(owner)) = (caller, entry.owner.as_ref())
+                && caller != owner
+            {
+                return Err(ActrError::PermissionDenied(
+                    "The stream is registered to another Actor".into(),
+                ));
+            }
             entry.callback = None;
             if let Some(worker) = entry.worker.as_mut() {
                 // Dropping the sender closes the worker queue after any
@@ -367,6 +481,7 @@ impl DataChunkRegistry {
         }
 
         tracing::info!("🚫 Unregistered data stream handler: {}", stream_id);
+        Ok(())
     }
 
     /// Force-close the registry during synchronous teardown.
@@ -421,21 +536,41 @@ impl DataChunkRegistry {
     ///   (`StreamReliable` = backpressure, `StreamLatencyFirst` = drop-newest)
     ///
     /// Same-stream chunks are delivered in arrival order, run-to-completion.
+    #[cfg(test)]
     pub(crate) async fn dispatch(
         &self,
         chunk: DataChunk,
         sender_id: ActrId,
         payload_type: PayloadType,
     ) {
-        let stream_id = chunk.stream_id.clone();
+        self.dispatch_with_context(chunk, sender_id, None, payload_type)
+            .await;
+    }
 
-        let (tx, callback) = match self.worker_tx(&stream_id).await {
+    pub(crate) async fn dispatch_with_context(
+        &self,
+        chunk: DataChunk,
+        sender_id: ActrId,
+        peer_context: Option<Arc<VerifiedPeerContext>>,
+        payload_type: PayloadType,
+    ) {
+        let stream_id = self
+            .inner
+            .incoming_guard
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(|guard| guard.stream_alias(&chunk.stream_id))
+            .unwrap_or_else(|| chunk.stream_id.clone());
+
+        let (tx, callback) = match self.worker_tx(&stream_id, &sender_id).await {
             Some(worker) => worker,
             None => return,
         };
         let queued = QueuedChunk {
             chunk,
             sender_id,
+            peer_context,
             callback,
         };
 
@@ -564,6 +699,7 @@ impl DataChunkRegistry {
     async fn worker_tx(
         &self,
         stream_id: &str,
+        sender: &ActrId,
     ) -> Option<(mpsc::Sender<QueuedChunk>, DataChunkCallback)> {
         loop {
             let wait_for = {
@@ -584,6 +720,7 @@ impl DataChunkRegistry {
                 let Some(callback) = state
                     .streams
                     .get(stream_id)
+                    .filter(|entry| entry.owner.as_ref().is_none_or(|owner| owner == sender))
                     .and_then(|entry| entry.callback.clone())
                 else {
                     tracing::warn!("⚠️ No callback registered for stream: {}", stream_id);
@@ -688,7 +825,20 @@ impl DataChunkRegistry {
                     break;
                 }
                 maybe = rx.recv() => match maybe {
-                    Some(queued) => {
+                    Some(mut queued) => {
+                        let Some(current) = registry.upgrade() else {
+                            return;
+                        };
+                        if !Self::authorize_chunk(
+                            &current,
+                            &mut queued.chunk,
+                            &queued.sender_id,
+                            &queued.peer_context,
+                        )
+                        .await
+                        {
+                            continue;
+                        }
                         Self::run_callback(&stream_id, queued, &panic_count).await;
                     }
                     // All senders dropped (unregister): queue drained, exit.
@@ -729,6 +879,7 @@ impl DataChunkRegistry {
             chunk,
             sender_id,
             callback,
+            ..
         } = queued;
         let sequence = chunk.sequence;
         let fut = match std::panic::catch_unwind(AssertUnwindSafe(|| callback(chunk, sender_id))) {

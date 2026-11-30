@@ -30,6 +30,7 @@ export {
 } from '../guest/runtime/reconciler/sandbox-compat';
 // Web keyboard bridge (issue #139, L3)
 export type { KeelKeyEvent } from '../shared/keyboard';
+export type { ScrollRequest } from '../shared/style-types';
 // Component prop types and event types
 export type {
   ActivityIndicatorProps,
@@ -46,6 +47,8 @@ export type {
   KeelPlatformInfo,
   KeyboardAvoidingViewProps,
   LayoutEvent,
+  MenuOption,
+  MenuProps,
   ModalProps,
   PressableProps,
   ReactNode,
@@ -54,9 +57,12 @@ export type {
   ScrollEvent,
   ScrollViewProps,
   SectionListProps,
+  SelectProps,
   StatusBarProps,
   StyleObject,
   StyleProp,
+  SvgPath,
+  SvgProps,
   SwitchProps,
   TextInputProps,
   TextProps,
@@ -97,6 +103,7 @@ export {
   Keyboard,
   KeyboardAvoidingView,
   Linking,
+  Menu,
   Modal,
   PixelRatio,
   Platform,
@@ -105,10 +112,12 @@ export {
   SafeAreaView,
   ScrollView,
   SectionList,
+  Select,
   Share,
   StatusBar,
   StyleSheet,
   Supramark,
+  Svg,
   Switch,
   Text,
   TextInput,

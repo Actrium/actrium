@@ -3,7 +3,9 @@ import type { HostModulesImplementation } from 'keel/contract';
 import type {
   ActriumContract,
   ClipboardWriteTextInput,
+  TabSetTitleInput,
   LocalStorageKeyInput,
+  LocalStorageReplaceInput,
   LocalStorageSetInput,
   FileImportPickInput,
   FileImportPickOutput,
@@ -21,6 +23,7 @@ import type { FrontCapability } from './capabilities';
 import type { LocalStorageCall } from './local-storage';
 import type { ServiceEventSource } from './service-events';
 import type { AttachmentUploadManager } from './attachment-upload';
+import type { GuestTTS } from './guest-tts';
 
 export type ServiceCallRequest = ServiceCallInput;
 
@@ -48,9 +51,12 @@ export type HostModules = HostModulesImplementation<ActriumContract>;
 export const HOST_SUPPORTED_METHODS: Readonly<Record<string, ReadonlySet<string>>> = {
   'host:service': new Set(['call', 'on', 'uploadAttachment']),
   'host:clipboard': new Set(['writeText']),
-  'host:local-storage': new Set(['getItem', 'setItem', 'removeItem']),
+  'host:tab': new Set(['setTitle']),
+  'host:local-storage': new Set(['getItem', 'setItem', 'removeItem', 'replaceItems']),
   'host:speech': new Set(['recognize', 'onInterimResult', 'stop', 'onStateChange']),
-  'host:file-import': new Set(['pick']),
+  'host:tts': new Set(['speak', 'stop']),
+  'host:file-import': new Set(['pick', 'openPreview', 'release']),
+  'host:file-export': new Set(['save']),
 };
 
 /** Modules with a real Host implementation, not just a contract declaration. */
@@ -98,12 +104,19 @@ export function createHostModules(options: {
   /** Track the complete Guest cleanup for engine reload/tab teardown. */
   trackServiceEventSubscription?: (cleanup: () => void) => () => void;
   writeClipboardText: (text: string) => Promise<void>;
+  /** Runtime tab title update, analogous to `document.title`. */
+  setTabTitle?: (title: string) => void;
   localStorage?: LocalStorageCall;
   pickFiles?: (input: FileImportPickInput) => Promise<FileImportPickOutput>;
+  saveFile?: HostModules['host:file-export']['save'];
+  openFilePreview?: (fileId: string) => Promise<void>;
+  releaseCachedFile?: (fileId: string) => Promise<void>;
+  readCachedFile?: (fileId: string) => Promise<{ filename: string; base64: string }>;
   recognizeSpeech?: (
     input: SpeechRecognizeInput, onInterim?: SpeechInterimHandler, onState?: SpeechStateHandler
   ) => Promise<SpeechRecognizeOutput>;
   stopSpeech?: () => Promise<void>;
+  tts?: GuestTTS;
   /**
    * Fixed transport attachment uploader. When absent, `uploadAttachment`
    * fails closed; there is deliberately no HTTP or legacy fallback.
@@ -227,6 +240,11 @@ export function createHostModules(options: {
           throw new Error('The native attachment upload bridge is unavailable.');
         }
         await options.authorizeCapability('service.attachmentUpload');
+        if (input.fileId !== undefined) {
+          if (!options.readCachedFile) throw new Error('The attachment cache is unavailable.');
+          const file = await options.readCachedFile(input.fileId);
+          return options.attachmentUploader.upload({ ...file, type: input.type, id: input.id });
+        }
         return options.attachmentUploader.upload(input);
       },
     },
@@ -241,6 +259,15 @@ export function createHostModules(options: {
         await options.writeClipboardText(input.text);
       },
     },
+    'host:tab': {
+      setTitle: async (input: TabSetTitleInput) => {
+        await options.authorizeCapability('host:tab.setTitle');
+        if (!options.setTabTitle) {
+          throw new Error('The host tab title module is unavailable.');
+        }
+        options.setTabTitle(input.title);
+      },
+    },
     'host:local-storage': {
       getItem: (input: LocalStorageKeyInput) => localStorage('getItem', input),
       setItem: async (input: LocalStorageSetInput) => {
@@ -248,6 +275,9 @@ export function createHostModules(options: {
       },
       removeItem: async (input: LocalStorageKeyInput) => {
         await localStorage('removeItem', input);
+      },
+      replaceItems: async (input: LocalStorageReplaceInput) => {
+        await localStorage('replaceItems', input);
       },
     },
     'host:notifications': {
@@ -296,6 +326,16 @@ export function createHostModules(options: {
         return () => { speechStateListeners.delete(handler); };
       },
     },
+    'host:tts': {
+      speak: async (input) => {
+        if (!options.tts) throw new Error('Text-to-speech is unavailable.');
+        return options.tts.speak(input);
+      },
+      stop: async () => {
+        if (!options.tts) throw new Error('Text-to-speech is unavailable.');
+        await options.tts.stop();
+      },
+    },
     'host:location': {
       getCurrentPosition: async () => {
         throw notImplemented('host:location', 'getCurrentPosition');
@@ -315,12 +355,28 @@ export function createHostModules(options: {
       pick: async (input) => {
         if (!options.pickFiles) throw new Error('The host file picker is unavailable.');
         await options.authorizeCapability('host:file-import.pick');
-        return options.pickFiles(input);
+        const selected = await options.pickFiles(input);
+        if (selected.files.some((file) => ('fileId' in file) !== Boolean(input.cache))) {
+          throw new Error('The file picker returned a different attachment representation.');
+        }
+        return selected;
+      },
+      openPreview: async ({ fileId }) => {
+        await options.authorizeCapability('host:file-import.openPreview');
+        if (!options.openFilePreview) throw new Error('The attachment preview is unavailable.');
+        await options.openFilePreview(fileId);
+      },
+      release: async ({ fileId }) => {
+        await options.authorizeCapability('host:file-import.release');
+        if (!options.releaseCachedFile) throw new Error('The attachment cache is unavailable.');
+        await options.releaseCachedFile(fileId);
       },
     },
     'host:file-export': {
-      save: async () => {
-        throw notImplemented('host:file-export', 'save');
+      save: async (input) => {
+        await options.authorizeCapability('host:file-export.save');
+        if (!options.saveFile) throw new Error('The host file export module is unavailable.');
+        return options.saveFile(input);
       },
     },
     'host:share': {

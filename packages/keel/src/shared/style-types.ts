@@ -40,6 +40,9 @@ export type FlexJustify =
  * Follows React Native style conventions for cross-platform compatibility.
  */
 export interface StyleObject {
+  // Pointer appearance
+  cursor?: 'auto' | 'default' | 'pointer' | 'text';
+
   // Layout
   flex?: number;
   flexDirection?: FlexDirection;
@@ -314,6 +317,15 @@ export interface ScrollEvent {
     contentSize: { width: number; height: number };
     layoutMeasurement: { width: number; height: number };
   };
+}
+
+/** Requests received during initial end positioning are ignored. Send a new ID after onInitialScrollComplete. */
+export interface ScrollRequest {
+  /** Increase for each request on the same ScrollView. */
+  id: number;
+  /** Vertical content offset, or the end of the scrollable content. Horizontal lists ignore numeric targets. */
+  target: number | 'end';
+  animated?: boolean;
 }
 
 /**

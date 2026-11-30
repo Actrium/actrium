@@ -2,6 +2,7 @@
 use super::*;
 use actr_hyper::issuer_client::{IssuerClient, RealmClientKey};
 use actr_pack::{ActorPackOptions, ActorPackageManifest, RegistrationManifest};
+use actr_protocol::actor_key_proof::{ActorKeyProofOperation, sign_actor_key_proof};
 use ed25519_dalek::{Signer as _, SigningKey};
 use rand::rngs::OsRng;
 use std::collections::BTreeMap;
@@ -14,6 +15,12 @@ const TEMPLATE: &str = include_str!("../../../actr-pack/tests/fixtures/registrat
 /// the exact real Component bytes already executed by the runtime scenario.
 fn v2_request(realm: &str, key: &SigningKey) -> RegisterRequest {
     v2_request_for_publisher(realm, PUBLISHER, key)
+}
+
+fn actor_key(publisher: &str) -> SigningKey {
+    use sha2::Digest as _;
+    let seed = sha2::Sha256::digest(format!("v2-package-actor:{publisher}"));
+    SigningKey::from_bytes(&seed.into())
 }
 
 fn v2_request_for_publisher(realm: &str, publisher: &str, key: &SigningKey) -> RegisterRequest {
@@ -38,7 +45,7 @@ fn v2_request_for_publisher(realm: &str, publisher: &str, key: &SigningKey) -> R
     .unwrap();
     let verified = actr_pack::verify_actor_package(&package, &key.verifying_key()).unwrap();
     let identity = RegistrationManifest::parse(&verified.manifest_raw).unwrap();
-    RegisterRequest {
+    let mut request = RegisterRequest {
         actr_type: identity.actor_type().clone(),
         realm: realm.into(),
         service_spec: None,
@@ -50,7 +57,15 @@ fn v2_request_for_publisher(realm: &str, publisher: &str, key: &SigningKey) -> R
         target: None,
         auth_mode: Some(RegisterAuthMode::Package as i32),
         signing_public_key: Some(key.verifying_key().to_bytes().to_vec().into()),
-    }
+        actor_public_key: None,
+        actor_key_proof: None,
+    };
+    sign_actor_key_proof(
+        &mut request,
+        ActorKeyProofOperation::Register,
+        &actor_key(publisher),
+    );
+    request
 }
 
 fn success(response: RegisterResponse) -> register_response::RegisterOk {
@@ -86,6 +101,16 @@ async fn seed_main_service(realm: &str) {
 #[tokio::test]
 #[serial]
 async fn v2_package_sdk_register_renew_reissue_preserves_raw_bytes_and_identity() {
+    sdk_registration_and_recovery(false).await;
+}
+
+#[tokio::test]
+#[serial]
+async fn oci_package_sdk_register_renew_reissue_preserves_raw_bytes_and_identity() {
+    sdk_registration_and_recovery(true).await;
+}
+
+async fn sdk_registration_and_recovery(oci: bool) {
     use axum::middleware;
 
     let mut env = setup_test_environment().await;
@@ -93,9 +118,62 @@ async fn v2_package_sdk_register_renew_reissue_preserves_raw_bytes_and_identity(
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
     seed_main_service(realm).await;
     let pool = platform::storage::db::get_database().get_pool();
-    let publisher_key = SigningKey::generate(&mut OsRng);
+    let publisher_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     seed_publisher_with_key(pool, PUBLISHER, &publisher_key).await;
     let mut registration = v2_request(realm, &publisher_key);
+    if oci {
+        use actr_pack::oci::{
+            OCI_AMD64_PLATFORM, OCI_HOST_PROFILE, OCI_IPC_PROFILE, OCI_PROFILE,
+            OciWorkloadDescriptor,
+        };
+        let source = if let Some(layout) = std::env::var_os("ACTR_OCI_ISSUER_LAYOUT") {
+            let layout = std::path::PathBuf::from(layout);
+            let mut manifest = ActorPackageManifest::from_toml(
+                &std::fs::read_to_string(layout.join("manifest.toml")).unwrap(),
+            )
+            .unwrap();
+            manifest.actor.publisher = PUBLISHER.into();
+            manifest.actor.name = "echo".into();
+            let mut archive = tempfile::tempfile().unwrap();
+            actr_pack::oci::pack_oci_package(
+                manifest,
+                &layout,
+                &publisher_key,
+                &mut archive,
+                actr_pack::oci::OciLimits::default(),
+            )
+            .unwrap();
+            use std::io::Seek as _;
+            archive.rewind().unwrap();
+            let signed =
+                actr_pack::oci::OciArchive::snapshot(archive, actr_pack::oci::OciLimits::default())
+                    .unwrap()
+                    .verify(&publisher_key.verifying_key(), None)
+                    .unwrap();
+            String::from_utf8(signed.verification().manifest_raw.clone()).unwrap()
+        } else {
+            let mut manifest = ActorPackageManifest::from_toml(TEMPLATE).unwrap();
+            manifest.actor.publisher = PUBLISHER.into();
+            manifest.workload.profile = OCI_PROFILE.into();
+            manifest.workload.entry = "bin/echo.oci.tar".into();
+            manifest.workload.oci = Some(OciWorkloadDescriptor {
+                digest: format!("sha256:{}", "0".repeat(64)),
+                platform: OCI_AMD64_PLATFORM.into(),
+                ipc: OCI_IPC_PROFILE.into(),
+                args: vec!["/app/echo".into()],
+                env: BTreeMap::new(),
+            });
+            manifest.host.profile = OCI_HOST_PROFILE.into();
+            manifest.host.api = "1.0.0".into();
+            manifest.host.required_capabilities.clear();
+            manifest.files[0].path = manifest.workload.entry.clone();
+            manifest.files[0].media_type = "application/x-tar".into();
+            manifest.signature.key_id =
+                actr_pack::compute_key_id(publisher_key.verifying_key().as_bytes());
+            manifest.to_toml().unwrap()
+        };
+        registration = resign(&registration, source, &publisher_key);
+    }
     // Preserve Publisher comments/CRLF too: signatures are over bytes, not TOML values.
     let source = String::from_utf8(registration.manifest_raw.as_ref().unwrap().to_vec())
         .unwrap()
@@ -104,6 +182,11 @@ async fn v2_package_sdk_register_renew_reissue_preserves_raw_bytes_and_identity(
         &registration,
         format!("# Publisher bytes\r\n{source}"),
         &publisher_key,
+    );
+    sign_actor_key_proof(
+        &mut registration,
+        ActorKeyProofOperation::Register,
+        &actor_key(PUBLISHER),
     );
     drop(publisher_key); // The SDK only holds public package material and its device key.
 
@@ -207,9 +290,16 @@ async fn v2_package_sdk_register_renew_reissue_preserves_raw_bytes_and_identity(
         PROVIDER_ID,
         recovery_key.clone(),
     ));
+    // Reissue is an operation-specific proof, distinct from the REGISTER proof.
+    let mut reissue_registration = registration.clone();
+    sign_actor_key_proof(
+        &mut reissue_registration,
+        ActorKeyProofOperation::Reissue,
+        &actor_key(PUBLISHER),
+    );
     let reissue_request = ReissueCredentialRequest {
         actr_id: registered.actr_id.clone(),
-        registration: registration.clone(),
+        registration: reissue_registration.clone(),
         renewal_proof: renewed.renewal_token,
         attempt_id: control_attempt_id(),
     };
@@ -234,10 +324,14 @@ async fn v2_package_sdk_register_renew_reissue_preserves_raw_bytes_and_identity(
     {
         let requests = captured.lock().unwrap();
         assert_eq!(requests.len(), 3);
-        for actual in requests.iter() {
+        assert_eq!(
+            requests[0], registration,
+            "registration keeps the original REGISTER proof"
+        );
+        for actual in &requests[1..] {
             assert_eq!(
-                actual, &registration,
-                "the wire preserves the original registration"
+                actual, &reissue_registration,
+                "reissue uses the operation-specific REISSUE proof"
             );
         }
     }
@@ -268,7 +362,7 @@ async fn v2_package_rejects_schema_target_identity_and_signature_confusion() {
     let mut env = setup_test_environment().await;
     let realm = "v2-reject@example.com";
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     seed_publisher_with_key(
         platform::storage::db::get_database().get_pool(),
         PUBLISHER,
@@ -312,7 +406,7 @@ async fn v2_package_rejects_schema_target_identity_and_signature_confusion() {
         changed,
         403,
     ));
-    let wrong_key = SigningKey::generate(&mut OsRng);
+    let wrong_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let mut changed = request.clone();
     changed.publisher_signature =
         Some(wrong_key.sign(source.as_bytes()).to_bytes().to_vec().into());
@@ -367,7 +461,7 @@ async fn v2_package_keeps_membership_owner_and_revocation_checks() {
     let realm = "v2-membership@example.com";
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
     seed_main_service(realm).await;
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     seed_publisher_with_key(
         platform::storage::db::get_database().get_pool(),
         PUBLISHER,
@@ -444,7 +538,7 @@ async fn v2_package_development_identity_cannot_become_a_registered_publisher() 
     let mut env = setup_test_environment().await;
     let realm = "v2-development@example.com";
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let publisher = "v2-development-publisher.example";
     let request = v2_request_for_publisher(realm, publisher, &key);
     let app = create_test_router(&env).await;
@@ -482,7 +576,7 @@ async fn v2_package_development_identity_cannot_become_a_registered_publisher() 
     )
     .await;
     assert_eq!(error_code(&response), Some(403));
-    let attacker = SigningKey::generate(&mut OsRng);
+    let attacker = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let response = post_register(
         app,
         v2_request_for_publisher(realm, publisher, &attacker),
@@ -501,8 +595,8 @@ async fn reissue_checks_the_current_local_front_signing_pin() {
     let publisher = "front-pin.example";
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
     let pool = platform::storage::db::get_database().get_pool();
-    let old_key = SigningKey::generate(&mut OsRng);
-    let new_key = SigningKey::generate(&mut OsRng);
+    let old_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let new_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let (publisher_id, old_id) = seed_publisher_with_key(pool, publisher, &old_key).await;
     let new_id = actr_pack::compute_key_id(new_key.verifying_key().as_bytes());
     let old_registration = v2_request_for_publisher(realm, publisher, &old_key);
@@ -606,7 +700,7 @@ async fn reissue_accepts_a_migrated_single_package_profile() {
     let publisher = "migrated-profile.example";
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
     let pool = platform::storage::db::get_database().get_pool();
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     seed_publisher_with_key(pool, publisher, &key).await;
     let app = create_test_router(&env).await;
     let registration = v2_request_for_publisher(realm, publisher, &key);
@@ -690,7 +784,7 @@ async fn v2_reissue_clears_a_legacy_target_without_changing_actor_id() {
     let mut env = setup_test_environment().await;
     let realm = "v2-upgrade@example.com";
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let pool = platform::storage::db::get_database().get_pool();
     seed_publisher_with_key(pool, PUBLISHER, &key).await;
     let app = create_test_router(&env).await;

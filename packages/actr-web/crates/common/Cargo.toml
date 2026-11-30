@@ -49,8 +49,9 @@ web-sys = { workspace = true, features = [
 
 # Actor-RTC Core
 actr-protocol.workspace = true
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 uuid.workspace = true
+getrandom.workspace = true
 chrono.workspace = true
 
 [dev-dependencies]

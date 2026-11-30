@@ -33,6 +33,28 @@ const tell = service.tell as unknown as InputSchema;
 const on = service.on as unknown as EventSchema;
 const uploadAttachment = service.uploadAttachment as unknown as InputSchema;
 
+const cachedFileId = '824be89f-48d0-451e-b016-ef133fde55c2';
+
+test('cached picks return metadata and uploads accept the opaque ID only', () => {
+  const pick = descriptor('host:file-import', 'pick').schema!;
+  expect(pick.parseInput?.({ cache: true })).toMatchObject({ cache: true });
+  expect(pick.parseOutput?.({ files: [{ fileId: cachedFileId, name: 'original.png', size: 10 }] }))
+    .toEqual({ files: [{ fileId: cachedFileId, name: 'original.png', size: 10 }] });
+  const image = { fileId: cachedFileId, name: 'original.png', size: 10, canPreview: true };
+  expect(pick.parseOutput?.({ files: [image] })).toEqual({ files: [image] });
+  expect(() => pick.parseOutput?.({ files: [{ ...image, canPreview: 'yes' }] })).toThrow();
+  expect(uploadAttachment.schema?.parseInput?.({ fileId: cachedFileId, type: 'image' }))
+    .toMatchObject({ fileId: cachedFileId, type: 'image' });
+  expect(() => uploadAttachment.schema?.parseInput?.({ fileId: cachedFileId, filename: 'override.png', base64: 'AAEC' })).toThrow();
+  expect(() => pick.parseOutput?.({ files: [{ fileId: 'file:///private/image.png', name: 'image.png', size: 10 }] })).toThrow();
+});
+
+test('an undefined fileId preserves the legacy Base64 upload', () => {
+  const legacy = { filename: 'original.png', base64: 'AAEC' };
+  const parse = uploadAttachment.schema?.parseInput;
+  expect(parse?.({ ...legacy, fileId: undefined })).toEqual(parse?.(legacy));
+});
+
 describe('host:service contract', () => {
   test('call accepts a valid request and keeps the route opaque', () => {
     const parsed = call.schema?.parseInput?.({
@@ -193,6 +215,47 @@ describe('host:service contract', () => {
   });
 });
 
+describe('host:tab.setTitle contract', () => {
+  const parse = descriptor('host:tab', 'setTitle').schema?.parseInput;
+
+  test('accepts a valid title', () => {
+    expect(parse?.({ title: 'Inbox' })).toEqual({ title: 'Inbox' });
+  });
+
+  test('enforces the UTF-8 byte limit on the ASCII boundary', () => {
+    expect(parse?.({ title: 'a'.repeat(256) })).toEqual({ title: 'a'.repeat(256) });
+    expect(() => parse?.({ title: 'a'.repeat(257) })).toThrow();
+  });
+
+  test('counts multibyte characters as UTF-8 bytes, not characters', () => {
+    const twoByteCharacter = String.fromCharCode(0xfc);
+    const fourByteCharacter = String.fromCodePoint(0x1f642);
+    // The two-byte character makes 128 chars = 256 bytes and 129 = 258 bytes.
+    expect(parse?.({ title: twoByteCharacter.repeat(128) })).toEqual({
+      title: twoByteCharacter.repeat(128),
+    });
+    expect(() => parse?.({ title: twoByteCharacter.repeat(129) })).toThrow();
+    // Mixed boundary: 254 ASCII bytes + one 2-byte char = 256 bytes exactly.
+    expect(parse?.({ title: `${'a'.repeat(254)}${twoByteCharacter}` })).toEqual({
+      title: `${'a'.repeat(254)}${twoByteCharacter}`,
+    });
+    expect(() => parse?.({ title: `${'a'.repeat(255)}${twoByteCharacter}` })).toThrow();
+    // The emoji is a surrogate pair in UTF-16 and four bytes in UTF-8.
+    expect(parse?.({ title: fourByteCharacter.repeat(64) })).toEqual({
+      title: fourByteCharacter.repeat(64),
+    });
+    expect(() => parse?.({ title: fourByteCharacter.repeat(65) })).toThrow();
+  });
+
+  test('rejects a missing or non-string title', () => {
+    expect(() => parse?.({})).toThrow();
+    expect(() => parse?.({ title: 1 })).toThrow();
+    // Empty strings stay allowed (matching clipboard.writeText): the shell
+    // renders its own fallback for a blank title.
+    expect(parse?.({ title: '' })).toEqual({ title: '' });
+  });
+});
+
 /**
  * The twelve placeholder modules are declared so builds accept their imports
  * and the Host-side boundary schemas exist; the Host still throws on every
@@ -347,5 +410,11 @@ describe('placeholder host module contracts', () => {
         descriptor(moduleId, exportName).schema?.parseOutput?.(output)
       ).toThrow();
     }
+  });
+
+  test('rejects a truncated file picker thumbnail', () => {
+    const parse = descriptor('host:file-import', 'pick').schema?.parseOutput;
+    const file = { name: 'photo.jpg', base64: 'AAEC', thumbnailBase64: '/9j/4AAQSkZJRg==' };
+    expect(() => parse?.({ files: [file] })).toThrow('JPEG thumbnail');
   });
 });

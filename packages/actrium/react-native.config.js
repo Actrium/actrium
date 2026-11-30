@@ -1,20 +1,20 @@
-const path = require('node:path');
-
-const supramark = process.env.ACTRIUM_SUPRAMARK_DIR;
-const supramarkDependencies = supramark ? {
-  '@supramark/markdown-native-rn': {
-    root: path.resolve(supramark, 'crates/supramark-markdown/packages/react-native'),
-  },
-  'react-native-svg': {
-    root: path.dirname(require.resolve('react-native-svg/package.json', {
-      paths: [path.resolve(supramark, 'examples/react-native')],
-    })),
-  },
-} : {};
+const appleCodegen = process.env.ACTRIUM_MACOS_CODEGEN === '1' ? {} : { ios: null };
 
 module.exports = {
   dependencies: {
-    ...supramarkDependencies,
+    // macOS uses Apple's codegen even though its pod is linked explicitly.
+    '@goaskaway/supramark-markdown-native-rn': {
+      platforms: {
+        android: null,
+        ...appleCodegen,
+      },
+    },
+    'react-native-svg': {
+      platforms: {
+        android: null,
+        ...appleCodegen,
+      },
+    },
     // This runtime is shared by iOS, Android, and macOS. Keep react-native-macos
     // available for Metro's macOS platform resolver, but never autolink or codegen
     // it while CocoaPods/Gradle are configuring the mobile apps.

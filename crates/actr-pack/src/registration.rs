@@ -155,7 +155,7 @@ mod tests {
 
     #[test]
     fn verifies_original_v2_bytes_with_comments_and_crlf() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let source = V2
             .replace(
                 "SIGNING_KEY_ID",
@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn rejects_signed_key_id_mismatch_and_invalid_signature_length() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let source = V2.replace("SIGNING_KEY_ID", "different-key-id");
         let signature = key.sign(source.as_bytes());
         assert!(

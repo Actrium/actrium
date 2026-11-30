@@ -28,7 +28,7 @@ async fn upgraded_service_needs_owner_acl_before_it_becomes_a_rollback_target() 
         .execute(old_pool)
         .await?;
 
-    let key = SigningKey::generate(&mut rand::rngs::OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut rand::rngs::OsRng));
     let public_key = key.verifying_key();
     let mut member = json!({
         "sequence": 1,

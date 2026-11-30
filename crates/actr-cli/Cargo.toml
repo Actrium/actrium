@@ -26,6 +26,7 @@ default = ["dynclib-engine", "opentelemetry"]
 test-utils = ["dep:actr-mock-loran", "dep:rusqlite"]
 wasm-engine = ["actr-hyper/wasm-engine"]
 dynclib-engine = ["actr-hyper/dynclib-engine"]
+oci-engine = ["actr-hyper/oci-engine"]
 opentelemetry = ["actr-hyper/opentelemetry", "actr-config/opentelemetry"]
 
 [[bin]]
@@ -38,6 +39,9 @@ actr = { path = "../actr", version = "0.10.7", features = ["config"] }
 
 # Hyper layer - binary hash computation and manifest embed for dev tooling
 actr-hyper = { path = "../actr-hyper", version = "0.10.7" }
+
+# Actrium v1 session service (packaged Service host accepts Attach)
+actrium-runtime = { path = "../actrium-runtime" }
 
 # Package format (.actr ZIP STORE)
 actr-pack = { workspace = true, features = ["profile-validation"] }
@@ -117,7 +121,7 @@ sha2 = "0.10"
 hex = "0.4"
 
 # Signing (for actr pkg sign)
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 base64 = "0.22"
 url = "2.5"
 

@@ -56,6 +56,11 @@ export const FRONT_CAPABILITY_SPECS = {
     hostModule: 'host:clipboard',
     hostMethod: 'writeText',
   },
+  'host:tab.setTitle': {
+    module: 'host:tab',
+    hostModule: 'host:tab',
+    hostMethod: 'setTitle',
+  },
   'host:local-storage.getItem': {
     module: 'host:local-storage',
     hostModule: 'host:local-storage',
@@ -70,6 +75,11 @@ export const FRONT_CAPABILITY_SPECS = {
     module: 'host:local-storage',
     hostModule: 'host:local-storage',
     hostMethod: 'removeItem',
+  },
+  'host:local-storage.replaceItems': {
+    module: 'host:local-storage',
+    hostModule: 'host:local-storage',
+    hostMethod: 'replaceItems',
   },
   'host:notifications.show': {
     module: 'host:notifications',
@@ -98,6 +108,8 @@ export const FRONT_CAPABILITY_SPECS = {
   },
   'host:speech.stop': { module: 'host:speech', hostModule: 'host:speech', hostMethod: 'stop' },
   'host:speech.onStateChange': { module: 'host:speech', hostModule: 'host:speech', hostMethod: 'onStateChange' },
+  'host:tts.speak': { module: 'host:tts', hostModule: 'host:tts', hostMethod: 'speak' },
+  'host:tts.stop': { module: 'host:tts', hostModule: 'host:tts', hostMethod: 'stop' },
   'host:location.getCurrentPosition': {
     module: 'host:location',
     hostModule: 'host:location',
@@ -117,6 +129,12 @@ export const FRONT_CAPABILITY_SPECS = {
     module: 'host:file-import',
     hostModule: 'host:file-import',
     hostMethod: 'pick',
+  },
+  'host:file-import.openPreview': {
+    module: 'host:file-import', hostModule: 'host:file-import', hostMethod: 'openPreview',
+  },
+  'host:file-import.release': {
+    module: 'host:file-import', hostModule: 'host:file-import', hostMethod: 'release',
   },
   'host:file-export.save': {
     module: 'host:file-export',

@@ -293,14 +293,21 @@ describe('capability model data', () => {
       'service.on',
       'service.attachmentUpload',
       'host:clipboard.write',
+      'host:tab.setTitle',
       'host:file-import.pick',
+      'host:file-import.openPreview',
+      'host:file-import.release',
+      'host:file-export.save',
       'host:local-storage.getItem',
       'host:local-storage.setItem',
       'host:local-storage.removeItem',
+      'host:local-storage.replaceItems',
       'host:speech.recognize',
       'host:speech.onInterimResult',
       'host:speech.stop',
       'host:speech.onStateChange',
+      'host:tts.speak',
+      'host:tts.stop',
     ]));
     for (const capability of FRONT_CAPABILITIES) {
       if (HOST_SUPPORTED_CAPABILITIES.has(capability)) continue;

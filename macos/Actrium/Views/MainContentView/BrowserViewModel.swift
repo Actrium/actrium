@@ -107,6 +107,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     private let realmPreferences: UserDefaults
     private let realmTrustDirectory: URL?
     private var realmTrustObserver: AnyCancellable?
+    private var tabTitleObserver: AnyCancellable?
 
     /// Realm names remembered for session restore. Admission checks the current device separately.
     private var redeemedRealms: Set<String> {
@@ -183,6 +184,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     private let inviteMembershipExchange: RealmJoinService.InviteExchange?
     private let confirmRealmMembership: @MainActor (RealmJoinService.VerifiedProfile) async throws -> Bool
     private let downloadRealmArchive: @MainActor (URL) async throws -> URL
+    private let guestStorageDatabase: GuestStorageDatabase
 
     var currentTab: Tab? {
         guard let currentTabId = currentTabId else { return nil }
@@ -196,6 +198,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         realmPreferences: UserDefaults = .standard,
         realmTrustDirectory: URL? = nil,
         appRepository: AppRepository? = nil,
+        guestStorageDatabase: GuestStorageDatabase = .shared,
         pendingRealmInvites: PendingRealmInvites? = nil,
         fetchRealmDocument: (@MainActor (URL, String) async throws -> Data)? = nil,
         joinOpenRealm: (@MainActor (RealmJoinService.VerifiedProfile) async throws -> Void)? = nil,
@@ -209,6 +212,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         self.chooseLocalFrontFile = chooseLocalFrontFile
         self.realmPreferences = realmPreferences
         self.realmTrustDirectory = realmTrustDirectory
+        self.guestStorageDatabase = guestStorageDatabase
         self.pendingRealmInvites = pendingRealmInvites ?? .shared
         self.fetchRealmDocument = fetchRealmDocument ?? Self.fetchBoundedDocument(from:insecureMessage:)
         self.joinOpenRealm = joinOpenRealm ?? {
@@ -247,6 +251,21 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                           let keyIds = notice.userInfo?["signingKeyIds"] as? [String] {
                     self?.stopRevokedRealmRuntimes(domain: domain, trustedKeys: Set(keyIds))
                 }
+            }
+
+        tabTitleObserver = NotificationCenter.default
+            .publisher(for: .tabTitleChanged)
+            .sink { [weak self] notice in
+                guard let self,
+                      let tabId = notice.userInfo?["tabId"] as? UUID,
+                      let title = notice.userInfo?["title"] as? String,
+                      let tab = self.tabs.first(where: { $0.id == tabId }) else { return }
+                // Multi-process titles carry their originating reloadKey. A
+                // queued title from before a same-worker reload must not
+                // overwrite the replacement content. Legacy IPC has no key.
+                if let reloadKey = notice.userInfo?["reloadKey"] as? Int,
+                   reloadKey != tab.reloadNonce { return }
+                self.updateTabTitle(for: tabId, title: title)
             }
     }
 
@@ -768,7 +787,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 contractVersion: manifestInfo.contractVersion,
                 permissions: manifestInfo.permissions,
                 leftPanelDefaultVisible: manifestInfo.leftPanelDefaultVisible,
-                rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible
+                rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible,
+                verifiedAppName: manifestInfo.name
             )
             tabs.append(newTab)
             tabSlotPositions[newTab.id] = tabs.count - 1
@@ -1034,6 +1054,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             if let systemType = SystemTabType.from(url: url) {
                 logger.notice("📱 [navigateCurrentTab] Navigation to System Application: \(url.absoluteString)")
                 RealmServiceBindings.shared.remove(currentTabId)
+                tabs[index].reloadNonce &+= 1
                 // Update Tab to system app
                 tabs[index].systemTabType = systemType
                 tabs[index].url = url
@@ -1102,6 +1123,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
             logger.notice("🌐 [navigateCurrentTab] Navigator to URL: \(url.absoluteString)")
             RealmServiceBindings.shared.remove(currentTabId)
+            tabs[index].reloadNonce &+= 1
             // Update Tab Yes Web Contents
             tabs[index].url = url
             tabs[index].title = url.host ?? url.absoluteString
@@ -1402,6 +1424,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             }
 
             RealmServiceBindings.shared.remove(tabs[tabIndex].id)
+            tabs[tabIndex].reloadNonce &+= 1
             // Update current tab in-place (like about: URL handling)
             logger.notice("📱 [loadActrPackageIntoCurrentTab] Update Current Tab: \(tabTitle), url=\(appURL.absoluteString)")
 
@@ -1436,6 +1459,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
             tabs[tabIndex].contractName = manifestInfo.contractName
             tabs[tabIndex].contractVersion = manifestInfo.contractVersion
+            tabs[tabIndex].verifiedAppName = manifestInfo.name
             tabs[tabIndex].permissions = manifestInfo.permissions
             tabs[tabIndex].capabilityManifestJSON = manifestInfo.capabilityManifestJSON
             tabs[tabIndex].localStorageOrigin = manifestInfo.storageOrigin(
@@ -1628,6 +1652,10 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         invite: RealmJoinService.Invite? = nil
     ) {
         let replacingTabId = tab.id
+        // A restored or transferred deferred tab carries a user-visible title
+        // from its previous session. Keep it until this activation finishes;
+        // subsequent runtime title updates remain unrestricted.
+        let deferredTitle = deferredRealmLinks[replacingTabId] == nil ? nil : tab.title
         let refreshId = UUID()
         let realmName = "\(realmId)@\(domain)"
         let reservations = pendingRealmInvites
@@ -1657,8 +1685,17 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             }
             let installedProfileName = "\(realmName)/\(replacingTabId.uuidString)"
             var candidateBinding: RealmServiceBinding?
+            var bindingHandoff: RealmServiceBinding?
             defer {
-                if let candidateBinding { Task { await candidateBinding.stop() } }
+                let candidate = candidateBinding
+                let handoff = bindingHandoff
+                Task {
+                    // Always stop the replacement before restoring the old
+                    // exclusive lease; successful replacement stops the old
+                    // binding and makes this restoration a no-op.
+                    if let candidate { await candidate.stop() }
+                    if let handoff { try? await handoff.restoreAfterFailedLocalFrontReplacement() }
+                }
             }
             do {
                 let data = try await fetchRealmDocument(
@@ -1799,10 +1836,13 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                       let index = tabIndex() else { return }
                 let profileData = admission.body
                 let profileBody = String(decoding: profileData, as: UTF8.self)
+                // The signed Profile names this Realm instance; the Front manifest
+                // names the application package and must not replace the instance title.
+                let instanceTitle = profile.displayName.isEmpty ? title : profile.displayName
                 let isLoadingTab = tab.url != address || loadedRealmFronts[replacingTabId]?.address != address
                 if isLoadingTab, localFrontApprovals[replacingTabId] == nil {
                     unloadRealmFront(at: index)
-                    tabs[index].title = title
+                    tabs[index].title = deferredTitle ?? instanceTitle
                     tabs[index].url = address
                     navigationNonce = tabs[index].reloadNonce
                     objectWillChange.send()
@@ -1839,6 +1879,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                             profile: profile, verifiedProfileBody: profileData
                         )
                         if connection != activeBinding.connection {
+                            bindingHandoff = activeBinding
+                            try await activeBinding.suspendForLocalFrontReplacement()
                             let replacement = try await activeBinding.replacingConnection(connection)
                             candidateBinding = replacement
                             try await replacement.prepareForSwitch()
@@ -1873,6 +1915,10 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                         isCurrent: { (try? profileIsCurrent()) == true }
                     ) {
                         loadedRealmFronts[installedTabId] = loadedFront
+                        if let index = tabs.firstIndex(where: { $0.id == installedTabId }) {
+                            tabs[index].title = deferredTitle ?? instanceTitle
+                            persistBrowserPageSession()
+                        }
                         let installedName = "\(realmName)/\(installedTabId.uuidString)"
                         do {
                             try saveRealmTrust(profileBody, .installedProfile, name: installedName)
@@ -1948,18 +1994,33 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 let manifest = try readPackageManifest(
                     fromRoot: frontDirectory, requireSignature: true, additionalTrustedKeys: publisherKeys
                 )
-                candidateBinding = try manifest.capabilityManifestJSON.map { capabilities in
-                    try RealmServiceBinding(
+                candidateBinding = try Self.serviceBindingForDeclaredCapabilities(
+                    manifest.capabilityManifestJSON
+                ) { capabilities in
+                    // Only Fronts that declare Service capabilities need Attach
+                    // compatibility metadata. A verified renderer-only Front
+                    // must remain loadable without a Service binding.
+                    let sessionMetadata = try ActrBindings.actriumSessionMetadataForFront(
+                        frontArchive: verified.bytes,
+                        trustedFrontKey: verified.trustedKey,
+                        serviceType: verified.serviceType,
+                        servicePackageDigestHex: profile.serviceSha256
+                    )
+                    return try RealmServiceBinding(
                         profile: profile,
                         verifiedProfileBody: profileData,
                         front: verified.bytes,
-                        serviceType: verified.serviceType,
+                        metadata: sessionMetadata,
                         trustedFrontKey: verified.trustedKey,
                         capabilitiesJSON: capabilities,
                         permissions: manifest.permissions
                     )
                 }
                 if prepareService, let candidateBinding {
+                    if let activeBinding = RealmServiceBindings.shared.binding(for: replacingTabId) {
+                        bindingHandoff = activeBinding
+                        try await activeBinding.suspendForLocalFrontReplacement()
+                    }
                     try await candidateBinding.prepareForSwitch()
                 }
                 guard try profileIsCurrent(), let storageIndex = tabIndex() else { return }
@@ -1972,7 +2033,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 guard try profileIsCurrent() else { return }
                 try await RealmProfileStore.withPublisherKeys([
                     .init(publicKey: verified.trustedKey, domain: publisherDomain)
-                ], database: .shared) {
+                ], database: guestStorageDatabase) {
                     try Task.checkCancellation()
                     guard try profileIsCurrent() else { return }
                     guard let publisherIdentity = publisher.storageIdentity else {
@@ -2002,6 +2063,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     loadedRealmFronts[replacingTabId] = loadedFront
                     if let index = tabs.firstIndex(where: { $0.id == replacingTabId }) {
                         tabs[index].realmProfileSigner = (realmName, accepted.signingKeyId)
+                        tabs[index].title = deferredTitle ?? instanceTitle
                     }
                     do {
                         try saveRealmTrust(profileBody, .installedProfile, name: installedProfileName)
@@ -2040,7 +2102,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             throw RealmServiceError(message: "The Publisher information is not valid text.")
         }
         return try await RealmProfileStore.acceptPublisher(
-            body: body, domain: domain, preferences: realmPreferences, database: .shared,
+            body: body, domain: domain, preferences: realmPreferences, database: guestStorageDatabase,
             fallbackPins: { try self.readRealmTrust(.publisher, name: domain) }
         )
     }
@@ -2155,60 +2217,147 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             frontArchive: archive, trustedPublicKey: trustedKey,
             frontType: profile.packageType, serviceType: profile.serviceType
         )
-        let binding = try RealmServiceBinding(
-            profile: profile, verifiedProfileBody: profileData, front: archive,
-            serviceType: serviceType, trustedFrontKey: trustedKey, capabilitiesJSON: capabilities,
-            permissions: manifest.permissions
-        )
+        let binding = try Self.serviceBindingForDeclaredCapabilities(capabilities) { capabilities in
+            let sessionMetadata = try ActrBindings.actriumSessionMetadataForFront(
+                frontArchive: archive,
+                trustedFrontKey: trustedKey,
+                serviceType: serviceType,
+                servicePackageDigestHex: service.sha256
+            )
+            return try RealmServiceBinding(
+                profile: profile, verifiedProfileBody: profileData, front: archive,
+                metadata: sessionMetadata, trustedFrontKey: trustedKey, capabilitiesJSON: capabilities,
+                permissions: manifest.permissions
+            )
+        }
         var installed = false
-        defer { if !installed { Task { await binding.stop() } } }
+        defer {
+            if !installed, let binding {
+                Task { await binding.stop() }
+            }
+        }
         let publisherKeys: [RealmProfileStore.KeyRequirement] = [
             .init(publicKey: trustedKey, domain: publisher.domain, localFront: policy)
         ]
+        let previousBinding = RealmServiceBindings.shared.localFrontBinding(for: tabId)
+        func rollbackLocalFrontHandoff() async {
+            guard let binding else { return }
+            // An unstructured task does not inherit cancellation from the switch.
+            // Stop the new session first; otherwise restoring the old exclusive
+            // lease would race a still-attached replacement. A newer switch may
+            // have replaced the registry entry while this rollback was suspended.
+            await Task {
+                await binding.stop()
+                guard let previousBinding,
+                      RealmServiceBindings.shared.localFrontBinding(for: tabId) === previousBinding
+                else { return }
+                do {
+                    try await previousBinding.restoreAfterFailedLocalFrontReplacement()
+                } catch {
+                    logger.error("⚠️ [LocalFront] Failed to restore the previous Service session: \(error)")
+                }
+            }.value
+        }
         guard let storageIndex = tabs.firstIndex(where: { $0.id == tabId }) else { return nil }
         let preparedStorage = try await RendererProcessPool.shared.prepareLocalStorage(
             tabId: tabId, reloadKey: tabs[storageIndex].reloadNonce,
             origin: manifest.storageOrigin(devDirectory: nil), publisherIdentity: publisher.storageIdentity,
             manifest: capabilities, permissions: manifest.permissions
         )
-        try await RealmProfileStore.requirePublisherKeys(publisherKeys, database: .shared)
+        try await RealmProfileStore.requirePublisherKeys(publisherKeys, database: guestStorageDatabase)
         guard isCurrent() else { return nil }
-        try await binding.prepareLocalFront()
-        return try await RealmProfileStore.withPublisherKeys(publisherKeys, database: .shared) {
-            guard isCurrent(), let index = tabs.firstIndex(where: { $0.id == tabId }) else { return nil }
-
-            // New renderer identity prevents late messages from the old Guest
-            // from using the new binding or inheriting its approvals.
-            var tab = Tab(
-                title: manifest.name ?? front.href, url: sourceURL,
-                appId: "actrium.local-front/\(profile.realmName)/\(digest)",
-                groupId: tabs[index].groupId, unifiedScript: script, guestExtractedPath: root.path,
-                guestEntry: entry, capabilityManifestJSON: capabilities,
-                localStorageOrigin: manifest.storageOrigin(devDirectory: nil),
-                localStoragePublisherIdentity: publisher.storageIdentity, preparedLocalStorage: preparedStorage,
-                contractName: manifest.contractName,
-                contractVersion: manifest.contractVersion, permissions: manifest.permissions,
-                leftPanelDefaultVisible: manifest.leftPanelDefaultVisible,
-                rightPanelDefaultVisible: manifest.rightPanelDefaultVisible, backgroundColor: manifest.themeColor
-            )
-            tab.realmProfileSigner = (profile.realmName, accepted.signingKeyId)
-            let position = tabSlotPositions.removeValue(forKey: tabId) ?? index
-            releaseTabRuntime(tabId, preserveRealmLoad: true)
-            leftPanelVisibility[tabId] = nil
-            RealmServiceBindings.shared.attach(binding, to: tab.id)
-            localFrontApprovals[tab.id] = LocalFrontApproval(scope: scope, file: file)
-            tabSlotPositions[tab.id] = position
-            leftPanelVisibility[tab.id] = manifest.leftPanelDefaultVisible
-            tabs[index] = tab
-            if currentTabId == tabId {
-                currentTabId = tab.id
-                if actriumMode.isInFocusMode { actriumMode = .focus(tabId: tab.id) }
+        do {
+            // Verification is complete before the old lease is released. The
+            // old renderer remains usable again if the replacement cannot Attach.
+            if let binding {
+                try await previousBinding?.suspendForLocalFrontReplacement()
+                try await binding.prepareLocalFront()
             }
-            installed = true
-            persistBrowserPageSession()
-            schedulePackageCacheEviction()
-            return tab.id
+        } catch {
+            await rollbackLocalFrontHandoff()
+            throw error
         }
+        guard isCurrent() else {
+            await rollbackLocalFrontHandoff()
+            return nil
+        }
+        do {
+            let activated: UUID? = try await RealmProfileStore.withPublisherKeys(
+                publisherKeys, database: guestStorageDatabase
+            ) { () -> UUID? in
+                guard isCurrent(), let index = tabs.firstIndex(where: { $0.id == tabId }) else {
+                    return nil
+                }
+
+                // New renderer identity prevents late messages from the old Guest
+                // from using the new binding or inheriting its approvals.
+                var tab = Tab(
+                    title: manifest.name ?? front.href, url: sourceURL,
+                    appId: "actrium.local-front/\(profile.realmName)/\(digest)",
+                    groupId: tabs[index].groupId, unifiedScript: script, guestExtractedPath: root.path,
+                    guestEntry: entry, capabilityManifestJSON: capabilities,
+                    localStorageOrigin: manifest.storageOrigin(devDirectory: nil),
+                    localStoragePublisherIdentity: publisher.storageIdentity, preparedLocalStorage: preparedStorage,
+                    contractName: manifest.contractName,
+                    contractVersion: manifest.contractVersion, permissions: manifest.permissions,
+                    leftPanelDefaultVisible: manifest.leftPanelDefaultVisible,
+                    rightPanelDefaultVisible: manifest.rightPanelDefaultVisible, backgroundColor: manifest.themeColor,
+                    verifiedAppName: manifest.name ?? front.href
+                )
+                tab.realmProfileSigner = (profile.realmName, accepted.signingKeyId)
+                let position = tabSlotPositions.removeValue(forKey: tabId) ?? index
+                releaseTabRuntime(tabId, preserveRealmLoad: true)
+                leftPanelVisibility[tabId] = nil
+                if let binding {
+                    RealmServiceBindings.shared.attach(binding, to: tab.id)
+                }
+                localFrontApprovals[tab.id] = LocalFrontApproval(scope: scope, file: file)
+                tabSlotPositions[tab.id] = position
+                leftPanelVisibility[tab.id] = manifest.leftPanelDefaultVisible
+                tabs[index] = tab
+                if currentTabId == tabId {
+                    currentTabId = tab.id
+                    if actriumMode.isInFocusMode { actriumMode = .focus(tabId: tab.id) }
+                }
+                installed = true
+                persistBrowserPageSession()
+                schedulePackageCacheEviction()
+                return tab.id
+            }
+            if activated == nil {
+                await rollbackLocalFrontHandoff()
+            }
+            return activated
+        } catch {
+            await rollbackLocalFrontHandoff()
+            throw error
+        }
+    }
+
+    private struct ServiceCapabilityManifest: Decodable {
+        struct Module: Decodable {
+            let rpc: [String]?
+            let events: [String]?
+        }
+        let hostModules: [String: Module]
+    }
+
+    /// Internal for downloaded and local Front regression tests. Attach metadata
+    /// and the Service binding are constructed only for declared Service RPCs or events.
+    nonisolated static func serviceBindingForDeclaredCapabilities<ServiceBinding>(
+        _ capabilitiesJSON: String?,
+        make: (String) throws -> ServiceBinding
+    ) throws -> ServiceBinding? {
+        guard let capabilitiesJSON else { return nil }
+        let capabilities = try JSONDecoder().decode(
+            ServiceCapabilityManifest.self,
+            from: Data(capabilitiesJSON.utf8)
+        )
+        let service = capabilities.hostModules["service"] ?? capabilities.hostModules["host:service"]
+        let hasRoutes = service?.rpc?.isEmpty == false
+        let hasEvents = service?.events?.isEmpty == false
+        guard hasRoutes || hasEvents else { return nil }
+        return try make(capabilitiesJSON)
     }
 
     nonisolated private static func realmArchiveDigest(_ bytes: Data) -> String {
@@ -2544,6 +2693,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             tabs[index].appId = manifestInfo.appId
             tabs[index].contractName = manifestInfo.contractName
             tabs[index].contractVersion = manifestInfo.contractVersion
+            tabs[index].verifiedAppName = manifestInfo.name
             tabs[index].permissions = manifestInfo.permissions
             tabs[index].capabilityManifestJSON = manifestInfo.capabilityManifestJSON
             tabs[index].localStorageOrigin = manifestInfo.storageOrigin(
@@ -2751,7 +2901,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     // address after creation (04 §4, 15-B B6).
                     recordHistoryVisit: isDirectory.boolValue,
                     replacingTabId: replacingTabId,
-                    realmAddress: realmAddress
+                    realmAddress: realmAddress,
+                    verifiedAppName: manifestInfo.name
                 )
                 // 15-B B6: after rendering a package archive, offer instance
                 // creation (confirm page → serviceCreate → URI replace).
@@ -2787,7 +2938,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible,
                     themeColor: manifestInfo.themeColor,
                     replacingTabId: replacingTabId,
-                    realmAddress: realmAddress
+                    realmAddress: realmAddress,
+                    verifiedAppName: manifestInfo.name
                 )
                 schedulePackageCacheEviction()
                 return newTab
@@ -2806,7 +2958,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     capabilityManifestJSON: manifestInfo.capabilityManifestJSON,
                     themeColor: manifestInfo.themeColor,
                     replacingTabId: replacingTabId,
-                    realmAddress: realmAddress
+                    realmAddress: realmAddress,
+                    verifiedAppName: manifestInfo.name
                 )
                 schedulePackageCacheEviction()
                 return newTab
@@ -2825,7 +2978,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     appId: manifestInfo.appId,
                     htmlContent: html,
                     guestExtractedPath: isDirectory.boolValue ? nil : rootDir.path,
-                    replacingTabId: replacingTabId
+                    replacingTabId: replacingTabId,
+                    verifiedAppName: manifestInfo.name
                 )
                 schedulePackageCacheEviction()
                 return newTab
@@ -2994,6 +3148,13 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                         presentInstanceCreation: false
                     )
                     if let tab {
+                        // importACTRPackage titles the tab with the package's
+                        // default name; the persisted session title wins so a
+                        // guest-set dynamic title survives restarts. Tab is a
+                        // value type, so mutate the stored copy by id.
+                        if let storedIndex = tabs.firstIndex(where: { $0.id == tab.id }) {
+                            tabs[storedIndex].title = sessionTab.title
+                        }
                         restoredTabIds.append(tab.id)
                         tabId = tab.id
                     } else {
@@ -3149,7 +3310,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                         localStorageOrigin: manifestInfo.storageOrigin(devDirectory: directoryURL),
                         leftPanelDefaultVisible: manifestInfo.leftPanelDefaultVisible,
                         rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible,
-                        themeColor: manifestInfo.themeColor
+                        themeColor: manifestInfo.themeColor,
+                        verifiedAppName: tabTitle
                     )
                 } else if leftPanelScript != nil || rightPanelScript != nil {
                     self?.appendRuntimeTab(
@@ -3164,7 +3326,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                         capabilityManifestJSON: manifestInfo.capabilityManifestJSON,
                         leftPanelDefaultVisible: manifestInfo.leftPanelDefaultVisible,
                         rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible,
-                        themeColor: manifestInfo.themeColor
+                        themeColor: manifestInfo.themeColor,
+                        verifiedAppName: tabTitle
                     )
                 } else if let script = guestScript {
                     self?.appendRuntimeTab(
@@ -3176,7 +3339,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                         contractVersion: manifestInfo.contractVersion,
                         permissions: manifestInfo.permissions,
                         capabilityManifestJSON: manifestInfo.capabilityManifestJSON,
-                        themeColor: manifestInfo.themeColor
+                        themeColor: manifestInfo.themeColor,
+                        verifiedAppName: tabTitle
                     )
                 } else {
                     logger.warning(" [loadFromDevDirectory] No script file found")
@@ -3268,7 +3432,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         themeColor: String? = nil,
         recordHistoryVisit: Bool = true,
         replacingTabId: UUID? = nil,
-        realmAddress: URL? = nil
+        realmAddress: URL? = nil,
+        verifiedAppName: String? = nil
     ) -> Tab {
         // Use actro:// URL for History and address bar
         let appURL = realmAddress ?? ActriumAppURLScheme.appURL(filePath: sourceURL.path) ?? sourceURL
@@ -3292,6 +3457,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             tabs[index].guestEntry = guestEntry
             tabs[index].contractName = contractName
             tabs[index].contractVersion = contractVersion
+            tabs[index].verifiedAppName = verifiedAppName
             tabs[index].permissions = permissions
             tabs[index].capabilityManifestJSON = capabilityManifestJSON
             tabs[index].localStorageOrigin = localStorageOrigin
@@ -3335,7 +3501,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             permissions: permissions,
             leftPanelDefaultVisible: leftPanelDefaultVisible,
             rightPanelDefaultVisible: rightPanelDefaultVisible,
-            backgroundColor: themeColor
+            backgroundColor: themeColor,
+            verifiedAppName: verifiedAppName
         )
         logger.debug("📝 [appendRuntimeTab] Create New Tab: \(title), ID=\(newTab.id.uuidString.prefix(8)), bg=\(newTab.backgroundColor)")
         tabs.append(newTab)

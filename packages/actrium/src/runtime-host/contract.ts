@@ -1,9 +1,13 @@
 import { defineKeelContract, rpc, subscription } from 'keel/contract';
+import { isAllowedThumbnailBase64 } from './image-asset';
 
 import {
+  ATTACHMENT_UPLOAD_MAX_BYTES,
   type AttachmentUploadType,
   parseAttachmentUploadInput,
+  parseAttachmentUploadType,
 } from './attachment-upload';
+import type { TTSSpeakInput, TTSSpeakOutput, TTSVoice } from './guest-tts';
 
 /**
  * Host capabilities declared to Guests (v1 runtime spec, section 5.2/5.3).
@@ -42,11 +46,16 @@ export type ServiceEvent = {
  * prepare/chunk/result protocol natively.
  */
 export type ServiceUploadAttachmentInput = {
+  fileId?: undefined;
   filename: string;
   base64: string;
   /** Defaults to `document`. */
   type?: AttachmentUploadType;
   /** Optional caller-chosen attachment id. */
+  id?: string;
+} | {
+  fileId: string;
+  type?: AttachmentUploadType;
   id?: string;
 };
 
@@ -58,8 +67,15 @@ export type AssetsReadInput = { path: string };
 export type AssetsReadOutput = { base64: string };
 
 export type ClipboardWriteTextInput = { text: string };
+export type TabSetTitleInput = { title: string };
+
+/** Maximum UTF-8 byte size accepted for a guest-set tab title. */
+export const TAB_TITLE_MAX_BYTES = 256;
 export type LocalStorageKeyInput = { key: string };
 export type LocalStorageSetInput = LocalStorageKeyInput & { value: string };
+export type LocalStorageReplaceInput = LocalStorageKeyInput & {
+  replacement: { expected: string | null; remove: string[]; set: LocalStorageSetInput[] };
+};
 
 export type NotificationsShowInput = { title: string; body?: string };
 
@@ -86,13 +102,18 @@ export type ExternalLinkOpenInput = { url: string };
 
 export type NavigateInput = { path: string; mode?: 'push' | 'replace' };
 
-export type FileImportFile = { name: string; base64: string };
+export type FileImportFile = { name: string; base64: string; thumbnailBase64?: string };
+export type CachedFileImport = {
+  fileId: string; name: string; size: number; thumbnailBase64?: string; canPreview?: boolean;
+};
+export type CachedFileInput = { fileId: string };
 export type FileImportPickInput = {
   source?: 'files' | 'photos';
   accept?: string[];
   multiple?: boolean;
+  cache?: boolean;
 };
-export type FileImportPickOutput = { files: FileImportFile[] };
+export type FileImportPickOutput = { files: (FileImportFile | CachedFileImport)[] };
 
 export type FileExportSaveInput = { name: string; base64: string };
 export type FileExportSaveOutput = { saved: boolean };
@@ -107,6 +128,38 @@ export type NetRequestInput = {
   timeoutMs?: number;
 };
 export type NetRequestOutput = { status: number; bodyBase64: string };
+
+function parseCachedFileId(value: unknown): string {
+  const id = requireString(value, 'attachment fileId');
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) {
+    throw new Error('Attachment fileId must be a UUID.');
+  }
+  return id;
+}
+
+function parseCachedFileInput(value: unknown): CachedFileInput {
+  return { fileId: parseCachedFileId(asObject(value, 'cached attachment input').fileId) };
+}
+
+function parsePickedFile(value: unknown, label: string): FileImportFile | CachedFileImport {
+  const file = asObject(value, label);
+  const name = requireString(file.name, `${label}.name`);
+  const thumbnailBase64 = file.thumbnailBase64;
+  if (thumbnailBase64 !== undefined && !isAllowedThumbnailBase64(thumbnailBase64)) {
+    throw new Error(`${label}.thumbnailBase64 must be a bounded JPEG thumbnail`);
+  }
+  const preview = thumbnailBase64 === undefined ? {} : { thumbnailBase64 };
+  if (Object.hasOwn(file, 'fileId')) {
+    if (Object.hasOwn(file, 'base64')) throw new Error('Cached file metadata must not contain the original bytes.');
+    const canPreview = optionalBoolean(file.canPreview, `${label}.canPreview`);
+    return {
+      name, fileId: parseCachedFileId(file.fileId), ...preview,
+      size: requireNumber(file.size, `${label}.size`, { min: 0, max: ATTACHMENT_UPLOAD_MAX_BYTES, integer: true }),
+      ...(canPreview === undefined ? {} : { canPreview }),
+    };
+  }
+  return { name, base64: requireBase64(file.base64, `${label}.base64`), ...preview };
+}
 
 function asObject(value: unknown, label: string): Record<string, unknown> {
   if (!value || typeof value !== 'object') {
@@ -138,11 +191,26 @@ function utf8ByteLength(value: string): number {
   return bytes;
 }
 
+const LOCAL_STORAGE_MAX_VALUE_BYTES = 64 * 1024;
+const LOCAL_STORAGE_MAX_BATCH_ITEMS = 1024;
+
 function parseLocalStorageKey(value: unknown): LocalStorageKeyInput {
   const { key } = asObject(value, 'local storage input');
   const text = requireString(key, 'local storage key', true);
   if (utf8ByteLength(text) > 1024) throw new Error('local storage key is too long');
   return { key: text };
+}
+
+function parseLocalStorageValue(value: unknown, label: string): string {
+  const text = requireString(value, label, true);
+  if (utf8ByteLength(text) > LOCAL_STORAGE_MAX_VALUE_BYTES) throw new Error(`${label} is too large`);
+  return text;
+}
+
+function parseLocalStorageSet(value: unknown): LocalStorageSetInput {
+  const { key } = parseLocalStorageKey(value);
+  const input = asObject(value, 'local storage input');
+  return { key, value: parseLocalStorageValue(input.value, 'local storage value') };
 }
 
 function optionalString(
@@ -152,6 +220,21 @@ function optionalString(
 ): string | undefined {
   if (value === undefined) return undefined;
   return requireString(value, label, allowEmpty);
+}
+
+function parseTTSSpeakInput(value: unknown): TTSSpeakInput {
+  if (Array.isArray(value)) throw new Error('tts.speak input must be an object');
+  const input = asObject(value, 'tts.speak input');
+  const text = requireString(input.text, 'tts.speak input.text');
+  if (!text.trim()) throw new Error('tts.speak input.text must be non-blank');
+  const locale = optionalString(input.locale, 'tts.speak input.locale');
+  if (locale !== undefined && (locale.length > 64 || !/^[a-z]{2,8}(?:-[a-z0-9]{1,8})*$/i.test(locale))) {
+    throw new Error('tts.speak input.locale must be a language tag');
+  }
+  const voice = input.voice === undefined ? 'system' : requireEnum<TTSVoice>(
+    input.voice, 'tts.speak input.voice', ['system', 'female', 'male']
+  );
+  return locale === undefined ? { text, voice } : { text, locale, voice };
 }
 
 const BASE64_PATTERN =
@@ -382,6 +465,17 @@ export const contract = defineKeelContract({
       uploadAttachment: rpc<ServiceUploadAttachmentInput, ServiceUploadAttachmentOutput>({
         schema: {
           parseInput: (value) => {
+            const request = asObject(value, 'uploadAttachment input');
+            if (Object.hasOwn(request, 'fileId') && request.fileId !== undefined) {
+              if (Object.hasOwn(request, 'base64') || Object.hasOwn(request, 'filename')) {
+                throw new Error('A cached upload takes a fileId without filename or base64.');
+              }
+              return {
+                fileId: parseCachedFileId(request.fileId),
+                type: request.type === undefined ? 'document' : parseAttachmentUploadType(request.type),
+                id: optionalString(request.id, 'uploadAttachment input.id'),
+              };
+            }
             // Shared boundary validation: strict base64, 7 MiB cap, type
             // defaulting to `document`.
             const input = parseAttachmentUploadInput(value);
@@ -441,6 +535,28 @@ export const contract = defineKeelContract({
         },
       }),
     },
+    'host:tab': {
+      setTitle: rpc<TabSetTitleInput, void>({
+        schema: {
+          parseInput: (value) => {
+            const input = asObject(value, 'tab.setTitle input');
+            const title = requireString(
+              input.title,
+              'tab.setTitle input.title',
+              true
+            );
+            // Tab titles are shell display strings; bound the UTF-8 byte size
+            // so a guest cannot push unbounded data through the title channel.
+            if (utf8ByteLength(title) > TAB_TITLE_MAX_BYTES) {
+              throw new Error(
+                `tab.setTitle input.title must be at most ${TAB_TITLE_MAX_BYTES} UTF-8 bytes`
+              );
+            }
+            return { title };
+          },
+        },
+      }),
+    },
     'host:local-storage': {
       getItem: rpc<LocalStorageKeyInput, string | null>({
         schema: {
@@ -450,18 +566,33 @@ export const contract = defineKeelContract({
         },
       }),
       setItem: rpc<LocalStorageSetInput, void>({
-        schema: {
-          parseInput: (value) => {
-            const { key } = parseLocalStorageKey(value);
-            const input = asObject(value, 'local storage input');
-            const text = requireString(input.value, 'local storage value', true);
-            if (utf8ByteLength(text) > 64 * 1024) throw new Error('local storage value is too large');
-            return { key, value: text };
-          },
-        },
+        schema: { parseInput: parseLocalStorageSet },
       }),
       removeItem: rpc<LocalStorageKeyInput, void>({
         schema: { parseInput: parseLocalStorageKey },
+      }),
+      replaceItems: rpc<LocalStorageReplaceInput, void>({
+        schema: {
+          parseInput: (value) => {
+            const input = asObject(value, 'local storage replacement');
+            const { key } = parseLocalStorageKey(input);
+            const replacement = asObject(input.replacement, 'local storage replacement operations');
+            const expected = replacement.expected === null
+              ? null : parseLocalStorageValue(replacement.expected, 'expected local storage value');
+            if (!Array.isArray(replacement.remove) || !Array.isArray(replacement.set)) {
+              throw new Error('local storage replacement must contain arrays of removals and writes');
+            }
+            if (replacement.remove.length > LOCAL_STORAGE_MAX_BATCH_ITEMS) {
+              throw new Error(`local storage replacement can remove at most ${LOCAL_STORAGE_MAX_BATCH_ITEMS} keys`);
+            }
+            if (replacement.set.length > LOCAL_STORAGE_MAX_BATCH_ITEMS) {
+              throw new Error(`local storage replacement can write at most ${LOCAL_STORAGE_MAX_BATCH_ITEMS} items`);
+            }
+            const remove = replacement.remove.map((key) => parseLocalStorageKey({ key }).key);
+            const set = replacement.set.map(parseLocalStorageSet);
+            return { key, replacement: { expected, remove, set } };
+          },
+        },
       }),
     },
     'host:notifications': {
@@ -567,6 +698,20 @@ export const contract = defineKeelContract({
         },
       }),
     },
+    'host:tts': {
+      speak: rpc<TTSSpeakInput, TTSSpeakOutput>({
+        schema: {
+          parseInput: parseTTSSpeakInput,
+          parseOutput: (value) => {
+            const { status } = asObject(value, 'tts.speak output');
+            return { status: requireEnum(status, 'tts.speak output.status', ['finished', 'cancelled']) };
+          },
+        },
+      }),
+      stop: rpc<void, void>({
+        schema: { parseInput: (value) => requireNoInput(value, 'tts.stop input') },
+      }),
+    },
     'host:location': {
       getCurrentPosition: rpc<void, LocationPositionOutput>({
         schema: {
@@ -654,6 +799,7 @@ export const contract = defineKeelContract({
                 input.multiple,
                 'file-import.pick input.multiple'
               ),
+              ...(input.cache === undefined ? {} : { cache: optionalBoolean(input.cache, 'file-import.pick input.cache') }),
             };
           },
           parseOutput: (value) => {
@@ -662,18 +808,14 @@ export const contract = defineKeelContract({
               throw new Error('file-import.pick output.files must be an array');
             }
             return {
-              files: output.files.map((item, index) => {
-                const label = `file-import.pick output.files[${index}]`;
-                const file = asObject(item, label);
-                return {
-                  name: requireString(file.name, `${label}.name`),
-                  base64: requireBase64(file.base64, `${label}.base64`),
-                };
-              }),
+              files: output.files.map((item, index) => parsePickedFile(item, `file-import.pick output.files[${index}]`)),
             };
           },
         },
       }),
+      openPreview: rpc<CachedFileInput, void>({ schema: { parseInput: parseCachedFileInput } }),
+      // Releasing an already absent file in the active document is idempotent.
+      release: rpc<CachedFileInput, void>({ schema: { parseInput: parseCachedFileInput } }),
     },
     'host:file-export': {
       save: rpc<FileExportSaveInput, FileExportSaveOutput>({
