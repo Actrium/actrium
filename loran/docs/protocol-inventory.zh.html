@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f7fbf9">
+<meta name="description" content="Loran 服务协议清单、URI scheme、消息 schema、GitHub 文档、本地草案与应用实例配置示意。">
+<title>已有Loran 工具梳理</title>
+<style>
+:root{
+  color-scheme:light;
+  /* Accent colors sampled from the Actrium GitHub avatar. */
+  --brand-green:#01c137;--brand-yellow:#fecc00;--brand-blue:#07bcfd;
+  --ink:#18352f;--muted:#48635c;--line:#d3e5df;--faint:#eef8f3;
+  --accent:#185f55;--paper:#f7fbf9;--surface:#fff;
+  --selected:#e3f5e8;--diagram-line:#bedacf;--diagram-surface:#fcfefc;
+  --sans:"Inter","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif;
+  --mono:"IBM Plex Mono","SFMono-Regular",Consolas,"Liberation Mono",monospace
+}
+*{box-sizing:border-box}
+html{scroll-padding-top:22px}
+::selection{background:var(--selected);color:var(--ink)}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.65 var(--sans);-webkit-font-smoothing:antialiased}
+a{color:var(--accent);text-underline-offset:.2em}a:hover{text-decoration:underline}
+button,input{font:inherit}button,a,input{touch-action:manipulation}
+:focus-visible{outline:3px solid #3c7449;outline-offset:3px}
+[hidden]{display:none!important}
+code,.monospace{font-family:var(--mono);font-variant-ligatures:none;overflow-wrap:anywhere}
+.shell{width:min(1390px,calc(100% - clamp(36px,8vw,124px)));margin-inline:auto}
+.mast{border-bottom:1px solid var(--line);background:var(--surface)}
+.mast .shell,.brand,.mast nav,.figure-title,.kv-head,.kv-row,.filters,.section-heading,.software-head{display:flex;align-items:center}
+.mast .shell{justify-content:space-between;min-height:62px;gap:18px}
+.brand{gap:7px;font-size:15px;text-decoration:none;letter-spacing:.025em;color:var(--ink);font-weight:720;white-space:nowrap}
+.brand em{font-style:normal;font-weight:400;color:#647b6c}.brand strong{font-weight:620;color:var(--accent)}
+.brand-logo{display:block;width:44px;height:44px;flex:none}
+.mast nav{gap:22px;flex-wrap:wrap}.mast nav a{font-size:13px;color:var(--muted);text-decoration:none}.mast nav a:hover{color:var(--accent);text-decoration:underline}
+.mast nav button{font-size:13px;line-height:1.5;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:4px 12px;cursor:pointer}
+.mast nav button:hover{background:var(--faint)}
+.intro{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;padding:38px 0 22px}
+h1,h2,h3,p,figure{margin:0}h1,h2,h3{line-height:1.22;letter-spacing:-.035em}
+h1{font-size:clamp(31px,3.75vw,54px);font-weight:720}
+.meta{text-align:right;color:var(--muted);font-size:12px;line-height:1.7}.meta time{color:#405c4d;font-variant-numeric:tabular-nums}.meta a,.meta code{font:12px var(--mono)}
+.blueprint{margin:32px 0 24px;position:relative;background:linear-gradient(110deg,#e9f7ec 0%,#f4faf4 48%,#e8f6fa 100%);color:var(--ink);border:1px solid var(--diagram-line);border-radius:15px;overflow:hidden;box-shadow:0 7px 19px #203b2d12}
+.blueprint:before{content:"";position:absolute;inset:0;pointer-events:none;background-image:linear-gradient(#42664b0c 1px,transparent 1px),linear-gradient(90deg,#42664b0c 1px,transparent 1px);background-size:24px 24px}
+.figbody,.blueprint figcaption{position:relative}
+.figbody{padding:24px clamp(18px,2.6vw,38px) 20px}
+.figure-title{margin-bottom:18px}.figure-title h2{font-size:23px;color:var(--ink)}
+.creation-form{overflow:hidden;border:1px solid var(--diagram-line);border-radius:10px;background:var(--diagram-surface)}
+.instance{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:16px;margin:0;padding:14px 15px}
+.instance div{min-width:0}
+.instance div+div{border-inline-start:1px solid #d7e7dc;padding-inline-start:16px}
+.instance dt,.kv-head{font-size:12px;font-weight:500;color:var(--muted)}
+.instance dd{margin:4px 0 0}
+.instance .form-value{font-weight:650;font-size:16px;color:var(--ink)}
+.instance dd.instance-field{display:flex;flex-wrap:wrap;gap:2px 8px;font-size:11px;line-height:1.55;color:var(--muted)}
+.service-heading{display:flex;align-items:baseline;gap:10px;padding:10px 15px;border-block:1px solid var(--diagram-line);background:#eaf5ef}
+.service-heading h3{font-size:15px;letter-spacing:0}
+.service-heading .required{font-size:12px;font-weight:650;color:var(--accent)}
+.kv-head,.kv-row{display:grid;grid-template-columns:minmax(130px,1fr) minmax(0,1.8fr) minmax(124px,1.13fr);gap:12px;padding:9px 15px}
+.kv-head{background:#f3f9f5;line-height:1.25}.kv-head strong{font-family:var(--mono);font-weight:600;color:var(--ink)}
+.kv-row{border-top:1px solid #dcebe1;align-items:center}.kv-key{color:var(--ink);font:600 13px/1.4 var(--mono);text-decoration:none;overflow-wrap:anywhere}.kv-key small{display:block;font:10px/1.4 var(--mono);color:var(--muted);margin-top:1px}
+.instance .form-value,.kv-value{min-width:0;padding:4px 8px;border:1px solid var(--diagram-line);border-radius:5px;background:var(--surface)}
+.kv-value{font:13px/1.55 var(--mono);color:var(--ink)}.kv-field{font:11.5px/1.5 var(--mono);color:var(--muted)}
+.creation-next{width:11px;height:26px;margin:0 auto;background:#588576;clip-path:polygon(45% 0,55% 0,55% 78%,100% 78%,50% 100%,0 78%,45% 78%)}
+.profile-result{display:flex;align-items:baseline;justify-content:center;gap:12px;width:fit-content;max-width:100%;margin:auto;padding:9px 15px;border:1px solid var(--diagram-line);border-inline-start:3px solid var(--brand-blue);border-radius:8px;background:linear-gradient(110deg,#f6fcf7,#f0f9fc);text-align:center}
+.profile-result a{font-size:15px;font-weight:700;white-space:nowrap}
+.profile-result span{font-size:12px;color:var(--muted)}
+.blueprint figcaption{border-top:1px solid #d0e7de;padding:11px clamp(18px,2.6vw,38px);background:#edf8f2;color:#375a51;font-size:12px;line-height:1.6}
+.blueprint figcaption a{color:var(--accent);white-space:nowrap}
+.inventory{margin-top:12px}
+.inventory-overview .section-note{margin:0}
+.inventory-group h2{font-size:clamp(23px,2.4vw,33px);margin:0 0 14px}
+.inventory-group:not([hidden])~.inventory-group{margin-top:32px}
+#protocol-list th .protocol{margin-top:3px}
+#protocol-list th .purpose{display:block;margin-left:0}
+.carrier{display:block;color:var(--ink)}
+.empty{background:var(--surface);border:1px solid var(--line);border-radius:8px}.section-heading,.software-head{justify-content:space-between;align-items:baseline;gap:16px}
+.section-heading h2,.software-head h2{font-size:clamp(23px,2.4vw,33px)}.legend{font-size:12px;color:var(--muted)}
+.section-note{font-size:13px;color:var(--muted);margin:8px 0 16px}.section-note b{font-weight:650;color:var(--ink)}
+.filters{justify-content:space-between;gap:14px;flex-wrap:wrap;margin:17px 0 14px}
+.switches{display:inline-flex;flex-wrap:wrap;gap:4px;padding:3px;border:1px solid var(--line);border-radius:8px;background:#eef5eb}
+.switches button{cursor:pointer;border:1px solid transparent;background:transparent;color:#485f52;border-radius:5px;line-height:1.45;font-size:13px;padding:5px 11px;white-space:nowrap}
+.switches button[aria-pressed="true"]{background:var(--selected);color:var(--ink);border-color:var(--brand-green);font-weight:650;box-shadow:0 1px 3px #294c330e}
+.switches button:hover{color:var(--ink)}.switches small{font:11px var(--mono);padding-left:5px}
+.searchbox{display:flex;gap:9px;align-items:center;border:1px solid var(--line);border-radius:7px;padding:6px 11px;background:var(--surface)}
+.searchbox label{font-size:12px;color:var(--muted)}.searchbox input{border:0;background:transparent;width:176px;font-size:13px;line-height:1.6}
+.searchbox input:focus-visible{outline-offset:1px}
+.table-shell{border:1px solid var(--line);border-radius:9px;overflow:clip;background:var(--surface)}
+table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:13px;line-height:1.58;text-align:left}
+col.software{width:16%}col.wire{width:19%}col.source{width:14%}col.address{width:12%}col.shape{width:23%}col.docs{width:16%}
+thead th{font-size:12px;font-weight:650;color:#365445;background:#e8f2e5;padding:12px 14px}
+td,th{border-bottom:1px solid #dfe8e0;vertical-align:top;overflow-wrap:anywhere}
+tr[data-entry]>td,tr[data-entry]>th{padding:15px 14px;font-weight:400}
+tr[data-entry]:hover{background:#f7fbf4}tr[data-entry]:target{background:#e9f5dd;box-shadow:inset 4px 0 #589456}
+.band th{padding:8px 14px 7px;background:#f2f7ef;color:#3b5347;border-top:1px solid var(--line);font-size:12px;font-weight:700;letter-spacing:.045em}.band th span{margin-left:5px;font-size:10px;font-weight:500;color:#506658;letter-spacing:0}
+.rowname{display:block;color:var(--ink);font-weight:700;text-decoration:none;font-size:15px}
+.component{display:block;font-size:10.5px;color:#576a5e;line-height:1.5;margin-top:3px}
+.purpose,.detail{display:block;color:var(--muted);font-size:12px;line-height:1.58;margin-top:5px}
+.protocol{font-size:12px;font-weight:650;color:var(--ink);display:block}
+.source-tags{display:flex;flex-wrap:wrap;gap:4px}
+.source-additions{margin-top:6px}
+.source-tag{display:inline-block;max-width:100%;padding:2px 5px;border:1px solid;border-radius:4px;font-size:11px;font-weight:650;line-height:1.4;overflow-wrap:anywhere}
+.source-upstream{background:#e6f6e9;color:#215238;border-color:#bddfc5}
+.source-external{background:#edf1f5;color:#364d5f;border-color:#d4e0e9}
+.source-local-id{background:#fff2c3;color:#67450d;border-color:#e9cc71}
+.source-draft{background:#eaf0fe;color:#2c4b85;border-color:#c4d2ef}
+.scheme{color:#305843;background:#edf5e9;border:1px solid #d3e1d0;border-radius:4px;display:inline-block;padding:1px 5px;font-size:12px}
+.state{display:inline-block;border-radius:4px;font-size:10.5px;font-weight:650;padding:2px 6px;margin-top:5px;vertical-align:top;border:1px solid transparent}
+.state.ok{background:#e7f3e8;color:#2a5740;border-color:#c9ddce}
+.doc{display:block;width:fit-content;max-width:100%;font-size:12px;margin:0 0 4px;text-decoration:underline;text-decoration-color:#94b6a1}
+a.ext:after{content:" ↗";font-size:.85em}.doc:hover{text-decoration-color:currentColor}
+.empty{padding:22px;text-align:center;color:var(--muted)}
+.software-list{margin:36px 0 24px}.software-head h2{font-size:24px}.software-map{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 30px;margin:13px 0 0;border-top:1px solid var(--line)}
+.software-map>div{padding:10px 0;display:grid;grid-template-columns:145px 1fr;gap:8px;border-bottom:1px solid var(--line)}
+.software-map dt{font:650 12px/1.7 var(--mono)}.software-map dd{margin:0;font-size:12px;color:var(--muted)}.software-map a{color:var(--accent)}
+.footer{padding:14px 0 32px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}.footer a{white-space:nowrap}
+.sr{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media(max-width:1050px){.kv-head,.kv-row{grid-template-columns:minmax(112px,1fr) minmax(0,1.6fr) minmax(102px,1fr);gap:8px;padding-inline:10px}.kv-value,.kv-key{font-size:12px}tr[data-entry]>td,tr[data-entry]>th,thead th{padding-inline:10px}}
+@media(max-width:850px){.software-map{grid-template-columns:1fr}}
+@media(max-width:720px){.mast .shell{min-height:49px}.mast nav{gap:12px}.mast nav a{font-size:12px}.mast nav button{display:none}
+.intro{display:block;padding:23px 0 17px}.meta{text-align:left;margin-top:8px}.meta br{display:none}.meta time{margin-right:9px}
+.figure-title{margin-bottom:12px}.figure-title h2{font-size:21px}.figbody{padding:16px}.instance{gap:10px;padding-inline:10px}.instance div+div{padding-inline-start:10px}.kv-head,.kv-row{grid-template-columns:minmax(108px,1fr) minmax(0,1.55fr);gap:4px 9px}
+.kv-head span:last-child{display:none}.kv-field{grid-column:2;font-size:10px}.kv-field:before{content:"Profile · ";font-family:var(--sans)}.kv-row{padding-block:7px}.kv-value,.kv-key{font-size:11.5px}.profile-result{flex-wrap:wrap;gap:2px 12px}
+.inventory{margin-top:8px}.filters{gap:9px}.searchbox{flex:1}.searchbox input{min-width:0;flex:1;width:100%}
+.section-heading{gap:8px}.legend{white-space:nowrap}.table-shell{border:0;background:transparent;overflow:visible}
+table,tbody{display:block}colgroup,thead{display:none}
+tr.band,tr.band th{display:block}tr.band th{padding:8px 0;background:transparent;border:0;font-size:13px}
+tr[data-entry]{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px 14px;padding:13px 14px;background:var(--surface);border:1px solid var(--line);border-radius:8px;margin-bottom:9px}
+tr[data-entry]>td,tr[data-entry]>th{padding:0;border:0}.rowname{font-size:15px}tr[data-entry] th,.docs{grid-column:1/-1}.component,.purpose{display:inline}.purpose{margin-left:7px}
+td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;color:#52685a;margin-bottom:3px}td[data-label="地址 scheme"]{grid-column:2;grid-row:2}.source-cell,td[data-label="报文 schema"]{grid-column:1/-1}
+.doc{display:inline-block;margin:0 10px 2px 0}.doc.ext:after{content:" ↗"}.detail{margin-top:3px}
+.software-map>div{grid-template-columns:127px minmax(0,1fr)}}
+@media(max-width:410px){.mast .shell{gap:10px}.brand{gap:6px;font-size:13px}.brand-logo{width:34px;height:34px}.mast nav{gap:9px}.mast nav a[href="#tools"]{display:none}.kv-head,.kv-row{grid-template-columns:98px minmax(0,1fr)}.switches button{padding-inline:7px}.switches small{padding-left:3px}.meta{font-size:11px}}
+@media print{@page{size:A4 landscape;margin:10mm}body{background:white;color:var(--ink);font-size:10pt}.shell{width:100%}.mast,.filters,.legend,.empty,.footer a[href="#top"]{display:none!important}.intro{padding:0 0 10px}.intro h1{font-size:24pt}.blueprint{break-inside:avoid;box-shadow:none;print-color-adjust:exact;-webkit-print-color-adjust:exact}.inventory,.software-list{margin-top:14px}.inventory-group[hidden]{display:block!important}.inventory>.inventory-group~.inventory-group{margin-top:14px}.table-shell{overflow:visible}.section-note{margin:4px 0 8px}table{display:table;font-size:9pt}thead{display:table-header-group}tbody,tbody[hidden]{display:table-row-group!important}tr[data-entry],tr[data-entry][hidden],tr.band{display:table-row!important;break-inside:avoid}tr.band th{display:table-cell}colgroup{display:table-column-group}td[data-label]::before{display:none}tr[data-entry]>td,tr[data-entry]>th{padding:6px 7px}.doc,.detail,.purpose{font-size:8pt}.state{font-size:7pt}.software-map>div{break-inside:avoid}.blueprint figcaption a{color:inherit}a{text-decoration:none}.table-shell th,.band th,.source-tag{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+.toolbar-right{display:flex;gap:9px;align-items:center}.pathswitch{border:1px solid var(--line);border-radius:6px;background:var(--surface);padding:7px 10px;color:var(--muted);font-size:12px;cursor:pointer;white-space:nowrap}.pathswitch[aria-pressed=true]{background:var(--selected);color:var(--ink)}.show-paths .doc:not(.ext):after{content:attr(data-path);display:block;color:#566b5e;font:10px/1.45 var(--mono);overflow-wrap:anywhere;text-decoration:none}.skip:focus{position:fixed;z-index:2;top:4px;left:6px;width:auto;height:auto;margin:0;padding:6px 12px;clip-path:none;background:var(--surface)}.meta code{color:#3b5847}
+@media(max-width:720px){.toolbar-right{flex:1 1 100%;min-width:0}.searchbox input{width:50px}.section-note{margin-bottom:8px}}
+</style>
+<style>
+.config-json{margin:6px 0 0}.config-json summary{cursor:pointer;color:var(--accent);width:fit-content;text-underline-offset:.2em}.config-json summary:hover{text-decoration:underline}
+.config-json pre{margin:7px 0 2px;padding:9px 13px;background:#fafdf7;border:1px solid #bfcead;border-radius:5px;color:var(--ink);font:12px/1.65 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+</head>
+<body id="top">
+<a href="#inventory" class="sr skip">跳至工具与协议清单</a>
+<header class="mast"><div class="shell">
+  <a href="#top" class="brand" aria-label="Actrium Loran 页首"><img class="brand-logo" src="https://avatars.githubusercontent.com/u/260816570?s=200&amp;v=4" width="44" height="44" alt="">Actrium <em>/</em> <strong>Loran</strong></a>
+  <nav aria-label="页内导航"><a data-jump href="#loran-services">工具</a><a data-jump href="#protocols">协议</a><a href="#tools">配套软件</a><a href="#instance">实例配置</a><button type="button" id="print" hidden>打印</button></nav>
+</div></header>
+<main class="shell">
+  <div class="intro"><h1>已有Loran 工具梳理</h1><p class="meta"><time datetime="2026-11-30">2026 年 11 月 30 日</time><br>上游主线 <a href="https://github.com/Actrium/actrium/tree/f81a7d2650ccbdd79ce385a179bcd8c16d10330d" class="ext" title="https://github.com/Actrium/actrium/tree/f81a7d2650ccbdd79ce385a179bcd8c16d10330d">f81a7d265</a></p></div>
+  <section class="inventory" id="inventory" aria-label="工具与协议清单">
+    <div class="section-heading inventory-overview">
+      <p class="section-note"><b>URI scheme</b> 是地址前缀，<b>消息 schema</b> 是报文结构。</p>
+      <span class="legend" id="result" role="status" aria-live="polite">共 18 项</span>
+    </div>
+    <div class="filters" id="controls" hidden>
+      <div class="switches" role="group" aria-label="按文档与实现状态筛选">
+        <button type="button" data-filter="all" aria-pressed="true">全部<small>18</small></button>
+        <button type="button" data-filter="new" aria-pressed="false">本地补充<small>1</small></button>
+      </div>
+      <div class="toolbar-right"><button type="button" id="paths" class="pathswitch" aria-pressed="false">显示本地路径</button><div class="searchbox"><label for="filter-text">搜索</label><input type="search" id="filter-text" autocomplete="off" placeholder="名称、协议或 schema"></div></div>
+    </div>
+    <section class="inventory-group" id="loran-services" data-inventory-section aria-labelledby="loran-services-heading">
+      <h2 id="loran-services-heading">工具与服务</h2>
+      <div class="table-shell"><table id="services" aria-labelledby="loran-services-heading">
+        <colgroup><col class="software"><col class="wire"><col class="source"><col class="address"><col class="shape"><col class="docs"></colgroup>
+        <thead><tr><th scope="col">工具 / 服务</th><th scope="col">采用的协议与状态</th><th scope="col">来源</th><th scope="col">地址 scheme</th><th scope="col">消息 schema / 建议</th><th scope="col">文档与定义</th></tr></thead>
+        <tbody data-section><tr class="band"><th scope="rowgroup" colspan="6">基础设施服务 <span>8 项</span></th></tr>
+          <tr id="stun" data-entry data-new="0">
+            <th scope="row"><a class="rowname" href="#stun">STUN</a><code class="component">loran-stun</code><span class="purpose">NAT 映射地址发现</span></th>
+            <td data-label="协议与状态"><code class="protocol">STUN · RFC 8489</code><span class="state ok">已实现</span><span class="detail">已提供 UDP Binding，现有互通记录包括 RFC 5389 客户端。</span></td>
+            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-external">IETF 标准</span></div></td>
+            <td data-label="地址 scheme"><code class="scheme">stun:</code><span class="detail">本节点公布 UDP 端点</span></td>
+            <td data-label="报文 schema"><span>STUN 二进制消息头和 TLV 属性。</span><span class="detail">使用标准 URI。标准也定义了 stuns:，Loran 当前公布 stun:。</span></td>
+            <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/TURN_STUN_INTEROP_TESTING.zh.md" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/TURN_STUN_INTEROP_TESTING.zh.md">互通记录</a><a class="doc ext" href="https://www.rfc-editor.org/rfc/rfc8489.html" title="https://www.rfc-editor.org/rfc/rfc8489.html">报文 RFC 8489</a><a class="doc ext" href="https://www.rfc-editor.org/rfc/rfc7064.html#section-3.1" title="https://www.rfc-editor.org/rfc/rfc7064.html#section-3.1">URI RFC 7064</a></td>
+          </tr>
+          <tr id="turn" data-entry data-new="0">
+            <th scope="row"><a class="rowname" href="#turn">TURN</a><code class="component">loran-turn</code><span class="purpose">WebRTC UDP 中继</span></th>
+            <td data-label="协议与状态"><code class="protocol">TURN · RFC 8656</code><span class="state ok">已实现</span><span class="detail">支持 UDP allocation、permission 与中继。</span></td>
+            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-external">IETF 标准</span></div></td>
+            <td data-label="地址 scheme"><code class="scheme">turn:</code><span class="detail">可带 ?transport=udp</span></td>
+            <td data-label="报文 schema"><span>STUN 方法与属性扩展，以及 TURN ChannelData。</span><span class="detail">使用标准 URI。标准也定义了 turns:，Loran 当前公布 turn:。</span></td>
+            <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/TURN_STUN_INTEROP_TESTING.zh.md" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/TURN_STUN_INTEROP_TESTING.zh.md">互通记录</a><a class="doc ext" href="https://www.rfc-editor.org/rfc/rfc8656.html" title="https://www.rfc-editor.org/rfc/rfc8656.html">报文 RFC 8656</a><a class="doc ext" href="https://www.rfc-editor.org/rfc/rfc7065.html#section-3.1" title="https://www.rfc-editor.org/rfc/rfc7065.html#section-3.1">URI RFC 7065</a></td>
+          </tr>
+          <tr id="signaling" data-entry data-new="0">
+            <th scope="row"><a class="rowname" href="#signaling">Signaling</a><code class="component">loran-signaling</code><span class="purpose">信令、SDP 与 ICE 转发，承载 <a data-jump href="#discovery">Actr Discovery</a></span></th>
+            <td data-label="协议与状态"><code class="protocol">actr-signaling/1</code><span class="state ok">已实现</span><span class="detail">rel=signaling，生产端点为 /signaling/ws。</span></td>
+            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-upstream">Actrium 仓库</span></div></td>
+            <td data-label="地址 scheme"><code class="scheme">wss:</code><span class="detail">WebSocket Upgrade</span></td>
+            <td data-label="报文 schema"><span>每条二进制消息包含一个版本为 2 的 SignalingEnvelope。</span></td>
+            <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#signaling" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#signaling">Loran Signaling API</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/actr-protocol/proto/signaling.proto" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/actr-protocol/proto/signaling.proto">消息 IDL</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/actr-protocol/proto/webrtc.proto" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/actr-protocol/proto/webrtc.proto">WebRTC IDL</a></td>
+          </tr>
+          <tr id="relay" data-entry data-new="0">
+            <th scope="row"><a class="rowname" href="#relay">WSS Relay</a><code class="component">loran-relay / loran-relay-protocol</code><span class="purpose">转发 Actr RPC 和流式数据</span></th>
+            <td data-label="协议与状态"><code class="protocol">loran-relay.v1</code><span class="state ok">已实现</span><span class="detail">Actr Host 请求 Signaling 对应的 <code>GET /relay/config</code>，再协商 WebSocket subprotocol。</span></td>
+            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-upstream">Actrium 仓库</span></div></td>
+            <td data-label="地址 scheme"><code class="scheme">https: → wss:</code><span class="detail">GET /relay/config，默认连接 /relay/ws</span></td>
+            <td data-label="报文 schema"><span>发现和控制消息为 JSON，数据帧是 8 字节大端 channel ID 加负载。</span><span class="detail">独立部署时用 <code>relay.public_url</code> 公布 Relay 地址。</span></td>
+            <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/docs/actr/wss-relay-design.zh.md" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/docs/actr/wss-relay-design.zh.md">Relay 设计文档</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-relay-protocol/src/lib.rs" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-relay-protocol/src/lib.rs">帧定义</a></td>
+          </tr>
+          <tr id="issuer" data-entry data-new="1">
+            <th scope="row"><a class="rowname" href="#issuer">Actr Issuer</a><code class="component">loran-issuer</code><span class="purpose">注册、续期、重签及 <a data-jump href="#membership">Realm Membership</a></span></th>
+            <td data-label="协议与状态"><code class="protocol">actr-issuer/1</code><span class="state ok">已实现</span><span class="detail">HTTPS 服务已实现，identity 条目目前只发布 href。</span></td>
+            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-local-id">本地协议标识</span><span class="source-tag source-upstream">Actrium 已有接口</span></div><div class="source-tags source-additions"><span class="source-tag source-draft">本地草案</span></div></td>
+            <td data-label="地址 scheme"><code class="scheme">https:</code><span class="detail">&lt;issuer.url&gt; + 操作路径</span></td>
+            <td data-label="报文 schema"><span>请求与响应使用 Protobuf，HTTP 头携带 Realm 客户端证明。主线注册和重签还绑定 Actr 长期公钥。</span><span class="detail">已选标识 actr-issuer/1。草案中的 protocol 公告尚待接入 Loran。</span></td>
+            <td class="docs" data-label="文档与定义"><a class="doc" href="../../actr/protocols/issuer.zh.md" title="actr/protocols/issuer.zh.md">Issuer 草案</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#issuer" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#issuer">Loran Issuer API</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/actr-protocol/proto/actr.proto" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/actr-protocol/proto/actr.proto">消息 IDL</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-server/src/service/http/authority.rs" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-server/src/service/http/authority.rs">实际公告</a></td>
+          </tr>
+          <tr id="signer" data-entry data-new="0">
+            <th scope="row"><a class="rowname" href="#signer">Signer</a><code class="component">loran-signer</code><span class="purpose">命名密钥与签名</span></th>
+            <td data-label="协议与状态"><code class="protocol">signer.v1.Signer</code><span class="state ok">已实现</span><span class="detail">Issuer 通过独立 gRPC 监听器使用五个方法。</span></td>
+            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-upstream">Actrium 仓库</span></div></td>
+            <td data-label="地址 scheme"><code class="scheme">https: / http:</code><span class="detail">远程 TLS / 本机明文</span></td>
+            <td data-label="报文 schema"><span>Protobuf 包含 NonceCredential，签名使用 Ed25519。</span></td>
+            <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#issuer-signer" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#issuer-signer">Loran Signer API</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-proto/proto/signer.proto" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-proto/proto/signer.proto">Signer IDL</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-proto/proto/common.proto" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-proto/proto/common.proto">鉴权 IDL</a></td>
+          </tr>
+          <tr id="publisher-keys" data-entry data-new="0">
+            <th scope="row"><a class="rowname" href="#publisher-keys">Publisher Registry</a><code class="component">loran-publisher-registry</code><span class="purpose">查询当前及历史包签名公钥</span></th>
+            <td data-label="协议与状态"><code class="protocol">HTTPS / JSON</code><span class="state ok">已实现</span><span class="detail">登记约定见 <a data-jump href="#publisher">Publisher Profile 与登记</a>。</span></td>
+            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-upstream">Actrium 已有接口</span></div></td>
+            <td data-label="地址 scheme"><code class="scheme">https:</code><span class="detail">GET /registry/publishers/…/verifying-key</span></td>
+            <td data-label="报文 schema"><span>当前 JSON 返回 key_id 和 public_key，可按 key_id 指定历史 key。</span></td>
+            <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#publisher-registry" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#publisher-registry">Registry API</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-publisher-registry/src/handlers.rs" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-publisher-registry/src/handlers.rs">路由</a></td>
+          </tr>
+          <tr id="packages" data-entry data-new="0">
+            <th scope="row"><a class="rowname" href="#packages">Packages</a><code class="component">loran-packages</code><span class="purpose">按摘要下载 .actr 归档</span></th>
+            <td data-label="协议与状态"><code class="protocol">HTTPS GET</code><span class="state ok">已实现</span><span class="detail">下载位置取签名 Realm Profile 的 href。</span></td>
+            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-upstream">Actrium 已有接口</span></div></td>
+            <td data-label="地址 scheme"><code class="scheme">https:</code><span class="detail">默认 /actr/packages/artifact?sha256=…</span></td>
+            <td data-label="报文 schema"><span>返回 .actr 归档原始字节。</span><span class="detail">Host 校验整包 SHA-256，归档与验签规则见 <a data-jump href="#actor-package">Actr Package</a>。</span></td>
+            <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-packages/README.md" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-packages/README.md">包托管</a></td>
+          </tr>
+        </tbody>
+        <tbody data-section><tr class="band"><th scope="rowgroup" colspan="6">管理工具与服务 <span>3 项</span></th></tr>
+          <tr id="management" data-entry data-new="0">
+            <th scope="row"><a id="realm-cli" class="rowname" href="#management">actr realm</a><code class="component">Actr CLI · Realm Management</code><span class="purpose">生成管理请求并签名 Realm Profile</span></th>
+            <td data-label="协议与状态"><code class="protocol">actr-realm-management/1</code><span class="state ok">已实现</span><span class="detail">Authority 通过 rel=realm-management 公布 Loran 服务端入口。</span></td>
+            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-upstream">Actrium 仓库</span></div></td>
+            <td data-label="地址 scheme"><code class="scheme">https:</code><span class="detail">服务端 POST /actr/realm-management</span></td>
+            <td data-label="报文 schema"><span>签名 JSON，按 op 选择字段。包和签名字段见 Realm Profile。</span></td>
+            <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/actr/protocols/realm-profile.zh.md#8-realm-%E7%AE%A1%E7%90%86%E8%AF%B7%E6%B1%82" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/actr/protocols/realm-profile.zh.md#8-realm-%E7%AE%A1%E7%90%86%E8%AF%B7%E6%B1%82">既有规范</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#realm-%E7%AE%A1%E7%90%86%E8%AF%B7%E6%B1%82" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#realm-%E7%AE%A1%E7%90%86%E8%AF%B7%E6%B1%82">CLI 用法</a></td>
+          </tr>
+          <tr id="admin" data-entry data-new="0">
+            <th scope="row"><a class="rowname" href="#admin">Admin Web / HTTP API</a><code class="component">loran-server · admin UI</code><span class="purpose">管理应用实例与节点</span></th>
+            <td data-label="协议与状态"><code class="protocol">HTTPS / JSON</code><span class="state ok">已实现</span><span class="detail">Loran 私有管理面。登录后用 Bearer 会话。</span></td>
+            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-upstream">Actrium 已有接口</span></div></td>
+            <td data-label="地址 scheme"><code class="scheme">https:</code><span class="detail">/admin 及 /admin/api</span></td>
+            <td data-label="报文 schema"><span>管理员登录和 Realm 管理使用 Admin API 定义的 JSON 请求与响应。</span></td>
+            <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#admin" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#admin">管理接口</a></td>
+          </tr>
+          <tr id="node-admin" data-entry data-new="0">
+            <th scope="row"><a class="rowname" href="#node-admin">Node Admin / Control</a><code class="component">loran-admin · crates/loran-control</code><span class="purpose">管理单个 Loran 节点</span></th>
+            <td data-label="协议与状态"><code class="protocol">admin.v1.NodeAdminService</code><span class="state ok">已实现</span><span class="detail">此服务由节点提供，控制器发起调用。</span></td>
+            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-upstream">Actrium 仓库</span></div></td>
+            <td data-label="地址 scheme"><code class="scheme">https: / http:</code><span class="detail">gRPC over HTTP/2</span></td>
+            <td data-label="报文 schema"><span>node_admin.proto 与 common.proto 定义配置、Realm 和节点生命周期消息。</span><span class="detail">沿用现有 gRPC 全名及 Protobuf。远程部署优先使用 TLS。</span></td>
+            <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-proto/proto/node_admin.proto" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-proto/proto/node_admin.proto">节点管理 IDL</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-proto/proto/common.proto" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-proto/proto/common.proto">公共类型</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/SERVICES.zh.md" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/SERVICES.zh.md">运维说明</a></td>
+          </tr>
+        </tbody>
+      </table></div>
+    </section>
+    <section class="inventory-group" id="protocols" data-inventory-section aria-labelledby="protocols-heading">
+      <h2 id="protocols-heading">协议与数据格式</h2>
+      <div class="table-shell"><table id="protocol-list" aria-labelledby="protocols-heading">
+        <colgroup><col class="software"><col class="wire"><col class="source"><col class="address"><col class="shape"><col class="docs"></colgroup>
+        <thead><tr><th scope="col">协议 / 数据格式</th><th scope="col">Loran 承载与状态</th><th scope="col">来源</th><th scope="col">地址 scheme</th><th scope="col">消息 schema / 建议</th><th scope="col">文档与定义</th></tr></thead>
+        <tbody data-section><tr class="band"><th scope="rowgroup" colspan="6">已有定义 <span>7 项</span></th></tr>
+          <tr id="profile" data-entry data-new="0">
+            <th scope="row"><a class="rowname" href="#profile">Realm Profile</a><code class="protocol">actr-realm-profile/1</code><span class="purpose">签名的实例配置</span></th>
+            <td data-label="Loran 承载与状态"><span class="carrier"><a data-jump href="#management">Realm Management</a> 可生成 Profile 草稿，Authority 提供读取入口。</span><span class="state ok">已有定义</span><span class="detail">rel=realms，对应的文档标识为 actr.realm/v1。</span></td>
+            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-upstream">Actrium 仓库</span></div></td>
+            <td data-label="地址 scheme"><code class="scheme">https:</code><span class="detail">GET &lt;realms href&gt;/&lt;realm_id&gt;</span></td>
+            <td data-label="报文 schema"><span>签名 JSON，包含包选择、issuer、provider 和 sequence。</span><span class="detail">Schema 校验后还须验签，并核对 Realm 名与已有版本。</span></td>
+            <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/actr/protocols/realm-profile.zh.md" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/actr/protocols/realm-profile.zh.md">Realm Profile</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/contracts/actr/realm-profile.schema.json" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/contracts/actr/realm-profile.schema.json">JSON Schema</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/actr/protocols/examples/realm-profile.json" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/actr/protocols/examples/realm-profile.json">完整示例</a></td>
+          </tr>
+          <tr id="authority" data-entry data-new="0">
+            <th scope="row"><a class="rowname" href="#authority">Authority Discovery</a><code class="protocol">descriptor version = 1</code><span class="purpose">域级服务发现</span></th>
+            <td data-label="Loran 承载与状态"><span class="carrier">Loran 的 Authority 路由发布描述符。</span><span class="state ok">已有定义</span><span class="detail">固定入口 /.well-known/actr。</span></td>
+            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-upstream">Actrium 仓库</span></div></td>
+            <td data-label="地址 scheme"><code class="scheme">https:</code><span class="detail">公开 GET / HEAD</span></td>
+            <td data-label="报文 schema"><span>UTF-8 JSON，services[] 含 rel、href、可选 protocol。</span><span class="detail">已有 JSON Schema，version 标明描述符版本。</span></td>
+            <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/actr/protocols/authority-discovery.zh.md" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/actr/protocols/authority-discovery.zh.md">域服务发现</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/contracts/actr/authority-descriptor.schema.json" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/contracts/actr/authority-descriptor.schema.json">JSON Schema</a></td>
+          </tr>
+          <tr id="membership" data-entry data-new="0">
+            <th scope="row"><a class="rowname" href="#membership">Realm Membership</a><code class="protocol">actr-realm-membership/1</code><span class="purpose">邀请、角色、客户端密钥</span></th>
+            <td data-label="Loran 承载与状态"><span class="carrier"><a data-jump href="#issuer">Issuer</a> 提供 Realm Membership 接口。</span><span class="state ok">已有定义</span><span class="detail">从已接受的 issuer.url 派生入口。</span></td>
+            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-upstream">Actrium 仓库</span></div></td>
+            <td data-label="地址 scheme"><code class="scheme">https:</code><span class="detail">POST &lt;issuer.url&gt;/membership</span></td>
+            <td data-label="报文 schema"><span>签名 JSON，包含 op、Realm、客户端 key ID、nonce 和操作字段。</span><span class="detail">已有 Schema 和签名测试向量。</span></td>
+            <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/actr/protocols/realm-membership.zh.md" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/actr/protocols/realm-membership.zh.md">Realm Membership</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/contracts/actr/realm-membership.schema.json" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/contracts/actr/realm-membership.schema.json">JSON Schema</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/contracts/actr/test-vectors/realm-membership.json" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/contracts/actr/test-vectors/realm-membership.json">测试向量</a></td>
+          </tr>
+          <tr id="discovery" data-entry data-new="0">
+            <th scope="row"><a class="rowname" href="#discovery">Actr Discovery</a><code class="protocol">actr-discovery/1</code><span class="purpose">查类型、选实例、订阅上线</span></th>
+            <td data-label="Loran 承载与状态"><span class="carrier"><a data-jump href="#signaling">Signaling</a> 承载查找请求和上线通知。</span><span class="state ok">已有定义</span><span class="detail">rel=discovery，与 Signaling 共用 WSS 入口。</span></td>
+            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-upstream">Actrium 仓库</span></div></td>
+            <td data-label="地址 scheme"><code class="scheme">wss:</code><span class="detail">已认证的 Realm 连接</span></td>
+            <td data-label="报文 schema"><span>DiscoveryRequest、RouteCandidatesRequest、GetServiceSpecRequest 等 Protobuf 消息。</span><span class="detail">实例选择受 Realm 范围和 ACL 约束。</span></td>
+            <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/actr/protocols/authority-discovery.zh.md#43-services" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/actr/protocols/authority-discovery.zh.md#43-services">服务发现规范</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/actr-protocol/proto/actr.proto" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/actr-protocol/proto/actr.proto">查询 IDL</a></td>
+          </tr>
+          <tr id="ice" data-entry data-new="0">
+            <th scope="row"><a class="rowname" href="#ice">ICE Configuration</a><code class="protocol">actr-ice-config/1</code><span class="purpose">公布 STUN / TURN 地址</span></th>
+            <td data-label="Loran 承载与状态"><span class="carrier">Loran 的 Authority 路由提供 ICE Configuration。</span><span class="state ok">已有定义</span><span class="detail">rel=ice-config，现有 Loran 在此返回地址。</span></td>
+            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-upstream">Actrium 仓库</span></div></td>
+            <td data-label="地址 scheme"><code class="scheme">https:</code><span class="detail">GET /actr/ice-config</span></td>
+            <td data-label="报文 schema"><span>JSON 的 version 和 ice_servers[].urls。</span><span class="detail">Realm 模式的短期 TURN 凭据由 Issuer 注册或续期响应交付。</span></td>
+            <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/actr/protocols/ice-configuration.zh.md" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/actr/protocols/ice-configuration.zh.md">ICE Configuration</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/contracts/actr/ice-configuration.schema.json" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/contracts/actr/ice-configuration.schema.json">JSON Schema</a></td>
+          </tr>
+          <tr id="publisher" data-entry data-new="0">
+            <th scope="row"><a class="rowname" href="#publisher">Publisher Profile 与登记</a><code class="protocol">actr.publisher/v1</code><span class="purpose">登记发布方、同步签名密钥</span></th>
+            <td data-label="Loran 承载与状态"><span class="carrier"><a data-jump href="#management">Realm Management</a> 接收登记，<a data-jump href="#publisher-keys">Publisher Registry</a> 提供公钥查询。</span><span class="state ok">已有定义</span><span class="detail">签名文档的 schema 为 actr.publisher/v1，登记走 actr-realm-management/1。</span></td>
+            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-upstream">Actrium 仓库</span></div></td>
+            <td data-label="地址 scheme"><code class="scheme">https:</code><span class="detail">域描述符 / 管理 POST</span></td>
+            <td data-label="报文 schema"><span>Authority 的 publisher 成员包含签名的 Publisher Profile，登记操作为 register_publisher。</span><span class="detail">Profile 签名密钥和包签名密钥分别验证。</span></td>
+            <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/actr/protocols/authority-discovery.zh.md#45-publisher" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/actr/protocols/authority-discovery.zh.md#45-publisher">Publisher 约定</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/contracts/actr/authority-descriptor.schema.json" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/contracts/actr/authority-descriptor.schema.json">描述符 Schema</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#publisher-registry" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#publisher-registry">登记接口</a></td>
+          </tr>
+          <tr id="actor-package" data-entry data-new="0">
+            <th scope="row"><a class="rowname" href="#actor-package">Actr Package</a><code class="protocol">actr-package/2</code><span class="purpose">签名的 .actr 包格式</span></th>
+            <td data-label="Loran 承载与状态"><span class="carrier"><a data-jump href="#packages">Packages</a> 提供下载，Host 按此格式校验归档。</span><span class="state ok">已有定义</span></td>
+            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-upstream">Actrium 仓库</span></div></td>
+            <td data-label="地址 scheme"><span class="detail">—</span></td>
+            <td data-label="报文 schema"><span>ZIP 归档含 manifest.toml、manifest.sig 及载荷。</span><span class="detail">清单规定载荷、依赖及运行要求，签名覆盖原始清单字节。</span></td>
+            <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/actr/protocols/actor-package.zh.md" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/actr/protocols/actor-package.zh.md">Actr Package</a></td>
+          </tr>
+        </tbody>
+      </table></div>
+    </section>
+    <p class="empty" id="empty" hidden>未找到匹配项，请调整筛选条件。</p>
+  </section>
+  <section class="software-list" id="tools" aria-labelledby="tools-heading">
+    <div class="software-head"><h2 id="tools-heading">配套软件</h2></div>
+    <p class="section-note">同一 <code>loran</code> 进程可以承载多项服务。部署工具和共享库按其调用的服务使用相应协议。</p>
+    <dl class="software-map">
+      <div><dt><a href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/README.md" class="ext" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/README.md">loran</a></dt><dd>服务主程序，Cargo 包为 loran-server，按配置挂载监听器和路由。</dd></div>
+      <div><dt><a href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/deploy/README.md" class="ext" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/deploy/README.md">loran-deploy</a></dt><dd>二进制名为 deploy，负责组装和部署节点。</dd></div>
+      <div><dt><a href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-sdk/Cargo.toml" class="ext" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-sdk/Cargo.toml">loran-sdk</a></dt><dd>聚合 Loran 组件的 Rust 库，供节点在进程内调用。</dd></div>
+      <div><dt><a href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-proto/src/lib.rs" class="ext" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-proto/src/lib.rs">loran-proto</a></dt><dd>Signer、节点管理和状态上报的 Protobuf 类型与 gRPC 桩。</dd></div>
+      <div><dt><a href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-platform/Cargo.toml" class="ext" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-platform/Cargo.toml">loran-platform</a></dt><dd>共用配置、存储、Realm 授权与监控实现。</dd></div>
+      <div><dt><a href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/actr-mock-loran/Cargo.toml" class="ext" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/actr-mock-loran/Cargo.toml">actr-mock-loran</a></dt><dd>测试夹具。表中的服务行为以实际守护进程和所列契约为准。</dd></div>
+    </dl>
+  </section>
+  <figure class="blueprint" id="instance" aria-labelledby="figure-title">
+    <div class="figbody">
+      <div class="figure-title"><h2 id="figure-title">创建应用实例</h2></div>
+      <div class="creation-form" role="group" aria-label="创建应用实例填写示例">
+        <dl class="instance">
+          <div><dt>实例名称</dt><dd class="form-value">团队聊天</dd><dd class="instance-field"><code>realm.display_name</code></dd></div>
+          <div><dt>应用</dt><dd class="form-value" lang="en">Echo Chat</dd><dd class="instance-field"><code>primary_package</code><code>front_package</code><code>packages</code></dd></div>
+        </dl>
+        <section class="service-config" aria-labelledby="service-config-title">
+          <div class="service-heading"><h3 id="service-config-title">服务配置</h3><strong class="required">创建时必填</strong></div>
+          <div class="kv" role="group" aria-label="按协议键填写服务地址">
+            <div class="kv-head"><span>协议键 <strong>K</strong></span><span>填写服务地址 <strong>V</strong></span><span>Realm Profile 字段</span></div>
+            <div class="kv-row"><a class="kv-key" data-jump href="#signaling">actr-signaling/1</a><code class="kv-value">wss://afp.example<wbr>/signaling/ws</code><code class="kv-field">provider.signaling[].url</code></div>
+            <div class="kv-row"><a class="kv-key" data-jump href="#turn">TURN<small>RFC 8656</small></a><code class="kv-value">turn:rtc.example:3478<wbr>?transport=udp</code><code class="kv-field">provider.ice[].urls[]</code></div>
+            <div class="kv-row"><a class="kv-key" data-jump href="#stun">STUN<small>RFC 8489</small></a><code class="kv-value">stun:rtc.example<wbr>:3478</code><code class="kv-field">provider.ice[].urls[]</code></div>
+            <div class="kv-row"><a class="kv-key" data-jump href="#issuer">actr-issuer/1</a><code class="kv-value">https://afp.example<wbr>/issuer</code><code class="kv-field">issuer.url</code></div>
+          </div>
+        </section>
+      </div>
+      <div class="creation-next" aria-hidden="true"></div>
+      <div class="profile-result">
+          <a data-jump href="#profile">签名 Realm Profile</a>
+          <span>Actr Host 验签后读取包选择和服务端点</span>
+        </div>
+    </div>
+    <figcaption>TURN 短期凭据由 Issuer 另行签发。<a href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/actr/protocols/examples/realm-profile.json" class="ext" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/actr/protocols/examples/realm-profile.json">查看 Profile 示例</a>
+      <details class="config-json"><summary>查看服务配置 K–V JSON</summary><pre><code>{
+  "actr-signaling/1": "wss://afp.example/signaling/ws",
+  "TURN": "turn:rtc.example:3478?transport=udp",
+  "STUN": "stun:rtc.example:3478",
+  "actr-issuer/1": "https://afp.example/issuer"
+}</code></pre></details></figcaption>
+  </figure>
+</main>
+<footer class="footer shell">依据 <a href="https://github.com/Actrium/actrium/blob/ad7417e8afe065ad50ed3d70a28d2a00a0e8adf8/loran/docs/AFP_AND_LORAN_SERVICES.zh.md" class="ext" title="https://github.com/Actrium/actrium/blob/ad7417e8afe065ad50ed3d70a28d2a00a0e8adf8/loran/docs/AFP_AND_LORAN_SERVICES.zh.md">#489 服务清单</a>、<a href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/CRATES.zh.md" class="ext" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/CRATES.zh.md">组件目录</a>及上游源码整理。已有文档与源码链接到 GitHub 的对应版本。↗ 表示外部链接，未发布草案可用「显示本地路径」定位。</footer>
+<script>
+(() => {
+  const control = document.getElementById("controls");
+  const query = document.getElementById("filter-text");
+  const count = document.getElementById("result");
+  const empty = document.getElementById("empty");
+  const rows = [...document.querySelectorAll("tr[data-entry]")];
+  const sections = [...document.querySelectorAll("[data-inventory-section], tbody[data-section]")];
+  const buttons = [...control.querySelectorAll("[data-filter]")];
+  const paths = document.getElementById("paths");
+  let filter = "all";
+  document.querySelectorAll("a.doc:not(.ext)").forEach(a => {
+    const u = new URL(a.href);
+    a.dataset.path = u.protocol === "file:" ? decodeURIComponent(u.pathname) : a.title;
+    a.title = a.dataset.path;
+  });
+  function apply() {
+    const term = query.value.trim().toLocaleLowerCase();
+    let visible = 0;
+    rows.forEach(row => {
+      const matches = filter === "all" || row.dataset.new === "1";
+      const search = (row.textContent + " " + [...row.querySelectorAll("a.doc")].map(a => a.title).join(" ")).toLocaleLowerCase();
+      row.hidden = !(matches && (!term || search.includes(term)));
+      if (!row.hidden) visible++;
+    });
+    sections.forEach(section => { section.hidden = !section.querySelector("tr[data-entry]:not([hidden])"); });
+    buttons.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.filter === filter)));
+    empty.hidden = visible !== 0;
+    count.textContent = "显示 " + visible + " / " + rows.length + " 项";
+  }
+  buttons.forEach(button => button.addEventListener("click", () => { filter = button.dataset.filter; apply(); }));
+  query.addEventListener("input", apply);
+  paths.addEventListener("click", () => {
+    const open = document.body.classList.toggle("show-paths");
+    paths.setAttribute("aria-pressed", String(open));
+    paths.textContent = open ? "收起本地路径" : "显示本地路径";
+  });
+  function reveal(id) {
+    const target = document.getElementById(id);
+    if (target?.hidden && target.matches("[data-entry], [data-inventory-section]")) {
+      query.value = "";
+      filter = "all";
+      apply();
+    }
+  }
+  document.querySelectorAll("a[data-jump]").forEach(link => link.addEventListener("click", () => reveal(link.hash.slice(1))));
+  window.addEventListener("hashchange", () => reveal(location.hash.slice(1)));
+  document.getElementById("print").addEventListener("click", () => window.print());
+  control.hidden = false;
+  document.getElementById("print").hidden = false;
+  apply();
+})();
+</script>
+</body>
+</html>
