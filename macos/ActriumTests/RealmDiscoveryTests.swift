@@ -201,9 +201,10 @@ struct RealmDiscoveryTests {
         let snapshot = try await RealmServiceBinding.discoverySnapshot(
             in: profile, publish: { await updates.record($0) }
         ) {
-            (
+            RealmServiceBinding.DiscoveryConnection(
                 front: ActrId(realm: realm, serialNumber: 1),
                 service: ActrId(realm: realm, serialNumber: 2),
+                prepareService: { target in #expect(target == ActrId(realm: realm, serialNumber: 2)) },
                 lookup: { try await lookup.discover($0) }
             )
         }
@@ -215,6 +216,44 @@ struct RealmDiscoveryTests {
         let progress = await updates.values
         #expect(progress.count == 3)
         #expect(progress.dropFirst().first == .connected(frontId: "1.\(realm)", serviceId: "2.\(realm)"))
+    }
+
+    @Test func keepsTheProfileWithoutReportingADisconnectedCachedService() async throws {
+        let realm = "demo@example.test"
+        let service = ActrId(realm: realm, serialNumber: 2)
+        let peer = DiscoveryPeer()
+        let connection = RealmServiceBinding.DiscoveryConnection(
+            front: ActrId(realm: realm, serialNumber: 1), service: service,
+            prepareService: { try await peer.prepare($0) },
+            lookup: { _ in
+                Issue.record("This Profile has no dependency lookups")
+                return nil
+            }
+        )
+        let profile = profile(dependencies: [])
+        let first = try await RealmServiceBinding.discoverySnapshot(in: profile, publish: { _ in }) { connection }
+        #expect(first.serviceId == "2.\(realm)")
+
+        await peer.disconnect()
+        let updates = DiscoveryUpdates()
+        do {
+            _ = try await RealmServiceBinding.discoverySnapshot(in: profile, publish: { await updates.record($0) }) {
+                connection
+            }
+            Issue.record("Expected the cached Service check to fail")
+        } catch let error as RealmServiceError {
+            #expect(error.message == "Service disconnected")
+        }
+        let preparedTargets = await peer.preparedTargets
+        #expect(preparedTargets == [service, service])
+        let progress = await updates.values
+        #expect(progress.count == 1)
+        guard case .profile(let graph) = progress.first else {
+            Issue.record("Expected to keep the declared Profile graph")
+            return
+        }
+        #expect(graph.serviceType == profile.serviceType)
+        #expect(graph.serviceId == nil)
     }
 
     @Test func publishesTheDeclaredGraphBeforeAttemptingAnOfflineConnection() async throws {
@@ -279,6 +318,20 @@ struct RealmDiscoveryTests {
             reference: reference, href: "https://example.test/\(reference).actr",
             sha256: "", actorType: "example.test/\(reference)@1.0.0", dependencies: dependencies, localPath: nil
         )
+    }
+}
+
+private actor DiscoveryPeer {
+    private var connected = true
+    private(set) var preparedTargets: [ActrId] = []
+
+    func disconnect() {
+        connected = false
+    }
+
+    func prepare(_ target: ActrId) throws {
+        preparedTargets.append(target)
+        guard connected else { throw RealmServiceError(message: "Service disconnected") }
     }
 }
 

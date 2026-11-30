@@ -629,6 +629,7 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
 
     // Keep in step with the packaged Service startup in actr run.
     private static let actriumAttachEnabled = false
+    private static let peerPreparationTimeoutMs: Int64 = 5_000
 
     struct RuntimeConnection: Sendable {
         let reference: ActrRefWrapper
@@ -822,8 +823,14 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
         let snapshot = try await Self.discoverySnapshot(in: profile, publish: publish) {
             let connection = try await self.readyConnection()
             let reference = connection.reference
-            return (
+            return DiscoveryConnection(
                 front: reference.actorId(), service: connection.target,
+                prepareService: { target in
+                    // An attached session has already been verified by readyConnection().
+                    if connection.session == nil {
+                        try await reference.preparePeerRpc(target: target, timeoutMs: Self.peerPreparationTimeoutMs)
+                    }
+                },
                 lookup: { type in try await reference.discover(targetType: type, count: 1).first }
             )
         }
@@ -833,6 +840,13 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
 
     typealias DiscoveryLookup = @Sendable (ActrBindings.ActrType) async throws -> ActrBindings.ActrId?
     typealias DiscoveryPublisher = @Sendable (RealmDiscoveryProgress) async throws -> Void
+
+    struct DiscoveryConnection: Sendable {
+        let front: ActrBindings.ActrId
+        let service: ActrBindings.ActrId
+        let prepareService: @Sendable (ActrBindings.ActrId) async throws -> Void
+        let lookup: DiscoveryLookup
+    }
 
     private struct DiscoveryTarget: Sendable {
         let actorType: String
@@ -847,7 +861,7 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
 
     static func discoverySnapshot(
         in profile: RealmProfileInfo, publish: @escaping DiscoveryPublisher,
-        connect: () async throws -> (front: ActrBindings.ActrId, service: ActrBindings.ActrId, lookup: DiscoveryLookup)
+        connect: () async throws -> DiscoveryConnection
     ) async throws -> RealmDiscoverySnapshot {
         let targets = try discoveryTargets(in: profile)
         let declarations = targets.flatMap { $0.rows() }.sorted { $0.alias < $1.alias }
@@ -855,13 +869,14 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
             realm: profile.realmName, frontType: profile.packageType, frontId: nil,
             serviceType: profile.serviceType, serviceId: nil, dependencies: declarations
         )))
-        let (front, connectedService, lookup) = try await connect()
-        let frontId = renderActorId(front)
-        let serviceId = renderActorId(connectedService)
+        let connection = try await connect()
+        try await connection.prepareService(connection.service)
+        let frontId = renderActorId(connection.front)
+        let serviceId = renderActorId(connection.service)
         try await publish(.connected(frontId: frontId, serviceId: serviceId))
-        let dependencies = try await discoverDependencies(targets, publish: publish, lookup: lookup)
+        let dependencies = try await discoverDependencies(targets, publish: publish, lookup: connection.lookup)
         return RealmDiscoverySnapshot(
-            realm: front.realm,
+            realm: connection.front.realm,
             frontType: profile.packageType,
             frontId: frontId,
             serviceType: profile.serviceType,
@@ -1655,7 +1670,7 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
         if Self.actriumAttachEnabled {
             session = try await reference.attachActrium(service: target, params: attachParams)
         } else {
-            try await reference.preparePeerRpc(target: target, timeoutMs: 5_000)
+            try await reference.preparePeerRpc(target: target, timeoutMs: Self.peerPreparationTimeoutMs)
             session = nil
         }
         return RuntimeConnection(reference: reference, session: session, target: target)
