@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#f7fbf9">
-<meta name="description" content="Loran 服务协议清单、URI scheme、消息 schema、GitHub 文档、本地草案与应用实例配置示意。">
+<meta name="description" content="Loran 服务协议清单、URI scheme、消息 schema、GitHub 文档、PR 草案与应用实例配置示意。">
 <title>已有Loran 工具梳理</title>
 <style>
 :root{
@@ -132,7 +132,7 @@ td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;c
 .software-map>div{grid-template-columns:127px minmax(0,1fr)}}
 @media(max-width:410px){.mast .shell{gap:10px}.brand{gap:6px;font-size:13px}.brand-logo{width:34px;height:34px}.mast nav{gap:9px}.mast nav a[href="#tools"]{display:none}.kv-head,.kv-row{grid-template-columns:98px minmax(0,1fr)}.switches button{padding-inline:7px}.switches small{padding-left:3px}.meta{font-size:11px}}
 @media print{@page{size:A4 landscape;margin:10mm}body{background:white;color:var(--ink);font-size:10pt}.shell{width:100%}.mast,.filters,.legend,.empty,.footer a[href="#top"]{display:none!important}.intro{padding:0 0 10px}.intro h1{font-size:24pt}.blueprint{break-inside:avoid;box-shadow:none;print-color-adjust:exact;-webkit-print-color-adjust:exact}.inventory,.software-list{margin-top:14px}.inventory-group[hidden]{display:block!important}.inventory>.inventory-group~.inventory-group{margin-top:14px}.table-shell{overflow:visible}.section-note{margin:4px 0 8px}table{display:table;font-size:9pt}thead{display:table-header-group}tbody,tbody[hidden]{display:table-row-group!important}tr[data-entry],tr[data-entry][hidden],tr.band{display:table-row!important;break-inside:avoid}tr.band th{display:table-cell}colgroup{display:table-column-group}td[data-label]::before{display:none}tr[data-entry]>td,tr[data-entry]>th{padding:6px 7px}.doc,.detail,.purpose{font-size:8pt}.state{font-size:7pt}.software-map>div{break-inside:avoid}.blueprint figcaption a{color:inherit}a{text-decoration:none}.table-shell th,.band th,.source-tag{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
-.toolbar-right{display:flex;gap:9px;align-items:center}.pathswitch{border:1px solid var(--line);border-radius:6px;background:var(--surface);padding:7px 10px;color:var(--muted);font-size:12px;cursor:pointer;white-space:nowrap}.pathswitch[aria-pressed=true]{background:var(--selected);color:var(--ink)}.show-paths .doc:not(.ext):after{content:attr(data-path);display:block;color:#566b5e;font:10px/1.45 var(--mono);overflow-wrap:anywhere;text-decoration:none}.skip:focus{position:fixed;z-index:2;top:4px;left:6px;width:auto;height:auto;margin:0;padding:6px 12px;clip-path:none;background:var(--surface)}.meta code{color:#3b5847}
+.toolbar-right{display:flex;gap:9px;align-items:center}.skip:focus{position:fixed;z-index:2;top:4px;left:6px;width:auto;height:auto;margin:0;padding:6px 12px;clip-path:none;background:var(--surface)}.meta code{color:#3b5847}
 @media(max-width:720px){.toolbar-right{flex:1 1 100%;min-width:0}.searchbox input{width:50px}.section-note{margin-bottom:8px}}
 </style>
 <style>
@@ -158,7 +158,7 @@ td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;c
         <button type="button" data-filter="all" aria-pressed="true">全部<small>18</small></button>
         <button type="button" data-filter="new" aria-pressed="false">本地补充<small>1</small></button>
       </div>
-      <div class="toolbar-right"><button type="button" id="paths" class="pathswitch" aria-pressed="false">显示本地路径</button><div class="searchbox"><label for="filter-text">搜索</label><input type="search" id="filter-text" autocomplete="off" placeholder="名称、协议或 schema"></div></div>
+      <div class="toolbar-right"><div class="searchbox"><label for="filter-text">搜索</label><input type="search" id="filter-text" autocomplete="off" placeholder="名称、协议或 schema"></div></div>
     </div>
     <section class="inventory-group" id="loran-services" data-inventory-section aria-labelledby="loran-services-heading">
       <h2 id="loran-services-heading">工具与服务</h2>
@@ -201,10 +201,10 @@ td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;c
           <tr id="issuer" data-entry data-new="1">
             <th scope="row"><a class="rowname" href="#issuer">Actr Issuer</a><code class="component">loran-issuer</code><span class="purpose">注册、续期、重签及 <a data-jump href="#membership">Realm Membership</a></span></th>
             <td data-label="协议与状态"><code class="protocol">actr-issuer/1</code><span class="state ok">已实现</span><span class="detail">HTTPS 服务已实现，identity 条目目前只发布 href。</span></td>
-            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-local-id">本地协议标识</span><span class="source-tag source-upstream">Actrium 已有接口</span></div><div class="source-tags source-additions"><span class="source-tag source-draft">本地草案</span></div></td>
+            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-local-id">本地协议标识</span><span class="source-tag source-upstream">Actrium 已有接口</span></div><div class="source-tags source-additions"><span class="source-tag source-draft">PR 草案</span></div></td>
             <td data-label="地址 scheme"><code class="scheme">https:</code><span class="detail">&lt;issuer.url&gt; + 操作路径</span></td>
             <td data-label="报文 schema"><span>请求与响应使用 Protobuf，HTTP 头携带 Realm 客户端证明。主线注册和重签还绑定 Actr 长期公钥。</span><span class="detail">已选标识 actr-issuer/1。草案中的 protocol 公告尚待接入 Loran。</span></td>
-            <td class="docs" data-label="文档与定义"><a class="doc" href="../../actr/protocols/issuer.zh.md" title="actr/protocols/issuer.zh.md">Issuer 草案</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#issuer" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#issuer">Loran Issuer API</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/actr-protocol/proto/actr.proto" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/actr-protocol/proto/actr.proto">消息 IDL</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-server/src/service/http/authority.rs" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-server/src/service/http/authority.rs">实际公告</a></td>
+            <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/8db9f96e52351fb84b25f39cdc6afb3314ba019f/actr/protocols/issuer.zh.md" title="https://github.com/Actrium/actrium/blob/8db9f96e52351fb84b25f39cdc6afb3314ba019f/actr/protocols/issuer.zh.md">Issuer 草案（PR #566）</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#issuer" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#issuer">Loran Issuer API</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/actr-protocol/proto/actr.proto" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/actr-protocol/proto/actr.proto">消息 IDL</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-server/src/service/http/authority.rs" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-server/src/service/http/authority.rs">实际公告</a></td>
           </tr>
           <tr id="signer" data-entry data-new="0">
             <th scope="row"><a class="rowname" href="#signer">Signer</a><code class="component">loran-signer</code><span class="purpose">命名密钥与签名</span></th>
@@ -372,7 +372,7 @@ td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;c
 }</code></pre></details></figcaption>
   </figure>
 </main>
-<footer class="footer shell">依据 <a href="https://github.com/Actrium/actrium/blob/ad7417e8afe065ad50ed3d70a28d2a00a0e8adf8/loran/docs/AFP_AND_LORAN_SERVICES.zh.md" class="ext" title="https://github.com/Actrium/actrium/blob/ad7417e8afe065ad50ed3d70a28d2a00a0e8adf8/loran/docs/AFP_AND_LORAN_SERVICES.zh.md">#489 服务清单</a>、<a href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/CRATES.zh.md" class="ext" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/CRATES.zh.md">组件目录</a>及上游源码整理。已有文档与源码链接到 GitHub 的对应版本。↗ 表示外部链接，未发布草案可用「显示本地路径」定位。</footer>
+<footer class="footer shell">依据 <a href="https://github.com/Actrium/actrium/blob/ad7417e8afe065ad50ed3d70a28d2a00a0e8adf8/loran/docs/AFP_AND_LORAN_SERVICES.zh.md" class="ext" title="https://github.com/Actrium/actrium/blob/ad7417e8afe065ad50ed3d70a28d2a00a0e8adf8/loran/docs/AFP_AND_LORAN_SERVICES.zh.md">#489 服务清单</a>、<a href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/CRATES.zh.md" class="ext" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/CRATES.zh.md">组件目录</a>及上游源码整理。已有文档与源码链接到 GitHub 的对应版本。↗ 表示外部链接。</footer>
 <script>
 (() => {
   const control = document.getElementById("controls");
@@ -382,13 +382,7 @@ td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;c
   const rows = [...document.querySelectorAll("tr[data-entry]")];
   const sections = [...document.querySelectorAll("[data-inventory-section], tbody[data-section]")];
   const buttons = [...control.querySelectorAll("[data-filter]")];
-  const paths = document.getElementById("paths");
   let filter = "all";
-  document.querySelectorAll("a.doc:not(.ext)").forEach(a => {
-    const u = new URL(a.href);
-    a.dataset.path = u.protocol === "file:" ? decodeURIComponent(u.pathname) : a.title;
-    a.title = a.dataset.path;
-  });
   function apply() {
     const term = query.value.trim().toLocaleLowerCase();
     let visible = 0;
@@ -405,11 +399,6 @@ td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;c
   }
   buttons.forEach(button => button.addEventListener("click", () => { filter = button.dataset.filter; apply(); }));
   query.addEventListener("input", apply);
-  paths.addEventListener("click", () => {
-    const open = document.body.classList.toggle("show-paths");
-    paths.setAttribute("aria-pressed", String(open));
-    paths.textContent = open ? "收起本地路径" : "显示本地路径";
-  });
   function reveal(id) {
     const target = document.getElementById(id);
     if (target?.hidden && target.matches("[data-entry], [data-inventory-section]")) {
