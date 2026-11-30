@@ -388,12 +388,15 @@ final class RealmNavigationTests: XCTestCase {
             defer { window.close() }
             let pageReady = expectation(description: "The shadow form page finished loading")
             holder.onNavigationFinished = { _, _ in pageReady.fulfill() }
-            // The submit event does not cross the shadow boundary; only the
-            // composed click on the submit control can attest the submission.
+            // The submit event does not cross the shadow boundary. The root
+            // deliberately stops propagation too, which must not cancel the
+            // form's default submission or hide it from our capture listener.
             holder.webView.loadHTMLString("""
                 <div id="host"></div>
                 <script>
-                document.getElementById("host").attachShadow({mode: "open"}).innerHTML =
+                const root = document.getElementById("host").attachShadow({mode: "open"});
+                root.addEventListener("submit", event => event.stopPropagation(), true);
+                root.innerHTML =
                     `<form action="about:blank" method="get">
                      <input type="hidden" name="q" value="shadow">
                      <input type="submit" style="position:fixed;left:0;top:0;width:240px;height:80px">
@@ -450,8 +453,8 @@ final class RealmNavigationTests: XCTestCase {
         defer { window.close() }
         let pageReady = expectation(description: "The shadow and light forms finished loading")
         holder.onNavigationFinished = { _, _ in pageReady.fulfill() }
-        // The shadow form's prevented submit never reaches window. A direct
-        // listener on that already-resolved form must retract its activation
+        // The shadow form's prevented submit never reaches window. A capture
+        // listener on its already-resolved root must retract its activation
         // before the light form's same-address automatic submission.
         holder.webView.loadHTMLString("""
             <div id="host"></div>

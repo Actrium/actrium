@@ -381,21 +381,24 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
                         if (event.defaultPrevented && lastActivation && lastActivation.id === activation.id) revoke(form);
                     }, 0);
                 };
-                const observedShadowForms = new WeakSet();
+                const observedShadowRoots = new WeakSet();
                 const observeShadowSubmission = form => {
-                    if (!(form.getRootNode() instanceof ShadowRoot) || observedShadowForms.has(form)) return;
-                    observedShadowForms.add(form);
+                    const root = form.getRootNode();
+                    if (!(root instanceof ShadowRoot) || observedShadowRoots.has(root)) return;
+                    observedShadowRoots.add(root);
                     // Submit is not composed, so the window listener cannot
-                    // see a shadow form. The activation has already resolved
-                    // that form; observe it directly in this isolated world.
-                    form.addEventListener("submit", handleSubmission, true);
+                    // see a shadow form. Observe its root in the capture
+                    // phase: this runs before at-target page handlers, and
+                    // stopPropagation on another root listener does not stop
+                    // other listeners on that same root.
+                    root.addEventListener("submit", handleSubmission, true);
                 };
                 const retractUnlessSubmitted = (form, event) => {
                     const activation = lastActivation;
                     setTimeout(() => {
                         // Every native submission fires submit synchronously
-                        // before this task, either at window or at the shadow
-                        // form's direct listener. No submit means the
+                        // before this task, either at window or at the
+                        // shadow root's capture listener. No submit means the
                         // activation never became a navigation — or a page
                         // listener preempted ours — so withdraw it
                         // conservatively. Never withdraw a newer activation.
@@ -431,8 +434,8 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
                     if (form) revoke(form);
                 }, true);
                 // In the light DOM, capture before stopPropagation can hide
-                // the submission. Shadow forms are observed directly when
-                // their activation is posted.
+                // the submission. Shadow roots are observed directly when
+                // one of their forms posts an activation.
                 window.addEventListener("submit", handleSubmission, true);
             })();
             """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Self.linkActivationWorld))
