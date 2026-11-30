@@ -178,16 +178,15 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
         let expiresAt: ContinuousClock.Instant
     }
 
-    private struct TrustedFormSubmission {
-        let actionURL: URL
+    private struct TrustedFormActivation {
         let expiresAt: ContinuousClock.Instant
     }
 
     private static let linkActivationMessage = "actriumLinkActivation"
-    private static let formSubmissionMessage = "actriumTrustedFormSubmission"
+    private static let formActivationMessage = "actriumTrustedFormActivation"
     private static let linkActivationWorld = WKContentWorld.world(name: "ActriumLinkActivation")
     private var trustedLinkActivation: TrustedLinkActivation?
-    private var trustedFormSubmission: TrustedFormSubmission?
+    private var trustedFormActivation: TrustedFormActivation?
 
     /// Callback when navigation finishes with title and URL
     var onNavigationFinished: ((String?, URL?) -> Void)?
@@ -288,33 +287,30 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
             }, true);
             """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Self.linkActivationWorld))
 
-        // A scripted form.submit() fires no submit event, but requestSubmit()
-        // fires a trusted one (isTrusted only excludes dispatchEvent), so the
-        // submit must also follow a trusted activation of a submit control or
-        // a Return/Space press. Observe all of it in the same isolated world
-        // so page scripts cannot forge the activation or the message.
-        userContentController.add(self, contentWorld: Self.linkActivationWorld, name: Self.formSubmissionMessage)
+        // A real form submission is always preceded by a trusted activation:
+        // a click on a submit control (mouse, or Space activating the focused
+        // button, which synthesizes a trusted click), or Return inside the
+        // form. form.submit() and requestSubmit() produce neither. Clicks and
+        // keydowns are composed events, so they reach this listener even from
+        // shadow trees — unlike submit, which does not cross the boundary.
+        // Observe in an isolated world so page scripts cannot forge the
+        // activation or the message.
+        userContentController.add(self, contentWorld: Self.linkActivationWorld, name: Self.formActivationMessage)
         userContentController.addUserScript(WKUserScript(source: """
             (() => {
-                let activatedAt = 0;
                 const isSubmitControl = node =>
                     (node instanceof HTMLInputElement && (node.type === "submit" || node.type === "image")) ||
                     (node instanceof HTMLButtonElement && node.type !== "button" && node.type !== "reset");
+                const notify = () =>
+                    window.webkit.messageHandlers.actriumTrustedFormActivation.postMessage("activation");
                 window.addEventListener("click", event => {
-                    if (event.isTrusted && event.composedPath().some(isSubmitControl)) {
-                        activatedAt = Date.now();
-                    }
+                    if (event.isTrusted && event.composedPath().some(isSubmitControl)) notify();
                 }, true);
                 window.addEventListener("keydown", event => {
-                    if (event.isTrusted && (event.key === "Enter" || event.key === " ")) {
-                        activatedAt = Date.now();
+                    if (event.isTrusted && event.key === "Enter"
+                        && event.composedPath().some(node => node instanceof HTMLFormElement)) {
+                        notify();
                     }
-                }, true);
-                window.addEventListener("submit", event => {
-                    if (!(event.target instanceof HTMLFormElement)) return;
-                    const trusted = event.isTrusted && Date.now() - activatedAt < 1000;
-                    window.webkit.messageHandlers.actriumTrustedFormSubmission.postMessage(
-                        trusted ? (event.target.action || location.href) : null);
                 }, true);
             })();
             """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Self.linkActivationWorld))
@@ -966,12 +962,12 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
             } else {
                 switch navigationAction.navigationType {
                 case .formSubmitted, .formResubmitted:
-                    // Only a submission the page reported as trusted — a
-                    // trusted activation followed by the submit — supersedes
-                    // the pending Realm load. form.submit() fires no submit
-                    // event; requestSubmit() has no trusted activation behind
-                    // it, so neither reaches this branch.
-                    if consumeTrustedFormSubmission(for: navigationAction) {
+                    // Only a submission preceded by a trusted activation of a
+                    // submit control (or Return inside the form) supersedes
+                    // the pending Realm load. form.submit() and
+                    // requestSubmit() produce no such activation, so neither
+                    // reaches this branch.
+                    if consumeTrustedFormActivation() {
                         onUserInitiatedMainFrameNavigation?()
                     }
                 default:
@@ -989,20 +985,10 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
         decisionHandler(.allow)
     }
 
-    private func consumeTrustedFormSubmission(for action: WKNavigationAction) -> Bool {
-        guard let submission = trustedFormSubmission else { return false }
-        defer { trustedFormSubmission = nil }
-        guard submission.expiresAt > ContinuousClock.now,
-              let requestURL = action.request.url else { return false }
-        // A GET submission replaces the action's query with the form data,
-        // so match everything up to the query.
-        func base(_ url: URL) -> String {
-            var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-            components?.query = nil
-            components?.fragment = nil
-            return components?.url?.absoluteString ?? url.absoluteString
-        }
-        return base(requestURL) == base(submission.actionURL)
+    private func consumeTrustedFormActivation() -> Bool {
+        guard let activation = trustedFormActivation else { return false }
+        defer { trustedFormActivation = nil }
+        return activation.expiresAt > ContinuousClock.now
     }
 
     private func consumeTrustedLinkActivation(for action: WKNavigationAction) -> Bool {
@@ -1861,9 +1847,9 @@ extension WebViewHolder: WKScriptMessageHandler {
                     expiresAt: ContinuousClock.now + .seconds(1)
                 )
             }
-        } else if message.name == Self.formSubmissionMessage {
-            trustedFormSubmission = (message.body as? String).flatMap { URL(string: $0) }.map { url in
-                TrustedFormSubmission(actionURL: url, expiresAt: ContinuousClock.now + .seconds(1))
+        } else if message.name == Self.formActivationMessage {
+            if message.body as? String == "activation" {
+                trustedFormActivation = TrustedFormActivation(expiresAt: ContinuousClock.now + .seconds(1))
             }
         } else if message.name == "actriumThemeColor", let colorHex = message.body as? String {
             if colorHex.hasPrefix("#") {

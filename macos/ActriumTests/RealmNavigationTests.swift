@@ -329,6 +329,101 @@ final class RealmNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testShadowDOMFormSubmissionSupersedesAPendingRealmLoad() async throws {
+        try await assertNoEnrollment { view in
+            let tabId = try XCTUnwrap(view.currentTabId)
+            let holder = WebViewHolder()
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 240, height: 160),
+                styleMask: .borderless, backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.contentView = holder.webView
+            defer { window.close() }
+            let pageReady = expectation(description: "The shadow form page finished loading")
+            holder.onNavigationFinished = { _, _ in pageReady.fulfill() }
+            // The submit event does not cross the shadow boundary; only the
+            // composed click on the submit control can attest the submission.
+            holder.webView.loadHTMLString("""
+                <div id="host"></div>
+                <script>
+                document.getElementById("host").attachShadow({mode: "open"}).innerHTML =
+                    `<form action="about:blank" method="get">
+                     <input type="hidden" name="q" value="shadow">
+                     <input type="submit" style="position:fixed;left:0;top:0;width:240px;height:80px">
+                     </form>`;
+                </script>
+                """, baseURL: nil)
+            await fulfillment(of: [pageReady], timeout: 15)
+            holder.onNavigationFinished = nil
+            let submitted = expectation(description: "WebKit allowed the shadow form submission")
+            holder.onUserInitiatedMainFrameNavigation = {
+                view.webTabDidActivateLink(tabId)
+                submitted.fulfill()
+            }
+            let click = NSPoint(x: 120, y: 120)
+            let timestamp = ProcessInfo.processInfo.systemUptime
+            let mouseDown = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseDown, location: click, modifierFlags: [], timestamp: timestamp,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            ))
+            let mouseUp = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseUp, location: click, modifierFlags: [], timestamp: timestamp,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0
+            ))
+            holder.webView.mouseDown(with: mouseDown)
+            holder.webView.mouseUp(with: mouseUp)
+            await fulfillment(of: [submitted], timeout: 5)
+        }
+    }
+
+    @MainActor
+    func testFormWithAnActionNamedFieldSubmissionSupersedesAPendingRealmLoad() async throws {
+        try await assertNoEnrollment { view in
+            let tabId = try XCTUnwrap(view.currentTabId)
+            let holder = WebViewHolder()
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 240, height: 160),
+                styleMask: .borderless, backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.contentView = holder.webView
+            defer { window.close() }
+            let pageReady = expectation(description: "The named-action form page finished loading")
+            holder.onNavigationFinished = { _, _ in pageReady.fulfill() }
+            // A control named "action" shadows the form's action property,
+            // so attribution must not read the submission address from it.
+            holder.webView.loadHTMLString("""
+                <form action="about:blank" method="get">
+                <input type="hidden" name="action" value="shadowed">
+                <input type="hidden" name="q" value="named">
+                <input type="submit" style="position:fixed;left:0;top:0;width:240px;height:80px">
+                </form>
+                """, baseURL: nil)
+            await fulfillment(of: [pageReady], timeout: 15)
+            holder.onNavigationFinished = nil
+            let submitted = expectation(description: "WebKit allowed the named-action form submission")
+            holder.onUserInitiatedMainFrameNavigation = {
+                view.webTabDidActivateLink(tabId)
+                submitted.fulfill()
+            }
+            let click = NSPoint(x: 120, y: 120)
+            let timestamp = ProcessInfo.processInfo.systemUptime
+            let mouseDown = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseDown, location: click, modifierFlags: [], timestamp: timestamp,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            ))
+            let mouseUp = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseUp, location: click, modifierFlags: [], timestamp: timestamp,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0
+            ))
+            holder.webView.mouseDown(with: mouseDown)
+            holder.webView.mouseUp(with: mouseUp)
+            await fulfillment(of: [submitted], timeout: 5)
+        }
+    }
+
+    @MainActor
     func testScriptedRequestSubmitKeepsAPendingRealmLoad() async throws {
         let documents = try discoveryDocuments(membership: "invite-only")
         let profile = NavigationGate()
