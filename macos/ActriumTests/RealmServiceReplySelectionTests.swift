@@ -31,4 +31,46 @@ struct RealmServiceReplySelectionTests {
         }
         #expect(connection == "service-A")
     }
+
+    @Test func idleReplyCanReleaseItsPinAfterServiceReplacement() async throws {
+        enum DiscoveryError: Error { case temporarilyUnavailable }
+        var probes = 0
+        var discoveryErrors = 0
+        var advertised = "service-A"
+        var pin: String? = advertised
+
+        let lost = await RealmServiceReplySelection.waitForPeerLoss(
+            waitForCheck: { probes += 1 },
+            isPeerMissing: {
+                switch probes {
+                case 1: throw DiscoveryError.temporarilyUnavailable
+                case 2: return false
+                default:
+                    advertised = "service-B"
+                    return true
+                }
+            },
+            onDiscoveryError: { _ in discoveryErrors += 1 }
+        )
+
+        #expect(lost)
+        #expect(probes == 3)
+        #expect(discoveryErrors == 1)
+        if lost { pin = nil }
+        #expect(try await RealmServiceReplySelection.resolve(pinned: { pin }) { advertised } == "service-B")
+    }
+
+    @Test func cancelledMonitorDoesNotApplyAnInFlightDiscoveryResult() async {
+        let monitor = Task {
+            await RealmServiceReplySelection.waitForPeerLoss(
+                waitForCheck: {},
+                isPeerMissing: {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return true
+                },
+                onDiscoveryError: { _ in Issue.record("Unexpected discovery error") }
+            )
+        }
+        #expect(await monitor.value == false)
+    }
 }

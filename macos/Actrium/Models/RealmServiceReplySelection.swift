@@ -10,4 +10,27 @@ nonisolated enum RealmServiceReplySelection {
         let candidate = try await discover()
         return pinned() ?? candidate
     }
+
+    static func waitForPeerLoss(
+        isolation: isolated (any Actor)? = #isolation,
+        waitForCheck: () async throws -> Void,
+        isPeerMissing: () async throws -> Bool,
+        onDiscoveryError: (Error) -> Void
+    ) async -> Bool {
+        while !Task.isCancelled {
+            do {
+                try await waitForCheck()
+            } catch {
+                return false
+            }
+            guard !Task.isCancelled else { return false }
+            do {
+                if try await isPeerMissing() { return !Task.isCancelled }
+            } catch {
+                guard !Task.isCancelled else { return false }
+                onDiscoveryError(error)
+            }
+        }
+        return false
+    }
 }

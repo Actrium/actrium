@@ -722,8 +722,9 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         var peerLost = false
     }
     private var replyStreams: [UUID: ReplyStream] = [:]
+    private var replyPeerMonitor: Task<Void, Never>?
     private var activeReplyConnection: RuntimeConnection? {
-        replyStreams.values.lazy.filter { !$0.cancelled }.compactMap(\.connection).first
+        replyStreams.values.lazy.filter { !$0.cancelled && !$0.peerLost }.compactMap(\.connection).first
     }
     private let eventRelay: RealmServiceEventRelay
     private let eventPeers = RealmServiceEventPeerController()
@@ -872,15 +873,10 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         let payload = try Self.decodePayload(request.payloadBase64, maxBytes: 1_048_576)
         let eventGeneration = await eventPeers.activeGeneration()
         let connection = try await selectReplyConnection(eventGeneration: eventGeneration)
-        do {
-            return try await connection.call(
-                route: request.route, capability: routeCapabilities[request.route] ?? "service",
-                payload: payload, timeoutMs: UInt64(request.timeoutMs)
-            )
-        } catch {
-            handleReplyPeerFailure(error, target: connection.target)
-            throw error
-        }
+        return try await connection.call(
+            route: request.route, capability: routeCapabilities[request.route] ?? "service",
+            payload: payload, timeoutMs: UInt64(request.timeoutMs)
+        )
     }
 
     private func sendStreamChunk(_ chunk: RealmServiceCall.StreamChunk, request: RealmServiceCall) async throws {
@@ -895,26 +891,10 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             streamId: chunk.id, sequence: chunk.sequence, payload: payload, metadata: [],
             timestampMs: Int64(Date().timeIntervalSince1970 * 1000)
         )
-        try await sendDataChunk(
-            dataChunk, using: connection, route: request.route, capability: routeCapabilities[request.route] ?? "service",
+        try await connection.sendDataChunk(
+            dataChunk, route: request.route, capability: routeCapabilities[request.route] ?? "service",
             timeoutMs: UInt64(request.timeoutMs)
         )
-    }
-
-    private func sendDataChunk(
-        _ chunk: ActrBindings.DataChunk, using connection: RuntimeConnection,
-        route: String, capability: String, timeoutMs: UInt64
-    ) async throws {
-        do {
-            try await connection.sendDataChunk(chunk, route: route, capability: capability, timeoutMs: timeoutMs)
-        } catch {
-            handleReplyPeerFailure(error, target: connection.target)
-            throw error
-        }
-    }
-
-    private func handleReplyPeerFailure(_ error: Error, target: ActrBindings.ActrId) {
-        if case ActrBindings.ActrError.ConnectionNotReady = error { failReplies(for: target) }
     }
 
     private static func decodePayload(_ base64: String, maxBytes: Int) throws -> Data {
@@ -1024,6 +1004,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
                 throw RealmServiceError(message: "The previous Service reply stream is closing. Retry the registration.")
             }
             replyStreams[subscriptionId]?.connection = connection
+            startReplyPeerMonitor(for: connection)
             let callback = RealmServiceDataChunkCallback(expectedSender: connection.target, onChunk: deliver)
             // Let the native call report its result even if the renderer
             // cancels while the registration is in flight.
@@ -1033,13 +1014,15 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
                 )
             }.value
             replyStreams[subscriptionId]?.registered = true
-            if stopped || Task.isCancelled || replyStreams[subscriptionId]?.cancelled == true {
+            if stopped || Task.isCancelled || replyStreams[subscriptionId]?.cancelled == true
+                || replyStreams[subscriptionId]?.peerLost == true {
                 throw CancellationError()
             }
         } catch {
             if replyStreams[subscriptionId]?.registered != true {
                 replyStreams.removeValue(forKey: subscriptionId)
             }
+            stopReplyPeerMonitorIfIdle()
             throw error
         }
     }
@@ -1047,6 +1030,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     func unregisterReplyStream(_ subscriptionId: UUID) async {
         guard replyStreams[subscriptionId] != nil else { return }
         replyStreams[subscriptionId]?.cancelled = true
+        stopReplyPeerMonitorIfIdle()
         do {
             try await finishReplyTeardown(subscriptionId)
         } catch {
@@ -1063,12 +1047,54 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         replyStreams.removeValue(forKey: subscriptionId)
     }
 
+    private func startReplyPeerMonitor(for connection: RuntimeConnection) {
+        guard replyPeerMonitor == nil else { return }
+        // A reply can outlive all request traffic, and Relay can remain connected
+        // to signaling after the selected Service goes away.
+        replyPeerMonitor = Task { [weak self, serviceType] in
+            let lost = await RealmServiceReplySelection.waitForPeerLoss(
+                waitForCheck: { try await Task.sleep(for: .seconds(5)) },
+                isPeerMissing: { try await Self.replyPeerIsMissing(connection, serviceType: serviceType) },
+                onDiscoveryError: { error in
+                    NSLog("Could not check Service DataStream peer availability: %@", error.localizedDescription)
+                }
+            )
+            guard lost else { return }
+            await self?.failReplies(for: connection.target)
+        }
+    }
+
+    private static func replyPeerIsMissing(
+        _ connection: RuntimeConnection, serviceType: ActrBindings.ActrType
+    ) async throws -> Bool {
+        let reference = connection.reference
+        do {
+            return try await reference.discoverService(serviceType: serviceType) != connection.target
+        } catch ActrBindings.ActrError.NotFound {
+            // Unique discovery reports NotFound for both zero and multiple
+            // candidates. A single-candidate query distinguishes the two.
+            do {
+                return try await reference.discover(targetType: serviceType, count: 1).isEmpty
+            } catch ActrBindings.ActrError.NotFound {
+                return true
+            }
+        }
+    }
+
+    private func stopReplyPeerMonitorIfIdle() {
+        guard activeReplyConnection == nil else { return }
+        replyPeerMonitor?.cancel()
+        replyPeerMonitor = nil
+    }
+
     private func failReplies(for target: ActrBindings.ActrId) {
+        guard !Task.isCancelled, activeReplyConnection?.target == target else { return }
         let failure = RealmServiceFailure(code: "realm_service_peer_lost", message: "The Service for this reply stream is unavailable.")
         for (id, stream) in replyStreams where stream.connection?.target == target && !stream.cancelled && !stream.peerLost {
             replyStreams[id]?.peerLost = true
             Task { await stream.fail(failure) }
         }
+        stopReplyPeerMonitorIfIdle()
     }
 
     private func selectReplyConnection(eventGeneration: UInt64? = nil) async throws -> RuntimeConnection {
@@ -1234,8 +1260,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             )
             do {
                 let route = RealmServiceAttachmentUploadPolicy.transportRoute
-                try await sendDataChunk(
-                    chunk, using: connection, route: route, capability: routeCapabilities[route] ?? "service",
+                try await connection.sendDataChunk(
+                    chunk, route: route, capability: routeCapabilities[route] ?? "service",
                     timeoutMs: UInt64(RealmServiceAttachmentIPC.chunkTimeoutMs)
                 )
             } catch {
@@ -1793,6 +1819,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
 
     func stop() async {
         stopped = true
+        replyPeerMonitor?.cancel()
+        replyPeerMonitor = nil
         for id in Array(replyStreams.keys) {
             await unregisterReplyStream(id)
         }
