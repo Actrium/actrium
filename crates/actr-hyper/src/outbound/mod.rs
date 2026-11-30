@@ -24,6 +24,7 @@ use actr_framework::{Bytes, MediaSample};
 use actr_protocol::{ActorResult, ActrError, ActrId, PayloadType, RpcEnvelope};
 use std::sync::{Arc, OnceLock};
 
+use crate::request_scope::RequestScope;
 use crate::transport::{PayloadTypeExt, RpcDeadline};
 
 fn ensure_stream_payload_type(payload_type: PayloadType) -> ActorResult<()> {
@@ -225,6 +226,7 @@ impl Gate {
     ///
     /// - Host: sends through an `mpsc` channel
     /// - Peer: sends through WebRTC DataChannel or WebSocket
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn send_data_chunk(
         &self,
         target: &ActrId,
@@ -233,6 +235,7 @@ impl Gate {
         data: Bytes,
         deadline: RpcDeadline,
         operation_id: &str,
+        scope: Option<&RequestScope>,
     ) -> ActorResult<()> {
         match self {
             Gate::Host(gate) => {
@@ -247,13 +250,14 @@ impl Gate {
                 .await
             }
             Gate::Peer(gate) => {
-                gate.send_data_chunk_until(
+                gate.send_data_chunk_scoped_until(
                     target,
                     payload_type,
                     stream_id,
                     data,
                     deadline,
                     operation_id,
+                    scope,
                 )
                 .await
             }

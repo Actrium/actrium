@@ -21,6 +21,59 @@ fn chunk(stream_id: &str) -> DataChunk {
     chunk_seq(stream_id, 1)
 }
 
+#[cfg(all(target_os = "linux", feature = "oci-engine"))]
+#[tokio::test]
+async fn oci_chunk_limit_is_enforced_before_queueing() {
+    use actr_protocol::oci::MAX_STREAM_CHUNK_BYTES;
+
+    for lane in [RELIABLE, LATENCY] {
+        let registry = DataChunkRegistry::with_capacity(1);
+        let peer = ActrId::default();
+        let (callback, harness, mut probe) = Harness::new();
+        registry
+            .register_for_peer("oci".into(), callback, &peer)
+            .unwrap();
+
+        let release = harness.gate(1);
+        registry
+            .dispatch(chunk_seq("oci", 1), peer.clone(), lane)
+            .await;
+        assert_eq!(probe.wait_started().await, 1);
+
+        let mut oversized = chunk_seq("oci", 2);
+        oversized.payload = vec![0; MAX_STREAM_CHUNK_BYTES].into();
+        assert!(oversized.encoded_len() > MAX_STREAM_CHUNK_BYTES);
+        registry.dispatch(oversized, peer.clone(), lane).await;
+
+        let mut boundary = chunk_seq("oci", 3);
+        boundary.payload = vec![0; MAX_STREAM_CHUNK_BYTES].into();
+        let excess = boundary.encoded_len() - MAX_STREAM_CHUNK_BYTES;
+        boundary.payload = boundary.payload.slice(..MAX_STREAM_CHUNK_BYTES - excess);
+        assert_eq!(boundary.encoded_len(), MAX_STREAM_CHUNK_BYTES);
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            registry.dispatch(boundary, peer.clone(), lane),
+        )
+        .await
+        .expect("oversized chunk occupied the OCI queue");
+
+        release.send(()).unwrap();
+        assert_eq!(probe.wait_done().await, 1);
+        assert_eq!(probe.wait_started().await, 3);
+        assert_eq!(probe.wait_done().await, 3);
+        assert_eq!(probe.completions(), vec![1, 3]);
+
+        // Linked workloads do not inherit the OCI IPC size limit.
+        let (callback, _, mut native_probe) = Harness::new();
+        registry.register("native".into(), callback);
+        let mut native_chunk = chunk_seq("native", 4);
+        native_chunk.payload = vec![0; MAX_STREAM_CHUNK_BYTES].into();
+        registry.dispatch(native_chunk, peer, lane).await;
+        assert_eq!(native_probe.wait_done().await, 4);
+        registry.shutdown().await;
+    }
+}
+
 fn counting_callback() -> (DataChunkCallback, Arc<Mutex<u32>>) {
     let count = Arc::new(Mutex::new(0u32));
     let c = count.clone();

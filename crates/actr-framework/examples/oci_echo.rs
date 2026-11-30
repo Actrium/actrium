@@ -3,14 +3,18 @@
 #[cfg(all(unix, feature = "oci-guest"))]
 mod guest {
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
-    use actr_framework::{Context, MessageDispatcher, Workload};
-    use actr_protocol::{ActorResult, ActrError, RpcEnvelope};
+    use actr_framework::{Context, Dest, MessageDispatcher, Workload};
+    use actr_protocol::{ActorResult, ActrError, DataChunk, PayloadType, RpcEnvelope};
     use async_trait::async_trait;
     use bytes::Bytes;
 
     #[derive(Default)]
-    pub struct Echo(AtomicUsize);
+    pub struct Echo {
+        calls: AtomicUsize,
+        stream_snapshot: Arc<Mutex<Bytes>>,
+    }
 
     pub(super) fn allocate_past_memory_limit() {
         let mut memory = vec![0u8; 384 * 1024 * 1024];
@@ -59,7 +63,7 @@ mod guest {
         ) -> ActorResult<Bytes> {
             match request.route_key.as_str() {
                 "echo.Echo.Ping" => {
-                    workload.0.fetch_add(1, Ordering::Relaxed);
+                    workload.calls.fetch_add(1, Ordering::Relaxed);
                     Ok(request.payload.unwrap_or_default())
                 }
                 "echo.Echo.Proxy" => {
@@ -90,6 +94,35 @@ mod guest {
                     Ok(Bytes::new())
                 }
                 "echo.Echo.Fetch" => context.https_request("health", Bytes::new()).await,
+                "echo.Echo.StreamListen" => {
+                    let snapshot = Arc::clone(&workload.stream_snapshot);
+                    context
+                        .register_stream("in".into(), move |chunk, _| {
+                            *snapshot.lock().unwrap() = chunk.payload;
+                            Box::pin(async { Ok(()) })
+                        })
+                        .await?;
+                    Ok(Bytes::new())
+                }
+                "echo.Echo.StreamEmit" => {
+                    let caller = context.caller_id().cloned().ok_or_else(|| {
+                        ActrError::InvalidArgument("stream sink requires a peer caller".into())
+                    })?;
+                    let chunk = DataChunk {
+                        stream_id: "out".into(),
+                        payload: request.payload.unwrap_or_default(),
+                        ..Default::default()
+                    };
+                    context
+                        .send_data_chunk(&Dest::Peer(caller), chunk, PayloadType::StreamReliable)
+                        .await?;
+                    Ok(Bytes::new())
+                }
+                "echo.Echo.StreamSnapshot" => Ok(workload.stream_snapshot.lock().unwrap().clone()),
+                "echo.Echo.StreamClose" => {
+                    context.unregister_stream("in").await?;
+                    Ok(Bytes::new())
+                }
                 _ => Err(ActrError::UnknownRoute(request.route_key)),
             }
         }

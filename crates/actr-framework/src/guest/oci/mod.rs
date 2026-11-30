@@ -2,11 +2,12 @@
 
 mod context;
 mod observation;
+mod streams;
 
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,7 +23,11 @@ use context::GuestContext;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 
-type Reply = oneshot::Sender<ActorResult<Vec<u8>>>;
+struct Reply {
+    sender: oneshot::Sender<ActorResult<Vec<u8>>>,
+    unregister: Option<(String, u64)>,
+}
+
 type Outbound = (wire::Frame, oneshot::Sender<io::Result<()>>);
 
 struct Port {
@@ -31,6 +36,7 @@ struct Port {
     pending: Mutex<HashMap<u64, Reply>>,
     slots: Semaphore,
     sequence: Mutex<u64>,
+    streams: streams::Callbacks,
 }
 
 impl Port {
@@ -38,6 +44,7 @@ impl Port {
         &self,
         sequence: u64,
         body: wire::Body,
+        reserved: Option<mpsc::Permit<'_, Outbound>>,
     ) -> ActorResult<oneshot::Receiver<io::Result<()>>> {
         let mut frame = wire::Frame {
             session: self.session.clone(),
@@ -56,14 +63,18 @@ impl Port {
             frame.body = Some(wire::Body::InvokeResult(result.into()));
         }
         let (complete, receipt) = oneshot::channel();
-        self.send
-            .try_send((frame, complete))
-            .map_err(|_| ActrError::Unavailable("OCI Guest write queue is unavailable".into()))?;
+        if let Some(reserved) = reserved {
+            reserved.send((frame, complete));
+        } else {
+            self.send.try_send((frame, complete)).map_err(|_| {
+                ActrError::Unavailable("OCI Guest write queue is unavailable".into())
+            })?;
+        }
         Ok(receipt)
     }
 
     async fn send(&self, sequence: u64, body: wire::Body) -> ActorResult<()> {
-        self.enqueue(sequence, body)?
+        self.enqueue(sequence, body, None)?
             .await
             .map_err(|_| disconnected())?
             .map_err(io_error)
@@ -106,17 +117,20 @@ async fn run_connected<W: Workload>(workload: W, mut stream: UnixStream) -> Acto
         .map_err(io_error)?;
 
     let (read, write) = stream.into_split();
-    let (send, outbound) = mpsc::channel(wire::MAX_HOST_REQUESTS + 1);
+    let (send, outbound) = mpsc::channel(wire::MAX_HOST_REQUESTS + wire::MAX_STREAM_DELIVERIES + 1);
     let (enqueue, incoming) = mpsc::channel(1);
+    let (stream_tx, stream_rx) = mpsc::channel(wire::MAX_STREAM_DELIVERIES);
     let port = Arc::new(Port {
         session: frame.session,
         send,
         pending: Mutex::new(HashMap::new()),
         slots: Semaphore::new(wire::MAX_HOST_REQUESTS),
         sequence: Mutex::new(1),
+        streams: streams::Callbacks::default(),
     });
     tokio::select! {
-        result = receive(read, &port, enqueue) => result,
+        result = receive(read, &port, enqueue, stream_tx) => result,
+        result = streams::deliver(&port, stream_rx) => result,
         result = write_frames(write, outbound) => result,
         result = serve(workload, Arc::clone(&port), self_id, incoming) => result,
     }
@@ -126,6 +140,7 @@ async fn receive(
     mut reader: OwnedReadHalf,
     port: &Port,
     incoming: mpsc::Sender<wire::Frame>,
+    streams: mpsc::Sender<(u64, wire::StreamDelivery)>,
 ) -> ActorResult<()> {
     loop {
         let mut frame = wire::read_frame(&mut reader).await.map_err(io_error)?;
@@ -134,9 +149,25 @@ async fn receive(
         }
         match frame.body.take() {
             Some(wire::Body::HostResult(result)) => {
-                if let Some(reply) = port.pending.lock().unwrap().remove(&frame.sequence) {
-                    let _ = reply.send(result.into_actor_result());
+                let reply = port.pending.lock().unwrap().remove(&frame.sequence);
+                if let Some(reply) = reply {
+                    let result = result.into_actor_result();
+                    if result.is_ok()
+                        && let Some((stream_id, subscription)) = reply.unregister
+                    {
+                        port.streams.begin_drain(stream_id, subscription);
+                    }
+                    let _ = reply.sender.send(result);
                 }
+            }
+            Some(wire::Body::StreamClosed(closed)) => {
+                port.streams
+                    .finish_drain(&closed.stream_id, closed.subscription);
+            }
+            Some(wire::Body::StreamDelivery(delivery)) => {
+                streams
+                    .try_send((frame.sequence, delivery))
+                    .map_err(|_| protocol_error())?;
             }
             Some(body @ (wire::Body::Invoke(_) | wire::Body::Shutdown(_))) => {
                 frame.body = Some(body);
@@ -183,18 +214,18 @@ async fn serve<W: Workload>(
             Some(wire::Body::Invoke(invocation))
                 if invocation.token.len() == wire::SESSION_BYTES =>
             {
-                let active = Arc::new(AtomicBool::new(true));
                 let ctx = GuestContext {
                     port: Arc::clone(&port),
-                    active: Arc::clone(&active),
+                    active: Arc::new(AtomicBool::new(true)),
                     token: invocation.token.clone(),
+                    invocation: frame.sequence,
                     self_id: self_id.clone(),
                     caller: invocation.caller.clone(),
                     request_id: invocation.request_id.clone(),
                     expects_response: invocation.expects_response,
                 };
                 let result = invoke(&workload, invocation, &ctx).await;
-                active.store(false, Ordering::Release);
+                ctx.settle().await?;
                 port.send(frame.sequence, wire::Body::InvokeResult(result.into()))
                     .await?;
             }
@@ -362,5 +393,572 @@ mod tests {
             Some(wire::Body::ShutdownAck(_))
         ));
         task.await.unwrap().unwrap();
+    }
+
+    struct StreamProbe {
+        cancel_unregistration: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait]
+    impl Workload for StreamProbe {
+        type Dispatcher = StreamProbe;
+
+        async fn on_start<C: Context>(&self, context: &C) -> ActorResult<()> {
+            context
+                .register_stream("reply".into(), |chunk, _| {
+                    assert_eq!(chunk.payload, b"early output"[..]);
+                    Box::pin(async { Ok(()) })
+                })
+                .await?;
+            context
+                .send_data_chunk(
+                    &crate::Dest::Peer(ActrId::default()),
+                    actr_protocol::DataChunk {
+                        stream_id: "out".into(),
+                        payload: Bytes::from_static(b"outbound"),
+                        ..Default::default()
+                    },
+                    actr_protocol::PayloadType::StreamLatencyFirst,
+                )
+                .await?;
+            let unregister = context.unregister_stream("reply");
+            tokio::pin!(unregister);
+            assert!(futures_util::poll!(&mut unregister).is_pending());
+            self.cancel_unregistration.notified().await;
+            Ok(())
+        }
+
+        async fn on_ready<C: Context>(&self, context: &C) -> ActorResult<()> {
+            context
+                .register_stream("reply".into(), |_, _| {
+                    Box::pin(async { panic!("a draining chunk reached the replacement callback") })
+                })
+                .await
+        }
+    }
+
+    #[async_trait]
+    impl MessageDispatcher for StreamProbe {
+        type Workload = Self;
+
+        async fn dispatch<C: Context>(
+            _: &Self,
+            envelope: RpcEnvelope,
+            _: &C,
+        ) -> ActorResult<Bytes> {
+            Err(ActrError::UnknownRoute(envelope.route_key))
+        }
+    }
+
+    #[tokio::test]
+    async fn receives_stream_while_waiting_for_a_host_result() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (guest, mut host) = UnixStream::pair().unwrap();
+            let cancel_unregistration = Arc::new(tokio::sync::Notify::new());
+            let task = tokio::spawn(run_connected(
+                StreamProbe {
+                    cancel_unregistration: Arc::clone(&cancel_unregistration),
+                },
+                guest,
+            ));
+            let session = vec![2; wire::SESSION_BYTES];
+            let frame = |sequence, body| wire::Frame {
+                session: session.clone(),
+                sequence,
+                body: Some(body),
+            };
+            wire::write_frame(
+                &mut host,
+                &frame(
+                    0,
+                    wire::Body::Hello(wire::Hello {
+                        major: wire::MAJOR,
+                        minor: wire::MINOR,
+                        actor: Some(ActrId::default()),
+                        capabilities: vec![
+                            "actor.stream.receive".into(),
+                            "actor.stream.send".into(),
+                        ],
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                wire::read_frame(&mut host).await.unwrap().body,
+                Some(wire::Body::HelloAck(_))
+            ));
+            wire::write_frame(
+                &mut host,
+                &frame(
+                    1,
+                    wire::Body::Invoke(wire::Invocation {
+                        token: vec![3; wire::SESSION_BYTES],
+                        kind: wire::InvocationKind::Start as i32,
+                        ..Default::default()
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+
+            let register = wire::read_frame(&mut host).await.unwrap();
+            let Some(wire::Body::HostRequest(request)) = register.body else {
+                panic!("missing stream registration");
+            };
+            assert_eq!(request.operation(), wire::HostOperation::RegisterStream);
+            assert_eq!(request.stream_id, "reply");
+            let subscription = request.subscription;
+            let delivery = |id| {
+                wire::Body::StreamDelivery(wire::StreamDelivery {
+                    subscription: id,
+                    sender: Some(ActrId::default()),
+                    chunk: Some(actr_protocol::DataChunk {
+                        stream_id: "reply".into(),
+                        payload: Bytes::from_static(b"early output"),
+                        ..Default::default()
+                    }),
+                })
+            };
+            wire::write_frame(&mut host, &frame(1, delivery(subscription)))
+                .await
+                .unwrap();
+            let result = wire::read_frame(&mut host).await.unwrap();
+            let Some(wire::Body::StreamResult(result)) = result.body else {
+                panic!("stream callback was blocked by the pending registration");
+            };
+            assert!(result.into_actor_result().unwrap().is_empty());
+
+            let ok = || wire::Body::HostResult(Ok::<_, ActrError>(Vec::new()).into());
+            wire::write_frame(&mut host, &frame(register.sequence, ok()))
+                .await
+                .unwrap();
+            let send = wire::read_frame(&mut host).await.unwrap();
+            let Some(wire::Body::HostRequest(request)) = send.body else {
+                panic!("missing outbound stream chunk");
+            };
+            assert_eq!(request.operation(), wire::HostOperation::SendStream);
+            assert_eq!(
+                request.payload_type,
+                actr_protocol::PayloadType::StreamLatencyFirst as i32
+            );
+            assert_eq!(
+                actr_protocol::DataChunk::decode(request.payload.as_slice())
+                    .unwrap()
+                    .payload,
+                b"outbound"[..]
+            );
+            wire::write_frame(&mut host, &frame(send.sequence, ok()))
+                .await
+                .unwrap();
+
+            let unregister = wire::read_frame(&mut host).await.unwrap();
+            let Some(wire::Body::HostRequest(request)) = unregister.body else {
+                panic!("missing stream unregistration");
+            };
+            assert_eq!(request.operation(), wire::HostOperation::UnregisterStream);
+            assert_eq!(request.subscription, subscription);
+            // The Guest drops the unregistration future before the Host
+            // sends its result.
+            cancel_unregistration.notify_one();
+            assert!(matches!(
+                wire::read_frame(&mut host).await.unwrap().body,
+                Some(wire::Body::InvokeResult(_))
+            ));
+            wire::write_frame(&mut host, &frame(unregister.sequence, ok()))
+                .await
+                .unwrap();
+            wire::write_frame(
+                &mut host,
+                &frame(
+                    2,
+                    wire::Body::Invoke(wire::Invocation {
+                        token: vec![4; wire::SESSION_BYTES],
+                        kind: wire::InvocationKind::Ready as i32,
+                        ..Default::default()
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+            let register = wire::read_frame(&mut host).await.unwrap();
+            let Some(wire::Body::HostRequest(request)) = register.body else {
+                panic!("the cancelled unregistration left the old callback active");
+            };
+            assert_eq!(request.operation(), wire::HostOperation::RegisterStream);
+            assert_eq!(request.stream_id, "reply");
+            assert_ne!(request.subscription, subscription);
+            wire::write_frame(&mut host, &frame(register.sequence, ok()))
+                .await
+                .unwrap();
+            assert!(matches!(
+                wire::read_frame(&mut host).await.unwrap().body,
+                Some(wire::Body::InvokeResult(_))
+            ));
+
+            wire::write_frame(&mut host, &frame(2, delivery(subscription)))
+                .await
+                .unwrap();
+            let result = wire::read_frame(&mut host).await.unwrap();
+            let Some(wire::Body::StreamResult(result)) = result.body else {
+                panic!("missing draining-subscription result");
+            };
+            assert!(result.into_actor_result().unwrap().is_empty());
+            let closed = wire::StreamClosed {
+                stream_id: "reply".into(),
+                subscription,
+            };
+            wire::write_frame(&mut host, &frame(3, wire::Body::StreamClosed(closed)))
+                .await
+                .unwrap();
+            wire::write_frame(&mut host, &frame(4, delivery(subscription)))
+                .await
+                .unwrap();
+            let result = wire::read_frame(&mut host).await.unwrap();
+            let Some(wire::Body::StreamResult(result)) = result.body else {
+                panic!("missing closed-subscription result");
+            };
+            assert!(matches!(
+                result.into_actor_result(),
+                Err(ActrError::NotFound(_))
+            ));
+
+            wire::write_frame(&mut host, &frame(3, wire::Body::Shutdown(wire::Empty {})))
+                .await
+                .unwrap();
+            assert!(matches!(
+                wire::read_frame(&mut host).await.unwrap().body,
+                Some(wire::Body::ShutdownAck(_))
+            ));
+            task.await.unwrap().unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    struct CancelledRegistrationProbe {
+        cancel: Arc<tokio::sync::Notify>,
+        unregister_explicitly: bool,
+    }
+
+    #[async_trait]
+    impl Workload for CancelledRegistrationProbe {
+        type Dispatcher = Self;
+
+        async fn on_start<C: Context>(&self, context: &C) -> ActorResult<()> {
+            {
+                let registration = context.register_stream("cancelled".into(), |_, _| {
+                    Box::pin(async { panic!("abandoned registration callback must not run") })
+                });
+                tokio::pin!(registration);
+                assert!(futures_util::poll!(&mut registration).is_pending());
+                assert!(matches!(
+                    context.unregister_stream("cancelled").await,
+                    Err(ActrError::Unavailable(_))
+                ));
+                tokio::select! {
+                    _ = self.cancel.notified() => {}
+                    result = &mut registration => {
+                        panic!("registration completed before cancellation: {result:?}")
+                    }
+                }
+            }
+            if self.unregister_explicitly {
+                context.unregister_stream("cancelled").await?;
+            }
+            Ok(())
+        }
+    }
+
+    #[async_trait]
+    impl MessageDispatcher for CancelledRegistrationProbe {
+        type Workload = Self;
+
+        async fn dispatch<C: Context>(
+            _: &Self,
+            envelope: RpcEnvelope,
+            _: &C,
+        ) -> ActorResult<Bytes> {
+            Err(ActrError::UnknownRoute(envelope.route_key))
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_stream_registration_unregisters_before_invocation_returns() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for unregister_explicitly in [false, true] {
+                let (guest, mut host) = UnixStream::pair().unwrap();
+                let cancel = Arc::new(tokio::sync::Notify::new());
+                let task = tokio::spawn(run_connected(
+                    CancelledRegistrationProbe {
+                        cancel: Arc::clone(&cancel),
+                        unregister_explicitly,
+                    },
+                    guest,
+                ));
+                let session = vec![7; wire::SESSION_BYTES];
+                let frame = |sequence, body| wire::Frame {
+                    session: session.clone(),
+                    sequence,
+                    body: Some(body),
+                };
+                wire::write_frame(
+                    &mut host,
+                    &frame(
+                        0,
+                        wire::Body::Hello(wire::Hello {
+                            major: wire::MAJOR,
+                            minor: wire::MINOR,
+                            actor: Some(ActrId::default()),
+                            capabilities: vec!["actor.stream.receive".into()],
+                        }),
+                    ),
+                )
+                .await
+                .unwrap();
+                assert!(matches!(
+                    wire::read_frame(&mut host).await.unwrap().body,
+                    Some(wire::Body::HelloAck(_))
+                ));
+                let token = vec![8; wire::SESSION_BYTES];
+                wire::write_frame(
+                    &mut host,
+                    &frame(
+                        1,
+                        wire::Body::Invoke(wire::Invocation {
+                            token: token.clone(),
+                            kind: wire::InvocationKind::Start as i32,
+                            ..Default::default()
+                        }),
+                    ),
+                )
+                .await
+                .unwrap();
+
+                let register_frame = wire::read_frame(&mut host).await.unwrap();
+                let Some(wire::Body::HostRequest(register)) = register_frame.body else {
+                    panic!("missing stream registration");
+                };
+                assert_eq!(register.operation(), wire::HostOperation::RegisterStream);
+                assert_eq!(register.stream_id, "cancelled");
+                // The Host has accepted the registration but has not sent its result.
+                cancel.notify_one();
+
+                let unregister_frame = wire::read_frame(&mut host).await.unwrap();
+                let Some(wire::Body::HostRequest(unregister)) = unregister_frame.body else {
+                    panic!("the invocation ended before unregistering the abandoned stream");
+                };
+                assert_eq!(
+                    unregister.operation(),
+                    wire::HostOperation::UnregisterStream
+                );
+                assert_eq!(unregister.token, token);
+                assert_eq!(unregister.stream_id, register.stream_id);
+                assert_eq!(unregister.subscription, register.subscription);
+
+                let ok = || wire::Body::HostResult(Ok::<_, ActrError>(Vec::new()).into());
+                wire::write_frame(&mut host, &frame(register_frame.sequence, ok()))
+                    .await
+                    .unwrap();
+                wire::write_frame(
+                    &mut host,
+                    &frame(
+                        1,
+                        wire::Body::StreamDelivery(wire::StreamDelivery {
+                            subscription: register.subscription,
+                            sender: Some(ActrId::default()),
+                            chunk: Some(actr_protocol::DataChunk {
+                                stream_id: register.stream_id,
+                                ..Default::default()
+                            }),
+                        }),
+                    ),
+                )
+                .await
+                .unwrap();
+                let stream_result = wire::read_frame(&mut host).await.unwrap();
+                let Some(wire::Body::StreamResult(result)) = stream_result.body else {
+                    panic!("missing result for a chunk on an abandoned stream");
+                };
+                assert!(matches!(
+                    result.into_actor_result(),
+                    Err(ActrError::NotFound(_))
+                ));
+
+                wire::write_frame(&mut host, &frame(unregister_frame.sequence, ok()))
+                    .await
+                    .unwrap();
+                let result = wire::read_frame(&mut host).await.unwrap();
+                assert_eq!(result.sequence, 1);
+                let Some(wire::Body::InvokeResult(result)) = result.body else {
+                    panic!("missing invocation result after stream cleanup");
+                };
+                assert!(result.into_actor_result().unwrap().is_empty());
+                wire::write_frame(&mut host, &frame(2, wire::Body::Shutdown(wire::Empty {})))
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    wire::read_frame(&mut host).await.unwrap().body,
+                    Some(wire::Body::ShutdownAck(_))
+                ));
+                task.await.unwrap().unwrap();
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    struct SaturatedCleanupProbe;
+
+    #[async_trait]
+    impl Workload for SaturatedCleanupProbe {
+        type Dispatcher = Self;
+
+        async fn on_start<C: Context>(&self, context: &C) -> ActorResult<()> {
+            // Each registration has entered the wire queue when it is dropped.
+            for stream_id in ["first", "second"] {
+                let registration =
+                    context.register_stream(stream_id.into(), |_, _| Box::pin(async { Ok(()) }));
+                tokio::pin!(registration);
+                assert!(futures_util::poll!(&mut registration).is_pending());
+            }
+
+            let (started, mut starts) = mpsc::unbounded_channel();
+            for _ in 0..wire::MAX_HOST_REQUESTS {
+                let context = context.clone();
+                let started = started.clone();
+                tokio::spawn(async move {
+                    let request = context.https_request("pending", Bytes::new());
+                    tokio::pin!(request);
+                    assert!(futures_util::poll!(&mut request).is_pending());
+                    started.send(()).unwrap();
+                    let _ = request.await;
+                });
+            }
+            for _ in 0..wire::MAX_HOST_REQUESTS {
+                starts.recv().await.unwrap();
+            }
+            assert!(matches!(
+                context.https_request("overflow", Bytes::new()).await,
+                Err(ActrError::Unavailable(_))
+            ));
+            Ok(())
+        }
+    }
+
+    #[async_trait]
+    impl MessageDispatcher for SaturatedCleanupProbe {
+        type Workload = Self;
+
+        async fn dispatch<C: Context>(
+            _: &Self,
+            envelope: RpcEnvelope,
+            _: &C,
+        ) -> ActorResult<Bytes> {
+            Err(ActrError::UnknownRoute(envelope.route_key))
+        }
+    }
+
+    #[tokio::test]
+    async fn cleanup_completes_while_all_host_request_slots_are_occupied() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (guest, mut host) = UnixStream::pair().unwrap();
+            let task = tokio::spawn(run_connected(SaturatedCleanupProbe, guest));
+            let session = vec![9; wire::SESSION_BYTES];
+            let frame = |sequence, body| wire::Frame {
+                session: session.clone(),
+                sequence,
+                body: Some(body),
+            };
+            let ok = || wire::Body::HostResult(Ok::<_, ActrError>(Vec::new()).into());
+            wire::write_frame(
+                &mut host,
+                &frame(
+                    0,
+                    wire::Body::Hello(wire::Hello {
+                        major: wire::MAJOR,
+                        minor: wire::MINOR,
+                        actor: Some(ActrId::default()),
+                        capabilities: vec!["actor.stream.receive".into()],
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                wire::read_frame(&mut host).await.unwrap().body,
+                Some(wire::Body::HelloAck(_))
+            ));
+            wire::write_frame(
+                &mut host,
+                &frame(
+                    1,
+                    wire::Body::Invoke(wire::Invocation {
+                        token: vec![10; wire::SESSION_BYTES],
+                        kind: wire::InvocationKind::Start as i32,
+                        ..Default::default()
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+
+            for stream_id in ["first", "second"] {
+                let registration = wire::read_frame(&mut host).await.unwrap();
+                let Some(wire::Body::HostRequest(request)) = registration.body else {
+                    panic!("missing stream registration");
+                };
+                assert_eq!(request.operation(), wire::HostOperation::RegisterStream);
+                assert_eq!(request.stream_id, stream_id);
+                wire::write_frame(&mut host, &frame(registration.sequence, ok()))
+                    .await
+                    .unwrap();
+            }
+            let mut pending = Vec::new();
+            for _ in 0..wire::MAX_HOST_REQUESTS {
+                let call = wire::read_frame(&mut host).await.unwrap();
+                let Some(wire::Body::HostRequest(request)) = call.body else {
+                    panic!("missing pending host request");
+                };
+                assert_eq!(request.operation(), wire::HostOperation::Https);
+                pending.push(call.sequence);
+            }
+
+            let mut cleaned = Vec::new();
+            for _ in 0..2 {
+                let unregister = wire::read_frame(&mut host).await.unwrap();
+                let Some(wire::Body::HostRequest(request)) = unregister.body else {
+                    panic!("missing cleanup request");
+                };
+                assert_eq!(request.operation(), wire::HostOperation::UnregisterStream);
+                cleaned.push(request.stream_id);
+                wire::write_frame(&mut host, &frame(unregister.sequence, ok()))
+                    .await
+                    .unwrap();
+            }
+            cleaned.sort();
+            assert_eq!(cleaned, ["first", "second"]);
+            let result = wire::read_frame(&mut host).await.unwrap();
+            let Some(wire::Body::InvokeResult(result)) = result.body else {
+                panic!("missing invocation result");
+            };
+            result.into_actor_result().unwrap();
+
+            for sequence in pending {
+                wire::write_frame(&mut host, &frame(sequence, ok()))
+                    .await
+                    .unwrap();
+            }
+            wire::write_frame(&mut host, &frame(2, wire::Body::Shutdown(wire::Empty {})))
+                .await
+                .unwrap();
+            assert!(matches!(
+                wire::read_frame(&mut host).await.unwrap().body,
+                Some(wire::Body::ShutdownAck(_))
+            ));
+            task.await.unwrap().unwrap();
+        })
+        .await
+        .unwrap();
     }
 }

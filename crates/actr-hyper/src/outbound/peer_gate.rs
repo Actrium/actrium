@@ -7,6 +7,7 @@
 
 use super::ensure_stream_payload_type;
 use crate::lifecycle::SendProjection;
+use crate::request_scope::RequestScope;
 #[cfg(any(test, feature = "test-utils"))]
 use crate::transport::DATA_CHUNK_SEND_TIMEOUT;
 use crate::transport::correlation::PendingRequestsMap;
@@ -1944,6 +1945,29 @@ impl PeerGate {
         deadline: RpcDeadline,
         operation_id: &str,
     ) -> ActorResult<()> {
+        self.send_data_chunk_scoped_until(
+            target,
+            payload_type,
+            stream_id,
+            data,
+            deadline,
+            operation_id,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn send_data_chunk_scoped_until(
+        &self,
+        target: &ActrId,
+        payload_type: PayloadType,
+        stream_id: &str,
+        data: Bytes,
+        deadline: RpcDeadline,
+        operation_id: &str,
+        scope: Option<&RequestScope>,
+    ) -> ActorResult<()> {
         tracing::debug!(
             "PeerGate::send_data_chunk to {:?}, stream_id={}, payload_type={:?}, size={} bytes",
             target,
@@ -1972,12 +1996,12 @@ impl PeerGate {
         //
         // The progress cell survives cancellation of the send future: the
         // transport records the delivery fact the moment it exists, so the
-        // timeout arm below can tell "cancelled before any transport write"
+        // cancellation and deadline handling can tell "cancelled before any transport write"
         // (retryable `TimedOut`) apart from "cancelled with bytes possibly in
         // flight" (terminal `DeliveryUncertain` — the data-chunk path has no
         // dedup, so an automatic replay could deliver the payload twice).
         let progress_cell = new_delivery_progress_cell();
-        match crate::timer::timeout_at(
+        let send = crate::timer::timeout_at(
             crate::timer::ids::OUTBOUND_DATA_CHUNK_DEADLINE,
             deadline.instant(),
             async {
@@ -2000,20 +2024,24 @@ impl PeerGate {
                 )
                 .await
             },
-        )
-        .await
-        {
-            Ok(Ok(_identity)) => Ok(()),
-            Ok(Err(e)) => {
+        );
+        let outcome = tokio::select! {
+            biased;
+            _ = RequestScope::wait_cancelled(scope) => None,
+            result = send => result.ok(),
+        };
+        match outcome {
+            Some(Ok(_identity)) => Ok(()),
+            Some(Err(e)) => {
                 if let ActrError::DeliveryUncertain { cause, .. } = &e {
                     self.emit_data_chunk_uncertain_hook(operation_id, cause);
                 }
                 Err(e)
             }
-            Err(_) => match observed_delivery_progress(&progress_cell) {
+            None => match observed_delivery_progress(&progress_cell) {
                 None | Some(DeliveryProgress::NotAttempted) => Err(ActrError::TimedOut),
                 Some(DeliveryProgress::SubmittedLocally) | Some(DeliveryProgress::Unknown) => {
-                    let cause = "data chunk send deadline elapsed after transport submission";
+                    let cause = "data chunk send was interrupted after transport submission";
                     self.emit_data_chunk_uncertain_hook(operation_id, cause);
                     Err(Self::delivery_uncertain_error(Some(operation_id), cause))
                 }
