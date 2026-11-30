@@ -330,6 +330,14 @@ impl ActriumPeerSession {
                     Err(error) => {
                         let message = error.to_string();
                         tracing::warn!(error = %message, "Actrium session heartbeat failed");
+                        if message.contains("ChannelExpired") {
+                            match session.resume().await {
+                                Ok(()) => continue,
+                                Err(error) => {
+                                    tracing::warn!(error = %error, "Actrium session rollover failed");
+                                }
+                            }
+                        }
                         if message.contains("SessionExpired")
                             || message.contains("SessionEpochMismatch")
                             || message.contains("ChannelExpired")

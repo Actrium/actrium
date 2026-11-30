@@ -411,7 +411,7 @@ fn issue_actor_certificate(
         issuer: actor.realm.clone(),
         provider: "mock-provider".into(),
         audience: ACTOR_CHANNEL_AUDIENCE.into(),
-        expires_at: now + CERTIFICATE_TTL,
+        expires_at: now + state.actor_channel_certificate_ttl(),
         runtime_instance_id: enrollment.runtime_instance_id.clone(),
     };
     let certificate = ActorChannelCertificate::issue(

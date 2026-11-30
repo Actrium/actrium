@@ -341,6 +341,33 @@ async fn channel_bound_stream_returns_when_handover_keeps_the_old_wire() {
 }
 
 #[tokio::test]
+async fn channel_bound_rpc_fails_promptly_when_the_bound_channel_has_retired() {
+    let (transport, rtc, relay) = handover_transport().await;
+    let request = actr_protocol::RpcEnvelope {
+        metadata: vec![actr_protocol::MetadataEntry {
+            key: crate::actrium::metadata::CHANNEL_ID.into(),
+            value: "retired-rtc-channel".into(),
+        }],
+        ..Default::default()
+    }
+    .encode_to_vec();
+
+    let attempt = timeout(
+        Duration::from_millis(100),
+        transport.send_with_progress(PayloadType::RpcReliable, &request, None),
+    )
+    .await
+    .expect("a retired binding must not wait for the RPC deadline");
+    assert!(matches!(
+        attempt.result,
+        Err(NetworkError::CredentialExpired(ref message)) if message.contains("ChannelExpired")
+    ));
+    assert!(attempt.proven_pre_send);
+    assert_eq!(rtc.send_count.load(Ordering::Relaxed), 0);
+    assert_eq!(relay.send_count.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
 async fn cancelling_handover_never_submits_the_application_chunk() {
     let (transport, rtc, relay) = handover_transport().await;
     let sending = transport.clone();

@@ -605,6 +605,19 @@ async fn stream_ingress_waits_for_verification_on_the_rpc_lane() {
     assert_eq!(ingress.await.as_deref(), Some(&verified));
 }
 
+fn channel_rotation_delay(expires_at: u64, now: u64) -> std::time::Duration {
+    let remaining = expires_at.saturating_sub(now);
+    let margin = (remaining / 2).min(60);
+    std::time::Duration::from_secs(remaining.saturating_sub(margin))
+}
+
+#[test]
+fn channel_rotation_preserves_time_for_reauthentication() {
+    assert_eq!(channel_rotation_delay(1300, 1000).as_secs(), 240);
+    assert_eq!(channel_rotation_delay(112, 100).as_secs(), 6);
+    assert_eq!(channel_rotation_delay(100, 100).as_secs(), 0);
+}
+
 /// Poll a data channel as its single `poll()` consumer (RFC §"DataChannel
 /// model": "There MUST be only one `DataChannel::poll()` consumer per
 /// DataChannel"), covering every `DataChannelEvent`:
@@ -698,12 +711,17 @@ pub(super) async fn lane_pump(
                     ?lane,
                     "RTC data-channel lane opened"
                 );
-                if lane_tx
-                    .send(LaneEvent::Opened { generation, lane })
-                    .await
-                    .is_err()
-                {
-                    return;
+                // An authenticated lane is not ready until its proof completes.
+                // In particular, a replacement must not retire the old generation
+                // merely because its DataChannel opened.
+                if authentication.is_none() || secure.verified_peer().is_some() {
+                    if lane_tx
+                        .send(LaneEvent::Opened { generation, lane })
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
                 }
             }
             E::OnMessage(message) => {
@@ -725,11 +743,20 @@ pub(super) async fn lane_pump(
                             break;
                         }
                         if let Some(context) = secure.verified_peer() {
-                            let seconds = context
-                                .peer_credential_expires_at_epoch_secs
-                                .saturating_sub(crate::wire::relay::now_secs());
-                            security_deadline =
-                                Some(Instant::now() + std::time::Duration::from_secs(seconds));
+                            security_deadline = Some(
+                                Instant::now()
+                                    + channel_rotation_delay(
+                                        context.peer_credential_expires_at_epoch_secs,
+                                        crate::wire::relay::now_secs(),
+                                    ),
+                            );
+                            if lane_tx
+                                .send(LaneEvent::Opened { generation, lane })
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
                         }
                     }
                     continue;

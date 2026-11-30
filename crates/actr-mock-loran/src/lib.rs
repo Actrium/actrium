@@ -243,6 +243,10 @@ impl MockLoranServer {
             .disconnect_all();
     }
 
+    pub fn set_actor_channel_certificate_ttl(&self, seconds: u64) {
+        self.state.set_actor_channel_certificate_ttl(seconds);
+    }
+
     /// Simulate a temporary certificate enrollment outage without taking the
     /// relay or trusted issuer-key endpoint down.
     pub fn pause_relay_enrollment(&self) {

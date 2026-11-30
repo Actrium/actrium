@@ -1205,6 +1205,55 @@ async fn lane_pump_routes_all_events_to_inbound() {
     assert_eq!(got[1].payload.as_ref(), &[0x01, 0x02]);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lane_pump_withholds_opened_when_actor_authentication_fails() {
+    use super::effects::test_support::{NoopSessionOps, scripted_data_channel};
+    use webrtc::data_channel::DataChannelEvent;
+
+    let peer = test_actor_id(1);
+    let gate = std::sync::Arc::new(super::session::InboundGenerationGate::new());
+    gate.register_security(1);
+    let channel = scripted_data_channel("RPC_RELIABLE", vec![DataChannelEvent::OnOpen]);
+    let authentication = super::authentication::RtcAuthentication::new(
+        super::authentication::ActorChannelCredentials::fixture(&test_actor_id(2)),
+        std::sync::Arc::new(NoopSessionOps),
+        peer.clone(),
+        1,
+    );
+    let (lane_tx, mut lane_rx) = mpsc::channel(4);
+    let pump = tokio::spawn(super::session::lane_pump(
+        1,
+        LaneKind::RpcReliable,
+        channel,
+        super::session::LanePlumbing {
+            peer_id: peer,
+            lane_tx,
+            inbound: std::sync::Arc::new(
+                crate::wire::webrtc::rtc::inbound::InboundRouter::discard(),
+            ),
+            inbound_generation: gate,
+            reassembly_limits: crate::transport::ReassemblyLimits::default(),
+        },
+        tokio_util::sync::CancellationToken::new(),
+        Some(authentication),
+    ));
+
+    assert!(matches!(
+        timeout(WAIT, lane_rx.recv())
+            .await
+            .expect("failed authentication closes the lane")
+            .expect("lane event"),
+        LaneEvent::Closed {
+            generation: 1,
+            lane: LaneKind::RpcReliable
+        }
+    ));
+    timeout(WAIT, pump)
+        .await
+        .expect("pump exits after failed authentication")
+        .expect("pump panicked");
+}
+
 /// A late message from a recovering/retired generation must not reach the
 /// workload just because its DataChannel pump is still draining. The gate is
 /// set to a different generation to model an atomic replacement already being

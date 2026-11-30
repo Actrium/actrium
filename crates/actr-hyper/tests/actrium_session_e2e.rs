@@ -936,6 +936,80 @@ async fn actrium_session_over_forced_turn_with_verified_wss_available() {
     webrtc_session_lifecycle(true, true).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn actrium_session_rotates_before_certificate_expiry() {
+    let mut server = TestSignalingServer::start().await.unwrap();
+    server.set_actor_channel_certificate_ttl(20);
+    let service_dir = TempDir::new().unwrap();
+    let front_dir = TempDir::new().unwrap();
+    let (service, service_id, registry) = start_service_node(
+        &server,
+        &service_dir,
+        Default::default(),
+        Duration::from_secs(1),
+    )
+    .await;
+    let front = start_front_node(&server, &front_dir, Default::default()).await;
+    let front_id = front.actor_id();
+    let session = front
+        .attach_actrium(&service_id, attach_params())
+        .await
+        .expect("Attach with a short-lived Actor certificate");
+    let session_id = session.session_id().await;
+    let initial = registry.session(&session_id).await.unwrap();
+    let front_rtc = TestRtcControl::from_actor(&front).unwrap();
+    let service_rtc = TestRtcControl::from_actor(&service).unwrap();
+    let front_channel = front_rtc.verified_channel(&service_id).await.unwrap();
+    let initial_expiry = front_channel.peer_credential_expires_at_epoch_secs;
+
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if registry
+                .session(&session_id)
+                .await
+                .is_some_and(|current| current.channel_id != initial.channel_id)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("heartbeat resumes the lease on the replacement before credential expiry");
+
+    let rotated = registry.session(&session_id).await.unwrap();
+    let replacement = front_rtc.verified_channel(&service_id).await.unwrap();
+    let service_replacement = service_rtc.verified_channel(&front_id).await.unwrap();
+    assert!(replacement.channel_generation > front_channel.channel_generation);
+    assert_eq!(rotated.channel_id, replacement.channel_id);
+    assert_eq!(rotated.channel_id, service_replacement.channel_id);
+    assert!(rotated.lease_epoch > initial.lease_epoch);
+    assert!(replacement.peer_credential_expires_at_epoch_secs > initial_expiry);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(
+        now < initial_expiry,
+        "the old certificate must still be valid"
+    );
+
+    let payload = b"call after certificate rollover".to_vec();
+    assert_eq!(
+        session
+            .call("echo", READ, payload.clone(), Duration::from_secs(8))
+            .await
+            .unwrap(),
+        payload
+    );
+    session.detach().await.expect("detach after rollover");
+    service.shutdown();
+    front.shutdown();
+    service.wait_for_shutdown().await;
+    front.wait_for_shutdown().await;
+    server.shutdown().await;
+}
+
 async fn webrtc_session_lifecycle(turn_only: bool, with_wss: bool) {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())

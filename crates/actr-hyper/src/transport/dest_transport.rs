@@ -632,6 +632,24 @@ impl DestTransport {
                 }
             }
 
+            if bound_channel.is_some() {
+                let mut bound_channel_live = false;
+                for conn_type in &candidate_conn_types {
+                    if let Some(conn) = self.conn_mgr.get_connection(*conn_type).await {
+                        if matches_channel(conn.as_ref()) {
+                            bound_channel_live = true;
+                            break;
+                        }
+                    }
+                }
+                if !bound_channel_live {
+                    return DestSendAttempt::failed_pre_send(NetworkError::CredentialExpired(
+                        "actrium.session/v1:ChannelExpired:the bound Actor channel retired before send"
+                            .into(),
+                    ));
+                }
+            }
+
             // 5. All attempts failed, wait for connection status change
             tracing::info!("⏳ Waiting for connection status...");
 
