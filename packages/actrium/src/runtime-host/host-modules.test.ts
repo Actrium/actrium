@@ -327,21 +327,66 @@ describe('host:service implementation', () => {
   });
 });
 
+function encodeVarint(value: number): number[] {
+  const out: number[] = [];
+  let remaining = value;
+  while (remaining >= 0x80) {
+    out.push((remaining & 0x7f) | 0x80);
+    remaining >>>= 7;
+  }
+  out.push(remaining);
+  return out;
+}
+
+function encodeUtf8Ascii(text: string): number[] {
+  return Array.from(text, (char) => char.charCodeAt(0) & 0xff);
+}
+
+// Minimal protobuf wire encoding for the documented upload chunk request:
+//   message UploadChunk {
+//     string filename = 1;
+//     uint32 sequence = 2;
+//     bytes  chunk    = 3;
+//     bool   eos      = 4;
+//   }
+function encodeUploadChunk(input: {
+  filename: string;
+  sequence: number;
+  chunk: Uint8Array;
+  eos: boolean;
+}): Uint8Array {
+  const name = encodeUtf8Ascii(input.filename);
+  const header = [
+    0x0a, ...encodeVarint(name.length), ...name,
+    0x10, ...encodeVarint(input.sequence),
+    0x1a, ...encodeVarint(input.chunk.byteLength),
+  ];
+  const trailer = [0x20, input.eos ? 1 : 0];
+  const out = new Uint8Array(header.length + input.chunk.byteLength + trailer.length);
+  out.set(header, 0);
+  out.set(input.chunk, header.length);
+  out.set(trailer, header.length + input.chunk.byteLength);
+  return out;
+}
+
 describe('host:file-import + fixed route call (attachment upload, plan B)', () => {
+  const MAX_REQUEST_BYTES = 64 * 1024;
   const CHUNK_SIZE = 48 * 1024;
 
-  test('picks bytes and uploads them in <=48 KiB chunks through host:service.call', async () => {
+  test('uploads complete serialized protobuf requests within the 64 KiB bound', async () => {
     const payload = Uint8Array.from(
       { length: CHUNK_SIZE + 10 },
       (_, index) => index % 256
     );
     const files = [{ name: 'report.bin', base64: encodeBase64(payload) }];
-    const calls: Array<{ route: string; bytes: number }> = [];
+    const calls: Array<{ route: string; requestBytes: number }> = [];
     const dispatch = createHostModuleDispatch(contract, createHostModules({
       hasServiceCapability: true,
       hasServiceOnCapability: false,
       callActor: async ({ route, payloadBase64 }) => {
-        calls.push({ route, bytes: decodeBase64(payloadBase64).byteLength });
+        const request = decodeBase64(payloadBase64);
+        expect(request.byteLength).toBeLessThanOrEqual(MAX_REQUEST_BYTES);
+        calls.push({ route, requestBytes: request.byteLength });
         return { success: true, payloadBase64: '' };
       },
       authorizeCapability: async () => {},
@@ -353,20 +398,48 @@ describe('host:file-import + fixed route call (attachment upload, plan B)', () =
     const file = picked.files[0];
     if (!('base64' in file)) throw new Error('expected raw file bytes');
     const bytes = decodeBase64(file.base64);
-    // The Guest owns chunking: split into <=48 KiB slices (base64 stays under
-    // the 64 KiB per-call request bound) and send each with a fixed route call.
+    // The Guest owns chunking: encode each slice as a complete protobuf request
+    // (filename/sequence/EOS envelope included) so the decoded serialized
+    // request, not just the raw slice, stays within the 64 KiB per-call bound.
+    let sequence = 1;
     for (let offset = 0; offset < bytes.byteLength; offset += CHUNK_SIZE) {
       const slice = bytes.subarray(offset, Math.min(offset + CHUNK_SIZE, bytes.byteLength));
+      const request = encodeUploadChunk({
+        filename: file.name,
+        sequence,
+        chunk: slice,
+        eos: offset + CHUNK_SIZE >= bytes.byteLength,
+      });
       await dispatch['host:service'].call({
         route: 'ask.AskService.UploadChunk',
-        payloadBase64: encodeBase64(slice),
+        payloadBase64: encodeBase64(request),
       });
+      sequence += 1;
     }
 
-    expect(calls).toEqual([
-      { route: 'ask.AskService.UploadChunk', bytes: CHUNK_SIZE },
-      { route: 'ask.AskService.UploadChunk', bytes: 10 },
+    expect(calls.map((call) => call.route)).toEqual([
+      'ask.AskService.UploadChunk',
+      'ask.AskService.UploadChunk',
     ]);
+    // The first request carries a full chunk plus the protobuf envelope, so it
+    // is larger than the raw slice yet still within the decoded request bound;
+    // the trailing request holds the final 10-byte remainder.
+    expect(calls[0].requestBytes).toBeGreaterThan(CHUNK_SIZE);
+    expect(calls[0].requestBytes).toBeLessThanOrEqual(MAX_REQUEST_BYTES);
+    expect(calls[1].requestBytes).toBeGreaterThan(10);
+    expect(calls[1].requestBytes).toBeLessThanOrEqual(MAX_REQUEST_BYTES);
+  });
+
+  test('a raw 64 KiB slice overflows the bound once the protobuf envelope is added', () => {
+    // Sizing by the raw slice alone is wrong: the platform bounds the decoded
+    // serialized request, so the envelope pushes a 64 KiB slice over the limit.
+    const request = encodeUploadChunk({
+      filename: 'report.bin',
+      sequence: 1,
+      chunk: new Uint8Array(MAX_REQUEST_BYTES),
+      eos: false,
+    });
+    expect(request.byteLength).toBeGreaterThan(MAX_REQUEST_BYTES);
   });
 });
 

@@ -624,14 +624,16 @@ useEffect(() =&gt; {
   <h2 id="service-upload">文件导入 + 固定路由分片上传</h2>
   <p>v1 没有 Host 内置的附件上传通道。Guest 通过 <code>host:file-import</code> 读取文件字节，再用自己声明的固定业务路由（<code>call</code>）逐片发送；分片、序号、重试和结束标记都由 Guest 负责。</p>
   <div class="codeblock"><div class="cb-head"><span class="cb-lang">TypeScript</span><span class="cb-file">attachment.ts</span><button class="copy-btn" data-copy type="button">复制</button></div><pre>import { pick } from 'host:file-import';
+import { decodeBase64 } from 'keel/guest';
 import { call as appendChunk } from 'host:service/upload.AttachmentService.AppendChunk';
 import { decodeAppendChunkReply, encodeAppendChunk } from './attachment-wire';
 
 const { files } = await pick({ source: 'files', multiple: false, cache: false });
 const file = files[0];
 if (file &amp;&amp; 'base64' in file) {
-  const bytes = base64ToBytes(file.base64);
-  // 单次 call 请求上限 64 KiB；base64 膨胀 4/3 后每片约 48 KiB 原始字节。
+  const bytes = decodeBase64(file.base64);
+  // 64 KiB 上限由平台 egress 层对解码后的序列化请求字节计数；
+  // 每片需连同 proto 信封（字段标签、文件名、序号、EOS）一起 ≤ 64 KiB。
   const CHUNK_BYTES = 48 * 1024;
   let sequence = 1;
   for (let offset = 0; offset &lt; bytes.length; offset += CHUNK_BYTES) {
@@ -651,7 +653,7 @@ if (file &amp;&amp; 'base64' in file) {
   <div class="table-wrap"><table>
     <thead><tr><th>字段 / 行为</th><th>约定</th></tr></thead>
     <tbody>
-      <tr><td>请求上限</td><td>单次 <code>call</code> 请求 ≤ 64 KiB；base64 膨胀后每片约 48 KiB 原始字节。</td></tr>
+      <tr><td>请求上限</td><td>平台 egress 层对 base64 解码后的序列化请求字节计数，单次 <code>call</code> ≤ 64 KiB（不按 base64 文本长度计）；分片需连同 proto 信封一起计入，示例取 48 KiB 原始字节留余量。</td></tr>
       <tr><td>响应上限</td><td>单次 <code>call</code> 响应 ≤ 256 KiB。</td></tr>
       <tr><td>分片与结束</td><td>序号、重试、EOS 标记与组装均由 Guest 按业务 proto 定义管理。</td></tr>
       <tr><td>内存</td><td><code>cache: false</code> 时整个文件以 base64 驻留 Guest 堆（≤7 MiB 的文件约占 9.3 MiB）。</td></tr>
