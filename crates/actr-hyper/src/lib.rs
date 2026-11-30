@@ -1874,7 +1874,14 @@ impl Node<Registered> {
         self,
         metadata: crate::actrium::FrontSessionMetadata,
     ) -> Self {
-        let guard = crate::actrium::ordinary::OrdinaryServiceGuard::new(metadata);
+        let attachment = self
+            .attachment
+            .as_ref()
+            .expect("Node<Registered> without attachment");
+        let guard = crate::actrium::ordinary::OrdinaryServiceGuard::new(
+            metadata,
+            attachment.node.peer_types.clone(),
+        );
         self.with_incoming_guard(Arc::new(guard))
     }
 
