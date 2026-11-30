@@ -496,7 +496,7 @@ mod tests {
 
     #[test]
     fn roundtrip_succeeds() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let pkg = make_package(&key, b"wasm bytes", vec![]);
         let result = verify(&pkg, &key.verifying_key()).unwrap();
         assert_eq!(result.manifest.publisher, "test-publisher");
@@ -507,7 +507,7 @@ mod tests {
 
     #[test]
     fn tampered_binary_detected() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let pkg_bytes = make_package(&key, b"original", vec![]);
         // Modify a byte deep in the file (in the binary data area)
         let mut tampered = pkg_bytes.clone();
@@ -526,8 +526,8 @@ mod tests {
 
     #[test]
     fn wrong_key_rejected() {
-        let key1 = SigningKey::generate(&mut OsRng);
-        let key2 = SigningKey::generate(&mut OsRng);
+        let key1 = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+        let key2 = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let pkg = make_package(&key1, b"wasm", vec![]);
         let result = verify(&pkg, &key2.verifying_key());
         assert!(matches!(
@@ -547,14 +547,14 @@ mod tests {
         zip.write_all(b"[fake]").unwrap();
         let data = zip.finish().unwrap().into_inner();
 
-        let key = SigningKey::generate(&mut OsRng);
+        let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let result = verify(&data, &key.verifying_key());
         assert!(matches!(result, Err(PackError::SignatureNotFound)));
     }
 
     #[test]
     fn resource_hash_mismatch_detected() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let pkg = make_package(
             &key,
             b"wasm",
@@ -574,7 +574,7 @@ mod tests {
 
     #[test]
     fn with_resources_roundtrip() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let resources = vec![
             ("config/a.toml".to_string(), b"data_a".to_vec()),
             ("config/b.toml".to_string(), b"data_b".to_vec()),
@@ -586,7 +586,7 @@ mod tests {
 
     #[test]
     fn bounded_verify_rejects_deflated_binary_bomb() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let binary = vec![0u8; 128 * 1024];
         let pkg = make_deflated_package(&key, &binary, &[]);
         assert!(
@@ -623,7 +623,7 @@ mod tests {
 
     #[test]
     fn bounded_verify_rejects_deflated_resource_bomb() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let resource = vec![0u8; 128 * 1024];
         let resources = vec![("resources/bomb.bin".to_string(), resource.clone())];
         let pkg = make_deflated_package(&key, b"wasm", &resources);
@@ -642,7 +642,7 @@ mod tests {
 
     #[test]
     fn bounded_verify_rejects_cumulative_payload_bomb() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let resources = vec![("resources/second.bin".to_string(), vec![0u8; 700])];
         let pkg = make_deflated_package(&key, &[0u8; 700], &resources);
 
@@ -656,7 +656,7 @@ mod tests {
 
     #[test]
     fn verify_with_limits_rejects_excessive_payload_entry_count() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let resources = vec![
             ("resources/a.bin".to_string(), b"a".to_vec()),
             ("resources/b.bin".to_string(), b"b".to_vec()),
@@ -686,7 +686,7 @@ mod tests {
         zip.write_all(&vec![0u8; 128 * 1024]).unwrap();
         let pkg = zip.finish().unwrap().into_inner();
 
-        let key = SigningKey::generate(&mut OsRng);
+        let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let error = verify(&pkg, &key.verifying_key()).unwrap_err();
         assert!(
             matches!(&error, PackError::InvalidPackage(message) if
@@ -727,7 +727,7 @@ mod tests {
 
     #[test]
     fn with_proto_files_roundtrip() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let protos = vec![
             (
                 "echo.proto".to_string(),
@@ -747,7 +747,7 @@ mod tests {
 
     #[test]
     fn tampered_proto_detected() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let protos = vec![(
             "echo.proto".to_string(),
             b"syntax = \"proto3\";\nservice Echo {}".to_vec(),

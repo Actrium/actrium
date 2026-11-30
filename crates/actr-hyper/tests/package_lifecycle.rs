@@ -159,7 +159,7 @@ async fn assert_package_on_start_failure(
 #[cfg(all(feature = "wasm-engine", actr_wasm_fixture_available))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn attach_wasm_package_invokes_on_start_and_aborts_on_error() {
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let package = build_package(
         wasm_actor_fixture::WASM_ACTOR_FIXTURE,
         "LifecycleWasm",
@@ -223,7 +223,7 @@ fn dynclib_suffix() -> &'static str {
 #[cfg(feature = "dynclib-engine")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn attach_dynclib_package_invokes_on_start_and_aborts_on_error() {
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let dylib_bytes = std::fs::read(fixture_so_path()).unwrap();
     let package = build_package(
         &dylib_bytes,

@@ -114,7 +114,7 @@ fn dev_config_with_key(dir: &TempDir, verifying_key: &ed25519_dalek::VerifyingKe
 
 #[tokio::test]
 async fn actr_package_roundtrip() {
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let verifying_key = signing_key.verifying_key();
 
     let wasm = minimal_wasm();
@@ -136,7 +136,7 @@ async fn actr_package_roundtrip() {
 
 #[tokio::test]
 async fn actr_package_tampered_binary() {
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let verifying_key = signing_key.verifying_key();
 
     let package = build_actr_package(b"original wasm", "publisher", "A", "1.0", &signing_key);
@@ -160,8 +160,8 @@ async fn actr_package_tampered_binary() {
 
 #[tokio::test]
 async fn actr_package_wrong_key() {
-    let signing_key = SigningKey::generate(&mut OsRng);
-    let wrong_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let wrong_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let wrong_verifying = wrong_key.verifying_key();
 
     let package = build_actr_package(b"wasm", "publisher", "A", "1.0", &signing_key);
@@ -180,7 +180,7 @@ async fn actr_package_wrong_key() {
 #[tokio::test]
 async fn verify_rejects_unknown_format() {
     let dir = TempDir::new().unwrap();
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let hyper = Hyper::new(dev_config_with_key(&dir, &signing_key.verifying_key()))
         .await
         .unwrap();
@@ -194,7 +194,7 @@ async fn verify_rejects_unknown_format() {
 #[cfg(all(feature = "wasm-engine", actr_wasm_fixture_available))]
 #[tokio::test]
 async fn load_workload_package_selects_wasm_backend() {
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let verifying_key = signing_key.verifying_key();
     // The fixture is a real Component Model binary targeting
     // `wasm32-wasip2` — the target actr settled on in Phase 1.
@@ -231,7 +231,7 @@ async fn load_workload_package_rejects_legacy_core_module() {
     // default) or an explicit `core-module` marker. The loader should
     // refuse with a migration-pointing error long before wasmtime's
     // `Component::from_binary` gets its hands on the bytes.
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let verifying_key = signing_key.verifying_key();
 
     // Build a legacy-style package: wasm target, no kind marker.
@@ -267,7 +267,7 @@ async fn load_workload_package_rejects_legacy_core_module() {
 
 #[tokio::test]
 async fn load_workload_package_rejects_invalid_target() {
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let verifying_key = signing_key.verifying_key();
 
     let manifest = actr_pack::PackageManifest {
