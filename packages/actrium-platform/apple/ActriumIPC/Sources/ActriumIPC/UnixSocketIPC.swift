@@ -448,7 +448,9 @@ final class IPCServer {
             do {
                 while !socket.isStopped {
                     let data = try readFrame(from: socket.descriptor)
-                    DispatchQueue.main.async { [weak self] in
+                    // Leave unread frames in the socket while the main actor
+                    // handles this frame, so its queue cannot absorb the backlog.
+                    DispatchQueue.main.sync { [weak self] in
                         guard let self, self.client === socket else { return }
                         self.onMessage?(data)
                     }
@@ -524,7 +526,9 @@ final class IPCClient {
             do {
                 while !socket.isStopped {
                     let data = try readFrame(from: socket.descriptor)
-                    DispatchQueue.main.async { [weak self] in
+                    // The background reader must wait for the main actor to
+                    // consume this frame before pulling another from the socket.
+                    DispatchQueue.main.sync { [weak self] in
                         guard let self, self.connection === socket else { return }
                         self.onMessage?(data)
                     }

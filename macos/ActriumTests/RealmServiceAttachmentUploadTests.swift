@@ -571,6 +571,25 @@ struct RealmServiceAttachmentUploadTests {
         await noTransport.stop()
     }
 
+    @Test func serviceStreamSendAcceptsEitherManifestAliasWithPermission() async throws {
+        let capabilities = #"{"hostModules":{"service":{"rpc":["prompt"]},"service-stream":{"rpc":["register"]},"host:service-stream":{"rpc":["send"]}}}"#
+        let call = RealmServiceCall(
+            id: UUID(), route: "prompt", payloadBase64: "!", timeoutMs: 1_000,
+            streamChunk: .init(id: "reply", sequence: 1)
+        )
+        let allowed = try await makeBinding(
+            capabilitiesJSON: capabilities, permissions: ["host:service-stream.send"]
+        )
+        let denied = try await makeBinding(capabilitiesJSON: capabilities, permissions: [])
+
+        let allowedError = await #expect(throws: RealmServiceError.self) { try await allowed.call(call) }
+        let deniedError = await #expect(throws: RealmServiceError.self) { try await denied.call(call) }
+        #expect(allowedError?.message == "The Service call payload is invalid Base64.")
+        #expect(deniedError?.message == "The Service DataStream send is outside this tab's declared capabilities.")
+        await allowed.stop()
+        await denied.stop()
+    }
+
     @Test func aStoppedBindingRefusesToConnectAndStartARuntime() async throws {
         // Closing the tab may land while a prepare is suspended on the session
         // store hop. connect() must re-check the binding's own state before it

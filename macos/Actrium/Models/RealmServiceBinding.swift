@@ -60,7 +60,7 @@ protocol RealmServiceBindingHandle: AnyObject, Sendable {
     func stop() async
 }
 
-protocol RealmServiceReplyStreaming: RealmServiceBindingHandle {
+nonisolated protocol RealmServiceReplyStreaming: RealmServiceBindingHandle {
     func registerReplyStream(
         _ streamId: String, subscriptionId: UUID,
         deliver: @escaping @Sendable (ActrBindings.DataChunk) async -> Void,
@@ -755,7 +755,9 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         let connection = try Connection(profile: profile, verifiedProfileBody: verifiedProfileBody)
         let capabilities = try JSONDecoder().decode(Capabilities.self, from: Data(capabilitiesJSON.utf8))
         let services = ["service", "host:service"].compactMap { capabilities.hostModules[$0] }
-        let stream = capabilities.hostModules["service-stream"] ?? capabilities.hostModules["host:service-stream"]
+        let streamRPC = Set(["service-stream", "host:service-stream"].flatMap {
+            capabilities.hostModules[$0]?.rpc ?? []
+        })
         // Verified session metadata owns Attach routes and capabilities. The
         // signed capability manifest additionally declares Service events.
         let declaredRoutes = Set(metadata.routes.map(\.route))
@@ -773,9 +775,9 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             routes: RealmServiceAttachmentUploadPolicy.businessRoutes(declaredRoutes),
             events: Set(services.flatMap { $0.events ?? [] }),
             replyStreamsAllowed: permissions.contains("host:service-stream.register")
-                && stream?.rpc?.contains("register") == true,
+                && streamRPC.contains("register"),
             streamSendAllowed: permissions.contains("host:service-stream.send")
-                && stream?.rpc?.contains("send") == true,
+                && streamRPC.contains("send"),
             attachmentUploadAllowed: RealmServiceAttachmentUploadPolicy.isPermitted(
                 permissions: permissions, declaredRoutes: declaredRoutes
             )

@@ -793,6 +793,9 @@ impl DataChunkRegistry {
         DataChunkCallback,
         Option<CancellationToken>,
     )> {
+        // A frame may wait for a previous worker to finish. Remember whether
+        // it first matched a reply registration and keep that token across the wait.
+        let mut matched_reply = None;
         loop {
             let wait_for = {
                 let mut state = self
@@ -820,6 +823,11 @@ impl DataChunkRegistry {
                     tracing::warn!("⚠️ No callback registered for stream: {}", stream_id);
                     return None;
                 };
+                match matched_reply.get_or_insert_with(|| reply_cancellation.clone()) {
+                    Some(original) if original.is_cancelled() => return None,
+                    None if reply_cancellation.is_some() => return None,
+                    _ => {}
+                }
 
                 let mut should_spawn = false;
                 let wait_for = {

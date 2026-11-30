@@ -196,6 +196,36 @@ async fn peer_reply_registration_is_exclusive_and_discarded_on_unregister() {
 }
 
 #[tokio::test]
+async fn waiting_reply_frame_cannot_enter_a_replacement_registration() {
+    let reg = DataChunkRegistry::new();
+    let peer = ActrId::default();
+    let (first, harness, mut first_probe) = Harness::new();
+    let (waiting_callback, _) = counting_callback();
+    let (latest, _, mut latest_probe) = Harness::new();
+    let release = harness.gate(1);
+    reg.register_peer_stream("reply".into(), peer.clone(), first)
+        .unwrap();
+    reg.dispatch(chunk_seq("reply", 1), peer.clone(), RELIABLE)
+        .await;
+    assert_eq!(first_probe.wait_started().await, 1);
+    reg.unregister("reply");
+    reg.register_peer_stream("reply".into(), peer.clone(), waiting_callback)
+        .unwrap();
+
+    let mut waiting = std::pin::pin!(reg.dispatch(chunk_seq("reply", 2), peer.clone(), RELIABLE));
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(std::future::Future::poll(waiting.as_mut(), &mut context).is_pending());
+    reg.unregister("reply");
+    reg.register_peer_stream("reply".into(), peer.clone(), latest)
+        .unwrap();
+
+    release.send(()).unwrap();
+    waiting.await;
+    reg.dispatch(chunk_seq("reply", 3), peer, RELIABLE).await;
+    assert_eq!(latest_probe.wait_done().await, 3);
+}
+
+#[tokio::test]
 async fn peer_reply_registration_rejects_replays_and_resets_on_replacement() {
     let reg = DataChunkRegistry::new();
     let peer = ActrId::default();

@@ -228,6 +228,46 @@ final class RendererIPCWriterTests: XCTestCase {
         XCTAssertEqual(sequences, [1, 2])
     }
 
+    func testRendererStopsReadingWhileItsMainActorHandlesAFrame() async throws {
+        var descriptors: [Int32] = [-1, -1]
+        guard Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else {
+            throw IPCError.socketCreationFailed(errno)
+        }
+        let host = IPCServer(connectedSocket: descriptors[0])
+        let renderer = IPCClient(connectedSocket: descriptors[1])
+        defer { renderer.disconnect(); host.stop() }
+        var sendBuffer: Int32 = 32 * 1024
+        guard setsockopt(descriptors[0], SOL_SOCKET, SO_SNDBUF, &sendBuffer, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            throw IPCError.socketCreationFailed(errno)
+        }
+        let started = DispatchSemaphore(value: 0)
+        let written = DispatchSemaphore(value: 0)
+        let received = expectation(description: "Renderer receives the next frame after handling the first")
+        let first = Data([1])
+        let second = Data(repeating: 2, count: 1024 * 1024)
+        renderer.onMessage = { data in
+            if data == first {
+                XCTAssertEqual(started.wait(timeout: .now() + .seconds(2)), .success)
+                XCTAssertEqual(written.wait(timeout: .now() + .milliseconds(300)), .timedOut)
+            } else {
+                XCTAssertEqual(data, second)
+                received.fulfill()
+            }
+        }
+
+        try host.start()
+        try host.send(first)
+        try host.enqueueSend(bytes: second.count, policy: .required, {
+            started.signal()
+            return second
+        }) { error in
+            XCTAssertNil(error)
+            written.signal()
+        }
+        try renderer.connect()
+        await fulfillment(of: [received], timeout: 5)
+    }
+
     func testOversizedReplyReportsItsErrorAndLeavesOtherHostFramesUsable() async throws {
         let (host, renderer) = try pausedRenderer()
         defer { renderer.disconnect(); host.stop() }
