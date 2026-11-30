@@ -163,7 +163,7 @@ sqlx = { version = "=0.9.1", default-features = false, features = [
 ] }
 
 # === Cryptography ===
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = { version = "3", features = ["rand_core"] }
 sha2 = "0.10"
 rand = "0.8"
 

@@ -38,7 +38,7 @@ async fn upgrading_v10_preserves_the_digest_when_a_package_version_returns() -> 
         sqlx::query(sql).execute(db.get_pool()).await?;
     }
 
-    let key = SigningKey::generate(&mut rand::rngs::OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut rand::rngs::OsRng));
     let mut member = json!({
         "sequence": 1,
         "keys": [{"id": KEY_ID, "algorithm": "Ed25519", "status": "active",

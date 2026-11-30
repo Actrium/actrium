@@ -64,7 +64,17 @@ jobs:
       # The contract scripts and the harness prologue are rg-based; ripgrep
       # is not preinstalled on the windows-latest image.
       - name: Install ripgrep
-        run: choco install ripgrep --no-progress --yes
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'ripgrep.zip'
+          $destination = Join-Path $env:RUNNER_TEMP 'ripgrep'
+          Invoke-WebRequest -Uri 'https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-pc-windows-msvc.zip' -OutFile $archive
+          $expected = 'f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931'
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) {
+            throw 'ripgrep archive checksum mismatch'
+          }
+          Expand-Archive -Path $archive -DestinationPath $destination -Force
+          Join-Path $destination 'ripgrep-16.0.0-x86_64-pc-windows-msvc' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Check Windows packaging layout contract
         shell: bash

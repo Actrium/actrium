@@ -173,7 +173,7 @@ fn keygen(args: &ProfileKeygenArgs) -> Result<Value> {
     std::fs::create_dir_all(parent)
         .with_context(|| format!("Failed to create {}", parent.display()))?;
 
-    let key = SigningKey::generate(&mut rand::rngs::OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut rand::rngs::OsRng));
     let entry = public_entry(&args.key_id, &key);
     let file = ProfileKeyFile {
         key_id: args.key_id.clone(),

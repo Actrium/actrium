@@ -546,7 +546,7 @@ fn execute_keygen(args: &PkgKeygenArgs) -> Result<()> {
         Some((output_target(&path)?, content))
     };
 
-    let signing_key = SigningKey::generate(&mut rand::rngs::OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut rand::rngs::OsRng));
     let verifying_key = signing_key.verifying_key();
 
     let private_b64 = base64::engine::general_purpose::STANDARD.encode(signing_key.to_bytes());

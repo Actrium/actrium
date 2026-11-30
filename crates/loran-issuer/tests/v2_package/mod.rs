@@ -118,7 +118,7 @@ async fn sdk_registration_and_recovery(oci: bool) {
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
     seed_main_service(realm).await;
     let pool = platform::storage::db::get_database().get_pool();
-    let publisher_key = SigningKey::generate(&mut OsRng);
+    let publisher_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     seed_publisher_with_key(pool, PUBLISHER, &publisher_key).await;
     let mut registration = v2_request(realm, &publisher_key);
     if oci {
@@ -362,7 +362,7 @@ async fn v2_package_rejects_schema_target_identity_and_signature_confusion() {
     let mut env = setup_test_environment().await;
     let realm = "v2-reject@example.com";
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     seed_publisher_with_key(
         platform::storage::db::get_database().get_pool(),
         PUBLISHER,
@@ -406,7 +406,7 @@ async fn v2_package_rejects_schema_target_identity_and_signature_confusion() {
         changed,
         403,
     ));
-    let wrong_key = SigningKey::generate(&mut OsRng);
+    let wrong_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let mut changed = request.clone();
     changed.publisher_signature =
         Some(wrong_key.sign(source.as_bytes()).to_bytes().to_vec().into());
@@ -461,7 +461,7 @@ async fn v2_package_keeps_membership_owner_and_revocation_checks() {
     let realm = "v2-membership@example.com";
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
     seed_main_service(realm).await;
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     seed_publisher_with_key(
         platform::storage::db::get_database().get_pool(),
         PUBLISHER,
@@ -538,7 +538,7 @@ async fn v2_package_development_identity_cannot_become_a_registered_publisher() 
     let mut env = setup_test_environment().await;
     let realm = "v2-development@example.com";
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let publisher = "v2-development-publisher.example";
     let request = v2_request_for_publisher(realm, publisher, &key);
     let app = create_test_router(&env).await;
@@ -576,7 +576,7 @@ async fn v2_package_development_identity_cannot_become_a_registered_publisher() 
     )
     .await;
     assert_eq!(error_code(&response), Some(403));
-    let attacker = SigningKey::generate(&mut OsRng);
+    let attacker = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let response = post_register(
         app,
         v2_request_for_publisher(realm, publisher, &attacker),
@@ -595,8 +595,8 @@ async fn reissue_checks_the_current_local_front_signing_pin() {
     let publisher = "front-pin.example";
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
     let pool = platform::storage::db::get_database().get_pool();
-    let old_key = SigningKey::generate(&mut OsRng);
-    let new_key = SigningKey::generate(&mut OsRng);
+    let old_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let new_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let (publisher_id, old_id) = seed_publisher_with_key(pool, publisher, &old_key).await;
     let new_id = actr_pack::compute_key_id(new_key.verifying_key().as_bytes());
     let old_registration = v2_request_for_publisher(realm, publisher, &old_key);
@@ -700,7 +700,7 @@ async fn reissue_accepts_a_migrated_single_package_profile() {
     let publisher = "migrated-profile.example";
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
     let pool = platform::storage::db::get_database().get_pool();
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     seed_publisher_with_key(pool, publisher, &key).await;
     let app = create_test_router(&env).await;
     let registration = v2_request_for_publisher(realm, publisher, &key);
@@ -784,7 +784,7 @@ async fn v2_reissue_clears_a_legacy_target_without_changing_actor_id() {
     let mut env = setup_test_environment().await;
     let realm = "v2-upgrade@example.com";
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let pool = platform::storage::db::get_database().get_pool();
     seed_publisher_with_key(pool, PUBLISHER, &key).await;
     let app = create_test_router(&env).await;

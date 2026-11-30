@@ -42,7 +42,7 @@ prost-types = { workspace = true }
 pwrzv = { version = "0.7.0" }
 nonce-auth = { workspace = true }
 async-trait = "0.1"
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 sqlx = { workspace = true }
 tokio-tungstenite = { workspace = true }
 toml = { version = "0.8" }
