@@ -7,7 +7,7 @@ public struct RealmDiscoveryRequest: Codable, Sendable {
 
     public enum Operation: Codable, Sendable {
         case listTabs
-        case discover(sourceTabId: UUID)
+        case discover(sourceTabId: UUID, sourceBindingId: UUID)
     }
 
     public let id: UUID
@@ -21,11 +21,13 @@ public struct RealmDiscoveryRequest: Codable, Sendable {
 
 public struct RealmDiscoveryTab: Codable, Sendable {
     public let tabId: UUID
+    public let bindingId: UUID
     public let title: String
     public let realm: String
 
-    public init(tabId: UUID, title: String, realm: String) {
+    public init(tabId: UUID, bindingId: UUID, title: String, realm: String) {
         self.tabId = tabId
+        self.bindingId = bindingId
         self.title = title
         self.realm = realm
     }

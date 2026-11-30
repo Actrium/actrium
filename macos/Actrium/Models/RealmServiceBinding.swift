@@ -226,11 +226,16 @@ final class RealmServiceBindings {
         case .listTabs:
             return .tabs(tabs.compactMap { tab in
                 guard let binding = binding(for: tab.id) else { return nil }
-                return RealmDiscoveryTab(tabId: tab.id, title: tab.title, realm: binding.connection.realm)
+                return RealmDiscoveryTab(
+                    tabId: tab.id, bindingId: binding.id, title: tab.title, realm: binding.connection.realm
+                )
             })
-        case .discover(let sourceTabId):
+        case .discover(let sourceTabId, let sourceBindingId):
             guard tabs.contains(where: { $0.id == sourceTabId }), let binding = binding(for: sourceTabId) else {
                 throw RealmServiceError(message: "The source Realm tab is no longer available.")
+            }
+            guard binding.id == sourceBindingId else {
+                throw RealmServiceError(message: "The selected Realm Front changed. Return to Realm Tabs and select it again.")
             }
             let snapshot = try await binding.discover()
             let currentTabs = openTabs()

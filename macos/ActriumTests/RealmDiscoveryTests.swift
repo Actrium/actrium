@@ -30,12 +30,62 @@ struct RealmDiscoveryTests {
         #expect(sources.map(\.realm) == ["demo@example.test", "demo@example.test"])
 
         secondWindow.tabs = []
-        let selection = try await send(.discover(sourceTabId: secondSource.id), from: discovery.id, to: bindings)
+        let second = try #require(sources.first(where: { $0.tabId == secondSource.id }))
+        let selection = try await send(
+            .discover(sourceTabId: second.tabId, sourceBindingId: second.bindingId), from: discovery.id, to: bindings
+        )
         guard case .failure(let failure) = selection else { Issue.record("Expected a closed source failure"); return }
         #expect(failure.message == "The source Realm tab is no longer available.")
 
         let unauthorized = try await send(.listTabs, from: firstSource.id, to: bindings)
         guard case .failure = unauthorized else { Issue.record("Expected a non-Discovery tab to be rejected"); return }
+    }
+
+    @MainActor
+    @Test func rejectsSelectionWhenTheTabSwitchesRealmsBeforeDiscovery() async throws {
+        let window = BrowserViewModel()
+        let discovery = Tab(title: "ACTR Discovery", systemTabType: .actrDiscovery)
+        let tab = Tab(title: "First Front")
+        window.tabs = [discovery, tab]
+        let bindings = RealmServiceBindings()
+        bindings.openTabs = { window.tabs }
+        let original = try makeBinding()
+        bindings.attach(original, to: tab.id)
+
+        let list = try await send(.listTabs, from: discovery.id, to: bindings)
+        guard case .tabs(let sources) = list else {
+            Issue.record("Expected source tabs")
+            return
+        }
+        let selection = try #require(sources.first)
+        let originalId = await original.id
+        #expect(selection.bindingId == originalId)
+        #expect(selection.realm == "demo@example.test")
+
+        let replacement = try makeBinding(realm: "other@example.test")
+        // Keep a stale request from opening a network connection if it reaches the replacement.
+        await replacement.stop()
+        window.tabs[1].title = "Second Front"
+        bindings.attach(replacement, to: tab.id)
+        let response = try await send(
+            .discover(sourceTabId: selection.tabId, sourceBindingId: selection.bindingId),
+            from: discovery.id, to: bindings
+        )
+        guard case .failure(let failure) = response else {
+            Issue.record("Expected a stale selection failure")
+            return
+        }
+        #expect(failure.message == "The selected Realm Front changed. Return to Realm Tabs and select it again.")
+
+        let refreshed = try await send(.listTabs, from: discovery.id, to: bindings)
+        guard case .tabs(let currentSources) = refreshed else {
+            Issue.record("Expected refreshed source tabs")
+            return
+        }
+        let current = try #require(currentSources.first)
+        #expect(current.tabId == selection.tabId)
+        #expect(current.bindingId != selection.bindingId)
+        #expect(current.realm == "other@example.test")
     }
 
     @MainActor
@@ -50,8 +100,8 @@ struct RealmDiscoveryTests {
         return reply.payload
     }
 
-    private func makeBinding() throws -> RealmServiceBinding {
-        let profile = profile(dependencies: [])
+    private func makeBinding(realm: String = "demo@example.test") throws -> RealmServiceBinding {
+        let profile = profile(dependencies: [], realm: realm)
         let body = Data(#"{"provider":{"signaling":[{"url":"wss://example.test","priority":0}],"ice":[]}}"#.utf8)
         return try RealmServiceBinding(
             profile: profile, verifiedProfileBody: body, front: Data(),
@@ -127,7 +177,7 @@ struct RealmDiscoveryTests {
         #expect(requests.isEmpty)
     }
 
-    private func profile(dependencies: [RealmDependencyInfo]) -> RealmProfileInfo {
+    private func profile(dependencies: [RealmDependencyInfo], realm: String = "demo@example.test") -> RealmProfileInfo {
         let packages = [
             package("front", dependencies: [.init(alias: "service", targetPackage: "service")]),
             package("service", dependencies: dependencies),
@@ -137,7 +187,7 @@ struct RealmDiscoveryTests {
             package("nested"),
         ]
         return RealmProfileInfo(
-            realmName: "demo@example.test", displayName: "Demo", status: "active", sequence: 1,
+            realmName: realm, displayName: "Demo", status: "active", sequence: 1,
             primaryPackage: "service", frontPackage: "front", packages: packages,
             packageHref: packages[0].href, packageSha256: "", packageType: packages[0].actorType,
             serviceHref: packages[1].href, serviceSha256: "", serviceType: packages[1].actorType,

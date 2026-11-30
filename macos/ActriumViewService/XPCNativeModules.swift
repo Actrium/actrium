@@ -99,18 +99,21 @@ final class RealmService: RCTEventEmitter {
         requestDiscovery(tabId, operation: .listTabs, resolve: resolve, reject: reject)
     }
 
-    @objc(discover:sourceTabId:resolver:rejecter:)
+    @objc(discover:sourceTabId:sourceBindingId:resolver:rejecter:)
     func discover(
         _ tabId: String,
         sourceTabId: String,
+        sourceBindingId: String,
         resolver resolve: @escaping RCTPromiseResolveBlock,
         rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
-        guard let source = UUID(uuidString: sourceTabId) else {
-            reject("invalid_discovery_source", "The selected Realm tab ID is invalid.", nil)
+        guard let source = UUID(uuidString: sourceTabId), let binding = UUID(uuidString: sourceBindingId) else {
+            reject("invalid_discovery_source", "The selected Realm tab or Front ID is invalid.", nil)
             return
         }
-        requestDiscovery(tabId, operation: .discover(sourceTabId: source), resolve: resolve, reject: reject)
+        requestDiscovery(
+            tabId, operation: .discover(sourceTabId: source, sourceBindingId: binding), resolve: resolve, reject: reject
+        )
     }
 
     private func requestDiscovery(
@@ -125,7 +128,14 @@ final class RealmService: RCTEventEmitter {
             client.request(tabId: tabId, operation: operation) { reply in
                 switch reply.payload {
                 case .tabs(let tabs):
-                    resolve(tabs.map { ["tabId": $0.tabId.uuidString, "title": $0.title, "realm": $0.realm] })
+                    resolve(tabs.map {
+                        [
+                            "tabId": $0.tabId.uuidString,
+                            "bindingId": $0.bindingId.uuidString,
+                            "title": $0.title,
+                            "realm": $0.realm,
+                        ]
+                    })
                 case .snapshot(let snapshot):
                     resolve(Self.discoveryResult(snapshot))
                 case .failure(let failure):

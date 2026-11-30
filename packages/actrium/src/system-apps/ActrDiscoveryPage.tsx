@@ -17,11 +17,11 @@ type ServiceDependency = {
   errorMessage?: string;
 };
 
-type RealmTab = { tabId: string; title: string; realm: string };
+type RealmTab = { tabId: string; bindingId: string; title: string; realm: string };
 
 type RealmDiscoveryBridge = {
   listDiscoveryTabs: (tabId: string) => Promise<RealmTab[]>;
-  discover: (tabId: string, sourceTabId: string) => Promise<Snapshot>;
+  discover: (tabId: string, sourceTabId: string, sourceBindingId: string) => Promise<Snapshot>;
 };
 
 type Content =
@@ -101,7 +101,7 @@ function DependencyGraph({ snapshot }: { snapshot: Snapshot }) {
   );
 }
 
-function useDiscoveryContent(tabId: string, sourceTabId?: string) {
+function useDiscoveryContent(tabId: string, source: RealmTab | null) {
   const [state, setState] = useState<State>({ status: 'loading' });
   const [refresh, setRefresh] = useState(0);
 
@@ -112,8 +112,8 @@ function useDiscoveryContent(tabId: string, sourceTabId?: string) {
       setState({ status: 'error', message: 'ACTR discovery is unavailable in this renderer.' });
       return;
     }
-    const request = sourceTabId
-      ? service.discover(tabId, sourceTabId).then<Content>(snapshot => ({ kind: 'graph', snapshot }))
+    const request = source
+      ? service.discover(tabId, source.tabId, source.bindingId).then<Content>(snapshot => ({ kind: 'graph', snapshot }))
       : service.listDiscoveryTabs(tabId).then<Content>(tabs => ({ kind: 'tabs', tabs }));
     void request.then(
       content => { if (active) setState({ status: 'ready', content }); },
@@ -125,7 +125,7 @@ function useDiscoveryContent(tabId: string, sourceTabId?: string) {
       },
     );
     return () => { active = false; };
-  }, [tabId, sourceTabId, refresh]);
+  }, [tabId, source, refresh]);
 
   const reload = () => {
     setState({ status: 'loading' });
@@ -155,7 +155,7 @@ function RealmTabList({ tabs, onSelect }: { tabs: RealmTab[]; onSelect: (tab: Re
 function DiscoveryView({
   tabId, source, onSelect,
 }: { tabId: string; source: RealmTab | null; onSelect: (tab: RealmTab | null) => void }) {
-  const { state, reload } = useDiscoveryContent(tabId, source?.tabId);
+  const { state, reload } = useDiscoveryContent(tabId, source);
 
   return (
     <ScrollView style={styles.page} contentContainerStyle={styles.content}>
