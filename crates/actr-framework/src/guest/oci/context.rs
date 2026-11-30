@@ -27,25 +27,10 @@ pub(super) struct GuestContext {
     pub(super) expects_response: bool,
 }
 
-struct PendingReply<'a> {
-    port: &'a Port,
-    sequence: u64,
-    keep_until_result: bool,
-}
-
-impl Drop for PendingReply<'_> {
-    fn drop(&mut self) {
-        // A sent unregister still changes the callback state if its caller
-        // drops the future. The IPC reader applies the acknowledged change.
-        if !self.keep_until_result {
-            self.port.pending.lock().unwrap().remove(&self.sequence);
-        }
-    }
-}
-
 impl GuestContext {
     async fn request(&self, operation: HostOperation, request: HostRequest) -> ActorResult<Bytes> {
-        self.request_inner(operation, request, false, || {}).await
+        self.request_inner(operation, request, false, None, || {})
+            .await
     }
 
     async fn request_inner(
@@ -53,24 +38,14 @@ impl GuestContext {
         operation: HostOperation,
         mut request: HostRequest,
         settling: bool,
+        stream_operation_id: Option<String>,
         on_sent: impl FnOnce() + Send,
     ) -> ActorResult<Bytes> {
         if !settling && !self.active.load(Ordering::Acquire) {
             return Err(invocation_ended());
         }
-        // Invocation cleanup runs serially and must remain possible while all
-        // ordinary request slots are occupied. The host processes stream
-        // unregistrations independently of its concurrent operation limit.
-        let _slot = if settling {
-            None
-        } else {
-            Some(self.port.slots.try_acquire().map_err(|_| {
-                ActrError::Unavailable("OCI Guest host-request limit reached".into())
-            })?)
-        };
-        // Canceled requests can leave frames in the write queue after their
-        // slots are released. Wait for queue capacity before assigning a
-        // sequence so cleanup remains ordered with all other requests.
+        // Reserve space for cleanup before assigning a sequence, so it stays
+        // ordered with other requests even when the write queue is full.
         let reserved = if settling {
             Some(self.port.send.reserve().await.map_err(|_| disconnected())?)
         } else {
@@ -78,41 +53,56 @@ impl GuestContext {
         };
         request.token.clone_from(&self.token);
         request.operation = operation as i32;
-        let (sequence, receipt, receive, keep_until_result) = {
-            // Assign IDs in the same order in which frames enter the wire queue.
+        let receive = {
+            // Admission, capacity, and queue order share the same boundary
+            // with settle(). A closing invocation cannot leave unseen permits.
             let mut next = self.port.sequence.lock().unwrap();
             if !settling && !self.active.load(Ordering::Acquire) {
                 return Err(invocation_ended());
             }
+            // Cleanup is serial and the Host processes it outside its regular limit.
+            let permit = if settling {
+                None
+            } else {
+                Some(
+                    Arc::clone(&self.port.slots)
+                        .try_acquire_owned()
+                        .map_err(|_| {
+                            ActrError::Unavailable("OCI Guest host-request limit reached".into())
+                        })?,
+                )
+            };
+
             let sequence = *next;
             *next = next.checked_add(1).ok_or_else(disconnected)?;
             let (sender, receive) = oneshot::channel();
-            let is_unregister = operation == HostOperation::UnregisterStream;
-            let unregister =
-                is_unregister.then(|| (request.stream_id.clone(), request.subscription));
-            self.port
-                .pending
-                .lock()
-                .unwrap()
-                .insert(sequence, Reply { sender, unregister });
-            let receipt = self
+            let unregister = (operation == HostOperation::UnregisterStream)
+                .then(|| (request.stream_id.clone(), request.subscription));
+            let mut pending = self.port.pending.lock().unwrap();
+            pending.insert(
+                sequence,
+                Reply {
+                    invocation: self.invocation,
+                    sender: Some(sender),
+                    permit,
+                    stream_operation_id,
+                    unregister,
+                },
+            );
+            if let Err(error) = self
                 .port
-                .enqueue(sequence, Body::HostRequest(request), reserved);
-            if receipt.is_ok() {
-                on_sent();
+                .enqueue(sequence, Body::HostRequest(request), reserved)
+            {
+                pending.remove(&sequence);
+                return Err(error);
             }
-            let keep_until_result = is_unregister && receipt.is_ok();
-            (sequence, receipt, receive, keep_until_result)
+            drop(pending);
+            on_sent();
+            receive
         };
-        let _pending = PendingReply {
-            port: &self.port,
-            sequence,
-            keep_until_result,
-        };
-        receipt?
-            .await
-            .map_err(|_| disconnected())?
-            .map_err(super::io_error)?;
+
+        // The Host reply confirms the operation. If the writer or reader
+        // stops first, session teardown resolves every enqueued request.
         receive.await.map_err(|_| disconnected())?.map(Bytes::from)
     }
 
@@ -130,6 +120,7 @@ impl GuestContext {
                 ..Default::default()
             },
             settling,
+            None,
             || {},
         )
         .await
@@ -142,7 +133,18 @@ impl GuestContext {
             // after we snapshot the registrations to remove using this invocation token.
             let _ordering = self.port.sequence.lock().unwrap();
             self.active.store(false, Ordering::Release);
-            self.port.streams.abandon_pending(self.invocation)
+            let abandoned = self.port.streams.abandon_pending(self.invocation);
+            let reason = invocation_ended();
+            self.port.pending.lock().unwrap().retain(|_, reply| {
+                if reply.invocation != self.invocation {
+                    return true;
+                }
+                reply.interrupt(&reason);
+                // The reader still applies an acknowledged unregister to the
+                // callback registry even after the invocation stops waiting.
+                reply.unregister.is_some()
+            });
+            abandoned
         };
         for (stream_id, subscription) in abandoned {
             self.unregister_id(&stream_id, subscription, true).await?;
@@ -311,6 +313,7 @@ impl Context for GuestContext {
                     ..Default::default()
                 },
                 false,
+                None,
                 || pending.mark_sent(),
             )
             .await;
@@ -349,7 +352,8 @@ impl Context for GuestContext {
                 "invalid OCI DataStream chunk".into(),
             ));
         }
-        self.request(
+        let operation_id = format!("{}#{}", chunk.stream_id, chunk.sequence);
+        self.request_inner(
             HostOperation::SendStream,
             HostRequest {
                 target: Some(peer(target)?.clone()),
@@ -357,6 +361,9 @@ impl Context for GuestContext {
                 payload_type: payload_type as i32,
                 ..Default::default()
             },
+            false,
+            Some(operation_id),
+            || {},
         )
         .await
         .map(drop)

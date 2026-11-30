@@ -16,7 +16,7 @@ use actr_protocol::prost::Message as _;
 use actr_protocol::{ActorResult, ActrError, ReplyMode};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 use crate::{MessageDispatcher, Workload};
 use context::GuestContext;
@@ -24,8 +24,32 @@ use context::GuestContext;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 
 struct Reply {
-    sender: oneshot::Sender<ActorResult<Vec<u8>>>,
+    invocation: u64,
+    sender: Option<oneshot::Sender<ActorResult<Vec<u8>>>>,
+    permit: Option<OwnedSemaphorePermit>,
+    stream_operation_id: Option<String>,
     unregister: Option<(String, u64)>,
+}
+
+impl Reply {
+    fn interrupt(&mut self, reason: &ActrError) {
+        let error = match self.stream_operation_id.take() {
+            Some(operation_id) => ActrError::DeliveryUncertain {
+                operation_id,
+                cause: format!("OCI Host did not confirm the stream send: {reason}"),
+            },
+            None => reason.clone(),
+        };
+        self.complete(Err(error));
+    }
+
+    fn complete(&mut self, result: ActorResult<Vec<u8>>) {
+        // Return capacity before waking a caller that may issue another request.
+        drop(self.permit.take());
+        if let Some(sender) = self.sender.take() {
+            let _ = sender.send(result);
+        }
+    }
 }
 
 type Outbound = (wire::Frame, oneshot::Sender<io::Result<()>>);
@@ -34,7 +58,7 @@ struct Port {
     session: Vec<u8>,
     send: mpsc::Sender<Outbound>,
     pending: Mutex<HashMap<u64, Reply>>,
-    slots: Semaphore,
+    slots: Arc<Semaphore>,
     sequence: Mutex<u64>,
     streams: streams::Callbacks,
 }
@@ -124,16 +148,22 @@ async fn run_connected<W: Workload>(workload: W, mut stream: UnixStream) -> Acto
         session: frame.session,
         send,
         pending: Mutex::new(HashMap::new()),
-        slots: Semaphore::new(wire::MAX_HOST_REQUESTS),
+        slots: Arc::new(Semaphore::new(wire::MAX_HOST_REQUESTS)),
         sequence: Mutex::new(1),
         streams: streams::Callbacks::default(),
     });
-    tokio::select! {
+    let result = tokio::select! {
         result = receive(read, &port, enqueue, stream_tx) => result,
         result = streams::deliver(&port, stream_rx) => result,
         result = write_frames(write, outbound) => result,
         result = serve(workload, Arc::clone(&port), self_id, incoming) => result,
+    };
+    // Detached workload tasks can still hold the port after IPC has stopped.
+    let reason = result.as_ref().err().cloned().unwrap_or_else(disconnected);
+    for (_, mut reply) in port.pending.lock().unwrap().drain() {
+        reply.interrupt(&reason);
     }
+    result
 }
 
 async fn receive(
@@ -150,14 +180,14 @@ async fn receive(
         match frame.body.take() {
             Some(wire::Body::HostResult(result)) => {
                 let reply = port.pending.lock().unwrap().remove(&frame.sequence);
-                if let Some(reply) = reply {
+                if let Some(mut reply) = reply {
                     let result = result.into_actor_result();
                     if result.is_ok()
-                        && let Some((stream_id, subscription)) = reply.unregister
+                        && let Some((stream_id, subscription)) = reply.unregister.take()
                     {
                         port.streams.begin_drain(stream_id, subscription);
                     }
-                    let _ = reply.sender.send(result);
+                    reply.complete(result);
                 }
             }
             Some(wire::Body::StreamClosed(closed)) => {
@@ -393,6 +423,130 @@ mod tests {
             Some(wire::Body::ShutdownAck(_))
         ));
         task.await.unwrap().unwrap();
+    }
+
+    struct PendingStreamSendProbe(Mutex<Option<oneshot::Sender<ActorResult<()>>>>);
+
+    #[async_trait]
+    impl Workload for PendingStreamSendProbe {
+        type Dispatcher = Self;
+
+        async fn on_start<C: Context>(&self, context: &C) -> ActorResult<()> {
+            let outcome = self.0.lock().unwrap().take().unwrap();
+            let context = context.clone();
+            tokio::spawn(async move {
+                let result = context
+                    .send_data_chunk(
+                        &crate::Dest::Peer(ActrId::default()),
+                        actr_protocol::DataChunk {
+                            stream_id: "disconnect".into(),
+                            sequence: 17,
+                            ..Default::default()
+                        },
+                        actr_protocol::PayloadType::StreamReliable,
+                    )
+                    .await;
+                let _ = outcome.send(result);
+            });
+            std::future::pending().await
+        }
+    }
+
+    #[async_trait]
+    impl MessageDispatcher for PendingStreamSendProbe {
+        type Workload = Self;
+
+        async fn dispatch<C: Context>(
+            _: &Self,
+            envelope: RpcEnvelope,
+            _: &C,
+        ) -> ActorResult<Bytes> {
+            Err(ActrError::UnknownRoute(envelope.route_key))
+        }
+    }
+
+    async fn stream_send_error_after_host_receives_request(host_replies: bool) -> ActrError {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (guest, mut host) = UnixStream::pair().unwrap();
+            let (outcome, result) = oneshot::channel();
+            let task = tokio::spawn(run_connected(
+                PendingStreamSendProbe(Mutex::new(Some(outcome))),
+                guest,
+            ));
+            let frame = |sequence, body| wire::Frame {
+                session: vec![12; wire::SESSION_BYTES],
+                sequence,
+                body: Some(body),
+            };
+            let hello = wire::Hello {
+                major: wire::MAJOR,
+                minor: wire::MINOR,
+                actor: Some(ActrId::default()),
+                capabilities: vec!["actor.stream.send".into()],
+            };
+            wire::write_frame(&mut host, &frame(0, wire::Body::Hello(hello)))
+                .await
+                .unwrap();
+            assert!(matches!(
+                wire::read_frame(&mut host).await.unwrap().body,
+                Some(wire::Body::HelloAck(_))
+            ));
+            let invocation = wire::Invocation {
+                kind: wire::InvocationKind::Start as i32,
+                token: vec![13; wire::SESSION_BYTES],
+                ..Default::default()
+            };
+            wire::write_frame(&mut host, &frame(1, wire::Body::Invoke(invocation)))
+                .await
+                .unwrap();
+            let request = wire::read_frame(&mut host).await.unwrap();
+            let sequence = request.sequence;
+            let Some(wire::Body::HostRequest(request)) = request.body else {
+                panic!("missing host request");
+            };
+            assert_eq!(request.operation(), wire::HostOperation::SendStream);
+            let error = if host_replies {
+                let timed_out = Err::<Vec<u8>, _>(ActrError::TimedOut);
+                wire::write_frame(
+                    &mut host,
+                    &frame(sequence, wire::Body::HostResult(timed_out.into())),
+                )
+                .await
+                .unwrap();
+                let error = result.await.unwrap().unwrap_err();
+                drop(host);
+                error
+            } else {
+                // The Host has the full request and might have sent the chunk.
+                drop(host);
+                result.await.unwrap().unwrap_err()
+            };
+            assert!(task.await.unwrap().is_err());
+            error
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn disconnect_after_host_receives_stream_send_is_uncertain() {
+        use actr_protocol::Classify as _;
+
+        let error = stream_send_error_after_host_receives_request(false).await;
+        assert!(
+            matches!(&error, ActrError::DeliveryUncertain { operation_id, .. } if operation_id == "disconnect#17"),
+            "{error}"
+        );
+        assert!(!error.is_retryable());
+    }
+
+    #[tokio::test]
+    async fn confirmed_stream_send_timeout_remains_retryable() {
+        use actr_protocol::Classify as _;
+
+        let error = stream_send_error_after_host_receives_request(true).await;
+        assert!(matches!(error, ActrError::TimedOut), "{error}");
+        assert!(error.is_retryable());
     }
 
     struct StreamProbe {
@@ -808,7 +962,9 @@ mod tests {
         .unwrap();
     }
 
-    struct SaturatedCleanupProbe;
+    struct SaturatedCleanupProbe {
+        outcomes: mpsc::UnboundedSender<ActorResult<()>>,
+    }
 
     #[async_trait]
     impl Workload for SaturatedCleanupProbe {
@@ -823,16 +979,21 @@ mod tests {
                 assert!(futures_util::poll!(&mut registration).is_pending());
             }
 
+            // Wait for both registration replies to cross IPC without
+            // reviving the two abandoned registrations.
+            context.https_request("barrier", Bytes::new()).await?;
+
             let (started, mut starts) = mpsc::unbounded_channel();
-            for _ in 0..wire::MAX_HOST_REQUESTS {
+            for sequence in 0..wire::MAX_HOST_REQUESTS as u64 {
                 let context = context.clone();
                 let started = started.clone();
+                let outcomes = self.outcomes.clone();
                 tokio::spawn(async move {
-                    let request = context.https_request("pending", Bytes::new());
+                    let request = Self::send(&context, sequence);
                     tokio::pin!(request);
                     assert!(futures_util::poll!(&mut request).is_pending());
                     started.send(()).unwrap();
-                    let _ = request.await;
+                    outcomes.send(request.await).unwrap();
                 });
             }
             for _ in 0..wire::MAX_HOST_REQUESTS {
@@ -843,6 +1004,26 @@ mod tests {
                 Err(ActrError::Unavailable(_))
             ));
             Ok(())
+        }
+
+        async fn on_ready<C: Context>(&self, context: &C) -> ActorResult<()> {
+            Self::send(context, wire::MAX_HOST_REQUESTS as u64).await
+        }
+    }
+
+    impl SaturatedCleanupProbe {
+        async fn send<C: Context>(context: &C, sequence: u64) -> ActorResult<()> {
+            context
+                .send_data_chunk(
+                    &crate::Dest::Peer(ActrId::default()),
+                    actr_protocol::DataChunk {
+                        stream_id: "output".into(),
+                        sequence,
+                        ..Default::default()
+                    },
+                    actr_protocol::PayloadType::StreamReliable,
+                )
+                .await
         }
     }
 
@@ -860,10 +1041,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cleanup_completes_while_all_host_request_slots_are_occupied() {
+    async fn next_invocation_can_send_when_the_host_drops_old_calls() {
         tokio::time::timeout(Duration::from_secs(5), async {
             let (guest, mut host) = UnixStream::pair().unwrap();
-            let task = tokio::spawn(run_connected(SaturatedCleanupProbe, guest));
+            let (send_outcomes, mut outcomes) = mpsc::unbounded_channel();
+            let task = tokio::spawn(run_connected(
+                SaturatedCleanupProbe {
+                    outcomes: send_outcomes,
+                },
+                guest,
+            ));
             let session = vec![9; wire::SESSION_BYTES];
             let frame = |sequence, body| wire::Frame {
                 session: session.clone(),
@@ -914,13 +1101,22 @@ mod tests {
                     .await
                     .unwrap();
             }
+            let barrier = wire::read_frame(&mut host).await.unwrap();
+            let Some(wire::Body::HostRequest(request)) = barrier.body else {
+                panic!("missing registration barrier");
+            };
+            assert_eq!(request.alias, "barrier");
+            wire::write_frame(&mut host, &frame(barrier.sequence, ok()))
+                .await
+                .unwrap();
+
             let mut pending = Vec::new();
             for _ in 0..wire::MAX_HOST_REQUESTS {
                 let call = wire::read_frame(&mut host).await.unwrap();
                 let Some(wire::Body::HostRequest(request)) = call.body else {
                     panic!("missing pending host request");
                 };
-                assert_eq!(request.operation(), wire::HostOperation::Https);
+                assert_eq!(request.operation(), wire::HostOperation::SendStream);
                 pending.push(call.sequence);
             }
 
@@ -944,12 +1140,54 @@ mod tests {
             };
             result.into_actor_result().unwrap();
 
-            for sequence in pending {
-                wire::write_frame(&mut host, &frame(sequence, ok()))
-                    .await
-                    .unwrap();
+            // Match OciWorkload::invoke: abandon the old calls on InvokeResult.
+            let next_token = vec![11; wire::SESSION_BYTES];
+            let ready = wire::Invocation {
+                token: next_token.clone(),
+                kind: wire::InvocationKind::Ready as i32,
+                ..Default::default()
+            };
+            wire::write_frame(&mut host, &frame(2, wire::Body::Invoke(ready)))
+                .await
+                .unwrap();
+            let send = wire::read_frame(&mut host).await.unwrap();
+            let Some(wire::Body::HostRequest(request)) = send.body else {
+                panic!("next invocation could not send: {:?}", send.body);
+            };
+            assert_eq!(request.operation(), wire::HostOperation::SendStream);
+            assert_eq!(request.token, next_token);
+            // A stale failure must not complete the new send.
+            let stale = Err::<Vec<u8>, _>(ActrError::PermissionDenied("old request".into()));
+            wire::write_frame(
+                &mut host,
+                &frame(pending[0], wire::Body::HostResult(stale.into())),
+            )
+            .await
+            .unwrap();
+            wire::write_frame(&mut host, &frame(send.sequence, ok()))
+                .await
+                .unwrap();
+            let completed = wire::read_frame(&mut host).await.unwrap();
+            assert_eq!(completed.sequence, 2);
+            let Some(wire::Body::InvokeResult(result)) = completed.body else {
+                panic!("missing second invocation result");
+            };
+            result.into_actor_result().unwrap();
+
+            let mut uncertain = std::collections::HashSet::new();
+            for _ in 0..wire::MAX_HOST_REQUESTS {
+                let Some(Err(ActrError::DeliveryUncertain { operation_id, .. })) =
+                    outcomes.recv().await
+                else {
+                    panic!("an old send lost its uncertain delivery status");
+                };
+                assert!(uncertain.insert(operation_id));
             }
-            wire::write_frame(&mut host, &frame(2, wire::Body::Shutdown(wire::Empty {})))
+            for sequence in 0..wire::MAX_HOST_REQUESTS {
+                assert!(uncertain.contains(&format!("output#{sequence}")));
+            }
+
+            wire::write_frame(&mut host, &frame(3, wire::Body::Shutdown(wire::Empty {})))
                 .await
                 .unwrap();
             assert!(matches!(
