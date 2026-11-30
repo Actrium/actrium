@@ -40,6 +40,78 @@ test('unregisters a native subscription that resolves after the bridge closes', 
   expect(released).toEqual(['late']);
 });
 
+test('delivers early reply frames only for the confirmed subscription', async () => {
+  let resolve!: (id: string) => void;
+  let emit!: (event: unknown) => void;
+  const seen: string[] = [];
+  const released: string[] = [];
+  const streams = new NativeServiceStreams('one', {
+    subscribeServiceStream: () => new Promise((done) => { resolve = done; }),
+    unsubscribeServiceEvents: (_tab, id) => { released.push(id); },
+  }, (handler) => {
+    emit = handler;
+    return () => {};
+  });
+  streams.subscribe((chunk) => seen.push(chunk.errorCode ?? chunk.sequence));
+  const registration = streams.register('reply');
+  const event = { tabId: 'one', streamId: 'reply', subscriptionId: 'current', payloadBase64: '' };
+  emit({ ...event, subscriptionId: 'stale', sequence: '9' });
+  emit({ ...event, sequence: '1' });
+  emit({ ...event, sequence: '2', error: 'Service changed', errorCode: 'realm_service_peer_changed' });
+  expect(seen).toEqual([]);
+  resolve('current');
+  await expect(registration).rejects.toThrow('Service changed');
+  expect(seen).toEqual(['1', 'realm_service_peer_changed']);
+  expect(released).toEqual([]);
+  streams.dispose();
+});
+
+test('cancels a pending native registration before registering the same stream again', async () => {
+  let resolve!: (id: string) => void;
+  const operations: string[] = [];
+  const streams = new NativeServiceStreams('one', {
+    subscribeServiceStream: () => {
+      operations.push('register');
+      if (operations.length === 1) return new Promise((done) => { resolve = done; });
+      if (!operations.includes('unregister first')) return Promise.reject(new Error('Duplicate stream'));
+      return Promise.resolve('second');
+    },
+    unsubscribeServiceEvents: (_tab, id) => { operations.push(`unregister ${id}`); },
+  }, () => () => {});
+  const first = streams.register('reply');
+  streams.unregister('reply');
+  const second = streams.register('reply');
+  resolve('first');
+  await expect(first).rejects.toThrow('cancelled');
+  await expect(second).resolves.toBeUndefined();
+  expect(operations).toEqual(['register', 'unregister first', 'register']);
+  streams.dispose();
+});
+
+test('rejects and releases a registration when its early frame buffer fills', async () => {
+  let resolve!: (id: string) => void;
+  let emit!: (event: unknown) => void;
+  const released: string[] = [];
+  const seen: string[] = [];
+  const streams = new NativeServiceStreams('one', {
+    subscribeServiceStream: () => new Promise((done) => { resolve = done; }),
+    unsubscribeServiceEvents: (_tab, id) => { released.push(id); },
+  }, (handler) => {
+    emit = handler;
+    return () => {};
+  });
+  streams.subscribe(({ sequence }) => seen.push(sequence));
+  const registration = streams.register('reply');
+  for (let i = 0; i < 257; i++) {
+    emit({ tabId: 'one', streamId: 'reply', subscriptionId: 'first', sequence: String(i), payloadBase64: '' });
+  }
+  resolve('first');
+  await expect(registration).rejects.toThrow('early frame buffer');
+  expect(seen).toEqual([]);
+  expect(released).toEqual(['first']);
+  streams.dispose();
+});
+
 test('delivers a native stream failure to its subscribers and retires that registration', async () => {
   const listeners = new Set<(event: unknown) => void>();
   const seen: { error?: string; errorCode?: string }[] = [];
