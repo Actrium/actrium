@@ -143,6 +143,10 @@ export function createHostModules(options: {
   const emitSpeechState: SpeechStateHandler = (state) => {
     for (const listener of speechStateListeners) listener(state);
   };
+  const requireServiceStreams = () => {
+    if (!options.serviceStreams) throw new Error('The native Service DataStream bridge is unavailable.');
+    return options.serviceStreams;
+  };
 
   return {
     'host:service': {
@@ -256,20 +260,19 @@ export function createHostModules(options: {
     'host:service-stream': {
       register: async ({ streamId }) => {
         await options.authorizeCapability('host:service-stream.register');
-        if (!options.serviceStreams) throw new Error('The native Service DataStream bridge is unavailable.');
-        await options.serviceStreams.register(streamId, (revoke) =>
+        await requireServiceStreams().register(streamId, (revoke) =>
           options.onCapabilityRevoked?.('host:service-stream.register', revoke),
         );
       },
       unregister: async ({ streamId }) => {
-        options.serviceStreams?.unregister(streamId);
+        requireServiceStreams().unregister(streamId);
       },
       send: async (input) => {
         await options.authorizeCapability('host:service-stream.send');
         if (!options.sendServiceStreamChunk) throw new Error('Service DataStream sending is unavailable.');
         await options.sendServiceStreamChunk(input);
       },
-      onChunk: (handler) => options.serviceStreams?.subscribe(handler) ?? (() => {}),
+      onChunk: (handler) => requireServiceStreams().subscribe(handler),
     },
     'host:assets': {
       read: async () => {

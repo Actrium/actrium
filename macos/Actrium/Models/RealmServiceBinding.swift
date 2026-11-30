@@ -883,7 +883,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
 
     private func sendStreamChunk(_ chunk: RealmServiceCall.StreamChunk, request: RealmServiceCall) async throws {
         guard streamSendAllowed, chunk.sequence > 0, !request.payloadBase64.isEmpty,
-              chunk.id.range(of: #"\A[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) != nil else {
+              RealmServiceCall.isValidStreamID(chunk.id) else {
             throw RealmServiceError(message: "The Service DataStream send is outside this tab's declared capabilities.")
         }
         let payload = try Self.decodePayload(request.payloadBase64, maxBytes: RealmServiceCall.maxStreamChunkBytes)
@@ -900,7 +900,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     }
 
     private static func decodePayload(_ base64: String, maxBytes: Int) throws -> Data {
-        guard base64.utf8.count <= (maxBytes + 2) / 3 * 4 else {
+        guard base64.utf8.count <= RealmServiceCall.maxBase64Bytes(for: maxBytes) else {
             throw RealmServiceError(message: "The Service call payload exceeds the limit.")
         }
         guard let payload = Data(base64Encoded: base64) else {
@@ -987,7 +987,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         fail: @escaping @Sendable (RealmServiceFailure) async -> Void
     ) async throws {
         guard replyStreamsAllowed, !stopped,
-              streamId.range(of: #"\A[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) != nil else {
+              RealmServiceCall.isValidStreamID(streamId) else {
             throw RealmServiceError(message: "The Service DataStream cannot be registered.")
         }
         // An earlier failed native teardown still owns this ID. Retry it

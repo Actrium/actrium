@@ -17,6 +17,7 @@ nonisolated enum RealmServiceReplySelection {
         isPeerMissing: () async throws -> Bool,
         onDiscoveryError: (Error) -> Void
     ) async -> Bool {
+        var previousProbeMissed = false
         while !Task.isCancelled {
             do {
                 try await waitForCheck()
@@ -25,9 +26,14 @@ nonisolated enum RealmServiceReplySelection {
             }
             guard !Task.isCancelled else { return false }
             do {
-                if try await isPeerMissing() { return !Task.isCancelled }
+                let missing = try await isPeerMissing()
+                // A transient signaling disconnect can remove an otherwise
+                // healthy Service from one discovery result.
+                if missing && previousProbeMissed { return !Task.isCancelled }
+                previousProbeMissed = missing
             } catch {
                 guard !Task.isCancelled else { return false }
+                previousProbeMissed = false
                 onDiscoveryError(error)
             }
         }

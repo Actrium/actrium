@@ -1,5 +1,6 @@
 //! Runtime wrappers for UniFFI export
 
+use crate::context::bridge_data_chunk_callback;
 use crate::error::{ActrError, ActrResult, run_on_tokio_runtime};
 use crate::session::{
     ActrPeerSessionWrapper, ActriumAttachParams, ActriumServiceConfig, ActriumServicePolicies,
@@ -10,7 +11,7 @@ use crate::types::{
     PayloadType, ReconnectReason,
 };
 use crate::workload::{DynamicWorkload, RuntimeObservers, WebRtcPeerStateBridge};
-use actr_framework::{Bytes, Context as _, Dest, MaybeSendBoxFuture};
+use actr_framework::{Bytes, Context as _, Dest};
 use actr_hyper::{ActrRef, NetworkEventHandle, Node, Registered, WorkloadPackage};
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -973,26 +974,6 @@ async fn load_linked_init(
     crate::logger::init_observability(init.runtime_config().observability.clone());
     info!(config_path = %config_path, "Creating linked runtime wrapper");
     Ok(init)
-}
-
-fn bridge_data_chunk_callback(
-    callback: Box<dyn crate::context::DataChunkCallback>,
-) -> impl Fn(
-    actr_protocol::DataChunk,
-    actr_protocol::ActrId,
-) -> MaybeSendBoxFuture<'static, actr_protocol::ActorResult<()>>
-+ Send
-+ Sync {
-    let callback: Arc<dyn crate::context::DataChunkCallback> = Arc::from(callback);
-    move |chunk, sender| {
-        let callback = callback.clone();
-        Box::pin(async move {
-            callback
-                .on_stream(chunk.into(), sender.into())
-                .await
-                .map_err(actr_protocol::ActrError::from)
-        })
-    }
 }
 
 async fn new_from_front_inner(

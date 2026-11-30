@@ -42,6 +42,13 @@ function createTestHostModules(options?: {
   });
 }
 
+test('rejects stream subscription and cleanup when the native bridge is missing', async () => {
+  const streams = createTestHostModules()['host:service-stream'];
+  const unavailable = 'The native Service DataStream bridge is unavailable.';
+  expect(() => streams.onChunk(() => {})).toThrow(unavailable);
+  await expect(streams.unregister({ streamId: 'reply' })).rejects.toThrow(unavailable);
+});
+
 test('revoking a pending Service stream releases the late native subscription', async () => {
   let complete!: (id: string) => void;
   let revoke!: () => void;

@@ -195,6 +195,7 @@ public final class IPCConnection {
         _ event: RealmServiceEvent, tabId: String,
         completion: @escaping @MainActor @Sendable (Error?) -> Void
     ) throws {
+        guard event.payload.count <= RealmServiceCall.maxStreamChunkBytes else { throw IPCError.frameTooLarge }
         let retainedBytes = MemoryLayout<RealmServiceEvent>.stride + event.payload.count
             + event.event.utf8.count + tabId.utf8.count + (event.failure?.message.utf8.count ?? 0)
         try server.enqueueSend(bytes: retainedBytes, policy: event.failure == nil ? .request : .required) {

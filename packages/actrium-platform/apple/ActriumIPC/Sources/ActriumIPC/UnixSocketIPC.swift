@@ -61,6 +61,7 @@ private final class IPCSocket: @unchecked Sendable {
     private let writeTimeout: DispatchTimeInterval?
     private let stateLock = NSLock()
     private let sendLock = NSLock()
+    private let readSlots = DispatchSemaphore(value: IPCFrameLimits.maxQueuedReadFrames)
     private var stopped = false
 
     init(_ descriptor: Int32, writeTimeout: DispatchTimeInterval? = nil) {
@@ -82,6 +83,30 @@ private final class IPCSocket: @unchecked Sendable {
             stopped = true
             // The read/write owner closes the descriptor after its syscall exits.
             _ = Darwin.shutdown(descriptor, SHUT_RDWR)
+            // The reader may be waiting for the main actor to release a slot.
+            readSlots.signal()
+        }
+    }
+
+    func readFrames(_ deliver: @escaping @MainActor @Sendable (Data) -> Void) throws {
+        let slots = readSlots
+        while !isStopped {
+            slots.wait()
+            guard !isStopped else {
+                slots.signal()
+                return
+            }
+            let data: Data
+            do {
+                data = try readFrame(from: descriptor)
+            } catch {
+                slots.signal()
+                throw error
+            }
+            DispatchQueue.main.async {
+                defer { slots.signal() }
+                deliver(data)
+            }
         }
     }
 
@@ -446,14 +471,9 @@ final class IPCServer {
         outgoing.replace(with: socket)
         queue.async { [weak self] in
             do {
-                while !socket.isStopped {
-                    let data = try readFrame(from: socket.descriptor)
-                    // Leave unread frames in the socket while the main actor
-                    // handles this frame, so its queue cannot absorb the backlog.
-                    DispatchQueue.main.sync { [weak self] in
-                        guard let self, self.client === socket else { return }
-                        self.onMessage?(data)
-                    }
+                try socket.readFrames { [weak self] data in
+                    guard let self, self.client === socket else { return }
+                    self.onMessage?(data)
                 }
             } catch {
                 // EOF and local shutdown both finish this socket generation.
@@ -524,14 +544,9 @@ final class IPCClient {
         outgoing.replace(with: socket)
         queue.async { [weak self] in
             do {
-                while !socket.isStopped {
-                    let data = try readFrame(from: socket.descriptor)
-                    // The background reader must wait for the main actor to
-                    // consume this frame before pulling another from the socket.
-                    DispatchQueue.main.sync { [weak self] in
-                        guard let self, self.connection === socket else { return }
-                        self.onMessage?(data)
-                    }
+                try socket.readFrames { [weak self] data in
+                    guard let self, self.connection === socket else { return }
+                    self.onMessage?(data)
                 }
             } catch {
                 // EOF and local shutdown both finish this socket generation.
@@ -594,6 +609,8 @@ private func socketAddress(_ path: String) throws -> sockaddr_un {
 enum IPCFrameLimits {
     /// Exclusive payload bound shared by the writer and both readers.
     static let maxFrameBytes = 10_000_000
+    /// The main actor can handle one frame while the reader buffers the next.
+    static let maxQueuedReadFrames = 2
     static let maxQueuedRendererFrames = 256
     static let maxQueuedNonRequiredFrames = maxQueuedRendererFrames - 32
 }

@@ -43,8 +43,9 @@ struct RealmServiceReplySelectionTests {
             waitForCheck: { probes += 1 },
             isPeerMissing: {
                 switch probes {
-                case 1: throw DiscoveryError.temporarilyUnavailable
-                case 2: return false
+                case 1, 3: return true
+                case 2: throw DiscoveryError.temporarilyUnavailable
+                case 4: return false
                 default:
                     advertised = "service-B"
                     return true
@@ -54,7 +55,7 @@ struct RealmServiceReplySelectionTests {
         )
 
         #expect(lost)
-        #expect(probes == 3)
+        #expect(probes == 6)
         #expect(discoveryErrors == 1)
         if lost { pin = nil }
         #expect(try await RealmServiceReplySelection.resolve(pinned: { pin }) { advertised } == "service-B")

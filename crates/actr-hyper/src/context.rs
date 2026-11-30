@@ -636,8 +636,8 @@ impl RuntimeContext {
 
     /// Send DataChunk with an explicit payload type (lane selection).
     ///
-    /// Convenience wrapper for language bindings that prefer positional `payload_type`
-    /// before `chunk`. Equivalent to calling `Context::send_data_chunk` directly.
+    /// Compatibility wrapper for callers that pass `payload_type` before `chunk`.
+    /// New callers can use [`Context::send_data_chunk`] directly.
     pub async fn send_data_chunk_with_type(
         &self,
         target: &Dest,

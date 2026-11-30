@@ -21,6 +21,10 @@ import type { TTSSpeakInput, TTSSpeakOutput, TTSVoice } from './guest-tts';
  * checked against the package capability manifest once route gating lands.
  */
 
+/**
+ * On macOS, Realm Service calls and DataStream sends share a budget of 32
+ * pending requests per tab. Requests submitted at capacity fail immediately.
+ */
 export type ServiceCallInput = {
   route: string;
   payloadBase64: string;
@@ -43,7 +47,9 @@ export type ServiceEvent = {
 
 export type ServiceStreamInput = { streamId: string };
 type ServiceStreamPayload = ServiceStreamInput & { sequence: string; payloadBase64: string };
+/** macOS receives up to 7 MiB of data per Realm Service reply chunk. */
 export type ServiceStreamChunk = ServiceStreamPayload & { error?: string; errorCode?: string };
+/** Counts against the same macOS pending request budget as Service calls. */
 export type ServiceStreamSendInput = ServiceStreamPayload & { route: string };
 
 function parseServiceStreamInput(value: unknown): ServiceStreamInput {

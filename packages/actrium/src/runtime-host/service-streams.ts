@@ -12,7 +12,6 @@ type StreamRegistration = {
   id?: string;
   stopWatching?: () => void;
   early?: EarlyFrames;
-  earlyOverflow?: boolean;
 };
 
 const maxEarlyFrames = 256;
@@ -78,7 +77,7 @@ export class NativeServiceStreams {
       throw new Error('Service DataStream registration was cancelled.');
     }
     registration.id = id;
-    if (registration.earlyOverflow) {
+    if (!registration.early) {
       throw new Error('The Service DataStream early frame buffer is full.');
     }
     for (const frame of this.takeEarlyFrames(registration)) {
@@ -140,7 +139,6 @@ export class NativeServiceStreams {
       + event.subscriptionId.length + (chunk.error?.length ?? 0) + (chunk.errorCode?.length ?? 0);
     if (this.earlyFrames >= maxEarlyFrames || this.earlyCharacters + characters > maxEarlyCharacters) {
       this.takeEarlyFrames(registration);
-      registration.earlyOverflow = true;
       return;
     }
     early.frames.push({ subscriptionId: event.subscriptionId, chunk, listeners });

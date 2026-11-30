@@ -228,7 +228,7 @@ final class RendererIPCWriterTests: XCTestCase {
         XCTAssertEqual(sequences, [1, 2])
     }
 
-    func testRendererStopsReadingWhileItsMainActorHandlesAFrame() async throws {
+    func testRendererReadsAheadOnlyOneFrameWhileItsMainActorIsBusy() async throws {
         var descriptors: [Int32] = [-1, -1]
         guard Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else {
             throw IPCError.socketCreationFailed(errno)
@@ -240,57 +240,61 @@ final class RendererIPCWriterTests: XCTestCase {
         guard setsockopt(descriptors[0], SOL_SOCKET, SO_SNDBUF, &sendBuffer, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
             throw IPCError.socketCreationFailed(errno)
         }
-        let started = DispatchSemaphore(value: 0)
-        let written = DispatchSemaphore(value: 0)
-        let received = expectation(description: "Renderer receives the next frame after handling the first")
+        let secondWritten = DispatchSemaphore(value: 0)
+        let thirdStarted = DispatchSemaphore(value: 0)
+        let thirdWritten = DispatchSemaphore(value: 0)
+        let received = expectation(description: "Renderer receives all frames in order")
         let first = Data([1])
         let second = Data(repeating: 2, count: 1024 * 1024)
+        let third = Data(repeating: 3, count: 1024 * 1024)
+        var incoming: [UInt8] = []
         renderer.onMessage = { data in
+            incoming.append(data[0])
             if data == first {
-                XCTAssertEqual(started.wait(timeout: .now() + .seconds(2)), .success)
-                XCTAssertEqual(written.wait(timeout: .now() + .milliseconds(300)), .timedOut)
-            } else {
-                XCTAssertEqual(data, second)
+                XCTAssertEqual(secondWritten.wait(timeout: .now() + .seconds(2)), .success)
+                XCTAssertEqual(thirdStarted.wait(timeout: .now() + .seconds(2)), .success)
+                XCTAssertEqual(thirdWritten.wait(timeout: .now() + .milliseconds(300)), .timedOut)
+            } else if data == third {
                 received.fulfill()
             }
         }
 
         try host.start()
         try host.send(first)
-        try host.enqueueSend(bytes: second.count, policy: .required, {
-            started.signal()
-            return second
+        try host.enqueueSend(bytes: second.count, policy: .required, { second }) { error in
+            XCTAssertNil(error)
+            secondWritten.signal()
+        }
+        try host.enqueueSend(bytes: third.count, policy: .required, {
+            thirdStarted.signal()
+            return third
         }) { error in
             XCTAssertNil(error)
-            written.signal()
+            thirdWritten.signal()
         }
         try renderer.connect()
         await fulfillment(of: [received], timeout: 5)
+        XCTAssertEqual(incoming, [1, 2, 3])
     }
 
     func testOversizedReplyReportsItsErrorAndLeavesOtherHostFramesUsable() async throws {
         let (host, renderer) = try pausedRenderer()
         defer { renderer.disconnect(); host.stop() }
-        let failed = expectation(description: "Host can identify the rejected reply")
         let received = expectation(description: "The next valid frame is delivered")
         let event = RealmServiceEvent(
-            subscriptionId: UUID(), event: "reply", payload: Data(count: IPCFrameLimits.maxFrameBytes), sequence: 1
+            subscriptionId: UUID(), event: "reply", payload: Data(count: RealmServiceCall.maxStreamChunkBytes + 1),
+            sequence: 1
         )
         renderer.onHostEvent = { name, _, _ in
-            XCTAssertEqual(name, "ok")
+            guard name == "ok" else { return XCTFail("Unexpected renderer event: \(name)") }
             received.fulfill()
         }
-        try host.enqueueRealmServiceEvent(event, tabId: "one") { error in
-            guard case IPCError.frameTooLarge? = error else {
-                XCTFail("Expected frameTooLarge, got \(String(describing: error))")
-                failed.fulfill()
-                return
-            }
-            failed.fulfill()
+        XCTAssertThrowsError(try host.enqueueRealmServiceEvent(event, tabId: "one") { _ in }) { error in
+            guard case IPCError.frameTooLarge = error else { return XCTFail("Unexpected error: \(error)") }
         }
         try host.sendHostEvent(name: "ok", userInfoJSON: "{}", tabId: "one")
         try renderer.connect()
-        await fulfillment(of: [failed, received], timeout: 3)
+        await fulfillment(of: [received], timeout: 3)
     }
 
     func testPermanentlyPausedRendererTimesOutAndRetiresTheSocket() async throws {

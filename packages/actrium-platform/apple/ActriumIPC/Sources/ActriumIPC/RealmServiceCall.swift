@@ -4,6 +4,15 @@ public struct RealmServiceCall: Codable, Sendable {
     public static let requestEvent = "com.actrium.realmService.request"
     public static let responseEvent = "com.actrium.realmService.response"
     public static let maxStreamChunkBytes = GuestFileImportCall.maxBytes
+    public static let maxStreamChunkBase64Bytes = maxBase64Bytes(for: maxStreamChunkBytes)
+
+    public static func maxBase64Bytes(for maxBytes: Int) -> Int {
+        (maxBytes + 2) / 3 * 4
+    }
+
+    public static func isValidStreamID(_ id: String) -> Bool {
+        id.range(of: #"\A[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) != nil
+    }
 
     public let id: UUID
     public let route: String
