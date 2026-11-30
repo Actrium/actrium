@@ -111,6 +111,7 @@ struct QueuedChunk {
     sender_id: ActrId,
     peer_context: Option<Arc<VerifiedPeerContext>>,
     callback: DataChunkCallback,
+    reply_cancel: Option<CancellationToken>,
 }
 
 /// Per-stream serial executor: a bounded queue plus the worker task draining it.
@@ -199,6 +200,38 @@ struct StreamEntry {
     owner: Option<ActrId>,
     worker: Option<StreamWorker>,
     max_chunk_bytes: Option<usize>,
+    reply_cancel: Option<CancellationToken>,
+}
+
+/// Keeps a bounded replay window per reply registration. The serial worker
+/// records delivery after the callback succeeds, so a failed frame may retry.
+#[derive(Default)]
+struct ReplySequenceWindow {
+    highest: u64,
+    seen: u128,
+}
+
+impl ReplySequenceWindow {
+    fn contains(&self, sequence: u64) -> bool {
+        if sequence > self.highest {
+            return false;
+        }
+        let distance = self.highest - sequence;
+        distance >= u128::BITS as u64 || self.seen & (1_u128 << distance) != 0
+    }
+
+    fn record(&mut self, sequence: u64) {
+        if sequence > self.highest {
+            let advance = sequence - self.highest;
+            self.seen = if advance < u128::BITS as u64 {
+                self.seen << advance
+            } else {
+                0
+            };
+            self.highest = sequence;
+        }
+        self.seen |= 1_u128 << (self.highest - sequence);
+    }
 }
 
 #[derive(Default)]
@@ -286,7 +319,17 @@ impl DataChunkRegistry {
         chunk: &mut DataChunk,
         sender_id: &ActrId,
         peer_context: &Option<Arc<VerifiedPeerContext>>,
+        registered_reply: bool,
     ) -> bool {
+        // Ordinary Relay and WebRTC lanes already bind sender_id to their
+        // authenticated peer. The richer context is present on Actrium lanes.
+        if registered_reply
+            && peer_context
+                .as_ref()
+                .is_some_and(|peer| &peer.peer_actor_id != sender_id)
+        {
+            return false;
+        }
         let guard = inner
             .incoming_guard
             .read()
@@ -295,12 +338,14 @@ impl DataChunkRegistry {
         let Some(guard) = guard else {
             return true;
         };
-        if let Err(error) = guard
-            .check_stream(
-                IncomingStreamChunk::new(chunk, sender_id).with_peer_context(peer_context.clone()),
-            )
-            .await
-        {
+        let request =
+            IncomingStreamChunk::new(chunk, sender_id).with_peer_context(peer_context.clone());
+        let approval = if registered_reply {
+            guard.check_registered_reply_stream(request).await
+        } else {
+            guard.check_stream(request).await
+        };
+        if let Err(error) = approval {
             tracing::warn!(
                 stream_id = %chunk.stream_id,
                 sequence = chunk.sequence,
@@ -411,7 +456,7 @@ impl DataChunkRegistry {
         } else {
             None
         };
-        self.register_callback(stream_id, callback, owner, false, None)
+        self.register_callback(stream_id, callback, owner, false, None, None)
     }
 
     #[cfg(all(target_os = "linux", feature = "oci-engine"))]
@@ -427,7 +472,42 @@ impl DataChunkRegistry {
             Some(peer.clone()),
             true,
             Some(actr_protocol::oci::MAX_STREAM_CHUNK_BYTES),
+            None,
         )
+    }
+
+    pub(crate) fn register_peer_stream(
+        &self,
+        stream_id: String,
+        peer: ActrId,
+        callback: DataChunkCallback,
+    ) -> ActorResult<()> {
+        let cancel = CancellationToken::new();
+        let active = cancel.clone();
+        let sequences = Arc::new(Mutex::new(ReplySequenceWindow::default()));
+        let callback: DataChunkCallback = Arc::new(move |chunk, sender| {
+            let active = active.clone();
+            let sequences = Arc::clone(&sequences);
+            let callback = Arc::clone(&callback);
+            Box::pin(async move {
+                let sequence = chunk.sequence;
+                if active.is_cancelled()
+                    || sequences
+                        .lock()
+                        .expect("reply sequence window poisoned")
+                        .contains(sequence)
+                {
+                    return Ok(());
+                }
+                callback(chunk, sender).await?;
+                sequences
+                    .lock()
+                    .expect("reply sequence window poisoned")
+                    .record(sequence);
+                Ok(())
+            })
+        });
+        self.register_callback(stream_id, callback, Some(peer), true, None, Some(cancel))
     }
 
     fn register_callback(
@@ -437,6 +517,7 @@ impl DataChunkRegistry {
         owner: Option<ActrId>,
         exclusive: bool,
         max_chunk_bytes: Option<usize>,
+        reply_cancel: Option<CancellationToken>,
     ) -> ActorResult<()> {
         let mut state = self
             .inner
@@ -444,6 +525,11 @@ impl DataChunkRegistry {
             .lock()
             .expect("data stream registry state poisoned");
         if state.shutting_down || self.inner.shutdown.is_cancelled() {
+            if reply_cancel.is_some() {
+                return Err(ActrError::Unavailable(
+                    "The stream registry is closed".into(),
+                ));
+            }
             tracing::debug!(
                 stream_id = %stream_id,
                 "data stream registry is shut down; ignoring register"
@@ -452,7 +538,7 @@ impl DataChunkRegistry {
         }
 
         let entry = state.streams.entry(stream_id.clone()).or_default();
-        if exclusive && entry.callback.is_some() {
+        if (exclusive || entry.reply_cancel.is_some()) && entry.callback.is_some() {
             return Err(ActrError::InvalidArgument(
                 "Stream is already registered".into(),
             ));
@@ -465,6 +551,7 @@ impl DataChunkRegistry {
         entry.owner = owner;
         entry.callback = Some(callback);
         entry.max_chunk_bytes = max_chunk_bytes;
+        entry.reply_cancel = reply_cancel;
         tracing::info!("📡 Registered data stream handler: {}", stream_id);
         Ok(())
     }
@@ -484,7 +571,11 @@ impl DataChunkRegistry {
         stream_id: &str,
         caller: Option<&ActrId>,
     ) -> ActorResult<()> {
-        self.begin_unregister(stream_id, caller).map(drop)
+        self.begin_unregister(stream_id, caller, false).map(drop)
+    }
+
+    pub(crate) fn unregister_reply_stream(&self, stream_id: &str) -> ActorResult<()> {
+        self.begin_unregister(stream_id, None, true).map(drop)
     }
 
     #[cfg(all(target_os = "linux", feature = "oci-engine"))]
@@ -493,7 +584,7 @@ impl DataChunkRegistry {
         stream_id: &str,
         peer: &ActrId,
     ) -> ActorResult<impl Future<Output = ()> + use<>> {
-        let worker = self.begin_unregister(stream_id, Some(peer))?;
+        let worker = self.begin_unregister(stream_id, Some(peer), false)?;
         Ok(async move {
             if let Some(worker) = worker {
                 worker.wait().await;
@@ -505,6 +596,7 @@ impl DataChunkRegistry {
         &self,
         stream_id: &str,
         caller: Option<&ActrId>,
+        reply_stream: bool,
     ) -> ActorResult<Option<Arc<WorkerDone>>> {
         let mut state = self
             .inner
@@ -513,6 +605,11 @@ impl DataChunkRegistry {
             .expect("data stream registry state poisoned");
 
         let draining = if let Some(entry) = state.streams.get_mut(stream_id) {
+            if entry.callback.is_some() && entry.reply_cancel.is_some() != reply_stream {
+                return Err(ActrError::PermissionDenied(
+                    "The stream belongs to a different registration kind".into(),
+                ));
+            }
             if let (Some(caller), Some(owner)) = (caller, entry.owner.as_ref())
                 && caller != owner
             {
@@ -521,6 +618,10 @@ impl DataChunkRegistry {
                 ));
             }
             entry.callback = None;
+            if let Some(cancel) = entry.reply_cancel.take() {
+                cancel.cancel();
+                entry.owner = None;
+            }
             entry.worker.as_mut().and_then(|worker| {
                 // Dispatchers holding a sender may finish enqueuing. Keep this
                 // worker tracked until those accepted chunks have drained.
@@ -618,15 +719,17 @@ impl DataChunkRegistry {
             .and_then(|guard| guard.stream_alias(&chunk.stream_id))
             .unwrap_or_else(|| chunk.stream_id.clone());
 
-        let (tx, callback) = match self.worker_tx(&stream_id, &sender_id, &chunk).await {
-            Some(worker) => worker,
-            None => return,
-        };
+        let (tx, callback, reply_cancel) =
+            match self.worker_tx(&stream_id, &sender_id, &chunk).await {
+                Some(worker) => worker,
+                None => return,
+            };
         let queued = QueuedChunk {
             chunk,
             sender_id,
             peer_context,
             callback,
+            reply_cancel,
         };
 
         match payload_type {
@@ -756,7 +859,12 @@ impl DataChunkRegistry {
         stream_id: &str,
         sender: &ActrId,
         chunk: &DataChunk,
-    ) -> Option<(mpsc::Sender<QueuedChunk>, DataChunkCallback)> {
+    ) -> Option<(
+        mpsc::Sender<QueuedChunk>,
+        DataChunkCallback,
+        Option<CancellationToken>,
+    )> {
+        let mut matched_reply = None;
         loop {
             let wait_for = {
                 let mut state = self
@@ -793,6 +901,13 @@ impl DataChunkRegistry {
                     return None;
                 }
 
+                let reply_cancel = entry.reply_cancel.clone();
+                match matched_reply.get_or_insert_with(|| reply_cancel.clone()) {
+                    Some(original) if original.is_cancelled() => return None,
+                    None if reply_cancel.is_some() => return None,
+                    _ => {}
+                }
+
                 let mut should_spawn = false;
                 let wait_for = {
                     let entry = state.streams.entry(stream_id.to_string()).or_default();
@@ -802,7 +917,7 @@ impl DataChunkRegistry {
                             should_spawn = true;
                             None
                         } else if let Some(tx) = worker.tx.as_ref() {
-                            return Some((tx.clone(), callback));
+                            return Some((tx.clone(), callback, reply_cancel));
                         } else {
                             Some(worker.done.clone())
                         }
@@ -821,7 +936,7 @@ impl DataChunkRegistry {
                         .get_mut(stream_id)
                         .expect("stream entry disappeared while locked")
                         .worker = Some(worker);
-                    return Some((tx, callback));
+                    return Some((tx, callback, reply_cancel));
                 }
 
                 wait_for
@@ -891,11 +1006,15 @@ impl DataChunkRegistry {
                         let Some(current) = registry.upgrade() else {
                             return;
                         };
+                        if queued.reply_cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                            continue;
+                        }
                         if !Self::authorize_chunk(
                             &current,
                             &mut queued.chunk,
                             &queued.sender_id,
                             &queued.peer_context,
+                            queued.reply_cancel.is_some(),
                         )
                         .await
                         {

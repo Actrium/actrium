@@ -192,6 +192,9 @@ final class RendererProcessPool: ObservableObject {
         RealmServiceBindings.shared.eventHandler = { tabId, event in
             RendererProcessPool.shared.forwardServiceEvent(event, tabId: tabId)
         }
+        RealmServiceBindings.shared.replyStreamHandler = { tabId, event in
+            await RendererProcessPool.shared.forwardReplyChunk(event, tabId: tabId)
+        }
         setupMemoryPressureHandling()
     }
 
@@ -203,6 +206,66 @@ final class RendererProcessPool: ObservableObject {
             userInfoJSON: String(decoding: data, as: UTF8.self),
             tabId: tabId.uuidString
         )
+    }
+
+    private func forwardReplyChunk(_ event: RealmServiceEvent, tabId: UUID) async {
+        let bindings = RealmServiceBindings.shared
+        guard let worker = worker(for: tabId) else {
+            _ = bindings.failReplyStream(event.subscriptionId, tabId: tabId)
+            return
+        }
+        let epoch = rendererEpoch[tabId] ?? 0
+        do {
+            try await sendReplyChunk(event, connection: worker.connection, tabId: tabId)
+        } catch {
+            guard self.worker(for: tabId) === worker,
+                  Self.rendererEpochIsCurrent(capturedEpoch: epoch, currentEpoch: rendererEpoch[tabId]) else { return }
+            if event.failure != nil {
+                replyNotificationFailed(for: tabId, error: error)
+                return
+            }
+            let failure = RealmServiceFailure(
+                code: "realm_service_stream_delivery_failed",
+                message: "Could not deliver the Service reply: \(error.localizedDescription)"
+            )
+            guard let terminal = bindings.retireReplyForFailure(
+                failure, subscriptionId: event.subscriptionId, expectedTab: tabId, replacingSequence: event.sequence
+            ) else { return }
+            do {
+                try await sendReplyChunk(terminal, connection: worker.connection, tabId: tabId)
+            } catch {
+                guard self.worker(for: tabId) === worker,
+                      Self.rendererEpochIsCurrent(capturedEpoch: epoch, currentEpoch: rendererEpoch[tabId]) else { return }
+                replyNotificationFailed(for: tabId, error: error)
+            }
+        }
+    }
+
+    private func replyNotificationFailed(for tabId: UUID, error: Error) {
+        AppLogger.reactNative.error("Could not report Service reply failure: \(error.localizedDescription)")
+        releaseRenderer(for: tabId)
+        NotificationCenter.default.post(name: .rendererProcessCrashed, object: nil, userInfo: [
+            "tabId": tabId, "reason": "Service reply delivery failed"
+        ])
+    }
+
+    private func sendReplyChunk(_ event: RealmServiceEvent, connection: IPCConnection, tabId: UUID) async throws {
+        guard let sequence = event.sequence, event.payload.count <= RealmServiceReplyChunk.maxPayloadBytes else {
+            throw IPCError.frameTooLarge
+        }
+        let retainedBytes = event.payload.count + event.event.utf8.count + (event.failure?.message.utf8.count ?? 0)
+        try await connection.sendHostStreamEvent(
+            name: RealmServiceReplyChunk.eventName, tabId: tabId.uuidString,
+            retainedBytes: retainedBytes, terminal: event.failure != nil
+        ) {
+            let chunk = RealmServiceReplyChunk(
+                subscriptionId: event.subscriptionId, streamId: event.event,
+                sequence: sequence, payload: event.payload, failure: event.failure
+            )
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .withoutEscapingSlashes
+            return try String(decoding: encoder.encode(chunk), as: UTF8.self)
+        }
     }
 
     // MARK: - Allocation

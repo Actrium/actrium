@@ -202,6 +202,143 @@ fn unregister_removes_stream() {
     assert_eq!(reg.callback_len(), 0);
 }
 
+async fn dispatch_reply(reg: &DataChunkRegistry, chunk: DataChunk, peer: ActrId) {
+    let mut context = (*stream_peer_context(1)).clone();
+    context.peer_actor_id = peer.clone();
+    reg.dispatch_with_context(chunk, peer, Some(Arc::new(context)), RELIABLE)
+        .await;
+}
+
+#[tokio::test]
+async fn peer_reply_registration_is_exclusive_and_discarded_on_unregister() {
+    let reg = DataChunkRegistry::new();
+    let first = ActrId {
+        serial_number: 1,
+        ..ActrId::default()
+    };
+    let second = ActrId {
+        serial_number: 2,
+        ..ActrId::default()
+    };
+    let (first_callback, first_harness, mut first_probe) = Harness::new();
+    let (second_callback, _, mut second_probe) = Harness::new();
+
+    reg.register("reply".into(), second_callback.clone());
+    assert!(
+        reg.register_peer_stream("reply".into(), first.clone(), first_callback.clone())
+            .is_err()
+    );
+    reg.unregister("reply");
+    reg.register_peer_stream("reply".into(), first.clone(), first_callback)
+        .unwrap();
+    assert!(
+        reg.register_for_caller("reply".into(), second_callback.clone(), None)
+            .is_err()
+    );
+
+    assert!(reg.unregister_for_caller("reply", None).is_err());
+    let release = first_harness.gate(1);
+    dispatch_reply(&reg, chunk_seq("reply", 99), second.clone()).await;
+    dispatch_reply(&reg, chunk_seq("reply", 1), first.clone()).await;
+    assert_eq!(first_probe.wait_started().await, 1);
+    dispatch_reply(&reg, chunk_seq("reply", 2), first.clone()).await;
+    reg.unregister_reply_stream("reply").unwrap();
+    reg.register_peer_stream("reply".into(), second.clone(), second_callback)
+        .unwrap();
+
+    release.send(()).unwrap();
+    dispatch_reply(&reg, chunk_seq("reply", 98), first).await;
+    dispatch_reply(&reg, chunk_seq("reply", 3), second).await;
+    assert_eq!(second_probe.wait_done().await, 3);
+    assert_eq!(first_probe.completions(), vec![1]);
+}
+
+#[tokio::test]
+async fn waiting_reply_frame_cannot_enter_a_replacement_registration() {
+    let reg = DataChunkRegistry::new();
+    let peer = ActrId::default();
+    let (first, harness, mut first_probe) = Harness::new();
+    let (waiting_callback, _) = counting_callback();
+    let (latest, _, mut latest_probe) = Harness::new();
+    let release = harness.gate(1);
+    reg.register_peer_stream("reply".into(), peer.clone(), first)
+        .unwrap();
+    dispatch_reply(&reg, chunk_seq("reply", 1), peer.clone()).await;
+    assert_eq!(first_probe.wait_started().await, 1);
+    reg.unregister_reply_stream("reply").unwrap();
+    reg.register_peer_stream("reply".into(), peer.clone(), waiting_callback)
+        .unwrap();
+
+    let mut waiting = std::pin::pin!(dispatch_reply(&reg, chunk_seq("reply", 2), peer.clone()));
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(std::future::Future::poll(waiting.as_mut(), &mut context).is_pending());
+    reg.unregister_reply_stream("reply").unwrap();
+    reg.register_peer_stream("reply".into(), peer.clone(), latest)
+        .unwrap();
+
+    release.send(()).unwrap();
+    waiting.await;
+    dispatch_reply(&reg, chunk_seq("reply", 3), peer).await;
+    assert_eq!(latest_probe.wait_done().await, 3);
+}
+
+#[tokio::test]
+async fn peer_reply_registration_rejects_replays_and_resets_on_replacement() {
+    let reg = DataChunkRegistry::new();
+    let peer = ActrId::default();
+    let (callback, _, mut probe) = Harness::new();
+    reg.register_peer_stream("reply".into(), peer.clone(), callback.clone())
+        .unwrap();
+
+    for sequence in [10, 8, 10, 8, 300, 12, 301] {
+        dispatch_reply(&reg, chunk_seq("reply", sequence), peer.clone()).await;
+    }
+    for expected in [10, 8, 300, 301] {
+        assert_eq!(probe.wait_done().await, expected);
+    }
+
+    reg.unregister_reply_stream("reply").unwrap();
+    reg.register_peer_stream("reply".into(), peer.clone(), callback)
+        .unwrap();
+    dispatch_reply(&reg, chunk_seq("reply", 10), peer).await;
+    assert_eq!(probe.wait_done().await, 10);
+}
+
+#[tokio::test]
+async fn failed_reply_callback_can_accept_the_same_sequence_again() {
+    let registry = DataChunkRegistry::new();
+    let peer = ActrId::default();
+    let (attempts_tx, mut attempts_rx) = tokio_mpsc::unbounded_channel();
+    let (callback, _, mut probe) = Harness::new();
+    let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    registry
+        .register_peer_stream(
+            "reply".into(),
+            peer.clone(),
+            Arc::new(move |chunk, sender| {
+                let callback = callback.clone();
+                let attempts_tx = attempts_tx.clone();
+                let failed = failed.clone();
+                Box::pin(async move {
+                    if chunk.sequence == 1 && !failed.swap(true, Ordering::Relaxed) {
+                        attempts_tx.send(chunk.sequence).unwrap();
+                        return Err(ActrError::Unavailable("first delivery failed".into()));
+                    }
+                    callback(chunk, sender).await
+                })
+            }),
+        )
+        .unwrap();
+
+    dispatch_reply(&registry, chunk_seq("reply", 1), peer.clone()).await;
+    assert_eq!(attempts_rx.recv().await, Some(1));
+    for sequence in [1, 1, 2] {
+        dispatch_reply(&registry, chunk_seq("reply", sequence), peer.clone()).await;
+    }
+    assert_eq!(probe.wait_done().await, 1);
+    assert_eq!(probe.wait_done().await, 2);
+}
+
 #[test]
 fn clear_removes_all_streams_and_closes_registry() {
     let reg = DataChunkRegistry::new();

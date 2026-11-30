@@ -2079,7 +2079,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                         front: verified.bytes,
                         metadata: sessionMetadata,
                         trustedFrontKey: verified.trustedKey,
-                        capabilitiesJSON: capabilities
+                        capabilitiesJSON: capabilities,
+                        permissions: manifest.permissions
                     )
                 }
                 if prepareService, let candidateBinding {
@@ -2292,7 +2293,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             )
             return try RealmServiceBinding(
                 profile: profile, verifiedProfileBody: profileData, front: archive,
-                metadata: sessionMetadata, trustedFrontKey: trustedKey, capabilitiesJSON: capabilities
+                metadata: sessionMetadata, trustedFrontKey: trustedKey, capabilitiesJSON: capabilities,
+                permissions: manifest.permissions
             )
         }
         var installed = false

@@ -200,6 +200,27 @@ impl RuntimeContext {
         }
     }
 
+    /// Register an exclusive callback for a Host-owned Service reply stream.
+    pub fn register_peer_stream<F>(
+        &self,
+        stream_id: String,
+        peer: ActrId,
+        callback: F,
+    ) -> ActorResult<()>
+    where
+        F: Fn(DataChunk, ActrId) -> MaybeSendBoxFuture<'static, ActorResult<()>>
+            + MaybeSendSync
+            + 'static,
+    {
+        self.data_chunk_registry
+            .register_peer_stream(stream_id, peer, Arc::new(callback))
+    }
+
+    /// Release a Host-owned reply callback and invalidate its queued frames.
+    pub fn unregister_peer_stream(&self, stream_id: &str) -> ActorResult<()> {
+        self.data_chunk_registry.unregister_reply_stream(stream_id)
+    }
+
     /// Attach a claimed request scope (#390). Called by workload intake
     /// before dispatch so nested guest calls inherit root cancellation and
     /// the absolute deadline.

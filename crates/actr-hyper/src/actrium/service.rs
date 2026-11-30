@@ -611,4 +611,29 @@ impl IncomingGuard for ActriumServiceGuard {
             .map_err(guard_error)?;
         Ok(())
     }
+
+    async fn check_registered_reply_stream(
+        &self,
+        request: IncomingStreamChunk<'_>,
+    ) -> Result<(), IncomingGuardError> {
+        // The registry selected a Host reply callback owned by this sender.
+        // Actrium metadata still uses session policy.
+        if self.front_events.is_some()
+            && !request
+                .metadata()
+                .entries()
+                .iter()
+                .any(|entry| entry.key.starts_with("actrium."))
+        {
+            let context = request
+                .peer_context
+                .as_deref()
+                .ok_or_else(missing_verified_channel)?;
+            verified_channel(context)?;
+            if request.sender == &context.peer_actor_id {
+                return Ok(());
+            }
+        }
+        self.check_stream(request).await
+    }
 }

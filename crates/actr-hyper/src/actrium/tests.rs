@@ -585,6 +585,52 @@ async fn declared_front_event_reaches_listener_without_opening_rpcs() {
 }
 
 #[tokio::test]
+async fn registered_front_reply_does_not_bypass_session_chunk_validation() {
+    struct Listener;
+
+    impl crate::FrontEventListener for Listener {
+        fn on_event(&self, _event: crate::FrontServiceEvent) {}
+    }
+
+    let router = crate::FrontEventRouter::new([], Arc::new(Listener));
+    let sender = service_id();
+    let (_registry, guard) =
+        ActriumServiceRegistry::new(service(), Arc::new(PeerShared::default()));
+    let guard = guard.with_front_events(router);
+    let context = front_context();
+    let mut chunk = actr_protocol::DataChunk {
+        stream_id: "reply".into(),
+        ..Default::default()
+    };
+    guard
+        .check_stream(
+            IncomingStreamChunk::new(&mut chunk, &sender).with_peer_context(Some(context.clone())),
+        )
+        .await
+        .expect_err("the ordinary session path must not grant unsigned replies");
+    guard
+        .check_registered_reply_stream(
+            IncomingStreamChunk::new(&mut chunk, &sender).with_peer_context(Some(context.clone())),
+        )
+        .await
+        .expect("the registered peer may send an unsigned reply");
+
+    for key in [metadata::SESSION_ID, metadata::PROOF, metadata::ROUTE] {
+        chunk.metadata = vec![MetadataEntry {
+            key: key.into(),
+            value: "invalid".into(),
+        }];
+        guard
+            .check_registered_reply_stream(
+                IncomingStreamChunk::new(&mut chunk, &sender)
+                    .with_peer_context(Some(context.clone())),
+            )
+            .await
+            .expect_err("session metadata must be validated even for a known stream ID");
+    }
+}
+
+#[tokio::test]
 async fn tampered_requests_and_responses_are_rejected() {
     let shared = Arc::new(PeerShared::default());
     let (registry, guard) = ActriumServiceRegistry::new(service(), shared.clone());
