@@ -178,9 +178,16 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
         let expiresAt: ContinuousClock.Instant
     }
 
+    private struct TrustedFormSubmission {
+        let actionURL: URL
+        let expiresAt: ContinuousClock.Instant
+    }
+
     private static let linkActivationMessage = "actriumLinkActivation"
+    private static let formSubmissionMessage = "actriumTrustedFormSubmission"
     private static let linkActivationWorld = WKContentWorld.world(name: "ActriumLinkActivation")
     private var trustedLinkActivation: TrustedLinkActivation?
+    private var trustedFormSubmission: TrustedFormSubmission?
 
     /// Callback when navigation finishes with title and URL
     var onNavigationFinished: ((String?, URL?) -> Void)?
@@ -189,8 +196,10 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
     var onURLChanged: ((URL?) -> Void)?
 
     /// Callback when a user-initiated navigation can navigate this tab's main
-    /// frame: a trusted link click, native history navigation, or a form
-    /// submission. Scripted link clicks and automatic redirects do not fire it.
+    /// frame: a trusted link click or a trusted form submission. Scripted
+    /// clicks, scripted or automatic submissions, history traversals (the
+    /// delegate cannot attribute them to a gesture), and automatic redirects
+    /// do not fire it; toolbar Back/Forward cancels via BrowserViewModel.
     var onUserInitiatedMainFrameNavigation: (() -> Void)?
 
     /// Callback when loading state changes
@@ -277,6 +286,37 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
                     window.webkit.messageHandlers.actriumLinkActivation.postMessage(event.isTrusted ? link.href : null);
                 }
             }, true);
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Self.linkActivationWorld))
+
+        // A scripted form.submit() fires no submit event, but requestSubmit()
+        // fires a trusted one (isTrusted only excludes dispatchEvent), so the
+        // submit must also follow a trusted activation of a submit control or
+        // a Return/Space press. Observe all of it in the same isolated world
+        // so page scripts cannot forge the activation or the message.
+        userContentController.add(self, contentWorld: Self.linkActivationWorld, name: Self.formSubmissionMessage)
+        userContentController.addUserScript(WKUserScript(source: """
+            (() => {
+                let activatedAt = 0;
+                const isSubmitControl = node =>
+                    (node instanceof HTMLInputElement && (node.type === "submit" || node.type === "image")) ||
+                    (node instanceof HTMLButtonElement && node.type !== "button" && node.type !== "reset");
+                window.addEventListener("click", event => {
+                    if (event.isTrusted && event.composedPath().some(isSubmitControl)) {
+                        activatedAt = Date.now();
+                    }
+                }, true);
+                window.addEventListener("keydown", event => {
+                    if (event.isTrusted && (event.key === "Enter" || event.key === " ")) {
+                        activatedAt = Date.now();
+                    }
+                }, true);
+                window.addEventListener("submit", event => {
+                    if (!(event.target instanceof HTMLFormElement)) return;
+                    const trusted = event.isTrusted && Date.now() - activatedAt < 1000;
+                    window.webkit.messageHandlers.actriumTrustedFormSubmission.postMessage(
+                        trusted ? (event.target.action || location.href) : null);
+                }, true);
+            })();
             """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Self.linkActivationWorld))
 
         // Inject script to observe theme color
@@ -925,36 +965,44 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
                 onUserInitiatedMainFrameNavigation?()
             } else {
                 switch navigationAction.navigationType {
-                case .backForward:
-                    // WebKit reports a scripted history.back()/forward() with
-                    // the same type as a trackpad swipe, so the type alone is
-                    // not a user gesture. Require native gesture evidence: the
-                    // swipe arrives as a horizontal trackpad scroll stream
-                    // right before the traversal. Toolbar buttons and keyboard
-                    // shortcuts cancel the pending load explicitly in
-                    // BrowserViewModel.goBack()/goForward().
-                    if let scrolledAt = (webView as? DownloadableWebView)?.lastTrackpadScrollAt,
-                       scrolledAt.duration(to: .now) < .seconds(1) {
-                        onUserInitiatedMainFrameNavigation?()
-                    }
                 case .formSubmitted, .formResubmitted:
-                    // A timer-triggered form.submit() produces the same
-                    // navigation type as a real submission, so require
-                    // trusted user activation: a primary mouse press or a
-                    // Return press right before the submission.
-                    if let activatedAt = (webView as? DownloadableWebView)?.lastUserActivationAt,
-                       activatedAt.duration(to: .now) < .seconds(1) {
+                    // Only a submission the page reported as trusted — a
+                    // trusted activation followed by the submit — supersedes
+                    // the pending Realm load. form.submit() fires no submit
+                    // event; requestSubmit() has no trusted activation behind
+                    // it, so neither reaches this branch.
+                    if consumeTrustedFormSubmission(for: navigationAction) {
                         onUserInitiatedMainFrameNavigation?()
                     }
                 default:
-                    // Reload is handled by BrowserViewModel.reloadCurrentTab
-                    // because .reload cannot distinguish the toolbar from
-                    // location.reload().
+                    // History traversals are not supersede evidence: WebKit
+                    // reports scripted history.back() with the same type as a
+                    // trackpad swipe and exposes no confirmed-gesture signal,
+                    // so only the explicit toolbar/keyboard paths
+                    // (BrowserViewModel.goBack()/goForward()) cancel the
+                    // pending load. Reload is handled by
+                    // BrowserViewModel.reloadCurrentTab for the same reason.
                     break
                 }
             }
         }
         decisionHandler(.allow)
+    }
+
+    private func consumeTrustedFormSubmission(for action: WKNavigationAction) -> Bool {
+        guard let submission = trustedFormSubmission else { return false }
+        defer { trustedFormSubmission = nil }
+        guard submission.expiresAt > ContinuousClock.now,
+              let requestURL = action.request.url else { return false }
+        // A GET submission replaces the action's query with the form data,
+        // so match everything up to the query.
+        func base(_ url: URL) -> String {
+            var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            components?.query = nil
+            components?.fragment = nil
+            return components?.url?.absoluteString ?? url.absoluteString
+        }
+        return base(requestURL) == base(submission.actionURL)
     }
 
     private func consumeTrustedLinkActivation(for action: WKNavigationAction) -> Bool {
@@ -1306,43 +1354,13 @@ private class ClosureMenuItem: NSMenuItem {
 /// Custom WKWebView subclass that adds download options to context menu
 class DownloadableWebView: WKWebView {
     var onPrimaryMouseDown: (() -> Void)?
-    /// Most recent horizontal trackpad scroll-stream timestamp. WebKit's
-    /// back/forward swipe is driven by a horizontal scroll stream (a
-    /// non-empty `phase` with dominant x deltas), while ordinary vertical
-    /// scrolling and scripted history traversals produce no such evidence,
-    /// so the navigation delegate can tell a real swipe from both.
-    private(set) var lastTrackpadScrollAt: ContinuousClock.Instant?
-    /// Most recent trusted user activation (a primary mouse press or a
-    /// Return press). A scripted form submission produces no such event, so
-    /// the navigation delegate can tell a real submission from an automatic
-    /// one.
-    private(set) var lastUserActivationAt: ContinuousClock.Instant?
     /// Store the detected element info for context menu
     private var contextMenuImageURL: URL?
     private var contextMenuLinkURL: URL?
 
-    override func scrollWheel(with event: NSEvent) {
-        // Only a horizontal-dominant trackpad scroll stream can drive
-        // WebKit's back/forward swipe; ordinary vertical page scrolling
-        // must not become evidence for a later scripted traversal.
-        if event.phase != [], abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) {
-            lastTrackpadScrollAt = .now
-        }
-        super.scrollWheel(with: event)
-    }
-
     override func mouseDown(with event: NSEvent) {
-        lastUserActivationAt = .now
         onPrimaryMouseDown?()
         super.mouseDown(with: event)
-    }
-
-    override func keyDown(with event: NSEvent) {
-        // kVK_Return / kVK_KeypadEnter — Return in a form field submits it.
-        if event.keyCode == 36 || event.keyCode == 76 {
-            lastUserActivationAt = .now
-        }
-        super.keyDown(with: event)
     }
 
     /// Pre-detect element on right mouse down using synchronous approach
@@ -1842,6 +1860,10 @@ extension WebViewHolder: WKScriptMessageHandler {
                     sourceIsMainFrame: message.frameInfo.isMainFrame,
                     expiresAt: ContinuousClock.now + .seconds(1)
                 )
+            }
+        } else if message.name == Self.formSubmissionMessage {
+            trustedFormSubmission = (message.body as? String).flatMap { URL(string: $0) }.map { url in
+                TrustedFormSubmission(actionURL: url, expiresAt: ContinuousClock.now + .seconds(1))
             }
         } else if message.name == "actriumThemeColor", let colorHex = message.body as? String {
             if colorHex.hasPrefix("#") {

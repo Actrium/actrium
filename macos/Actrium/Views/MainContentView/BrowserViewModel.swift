@@ -969,7 +969,11 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     }
 
     func webTabDidActivateLink(_ tabId: UUID) {
-        guard let tab = tabs.first(where: { $0.id == tabId }), case .web = tab.contentType else { return }
+        // Ownership, not classification: a web tab showing about:blank
+        // classifies as .empty but still owns its webview, and its pending
+        // Realm load must yield to user navigation just the same.
+        guard let tab = tabs.first(where: { $0.id == tabId }),
+              tab.systemTabType == nil, tab.bundleFingerprint == nil else { return }
         localFrontApprovals.removeValue(forKey: tabId)
         deferredRealmLinks.removeValue(forKey: tabId)
         pendingInviteRedeems.removeValue(forKey: tabId)

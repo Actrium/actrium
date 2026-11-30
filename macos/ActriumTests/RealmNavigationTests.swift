@@ -178,37 +178,6 @@ final class RealmNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testTrackpadHistoryGestureSupersedesAPendingRealmLoad() async throws {
-        try await assertNoEnrollment { view in
-            let tabId = try XCTUnwrap(view.currentTabId)
-            let holder = WebViewHolder()
-            // Two distinct URLs so WebKit records a back-forward history entry.
-            for page in ["first", "second"] {
-                let ready = expectation(description: "Page \(page) finished loading")
-                holder.onNavigationFinished = { _, _ in ready.fulfill() }
-                holder.webView.load(URLRequest(url: try XCTUnwrap(URL(string: "about:blank?\(page)"))))
-                await fulfillment(of: [ready], timeout: 5)
-            }
-            holder.onNavigationFinished = nil
-            let navigatedBack = expectation(description: "WebKit allowed the trackpad history navigation")
-            holder.onUserInitiatedMainFrameNavigation = {
-                view.webTabDidActivateLink(tabId)
-                navigatedBack.fulfill()
-            }
-            // A trackpad back swipe reaches the web view as a scroll stream
-            // right before WebKit performs the traversal; inject the evidence.
-            let scroll = try XCTUnwrap(CGEvent(
-                scrollWheelEvent2Source: nil, units: .pixel,
-                wheelCount: 2, wheel1: 0, wheel2: -10, wheel3: 0))
-            scroll.setIntegerValueField(
-                .scrollWheelEventScrollPhase, value: Int64(NSEvent.Phase.changed.rawValue))
-            holder.webView.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: scroll)))
-            holder.goBack()
-            await fulfillment(of: [navigatedBack], timeout: 5)
-        }
-    }
-
-    @MainActor
     func testScriptedHistoryTraversalKeepsAPendingRealmLoad() async throws {
         let documents = try discoveryDocuments(membership: "invite-only")
         let profile = NavigationGate()
@@ -253,7 +222,114 @@ final class RealmNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testScriptedTraversalAfterVerticalScrollingKeepsAPendingRealmLoad() async throws {
+    func testBlankPageToolbarBackSupersedesAPendingRealmLoad() async throws {
+        try await assertNoEnrollment { view in
+            let tabId = try XCTUnwrap(view.currentTabId)
+            // A completed blank navigation classifies the tab as .empty, but
+            // it still owns its webview: toolbar Back calls goBack(), which
+            // cancels the pending load through webTabDidActivateLink.
+            view.updateTabURL(for: tabId, url: try XCTUnwrap(URL(string: "about:blank")))
+            XCTAssertEqual(view.tabs.first { $0.id == tabId }?.contentType, .empty)
+            view.webTabDidActivateLink(tabId)
+        }
+    }
+
+    @MainActor
+    func testUserFormSubmissionSupersedesAPendingRealmLoad() async throws {
+        try await assertNoEnrollment { view in
+            let tabId = try XCTUnwrap(view.currentTabId)
+            let holder = WebViewHolder()
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 240, height: 160),
+                styleMask: .borderless, backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.contentView = holder.webView
+            defer { window.close() }
+            let pageReady = expectation(description: "The form page finished loading")
+            holder.onNavigationFinished = { _, _ in pageReady.fulfill() }
+            holder.webView.loadHTMLString("""
+                <form action="about:blank" method="get">
+                <input type="hidden" name="q" value="user">
+                <input type="submit" style="position:fixed;left:0;top:0;width:240px;height:80px">
+                </form>
+                """, baseURL: nil)
+            await fulfillment(of: [pageReady], timeout: 15)
+            holder.onNavigationFinished = nil
+            let submitted = expectation(description: "WebKit allowed the user form submission")
+            holder.onUserInitiatedMainFrameNavigation = {
+                view.webTabDidActivateLink(tabId)
+                submitted.fulfill()
+            }
+            // Click the submit button with real mouse events so the page
+            // reports a trusted submit. View coordinates put the button,
+            // pinned to the top of the page, near the top of the view.
+            let click = NSPoint(x: 120, y: 120)
+            let timestamp = ProcessInfo.processInfo.systemUptime
+            let mouseDown = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseDown, location: click, modifierFlags: [], timestamp: timestamp,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            ))
+            let mouseUp = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseUp, location: click, modifierFlags: [], timestamp: timestamp,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0
+            ))
+            holder.webView.mouseDown(with: mouseDown)
+            holder.webView.mouseUp(with: mouseUp)
+            await fulfillment(of: [submitted], timeout: 5)
+        }
+    }
+
+    @MainActor
+    func testKeyboardFormSubmissionSupersedesAPendingRealmLoad() async throws {
+        try await assertNoEnrollment { view in
+            let tabId = try XCTUnwrap(view.currentTabId)
+            let holder = WebViewHolder()
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 240, height: 160),
+                styleMask: .borderless, backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.contentView = holder.webView
+            defer { window.close() }
+            let pageReady = expectation(description: "The form page finished loading")
+            holder.onNavigationFinished = { _, _ in pageReady.fulfill() }
+            holder.webView.loadHTMLString("""
+                <form action="about:blank" method="get">
+                <input type="hidden" name="q" value="keyboard">
+                <input type="text" autofocus>
+                </form>
+                """, baseURL: nil)
+            await fulfillment(of: [pageReady], timeout: 15)
+            holder.onNavigationFinished = nil
+            let submitted = expectation(description: "WebKit allowed the keyboard form submission")
+            holder.onUserInitiatedMainFrameNavigation = {
+                view.webTabDidActivateLink(tabId)
+                submitted.fulfill()
+            }
+            // Return in the focused field is a trusted activation and submits
+            // the form implicitly.
+            let timestamp = ProcessInfo.processInfo.systemUptime
+            let keyDown = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: timestamp,
+                windowNumber: window.windowNumber, context: nil,
+                characters: "\r", charactersIgnoringModifiers: "\r",
+                isARepeat: false, keyCode: 36
+            ))
+            let keyUp = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyUp, location: .zero, modifierFlags: [], timestamp: timestamp,
+                windowNumber: window.windowNumber, context: nil,
+                characters: "\r", charactersIgnoringModifiers: "\r",
+                isARepeat: false, keyCode: 36
+            ))
+            holder.webView.keyDown(with: keyDown)
+            holder.webView.keyUp(with: keyUp)
+            await fulfillment(of: [submitted], timeout: 5)
+        }
+    }
+
+    @MainActor
+    func testScriptedRequestSubmitKeepsAPendingRealmLoad() async throws {
         let documents = try discoveryDocuments(membership: "invite-only")
         let profile = NavigationGate()
         defer { profile.release() }
@@ -270,68 +346,58 @@ final class RealmNavigationTests: XCTestCase {
         view.navigateCurrentTab(to: "https://old.example/")
         let tabId = try XCTUnwrap(view.currentTabId)
         let holder = WebViewHolder()
-        for page in ["first", "second"] {
-            let ready = expectation(description: "Page \(page) finished loading")
-            holder.onNavigationFinished = { _, _ in ready.fulfill() }
-            holder.webView.load(URLRequest(url: try XCTUnwrap(URL(string: "about:blank?\(page)"))))
-            await fulfillment(of: [ready], timeout: 5)
-        }
-        let traversedBack = expectation(description: "The scripted traversal went back")
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 240, height: 160),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = holder.webView
+        defer { window.close() }
+        let pageReady = expectation(description: "The form page finished loading")
+        holder.onNavigationFinished = { _, _ in pageReady.fulfill() }
+        // GET submission replaces the action's query with the form data, so
+        // a named field makes the resulting URL predictable.
+        holder.webView.loadHTMLString("""
+            <form action="about:blank" method="get">
+            <input type="text" style="position:fixed;left:0;top:0;width:240px;height:60px">
+            <input type="hidden" name="q" value="scripted">
+            <input type="submit">
+            </form>
+            """, baseURL: nil)
+        await fulfillment(of: [pageReady], timeout: 15)
+        let submitted = expectation(description: "The scripted requestSubmit navigated")
         holder.onNavigationFinished = { _, url in
-            guard url?.absoluteString == "about:blank?first" else { return }
-            traversedBack.fulfill()
+            guard url?.absoluteString == "about:blank?q=scripted" else { return }
+            submitted.fulfill()
         }
         holder.onUserInitiatedMainFrameNavigation = {
-            XCTFail("A scripted traversal after vertical scrolling was reported as a user gesture")
+            XCTFail("A scripted requestSubmit() was reported as a user submission")
             view.webTabDidActivateLink(tabId)
         }
         view.navigateCurrentTab(to: realmURI)
         try await waitUntil { profile.waiting }
 
-        // Ordinary vertical page scrolling is not swipe evidence: a scripted
-        // traversal right after it must still keep the pending Realm load.
-        let scroll = try XCTUnwrap(CGEvent(
-            scrollWheelEvent2Source: nil, units: .pixel,
-            wheelCount: 2, wheel1: -10, wheel2: 0, wheel3: 0))
-        scroll.setIntegerValueField(
-            .scrollWheelEventScrollPhase, value: Int64(NSEvent.Phase.changed.rawValue))
-        holder.webView.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: scroll)))
-
-        _ = try await holder.webView.evaluateJavaScript("history.back(); void 0")
-        await fulfillment(of: [traversedBack], timeout: 5)
+        // Clicking an unrelated field is trusted input, but it activates no
+        // submit control: the scripted requestSubmit() that follows must not
+        // supersede the pending Realm load.
+        let click = NSPoint(x: 120, y: 130)
+        let timestamp = ProcessInfo.processInfo.systemUptime
+        let mouseDown = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: click, modifierFlags: [], timestamp: timestamp,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+        ))
+        let mouseUp = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseUp, location: click, modifierFlags: [], timestamp: timestamp,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0
+        ))
+        holder.webView.mouseDown(with: mouseDown)
+        holder.webView.mouseUp(with: mouseUp)
+        _ = try await holder.webView.evaluateJavaScript("document.querySelector('form').requestSubmit()")
+        await fulfillment(of: [submitted], timeout: 5)
         profile.release()
 
         try await waitUntil { view.pendingRealmInvite(for: tabId) != nil }
         XCTAssertEqual(view.pendingInviteRedeem?.uri, realmURI)
-    }
-
-    @MainActor
-    func testUserFormSubmissionSupersedesAPendingRealmLoad() async throws {
-        try await assertNoEnrollment { view in
-            let tabId = try XCTUnwrap(view.currentTabId)
-            let holder = WebViewHolder()
-            let pageReady = expectation(description: "The form page finished loading")
-            holder.onNavigationFinished = { _, _ in pageReady.fulfill() }
-            holder.webView.loadHTMLString("""
-                <form action="about:blank?submitted" method="get"><input type="submit"></form>
-                """, baseURL: nil)
-            await fulfillment(of: [pageReady], timeout: 5)
-            holder.onNavigationFinished = nil
-            let submitted = expectation(description: "WebKit allowed the user form submission")
-            holder.onUserInitiatedMainFrameNavigation = {
-                view.webTabDidActivateLink(tabId)
-                submitted.fulfill()
-            }
-            // A real submission follows a primary mouse press on the submit
-            // button; inject that activation evidence.
-            let press = try XCTUnwrap(NSEvent.mouseEvent(
-                with: .leftMouseDown, location: .zero, modifierFlags: [],
-                timestamp: 0, windowNumber: 0, context: nil,
-                eventNumber: 0, clickCount: 1, pressure: 1))
-            holder.webView.mouseDown(with: press)
-            _ = try await holder.webView.evaluateJavaScript("document.querySelector('form').submit()")
-            await fulfillment(of: [submitted], timeout: 5)
-        }
     }
 
     @MainActor
