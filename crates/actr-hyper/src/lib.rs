@@ -1868,8 +1868,8 @@ impl Node<Attached> {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Node<Registered> {
-    /// Enforce the verified Front package's route and upload grants on an
-    /// ordinary Service. This does not install an Attach registry or lease.
+    /// Enforce the verified Front package's route grants on an ordinary
+    /// Service. This does not install an Attach registry or lease.
     pub fn with_ordinary_service_authorization(
         self,
         metadata: crate::actrium::FrontSessionMetadata,
