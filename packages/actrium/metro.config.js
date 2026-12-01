@@ -9,6 +9,8 @@ const workspaceNodeModules = path.resolve(workspaceRoot, 'node_modules');
 const projectNodeModules = path.resolve(projectRoot, 'node_modules');
 const keelRoot = path.resolve(workspacePackagesRoot, 'keel');
 const appSdkRoot = path.resolve(workspacePackagesRoot, 'actrium-app-sdk');
+const tslibShimPath = path.resolve(projectRoot, 'src/runtime-host/shims/tslib.js');
+const vegaLoaderShimPath = path.resolve(projectRoot, 'src/runtime-host/shims/vega-loader.js');
 const reactNativeMetroConfigRoot = path.dirname(
   require.resolve('@react-native/metro-config/package.json'),
 );
@@ -57,12 +59,15 @@ const customConfig = {
           filePath: path.join(projectRoot, 'src/runtime-host/guest-svg-renderer.rnsvg.js'),
         };
       }
-      if (platform === 'macos' && (
-        moduleName === 'react-native-svg' || moduleName === 'react-native-svg/lib/commonjs/xml'
-      )) {
+      if (platform === 'macos' && moduleName === 'react-native-svg') {
         // Use one Fabric component registration for both Guest SVG and Supramark.
-        const source = moduleName === 'react-native-svg' ? moduleName : 'react-native-svg/src/xml';
-        return resolveWithDefault({ ...context, originModulePath: __filename }, source, platform);
+        return resolveWithDefault({ ...context, originModulePath: __filename }, moduleName, platform);
+      }
+      if (platform === 'macos' && moduleName === 'react-native-svg/lib/commonjs/xml') {
+        return {
+          type: 'sourceFile',
+          filePath: path.join(projectRoot, 'src/runtime-host/guest-diagram-svg.js'),
+        };
       }
       if (platform === 'macos' && moduleName === './guest-markdown-renderer') {
         return {
@@ -129,11 +134,12 @@ const customConfig = {
         };
       }
 
-      if (moduleName === 'tslib') {
-        return {
-          type: 'sourceFile',
-          filePath: path.resolve(projectRoot, 'src/runtime-host/shims/tslib.js'),
-        };
+      if (moduleName === 'tslib' && context.originModulePath !== tslibShimPath) {
+        return { type: 'sourceFile', filePath: tslibShimPath };
+      }
+      if (platform === 'macos' && moduleName === 'vega-loader' &&
+          context.originModulePath !== vegaLoaderShimPath) {
+        return { type: 'sourceFile', filePath: vegaLoaderShimPath };
       }
 
       return resolveWithDefault(context, moduleName, platform);

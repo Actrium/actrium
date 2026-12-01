@@ -234,6 +234,9 @@ importers:
       '@boomsi/rn-speech-recognition':
         specifier: 3.2.0
         version: 3.2.0(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)
+      '@goaskaway/graphviz-anywhere-rn':
+        specifier: 0.2.1-rc.3
+        version: 0.2.1-rc.3(react-native-macos@0.81.1(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@react-native/metro-config@0.81.5(@babel/core@7.29.7))(@types/react@19.0.0)(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0))(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)
       '@goaskaway/supramark-core':
         specifier: 0.1.0-rc.3
         version: 0.1.0-rc.3
@@ -246,6 +249,9 @@ importers:
       '@goaskaway/supramark-rn-selection':
         specifier: 0.1.0-rc.3
         version: 0.1.0-rc.3(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)
+      '@ungap/structured-clone':
+        specifier: 1.4.0
+        version: 1.4.0
       askit:
         specifier: file:../actrium-app-sdk
         version: link:../actrium-app-sdk
@@ -267,6 +273,12 @@ importers:
       spark-md5:
         specifier: ^3.0.2
         version: 3.0.2
+      tslib:
+        specifier: 2.3.0
+        version: 2.3.0
+      vega-loader:
+        specifier: 4.5.4
+        version: 4.5.4
     devDependencies:
       '@babel/core':
         specifier: ^7.25.2

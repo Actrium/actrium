@@ -22,17 +22,21 @@
   "dependencies": {
     "@babel/runtime": "^7.28.4",
     "@boomsi/rn-speech-recognition": "3.2.0",
+    "@goaskaway/graphviz-anywhere-rn": "0.2.1-rc.3",
     "@goaskaway/supramark-core": "0.1.0-rc.3",
     "@goaskaway/supramark-markdown-native-rn": "0.1.0-rc.3",
     "@goaskaway/supramark-rn": "0.1.0-rc.3",
     "@goaskaway/supramark-rn-selection": "0.1.0-rc.3",
+    "@ungap/structured-clone": "1.4.0",
     "askit": "file:../actrium-app-sdk",
     "keel": "file:../keel",
     "react": "19.0.0",
     "react-native": "0.79.6",
     "react-native-svg": "15.15.3",
     "react-reconciler": "0.31.0",
-    "spark-md5": "^3.0.2"
+    "spark-md5": "^3.0.2",
+    "tslib": "2.3.0",
+    "vega-loader": "4.5.4"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",
