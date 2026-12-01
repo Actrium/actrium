@@ -6,19 +6,22 @@ import { Supramark as SupramarkRenderer } from '@goaskaway/supramark-rn';
 import structuredClone from '@ungap/structured-clone';
 import { InitialScrollContent } from 'keel/host/preset';
 import { DocumentSelectionContext } from './DocumentSelectionSurface';
+import { renderWeatherCard } from './guest-weather-card';
 
 // Vega-Lite requires structuredClone when its module is first loaded.
 globalThis.structuredClone ??= structuredClone;
 
 const config = { features: [{ id: '@supramark/feature-math', enabled: true }] };
 const diagramEngines = new Set(['echarts', 'vega', 'vega-lite', 'chart', 'chartjs', 'dot', 'graphviz']);
+const containerRenderers = { weather: renderWeatherCard };
 
 function displayNodes(node) {
   const children = node.children?.flatMap(displayNodes);
   switch (node.type) {
     case 'link':
-    case 'container':
       return children ?? [];
+    case 'container':
+      return node.name === 'weather' ? [node] : children ?? [];
     case 'image':
       return [{ type: 'text', value: node.alt ?? '' }];
     case 'diagram':
@@ -92,7 +95,8 @@ function MarkdownDocument({ markdown, theme, paddingHorizontal, variant }) {
   // The renderer registers its selection handle on mount, so each literal revision needs a new mount.
   return <InitialScrollContent>
     {document ? <SupramarkRenderer key={literalKey} markdown={document.markdown} ast={document.ast}
-      config={config} theme={theme} selection={selection} styles={styles} /> : null}
+      config={config} theme={theme} selection={selection} styles={styles}
+      containerRenderers={containerRenderers} /> : null}
   </InitialScrollContent>;
 }
 
