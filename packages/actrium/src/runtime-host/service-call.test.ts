@@ -76,7 +76,7 @@ test('keeps the native rejection code and upstream details', async () => {
     code: 'realm_service_call_failed',
     userInfo,
   });
-  const result = await callNativeService({ call: async () => { throw error; } }, 'tab-1', request);
+  const result = await callNativeService({ call: async () => { throw error; } }, 'tab-1', request, 0);
 
   expect(result.success).toBe(false);
   expect(JSON.parse(result.message!)).toMatchObject({
@@ -84,4 +84,27 @@ test('keeps the native rejection code and upstream details', async () => {
     code: 'realm_service_call_failed',
     userInfo,
   });
+});
+
+test('opens an upload on the native bridge and returns its Host ID', async () => {
+  const uploadId = '12345678-1234-1234-1234-123456789abc';
+  const result = await callNativeService({
+    call: async () => { throw new Error('The unpinned call must not run.'); },
+    upload: async (tabId, input) => {
+      expect(tabId).toBe('tab-1');
+      expect(input).toEqual({
+        action: 'open', route: request.route, payloadBase64: request.payloadBase64, timeoutMs: request.timeoutMs, reloadKey: 7,
+      });
+      return { uploadId, payloadBase64: 'AQID' };
+    },
+  }, 'tab-1', { ...request, upload: { action: 'open' } }, 7);
+  expect(result).toEqual({ success: true, uploadId, payloadBase64: 'AQID' });
+});
+
+test('rejects a pinned upload call on the HTTP gateway', async () => {
+  const fetch = spyOn(globalThis, 'fetch');
+  restoreFetch = () => fetch.mockRestore();
+  const result = await callHttpService(url, { ...request, upload: { action: 'open' } });
+  expect(result.success).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();
 });

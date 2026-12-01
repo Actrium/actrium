@@ -18,10 +18,12 @@ export type ServiceCallInput = {
   route: string;
   payloadBase64: string;
   timeoutMs?: number;
+  upload?: { action: 'open' } | { action: 'continue'; uploadId: string };
 };
 
 export type ServiceCallOutput = {
   payloadBase64: string;
+  uploadId?: string;
 };
 
 export type ServiceTellInput = {
@@ -35,6 +37,40 @@ export type ServiceEvent = {
 };
 
 export type ServiceStreamInput = { streamId: string };
+export type ServiceUploadId = { uploadId: string };
+export type ServiceUploadFile = ServiceUploadId & ServiceStreamInput & {
+  chunkSize: number;
+  payloadBase64: string;
+};
+
+function parseUploadId(value: unknown): string {
+  const id = requireString(value, 'Service upload ID');
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) {
+    throw new Error('Invalid Service upload ID.');
+  }
+  return id;
+}
+
+function parseUploadAction(value: unknown): ServiceCallInput['upload'] {
+  if (value === undefined) return undefined;
+  const upload = asObject(value, 'Service call upload');
+  if (upload.action === 'open') return { action: 'open' };
+  if (upload.action === 'continue') return { action: 'continue', uploadId: parseUploadId(upload.uploadId) };
+  throw new Error('Invalid Service upload action.');
+}
+
+function parseUploadFile(value: unknown): ServiceUploadFile {
+  const input = asObject(value, 'Service upload file');
+  const uploadId = parseUploadId(input.uploadId);
+  const { streamId } = parseServiceStreamInput(input);
+  const chunkSize = requireNumber(input.chunkSize, 'Service upload chunk size', { min: 1, max: 65535, integer: true });
+  const payloadBase64 = requireBase64(input.payloadBase64, 'Service upload payload');
+  if (base64DecodedLength(payloadBase64) > FILE_IMPORT_MAX_BYTES) {
+    throw new Error('Invalid Service upload payload size.');
+  }
+  return { uploadId, streamId, chunkSize, payloadBase64 };
+}
+
 type ServiceStreamPayload = ServiceStreamInput & { sequence: string; payloadBase64: string };
 /** macOS receives up to 7 MiB of data per Realm Service reply chunk. */
 export type ServiceStreamChunk = ServiceStreamPayload & { error?: string; errorCode?: string };
@@ -413,7 +449,8 @@ export const contract = defineKeelContract({
                 `service.call input.timeoutMs must be a positive number no greater than ${MAX_SERVICE_TIMEOUT_MS} when present`
               );
             }
-            return { route, payloadBase64, timeoutMs };
+            const upload = parseUploadAction(input.upload);
+            return { route, payloadBase64, timeoutMs, ...(upload === undefined ? {} : { upload }) };
           },
           parseOutput: (value) => {
             const output = asObject(value, 'service.call output');
@@ -422,6 +459,7 @@ export const contract = defineKeelContract({
                 output.payloadBase64,
                 'service.call output.payloadBase64'
               ),
+              ...(output.uploadId === undefined ? {} : { uploadId: parseUploadId(output.uploadId) }),
             };
           },
         },
@@ -456,6 +494,10 @@ export const contract = defineKeelContract({
       }),
     },
     'host:service-stream': {
+      send: rpc<ServiceUploadFile, void>({ schema: { parseInput: parseUploadFile } }),
+      closeUpload: rpc<ServiceUploadId, void>({
+        schema: { parseInput: (value) => ({ uploadId: parseUploadId(asObject(value, 'Service upload').uploadId) }) },
+      }),
       register: rpc<ServiceStreamInput, void>({ schema: { parseInput: parseServiceStreamInput } }),
       unregister: rpc<ServiceStreamInput, void>({ schema: { parseInput: parseServiceStreamInput } }),
       onChunk: subscription<ServiceStreamChunk>({

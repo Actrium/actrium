@@ -416,7 +416,7 @@ final class RendererProcessController {
             return
         }
         do {
-            let data = try JSONEncoder().encode(call)
+            let data = try call.encodedForIPC()
             try controller.connection.sendHostEvent(
                 name: RealmServiceCall.requestEvent,
                 userInfoJSON: String(decoding: data, as: UTF8.self),

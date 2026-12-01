@@ -186,6 +186,7 @@ final class RendererProcessPool: ObservableObject {
     /// released or replaced, so queued Service event subscriptions can never
     /// belong to a replacement renderer.
     private var rendererEpoch: [UUID: Int] = [:]
+    private var uploadScopes: [UUID: RealmServiceUploadScope] = [:]
 
     init(localStorage: RendererLocalStorage) {
         self.localStorage = localStorage
@@ -331,6 +332,7 @@ final class RendererProcessPool: ObservableObject {
         // invalidate late results and cancel the tab's subscriptions without
         // touching any other tab.
         rendererEpoch[tabId, default: 0] &+= 1
+        uploadScopes.removeValue(forKey: tabId)?.invalidate()
         RealmServiceBindings.shared.retireSubscriptions(for: tabId)
         guard let workerId = tabWorkerMap.removeValue(forKey: tabId),
               let worker = workers[workerId] else {
@@ -402,6 +404,9 @@ final class RendererProcessPool: ObservableObject {
             throw RendererProcessPoolError.rendererExited("Tab changed renderer")
         }
         let reloadKey = resolvedConfig["reloadKey"] as? Int ?? 0
+        if uploadScopes[tabId]?.reloadKey != reloadKey {
+            uploadScopes.updateValue(.init(reloadKey: reloadKey), forKey: tabId)?.invalidate()
+        }
         guestMenu.update(tabId: tabId, reloadKey: reloadKey)
         fileImport.update(tabId: tabId, reloadKey: reloadKey)
         fileExport.update(tabId: tabId, reloadKey: reloadKey)
@@ -856,16 +861,27 @@ final class RendererProcessPool: ObservableObject {
                       let request = try? JSONDecoder().decode(RealmServiceCall.self, from: Data(userInfoJSON.utf8)) else {
                     return
                 }
-                Task { [weak self, weak worker] in
+                var uploadScope: RealmServiceUploadScope?
+                if let upload = request.upload {
+                    guard let scope = self.uploadScopes[tabId], scope.reloadKey == upload.reloadKey else { return }
+                    uploadScope = scope
+                }
+                Task { [weak self, weak worker, uploadScope] in
                     let response: RealmServiceReply
                     do {
-                        let payload = try await RealmServiceBindings.shared.call(request, tabId: tabId)
-                        response = RealmServiceReply(id: request.id, payload: payload)
+                        let payload = try await RealmServiceBindings.shared.call(
+                            request, tabId: tabId, uploadScope: uploadScope
+                        )
+                        response = RealmServiceReply(
+                            id: request.id, payload: payload,
+                            uploadId: request.upload?.action == .open ? request.id : nil
+                        )
                     } catch {
                         AppLogger.reactNative.warning("Realm Service call failed: \(error.localizedDescription)")
                         response = RealmServiceReply(id: request.id, failure: RealmServiceFailure(serviceError: error))
                     }
                     guard let self, let worker, self.worker(for: tabId) === worker,
+                          uploadScope?.isCurrent != false,
                           let data = try? JSONEncoder().encode(response) else { return }
                     try? worker.connection.sendHostEvent(
                         name: RealmServiceCall.responseEvent,
@@ -1068,6 +1084,7 @@ final class RendererProcessPool: ObservableObject {
             fileImport.cancel(tabId: tabId)
             fileExport.cancel(tabId: tabId)
             rendererEpoch[tabId, default: 0] &+= 1
+            uploadScopes.removeValue(forKey: tabId)?.invalidate()
             RealmServiceBindings.shared.retireSubscriptions(for: tabId)
             tabWorkerMap.removeValue(forKey: tabId)
             localStorage.remove(tabId)

@@ -89,10 +89,47 @@ final class RealmService: RCTEventEmitter {
             return
         }
         let call = RealmServiceCall(id: UUID(), route: route, payload: payload, timeoutMs: timeoutMs.intValue)
+        performCall(tabId, call: call, resolve: resolve, reject: reject)
+    }
+
+    @objc(upload:request:resolver:rejecter:)
+    func upload(
+        _ tabId: String,
+        request: NSDictionary,
+        resolver resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        let base64 = request["payloadBase64"] as? String ?? ""
+        let maxBytes = 4 * ((GuestFileImportCall.maxBytes + 2) / 3)
+        guard let rawAction = request["action"] as? String,
+              let action = RealmServiceCall.Upload.Action(rawValue: rawAction),
+              let reloadKey = (request["reloadKey"] as? NSNumber)?.intValue, reloadKey >= 0,
+              let timeoutMs = (request["timeoutMs"] as? NSNumber)?.intValue,
+              (1...300_000).contains(timeoutMs), base64.utf8.count <= maxBytes,
+              let payload = Data(base64Encoded: base64) else {
+            reject("invalid_service_upload", "Invalid Service upload arguments.", nil)
+            return
+        }
+        let upload = RealmServiceCall.Upload(
+            action: action, reloadKey: reloadKey, id: (request["uploadId"] as? String).flatMap(UUID.init(uuidString:)),
+            streamId: request["streamId"] as? String, chunkSize: (request["chunkSize"] as? NSNumber)?.intValue
+        )
+        performCall(tabId, call: RealmServiceCall(
+            id: UUID(), route: request["route"] as? String ?? "", payload: payload,
+            timeoutMs: timeoutMs, upload: upload
+        ), resolve: resolve, reject: reject)
+    }
+
+    private func performCall(
+        _ tabId: String, call: RealmServiceCall,
+        resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+    ) {
         DispatchQueue.main.async {
             RendererProcessController.callRealmService(tabId: tabId, call: call) { response in
                 if let payload = response.payload {
-                    resolve(["payloadBase64": payload.base64EncodedString()])
+                    var result = ["payloadBase64": payload.base64EncodedString()]
+                    if let uploadId = response.uploadId { result["uploadId"] = uploadId.uuidString }
+                    resolve(result)
                 } else {
                     let error = response.failure.map { failure in
                         var userInfo: [String: Any] = [

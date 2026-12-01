@@ -41,6 +41,8 @@ export const FRONT_CAPABILITY_SPECS = {
     hostModule: 'host:service',
     hostMethod: 'on',
   },
+  'host:service-stream.send': { module: 'host:service-stream', hostModule: 'host:service-stream', hostMethod: 'send' },
+  'host:service-stream.closeUpload': { module: 'host:service-stream', hostModule: 'host:service-stream', hostMethod: 'closeUpload' },
   'host:service-stream.register': { module: 'host:service-stream', hostModule: 'host:service-stream', hostMethod: 'register' },
   'host:service-stream.unregister': { module: 'host:service-stream', hostModule: 'host:service-stream', hostMethod: 'unregister' },
   'host:service-stream.onChunk': { module: 'host:service-stream', hostModule: 'host:service-stream', hostMethod: 'onChunk' },

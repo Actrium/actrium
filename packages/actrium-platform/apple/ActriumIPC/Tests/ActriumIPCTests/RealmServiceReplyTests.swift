@@ -42,3 +42,20 @@ final class RealmServiceReplyTests: XCTestCase {
         XCTAssertEqual(failure.details?["operationId"], "op-1")
     }
 }
+
+extension RealmServiceReplyTests {
+    func testAnUploadWithWorstCaseBase64FitsTheIPCFrame() throws {
+        let id = UUID()
+        let file = Data(repeating: 0xff, count: GuestFileImportCall.maxBytes)
+        let call = RealmServiceCall(
+            id: UUID(), route: "", payload: file, timeoutMs: 120_000,
+            upload: .init(action: .send, reloadKey: 3, id: id, streamId: "upload", chunkSize: 16_384)
+        )
+        let encoded = try call.encodedForIPC()
+        XCTAssertLessThan(encoded.count, IPCFrameLimits.maxFrameBytes)
+        let decoded = try JSONDecoder().decode(RealmServiceCall.self, from: encoded)
+        XCTAssertEqual(decoded.upload?.id, id)
+        XCTAssertEqual(decoded.upload?.reloadKey, 3)
+        XCTAssertEqual(decoded.payload, file)
+    }
+}

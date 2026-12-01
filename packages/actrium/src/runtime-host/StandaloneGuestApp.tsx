@@ -39,7 +39,7 @@ import { Svg } from './guest-svg-renderer';
 import { DocumentSelectionSurface } from './DocumentSelectionSurface';
 import { CachedImagePreview } from './CachedImagePreview';
 import { verifyRuntimeCapabilityManifestJSON } from './runtime-capability-verify';
-import { callHttpService, callNativeService } from './service-call';
+import { callHttpService, callNativeService, closeNativeServiceUpload, sendNativeServiceUpload } from './service-call';
 import { NativeServiceStreams } from './service-streams';
 import {
   createHttpServiceEventSource,
@@ -320,7 +320,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       // The global echo gateway is legacy-bridge only. New service calls must
       // target the tab's attached Service actor.
       if (!tab.serviceCallUrl) {
-        return callNativeService(NativeModules.RealmService, tab.id, request);
+        return callNativeService(NativeModules.RealmService, tab.id, request, tab.reloadKey ?? 0);
       }
       logToNative(`[StandaloneGuestApp] service call ${request.route}`);
       return callHttpService(tab.serviceCallUrl, request);
@@ -416,6 +416,8 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       callActor: callServiceActor,
       serviceEventSource,
       serviceStreams,
+      sendServiceUpload: (input) => sendNativeServiceUpload(streamBridge, tab.id, tab.reloadKey ?? 0, input),
+      closeServiceUpload: (input) => closeNativeServiceUpload(streamBridge, tab.id, tab.reloadKey ?? 0, input),
       authorizeCapability: (capability) => authorizer.authorize(capability),
       onCapabilityRevoked: (capability, listener) =>
         authorizer.onRevoked(capability, listener),

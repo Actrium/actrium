@@ -291,6 +291,8 @@ describe('capability model data', () => {
     expect(HOST_SUPPORTED_CAPABILITIES).toEqual(new Set([
       'service.call',
       'service.on',
+      'host:service-stream.send',
+      'host:service-stream.closeUpload',
       'host:service-stream.register',
       'host:service-stream.unregister',
       'host:service-stream.onChunk',
