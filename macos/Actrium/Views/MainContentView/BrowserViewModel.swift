@@ -32,7 +32,9 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     var actriumModePublisher: AnyPublisher<ActriumMode, Never> {
         $actriumMode.eraseToAnyPublisher()
     }
-    @Published var tabs: [Tab] = []
+    @Published var tabs: [Tab] = [] {
+        didSet { tabsRevision &+= 1 }
+    }
     @Published var currentTabId: UUID? {
         didSet {
             guard currentTabId != oldValue else { return }
@@ -47,7 +49,15 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     @Published private var leftPanelVisibility: [UUID: Bool] = [:]
 
     // MARK: - Tab Groups
-    @Published var tabGroups: [TabGroup] = []
+    @Published var tabGroups: [TabGroup] = [] {
+        didSet { tabsRevision &+= 1 }
+    }
+
+    /// Bumped whenever `tabs` or `tabGroups` change, so the derived group
+    /// organization can be memoized instead of rebuilt for every Tab (which
+    /// made the tab strip O(n²) once dozens of tabs were open).
+    private var tabsRevision = 0
+    private var organizedGroupsCache: (revision: Int, value: [TabGroupWithTabs])?
 
     // 🔴 Development debugging: Go straight into the action Focus Mode
     @Published var shouldStartInFocusMode: Bool = true
@@ -838,6 +848,10 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     /// Get tabs organized by group while maintaining original tab order
     /// Groups appear at the position of their first member tab
     func tabsOrganizedByGroups() -> [TabGroupWithTabs] {
+        if let cache = organizedGroupsCache, cache.revision == tabsRevision {
+            return cache.value
+        }
+
         var result: [TabGroupWithTabs] = []
         var processedGroupIds: Set<UUID> = []
         var currentUngroupedTabs: [Tab] = []
@@ -871,6 +885,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             result.append(TabGroupWithTabs(group: nil, tabs: currentUngroupedTabs))
         }
 
+        organizedGroupsCache = (revision: tabsRevision, value: result)
         return result
     }
 

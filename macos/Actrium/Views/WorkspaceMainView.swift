@@ -107,6 +107,11 @@ struct WorkspaceMainView: View {
     /// delayed capture cannot read whichever window happens to be key.
     @State private var hostingWindow: NSWindow?
 
+    /// Pending deferred capture for a native tab. Coalesces rapid tab switches
+    /// so only the tab the user settles on is captured, and reuses an existing
+    /// snapshot instead of re-capturing on every switch.
+    @State private var pendingNativeSnapshotTask: Task<Void, Never>?
+
     // 🔑 Drag State (from) TabGridView Raise, Jean. UnifiedReactNativeLayer I can also visit)
     @State private var draggingTabId: UUID?
     @State private var dropTargetTabId: UUID?  // Current drop target It's... tab ID
@@ -682,28 +687,19 @@ struct WorkspaceMainView: View {
                 }
             }
 
-            // Enter Focus Mode: capture the viewport once a native/empty Tab
-            // (e.g. a freshly opened New Tab Start Page) has rendered, so the
-            // next mode transition animates its real content instead of an
-            // empty slot falling back to the gray base layer.
+            // Enter Focus Mode: only schedule a capture for a native/empty Tab
+            // (e.g. a New Tab Start Page) when it has no cached snapshot yet.
+            // Switching between tabs that already have a snapshot must not
+            // touch the main thread, otherwise every switch pays for a full
+            // window re-render. The deferred capture is coalesced, so rapid
+            // switching captures only the tab the user settles on.
             if case .focus(let focusedTabId) = newValue,
                let tab = viewModel.tabs.first(where: { $0.id == focusedTabId }) {
-                var capturesViewportSnapshotOnFocus = false
                 switch tab.contentType {
-                case .native, .empty: capturesViewportSnapshotOnFocus = true
-                case .web, .reactNative: capturesViewportSnapshotOnFocus = false
-                }
-                if capturesViewportSnapshotOnFocus {
-                    let size = CGSize(
-                        width: max(viewportSize.width, 100),
-                        height: max(viewportSize.height, 100)
-                    )
-                    Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 400_000_000) // 0.4s render settle
-                        guard viewModel.actriumMode == .focus(tabId: focusedTabId) else { return }
-                        guard let snapshot = captureViewportSnapshot(viewportSize: size, in: hostingWindow) else { return }
-                        TabSnapshotCacheManager.shared.setSnapshot(snapshot, for: focusedTabId)
-                    }
+                case .native, .empty:
+                    scheduleNativeSnapshotCapture(for: focusedTabId)
+                case .web, .reactNative:
+                    break
                 }
             }
 
@@ -1072,47 +1068,19 @@ struct WorkspaceMainView: View {
 
         fputs("🔴 exitToOverview()\n", stderr)
 
-        // 🔑 Intercept Current Focus Under Mode Tab Content snapshot (large chart)
-        // This is... Focus → Overview Animation Starts
-        // Note:applyBlur=false Ensure that the settings are synchronized and are available immediately from the start of the animation
-        // Native Start Pages render live in overview. Capturing the entire
-        // window for them blocks the main thread during the transition.
-        let focusSnapshot: NSImage?
-        if let tab = viewModel.tabs.first(where: { $0.id == currentTabId }) {
-            switch tab.contentType {
-            case .native, .empty:
-                focusSnapshot = nil
-            case .web, .reactNative:
-                focusSnapshot = captureViewportSnapshot(viewportSize: viewportSize, in: hostingWindow)
-            }
-        } else {
-            focusSnapshot = nil
-        }
-        if let snapshot = focusSnapshot {
-            TabSnapshotCacheManager.shared.setFocusSnapshot(snapshot, for: currentTabId, applyBlur: false)
-
-            // Setup simultaneously Overview Quickshot (Scalp to Card Size)
-            // Count the card size first.
-            let safeViewportSizeForCard = CGSize(
-                width: max(viewportSize.width, 100),
-                height: max(viewportSize.height, 100)
-            )
-            let cardAspectRatio = safeViewportSizeForCard.width / safeViewportSizeForCard.height
-            let gridResultForCard = gridLayout(
-                for: safeViewportSizeForCard,
-                cardAspectRatio: cardAspectRatio,
-                cardCount: filteredTabs.count
-            )
-            let cardSize = CGSize(width: gridResultForCard.cardWidth, height: gridResultForCard.cardHeight)
-            // applyBlur=false Ensure Sync settings
-            TabSnapshotCacheManager.shared.setOverviewSnapshot(snapshot, for: currentTabId, targetSize: cardSize, applyBlur: false)
-        }
-
-        // Fallback: neither a fresh capture nor a cached image exists → the
-        // zoom-out would animate an empty slot over the gray base layer.
-        // Skip the image-based animation and switch directly.
-        guard focusSnapshot != nil
-            || TabSnapshotCacheManager.shared.focusSnapshot(for: currentTabId) != nil else {
+        // 🔑 Focus → Overview zoom-out. Reuse the snapshot cached in
+        // TabSnapshotCacheManager instead of capturing the whole window
+        // synchronously here. `cacheDisplay` blocks the main thread (it
+        // re-renders blurred material layers) exactly when the animation
+        // starts, which is what stalled tab switching. The cache is filled off
+        // the transition hot path instead: native tabs are captured after they
+        // settle (scheduleNativeSnapshotCapture) and web / react-native
+        // snapshots are refreshed once the overview is visible (onChange).
+        //
+        // Fallback: no cached image → the zoom-out would animate an empty slot
+        // over the gray base layer. Skip the image-based animation and switch
+        // directly.
+        guard TabSnapshotCacheManager.shared.focusSnapshot(for: currentTabId) != nil else {
             NSLog("🎬 exitToOverview: no snapshot for tab %@, direct switch (no animation)",
                   String(currentTabId.uuidString.prefix(8)))
             viewModel.actriumMode = .overview
@@ -1164,13 +1132,93 @@ struct WorkspaceMainView: View {
         }
     }
 
+    // MARK: - Deferred Native Snapshots
+
+    /// Reduced pixel budget for deferred native captures. Start Pages are
+    /// static, so a smaller bitmap is enough for the transition while cutting
+    /// the CPU cost of `cacheDisplay` (which re-renders blurred layers).
+    private static let nativeSnapshotMaxLongEdgePixels: CGFloat = 768
+
+    /// Capture a native tab's viewport after it has settled, but only when no
+    /// native snapshot exists yet. Every native tab is the same Start Page, so
+    /// one captured image is shared by all of them — capturing per tab summed
+    /// to tens of seconds of main-thread GPU-less blur once dozens of tabs were
+    /// open. Rapid tab switching cancels the previous pending capture, so only
+    /// the tab the user settles on triggers the (single) capture.
+    private func scheduleNativeSnapshotCapture(
+        for tabId: UUID,
+        delayNanoseconds: UInt64 = 1_500_000_000
+    ) {
+        guard let tab = viewModel.tabs.first(where: { $0.id == tabId }),
+              case .native = tab.contentType else { return }
+        guard TabSnapshotCacheManager.shared.snapshot(for: tabId) == nil else { return }
+
+        if let shared = sharedNativeSnapshot() {
+            applyNativeSnapshot(shared)
+            return
+        }
+
+        pendingNativeSnapshotTask?.cancel()
+        let size = CGSize(
+            width: max(viewportSize.width, 100),
+            height: max(viewportSize.height, 100)
+        )
+        pendingNativeSnapshotTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: delayNanoseconds)
+            guard !Task.isCancelled else { return }
+            guard viewModel.actriumMode == .focus(tabId: tabId) else { return }
+            // Never capture mid-transition: the window is animating and the
+            // extra main-thread work would stutter the animation.
+            guard !modeTransitionController.phase.isTransitioning else { return }
+            if let shared = sharedNativeSnapshot() {
+                applyNativeSnapshot(shared)
+                return
+            }
+            guard let snapshot = captureViewportSnapshot(
+                viewportSize: size,
+                in: hostingWindow,
+                maxLongEdgePixels: Self.nativeSnapshotMaxLongEdgePixels
+            ) else { return }
+            applyNativeSnapshot(snapshot)
+        }
+    }
+
+    /// First cached snapshot among the currently open native tabs. All native
+    /// tabs render the same Start Page, so the images are interchangeable.
+    private func sharedNativeSnapshot() -> NSImage? {
+        for tab in viewModel.tabs {
+            if case .native = tab.contentType,
+               let snapshot = TabSnapshotCacheManager.shared.snapshot(for: tab.id) {
+                return snapshot
+            }
+        }
+        return nil
+    }
+
+    /// Store one native snapshot for every open native tab so later focus and
+    /// overview transitions reuse it instead of capturing again.
+    private func applyNativeSnapshot(_ snapshot: NSImage) {
+        for tab in viewModel.tabs {
+            guard case .native = tab.contentType else { continue }
+            if TabSnapshotCacheManager.shared.snapshot(for: tab.id) == nil {
+                TabSnapshotCacheManager.shared.setSnapshot(snapshot, for: tab.id)
+            }
+        }
+    }
+
     /// Intercept current view snapshots (for transition animation)
     /// Only the view area, excluding the sidebar and the toolbar
     /// Optimization: Direct access to view areas to avoid cutting through the entire window
     /// - Parameter viewportSize: Portage Dimensions
+    /// - Parameter maxLongEdgePixels: When set, the bitmap is rendered at a
+    ///   reduced pixel scale so its longest edge does not exceed this value.
+    ///   `cacheDisplay` re-renders transparent/blurred layers on the CPU, so
+    ///   the cost scales with pixel count; a smaller bitmap keeps the capture
+    ///   affordable while remaining sharp enough for a transition frame.
     private func captureViewportSnapshot(
         viewportSize: CGSize,
-        in window: NSWindow?
+        in window: NSWindow?,
+        maxLongEdgePixels: CGFloat? = nil
     ) -> NSImage? {
         let startTime = CACurrentMediaTime()
 
@@ -1205,24 +1253,48 @@ struct WorkspaceMainView: View {
               toolbarHeight, isFlipped ? 1 : 0,
               captureRect.origin.x, captureRect.origin.y, captureRect.width, captureRect.height)
 
-        // Creates a direct access area bitmap
-        guard let bitmapRep = contentView.bitmapImageRepForCachingDisplay(in: captureRect) else {
+        // Render into a bitmap we control the pixel size of. The bitmap's
+        // `size` stays in points so AppKit scales the view hierarchy into the
+        // (possibly smaller) pixel grid.
+        let backingScale = window.backingScaleFactor
+        var pixelScale = backingScale
+        if let maxLongEdgePixels, maxLongEdgePixels > 0 {
+            let longEdge = max(captureRect.width, captureRect.height) * backingScale
+            if longEdge > maxLongEdgePixels {
+                pixelScale = backingScale * (maxLongEdgePixels / longEdge)
+            }
+        }
+
+        let pixelWidth = max(1, Int((captureRect.width * pixelScale).rounded()))
+        let pixelHeight = max(1, Int((captureRect.height * pixelScale).rounded()))
+        guard let bitmapRep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixelWidth,
+            pixelsHigh: pixelHeight,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
             return nil
         }
+        bitmapRep.size = captureRect.size
 
         let cacheTime = CACurrentMediaTime()
         contentView.cacheDisplay(in: captureRect, to: bitmapRep)
         let captureTime = CACurrentMediaTime()
 
-        // Keep the bitmap at its native dimensions. Redrawing with lockFocus
-        // adds main-thread work and stretches the transition by one point.
         let image = NSImage(size: viewportSize)
         image.addRepresentation(bitmapRep)
 
         let endTime = CACurrentMediaTime()
-        NSLog("📸 captureViewportSnapshot: %.1fms (cache: %.1fms)",
+        NSLog("📸 captureViewportSnapshot: %.1fms (cache: %.1fms), %dx%d px",
               (endTime - startTime) * 1000,
-              (captureTime - cacheTime) * 1000)
+              (captureTime - cacheTime) * 1000,
+              pixelWidth, pixelHeight)
 
         return image
     }
@@ -1392,6 +1464,18 @@ struct WorkspaceMainView: View {
             switch tab.contentType {
             case .native, .empty:
                 TabSnapshotCacheManager.shared.invalidate(tabId: tab.id)
+            case .web, .reactNative:
+                break
+            }
+        }
+        // If the user is currently looking at a native Start Page, capture it
+        // again so the next Focus → Overview animates with a post-invalidation
+        // snapshot instead of falling back to a direct switch.
+        if case .focus(let focusedTabId) = viewModel.actriumMode,
+           let tab = viewModel.tabs.first(where: { $0.id == focusedTabId }) {
+            switch tab.contentType {
+            case .native, .empty:
+                scheduleNativeSnapshotCapture(for: focusedTabId, delayNanoseconds: 300_000_000)
             case .web, .reactNative:
                 break
             }

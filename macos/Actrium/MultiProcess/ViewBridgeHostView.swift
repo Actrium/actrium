@@ -1744,12 +1744,14 @@ final class ViewBridgeHostViewManager {
     // MARK: - Snapshot Management
 
     /// Take a snapshot of the ViewBridge content for Overview mode
-    /// Note: TabSnapshotCacheManager is now managed by WorkspaceMainView.exitToOverview()
+    /// The capture is stored in the local cache and mirrored into
+    /// TabSnapshotCacheManager so the next mode transition animates current
+    /// content instead of falling back to the gray base layer.
     func takeSnapshot(for tabId: UUID) {
         guard let hostView = hostViews[tabId] else { return }
         if let snapshot = hostView.captureSnapshot() {
-            // Legacy: store in local cache only
             snapshots[tabId] = snapshot
+            TabSnapshotCacheManager.shared.setSnapshot(snapshot, for: tabId)
         }
     }
 
