@@ -11,7 +11,6 @@ import type {
   FileImportPickOutput,
   ServiceCallInput,
   ServiceEvent,
-  ServiceStreamSendInput,
   ServiceTellInput,
   SpeechInterimHandler,
   SpeechRecognizeInput,
@@ -49,7 +48,7 @@ export type HostModules = HostModulesImplementation<ActriumContract>;
 /** Methods with a real Host implementation, excluding throwing placeholders. */
 export const HOST_SUPPORTED_METHODS: Readonly<Record<string, ReadonlySet<string>>> = {
   'host:service': new Set(['call', 'on']),
-  'host:service-stream': new Set(['register', 'unregister', 'onChunk', 'send']),
+  'host:service-stream': new Set(['register', 'unregister', 'onChunk']),
   'host:clipboard': new Set(['writeText']),
   'host:tab': new Set(['setTitle']),
   'host:local-storage': new Set(['getItem', 'setItem', 'removeItem', 'replaceItems']),
@@ -97,7 +96,6 @@ export function createHostModules(options: {
   callActor: ActorCall;
   serviceEventSource?: ServiceEventSource;
   serviceStreams?: NativeServiceStreams;
-  sendServiceStreamChunk?: (chunk: ServiceStreamSendInput) => Promise<void>;
   authorizeCapability: (capability: FrontCapability) => Promise<void>;
   onCapabilityRevoked?: (
     capability: FrontCapability,
@@ -245,11 +243,6 @@ export function createHostModules(options: {
       },
     },
     'host:service-stream': {
-      send: async (chunk) => {
-        await options.authorizeCapability('host:service-stream.send');
-        if (!options.sendServiceStreamChunk) throw new Error('The native Service DataStream sender is unavailable.');
-        await options.sendServiceStreamChunk(chunk);
-      },
       register: async ({ streamId }) => {
         await options.authorizeCapability('host:service-stream.register');
         await requireServiceStreams().register(streamId, (revoke) =>

@@ -378,16 +378,3 @@ test('Service DataStream validates the stream ID and preserves the full sequence
   expect(() => streams.onChunk.schema?.parseEvent?.({ ...chunk, sequence: '18446744073709551616' }))
     .toThrow();
 });
-
-test('Service stream sends accept the deployed upload arguments and a bounded optional deadline', () => {
-  const parse = contract.hostModules['host:service-stream'].send.schema!.parseInput!;
-  const chunk = { route: 'actrium.responses.v1.ResponsesService.BeginUpload', streamId: 'upload-1',
-    sequence: '18446744073709551615', payloadBase64: 'YQ==' };
-  expect(parse(chunk)).toEqual(chunk);
-  expect(parse({ ...chunk, timeoutMs: 45_000 })).toEqual({ ...chunk, timeoutMs: 45_000 });
-  expect(() => parse({ ...chunk, sequence: '0' })).toThrow();
-  expect(() => parse({ ...chunk, timeoutMs: 300_001 })).toThrow();
-  expect(() => parse({ ...chunk, payloadBase64: 'Y!=='})).toThrow();
-  const overLimit = 'AAAA'.repeat(Math.floor(7 * 1024 * 1024 / 3)) + 'AAA=';
-  expect(() => parse({ ...chunk, payloadBase64: overLimit })).toThrow();
-});

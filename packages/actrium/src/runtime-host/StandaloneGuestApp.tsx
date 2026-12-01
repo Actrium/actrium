@@ -416,12 +416,6 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       callActor: callServiceActor,
       serviceEventSource,
       serviceStreams,
-      sendServiceStreamChunk: streamBridge?.sendServiceStreamChunk ? async (chunk) => {
-        if (disposed) throw new Error('The Service DataStream sender has ended.');
-        await streamBridge.sendServiceStreamChunk(
-          tab.id, chunk.route, chunk.streamId, chunk.sequence, chunk.payloadBase64, chunk.timeoutMs ?? 30_000
-        );
-      } : undefined,
       authorizeCapability: (capability) => authorizer.authorize(capability),
       onCapabilityRevoked: (capability, listener) =>
         authorizer.onRevoked(capability, listener),

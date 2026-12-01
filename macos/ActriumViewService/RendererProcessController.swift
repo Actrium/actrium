@@ -310,7 +310,6 @@ final class RendererProcessController {
 
     private let arguments: Arguments
     private let connection: IPCHelperConnection
-    private lazy var streamSender = RealmServiceStreamSender(connection: connection)
     private var serviceCalls: [UUID: (RealmServiceReply) -> Void] = [:]
     private lazy var realmDiscovery = RealmDiscoveryClient(connection: connection)
     private lazy var localStorage = GuestLocalStorageClient(connection: connection)
@@ -403,18 +402,6 @@ final class RendererProcessController {
             return
         }
         controller.fileExport.send(call, tabId: tabId, reply: reply)
-    }
-
-    static func sendRealmServiceStream(
-        tabId: String, request: RealmServiceStreamSend, reply: @escaping (RealmServiceReply) -> Void
-    ) {
-        guard let controller = RendererProcessLifetime.shared.controller, controller.surfaces[tabId] != nil else {
-            reply(RealmServiceReply(id: request.id, failure: RealmServiceFailure(
-                code: "realm_tab_unavailable", message: "The Realm tab is unavailable."
-            )))
-            return
-        }
-        controller.streamSender.send(request, tabId: tabId, reply: reply)
     }
 
     static func callRealmService(
@@ -610,10 +597,6 @@ final class RendererProcessController {
                 DispatchQueue.main.async {
                     self.surfaces[tabId]?.setKeyboardFocus(focused)
                 }
-                return
-            }
-            if name == RealmServiceStreamSend.responseEvent {
-                streamSender.receive(json: json, tabId: tabId)
                 return
             }
             if name == RealmServiceCall.responseEvent {
@@ -932,7 +915,6 @@ final class RendererProcessController {
     }
 
     private func destroyTab(_ tabId: String) {
-        streamSender.close(tabId: tabId)
         cancelFileImport(tabId)
         fileExport.close(tabId: tabId)
         cancelGuestMenu(tabId)
