@@ -186,6 +186,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
     /// History view model reference for recording ACTR app visits
     weak var historyVM: HistoryViewModel?
+    private let historyVisitRecorder: ((Tab) -> Void)?
     private lazy var appRepository = AppRepository()
     private let saveBrowserSession: ([Tab], UUID?) -> Void
     private let chooseLocalFrontFile: (NSOpenPanel) -> URL?
@@ -215,11 +216,13 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         inviteMembershipExchange: RealmJoinService.InviteExchange? = nil,
         confirmRealmMembership: (@MainActor (RealmJoinService.VerifiedProfile) async throws -> Bool)? = nil,
         downloadRealmArchive: (@MainActor (URL) async throws -> URL)? = nil,
+        historyVisitRecorder: ((Tab) -> Void)? = nil,
         saveBrowserSession: @escaping ([Tab], UUID?) -> Void = { tabs, currentTabId in
             BrowserDataRepository.shared.saveSession(tabs: tabs, currentTabId: currentTabId)
         }
     ) {
         self.chooseLocalFrontFile = chooseLocalFrontFile
+        self.historyVisitRecorder = historyVisitRecorder
         self.realmPreferences = realmPreferences
         self.realmTrustDirectory = realmTrustDirectory
         self.guestStorageDatabase = guestStorageDatabase
@@ -583,7 +586,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
               realmRefreshes[id] == nil, pendingInviteRedeem == nil,
               let index = tabs.firstIndex(where: { $0.id == id }),
               let address = tabs[index].url else { return }
-        handleResolvedRealmLink(link, input: address.absoluteString, tabIndex: index)
+        handleResolvedRealmLink(link, input: address.absoluteString, tabIndex: index, recordRealmVisit: false)
     }
 
     /// Remove a tab by ID (used for cross-window drag source cleanup)
@@ -1022,7 +1025,9 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     /// - If the input is http/https URL, as Web Load
     /// - Load if input is a local file path ACTR Apply
     /// - Otherwise, as app id Process
-    func navigateCurrentTab(to input: String, fromAddressBar: Bool = false) {
+    func navigateCurrentTab(
+        to input: String, fromAddressBar: Bool = false, recordRealmVisit: Bool = true
+    ) {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         let isStandaloneInvite = trimmed.hasPrefix("ri_")
         let isRealmAddress = trimmed.lowercased().hasPrefix("actr://")
@@ -1050,14 +1055,14 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         if isStandaloneInvite {
             do {
                 let address = try RealmJoinService.address(forInvite: trimmed)
-                openRealmAddress(address, tabIndex: index, inviteText: trimmed)
+                openRealmAddress(address, tabIndex: index, inviteText: trimmed, recordRealmVisit: recordRealmVisit)
             } catch {
                 presentRealmLinkError(error)
             }
             return
         }
         if isRealmAddress {
-            openRealmAddress(trimmed, tabIndex: index)
+            openRealmAddress(trimmed, tabIndex: index, recordRealmVisit: recordRealmVisit)
             return
         }
 
@@ -1270,7 +1275,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
               pendingInviteRedeems[pending.tabId]?.id == pending.id,
               let index = tabs.firstIndex(where: pending.matches) else { return }
         cancelInviteRedeem(pending)
-        openRealmAddress(pending.uri, tabIndex: index, inviteText: trimmedCode)
+        openRealmAddress(pending.uri, tabIndex: index, inviteText: trimmedCode, recordRealmVisit: true)
     }
 
     private func redeemQueuedInvite(
@@ -1344,7 +1349,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         logger.notice(
             "🔁 [InstanceCreation] URI replace: \(oldURL) → \(instanceURL.absoluteString), actorId=\(handle.actorId)"
         )
-        historyVM?.recordVisit(tab: tabs[index])
+        recordVisit(tabs[index])
         objectWillChange.send()
         persistBrowserPageSession()
     }
@@ -1516,14 +1521,16 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             persistBrowserPageSession()
 
             // Record History visit for ACTR app
-            historyVM?.recordVisit(tab: tabs[tabIndex])
+            recordVisit(tabs[tabIndex])
 
         } catch {
             logger.error("❌ [loadActrPackageIntoCurrentTab] Loading failed: \(error.localizedDescription)")
         }
     }
 
-    private func openRealmAddress(_ input: String, tabIndex: Int, inviteText: String? = nil) {
+    private func openRealmAddress(
+        _ input: String, tabIndex: Int, inviteText: String? = nil, recordRealmVisit: Bool
+    ) {
         do {
             guard let linkAddress = ActrLinkInvite.strippingInviteArgs(from: input) else {
                 throw RealmServiceError(message: "The Realm address is invalid.")
@@ -1536,7 +1543,9 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             }
             let invite = info.isLocal ? nil : (inviteText.map(RealmJoinService.Invite.explicit)
                 ?? ActrLinkInvite.invite(from: input).map(RealmJoinService.Invite.sharedLink))
-            handleResolvedRealmLink(info, input: linkAddress, tabIndex: tabIndex, invite: invite)
+            handleResolvedRealmLink(
+                info, input: linkAddress, tabIndex: tabIndex, invite: invite, recordRealmVisit: recordRealmVisit
+            )
         } catch {
             logger.warning("⚠️ [navigateCurrentTab] actr:// input rejected: \(error)")
             presentRealmLinkError(error)
@@ -1553,7 +1562,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         _ info: ActrUriInfo,
         input linkAddress: String,
         tabIndex: Int,
-        invite: RealmJoinService.Invite? = nil
+        invite: RealmJoinService.Invite? = nil,
+        recordRealmVisit: Bool
     ) {
         // The core parser guarantees a RealmId for every resolved link.
         guard let realmId = info.realmId else { return }
@@ -1570,11 +1580,12 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         if info.isLocal {
             if let existing = tabs.first(where: { $0.url?.absoluteString == linkAddress }) {
                 switchToTab(id: existing.id)
+                recordVisit(existing, when: recordRealmVisit)
                 return
             }
             guard let address = URL(string: linkAddress) else { return }
             if serviceInstanceStore.resolveActorId(byAddressLabel: realmId) != nil {
-                restoreInstanceTab(address: address, title: realmDisplay, isActiveTab: true)
+                restoreInstanceTab(address: address, title: realmDisplay, isActiveTab: true, recordRealmVisit: recordRealmVisit)
             } else {
                 logger.error("❌ [navigateCurrentTab] local instance not found for \(realmDisplay)")
                 actrUriNotice = ActrUriNotice(
@@ -1593,7 +1604,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         cancelRealmRefresh(tab.id)
         discoverAuthority(
             url: url, domain: info.domain, realmId: realmId, address: address,
-            title: realmDisplay, replacing: tab, invite: invite
+            title: realmDisplay, replacing: tab, invite: invite, recordRealmVisit: recordRealmVisit
         )
     }
 
@@ -1681,7 +1692,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         address: URL,
         title: String,
         replacing tab: Tab,
-        invite: RealmJoinService.Invite? = nil
+        invite: RealmJoinService.Invite? = nil,
+        recordRealmVisit: Bool
     ) {
         let replacingTabId = tab.id
         // A restored or transferred deferred tab carries a user-visible title
@@ -1964,6 +1976,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     loadedRealmFronts[replacingTabId] = loadedFront
                     if let index = tabIndex() { tabs[index].realmProfileSigner = (realmName, accepted.signingKeyId) }
                     try saveRealmTrust(profileBody, .installedProfile, name: installedProfileName)
+                    if let index = tabIndex() { recordVisit(tabs[index], when: recordRealmVisit) }
                     return
                 case .loadAvailable(let needsPreparation):
                     prepareService = needsPreparation
@@ -1984,6 +1997,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                         loadedRealmFronts[installedTabId] = loadedFront
                         if let index = tabs.firstIndex(where: { $0.id == installedTabId }) {
                             tabs[index].title = deferredTitle ?? instanceTitle
+                            recordVisit(tabs[index], when: recordRealmVisit)
                             persistBrowserPageSession()
                         }
                         let installedName = "\(realmName)/\(installedTabId.uuidString)"
@@ -2131,6 +2145,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     if let index = tabs.firstIndex(where: { $0.id == replacingTabId }) {
                         tabs[index].realmProfileSigner = (realmName, accepted.signingKeyId)
                         tabs[index].title = deferredTitle ?? instanceTitle
+                        recordVisit(tabs[index], when: recordRealmVisit)
                     }
                     do {
                         try saveRealmTrust(profileBody, .installedProfile, name: installedProfileName)
@@ -2693,9 +2708,9 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                uri: sourceURL.absoluteString, installationId: InstallationIdProvider.getOrCreate()
            ), !info.isLocal {
             if localFrontApprovals[id] != nil {
-                handleResolvedRealmLink(info, input: sourceURL.absoluteString, tabIndex: index)
+                handleResolvedRealmLink(info, input: sourceURL.absoluteString, tabIndex: index, recordRealmVisit: false)
             } else {
-                navigateCurrentTab(to: sourceURL.absoluteString)
+                navigateCurrentTab(to: sourceURL.absoluteString, recordRealmVisit: false)
             }
             return
         }
@@ -2968,9 +2983,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     leftPanelDefaultVisible: manifestInfo.leftPanelDefaultVisible,
                     rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible,
                     themeColor: manifestInfo.themeColor,
-                    // Archive imports: history records only the final instance
-                    // address after creation (04 §4, 15-B B6).
-                    recordHistoryVisit: isDirectory.boolValue,
+                    // Realm navigation and instance creation record the final address.
+                    recordHistoryVisit: realmAddress == nil && isDirectory.boolValue,
                     replacingTabId: replacingTabId,
                     realmAddress: realmAddress,
                     verifiedAppName: manifestInfo.name
@@ -3008,6 +3022,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     leftPanelDefaultVisible: manifestInfo.leftPanelDefaultVisible,
                     rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible,
                     themeColor: manifestInfo.themeColor,
+                    recordHistoryVisit: realmAddress == nil,
                     replacingTabId: replacingTabId,
                     realmAddress: realmAddress,
                     verifiedAppName: manifestInfo.name
@@ -3028,6 +3043,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     permissions: manifestInfo.permissions,
                     capabilityManifestJSON: manifestInfo.capabilityManifestJSON,
                     themeColor: manifestInfo.themeColor,
+                    recordHistoryVisit: realmAddress == nil,
                     replacingTabId: replacingTabId,
                     realmAddress: realmAddress,
                     verifiedAppName: manifestInfo.name
@@ -3266,7 +3282,9 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
     /// Recovers one actr:// instance tab: serviceRecover (same ActorId) →
     /// re-render from the digest cache → restore the instance address.
-    private func restoreInstanceTab(address: URL, title: String, isActiveTab: Bool) {
+    private func restoreInstanceTab(
+        address: URL, title: String, isActiveTab: Bool, recordRealmVisit: Bool = false
+    ) {
         // `URL.pathComponents` starts with "/" for a hierarchical URL, so the
         // address label is the last path component (04 §2).
         let label = address.lastPathComponent
@@ -3289,15 +3307,16 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     logger.error("❌ [RestoreSession] package cache miss (digest \(handle.packageDigest.prefix(12))…)")
                     return
                 }
+                // Keep the instance address in history when recovering from an actro:// archive.
                 guard let tab = self.importACTRPackage(
                     from: archiveURL,
                     knownDigest: handle.packageDigest,
-                    presentInstanceCreation: false
+                    presentInstanceCreation: false,
+                    realmAddress: address
                 ) else { return }
-                // Restore the instance address (not the actro:// package address).
                 if let index = self.tabs.firstIndex(where: { $0.id == tab.id }) {
-                    self.tabs[index].url = address
                     self.tabs[index].title = title
+                    self.recordVisit(self.tabs[index], when: recordRealmVisit)
                 }
                 if isActiveTab {
                     self.currentTabId = tab.id
@@ -3544,7 +3563,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
             logger.notice(" Loaded .actr (replaced tab): \(title)")
             if recordHistoryVisit {
-                historyVM?.recordVisit(tab: tabs[index])
+                recordVisit(tabs[index])
             }
             objectWillChange.send()
             persistBrowserPageSession()
@@ -3595,15 +3614,22 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             }
         }
 
-        // Record History visit for ACTR app. Package-archive imports pass
-        // false here: after instance creation the URI is replaced with the
-        // instance address and only that final address is recorded (04 §4,
-        // 15-B B6) — history keeps only the final address.
+        // Realm opens and instance creation record their final addresses
+        // after navigation succeeds.
         if recordHistoryVisit {
-            historyVM?.recordVisit(tab: newTab)
+            recordVisit(newTab)
         }
         persistBrowserPageSession()
         return newTab
+    }
+
+    private func recordVisit(_ tab: Tab, when shouldRecord: Bool = true) {
+        guard shouldRecord else { return }
+        if let historyVisitRecorder {
+            historyVisitRecorder(tab)
+        } else {
+            historyVM?.recordVisit(tab: tab)
+        }
     }
 
     private func readPackageManifest(
