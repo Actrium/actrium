@@ -376,6 +376,16 @@ final class RendererProcessPool: ObservableObject {
     /// Intentional drops (no ready worker, invalid size) and hard send
     /// failures (dead connection — crash recovery owns those) report true.
     ///
+    /// Sends a viewport update without waiting for the renderer's ack. The
+    /// frame uses the `.hostUpdate(.viewport)` write policy, whose backlog
+    /// coalesces same-tab updates (the newest replaces any queued older frame)
+    /// and never retires the connection when full — it throws `sendQueueFull`
+    /// so the caller can retain the size and retry. The 33ms view-side throttle
+    /// therefore sets the cadence, and the renderer's `ViewportApplied` stays
+    /// purely informational. Gating sends on that ack instead would tie the
+    /// send rate to the renderer's layout round-trip, so a busy renderer would
+    /// stall the focused tab's resize until the drag stopped.
+    ///
     /// `onWriteTimeout` fires on the main actor when an accepted frame later
     /// times out before its first byte: the connection survives that failure,
     /// so without the callback the caller would believe the size was sent.
@@ -946,6 +956,8 @@ final class RendererProcessPool: ObservableObject {
 
         worker.connection.onViewportApplied = { tabIdString, requestId, width, height in
             guard let tabId = UUID(uuidString: tabIdString) else { return }
+            // Sends are not gated on this ack (the `.hostUpdate` backlog
+            // already coalesces per-tab frames), so it only feeds observers.
             NotificationCenter.default.post(
                 name: .rendererViewportApplied,
                 object: nil,

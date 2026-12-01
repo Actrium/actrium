@@ -1164,7 +1164,12 @@ final class ServiceReactNativeHost {
             }
 
             setAppProperties(properties, on: entry.rootView)
-            emitPropsUpdate(for: entry)
+            // Only an actual mode flip needs to reach JS: a pure size change
+            // flows through onLayout, and broadcasting per applied viewport
+            // woke every SystemAppRouter in the shared renderer twice.
+            if overviewChanged {
+                emitPropsUpdate(for: entry)
+            }
             ipcLog("📱 Updated RN props: tab=\(String(tabId.prefix(8))) isOverviewMode=\(isOverviewMode ?? false) size=\(Int(size.width))x\(Int(size.height))")
 
             // Update first viewController It's... preferredContentSize
@@ -1201,9 +1206,6 @@ final class ServiceReactNativeHost {
 
             // 🔑 Announcements RN Layout system size change (send) didUpdateDimensions Events)
             ServiceReactNativeHost.shared.updateDimensionsForEntry(entry)
-
-            // 🔑 Pass. DeviceEventEmitter Send props Update Event (Present)appProperties - I don't think it's reliable.
-            ServiceReactNativeHost.shared.emitPropsUpdate(for: entry)
 
             // Announcements Host Resize update complete.
             postSizeApplied(tabId: tabId, size: size, requestId: requestId)
@@ -1600,14 +1602,25 @@ final class ServiceReactNativeHost {
         emitDeviceEvent("didUpdateDimensions", body: dimensions)
     }
 
-    /// Pass. DeviceEventEmitter Send props Update Event
+    /// Emit a tab-scoped props update over DeviceEventEmitter. Every
+    /// SystemAppRouter in a shared renderer receives every event, so the
+    /// payload carries only the fields subscribers consume (the panel and
+    /// overview flags — size flows through onLayout) plus the tab id for
+    /// filtering. Broadcasting the full props serialized the entire guest
+    /// script per listener per size change.
     func emitPropsUpdate(for entry: TabViewControllerEntry) {
         let props = entry.currentProperties
-        let tabId = props["tab"].flatMap { ($0 as? [String: Any])?["id"] as? String } ?? "unknown"
+        let tabId = props["tab"].flatMap { ($0 as? [String: Any])?["id"] as? String } ?? ""
         let isOverviewMode = props["isOverviewMode"] as? Bool ?? false
 
         ipcLog("📤 emitPropsUpdate: tab=\(String(tabId.prefix(8))) isOverviewMode=\(isOverviewMode)")
-        emitDeviceEvent("onPropsUpdate", body: props)
+        let body: [String: Any] = [
+            "tabId": tabId,
+            "isOverviewMode": isOverviewMode,
+            "isLeftPanelVisible": props["isLeftPanelVisible"] as? Bool ?? true,
+            "isRightPanelVisible": props["isRightPanelVisible"] as? Bool ?? false,
+        ]
+        emitDeviceEvent("onPropsUpdate", body: body)
     }
 }
 

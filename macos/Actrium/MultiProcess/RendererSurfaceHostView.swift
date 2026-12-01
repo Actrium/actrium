@@ -108,6 +108,14 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     private var pendingViewportSize: CGSize?
     private var viewportThrottleTimer: Timer?
     private var viewportDebounceTimer: Timer?
+    /// Last time a focused-tab viewport was actually handed to the pool. The
+    /// throttle is driven by this timestamp rather than by the timer: AppKit
+    /// tracks a live window resize in event-tracking mode, where a run-loop
+    /// timer (even one registered in `.common` modes) does not fire, so a
+    /// timer-gated window would swallow every intermediate frame and only
+    /// flush on mouse-up. Checking elapsed time on each geometry callback
+    /// keeps the ~30fps cadence throughout the drag.
+    private var lastViewportSendTime: Date = .distantPast
     private var recoveryAttempt = 0
     private var accessibilityObserver: NSObjectProtocol?
     private var caretObserver: NSObjectProtocol?
@@ -374,19 +382,20 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         guard size != lastSentSize, tabId != nil else { return }
         lastSentSize = size
         if isFocusedTab {
-            // Leading send: the first change of a burst goes out immediately so
-            // the resize feels instant. The throttle timer marks the open
-            // window: while it runs, further changes only update
-            // `pendingViewportSize` (the newest wins), and the timer's
-            // trailing flush delivers the latest size at the end of the
-            // window. Gating on the timer — not on the pending slot — is what
-            // makes the window hold: the flush clears the pending slot, so a
-            // pending==nil test would treat every drag frame as a new burst
-            // and send one viewport per frame.
-            if viewportThrottleTimer == nil {
+            // Timestamp throttle: send immediately whenever at least
+            // `viewportThrottleInterval` has elapsed since the last send, so
+            // the first change of a burst goes out at once and subsequent
+            // frames keep a ~30fps cadence. Intermediate changes inside the
+            // interval only update `pendingViewportSize` (newest wins); the
+            // throttle timer's trailing flush delivers the final size at
+            // mouse-up. The cadence must NOT be gated on the timer: during a
+            // live resize the timer does not fire, so a timer-gated window
+            // would swallow every intermediate frame.
+            if Date().timeIntervalSince(lastViewportSendTime) >= Self.viewportThrottleInterval {
                 // A size sent now supersedes anything still queued (e.g. a
                 // background debounce that has not fired yet).
                 pendingViewportSize = nil
+                lastViewportSendTime = Date()
                 sendViewport(size: size)
             } else {
                 pendingViewportSize = size
@@ -436,11 +445,10 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         viewportDebounceTimer = nil
         guard let size = pendingViewportSize, tabId != nil else { return }
         pendingViewportSize = nil
+        lastViewportSendTime = Date()
         sendViewport(size: size)
-        // Keep the cadence after a trailing send: without a fresh window the
-        // next geometry update could send immediately on top of this one.
-        // Focused tabs only — a background tab's next send belongs to its
-        // debounce timer, not to a throttle window.
+        // Re-arm the trailing timer so a final size queued just after this
+        // flush still gets delivered once the burst settles.
         if isFocusedTab {
             scheduleThrottleTimer()
         }
