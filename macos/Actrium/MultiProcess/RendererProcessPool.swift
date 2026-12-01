@@ -375,11 +375,16 @@ final class RendererProcessPool: ObservableObject {
     /// (`sendQueueFull`) and the caller should retain the size and retry.
     /// Intentional drops (no ready worker, invalid size) and hard send
     /// failures (dead connection — crash recovery owns those) report true.
+    ///
+    /// `onWriteTimeout` fires on the main actor when an accepted frame later
+    /// times out before its first byte: the connection survives that failure,
+    /// so without the callback the caller would believe the size was sent.
     @discardableResult
     func updateViewport(
         tabId: UUID,
         size: CGSize,
-        isOverviewMode: Bool
+        isOverviewMode: Bool,
+        onWriteTimeout: (() -> Void)? = nil
     ) -> Bool {
         guard let worker = worker(for: tabId), worker.isReady,
               size.width > 0, size.height > 0 else {
@@ -394,9 +399,15 @@ final class RendererProcessPool: ObservableObject {
                 height: size.height,
                 requestId: requestId,
                 isOverviewMode: isOverviewMode
-            )
+            ) { error in
+                // Only a pre-write timeout leaves the connection usable and
+                // the frame undelivered; other errors either delivered the
+                // frame or retired the connection (crash recovery owns that).
+                guard let error, case ActriumIPC.IPCError.writeTimedOut = error else { return }
+                DispatchQueue.main.async { onWriteTimeout?() }
+            }
             return true
-        } catch IPCError.sendQueueFull {
+        } catch ActriumIPC.IPCError.sendQueueFull {
             return false
         } catch {
             return true

@@ -1421,11 +1421,28 @@ final class ViewBridgeCoordinator {
         }
 
         if rendererHostView != nil {
-            RendererProcessPool.shared.updateViewport(
+            let sent = RendererProcessPool.shared.updateViewport(
                 tabId: tabId,
                 size: size,
                 isOverviewMode: isOverviewMode
-            )
+            ) { [weak self] in
+                // The frame was accepted but its write timed out before the
+                // first byte; the connection survived. Retry through the
+                // throttle when this size is still the newest request.
+                guard let self, self.lastSentContainerSize == size,
+                      self.pendingSize == nil else { return }
+                self.lastSentContainerSize = nil
+                self.pendingSize = size
+                self.scheduleThrottledUpdate()
+            }
+            if !sent, lastSentContainerSize == size, pendingSize == nil {
+                // Admission refused by IPC backpressure: keep the size and
+                // retry through the throttle instead of losing it to the
+                // dedupe latch above.
+                lastSentContainerSize = nil
+                pendingSize = size
+                scheduleThrottledUpdate()
+            }
             return
         }
 

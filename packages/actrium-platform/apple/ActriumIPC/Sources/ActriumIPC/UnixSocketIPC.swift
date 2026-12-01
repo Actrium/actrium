@@ -55,7 +55,9 @@ enum IPCSocketPath {
 /// The descriptor stays open until all in-flight I/O releases this object.
 /// Only `stopped` is mutable, protected by `stateLock`; complete writes are
 /// serialized by `sendLock`. Shutdown wakes I/O without recycling its descriptor.
-private final class IPCSocket: @unchecked Sendable {
+/// Internal rather than private so package tests can drive write-timeout
+/// recovery against a paused raw reader.
+final class IPCSocket: @unchecked Sendable {
     let descriptor: Int32
     let identity = UUID()
     let writeBacklog = IPCWriteBacklog()
@@ -277,9 +279,17 @@ final class IPCServer {
         if let socketPath { IPCSocketPath.cleanup(socketPath) }
     }
 
-    nonisolated func send(_ data: Data, policy: IPCWritePolicy = .required) throws {
+    /// `completion` receives the asynchronous write outcome (nil on success).
+    /// Admission errors still throw synchronously; a frame that is accepted
+    /// and later fails to write — e.g. `writeTimedOut` before its first byte
+    /// on a non-required policy, where the connection survives — is only
+    /// observable through `completion`.
+    nonisolated func send(
+        _ data: Data, policy: IPCWritePolicy = .required,
+        completion: (@Sendable (Error?) -> Void)? = nil
+    ) throws {
         guard data.count < IPCFrameLimits.maxFrameBytes else { throw IPCError.frameTooLarge }
-        try enqueueSend(bytes: data.count + MemoryLayout<UInt32>.size, policy: policy, { data }) { _ in }
+        try enqueueSend(bytes: data.count + MemoryLayout<UInt32>.size, policy: policy, { data }, completion: completion ?? { _ in })
     }
 
     func streamWriteDeadline() -> DispatchTime { .now() + writeTimeout }

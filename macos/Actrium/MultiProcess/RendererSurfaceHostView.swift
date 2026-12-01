@@ -391,26 +391,14 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
             } else {
                 pendingViewportSize = size
             }
-            if viewportThrottleTimer == nil {
-                viewportThrottleTimer = Timer.scheduledTimer(
-                    withTimeInterval: Self.viewportThrottleInterval,
-                    repeats: false
-                ) { [weak self] _ in
-                    self?.flushPendingViewport()
-                }
-            }
+            scheduleThrottleTimer()
         } else {
             // Background tabs: coalesce the whole burst. The trailing timer
             // fires once the size stops changing, so the tab always ends at
             // the final size without paying a guest layout per animation frame.
             pendingViewportSize = size
             viewportDebounceTimer?.invalidate()
-            viewportDebounceTimer = Timer.scheduledTimer(
-                withTimeInterval: Self.viewportDebounceInterval,
-                repeats: false
-            ) { [weak self] _ in
-                self?.flushPendingViewport()
-            }
+            viewportDebounceTimer = makeViewportTimer(interval: Self.viewportDebounceInterval)
         }
     }
 
@@ -423,6 +411,24 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     /// applying the coalesced size.
     private static let viewportDebounceInterval: TimeInterval = 0.25
 
+    /// Arms the throttle window unless one is already open.
+    private func scheduleThrottleTimer() {
+        guard viewportThrottleTimer == nil else { return }
+        viewportThrottleTimer = makeViewportTimer(interval: Self.viewportThrottleInterval)
+    }
+
+    /// Viewport timers must run in `.common` modes: AppKit tracks a live
+    /// window resize in event-tracking mode, where a default-mode timer
+    /// never fires — the throttle window would only close at mouse-up and
+    /// the focused tab would freeze for the whole drag.
+    private func makeViewportTimer(interval: TimeInterval) -> Timer {
+        let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
+            self?.flushPendingViewport()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        return timer
+    }
+
     private func flushPendingViewport() {
         viewportThrottleTimer?.invalidate()
         viewportThrottleTimer = nil
@@ -431,6 +437,13 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         guard let size = pendingViewportSize, tabId != nil else { return }
         pendingViewportSize = nil
         sendViewport(size: size)
+        // Keep the cadence after a trailing send: without a fresh window the
+        // next geometry update could send immediately on top of this one.
+        // Focused tabs only — a background tab's next send belongs to its
+        // debounce timer, not to a throttle window.
+        if isFocusedTab {
+            scheduleThrottleTimer()
+        }
     }
 
     override func prepareForReuse() {
@@ -463,21 +476,24 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
             tabId: tabId,
             size: size,
             isOverviewMode: coordinator?.isOverviewMode ?? false
-        )
+        ) { [weak self] in
+            // The frame was accepted but its write timed out before the first
+            // byte; the connection survived and nothing was delivered. Retry
+            // only when this size is still the newest request — a newer send
+            // or a queued pending size already supersedes it.
+            guard let self, self.tabId == tabId,
+                  self.lastSentSize == size,
+                  self.pendingViewportSize == nil else { return }
+            self.pendingViewportSize = size
+            self.scheduleThrottleTimer()
+        }
         if !sent {
             // The IPC queue is saturated. Keep the unsent size and retry when
             // capacity returns: `lastSentSize` already advanced, so without
             // this the final size of a resize would be silently lost and no
             // later SwiftUI update would resend it.
             pendingViewportSize = size
-            if viewportThrottleTimer == nil {
-                viewportThrottleTimer = Timer.scheduledTimer(
-                    withTimeInterval: Self.viewportThrottleInterval,
-                    repeats: false
-                ) { [weak self] _ in
-                    self?.flushPendingViewport()
-                }
-            }
+            scheduleThrottleTimer()
         }
     }
 
