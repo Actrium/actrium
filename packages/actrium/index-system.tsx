@@ -130,6 +130,10 @@ const SystemPlaceholder: React.FC<{ appType: string }> = ({ appType }) => (
 const SystemAppContent: React.FC<{ tab: NonNullable<SystemAppProps['tab']> }> = ({ tab }) => {
   const appType: string | undefined = tab.systemAppType;
   switch (appType) {
+    case 'actrDiscovery': {
+      const { ActrDiscoveryPage } = require('./src/system-apps/ActrDiscoveryPage') as typeof import('./src/system-apps/ActrDiscoveryPage');
+      return <ActrDiscoveryPage key={tab.id} tabId={tab.id} />;
+    }
     case 'loading':
       return (
         <View style={styles.loading}>

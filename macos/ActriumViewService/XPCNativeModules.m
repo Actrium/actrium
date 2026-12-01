@@ -42,6 +42,17 @@ RCT_EXTERN_METHOD(call:(NSString *)tabId
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
+RCT_EXTERN_METHOD(listDiscoveryTabs:(NSString *)tabId
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(discover:(NSString *)tabId
+                  sourceTabId:(NSString *)sourceTabId
+                  sourceBindingId:(NSString *)sourceBindingId
+                  requestId:(NSNumber *)requestId
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
 RCT_EXTERN_METHOD(subscribeServiceEvents:(NSString *)tabId
                   events:(NSArray<NSString *> *)events
                   resolver:(RCTPromiseResolveBlock)resolve

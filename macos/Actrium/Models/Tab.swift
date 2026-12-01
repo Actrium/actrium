@@ -32,6 +32,7 @@ enum SystemTabType: String, Codable {
     case bookmarks
     case debug
     case startPage
+    case actrDiscovery
 
     var title: String {
         switch self {
@@ -39,6 +40,7 @@ enum SystemTabType: String, Codable {
         case .bookmarks: return "Bookmarks"
         case .debug: return "Debug"
         case .startPage: return "New Tab"
+        case .actrDiscovery: return "ACTR Discovery"
         }
     }
 
@@ -48,6 +50,7 @@ enum SystemTabType: String, Codable {
         case .bookmarks: return "bookmark"
         case .debug: return "ladybug"
         case .startPage: return "house"
+        case .actrDiscovery: return "point.3.connected.trianglepath.dotted"
         }
     }
 
@@ -60,6 +63,7 @@ enum SystemTabType: String, Codable {
         case .bookmarks: path = "bookmarks"
         case .debug: path = "debug"
         case .startPage: path = "blank"
+        case .actrDiscovery: path = "actr-discovery"
         }
         return URL(string: "about:\(path)")!
     }
@@ -76,6 +80,7 @@ enum SystemTabType: String, Codable {
         case "bookmarks": return .bookmarks
         case "debug": return .debug
         case "blank": return .startPage
+        case "actr-discovery": return .actrDiscovery
         default: return nil
         }
     }
@@ -251,7 +256,7 @@ struct Tab: Identifiable {
             switch systemType {
             case .startPage:
                 result = .native(type: .startPage)
-            case .history, .bookmarks, .debug:
+            case .history, .bookmarks, .debug, .actrDiscovery:
                 result = .reactNative(bundleFingerprint: "system.\(systemType.rawValue)")
             }
         }
