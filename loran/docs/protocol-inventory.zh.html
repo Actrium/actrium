@@ -168,7 +168,7 @@ td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;c
       <div class="table-shell"><table id="services" aria-labelledby="loran-services-heading">
         <colgroup><col class="software"><col class="capability"><col class="wire"><col class="source"><col class="address"><col class="change"><col class="docs"></colgroup>
         <thead><tr><th scope="col">工具 / 服务</th><th scope="col">提供的能力</th><th scope="col">采用的协议与状态</th><th scope="col">来源</th><th scope="col">地址 scheme</th><th scope="col">待调整 / 新增</th><th scope="col">文档与定义</th></tr></thead>
-        <tbody data-section><tr class="band"><th scope="rowgroup" colspan="7">基础设施服务 <span>8 项</span></th></tr>
+        <tbody data-section><tr class="band"><th scope="rowgroup" colspan="7">基础设施服务 <span>7 项</span></th></tr>
           <tr id="stun" data-entry data-new="0">
             <th scope="row"><a class="rowname" href="#stun">STUN</a><code class="component">loran-stun</code></th>
             <td class="capability-cell" data-label="提供的能力">返回服务端观察到的客户端 IP 和端口，供 ICE 发现 NAT 映射地址。</td>
@@ -232,17 +232,8 @@ td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;c
             <td class="change-cell" data-label="待调整 / 新增"></td>
             <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#publisher-registry" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#publisher-registry">Registry API</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-publisher-registry/src/handlers.rs" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-publisher-registry/src/handlers.rs">路由</a></td>
           </tr>
-          <tr id="packages" data-entry data-new="0">
-            <th scope="row"><a class="rowname" href="#packages">Packages</a><code class="component">loran-packages</code></th>
-            <td class="capability-cell" data-label="提供的能力">按 SHA-256 摘要提供 <code>.actr</code> 包下载。</td>
-            <td data-label="协议与状态"><code class="protocol">HTTPS GET</code><span class="state ok">下载接口已实现</span><span class="detail">下载位置取签名 Realm Profile 的 href。</span></td>
-            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-upstream">Actrium 已有接口</span></div></td>
-            <td data-label="地址 scheme"><code class="scheme">https:</code><span class="detail">默认 /actr/packages/artifact?sha256=…</span></td>
-            <td class="change-cell" data-label="待调整 / 新增"><span class="state needs-adjustment">需要调整</span><span class="detail">新增 <code>/admin/packages</code> 管理页，展示包列表、来源和 App 引用。管理接口采用 Admin API 的 HTTPS / JSON。</span></td>
-            <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-packages/README.md" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-packages/README.md">包托管</a><a class="doc" data-jump href="#actor-package" title="Actr Package">Actr Package</a></td>
-          </tr>
         </tbody>
-        <tbody data-section><tr class="band"><th scope="rowgroup" colspan="7">管理工具与服务 <span>5 项</span></th></tr>
+        <tbody data-section><tr class="band"><th scope="rowgroup" colspan="7">管理工具与服务 <span>6 项</span></th></tr>
           <tr id="application-management" data-entry data-new="0">
             <th scope="row"><a class="rowname" href="#application-management">应用管理</a><code class="component">Loran Admin</code></th>
             <td class="capability-cell" data-label="提供的能力">上传、更新、停用和删除应用。</td>
@@ -251,6 +242,15 @@ td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;c
             <td data-label="地址 scheme">-</td>
             <td class="change-cell" data-label="待调整 / 新增">新增应用管理页面，创建实例时可选择已发布的应用。</td>
             <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#admin" title="Loran Admin API">Admin API 参考</a></td>
+          </tr>
+          <tr id="packages" data-entry data-new="0">
+            <th scope="row"><a class="rowname" href="#packages">Packages</a><code class="component">loran-packages</code></th>
+            <td class="capability-cell" data-label="提供的能力">按 SHA-256 摘要提供 <code>.actr</code> 包下载。</td>
+            <td data-label="协议与状态"><code class="protocol">HTTPS GET</code><span class="state ok">下载接口已实现</span><span class="detail">下载位置取签名 Realm Profile 的 href。</span></td>
+            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-upstream">Actrium 已有接口</span></div></td>
+            <td data-label="地址 scheme"><code class="scheme">https:</code><span class="detail">默认 /actr/packages/artifact?sha256=…</span></td>
+            <td class="change-cell" data-label="待调整 / 新增"><span class="state needs-adjustment">需要调整</span><span class="detail">新增 <code>/admin/packages</code> 管理页，展示包列表、来源和 App 引用。管理接口采用 Admin API 的 HTTPS / JSON。</span></td>
+            <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-packages/README.md" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-packages/README.md">包托管</a><a class="doc" data-jump href="#actor-package" title="Actr Package">Actr Package</a></td>
           </tr>
           <tr id="publisher-release" data-entry data-new="0">
             <th scope="row"><a class="rowname" href="#publisher-release">Publisher 发布管理</a><code class="component">Loran Admin · 发行包</code></th>
