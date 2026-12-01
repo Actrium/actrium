@@ -26,6 +26,10 @@ enum IPCHostUpdate: Equatable, Sendable {
 
 enum IPCWritePolicy: Sendable {
     case required
+    /// Droppable diagnostics (e.g. console forwarding): a full queue drops
+    /// the message instead of retiring the connection. Losing a log line is
+    /// always preferable to losing the renderer.
+    case diagnostic
     case controlRequest
     case stream
     case terminal
@@ -35,6 +39,11 @@ enum IPCWritePolicy: Sendable {
 
     var isRequired: Bool {
         if case .required = self { return true }
+        return false
+    }
+
+    var isDiagnostic: Bool {
+        if case .diagnostic = self { return true }
         return false
     }
 
@@ -129,14 +138,23 @@ final class IPCWriteBacklog: @unchecked Sendable {
             delivery?.setNeedsRefresh(false)
             return true
         case .required, .controlRequest:
+            // Diagnostics are droppable by contract: reclaim their capacity
+            // first. Only sacrifice accessibility snapshots — which must be
+            // rebuilt and republished after the queue drains — when dropping
+            // every queued log line still leaves no room.
+            while !hasRoom(for: write), let diagnostic = pending.firstIndex(where: { $0.policy.isDiagnostic }) {
+                release(pending.remove(at: diagnostic))
+            }
             while !hasRoom(for: write), let snapshot = pending.firstIndex(where: { $0.policy.snapshotTabId != nil }) {
                 let dropped = pending.remove(at: snapshot)
                 release(dropped)
                 markDroppedSnapshot(dropped)
             }
+            guard hasRoom(for: write) else { throw IPCError.sendQueueFull }
+            return true
         case .hostUpdate(let update):
             coalesce(update, replacingWith: write)
-        case .request, .stream, .terminal:
+        case .request, .stream, .terminal, .diagnostic:
             break
         }
         guard hasRoom(for: write) else { throw IPCError.sendQueueFull }
@@ -171,7 +189,7 @@ final class IPCWriteBacklog: @unchecked Sendable {
         case .required, .controlRequest:
             byteLimit = Self.frameBytes * 3
             frameLimit = IPCFrameLimits.maxQueuedRendererFrames
-        case .request, .stream, .accessibilitySnapshot:
+        case .request, .stream, .accessibilitySnapshot, .diagnostic:
             byteLimit = Self.frameBytes * 2
             frameLimit = IPCFrameLimits.maxQueuedNonRequiredFrames
         }

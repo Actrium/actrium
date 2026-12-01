@@ -4,6 +4,100 @@ import XCTest
 
 @MainActor
 final class HostIPCWriterTests: XCTestCase {
+    /// A Host-to-Renderer viewport that is accepted into the backlog and then
+    /// times out before its first byte must surface the outcome and leave the
+    /// connection usable, so the caller can re-send the newest size once the
+    /// Renderer reader resumes.
+    func testAcceptedViewportTimesOutUnwrittenAndRetriesAfterTheReaderResumes() async throws {
+        var descriptors: [Int32] = [-1, -1]
+        guard Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else {
+            throw IPCError.socketCreationFailed(errno)
+        }
+        defer { Darwin.close(descriptors[1]) }
+        var bytes: Int32 = 4096
+        guard setsockopt(descriptors[0], SOL_SOCKET, SO_SNDBUF, &bytes, socklen_t(MemoryLayout.size(ofValue: bytes))) == 0 else {
+            throw IPCError.socketCreationFailed(errno)
+        }
+        let flags = fcntl(descriptors[0], F_GETFL)
+        guard flags >= 0, fcntl(descriptors[0], F_SETFL, flags | O_NONBLOCK) >= 0 else {
+            throw IPCError.socketCreationFailed(errno)
+        }
+        let socket = IPCSocket(descriptors[0], writeTimeout: .milliseconds(200))
+        defer { socket.stop() }
+
+        // Paused reader: fill the kernel buffer completely, so the next frame
+        // cannot write even its header.
+        let filler = [UInt8](repeating: 0xAB, count: 4096)
+        var fillerBytes = 0
+        fill: while true {
+            let written = filler.withUnsafeBytes { Darwin.write(descriptors[0], $0.baseAddress!, filler.count) }
+            if written > 0 { fillerBytes += written; continue }
+            if written < 0, errno == EINTR { continue }
+            guard written < 0, errno == EAGAIN || errno == EWOULDBLOCK else {
+                throw IPCError.writeFailed(errno)
+            }
+            break fill
+        }
+
+        var viewport = Actrium_Ipc_IPCMessage()
+        viewport.updateViewport = Actrium_Ipc_UpdateViewportRequest()
+        viewport.updateViewport.tabID = "one"
+        viewport.updateViewport.width = 640
+        viewport.updateViewport.height = 480
+        let payload = try viewport.serializedData()
+        let writer = DispatchQueue(label: "test.viewport-writer")
+
+        let timedOut = expectation(description: "The accepted frame reports writeTimedOut")
+        try socket.enqueueSend(
+            bytes: payload.count + MemoryLayout<UInt32>.size,
+            policy: .hostUpdate(.viewport("one")),
+            on: writer,
+            prepare: { payload },
+            completion: { error in
+                guard let error, case IPCError.writeTimedOut = error else {
+                    return XCTFail("Expected writeTimedOut, got \(String(describing: error))")
+                }
+                timedOut.fulfill()
+            }
+        )
+        await fulfillment(of: [timedOut], timeout: 3)
+        XCTAssertFalse(socket.isStopped, "A pre-write timeout on a host update must not retire the connection")
+
+        // Resume the reader: drain the filler so the socket is writable again.
+        var drained = 0
+        var buffer = [UInt8](repeating: 0, count: 65536)
+        while drained < fillerBytes {
+            let count = Darwin.read(descriptors[1], &buffer, buffer.count)
+            guard count > 0 else { throw IPCError.connectionClosed }
+            drained += count
+        }
+
+        // Re-sending the newest size now succeeds and arrives intact.
+        let delivered = expectation(description: "The retried frame is written")
+        try socket.enqueueSend(
+            bytes: payload.count + MemoryLayout<UInt32>.size,
+            policy: .hostUpdate(.viewport("one")),
+            on: writer,
+            prepare: { payload },
+            completion: { error in
+                XCTAssertNil(error)
+                delivered.fulfill()
+            }
+        )
+        await fulfillment(of: [delivered], timeout: 3)
+
+        var frame = [UInt8](repeating: 0, count: payload.count + MemoryLayout<UInt32>.size)
+        var received = 0
+        while received < frame.count {
+            let count = Darwin.read(descriptors[1], &frame[received], frame.count - received)
+            guard count > 0 else { throw IPCError.connectionClosed }
+            received += count
+        }
+        let header = frame.withUnsafeBytes { $0.load(as: UInt32.self) }
+        XCTAssertEqual(UInt32(bigEndian: header), UInt32(payload.count))
+        XCTAssertEqual(Array(frame.dropFirst(MemoryLayout<UInt32>.size)), Array(payload))
+    }
+
     func testStreamCongestionLeavesRoomForAnotherTabsLoadAndRPCReply() async throws {
         let (host, renderer) = try connectedPair()
         let gate = DispatchSemaphore(value: 0)

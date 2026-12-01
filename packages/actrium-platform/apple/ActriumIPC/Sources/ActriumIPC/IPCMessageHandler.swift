@@ -157,12 +157,15 @@ public final class IPCConnection {
     }
 
     /// Update a specific Tab viewport in a multiplexed Renderer process.
+    /// `completion` receives the asynchronous write outcome, so a caller can
+    /// re-send the newest size when an accepted frame times out unwritten.
     public func updateViewport(
         tabId: String,
         width: Double,
         height: Double,
         requestId: UInt32,
-        isOverviewMode: Bool
+        isOverviewMode: Bool,
+        completion: (@Sendable (Error?) -> Void)? = nil
     ) throws {
         var msg = Actrium_Ipc_IPCMessage()
         msg.updateViewport = Actrium_Ipc_UpdateViewportRequest()
@@ -172,7 +175,7 @@ public final class IPCConnection {
         msg.updateViewport.requestID = requestId
         msg.updateViewport.isOverviewMode = isOverviewMode
 
-        try sendOneWay(msg, policy: .hostUpdate(.viewport(tabId)))
+        try sendOneWay(msg, policy: .hostUpdate(.viewport(tabId)), completion: completion)
     }
 
     /// Send input event
@@ -374,9 +377,12 @@ public final class IPCConnection {
         }
     }
 
-    private func sendOneWay(_ message: Actrium_Ipc_IPCMessage, policy: IPCWritePolicy = .required) throws {
+    private func sendOneWay(
+        _ message: Actrium_Ipc_IPCMessage, policy: IPCWritePolicy = .required,
+        completion: (@Sendable (Error?) -> Void)? = nil
+    ) throws {
         let data = try message.serializedData()
-        try server.send(data, policy: policy)
+        try server.send(data, policy: policy, completion: completion)
     }
 
     private func handleMessage(_ data: Data) {
@@ -559,7 +565,8 @@ public final class IPCHelperConnection {
         try send(msg)
     }
 
-    /// Send console log
+    /// Send console log. Diagnostic only: dropped when the send queue is
+    /// full rather than ever retiring the connection.
     nonisolated public func sendConsoleLog(level: String, message: String, source: String, tabId: String = "") throws {
         var msg = Actrium_Ipc_IPCMessage()
         msg.consoleLog = Actrium_Ipc_ConsoleLog()
@@ -568,7 +575,7 @@ public final class IPCHelperConnection {
         msg.consoleLog.source = source
         msg.consoleLog.tabID = tabId
 
-        try send(msg)
+        try send(msg, policy: .diagnostic)
     }
 
     /// Forward an allow-listed business action to the Browser Broker.

@@ -520,6 +520,15 @@ final class RendererProcessController {
 
     private let reactNativeHost = ServiceReactNativeHost.shared
     private var surfaces: [String: RendererTabSurface] = [:]
+    /// Last size applied through the viewport channel, per tab. Once a
+    /// viewport update has been applied, the viewport channel owns the
+    /// surface size: a config (loadContent) that raced with a newer viewport
+    /// update must not snap the surface back to a stale width.
+    private var lastViewportSizes: [String: CGSize] = [:]
+    /// Latest unapplied viewport request per tab. New requests overwrite the
+    /// pending one so the main thread only ever applies the newest size.
+    private var pendingViewportRequests: [String: (size: CGSize, requestId: UInt32, isOverviewMode: Bool)] = [:]
+    private var viewportApplyScheduled = false
     private var isTerminating = false
 
     private init(arguments: Arguments) {
@@ -696,13 +705,30 @@ final class RendererProcessController {
         }
 
         connection.onTabUpdateViewport = { [weak self] tabId, width, height, requestId, overview in
+            guard let self else { return }
+            // Coalesce viewport requests per tab: while the main thread is
+            // busy applying one size, newer sizes replace the queued one
+            // instead of stacking behind it. Superseded intermediate sizes
+            // are dropped so a slow layout can never delay the final size.
+            self.pendingViewportRequests[tabId] = (
+                size: CGSize(width: width, height: height),
+                requestId: requestId,
+                isOverviewMode: overview
+            )
+            guard !self.viewportApplyScheduled else { return }
+            self.viewportApplyScheduled = true
             DispatchQueue.main.async {
-                self?.updateViewport(
-                    tabId: tabId,
-                    size: CGSize(width: width, height: height),
-                    requestId: requestId,
-                    isOverviewMode: overview
-                )
+                self.viewportApplyScheduled = false
+                let pending = self.pendingViewportRequests
+                self.pendingViewportRequests.removeAll()
+                for (tabId, request) in pending {
+                    self.updateViewport(
+                        tabId: tabId,
+                        size: request.size,
+                        requestId: request.requestId,
+                        isOverviewMode: request.isOverviewMode
+                    )
+                }
             }
         }
 
@@ -802,6 +828,17 @@ final class RendererProcessController {
             config["unifiedScript"] = request.content
         }
 
+        // The viewport channel owns the size of a live surface: a config that
+        // raced with a newer viewport update carries a stale containerSize.
+        // Resolve it before the config reaches React Native so
+        // applyRendererConfig never publishes stale dimensions — otherwise a
+        // stale didUpdateDimensions event would lay the guest out once at the
+        // old width before any post-hoc correction could run.
+        if let viewportSize = lastViewportSizes[tabId] {
+            config["containerWidth"] = viewportSize.width
+            config["containerHeight"] = viewportSize.height
+        }
+
         let width = (config["containerWidth"] as? NSNumber)?.doubleValue ?? 1280
         let height = (config["containerHeight"] as? NSNumber)?.doubleValue ?? 720
         let size = CGSize(width: max(width, 1), height: max(height, 1))
@@ -809,6 +846,8 @@ final class RendererProcessController {
         let surface: RendererTabSurface
         if let existing = surfaces[tabId] {
             surface = existing
+            // `size` already carries the last applied viewport size when one
+            // exists, so a stale config cannot resize the surface backwards.
             surface.resize(to: size)
         } else {
             let entry = reactNativeHost.createRendererEntry(tabId: tabId, size: size)
@@ -827,6 +866,20 @@ final class RendererProcessController {
             }
 
             if success {
+                // The config above was resolved against the viewport size at
+                // entry. A viewport update that landed while the config was
+                // being applied is newer still; re-assert the latest size so
+                // entry.containerSize, the containerWidth/Height props, and
+                // the JS Dimensions always end at the newest viewport.
+                if let viewportSize = self.lastViewportSizes[tabId] {
+                    let overview = surface.entry.currentProperties["isOverviewMode"] as? Bool ?? false
+                    self.reactNativeHost.resizeRendererEntry(
+                        tabId: tabId,
+                        size: viewportSize,
+                        requestId: 0,
+                        isOverviewMode: overview
+                    )
+                }
                 surface.commit()
                 self.publishAccessibilityTree(tabId: tabId)
                 try? self.connection.sendSurfaceUpdated(
@@ -856,6 +909,7 @@ final class RendererProcessController {
             return
         }
 
+        lastViewportSizes[tabId] = size
         surface.resize(to: size)
         reactNativeHost.resizeRendererEntry(
             tabId: tabId,
@@ -941,6 +995,8 @@ final class RendererProcessController {
         fileExport.close(tabId: tabId)
         cancelGuestMenu(tabId)
         attachmentCache?.close(tabId: tabId)
+        lastViewportSizes.removeValue(forKey: tabId)
+        pendingViewportRequests.removeValue(forKey: tabId)
         if let surface = surfaces.removeValue(forKey: tabId) {
             // Before the hierarchy is detached: afterwards backing.window is
             // nil and no prune can reach the tab's composition entries, while
