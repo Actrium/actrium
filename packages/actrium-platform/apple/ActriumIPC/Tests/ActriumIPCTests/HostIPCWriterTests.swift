@@ -79,6 +79,40 @@ final class HostIPCWriterTests: XCTestCase {
         try await checkQueuedStreamStops(cancel: false)
     }
 
+    func testDiscoveryStreamKeepsProfileAndRejectsAStaleReply() async throws {
+        enum StaleReply: Error { case changed }
+        let (host, renderer) = try connectedPair()
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal(); renderer.disconnect(); host.stop() }
+        try await blockWriter(host, gate: gate)
+
+        let event = RealmDiscoveryRequest.responseEvent
+        let delivered = expectation(description: "Renderer receives the terminal Discovery failure")
+        var replies: [String] = []
+        renderer.onHostEvent = { name, json, _ in
+            guard name == event else { return }
+            replies.append(json)
+            if json == "failure" { delivered.fulfill() }
+        }
+        try host.enqueueHostStreamEvent(name: event, tabId: "discovery", retainedBytes: 7) { "profile" }
+        let delivery = Task {
+            do {
+                try await host.sendHostStreamEvent(name: event, tabId: "discovery", retainedBytes: 5) {
+                    throw StaleReply.changed
+                }
+                XCTFail("A stale reply cannot be written")
+            } catch StaleReply.changed {
+                try await host.sendHostStreamEvent(name: event, tabId: "discovery", retainedBytes: 7, terminal: true) {
+                    "failure"
+                }
+            }
+        }
+        gate.signal()
+        try await delivery.value
+        await fulfillment(of: [delivered], timeout: 3)
+        XCTAssertEqual(replies, ["profile", "failure"])
+    }
+
     func testCancelledStreamReclaimsCapacityBeforeTheWriterUnblocks() async throws {
         let (host, renderer) = try connectedPair()
         let gate = DispatchSemaphore(value: 0)

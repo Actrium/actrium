@@ -1235,6 +1235,21 @@ final class ViewBridgeCoordinator {
             if WindowResizeState.shared.isWaitingForSizeApplied {
                 WindowResizeState.shared.isWaitingForSizeApplied = false
             }
+
+            // Geometry changed (window ratio): refresh the tab's single latest
+            // snapshot once the renderer has painted at the new size, so the
+            // next mode transition animates current content instead of falling
+            // back to the gray base layer.
+            if let hostView = self.hostView, let tabId = self.tabId {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                    guard let self = self,
+                          let hostView = self.hostView,
+                          hostView.window != nil else { return }
+                    if let snapshot = hostView.captureSnapshot() {
+                        TabSnapshotCacheManager.shared.setSnapshot(snapshot, for: tabId)
+                    }
+                }
+            }
         }
     }
 
@@ -1729,12 +1744,14 @@ final class ViewBridgeHostViewManager {
     // MARK: - Snapshot Management
 
     /// Take a snapshot of the ViewBridge content for Overview mode
-    /// Note: TabSnapshotCacheManager is now managed by WorkspaceMainView.exitToOverview()
+    /// The capture is stored in the local cache and mirrored into
+    /// TabSnapshotCacheManager so the next mode transition animates current
+    /// content instead of falling back to the gray base layer.
     func takeSnapshot(for tabId: UUID) {
         guard let hostView = hostViews[tabId] else { return }
         if let snapshot = hostView.captureSnapshot() {
-            // Legacy: store in local cache only
             snapshots[tabId] = snapshot
+            TabSnapshotCacheManager.shared.setSnapshot(snapshot, for: tabId)
         }
     }
 

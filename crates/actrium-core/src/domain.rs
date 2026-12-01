@@ -12,10 +12,11 @@ pub enum SystemAppType {
     Login,
     Debug,
     StartPage,
+    ActrDiscovery,
 }
 
 impl SystemAppType {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::History,
         Self::Bookmarks,
         Self::Settings,
@@ -24,6 +25,7 @@ impl SystemAppType {
         Self::Login,
         Self::Debug,
         Self::StartPage,
+        Self::ActrDiscovery,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -36,6 +38,7 @@ impl SystemAppType {
             Self::Login => "login",
             Self::Debug => "debug",
             Self::StartPage => "startPage",
+            Self::ActrDiscovery => "actrDiscovery",
         }
     }
 
@@ -49,6 +52,7 @@ impl SystemAppType {
             Self::Login => "Login",
             Self::Debug => "Debug",
             Self::StartPage => "New Tab",
+            Self::ActrDiscovery => "ACTR Discovery",
         }
     }
 
@@ -62,6 +66,7 @@ impl SystemAppType {
             Self::Login => "about:login",
             Self::Debug => "about:debug",
             Self::StartPage => "about:blank",
+            Self::ActrDiscovery => "about:actr-discovery",
         }
     }
 }
@@ -79,6 +84,7 @@ impl TryFrom<&str> for SystemAppType {
             "login" => Ok(Self::Login),
             "debug" => Ok(Self::Debug),
             "startPage" | "blank" => Ok(Self::StartPage),
+            "actrDiscovery" => Ok(Self::ActrDiscovery),
             _ => Err(()),
         }
     }
@@ -297,6 +303,13 @@ mod tests {
             Ok(SystemAppType::GlobalSearch)
         );
         assert_eq!(SystemAppType::StartPage.about_url(), "about:blank");
+    }
+
+    #[test]
+    fn actr_discovery_is_a_system_app() {
+        let app = SystemAppType::try_from("actrDiscovery").unwrap();
+        assert!(SystemAppType::ALL.contains(&app));
+        assert_eq!(app.about_url(), "about:actr-discovery");
     }
 
     #[test]
