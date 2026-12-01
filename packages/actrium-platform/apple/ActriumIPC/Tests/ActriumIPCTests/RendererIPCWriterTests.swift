@@ -121,6 +121,37 @@ final class RendererIPCWriterTests: XCTestCase {
         await fulfillment(of: [rejected], timeout: 1)
     }
 
+    func testPartialStreamFrameRetiresTheConnectionAndReportsUncertainDelivery() async throws {
+        let (host, renderer) = try pausedHost(writeTimeout: .milliseconds(200))
+        defer { renderer.disconnect(); host.stop() }
+        let disconnected = expectation(description: "Partial frame retires the connection")
+        host.onDisconnected = { disconnected.fulfill() }
+        let payload = String(repeating: "x", count: 1024 * 1024)
+        do {
+            try await host.sendHostStreamEvent(name: "stream", tabId: "one", retainedBytes: payload.utf8.count) { payload }
+            XCTFail("The paused reader cannot accept the entire frame")
+        } catch IPCError.writeDeliveryUncertain {
+            // The reader might have received the frame header and some of its body.
+        }
+        await fulfillment(of: [disconnected], timeout: 3)
+    }
+
+    private func pausedHost(writeTimeout: DispatchTimeInterval = .seconds(10)) throws
+        -> (IPCConnection, IPCHelperConnection) {
+        var descriptors: [Int32] = [-1, -1]
+        guard Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else {
+            throw IPCError.socketCreationFailed(errno)
+        }
+        let host = IPCConnection(tabId: "tab", connectedSocket: descriptors[0], writeTimeout: writeTimeout)
+        let renderer = IPCHelperConnection(tabId: "tab", connectedSocket: descriptors[1])
+        var bytes: Int32 = 32 * 1024
+        guard setsockopt(descriptors[0], SOL_SOCKET, SO_SNDBUF, &bytes, socklen_t(MemoryLayout.size(ofValue: bytes))) == 0 else {
+            throw IPCError.socketCreationFailed(errno)
+        }
+        try host.start()
+        return (host, renderer)
+    }
+
     private func sendRequiredFrames(_ renderer: IPCHelperConnection, payload: String) throws {
         for _ in 0..<8 {
             try renderer.sendHostEvent(name: "required", userInfoJSON: payload)
