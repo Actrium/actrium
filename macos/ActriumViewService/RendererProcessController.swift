@@ -201,22 +201,6 @@ private func actrium_innerTextViewTarget(_ responder: NSResponder) -> NSResponde
 /// Entry-point and lifecycle owner for a manually spawned Renderer Helper.
 @MainActor
 final class RendererProcessController {
-
-    /// Mirror a diagnostic line to the shared debug file. The unified log
-    /// redacts this process's NSLog text, so cross-process timelines are
-    /// reconstructed from the file instead.
-    nonisolated static func appendDebugLog(_ message: String) {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss.SSS"
-        let line = "[\(formatter.string(from: Date()))] \(message)\n"
-        if let handle = FileHandle(forWritingAtPath: "/tmp/actrium_ipc_debug.log") {
-            handle.seekToEndOfFile()
-            handle.write(line.data(using: .utf8) ?? Data())
-            handle.closeFile()
-        } else {
-            FileManager.default.createFile(atPath: "/tmp/actrium_ipc_debug.log", contents: line.data(using: .utf8))
-        }
-    }
     nonisolated static let rendererIdArgument = "--renderer-id"
     nonisolated static let fingerprintArgument = "--fingerprint"
     nonisolated static let ipcStdinArgument = "--ipc-stdin"
@@ -575,9 +559,6 @@ final class RendererProcessController {
     }
 
     private func configureIPC() {
-        IPCHelperConnection.onIncomingFrame = { bytes in
-            Self.appendDebugLog("📥 [SVC] frame received: bytes=\(bytes)")
-        }
         NSWindow.actrium_installFirstResponderHook()
         NotificationCenter.default.addObserver(
             forName: ActriumFirstResponderDidChangeNotification,
@@ -879,14 +860,6 @@ final class RendererProcessController {
         guard let surface = surfaces[tabId],
               size.width > 0,
               size.height > 0 else {
-            NSLog(
-                "📐 [SVC] updateViewport dropped: tab=%@ size=%.0fx%.0f hasSurface=%d surfaces=%d",
-                String(tabId.prefix(8)),
-                size.width, size.height,
-                surfaces[tabId] != nil ? 1 : 0,
-                surfaces.count
-            )
-            Self.appendDebugLog("📐 [SVC] updateViewport dropped: tab=\(String(tabId.prefix(8))) size=\(Int(size.width))x\(Int(size.height)) hasSurface=\(surfaces[tabId] != nil) surfaces=\(surfaces.count)")
             return
         }
 

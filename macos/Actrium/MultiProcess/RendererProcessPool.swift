@@ -351,30 +351,17 @@ final class RendererProcessPool: ObservableObject {
         }
 
         let content = config["unifiedScript"] as? String ?? ""
-        RendererSurfaceHostView.appendToDebugLog(
-            "[HOST] 📤 loadContent sending: tab=\(String(tabId.uuidString.prefix(8))) worker=\(worker.id.suffix(8)) bytes=\(content.utf8.count)"
+        _ = try await worker.connection.loadContent(
+            type: content.isEmpty ? "configuration" : "javascript",
+            content: content,
+            backgroundColor: config["backgroundColor"] as? String ?? "#1f1f1f",
+            tabId: tabId.uuidString,
+            title: config[RuntimeBridgeContract.title] as? String ?? "",
+            leftPanelVisible: config["leftPanelVisible"] as? Bool ?? true,
+            rightPanelVisible: config["rightPanelVisible"] as? Bool ?? false,
+            reloadKey: config["reloadKey"] as? Int ?? 0,
+            configJSON: json
         )
-        do {
-            _ = try await worker.connection.loadContent(
-                type: content.isEmpty ? "configuration" : "javascript",
-                content: content,
-                backgroundColor: config["backgroundColor"] as? String ?? "#1f1f1f",
-                tabId: tabId.uuidString,
-                title: config[RuntimeBridgeContract.title] as? String ?? "",
-                leftPanelVisible: config["leftPanelVisible"] as? Bool ?? true,
-                rightPanelVisible: config["rightPanelVisible"] as? Bool ?? false,
-                reloadKey: config["reloadKey"] as? Int ?? 0,
-                configJSON: json
-            )
-            RendererSurfaceHostView.appendToDebugLog(
-                "[HOST] ✅ loadContent OK: tab=\(String(tabId.uuidString.prefix(8))) worker=\(worker.id.suffix(8))"
-            )
-        } catch {
-            RendererSurfaceHostView.appendToDebugLog(
-                "[HOST] ❌ loadContent FAILED: tab=\(String(tabId.uuidString.prefix(8))) worker=\(worker.id.suffix(8)) error=\(error)"
-            )
-            throw error
-        }
 
         if let surface = worker.surfaces[tabId], surface != 0 {
             return surface
@@ -391,29 +378,17 @@ final class RendererProcessPool: ObservableObject {
     ) {
         guard let worker = worker(for: tabId), worker.isReady,
               size.width > 0, size.height > 0 else {
-            let message = "📐 updateViewport dropped: tab=\(String(tabId.uuidString.prefix(8))) size=\(Int(size.width))x\(Int(size.height)) hasWorker=\(worker(for: tabId) != nil) ready=\(worker(for: tabId)?.isReady == true)"
-            NSLog(message)
-            RendererSurfaceHostView.appendToDebugLog("[HOST] \(message)")
             return
         }
 
         let requestId = nextViewportRequestId()
-        do {
-            try worker.connection.updateViewport(
-                tabId: tabId.uuidString,
-                width: size.width,
-                height: size.height,
-                requestId: requestId,
-                isOverviewMode: isOverviewMode
-            )
-            RendererSurfaceHostView.appendToDebugLog(
-                "[HOST] 📤 viewport write OK: tab=\(String(tabId.uuidString.prefix(8))) worker=\(worker.id.suffix(8)) req=\(requestId)"
-            )
-        } catch {
-            RendererSurfaceHostView.appendToDebugLog(
-                "[HOST] ❌ viewport write FAILED: tab=\(String(tabId.uuidString.prefix(8))) worker=\(worker.id.suffix(8)) error=\(error)"
-            )
-        }
+        try? worker.connection.updateViewport(
+            tabId: tabId.uuidString,
+            width: size.width,
+            height: size.height,
+            requestId: requestId,
+            isOverviewMode: isOverviewMode
+        )
     }
 
     func sendInput(_ event: Actrium_Ipc_InputEvent, to tabId: UUID) {

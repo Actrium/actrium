@@ -462,11 +462,6 @@ public final class IPCHelperConnection {
     public var onAccessibilityAction: ((Actrium_Ipc_AccessibilityActionRequest, @escaping (Bool, String?) -> Void) -> Void)?
     public var onHostEvent: ((String, String, String) -> Void)?
 
-    /// Optional raw-frame tracer: called with the payload size of every
-    /// incoming frame before dispatch. Set by the renderer process to its
-    /// file-based debug log.
-    public static var onIncomingFrame: ((Int) -> Void)?
-
     public init(tabId: String, socketPath: String) {
         self.tabId = tabId
         self.client = IPCClient(socketPath: socketPath)
@@ -485,7 +480,6 @@ public final class IPCHelperConnection {
 
     private func configureClientCallbacks() {
         client.onMessage = { [weak self] data in
-            IPCHelperConnection.onIncomingFrame?(data.count)
             self?.handleMessage(data)
         }
 

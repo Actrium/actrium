@@ -101,20 +101,6 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     private var lastConfigIdentityData: Data?
     private var lastConfiguredFingerprint: String?
     private var lastSentSize: CGSize?
-    private static let debugLogPath = "/tmp/actrium_ipc_debug.log"
-
-    static func appendToDebugLog(_ message: String) {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss.SSS"
-        let line = "[\(formatter.string(from: Date()))] \(message)\n"
-        if let handle = FileHandle(forWritingAtPath: debugLogPath) {
-            handle.seekToEndOfFile()
-            handle.write(line.data(using: .utf8) ?? Data())
-            handle.closeFile()
-        } else {
-            FileManager.default.createFile(atPath: debugLogPath, contents: line.data(using: .utf8))
-        }
-    }
 
     /// Latest size not yet handed to the renderer. Window animations deliver a
     /// size per display frame for EVERY mounted tab; without coalescing the
@@ -378,9 +364,6 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
                     tabId.uuidString,
                     error.localizedDescription
                 )
-                Self.appendToDebugLog(
-                    "[HOST] ❌ configure failed: tab=\(String(tabId.uuidString.prefix(8))) error=\(error)"
-                )
                 if self.fingerprint == requestedFingerprint {
                     self.lastConfigData = nil
                     self.lastConfigIdentityData = nil
@@ -475,11 +458,6 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
 
     private func sendViewport(size: CGSize) {
         guard let tabId, size.width > 0, size.height > 0 else { return }
-        let message = "📐 [HOST] sendViewport: tab=\(String(tabId.uuidString.prefix(8))) size=\(Int(size.width))x\(Int(size.height)))"
-        NSLog(message)
-        // Unified log redacts NSLog text for this process; mirror to the
-        // shared debug file so the send timeline is observable.
-        Self.appendToDebugLog("[HOST] \(message)")
         RendererProcessPool.shared.updateViewport(
             tabId: tabId,
             size: size,
