@@ -1384,20 +1384,31 @@ final class ViewBridgeCoordinator {
                 // pending, SwiftUI may have delivered a newer size straight to
                 // the renderer surface (updateNSView → apply), which now owns
                 // that newer size and delivers it through its own throttle.
-                // Re-sending the stored size would revert the view to it. Send
-                // the surface's current size instead, so the retry can only
-                // re-assert the newest geometry, never an older one. Normalize
-                // it exactly like updateViewportSize (floor + valid range) so a
-                // fractional bounds neither reaches the renderer nor defeats
-                // the lastSentContainerSize dedupe.
-                let surfaceSize = self.rendererHostView.map {
-                    CGSize(width: floor($0.bounds.width), height: floor($0.bounds.height))
-                }
-                if let surfaceSize,
-                   surfaceSize.width >= 50, surfaceSize.height >= 50,
-                   surfaceSize.width <= 4096, surfaceSize.height <= 4096 {
-                    self.applyViewportSize(surfaceSize)
+                // Re-sending the stored size would revert the view to it.
+                if let surface = self.rendererHostView {
+                    // Renderer surface present: re-assert the surface's current
+                    // size, never the stored one. Validate with the surface's
+                    // own rule (> 0), NOT the coordinator's legacy 50...4096
+                    // range — an Overview card can legitimately be smaller
+                    // than 50pt (e.g. 74×46 after the overview transform), and
+                    // rejecting it here would fall through to the stale-size
+                    // fallback and undo the newer geometry. Normalize with
+                    // floor() like updateViewportSize so a fractional bounds
+                    // neither reaches the renderer nor defeats the
+                    // lastSentContainerSize dedupe.
+                    let surfaceSize = CGSize(
+                        width: floor(surface.bounds.width),
+                        height: floor(surface.bounds.height)
+                    )
+                    if surfaceSize.width > 0, surfaceSize.height > 0 {
+                        self.applyViewportSize(surfaceSize)
+                    }
+                    // A zero-sized surface has not been laid out yet; its own
+                    // layout pass sends the size once it has one, so there is
+                    // nothing useful to retry.
                 } else {
+                    // No renderer surface (native tab): the stored size is the
+                    // only geometry source, retry it unchanged.
                     self.applyViewportSize(pendingSize)
                 }
             }
