@@ -13,7 +13,7 @@
   --brand-green:#01c137;--brand-yellow:#fecc00;--brand-blue:#07bcfd;
   --ink:#18352f;--muted:#48635c;--line:#d3e5df;--faint:#eef8f3;
   --accent:#185f55;--paper:#f7fbf9;--surface:#fff;
-  --selected:#e3f5e8;--diagram-line:#bedacf;--diagram-surface:#fcfefc;
+  --selected:#e3f5e8;--adjustment-surface:#fcf8ec;--diagram-line:#bedacf;--diagram-surface:#fcfefc;
   --sans:"Inter","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif;
   --mono:"IBM Plex Mono","SFMono-Regular",Consolas,"Liberation Mono",monospace
 }
@@ -91,7 +91,9 @@ col.software{width:16%}col.wire{width:17%}col.source{width:11%}col.address{width
 #services col.software{width:12%}#services col.capability{width:13%}#services col.wire{width:13%}#services col.source{width:11%}#services col.address{width:10%}#services col.shape{width:15%}#services col.change{width:15%}#services col.docs{width:11%}
 thead th{font-size:12px;font-weight:650;color:#365445;background:#e8f2e5;padding:12px 14px}
 td,th{border-bottom:1px solid #dfe8e0;vertical-align:top;overflow-wrap:anywhere}
+tr[data-entry]{background:var(--surface)}
 tr[data-entry]>td,tr[data-entry]>th{padding:15px 14px;font-weight:400}
+tr[data-entry]:where(:has(> .change-cell:not(:empty))){background:var(--adjustment-surface);print-color-adjust:exact;-webkit-print-color-adjust:exact}
 tr[data-entry]:hover{background:#f7fbf4}tr[data-entry]:target{background:#e9f5dd;box-shadow:inset 4px 0 #589456}
 .band th{padding:8px 14px 7px;background:#f2f7ef;color:#3b5347;border-top:1px solid var(--line);font-size:12px;font-weight:700;letter-spacing:.045em}.band th span{margin-left:5px;font-size:10px;font-weight:500;color:#506658;letter-spacing:0}
 .rowname{display:block;color:var(--ink);font-weight:700;text-decoration:none;font-size:15px}
@@ -103,7 +105,7 @@ tr[data-entry]:hover{background:#f7fbf4}tr[data-entry]:target{background:#e9f5dd
 .source-tag{display:inline-block;max-width:100%;padding:2px 5px;border:1px solid;border-radius:4px;font-size:11px;font-weight:650;line-height:1.4;overflow-wrap:anywhere}
 .source-upstream{background:#e6f6e9;color:#215238;border-color:#bddfc5}
 .source-external,.source-planned{background:#edf1f5;color:#364d5f;border-color:#d4e0e9}
-.source-local-id{background:#fff2c3;color:#67450d;border-color:#e9cc71}
+.source-pending{background:#fff2c3;color:#67450d;border-color:#e9cc71}
 .source-draft{background:#eaf0fe;color:#2c4b85;border-color:#c4d2ef}
 .scheme{color:#305843;background:#edf5e9;border:1px solid #d3e1d0;border-radius:4px;display:inline-block;padding:1px 5px;font-size:12px}
 .state{display:inline-block;border-radius:4px;font-size:10.5px;font-weight:650;padding:2px 6px;margin-top:5px;vertical-align:top;border:1px solid transparent}
@@ -125,7 +127,7 @@ a.ext:after{content:" ↗";font-size:.85em}.doc:hover{text-decoration-color:cu
 .section-heading{gap:8px}.legend{white-space:nowrap}.table-shell{border:0;background:transparent;overflow:visible}
 table,tbody{display:block}colgroup,thead{display:none}
 tr.band,tr.band th{display:block}tr.band th{padding:8px 0;background:transparent;border:0;font-size:13px}
-tr[data-entry]{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px 14px;padding:13px 14px;background:var(--surface);border:1px solid var(--line);border-radius:8px;margin-bottom:9px}
+tr[data-entry]{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px 14px;padding:13px 14px;border:1px solid var(--line);border-radius:8px;margin-bottom:9px}
 tr[data-entry]>td,tr[data-entry]>th{padding:0;border:0}.rowname{font-size:15px}tr[data-entry] th,.docs{grid-column:1/-1}.component,.purpose{display:inline}.purpose{margin-left:7px}
 td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;color:#52685a;margin-bottom:3px}td[data-label="地址 scheme"]{grid-column:2;grid-row:2}#services td[data-label="地址 scheme"]{grid-row:3}.capability-cell{grid-column:1/-1;grid-row:2}.source-cell,.change-cell,td[data-label="报文 schema"]{grid-column:1/-1}
 .doc{display:inline-block;margin:0 10px 2px 0}.doc.ext:after{content:" ↗"}.detail{margin-top:3px}
@@ -211,7 +213,7 @@ td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;c
             <th scope="row"><a class="rowname" href="#issuer">Actr Issuer</a><code class="component">loran-issuer</code></th>
             <td class="capability-cell" data-label="提供的能力">分配 ActrId，签发 Actr 和短期 TURN 凭据，支持续期、重签及 <a data-jump href="#membership">Realm Membership</a>。</td>
             <td data-label="协议与状态"><code class="protocol">HTTPS / Protobuf</code><span class="state ok">接口已实现</span><span class="detail"><code>rel=identity</code> 已公布 HTTPS 地址。</span></td>
-            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-local-id">本地协议标识</span><span class="source-tag source-upstream">Actrium 已有接口</span></div><div class="source-tags source-additions"><span class="source-tag source-draft">PR 草案</span></div></td>
+            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-pending">待新增</span><span class="source-tag source-upstream">Actrium 已有接口</span></div><div class="source-tags source-additions"><span class="source-tag source-draft">PR 草案</span></div></td>
             <td data-label="地址 scheme"><code class="scheme">https:</code><span class="detail">&lt;issuer.url&gt; + 操作路径</span></td>
             <td data-label="报文 schema"><span>请求与响应使用 Protobuf，HTTP 头携带 Realm 客户端证明。主线注册和重签还绑定 Actr 长期公钥。</span></td>
             <td class="change-cell" data-label="待调整 / 新增"><span class="state needs-adjustment">协议标识待发布</span><span class="detail">在 <code>rel=identity</code> 中增加 <code>protocol</code> 字段，值为 <code>actr-issuer/1</code>。</span></td>
