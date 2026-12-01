@@ -1473,10 +1473,26 @@ final class ServiceReactNativeHost {
             "isOverviewMode": isOverviewMode
         ]
 
+        let previousProperties = entry.currentProperties
         entry.currentProperties = properties
 
         if entry.rootView != nil {
             setAppProperties(properties, on: entry.rootView)
+
+            // A config that flips the mode flags must reach JS as well: the
+            // router spreads its cached dynamicProps over these native props,
+            // so a flags change applied only here would never re-sync the JS
+            // cache — the next viewport update sees no overview change and
+            // skips the event, leaving JS stuck on the old flags (e.g. Guest
+            // speech staying disabled after returning to Focus). Emit a
+            // tab-scoped flags update only when one of them actually changed.
+            let flagsChanged =
+                (previousProperties["isOverviewMode"] as? Bool) != (properties["isOverviewMode"] as? Bool) ||
+                (previousProperties["isLeftPanelVisible"] as? Bool) != (properties["isLeftPanelVisible"] as? Bool) ||
+                (previousProperties["isRightPanelVisible"] as? Bool) != (properties["isRightPanelVisible"] as? Bool)
+            if flagsChanged {
+                emitPropsUpdate(for: entry)
+            }
 
             // RN bridge may still be loading, re-apply properties multiple times to ensure render
             for delay in [0.3, 0.8, 1.5] {
@@ -1610,7 +1626,13 @@ final class ServiceReactNativeHost {
     /// script per listener per size change.
     func emitPropsUpdate(for entry: TabViewControllerEntry) {
         let props = entry.currentProperties
-        let tabId = props["tab"].flatMap { ($0 as? [String: Any])?["id"] as? String } ?? ""
+        // Prefer the entry's assigned tab id: the props may not carry tab.id yet
+        // when an early viewport or ui-state update races the initial config. An
+        // empty id is a wildcard to the JS filter (an empty string is falsy), so
+        // every router in the shared renderer would apply it — drop the event
+        // instead of fanning a stale flags update out to unrelated tabs.
+        let tabId = entry.tabId ?? (props["tab"].flatMap { ($0 as? [String: Any])?["id"] as? String }) ?? ""
+        guard !tabId.isEmpty else { return }
         let isOverviewMode = props["isOverviewMode"] as? Bool ?? false
 
         ipcLog("📤 emitPropsUpdate: tab=\(String(tabId.prefix(8))) isOverviewMode=\(isOverviewMode)")

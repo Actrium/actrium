@@ -1380,7 +1380,26 @@ final class ViewBridgeCoordinator {
                 guard let self = self, let pendingSize = self.pendingSize else { return }
                 self.throttleTimer = nil
                 self.pendingSize = nil
-                self.applyViewportSize(pendingSize)
+                // A retry must never resurrect a stale size: while it was
+                // pending, SwiftUI may have delivered a newer size straight to
+                // the renderer surface (updateNSView → apply), which now owns
+                // that newer size and delivers it through its own throttle.
+                // Re-sending the stored size would revert the view to it. Send
+                // the surface's current size instead, so the retry can only
+                // re-assert the newest geometry, never an older one. Normalize
+                // it exactly like updateViewportSize (floor + valid range) so a
+                // fractional bounds neither reaches the renderer nor defeats
+                // the lastSentContainerSize dedupe.
+                let surfaceSize = self.rendererHostView.map {
+                    CGSize(width: floor($0.bounds.width), height: floor($0.bounds.height))
+                }
+                if let surfaceSize,
+                   surfaceSize.width >= 50, surfaceSize.height >= 50,
+                   surfaceSize.width <= 4096, surfaceSize.height <= 4096 {
+                    self.applyViewportSize(surfaceSize)
+                } else {
+                    self.applyViewportSize(pendingSize)
+                }
             }
         }
     }
