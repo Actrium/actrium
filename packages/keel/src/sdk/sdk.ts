@@ -484,6 +484,8 @@ export const Text = asComponent<TextProps>(_components.Text);
 export const Image = asComponent<ImageProps>(_components.Image);
 export const Supramark = declareHostComponent<{
   markdown: string;
+  /** Defaults to streaming. Mark the final revision complete to render a fence closed by EOF. */
+  sourceState?: 'streaming' | 'complete';
   theme?: 'light' | 'dark';
   paddingHorizontal?: number;
   variant?: 'error';

@@ -47,6 +47,16 @@ The macOS renderer includes the Guest `Supramark` component. The bundled
 JavaScript uses the `@goaskaway` npm packages, and CocoaPods links the macOS
 parser dylib and native selection metrics shipped in those packages. Guest SVG
 and Supramark share the runtime's pinned `react-native-svg` dependency.
+Mermaid, D2, and PlantUML use their published macOS native adapters. Guest PlantUML supports
+plain participant and class declarations, relationships, and message labels
+(for example, `Alice -> Bob: Hello`). Other PlantUML syntax is shown as
+source because the native engine can access host files during rendering. The renderer bundle includes the adapters' license
+texts and notices.
+
+Guest diagram images are filtered before display. Closed diagram fences render
+as soon as they arrive. For a final message with an unclosed fence, pass
+`sourceState="complete"` to the Guest `Supramark` component.
+
 From the repository root, install the runtime packages before installing Pods.
 
 ```sh

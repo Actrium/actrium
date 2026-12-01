@@ -132,14 +132,22 @@ copy_assets_for_xcode() {
     if [ -z "${TARGET_BUILD_DIR:-}" ] || [ -z "${UNLOCALIZED_RESOURCES_FOLDER_PATH:-}" ]; then
         return
     fi
-    if [ ! -d "$assets_dir" ]; then
-        return
-    fi
 
     local resources_dir="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
-    mkdir -p "$resources_dir/assets"
-    rsync -a --delete "$assets_dir/" "$resources_dir/assets/"
-    echo "   Assets copied: $resources_dir/assets"
+    if [ -d "$assets_dir" ]; then
+        mkdir -p "$resources_dir/assets"
+        rsync -a --delete "$assets_dir/" "$resources_dir/assets/"
+        echo "   Assets copied: $resources_dir/assets"
+    fi
+
+    local package package_dir notice_dir
+    for package in supramark-{d2,mermaid,plantuml}-native-rn; do
+        package_dir="$ACTRIUM_RUNTIME_DIR/node_modules/@goaskaway/$package"
+        notice_dir="$resources_dir/ThirdPartyLicenses/$package"
+        mkdir -p "$notice_dir"
+        cp "$package_dir/LICENSE" "$notice_dir/"
+        cp -R "$package_dir/LICENSES" "$notice_dir/"
+    done
 }
 
 # Function to bundle a target

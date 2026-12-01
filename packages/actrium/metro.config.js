@@ -59,15 +59,10 @@ const customConfig = {
           filePath: path.join(projectRoot, 'src/runtime-host/guest-svg-renderer.rnsvg.js'),
         };
       }
-      if (platform === 'macos' && moduleName === 'react-native-svg') {
-        // Use one Fabric component registration for both Guest SVG and Supramark.
-        return resolveWithDefault({ ...context, originModulePath: __filename }, moduleName, platform);
-      }
-      if (platform === 'macos' && moduleName === 'react-native-svg/lib/commonjs/xml') {
-        return {
-          type: 'sourceFile',
-          filePath: path.join(projectRoot, 'src/runtime-host/guest-diagram-svg.js'),
-        };
+      if (platform === 'macos' && (
+        moduleName === 'react-native-svg' || moduleName === 'react-native-svg/lib/commonjs/xml'
+      )) {
+        return { type: 'sourceFile', filePath: path.join(projectRoot, 'src/runtime-host/guest-diagram-svg.js') };
       }
       if (platform === 'macos' && moduleName === './guest-markdown-renderer') {
         return {
