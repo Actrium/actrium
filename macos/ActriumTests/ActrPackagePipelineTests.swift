@@ -284,6 +284,21 @@ struct ActrPackagePipelineTests {
         #expect(first.lastPathComponent == "package.actr")
     }
 
+    @Test func fileURLNavigationUsesTheInstanceCreationFlow() throws {
+        let packageDir = try makeDevelopmentPackage()
+        defer { try? FileManager.default.removeItem(at: packageDir) }
+        let archive = try makeArchive(from: packageDir)
+        defer { try? FileManager.default.removeItem(at: archive) }
+        let viewModel = BrowserViewModel(saveBrowserSession: { _, _ in })
+        let tabId = try #require(viewModel.currentTabId)
+
+        viewModel.navigateCurrentTab(to: archive.absoluteString)
+
+        let pending = try #require(viewModel.pendingInstanceCreation)
+        #expect(pending.tabId == tabId)
+        #expect(pending.packagePath != archive.path)
+    }
+
     // MARK: - Helpers
 
     @Test func restoredPackageTabKeepsPersistedSessionTitle() throws {
@@ -426,11 +441,9 @@ struct ActrPackagePipelineTests {
     }
 
     private func makeArchive() throws -> URL {
-        let fm = FileManager.default
-        let source = fm.temporaryDirectory
+        let source = FileManager.default.temporaryDirectory
             .appendingPathComponent("actr-cache-src-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: source, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: source) }
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         try "name = \"demo\"\n".write(
             to: source.appendingPathComponent("manifest.toml"),
             atomically: true,
@@ -441,7 +454,12 @@ struct ActrPackagePipelineTests {
             atomically: true,
             encoding: .utf8
         )
+        defer { try? FileManager.default.removeItem(at: source) }
+        return try makeArchive(from: source)
+    }
 
+    private func makeArchive(from source: URL) throws -> URL {
+        let fm = FileManager.default
         let archive = fm.temporaryDirectory
             .appendingPathComponent("actr-cache-\(UUID().uuidString).actr")
         let process = Process()

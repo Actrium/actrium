@@ -212,6 +212,9 @@ class MainActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler, Permiss
             }
             if(!hasCreate){
                 val bundle = viewModel.genBundle(activeModel)
+                activeModel.url.takeIf { it.isNotEmpty() }?.let {
+                    bundle.putString(RuntimeBridgeParams.appUrlKey, it)
+                }
                 val targetView = createReactRootView(ReactNativeBundle.REACT_COMPONENT_NAME, bundle)
                 Log.e("MainActivity", "Received new React Native status: $bundle")
                 targetView.tag = activeModel.id
@@ -880,7 +883,10 @@ class MainActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler, Permiss
         Log.d("MainActivity", "DeepLink received: $uri")
         val appId = uri.getQueryParameter("appid")
         isFromDeepLink = true
-        viewModel.addApp(appId = appId)
+        viewModel.addApp(
+            params = mapOf(RuntimeBridgeParams.appUrlKey to uri.toString()),
+            appId = appId
+        )
     }
 
     private var longPressPopup: PopupWindow? = null

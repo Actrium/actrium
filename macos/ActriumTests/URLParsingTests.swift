@@ -49,8 +49,15 @@ struct URLParsingTests {
     }
 
     @Test func parseURL_aboutURL_passesThrough() {
-        let url = vm.parseURL("about:blank")
-        #expect(url?.absoluteString == "about:blank")
+        let url = vm.parseURL("about:home")
+        #expect(url?.absoluteString == "about:home")
+    }
+
+    @Test func bothHomeAddressesMapToTheStartPage() throws {
+        for address in ["about:home", "about:blank"] {
+            let url = try #require(URL(string: address))
+            #expect(SystemTabType.from(url: url) == .startPage)
+        }
     }
 
     @Test func actrDiscoveryNavigatesInTheCurrentTab() throws {

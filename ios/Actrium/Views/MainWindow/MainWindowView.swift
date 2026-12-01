@@ -33,6 +33,15 @@ struct MainWindowView: View {
                 }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .openRealmURLFromSystem)) { notification in
+            guard let url = notification.userInfo?["url"] as? URL else { return }
+            openRealmURL(url)
+        }
+        .onAppear {
+            if let url = ActrSystemLinkCoordinator.shared.consume() {
+                openRealmURL(url)
+            }
+        }
         .onOpenURL(perform: handleUniversalLink)
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first else { return false }
@@ -58,6 +67,10 @@ struct MainWindowView: View {
     }
 
     private func handleUniversalLink(_ url: URL) {
+        if let realmURL = ActriumUniversalLink.realmURL(from: url) {
+            openRealmURL(realmURL)
+            return
+        }
         guard let appId = ActriumUniversalLink.appId(from: url) else { return }
 
         let newTab = Tab(
@@ -67,6 +80,15 @@ struct MainWindowView: View {
         )
         viewModel.tabs.append(newTab)
         viewModel.tabSlotPositions[newTab.id] = viewModel.tabs.count - 1
+        viewModel.currentSystemTabType = nil
+        viewModel.switchToTab(id: newTab.id)
+    }
+
+    private func openRealmURL(_ url: URL) {
+        let newTab = viewModel.addNewTab()
+        if let index = viewModel.tabs.firstIndex(where: { $0.id == newTab.id }) {
+            viewModel.tabs[index].url = url
+        }
         viewModel.currentSystemTabType = nil
         viewModel.switchToTab(id: newTab.id)
     }

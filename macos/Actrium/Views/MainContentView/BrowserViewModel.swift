@@ -1067,11 +1067,12 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 .standardizedFileURL
             var isDirectory: ObjCBool = false
             if FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDirectory) {
-                if parsedFileURL != nil {
-                    loadActrPackageIntoCurrentTab(from: fileURL, tabIndex: index)
-                } else if isDirectory.boolValue {
+                if isDirectory.boolValue {
                     logger.notice("📂 [navigateCurrentTab] Load Development Directory: \(fileURL.path)")
                     loadFromDevDirectory(fileURL)
+                } else if parsedFileURL != nil {
+                    logger.notice("📦 [navigateCurrentTab] Create ACTR Instance from File URL: \(fileURL.path)")
+                    importACTRPackage(from: fileURL, replacingTabId: tabs[index].id)
                 } else {
                     logger.notice("📦 [navigateCurrentTab] Load ACTR Package: \(fileURL.path)")
                     importACTRPackage(from: fileURL)
@@ -3157,6 +3158,20 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             guard let url = URL(string: sessionTab.address) else { continue }
             let tabId: UUID?
             switch url.scheme?.lowercased() {
+            case "about":
+                if let systemType = SystemTabType.from(url: url) {
+                    let tab = Tab(
+                        title: sessionTab.title,
+                        url: url,
+                        systemTabType: systemType
+                    )
+                    tabs.append(tab)
+                    tabSlotPositions[tab.id] = tabs.count - 1
+                    restoredTabIds.append(tab.id)
+                    tabId = tab.id
+                } else {
+                    tabId = nil
+                }
             case "http", "https":
                 // Web tab: plain URL restore.
                 let tab = Tab(title: sessionTab.title, url: url)

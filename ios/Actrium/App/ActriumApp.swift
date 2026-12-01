@@ -215,6 +215,8 @@ struct ActriumApp: App {
                     // Actrium Universal Link (paths do not contain) weChatAppId) By Ends View onOpenURL Deal.
                     if url.path.contains(AppConstants.weChatAppId) {
                         _ = WeChatManager.shared.handleOpenURL(url)
+                    } else {
+                        ActrSystemLinkCoordinator.shared.receive(url)
                     }
                 }
         }
@@ -347,4 +349,5 @@ struct ActriumApp: App {
 
 extension Notification.Name {
     static let openNewWindowWithGroup = Notification.Name("openNewWindowWithGroup")
+    static let openRealmURLFromSystem = Notification.Name("openRealmURLFromSystem")
 }

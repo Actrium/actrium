@@ -426,10 +426,11 @@ class TabletActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler, Permi
         val appId = uri.getQueryParameter("appid")
         Log.d("TabletActivity", "DeepLink received: $uri, appid=$appId")
 
-        if (appId != null) {
-            viewModel.isFromDeepLink = true
-            viewModel.addApp(appId = appId)
-        }
+        viewModel.isFromDeepLink = true
+        viewModel.addApp(
+            params = mapOf(RuntimeBridgeParams.appUrlKey to uri.toString()),
+            appId = appId
+        )
     }
 
     private var longPressPopup: PopupWindow? = null

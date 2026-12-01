@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     private var cancellables = Set<AnyCancellable>()
     private var pendingCapabilityPrompts: Set<String> = []
+    private var pendingLaunchURLs: [URL] = []
 
     // MARK: - NSApplicationDelegate
 
@@ -60,6 +61,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             createNewWindow()
         }
         return true
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            guard ActrPublicURLScheme.isSupported(url.scheme) else { continue }
+            routeLaunchURL(url)
+        }
     }
 
     // MARK: - Initialization
@@ -230,6 +238,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         focusedViewModel = windowControllers.first { $0.window?.isKeyWindow == true }?.viewModel
     }
 
+    private func routeLaunchURL(_ url: URL) {
+        guard !windowControllers.isEmpty else {
+            pendingLaunchURLs.append(url)
+            return
+        }
+        let targetController = windowControllers.first { $0.window?.isKeyWindow == true }
+            ?? windowControllers.first { $0.window?.isMainWindow == true }
+            ?? windowControllers.last
+        guard let targetController else { return }
+        targetController.window?.makeKeyAndOrderFront(nil)
+        if ActrInstanceAddress.isLocalInstanceURL(url) {
+            targetController.viewModel.navigateCurrentTab(to: url.absoluteString)
+        } else {
+            targetController.viewModel.openURLInNewTab(url)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     // MARK: - Window Management
 
     @MainActor
@@ -269,6 +295,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         // Restart restore (15-B B7): rebuild the persisted session into the
         // first window; actr:// instance addresses rebind with the same ActorId.
         if groupTransfer == nil { viewModel.restoreSessionIfNeeded() }
+
+        let launchURLs = pendingLaunchURLs
+        pendingLaunchURLs.removeAll()
+        for url in launchURLs {
+            viewModel.navigateCurrentTab(to: url.absoluteString)
+        }
 
         // Register with DevTools
         DevToolsManager.shared.activeBrowserViewModel = viewModel

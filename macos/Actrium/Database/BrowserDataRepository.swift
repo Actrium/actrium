@@ -367,7 +367,7 @@ final class BrowserDataRepository {
     static func isSessionRestorableURL(_ url: URL) -> Bool {
         let scheme = url.scheme?.lowercased()
         return scheme == "http" || scheme == "https"
-            || scheme == "actr" || scheme == "file"
+            || scheme == "actr" || scheme == "file" || scheme == "about"
     }
 
     struct RestoredSessionTab {

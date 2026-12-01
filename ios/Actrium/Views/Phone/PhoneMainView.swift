@@ -184,6 +184,15 @@ struct PhoneMainView: View {
                 ]
             )
         }
+        .onReceive(NotificationCenter.default.publisher(for: .openRealmURLFromSystem)) { notification in
+            guard let url = notification.userInfo?["url"] as? URL else { return }
+            openRealmURL(url)
+        }
+        .onAppear {
+            if let url = ActrSystemLinkCoordinator.shared.consume() {
+                openRealmURL(url)
+            }
+        }
         .onOpenURL { url in
             handleUniversalLink(url)
         }
@@ -191,6 +200,10 @@ struct PhoneMainView: View {
 
     /// Processing generic links: matching Actrium Create new pagemark and open full screen when a domain name is created
     private func handleUniversalLink(_ url: URL) {
+        if let realmURL = ActriumUniversalLink.realmURL(from: url) {
+            openRealmURL(realmURL)
+            return
+        }
         guard let appId = ActriumUniversalLink.appId(from: url) else { return }
 
         // Create a new page sign, which will appId Import RN Side
@@ -203,6 +216,13 @@ struct PhoneMainView: View {
         viewModel.currentTabId = newTab.id
         selectedTab = .tabs
         fullscreenTab = newTab
+    }
+
+    private func openRealmURL(_ url: URL) {
+        _ = viewModel.addNewTab(deferAppend: true)
+        viewModel.pendingNewTab?.url = url
+        selectedTab = .tabs
+        fullscreenTab = viewModel.pendingNewTab
     }
 
     /// Capture the current full screen tab Snippets

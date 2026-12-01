@@ -241,6 +241,11 @@ struct ActriumApp: App {
                 NSLog("🚀 Actrium: Launch URL from command line: \(urlString)")
                 return url
             }
+            let path = (urlString as NSString).expandingTildeInPath
+            if FileManager.default.fileExists(atPath: path) {
+                NSLog("🚀 Actrium: Launch file path from command line: \(path)")
+                return URL(fileURLWithPath: path)
+            }
         }
         return nil
     }()
