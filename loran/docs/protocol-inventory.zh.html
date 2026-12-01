@@ -108,6 +108,7 @@ tr[data-entry]:hover{background:#f7fbf4}tr[data-entry]:target{background:#e9f5dd
 .scheme{color:#305843;background:#edf5e9;border:1px solid #d3e1d0;border-radius:4px;display:inline-block;padding:1px 5px;font-size:12px}
 .state{display:inline-block;border-radius:4px;font-size:10.5px;font-weight:650;padding:2px 6px;margin-top:5px;vertical-align:top;border:1px solid transparent}
 .state.ok{background:#e7f3e8;color:#2a5740;border-color:#c9ddce}
+.state.needs-adjustment{display:block;width:fit-content;background:#fff1db;color:#744918;border-color:#e8c894}
 .doc{display:block;width:fit-content;max-width:100%;font-size:12px;margin:0 0 4px;text-decoration:underline;text-decoration-color:#94b6a1}
 a.ext:after{content:" ↗";font-size:.85em}.doc:hover{text-decoration-color:currentColor}
 .empty{padding:22px;text-align:center;color:var(--muted)}
@@ -227,12 +228,12 @@ td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;c
             <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#publisher-registry" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#publisher-registry">Registry API</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-publisher-registry/src/handlers.rs" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-publisher-registry/src/handlers.rs">路由</a></td>
           </tr>
           <tr id="packages" data-entry data-new="0">
-            <th scope="row"><a class="rowname" href="#packages">Packages</a><code class="component">loran-packages</code></th>
+            <th scope="row"><a class="rowname" href="#packages">Packages</a><code class="component">loran-packages</code><span class="state needs-adjustment">需要调整</span></th>
             <td class="capability-cell" data-label="提供的能力">按 SHA-256 摘要提供 <code>.actr</code> 包下载。</td>
-            <td data-label="协议与状态"><code class="protocol">HTTPS GET</code><span class="state ok">已实现</span><span class="detail">下载位置取签名 Realm Profile 的 href。</span></td>
+            <td data-label="协议与状态"><code class="protocol">HTTPS GET</code><span class="state ok">下载接口已实现</span><span class="detail">下载位置取签名 Realm Profile 的 href。</span></td>
             <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-upstream">Actrium 已有接口</span></div></td>
             <td data-label="地址 scheme"><code class="scheme">https:</code><span class="detail">默认 /actr/packages/artifact?sha256=…</span></td>
-            <td data-label="报文 schema"><span>返回 .actr 归档原始字节。</span><span class="detail">Host 校验整包 SHA-256，归档与验签规则见 <a data-jump href="#actor-package">Actr Package</a>。</span></td>
+            <td data-label="报文 schema"><span>返回 .actr 归档原始字节。</span><span class="detail">Host 校验整包 SHA-256，归档与验签规则见 <a data-jump href="#actor-package">Actr Package</a>。</span><span class="detail">建议新增 <code>/admin/packages</code> 管理页，展示包列表、来源和引用该包的 App。</span></td>
             <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-packages/README.md" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-packages/README.md">包托管</a></td>
           </tr>
         </tbody>
