@@ -49,8 +49,15 @@ struct URLParsingTests {
     }
 
     @Test func parseURL_aboutURL_passesThrough() {
-        let url = vm.parseURL("about:blank")
-        #expect(url?.absoluteString == "about:blank")
+        let url = vm.parseURL("about:home")
+        #expect(url?.absoluteString == "about:home")
+    }
+
+    @Test func bothHomeAddressesMapToTheStartPage() throws {
+        for address in ["about:home", "about:blank"] {
+            let url = try #require(URL(string: address))
+            #expect(SystemTabType.from(url: url) == .startPage)
+        }
     }
 
     @Test func actrDiscoveryNavigatesInTheCurrentTab() throws {
@@ -71,24 +78,19 @@ struct URLParsingTests {
         #expect(bindings.binding(for: sourceId) == nil)
     }
 
-    @Test func parseURL_actriumScheme_passesThrough() {
-        let url = vm.parseURL("actro://settings")
-        #expect(url?.absoluteString == "actro://settings")
+    @Test func parseURL_settingsPage_passesThrough() {
+        let url = vm.parseURL("about:settings")
+        #expect(url?.absoluteString == "about:settings")
     }
 
-    @Test func actriumArchiveURL_isNotMisclassifiedAsLocalPath() {
-        #expect(vm.isLocalFilePath("actro:///tmp/example.actr") == false)
-        #expect(vm.parseURL("actro:///tmp/example.actr")?.path == "/tmp/example.actr")
+    @Test func parseURL_actrScheme_passesThrough() {
+        let url = vm.parseURL("actr://localhost:8081/echo")
+        #expect(url?.absoluteString == "actr://localhost:8081/echo")
+        #expect(vm.isLocalFilePath("actr://localhost:8081/echo") == false)
     }
 
-    @Test func actriumPackageURLsResolveTheCompleteBundleID() throws {
-        let appID = "publisher.develenv.com/counterapp@0.1.0"
-        let localURL = try #require(ActriumAppURLScheme.appURL(filePath: "/tmp/front.actr"))
-        let legacyURL = ActriumAppURLScheme.appURL(bundleId: "com.example.app/")
-
-        #expect(ActriumAppURLScheme.bundleId(from: ActriumAppURLScheme.appURL(bundleId: appID)) == appID)
-        #expect(ActriumAppURLScheme.bundleId(from: legacyURL) == "com.example.app")
-        #expect(ActriumAppURLScheme.bundleId(from: localURL) == nil)
+    @Test func fileURL_isRecognizedAsLocalPath() {
+        #expect(vm.isLocalFilePath("file:///tmp/example.actr"))
     }
 
     @Test func plainArchivePath_isStillRecognizedAsLocalPath() {

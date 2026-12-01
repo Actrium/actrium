@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import ActriumCore
 
-/// 15-B B7: session snapshots containing actr:// / actro:// tabs must survive
+/// 15-B B7: session snapshots containing actr:// and file:// tabs must survive
 /// a save/load round-trip. The core's address normalization only understands
 /// about/http/https/file, so AppleBrowserStorageDatabase falls back to verbatim
 /// persistence for those snapshots.
@@ -25,14 +25,14 @@ final class AppleBrowserSessionActrTabTests: XCTestCase {
         super.tearDown()
     }
 
-    func testMixedSessionKeepsActrAndActroTabs() throws {
+    func testMixedSessionKeepsActrAndFileTabs() throws {
         let database = try AppleBrowserStorageDatabase(path: databaseURL.path)
         let snapshot = makeSnapshot(
             activeTabIndex: 1,
             addresses: [
                 "https://example.com/",
                 "actr://abc.actr.alt/1234567890ab",
-                "actro://io.actrium.demo",
+                "file:///tmp/actrium-demo.actr",
             ]
         )
 
@@ -42,7 +42,7 @@ final class AppleBrowserSessionActrTabTests: XCTestCase {
         XCTAssertEqual(loaded.tabs.map(\.address), [
             "https://example.com/",
             "actr://abc.actr.alt/1234567890ab",
-            "actro://io.actrium.demo",
+            "file:///tmp/actrium-demo.actr",
         ])
         XCTAssertEqual(loaded.activeTabIndex, 1)
     }
@@ -73,7 +73,7 @@ final class AppleBrowserSessionActrTabTests: XCTestCase {
         XCTAssertTrue(database.saveSession(snapshot: snapshot))
 
         let loaded = try XCTUnwrap(database.loadSession())
-        // The verbatim fallback is scoped to actr/actro tabs; ordinary web
+        // The verbatim fallback is scoped to actr tabs; ordinary web
         // sessions keep the core's canonical form.
         XCTAssertEqual(loaded.tabs.map(\.address), [
             "about:blank",

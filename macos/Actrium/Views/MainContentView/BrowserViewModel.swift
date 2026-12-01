@@ -1018,7 +1018,6 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
     /// Unified navigation portal - Process all types of input
     /// - If the input is about: URLNavigator to the corresponding system application
-    /// - If the input is actro:// URLLoad Actrium Apply
     /// - If the input is http/https URL, as Web Load
     /// - Load if input is a local file path ACTR Apply
     /// - Otherwise, as app id Process
@@ -1063,12 +1062,17 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
         // 1. Check for local file path
         if isLocalFilePath(trimmed) {
-            let fileURL = URL(fileURLWithPath: trimmed).standardizedFileURL
+            let parsedFileURL = URL(string: trimmed).flatMap { $0.isFileURL ? $0 : nil }
+            let fileURL = (parsedFileURL ?? URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath))
+                .standardizedFileURL
             var isDirectory: ObjCBool = false
             if FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDirectory) {
                 if isDirectory.boolValue {
                     logger.notice("📂 [navigateCurrentTab] Load Development Directory: \(fileURL.path)")
                     loadFromDevDirectory(fileURL)
+                } else if parsedFileURL != nil {
+                    logger.notice("📦 [navigateCurrentTab] Create ACTR Instance from File URL: \(fileURL.path)")
+                    importACTRPackage(from: fileURL, replacingTabId: tabs[index].id)
                 } else {
                     logger.notice("📦 [navigateCurrentTab] Load ACTR Package: \(fileURL.path)")
                     importACTRPackage(from: fileURL)
@@ -1107,31 +1111,6 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 tabs[index].legacyActorBridge = false
                 objectWillChange.send()
                 persistBrowserPageSession()
-                return
-            }
-
-            // Resolve registered package IDs and absolute package paths.
-            if ActriumAppURLScheme.isSupported(url.scheme) {
-                var sourcePath: String?
-
-                if let bundleId = ActriumAppURLScheme.bundleId(from: url) {
-                    logger.notice("📱 [navigateCurrentTab] Navigator to Actrium Apply (bundleId): \(bundleId)")
-                    if let app = appRepository.getByBundleId(bundleId) {
-                        sourcePath = app.sourcePath
-                        appRepository.updateLastUsed(bundleId: bundleId)
-                    } else {
-                        logger.warning("⚠️ [navigateCurrentTab] No applications found: \(bundleId)")
-                        return
-                    }
-                } else {
-                    sourcePath = url.path
-                    logger.notice("📂 [navigateCurrentTab] Navigator to Local Actrium Apply: \(sourcePath ?? "")")
-                }
-
-                // Load ACTR app into current tab
-                if let path = sourcePath {
-                    loadActrPackageIntoCurrentTab(from: URL(fileURLWithPath: path), tabIndex: index)
-                }
                 return
             }
 
@@ -1383,8 +1362,12 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     }
 
     /// Load ACTR app into the current tab (in-place update, not creating new tab)
-    /// Used by actro:// URL navigation to update current tab content
-    private func loadActrPackageIntoCurrentTab(from fileURL: URL, tabIndex: Int) {
+    /// Used by actr:// URL navigation to update current tab content
+    private func loadActrPackageIntoCurrentTab(
+        from fileURL: URL,
+        tabIndex: Int,
+        displayURL: URL? = nil
+    ) {
         let resolvedURL = fileURL.standardizedFileURL
 
         var isDirectory: ObjCBool = false
@@ -1445,15 +1428,9 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
             let guestScript = readGuestScript(fromRoot: rootDir)
 
-            // Construct actro:// URL for History and address bar
-            let appURL: URL
-            if let appId = manifestInfo.appId,
-               let url = URL(string: "\(ActriumAppURLScheme.primary)://\(appId)") {
-                appURL = url
-            } else {
-                // Local dev path: actro:///absolute/path
-                appURL = ActriumAppURLScheme.appURL(filePath: resolvedURL.path) ?? resolvedURL
-            }
+            // Public packages retain their stable actr:// address. Local development
+            // inputs remain file URLs instead of masquerading as authority URLs.
+            let appURL = displayURL ?? resolvedURL
 
             RealmServiceBindings.shared.remove(tabs[tabIndex].id)
             tabs[tabIndex].reloadNonce &+= 1
@@ -2575,9 +2552,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
     /// Checks whether input is a local file path
     func isLocalFilePath(_ input: String) -> Bool {
-        // actro://... may itself point at an .actr archive. It must be parsed as
-        // an application URL instead of being treated as a literal filesystem path.
-        if ActriumAppURLScheme.hasSupportedPrefix(input) {
+        // actr:// identifies an authority target and is never a filesystem path.
+        if ActrPublicURLScheme.hasSupportedPrefix(input) {
             return false
         }
         let scheme = URLComponents(string: input)?.scheme?.lowercased()
@@ -2604,14 +2580,12 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     }
 
     /// Parsing URL String
-    /// - If about:/http/https/actrium, Directly decipher
+    /// - If about:/http/https/actr, parse directly
     /// - If it looks like a domain name (includes) . and does not contain spaces) add https:// Prefix
     func parseURL(_ input: String) -> URL? {
-        // It's complete. URL (http/https/about/actrium)
+        // Parse supported URL schemes directly.
         let scheme = URLComponents(string: input)?.scheme?.lowercased()
-        if scheme == "http" || scheme == "https" ||
-           input.hasPrefix("about:") ||
-           ActriumAppURLScheme.hasSupportedPrefix(input) {
+        if scheme == "http" || scheme == "https" || scheme == "about" || scheme == "actr" {
             return URL(string: input)
         }
 
@@ -3152,7 +3126,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     }
 
     // MARK: - Restart Restore (15-B B7)
-    // Session tabs (http/https + actr:// instance + actro:// package) are
+    // Session tabs (http/https, actr:// instances and file:// packages) are
     // persisted by BrowserDataRepository.saveSession; on launch the session is
     // rebuilt, actr:// addresses rebind via serviceRecover with the same ActorId.
 
@@ -3186,6 +3160,20 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             guard let url = URL(string: sessionTab.address) else { continue }
             let tabId: UUID?
             switch url.scheme?.lowercased() {
+            case "about":
+                if let systemType = SystemTabType.from(url: url) {
+                    let tab = Tab(
+                        title: sessionTab.title,
+                        url: url,
+                        systemTabType: systemType
+                    )
+                    tabs.append(tab)
+                    tabSlotPositions[tab.id] = tabs.count - 1
+                    restoredTabIds.append(tab.id)
+                    tabId = tab.id
+                } else {
+                    tabId = nil
+                }
             case "http", "https":
                 // Web tab: plain URL restore.
                 let tab = Tab(title: sessionTab.title, url: url)
@@ -3210,12 +3198,11 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     tabId = nil
                     restoreInstanceTab(address: realmURL, title: sessionTab.title, isActiveTab: index == session.activeTabIndex)
                 }
-            case "actro":
-                // Package address: reuse the existing package load chain.
-                let path = actroSourcePath(for: url)
-                if let path, FileManager.default.fileExists(atPath: path) {
+            case "file":
+                // Local package address: reuse the existing package load chain.
+                if FileManager.default.fileExists(atPath: url.path) {
                     let tab = importACTRPackage(
-                        from: URL(fileURLWithPath: path),
+                        from: url,
                         presentInstanceCreation: false
                     )
                     if let tab {
@@ -3256,14 +3243,6 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         objectWillChange.send()
     }
 
-    /// actro://<bundleId> resolves via AppRepository; actro:///path is a direct path.
-    private func actroSourcePath(for url: URL) -> String? {
-        if let bundleId = ActriumAppURLScheme.bundleId(from: url) {
-            return appRepository.getByBundleId(bundleId)?.sourcePath
-        }
-        return url.path
-    }
-
     /// Recovers one actr:// instance tab: serviceRecover (same ActorId) →
     /// re-render from the digest cache → restore the instance address.
     private func restoreInstanceTab(address: URL, title: String, isActiveTab: Bool) {
@@ -3294,7 +3273,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     knownDigest: handle.packageDigest,
                     presentInstanceCreation: false
                 ) else { return }
-                // Restore the instance address (not the actro:// package address).
+                // Restore the instance address instead of the local package URL.
                 if let index = self.tabs.firstIndex(where: { $0.id == tab.id }) {
                     self.tabs[index].url = address
                     self.tabs[index].title = title
@@ -3423,7 +3402,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     }
 
     /// Register an Actrium app in the database
-    /// This allows the app to be opened via actro://bundleId URL
+    /// Registration records local package metadata without creating a public URL.
     private func registerApp(
         name: String,
         bundleId: String,
@@ -3506,8 +3485,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         realmAddress: URL? = nil,
         verifiedAppName: String? = nil
     ) -> Tab {
-        // Use actro:// URL for History and address bar
-        let appURL = realmAddress ?? ActriumAppURLScheme.appURL(filePath: sourceURL.path) ?? sourceURL
+        // Instance tabs keep their public address; local packages use file URLs.
+        let appURL = realmAddress ?? sourceURL
 
         // Same-tab replace (actr:// discovery funnel, 15-B B6): update the
         // originating tab in place so the address bar replaces instead of a

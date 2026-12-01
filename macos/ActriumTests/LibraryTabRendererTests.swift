@@ -10,7 +10,7 @@ struct LibraryTabRendererTests {
         let pool = RendererProcessPool.shared
         let historyTabID = UUID()
         let bookmarksTabID = UUID()
-        let packageURL = ActriumAppURLScheme.appURL(bundleId: "publisher.develenv.com/counterapp@0.1.0")
+        let packageURL = URL(fileURLWithPath: "/tmp/front.actr")
         let visit = HistoryItem(title: "Test visit", appURL: packageURL)
         let bookmark = Bookmark(title: "Test bookmark", appURL: URL(string: "https://example.com/docs/start?tab=one"))
         var trees: [UUID: Actrium_Ipc_AccessibilityTree] = [:]

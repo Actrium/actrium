@@ -4,7 +4,7 @@ import Testing
 
 struct LibraryTabDataTests {
     @Test func historyIncludesOlderVisitsAndPreservesAddresses() throws {
-        let packageURL = try #require(ActriumAppURLScheme.appURL(filePath: "/tmp/front.actr"))
+        let packageURL = URL(fileURLWithPath: "/tmp/front.actr")
         let items = (0..<12).map { index in
             HistoryItem(
                 title: "Visit \(index)",

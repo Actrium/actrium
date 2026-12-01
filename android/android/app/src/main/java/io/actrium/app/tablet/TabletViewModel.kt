@@ -203,6 +203,9 @@ class TabletViewModel(val applicationContext: Context) : ViewModel() {
         )
         val bundle = tabModel.genReactNativeBundle(appList, containerHeight, containerWidth)
         bundle.addMap(params)
+        appUrl.takeIf { it.isNotEmpty() }?.let {
+            bundle.putString(RuntimeBridgeParams.appUrlKey, it)
+        }
         if (appId != null) {
             bundle.putString("appId", appId)
         }

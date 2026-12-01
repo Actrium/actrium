@@ -62,7 +62,7 @@ enum SystemTabType: String, Codable {
         case .history: path = "history"
         case .bookmarks: path = "bookmarks"
         case .debug: path = "debug"
-        case .startPage: path = "blank"
+        case .startPage: path = "home"
         case .actrDiscovery: path = "actr-discovery"
         }
         return URL(string: "about:\(path)")!
@@ -79,7 +79,7 @@ enum SystemTabType: String, Codable {
         case "history": return .history
         case "bookmarks": return .bookmarks
         case "debug": return .debug
-        case "blank": return .startPage
+        case "blank", "home": return .startPage
         case "actr-discovery": return .actrDiscovery
         default: return nil
         }

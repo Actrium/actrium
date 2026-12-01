@@ -2,10 +2,10 @@ import Foundation
 import Combine
 import os.log
 
-private let logger = OSLog(subsystem: "com.actro.devtools", category: "Metro")
+private let logger = OSLog(subsystem: "io.actrium.devtools", category: "Metro")
 
 enum ActriumRuntimePaths {
-    static let appGroupID = "group.io.actrium.actro"
+    static let appGroupID = "group.io.actrium"
 
     static var runtimePath: String {
         if let override = ProcessInfo.processInfo.environment["ACTRIUM_RUNTIME_PATH"],
@@ -487,7 +487,7 @@ class MetroManager: ObservableObject {
         ]
 
         DistributedNotificationCenter.default().postNotificationName(
-            NSNotification.Name("com.actro.metro.config"),
+            NSNotification.Name("io.actrium.metro.config"),
             object: nil,
             userInfo: config,
             deliverImmediately: true

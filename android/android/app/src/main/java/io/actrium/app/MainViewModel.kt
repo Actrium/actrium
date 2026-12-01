@@ -255,11 +255,13 @@ class MainViewModel(
     fun addApp(params: Map<String, Any?>? = null, appId: String? = null) {
         val tabModel = AppModel(id = UUID.randomUUID().toString())
         Params.appList.add(tabModel)
+        val appUrl = params?.get(RuntimeBridgeParams.appUrlKey) as? String ?: ""
         val activeModel = ActiveModel(
             id = tabModel.id,
             name = "",
             icon = "",
-            screenshot = ""
+            screenshot = "",
+            url = appUrl
         )
         addActiveModel(activeModel)
         val bundle = tabModel.genReactNativeBundle(Params.appList, containerHeight, containerWidth)
