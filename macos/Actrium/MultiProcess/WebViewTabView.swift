@@ -178,9 +178,19 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
         let expiresAt: ContinuousClock.Instant
     }
 
+    private struct TrustedFormActivation {
+        let id: String
+        let actionURL: URL
+        let sourceIsMainFrame: Bool
+        let expiresAt: ContinuousClock.Instant
+    }
+
     private static let linkActivationMessage = "actriumLinkActivation"
+    private static let formActivationMessage = "actriumTrustedFormActivation"
+    private static let formRevocationMessage = "actriumFormActivationRevoked"
     private static let linkActivationWorld = WKContentWorld.world(name: "ActriumLinkActivation")
     private var trustedLinkActivation: TrustedLinkActivation?
+    private var trustedFormActivation: TrustedFormActivation?
 
     /// Callback when navigation finishes with title and URL
     var onNavigationFinished: ((String?, URL?) -> Void)?
@@ -188,8 +198,12 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
     /// Callback when URL changes (including History.pushState/replaceState)
     var onURLChanged: ((URL?) -> Void)?
 
-    /// Callback when a user-activated link can navigate this tab's main frame.
-    var onMainFrameLinkActivated: (() -> Void)?
+    /// Callback when a user-initiated navigation can navigate this tab's main
+    /// frame: a trusted link click or a trusted form submission. Scripted
+    /// clicks, scripted or automatic submissions, history traversals (the
+    /// delegate cannot attribute them to a gesture), and automatic redirects
+    /// do not fire it; toolbar Back/Forward cancels via BrowserViewModel.
+    var onUserInitiatedMainFrameNavigation: (() -> Void)?
 
     /// Callback when loading state changes
     var onLoadingStateChanged: ((Bool) -> Void)?
@@ -275,6 +289,155 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
                     window.webkit.messageHandlers.actriumLinkActivation.postMessage(event.isTrusted ? link.href : null);
                 }
             }, true);
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Self.linkActivationWorld))
+
+        // A real form submission is always preceded by a trusted activation:
+        // a click on a submit control (mouse, or Space activating the focused
+        // button, which synthesizes a trusted click), or Return inside a
+        // text-entry field when the implicit-submission algorithm permits it.
+        // form.submit() and requestSubmit() produce neither. Clicks and
+        // keydowns are composed events, so they reach this listener even
+        // from open shadow trees — unlike submit, which does not cross the
+        // boundary. The activation carries the form's submission address,
+        // read from content attributes (a control named "action" shadows
+        // the IDL property), and the delegate also binds it to whether its
+        // source is the main frame, so a subframe submission cannot
+        // legitimize a scripted main-frame one. Every frame is observed
+        // because an iframe form with target="_top" navigates the main
+        // frame to its own address.
+        userContentController.add(self, contentWorld: Self.linkActivationWorld, name: Self.formActivationMessage)
+        userContentController.add(self, contentWorld: Self.linkActivationWorld, name: Self.formRevocationMessage)
+        userContentController.addUserScript(WKUserScript(source: """
+            (() => {
+                const isSubmitControl = node =>
+                    (node instanceof HTMLInputElement && (node.type === "submit" || node.type === "image")) ||
+                    (node instanceof HTMLButtonElement && node.type !== "button" && node.type !== "reset");
+                const implicitSubmissionTypes = ["text", "search", "tel", "url", "email", "password", "number",
+                    "date", "month", "week", "time", "datetime-local"];
+                const isTextEntry = node =>
+                    node instanceof HTMLInputElement && implicitSubmissionTypes.includes(node.type);
+                const resolveURL = raw => {
+                    if (!raw) return document.URL;
+                    try { return new URL(raw, document.baseURI).href; } catch (e) { return null; }
+                };
+                const submissionURL = (form, submitter) => {
+                    const override = submitter && submitter.getAttribute ? submitter.getAttribute("formaction") : null;
+                    return resolveURL(override !== null && override !== undefined ? override : form.getAttribute("action"));
+                };
+                const navigatesMainFrame = (form, submitter) => {
+                    const method = ((submitter && submitter.getAttribute("formmethod")) || form.getAttribute("method") || "get").toLowerCase();
+                    if (method === "dialog") return false;
+                    const base = document.querySelector("base[target]");
+                    const rawTarget = ((submitter && submitter.getAttribute("formtarget")) ?? form.getAttribute("target") ??
+                        (base && base.getAttribute("target")) ?? "");
+                    const target = rawTarget.toLowerCase();
+                    if (target === "_top") return true;
+                    if (target === "_parent") return window.parent === window.top;
+                    if (target === "" || target === "_self") return window === window.top;
+                    if (target === "_blank") return false;
+                    // A named target navigates the main frame only when it
+                    // names that browsing context. Do not record a real
+                    // submission that targets some other frame and would
+                    // leave a stale activation behind.
+                    if (window === window.top) return rawTarget === window.name;
+                    try { return rawTarget === window.top.name; } catch (e) { return false; }
+                };
+                // Return activates the form's default submit button when it
+                // has one, including that button's formaction. Without one,
+                // more than one blocking field suppresses implicit
+                // submission entirely.
+                const implicitSubmission = form => {
+                    const control = Array.from(form.elements).find(isSubmitControl);
+                    if (control) return control.matches(":disabled") ? null : { form, submitter: control };
+                    const count = Array.from(form.elements).filter(node =>
+                        node instanceof HTMLInputElement && implicitSubmissionTypes.includes(node.type)).length;
+                    return count > 1 ? null : { form, submitter: null };
+                };
+                let activationPrefix = `${Date.now()}-${Math.random()}`;
+                let activationSequence = 0;
+                let lastActivation = null;
+                const notify = (form, url) => {
+                    if (!url) return;
+                    observeShadowSubmission(form);
+                    const id = `${activationPrefix}-${++activationSequence}`;
+                    lastActivation = { id, form, url, submitted: false };
+                    window.webkit.messageHandlers.actriumTrustedFormActivation.postMessage({ id, url });
+                };
+                const revoke = form => {
+                    if (!lastActivation || lastActivation.form !== form) return;
+                    const { id, url } = lastActivation;
+                    lastActivation = null;
+                    window.webkit.messageHandlers.actriumFormActivationRevoked.postMessage({ id, url });
+                };
+                const handleSubmission = event => {
+                    if (!event.isTrusted || !(event.target instanceof HTMLFormElement)) return;
+                    const form = event.target;
+                    const activation = lastActivation;
+                    if (!activation || activation.form !== form) return;
+                    activation.submitted = true;
+                    setTimeout(() => {
+                        // Retract the activation this submit actually
+                        // consumed, not a newer one posted before the task.
+                        if (event.defaultPrevented && lastActivation && lastActivation.id === activation.id) revoke(form);
+                    }, 0);
+                };
+                const observedShadowRoots = new WeakSet();
+                const observeShadowSubmission = form => {
+                    const root = form.getRootNode();
+                    if (!(root instanceof ShadowRoot) || observedShadowRoots.has(root)) return;
+                    observedShadowRoots.add(root);
+                    // Submit is not composed, so the window listener cannot
+                    // see a shadow form. Observe its root in the capture
+                    // phase: this runs before at-target page handlers, and
+                    // stopPropagation on another root listener does not stop
+                    // other listeners on that same root.
+                    root.addEventListener("submit", handleSubmission, true);
+                };
+                const retractUnlessSubmitted = (form, event) => {
+                    const activation = lastActivation;
+                    setTimeout(() => {
+                        // Every native submission fires submit synchronously
+                        // before this task, either at window or at the
+                        // shadow root's capture listener. No submit means the
+                        // activation never became a navigation — or a page
+                        // listener preempted ours — so withdraw it
+                        // conservatively. Never withdraw a newer activation.
+                        if (!activation || !lastActivation || lastActivation.id !== activation.id) return;
+                        if (event.defaultPrevented || !activation.submitted) revoke(form);
+                    }, 0);
+                };
+                window.addEventListener("click", event => {
+                    if (!event.isTrusted) return;
+                    const control = event.composedPath().find(isSubmitControl);
+                    if (!control || !control.form || !navigatesMainFrame(control.form, control)) return;
+                    const form = control.form;
+                    notify(form, submissionURL(form, control));
+                    retractUnlessSubmitted(form, event);
+                }, true);
+                window.addEventListener("keydown", event => {
+                    if (!event.isTrusted || event.key !== "Enter") return;
+                    const path = event.composedPath();
+                    const field = path[0];
+                    if (!isTextEntry(field)) return;
+                    // A form-associated input can live outside its form via
+                    // the form content attribute.
+                    const form = field.form || path.find(node => node instanceof HTMLFormElement);
+                    if (!form) return;
+                    const submission = implicitSubmission(form);
+                    if (!submission || !navigatesMainFrame(form, submission.submitter)) return;
+                    notify(form, submissionURL(form, submission.submitter));
+                    retractUnlessSubmitted(form, event);
+                }, true);
+                window.addEventListener("invalid", event => {
+                    if (!event.isTrusted) return;
+                    const form = event.target instanceof HTMLElement ? event.target.form : null;
+                    if (form) revoke(form);
+                }, true);
+                // In the light DOM, capture before stopPropagation can hide
+                // the submission. Shadow roots are observed directly when
+                // one of their forms posts an activation.
+                window.addEventListener("submit", handleSubmission, true);
+            })();
             """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Self.linkActivationWorld))
 
         // Inject script to observe theme color
@@ -918,10 +1081,60 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
             return
         }
 
-        if isTrustedLink, navigationAction.targetFrame?.isMainFrame == true {
-            onMainFrameLinkActivated?()
+        if navigationAction.targetFrame?.isMainFrame == true {
+            if isTrustedLink {
+                onUserInitiatedMainFrameNavigation?()
+            } else {
+                switch navigationAction.navigationType {
+                case .formSubmitted, .formResubmitted:
+                    // Only a submission preceded by a trusted activation of a
+                    // submit control (or Return inside the form) supersedes
+                    // the pending Realm load. form.submit() and
+                    // requestSubmit() produce no such activation, so neither
+                    // reaches this branch.
+                    if consumeTrustedFormActivation(for: navigationAction) {
+                        onUserInitiatedMainFrameNavigation?()
+                    }
+                default:
+                    // History traversals are not supersede evidence: WebKit
+                    // reports scripted history.back() with the same type as a
+                    // trackpad swipe and exposes no confirmed-gesture signal,
+                    // so only the explicit toolbar/keyboard paths
+                    // (BrowserViewModel.goBack()/goForward()) cancel the
+                    // pending load. Reload is handled by
+                    // BrowserViewModel.reloadCurrentTab for the same reason.
+                    break
+                }
+            }
         }
         decisionHandler(.allow)
+    }
+
+    private func consumeTrustedFormActivation(for action: WKNavigationAction) -> Bool {
+        guard let activation = trustedFormActivation,
+              activation.expiresAt > ContinuousClock.now,
+              let requestURL = action.request.url else { return false }
+        // Only the same kind of frame can consume the activation: a form
+        // submitted inside an iframe navigates only that frame, so any
+        // activation it leaves behind must not legitimize a scripted
+        // main-frame submission to the same address. Do not infer frame
+        // identity from its URL — pushState can change that between the
+        // activation and this policy decision.
+        guard activation.sourceIsMainFrame == action.sourceFrame.isMainFrame else { return false }
+        // Only a navigation to the activated form's own submission address
+        // consumes the token, so even an activation whose cancellation could
+        // not be observed cannot legitimize an automatic submission to a
+        // different address. A GET submission replaces the query, so match
+        // everything up to it.
+        func base(_ url: URL) -> String {
+            var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            components?.query = nil
+            components?.fragment = nil
+            return components?.url?.absoluteString ?? url.absoluteString
+        }
+        guard base(requestURL) == base(activation.actionURL) else { return false }
+        trustedFormActivation = nil
+        return true
     }
 
     private func consumeTrustedLinkActivation(for action: WKNavigationAction) -> Bool {
@@ -1723,7 +1936,7 @@ struct FocusedWebOverlay: View {
     init(tab: Tab, url: URL, viewportSize: CGSize,
          onNavigationFinished: ((String?, URL?) -> Void)? = nil,
          onURLChanged: ((URL?) -> Void)? = nil,
-         onMainFrameLinkActivated: (() -> Void)? = nil,
+         onUserInitiatedMainFrameNavigation: (() -> Void)? = nil,
          onLoadingStateChanged: ((Bool) -> Void)? = nil,
          onOpenNewWindow: ((URL) -> Void)? = nil,
          onThemeColorChanged: ((String) -> Void)? = nil,
@@ -1744,7 +1957,7 @@ struct FocusedWebOverlay: View {
         // Set callbacks immediately in init (SwiftUI View init can be called multiple times)
         holder.onNavigationFinished = onNavigationFinished
         holder.onURLChanged = onURLChanged
-        holder.onMainFrameLinkActivated = onMainFrameLinkActivated
+        holder.onUserInitiatedMainFrameNavigation = onUserInitiatedMainFrameNavigation
         holder.onLoadingStateChanged = onLoadingStateChanged
         holder.onOpenNewWindow = onOpenNewWindow
         holder.onThemeColorChanged = onThemeColorChanged
@@ -1779,6 +1992,27 @@ extension WebViewHolder: WKScriptMessageHandler {
                     sourceIsMainFrame: message.frameInfo.isMainFrame,
                     expiresAt: ContinuousClock.now + .seconds(1)
                 )
+            }
+        } else if message.name == Self.formActivationMessage {
+            if let body = message.body as? [String: String],
+               let id = body["id"],
+               let url = body["url"].flatMap(URL.init(string:)) {
+                trustedFormActivation = TrustedFormActivation(
+                    id: id,
+                    actionURL: url,
+                    sourceIsMainFrame: message.frameInfo.isMainFrame,
+                    expiresAt: ContinuousClock.now + .seconds(1)
+                )
+            }
+        } else if message.name == Self.formRevocationMessage {
+            // Retract only the exact activation that was prevented. The ID
+            // avoids a delayed revocation — including one from another
+            // same-URL frame — clearing a newer activation.
+            if let body = message.body as? [String: String],
+               let activation = trustedFormActivation,
+               activation.id == body["id"],
+               activation.actionURL == body["url"].flatMap(URL.init(string:)) {
+                trustedFormActivation = nil
             }
         } else if message.name == "actriumThemeColor", let colorHex = message.body as? String {
             if colorHex.hasPrefix("#") {
