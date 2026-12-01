@@ -94,7 +94,6 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     private var crashObserver: NSObjectProtocol?
     private var configureTask: Task<Void, Never>?
     private(set) var lastConfig: [String: Any]?
-    private var lastConfigData: Data?
     /// Change-detection identity of `lastConfig` with the size keys removed.
     /// Size flows through `apply(size:)` → `updateViewport`; a pure resize
     /// must not restart the prepareTab/loadContent sequence.
@@ -273,15 +272,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     }
 
     func apply(config: [String: Any]) {
-        guard let tabId,
-              !fingerprint.isEmpty,
-              JSONSerialization.isValidJSONObject(config),
-              let data = try? JSONSerialization.data(
-                  withJSONObject: config,
-                  options: [.sortedKeys]
-              ) else {
-            return
-        }
+        guard let tabId, !fingerprint.isEmpty else { return }
 
         // Size changes travel through apply(size:) → updateViewport and are
         // excluded from the change-detection identity. Embedding the size in
@@ -292,6 +283,10 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         // updateNSView cancelled on the next frame — could land AFTER the
         // final viewport update and snap the surface back to the old width,
         // leaving right-aligned guest content rendered past the visible edge.
+        //
+        // Only the identity is serialized: a size-only update must not pay a
+        // sorted serialization of the full config (inline unifiedScript
+        // included) on the main thread for every resize frame.
         var identity = config
         identity["containerWidth"] = nil
         identity["containerHeight"] = nil
@@ -311,7 +306,6 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         // matches, so replay paths (left-panel toggle, crash recovery) always
         // hand off the latest size.
         lastConfig = config
-        lastConfigData = data
         guard !identityUnchanged else { return }
         lastConfigIdentityData = identityData
         lastConfiguredFingerprint = requestedFingerprint
@@ -365,7 +359,6 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
                     error.localizedDescription
                 )
                 if self.fingerprint == requestedFingerprint {
-                    self.lastConfigData = nil
                     self.lastConfigIdentityData = nil
                     self.lastConfiguredFingerprint = nil
                 }
@@ -382,21 +375,29 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         lastSentSize = size
         if isFocusedTab {
             // Leading send: the first change of a burst goes out immediately so
-            // the resize feels instant. Further changes within the throttle
-            // window only update `pendingViewportSize`; the trailing flush
-            // guarantees the final size is always delivered.
-            if pendingViewportSize == nil {
-                pendingViewportSize = size
-                flushPendingViewport()
+            // the resize feels instant. The throttle timer marks the open
+            // window: while it runs, further changes only update
+            // `pendingViewportSize` (the newest wins), and the timer's
+            // trailing flush delivers the latest size at the end of the
+            // window. Gating on the timer — not on the pending slot — is what
+            // makes the window hold: the flush clears the pending slot, so a
+            // pending==nil test would treat every drag frame as a new burst
+            // and send one viewport per frame.
+            if viewportThrottleTimer == nil {
+                // A size sent now supersedes anything still queued (e.g. a
+                // background debounce that has not fired yet).
+                pendingViewportSize = nil
+                sendViewport(size: size)
             } else {
                 pendingViewportSize = size
             }
-            viewportThrottleTimer?.invalidate()
-            viewportThrottleTimer = Timer.scheduledTimer(
-                withTimeInterval: Self.viewportThrottleInterval,
-                repeats: false
-            ) { [weak self] _ in
-                self?.flushPendingViewport()
+            if viewportThrottleTimer == nil {
+                viewportThrottleTimer = Timer.scheduledTimer(
+                    withTimeInterval: Self.viewportThrottleInterval,
+                    repeats: false
+                ) { [weak self] _ in
+                    self?.flushPendingViewport()
+                }
             }
         } else {
             // Background tabs: coalesce the whole burst. The trailing timer
@@ -458,11 +459,26 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
 
     private func sendViewport(size: CGSize) {
         guard let tabId, size.width > 0, size.height > 0 else { return }
-        RendererProcessPool.shared.updateViewport(
+        let sent = RendererProcessPool.shared.updateViewport(
             tabId: tabId,
             size: size,
             isOverviewMode: coordinator?.isOverviewMode ?? false
         )
+        if !sent {
+            // The IPC queue is saturated. Keep the unsent size and retry when
+            // capacity returns: `lastSentSize` already advanced, so without
+            // this the final size of a resize would be silently lost and no
+            // later SwiftUI update would resend it.
+            pendingViewportSize = size
+            if viewportThrottleTimer == nil {
+                viewportThrottleTimer = Timer.scheduledTimer(
+                    withTimeInterval: Self.viewportThrottleInterval,
+                    repeats: false
+                ) { [weak self] _ in
+                    self?.flushPendingViewport()
+                }
+            }
+        }
     }
 
     func captureSnapshot() -> NSImage? {
@@ -548,7 +564,6 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
                     fingerprint: self.fingerprint
                 )
                 self.coordinator?.allocatedServiceId = rendererId
-                self.lastConfigData = nil
                 self.lastConfigIdentityData = nil
                 self.lastConfiguredFingerprint = nil
                 self.apply(config: config)

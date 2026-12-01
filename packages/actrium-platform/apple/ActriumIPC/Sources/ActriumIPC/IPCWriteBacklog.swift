@@ -138,16 +138,17 @@ final class IPCWriteBacklog: @unchecked Sendable {
             delivery?.setNeedsRefresh(false)
             return true
         case .required, .controlRequest:
+            // Diagnostics are droppable by contract: reclaim their capacity
+            // first. Only sacrifice accessibility snapshots — which must be
+            // rebuilt and republished after the queue drains — when dropping
+            // every queued log line still leaves no room.
+            while !hasRoom(for: write), let diagnostic = pending.firstIndex(where: { $0.policy.isDiagnostic }) {
+                release(pending.remove(at: diagnostic))
+            }
             while !hasRoom(for: write), let snapshot = pending.firstIndex(where: { $0.policy.snapshotTabId != nil }) {
                 let dropped = pending.remove(at: snapshot)
                 release(dropped)
                 markDroppedSnapshot(dropped)
-            }
-            // Diagnostics are droppable by contract: a required message must
-            // never be refused (and retire the connection) while log lines
-            // still hold queue capacity.
-            while !hasRoom(for: write), let diagnostic = pending.firstIndex(where: { $0.policy.isDiagnostic }) {
-                release(pending.remove(at: diagnostic))
             }
             guard hasRoom(for: write) else { throw IPCError.sendQueueFull }
             return true

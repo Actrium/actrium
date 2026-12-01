@@ -371,24 +371,36 @@ final class RendererProcessPool: ObservableObject {
         return surface
     }
 
+    /// Returns false only when the send was refused by IPC backpressure
+    /// (`sendQueueFull`) and the caller should retain the size and retry.
+    /// Intentional drops (no ready worker, invalid size) and hard send
+    /// failures (dead connection — crash recovery owns those) report true.
+    @discardableResult
     func updateViewport(
         tabId: UUID,
         size: CGSize,
         isOverviewMode: Bool
-    ) {
+    ) -> Bool {
         guard let worker = worker(for: tabId), worker.isReady,
               size.width > 0, size.height > 0 else {
-            return
+            return true
         }
 
         let requestId = nextViewportRequestId()
-        try? worker.connection.updateViewport(
-            tabId: tabId.uuidString,
-            width: size.width,
-            height: size.height,
-            requestId: requestId,
-            isOverviewMode: isOverviewMode
-        )
+        do {
+            try worker.connection.updateViewport(
+                tabId: tabId.uuidString,
+                width: size.width,
+                height: size.height,
+                requestId: requestId,
+                isOverviewMode: isOverviewMode
+            )
+            return true
+        } catch IPCError.sendQueueFull {
+            return false
+        } catch {
+            return true
+        }
     }
 
     func sendInput(_ event: Actrium_Ipc_InputEvent, to tabId: UUID) {

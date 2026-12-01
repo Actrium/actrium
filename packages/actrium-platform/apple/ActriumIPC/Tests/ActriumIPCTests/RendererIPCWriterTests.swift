@@ -100,6 +100,49 @@ final class RendererIPCWriterTests: XCTestCase {
         XCTAssertEqual(received, ids)
     }
 
+    func testRequiredFramesEvictQueuedDiagnosticsBeforeSnapshots() async throws {
+        let (host, renderer) = try pausedConnection()
+        defer { renderer.disconnect(); host.stop() }
+
+        // Queue one diagnostic and one snapshot behind the blocked write.
+        try renderer.sendConsoleLog(level: "info", message: "queued log", source: "test", tabId: "one")
+        let tree = snapshot(tabId: "one", generation: 1)
+        let refresh = expectation(description: "snapshot is never evicted while a diagnostic holds capacity")
+        refresh.isInverted = true
+        let delivery = trackSnapshot(using: renderer, refresh: refresh) {
+            self.snapshot(tabId: "one", generation: 2)
+        }
+        try renderer.sendAccessibilityTree(tree, delivery: delivery)
+
+        // Fill every remaining required slot, then send one more required
+        // frame than fits: reclaiming the diagnostic alone must make room,
+        // so the snapshot survives and needs no rebuild. The blocked write,
+        // the diagnostic, and the snapshot hold three slots.
+        let ids = (1...UInt32(IPCFrameLimits.maxQueuedRendererFrames - 2)).map { $0 }
+        for id in ids {
+            try renderer.sendViewportApplied(tabId: "one", requestId: id, width: 100, height: 100)
+        }
+
+        var received: [UInt32] = []
+        let drained = expectation(description: "Host receives the last required frame")
+        let droppedLog = expectation(description: "the evicted console log is never delivered")
+        droppedLog.isInverted = true
+        let snapshotArrived = expectation(description: "Host receives the original snapshot")
+        host.onViewportApplied = { _, id, _, _ in
+            received.append(id)
+            if id == ids.last { drained.fulfill() }
+        }
+        host.onTabConsoleLog = { _, _, _, _ in droppedLog.fulfill() }
+        host.onAccessibilityTree = { tree in
+            XCTAssertEqual(tree.generation, 1)
+            snapshotArrived.fulfill()
+        }
+        try host.start()
+        await fulfillment(of: [drained, snapshotArrived], timeout: 5)
+        await fulfillment(of: [droppedLog, refresh], timeout: 1)
+        XCTAssertEqual(received, ids)
+    }
+
     func testStorageAdmissionFailsDefinitivelyWhileRequiredFramesUseReservedSpace() async throws {
         let (host, renderer) = try pausedConnection()
         defer { renderer.disconnect(); host.stop() }

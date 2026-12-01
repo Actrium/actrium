@@ -799,6 +799,17 @@ final class RendererProcessController {
             config["unifiedScript"] = request.content
         }
 
+        // The viewport channel owns the size of a live surface: a config that
+        // raced with a newer viewport update carries a stale containerSize.
+        // Resolve it before the config reaches React Native so
+        // applyRendererConfig never publishes stale dimensions — otherwise a
+        // stale didUpdateDimensions event would lay the guest out once at the
+        // old width before any post-hoc correction could run.
+        if let viewportSize = lastViewportSizes[tabId] {
+            config["containerWidth"] = viewportSize.width
+            config["containerHeight"] = viewportSize.height
+        }
+
         let width = (config["containerWidth"] as? NSNumber)?.doubleValue ?? 1280
         let height = (config["containerHeight"] as? NSNumber)?.doubleValue ?? 720
         let size = CGSize(width: max(width, 1), height: max(height, 1))
@@ -806,10 +817,9 @@ final class RendererProcessController {
         let surface: RendererTabSurface
         if let existing = surfaces[tabId] {
             surface = existing
-            // The viewport channel owns the size of a live surface. Prefer
-            // the last applied viewport size so a stale config racing with a
-            // newer viewport update cannot resize the surface backwards.
-            surface.resize(to: lastViewportSizes[tabId] ?? size)
+            // `size` already carries the last applied viewport size when one
+            // exists, so a stale config cannot resize the surface backwards.
+            surface.resize(to: size)
         } else {
             let entry = reactNativeHost.createRendererEntry(tabId: tabId, size: size)
             guard let created = RendererTabSurface(tabId: tabId, entry: entry, size: size) else {
@@ -827,12 +837,11 @@ final class RendererProcessController {
             }
 
             if success {
-                // The viewport channel owns the size of a live surface. A
-                // config that raced with a newer viewport update carries a
-                // stale containerSize and poisons entry.containerSize, the
-                // containerWidth/Height props, and the JS Dimensions; re-assert
-                // the last applied viewport size so a stale config can never
-                // leave the guest laid out at an old width.
+                // The config above was resolved against the viewport size at
+                // entry. A viewport update that landed while the config was
+                // being applied is newer still; re-assert the latest size so
+                // entry.containerSize, the containerWidth/Height props, and
+                // the JS Dimensions always end at the newest viewport.
                 if let viewportSize = self.lastViewportSizes[tabId] {
                     let overview = surface.entry.currentProperties["isOverviewMode"] as? Bool ?? false
                     self.reactNativeHost.resizeRendererEntry(
