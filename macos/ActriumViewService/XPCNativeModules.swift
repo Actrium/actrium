@@ -56,6 +56,24 @@ final class RealmService: RCTEventEmitter {
         }
     }
 
+    static func emitReplyChunk(_ chunk: RealmServiceReplyChunk, tabId: String) {
+        DispatchQueue.main.async {
+            guard let instance, instance.hasListeners else { return }
+            var body = [
+                "tabId": tabId,
+                "subscriptionId": chunk.subscriptionId.uuidString,
+                "streamId": chunk.streamId,
+                "sequence": String(chunk.sequence),
+                "payloadBase64": chunk.payloadBase64,
+            ]
+            if let failure = chunk.failure {
+                body["error"] = failure.message
+                body["errorCode"] = failure.code
+            }
+            instance.sendEvent(withName: "realmServiceEvent", body: body)
+        }
+    }
+
     @objc(call:route:payloadBase64:timeoutMs:resolver:rejecter:)
     func call(
         _ tabId: String,
@@ -195,6 +213,30 @@ final class RealmService: RCTEventEmitter {
             return
         }
         let subscription = RealmServiceEventSubscription(id: UUID(), events: events)
+        subscribe(tabId: tabId, subscription: subscription, resolve: resolve, reject: reject)
+    }
+
+    @objc(subscribeServiceStream:streamId:resolver:rejecter:)
+    func subscribeServiceStream(
+        _ tabId: String,
+        streamId: String,
+        resolver resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        guard RealmServiceEventSubscription.isValidStreamID(streamId) else {
+            reject("invalid_service_stream_id", "Invalid Service DataStream ID.", nil)
+            return
+        }
+        subscribe(tabId: tabId, subscription: RealmServiceEventSubscription(id: UUID(), streamId: streamId),
+                  resolve: resolve, reject: reject)
+    }
+
+    private func subscribe(
+        tabId: String,
+        subscription: RealmServiceEventSubscription,
+        resolve: @escaping RCTPromiseResolveBlock,
+        reject: @escaping RCTPromiseRejectBlock
+    ) {
         DispatchQueue.main.async {
             RendererProcessController.subscribeRealmServiceEvents(
                 tabId: tabId, subscription: subscription

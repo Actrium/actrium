@@ -60,6 +60,10 @@ RCT_EXTERN_METHOD(subscribeServiceEvents:(NSString *)tabId
 
 RCT_EXTERN_METHOD(unsubscribeServiceEvents:(NSString *)tabId
                   subscriptionId:(NSString *)subscriptionId)
+RCT_EXTERN_METHOD(subscribeServiceStream:(NSString *)tabId
+                  streamId:(NSString *)streamId
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
 
 @end
 

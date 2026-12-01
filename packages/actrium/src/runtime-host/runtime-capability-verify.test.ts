@@ -23,6 +23,31 @@ describe('runtime capability manifest verification', () => {
     });
   });
 
+  test('accepts the Realm Service reply-stream contract', () => {
+    const result = verifyRuntimeCapabilityManifestJSON(
+      manifestJSON({
+        imports: ['host:service-stream'],
+        hostModules: {
+          'host:service-stream': { rpc: ['register', 'unregister'], events: ['onChunk'] },
+        },
+      }),
+      ['host:service-stream.register', 'host:service-stream.unregister', 'host:service-stream.onChunk']
+    );
+    expect(result).toEqual({ ok: true, details: [] });
+  });
+
+  test('rejects a guest requiring outbound Service DataStreams', () => {
+    const result = verifyRuntimeCapabilityManifestJSON(
+      manifestJSON({
+        imports: ['host:service-stream'],
+        hostModules: { 'host:service-stream': { rpc: ['send'] } },
+      }),
+      ['host:service-stream.send']
+    );
+    expect(result.ok).toBe(false);
+    expect(result.details.join(' ')).toContain('send');
+  });
+
   test('accepts an empty hostModules manifest', () => {
     const result = verifyRuntimeCapabilityManifestJSON(
       manifestJSON({ hostModules: {} }),

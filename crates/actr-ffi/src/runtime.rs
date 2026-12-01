@@ -871,20 +871,52 @@ impl ActrRefWrapper {
         stream_id: String,
         callback: Box<dyn crate::context::DataChunkCallback>,
     ) -> ActrResult<()> {
-        let callback: Arc<dyn crate::context::DataChunkCallback> = Arc::from(callback);
         self.inner
             .app_context()
             .await
-            .register_stream(stream_id, move |chunk, sender| {
-                let callback = callback.clone();
+            .register_stream(
+                stream_id,
+                crate::context::bridge_data_chunk_callback(callback),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Register a Host-owned reply stream for one authenticated Realm Service.
+    pub async fn register_service_stream(
+        &self,
+        stream_id: String,
+        service: ActrId,
+        callback: Box<dyn crate::context::ServiceReplyStreamCallback>,
+    ) -> ActrResult<()> {
+        let chunks: Arc<dyn crate::context::ServiceReplyStreamCallback> = Arc::from(callback);
+        let failure = Arc::clone(&chunks);
+        self.inner.app_context().await.register_peer_stream(
+            stream_id,
+            service.into(),
+            move |chunk, sender| {
+                let chunks = Arc::clone(&chunks);
                 Box::pin(async move {
-                    callback
+                    chunks
                         .on_stream(chunk.into(), sender.into())
                         .await
                         .map_err(actr_protocol::ActrError::from)
                 })
-            })
-            .await?;
+            },
+            move || {
+                let failure = Arc::clone(&failure);
+                Box::pin(async move { failure.on_history_full().await })
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Release a Host-owned Service reply registration.
+    pub async fn unregister_service_stream(&self, stream_id: String) -> ActrResult<()> {
+        self.inner
+            .app_context()
+            .await
+            .unregister_peer_stream(&stream_id)?;
         Ok(())
     }
 

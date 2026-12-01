@@ -16,7 +16,7 @@ const BASE64_INDEX = new Map(
  * Implemented as an O(n) scan: a character-class regex backtracks
  * quadratically on multi-megabyte payloads.
  */
-function isValidBase64(text: string): boolean {
+export function isValidBase64(text: string): boolean {
   const length = text.length;
   if (length % 4 !== 0) return false;
   const dataLength = length - (text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0);

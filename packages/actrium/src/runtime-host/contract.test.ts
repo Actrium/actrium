@@ -367,3 +367,14 @@ describe('placeholder host module contracts', () => {
     expect(() => parse?.({ files: [file] })).toThrow('JPEG thumbnail');
   });
 });
+
+test('Service DataStream validates the stream ID and preserves the full sequence', () => {
+  const streams = contract.hostModules['host:service-stream'];
+  expect(streams.register.schema?.parseInput?.({ streamId: 'reply-abc_123' }))
+    .toEqual({ streamId: 'reply-abc_123' });
+  expect(() => streams.unregister.schema?.parseInput?.({ streamId: 'bad stream' })).toThrow();
+  const chunk = { streamId: 'reply-abc_123', sequence: '18446744073709551615', payloadBase64: 'AAEC' };
+  expect(streams.onChunk.schema?.parseEvent?.(chunk)).toEqual(chunk);
+  expect(() => streams.onChunk.schema?.parseEvent?.({ ...chunk, sequence: '18446744073709551616' }))
+    .toThrow();
+});

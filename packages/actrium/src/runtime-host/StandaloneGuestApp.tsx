@@ -2,6 +2,7 @@ import React from 'react';
 import {
   ActivityIndicator as NativeActivityIndicator,
   Image as NativeImage,
+  NativeEventEmitter,
   NativeModules,
   Pressable as NativePressable,
   Text as NativeText,
@@ -39,6 +40,7 @@ import { DocumentSelectionSurface } from './DocumentSelectionSurface';
 import { CachedImagePreview } from './CachedImagePreview';
 import { verifyRuntimeCapabilityManifestJSON } from './runtime-capability-verify';
 import { callHttpService, callNativeService } from './service-call';
+import { NativeServiceStreams } from './service-streams';
 import {
   createHttpServiceEventSource,
   createNativeServiceEventSource,
@@ -396,6 +398,13 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       setError('Text-to-speech is unavailable for this application.');
       return;
     }
+    const streamBridge = !tab.serviceCallUrl && !legacyEchoTab ? NativeModules.RealmService : undefined;
+    const serviceStreams = streamBridge?.subscribeServiceStream && streamBridge?.unsubscribeServiceEvents
+      ? new NativeServiceStreams(tab.id, streamBridge, (handler) => {
+          const listener = new NativeEventEmitter(streamBridge).addListener('realmServiceEvent', handler);
+          return () => listener.remove();
+        })
+      : undefined;
     let stopEngine: (() => void) | undefined;
     const start = async () => {
       if (disposed) {
@@ -406,6 +415,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       hasServiceOnCapability,
       callActor: callServiceActor,
       serviceEventSource,
+      serviceStreams,
       authorizeCapability: (capability) => authorizer.authorize(capability),
       onCapabilityRevoked: (capability, listener) =>
         authorizer.onRevoked(capability, listener),
@@ -566,6 +576,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       void tts?.dispose().catch(reportTTSCleanupError);
       for (const cleanup of [...eventSubscriptions]) cleanup();
       eventSubscriptions.clear();
+      serviceStreams?.dispose();
       stopEngine?.();
     };
   }, [

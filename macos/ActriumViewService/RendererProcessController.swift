@@ -622,6 +622,13 @@ final class RendererProcessController {
                 }
                 return
             }
+            if name == RealmServiceReplyChunk.eventName {
+                guard let chunk = try? JSONDecoder().decode(RealmServiceReplyChunk.self, from: Data(json.utf8)),
+                      serviceEventTabs[chunk.subscriptionId] == tabId else { return }
+                if chunk.failure != nil { serviceEventTabs.removeValue(forKey: chunk.subscriptionId) }
+                RealmService.emitReplyChunk(chunk, tabId: tabId)
+                return
+            }
             if name == RealmServiceEventSubscription.eventEvent,
                let event = try? JSONDecoder().decode(RealmServiceEvent.self, from: Data(json.utf8)),
                let tabId = self.serviceEventTabs[event.subscriptionId] {

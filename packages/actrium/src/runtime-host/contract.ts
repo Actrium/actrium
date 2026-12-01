@@ -1,5 +1,6 @@
 import { defineKeelContract, rpc, subscription } from 'keel/contract';
 import { isAllowedThumbnailBase64 } from './image-asset';
+import { base64DecodedLength, isValidBase64 } from './base64';
 import type { TTSSpeakInput, TTSSpeakOutput, TTSVoice } from './guest-tts';
 
 /**
@@ -32,6 +33,27 @@ export type ServiceEvent = {
   event: string;
   payloadBase64: string;
 };
+
+export type ServiceStreamInput = { streamId: string };
+type ServiceStreamPayload = ServiceStreamInput & { sequence: string; payloadBase64: string };
+/** macOS receives up to 7 MiB of data per Realm Service reply chunk. */
+export type ServiceStreamChunk = ServiceStreamPayload & { error?: string; errorCode?: string };
+const parsedStreamChunks = new WeakSet<object>();
+
+function parseServiceStreamInput(value: unknown): ServiceStreamInput {
+  const input = asObject(value, 'Service DataStream');
+  const streamId = requireString(input.streamId, 'Service DataStream ID');
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(streamId)) throw new Error('Invalid Service DataStream ID.');
+  return { streamId };
+}
+
+function parseServiceStreamSequence(value: unknown): string {
+  const sequence = requireString(value, 'Service DataStream sequence');
+  if (!/^(0|[1-9][0-9]{0,19})$/.test(sequence) || BigInt(sequence) > 18446744073709551615n) {
+    throw new Error('Invalid Service DataStream sequence.');
+  }
+  return sequence;
+}
 
 export type AssetsReadInput = { path: string };
 export type AssetsReadOutput = { base64: string };
@@ -210,15 +232,12 @@ function parseTTSSpeakInput(value: unknown): TTSSpeakInput {
   return locale === undefined ? { text, voice } : { text, locale, voice };
 }
 
-const BASE64_PATTERN =
-  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-
 /** Upper bound so a Guest cannot overflow the host setTimeout clamp. */
 const MAX_SERVICE_TIMEOUT_MS = 300_000;
 
 function requireBase64(value: unknown, label: string): string {
   const text = requireString(value, label, true);
-  if (!BASE64_PATTERN.test(text)) {
+  if (!isValidBase64(text)) {
     throw new Error(
       `${label} must be standard base64 (RFC 4648, padded)`
     );
@@ -432,6 +451,32 @@ export const contract = defineKeelContract({
                 'service.on event.payloadBase64'
               ),
             };
+          },
+        },
+      }),
+    },
+    'host:service-stream': {
+      register: rpc<ServiceStreamInput, void>({ schema: { parseInput: parseServiceStreamInput } }),
+      unregister: rpc<ServiceStreamInput, void>({ schema: { parseInput: parseServiceStreamInput } }),
+      onChunk: subscription<ServiceStreamChunk>({
+        schema: {
+          parseEvent: (value) => {
+            const { streamId } = parseServiceStreamInput(value);
+            const chunk = asObject(value, 'Service DataStream chunk');
+            if (parsedStreamChunks.has(chunk)) return chunk as ServiceStreamChunk;
+            const sequence = parseServiceStreamSequence(chunk.sequence);
+            const payloadBase64 = requireBase64(chunk.payloadBase64, 'Service DataStream payload');
+            if (base64DecodedLength(payloadBase64) > FILE_IMPORT_MAX_BYTES) {
+              throw new Error('Invalid Service DataStream payload size.');
+            }
+            const error = optionalString(chunk.error, 'Service DataStream error');
+            const errorCode = error === undefined ? undefined : optionalString(chunk.errorCode, 'Service DataStream error code');
+            const payload = Object.freeze({ streamId, sequence, payloadBase64,
+              ...(error === undefined ? {} : { error }), ...(errorCode === undefined ? {} : { errorCode }),
+            });
+            // The same immutable frame passes through the native listener and the Guest dispatch boundary.
+            parsedStreamChunks.add(payload);
+            return payload;
           },
         },
       }),
