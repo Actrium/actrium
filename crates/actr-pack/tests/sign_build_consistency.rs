@@ -163,7 +163,7 @@ fn assemble_actr_from_sign_output(
 /// Test 1: sign and build produce identical manifest TOML content
 #[test]
 fn sign_and_build_produce_identical_manifest() {
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let binary = b"fake wasm binary content";
 
     // sign workflow
@@ -198,7 +198,7 @@ fn sign_and_build_produce_identical_manifest() {
 /// Test 2: sign output can be assembled into a package that passes verify
 #[test]
 fn sign_output_passes_verification() {
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let binary = b"hello wasm";
 
     let (manifest_toml, sig_bytes, _) = simulate_sign(
@@ -231,7 +231,7 @@ fn sign_output_passes_verification() {
 /// Test 3: both sign and build packages pass verify with the same key
 #[test]
 fn both_sign_and_build_pass_verify() {
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let binary = b"wasm binary data";
 
     // Build package
@@ -270,7 +270,7 @@ fn both_sign_and_build_pass_verify() {
 /// Test 4: sign and build with proto files produce identical manifest
 #[test]
 fn sign_and_build_with_protos_produce_identical_manifest() {
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let binary = b"wasm binary";
     let protos = vec![
         (
@@ -315,7 +315,7 @@ fn sign_and_build_with_protos_produce_identical_manifest() {
 /// Test 5: sign with protos assembled into .actr passes verify
 #[test]
 fn sign_with_protos_passes_verification() {
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let binary = b"wasm binary";
     let protos = vec![(
         "echo.proto".to_string(),
@@ -348,7 +348,7 @@ fn sign_with_protos_passes_verification() {
 /// Test 6: signing_key_id is present and consistent in both workflows
 #[test]
 fn signing_key_id_consistent_between_sign_and_build() {
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let expected_key_id = actr_pack::compute_key_id(&key.verifying_key().to_bytes());
     let binary = b"wasm";
 
@@ -388,8 +388,8 @@ fn signing_key_id_consistent_between_sign_and_build() {
 /// Test 7: sign output with wrong key fails verification
 #[test]
 fn sign_output_with_wrong_key_fails_verification() {
-    let key_a = SigningKey::generate(&mut OsRng);
-    let key_b = SigningKey::generate(&mut OsRng);
+    let key_a = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let key_b = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let binary = b"wasm";
 
     // Sign with key_a
@@ -405,7 +405,7 @@ fn sign_output_with_wrong_key_fails_verification() {
 /// Test 8: key_id format validation
 #[test]
 fn key_id_format_is_correct() {
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let key_id = actr_pack::compute_key_id(&key.verifying_key().to_bytes());
 
     assert!(
@@ -424,7 +424,7 @@ fn key_id_format_is_correct() {
 /// Test 9: deterministic — same key always produces same key_id
 #[test]
 fn compute_key_id_is_deterministic() {
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let pub_bytes = key.verifying_key().to_bytes();
     let id1 = actr_pack::compute_key_id(&pub_bytes);
     let id2 = actr_pack::compute_key_id(&pub_bytes);
@@ -434,8 +434,8 @@ fn compute_key_id_is_deterministic() {
 /// Test 10: different keys produce different key_ids
 #[test]
 fn different_keys_produce_different_key_ids() {
-    let key_a = SigningKey::generate(&mut OsRng);
-    let key_b = SigningKey::generate(&mut OsRng);
+    let key_a = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let key_b = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let id_a = actr_pack::compute_key_id(&key_a.verifying_key().to_bytes());
     let id_b = actr_pack::compute_key_id(&key_b.verifying_key().to_bytes());
     assert_ne!(

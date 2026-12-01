@@ -24,6 +24,8 @@ pub struct OciRuntimeConfig {
     pub https: Vec<OciHttpsGrant>,
     #[serde(default)]
     pub actors: Vec<OciActorGrant>,
+    #[serde(default)]
+    pub streams: Vec<OciStreamGrant>,
     #[serde(default = "default_package_bytes")]
     pub max_package_bytes: u64,
     #[serde(default = "default_unpack_bytes")]
@@ -69,6 +71,17 @@ pub struct OciActorGrant {
     pub data_classes: Vec<String>,
     #[serde(default)]
     pub allow_tell: bool,
+}
+
+/// Grant DataStream access to one concrete peer, separately from Actor RPC.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct OciStreamGrant {
+    pub peer: String,
+    #[serde(default)]
+    pub receive: bool,
+    #[serde(default)]
+    pub send: bool,
 }
 
 impl OciRuntimeConfig {

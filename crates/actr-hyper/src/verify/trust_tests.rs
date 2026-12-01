@@ -40,7 +40,7 @@ fn make_package_with_binary(signing_key: &SigningKey, binary: &[u8]) -> Vec<u8> 
 
 #[tokio::test]
 async fn static_trust_accepts_valid_package() {
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let vk = key.verifying_key();
     let pkg = make_minimal_package(&key);
 
@@ -51,8 +51,8 @@ async fn static_trust_accepts_valid_package() {
 
 #[tokio::test]
 async fn static_trust_rejects_wrong_key() {
-    let key = SigningKey::generate(&mut OsRng);
-    let wrong = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let wrong = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let pkg = make_minimal_package(&key);
 
     let trust = StaticTrust::new(wrong.verifying_key().to_bytes()).unwrap();
@@ -64,7 +64,7 @@ async fn static_trust_rejects_wrong_key() {
 
 #[tokio::test]
 async fn static_trust_enforces_bounded_verification_limit() {
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let pkg = make_package_with_binary(&key, &[0u8; 2048]);
     let trust = StaticTrust::new(key.verifying_key().to_bytes()).unwrap();
 
@@ -78,8 +78,8 @@ async fn static_trust_enforces_bounded_verification_limit() {
 
 #[tokio::test]
 async fn chain_first_match_wins() {
-    let key = SigningKey::generate(&mut OsRng);
-    let other = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let other = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let pkg = make_minimal_package(&key);
 
     let wrong: Arc<dyn TrustProvider> =
@@ -94,9 +94,9 @@ async fn chain_first_match_wins() {
 
 #[tokio::test]
 async fn chain_all_fail_returns_last_error() {
-    let key = SigningKey::generate(&mut OsRng);
-    let wrong1 = SigningKey::generate(&mut OsRng);
-    let wrong2 = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let wrong1 = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let wrong2 = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let pkg = make_minimal_package(&key);
 
     let chain = ChainTrust::of(
@@ -161,7 +161,7 @@ async fn chain_trust_empty_chain_errors() {
 async fn registry_trust_rejects_package_without_signing_key_id() {
     // Build a package whose manifest has no signing_key_id. RegistryTrust
     // must surface InvalidManifest before hitting the Issuer cache.
-    let signing_key = SigningKey::generate(&mut rand::rngs::OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut rand::rngs::OsRng));
     let manifest = actr_pack::PackageManifest {
         publisher: "m".into(),
         name: "n".into(),

@@ -67,7 +67,7 @@ mod tests {
     #[tokio::test]
     async fn ed25519_verify_valid_signature() {
         let provider = NativeCryptoProvider;
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let verifying_key = signing_key.verifying_key();
 
         let message = b"test message";
@@ -82,7 +82,7 @@ mod tests {
     #[tokio::test]
     async fn ed25519_verify_rejects_bad_signature() {
         let provider = NativeCryptoProvider;
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let verifying_key = signing_key.verifying_key();
 
         let message = b"test message";

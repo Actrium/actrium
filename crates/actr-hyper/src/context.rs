@@ -5,6 +5,7 @@
 use crate::inbound::{DataChunkRegistry, MediaFrameRegistry};
 use crate::lifecycle::session_state::{SessionPhase, SessionState};
 use crate::outbound::Gate;
+use crate::request_scope::RequestScope;
 use crate::service_lookup::{SERVICE_CANDIDATE_COUNT, select_service};
 use crate::wire::webrtc::SignalingClient;
 #[cfg(feature = "opentelemetry")]
@@ -617,6 +618,11 @@ impl RuntimeContext {
         .await
     }
 
+    #[cfg(all(target_os = "linux", feature = "oci-engine"))]
+    pub(crate) fn stream_registry(&self) -> Arc<DataChunkRegistry> {
+        Arc::clone(&self.data_chunk_registry)
+    }
+
     /// Send DataChunk with an explicit payload type (lane selection).
     ///
     /// Convenience wrapper for language bindings that prefer positional `payload_type`
@@ -627,24 +633,54 @@ impl RuntimeContext {
         payload_type: actr_protocol::PayloadType,
         chunk: DataChunk,
     ) -> ActorResult<()> {
+        self.send_data_chunk_scoped(target, chunk, payload_type, None)
+            .await
+    }
+
+    pub(crate) async fn send_data_chunk_scoped(
+        &self,
+        target: &Dest,
+        mut chunk: DataChunk,
+        payload_type: PayloadType,
+        scope: Option<&RequestScope>,
+    ) -> ActorResult<()> {
         let deadline =
             crate::transport::RpcDeadline::from_duration(crate::transport::DATA_CHUNK_SEND_TIMEOUT);
-        self.ensure_session_ready_until(crate::timer::ids::RUNTIME_DATA_CHUNK_PREFLIGHT, deadline)
+        let deadline = scope.map_or(deadline, |scope| {
+            crate::transport::RpcDeadline::at(deadline.instant().min(scope.deadline()))
+        });
+        let prepare = async {
+            self.ensure_session_ready_until(
+                crate::timer::ids::RUNTIME_DATA_CHUNK_PREFLIGHT,
+                deadline,
+            )
             .await?;
-        deadline.ensure_remaining()?;
+            deadline.ensure_remaining()?;
 
-        let gate = self.select_gate(target)?;
-        let target_id = self.extract_target_id(target);
-        let mut chunk = chunk;
-        self.data_chunk_registry
-            .authenticate_outgoing_chunk(target_id, &mut chunk)
-            .await?;
+            let gate = self.select_gate(target)?;
+            let target_id = self.extract_target_id(target);
+            self.data_chunk_registry
+                .authenticate_outgoing_chunk(target_id, &mut chunk)
+                .await?;
+            Ok::<_, ActrError>((gate, target_id))
+        };
+        let (gate, target_id) = tokio::select! {
+            biased;
+            _ = RequestScope::wait_cancelled(scope) => return Err(ActrError::TimedOut),
+            result = prepare => result?,
+        };
 
         use actr_protocol::prost::Message as ProstMessage;
-
         let payload = chunk.encode_to_vec();
         let stream_id = chunk.stream_id.as_str();
         let operation_id = crate::outbound::data_chunk_operation_id(stream_id, chunk.sequence);
+
+        tracing::debug!(
+            "📤 Sending DataChunk: stream_id={}, sequence={}, size={} bytes",
+            stream_id,
+            chunk.sequence,
+            payload.len()
+        );
 
         gate.send_data_chunk(
             target_id,
@@ -653,6 +689,7 @@ impl RuntimeContext {
             bytes::Bytes::from(payload),
             deadline,
             &operation_id,
+            scope,
         )
         .await
     }
@@ -1139,45 +1176,8 @@ impl Context for RuntimeContext {
         chunk: DataChunk,
         payload_type: actr_protocol::PayloadType,
     ) -> ActorResult<()> {
-        let deadline =
-            crate::transport::RpcDeadline::from_duration(crate::transport::DATA_CHUNK_SEND_TIMEOUT);
-        self.ensure_session_ready_until(crate::timer::ids::RUNTIME_DATA_CHUNK_PREFLIGHT, deadline)
-            .await?;
-        deadline.ensure_remaining()?;
-
-        // 1. Select the target and attach any Host-owned session proof before
-        // serializing the chunk.
-        let gate = self.select_gate(target)?;
-        let target_id = self.extract_target_id(target);
-        let mut chunk = chunk;
-        self.data_chunk_registry
-            .authenticate_outgoing_chunk(target_id, &mut chunk)
-            .await?;
-
-        use actr_protocol::prost::Message as ProstMessage;
-
-        // 2. Serialize DataChunk to bytes
-        let payload = chunk.encode_to_vec();
-        let stream_id = chunk.stream_id.as_str();
-        let operation_id = crate::outbound::data_chunk_operation_id(stream_id, chunk.sequence);
-
-        tracing::debug!(
-            "📤 Sending DataChunk: stream_id={}, sequence={}, size={} bytes",
-            stream_id,
-            chunk.sequence,
-            payload.len()
-        );
-
-        // 3. Send via Gate with the caller-specified PayloadType
-        gate.send_data_chunk(
-            target_id,
-            payload_type,
-            stream_id,
-            bytes::Bytes::from(payload),
-            deadline,
-            &operation_id,
-        )
-        .await
+        self.send_data_chunk_with_type(target, payload_type, chunk)
+            .await
     }
 
     #[cfg_attr(

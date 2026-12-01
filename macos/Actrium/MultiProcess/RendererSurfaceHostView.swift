@@ -1338,7 +1338,17 @@ final class IMECompositionView: NSTextView {
             forwardingMarkedSelection = NSRange(location: 0, length: 0)
             return
         }
+        let hadMarkedText = !forwardingMarkedText.isEmpty
         forwardingMarkedText = ""
+        // WeChat IME sometimes leaks the space that selected the candidate
+        // into the committed string (a leading U+0020 before the candidate
+        // text). A commit that ends an active composition never legitimately
+        // starts with an ASCII space — Sogou and system Pinyin consume the
+        // selection key — so drop it.
+        if hadMarkedText, text.hasPrefix(" "), text.count > 1 {
+            surfaceView?.sendInsertText(String(text.dropFirst()))
+            return
+        }
         surfaceView?.sendInsertText(text)
     }
 

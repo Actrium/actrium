@@ -13,4 +13,8 @@ service Echo {
   rpc Block(Payload) returns (Payload);
   rpc Burst(Payload) returns (Payload);
   rpc Large(Payload) returns (Payload);
+  rpc StreamListen(Payload) returns (Payload);
+  rpc StreamEmit(Payload) returns (Payload);
+  rpc StreamSnapshot(Payload) returns (Payload);
+  rpc StreamClose(Payload) returns (Payload);
 }

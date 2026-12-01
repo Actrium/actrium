@@ -861,7 +861,7 @@ mod tests {
 
     #[test]
     fn round_trip_keel_guest_package() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let options = ActorPackOptions {
             manifest: manifest(),
             payloads: BTreeMap::from([(
@@ -929,7 +929,7 @@ mod tests {
     #[cfg(all(feature = "profile-validation", not(target_arch = "wasm32")))]
     #[test]
     fn validates_product_v1_proto_imports_in_signed_archives() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let verify_profile = |package: &[u8]| {
             verify_actor_package(package, &key.verifying_key())?
                 .manifest
@@ -1056,7 +1056,7 @@ service Echo {{ rpc Echo(shared.Request) returns (shared.Request); }}
 
     #[test]
     fn runtime_verification_preserves_signed_source_and_bounds_payloads() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let payload = b"globalThis.echo = true;";
         let mut manifest = manifest();
         manifest.signature.key_id = crate::compute_key_id(key.verifying_key().as_bytes());
@@ -1099,7 +1099,7 @@ service Echo {{ rpc Echo(shared.Request) returns (shared.Request); }}
 
     #[test]
     fn rejects_undeclared_payload() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let options = ActorPackOptions {
             manifest: manifest(),
             payloads: BTreeMap::from([("workload/guest.js".to_string(), b"guest".to_vec())]),

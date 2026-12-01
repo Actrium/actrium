@@ -152,7 +152,7 @@ impl FileActorKeySigner {
     fn create(path: &Path, identity: &str) -> HyperResult<Self> {
         use base64::{Engine as _, engine::general_purpose::STANDARD};
         use std::io::Write as _;
-        let key = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let key = ed25519_dalek::SigningKey::from_bytes(&rand::Rng::r#gen(&mut rand::rngs::OsRng));
         let file = ActorKeyFile {
             identity: identity.into(),
             public_key: STANDARD.encode(key.verifying_key().to_bytes()),
