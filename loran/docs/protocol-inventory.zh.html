@@ -151,11 +151,11 @@ td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;c
   <section class="inventory" id="inventory" aria-label="工具与协议清单">
     <div class="section-heading inventory-overview">
       <p class="section-note"><b>URI scheme</b> 是地址前缀，<b>消息 schema</b> 是报文结构。</p>
-      <span class="legend" id="result" role="status" aria-live="polite">共 18 项</span>
+      <span class="legend" id="result" role="status" aria-live="polite">共 19 项</span>
     </div>
     <div class="filters" id="controls" hidden>
       <div class="switches" role="group" aria-label="按文档与实现状态筛选">
-        <button type="button" data-filter="all" aria-pressed="true">全部<small>18</small></button>
+        <button type="button" data-filter="all" aria-pressed="true">全部<small>19</small></button>
         <button type="button" data-filter="new" aria-pressed="false">本地补充<small>1</small></button>
       </div>
       <div class="toolbar-right"><div class="searchbox"><label for="filter-text">搜索</label><input type="search" id="filter-text" autocomplete="off" placeholder="名称、协议或 schema"></div></div>
@@ -247,7 +247,17 @@ td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;c
             <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-packages/README.md" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-packages/README.md">包托管</a></td>
           </tr>
         </tbody>
-        <tbody data-section><tr class="band"><th scope="rowgroup" colspan="8">管理工具与服务 <span>3 项</span></th></tr>
+        <tbody data-section><tr class="band"><th scope="rowgroup" colspan="8">管理工具与服务 <span>4 项</span></th></tr>
+          <tr id="application-management" data-entry data-new="0">
+            <th scope="row"><a class="rowname" href="#application-management">应用管理</a><code class="component">Console · 应用目录</code></th>
+            <td class="capability-cell" data-label="提供的能力">上传、更新、停用和删除应用。创建实例时可从目录选择已发布的应用。</td>
+            <td data-label="协议与状态"><code class="protocol">HTTPS / Web UI</code><span class="state ok">Console 已提供</span></td>
+            <td class="source-cell" data-label="来源"><div class="source-tags"><span class="source-tag source-external">Console 参考</span></div></td>
+            <td data-label="地址 scheme"><code class="scheme">https:</code></td>
+            <td data-label="报文 schema"><span>—</span></td>
+            <td class="change-cell" data-label="待调整 / 新增"><span class="state needs-adjustment">建议新增</span><span class="detail">在 Loran 后台增加应用目录入口。</span></td>
+            <td class="docs" data-label="文档与定义"><a class="doc ext" href="https://console-dev.askaway.chat/" title="Console 应用目录">Console 应用目录</a></td>
+          </tr>
           <tr id="management" data-entry data-new="0">
             <th scope="row"><a id="realm-cli" class="rowname" href="#management">actr realm</a><code class="component">Actr CLI · Realm Management</code></th>
             <td class="capability-cell" data-label="提供的能力">生成签名管理请求，并为 Realm Profile 签名。</td>
