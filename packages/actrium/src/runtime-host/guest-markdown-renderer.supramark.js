@@ -3,10 +3,15 @@ import { Text } from 'react-native';
 import '@goaskaway/supramark-markdown-native-rn';
 import { parse } from '@goaskaway/supramark-core/rn';
 import { Supramark as SupramarkRenderer } from '@goaskaway/supramark-rn';
+import structuredClone from '@ungap/structured-clone';
 import { InitialScrollContent } from 'keel/host/preset';
 import { DocumentSelectionContext } from './DocumentSelectionSurface';
 
-const config = { features: [{ id: '@supramark/feature-math', enabled: false }] };
+// Vega-Lite requires structuredClone when its module is first loaded.
+globalThis.structuredClone ??= structuredClone;
+
+const config = { features: [{ id: '@supramark/feature-math', enabled: true }] };
+const diagramEngines = new Set(['echarts', 'vega', 'vega-lite', 'chart', 'chartjs', 'dot', 'graphviz']);
 
 function displayNodes(node) {
   const children = node.children?.flatMap(displayNodes);
@@ -17,7 +22,7 @@ function displayNodes(node) {
     case 'image':
       return [{ type: 'text', value: node.alt ?? '' }];
     case 'diagram':
-      return [{ type: 'code', value: node.code }];
+      return diagramEngines.has(node.engine) ? [node] : [{ type: 'code', value: node.code }];
     default:
       return [children ? { ...node, children } : node];
   }

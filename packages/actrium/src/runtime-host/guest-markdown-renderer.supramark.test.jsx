@@ -78,6 +78,40 @@ test('applies the source length limit only to ordinary Markdown', async () => {
   expect(parse).not.toHaveBeenCalled();
 });
 
+test('passes supported diagram nodes through and keeps other diagrams readable as code', async () => {
+  const supported = ['echarts', 'vega', 'vega-lite', 'chart', 'chartjs', 'dot', 'graphviz'];
+  const unsupported = ['mermaid', 'd2', 'plantuml'];
+  const diagrams = [...supported, ...unsupported].map((engine) => ({
+    type: 'diagram', engine, code: `${engine} source`, meta: {},
+  }));
+  const intro = paragraph('Diagrams');
+  parse.mockResolvedValueOnce({ type: 'root', children: [intro, ...diagrams] });
+
+  await render({ markdown: 'Diagrams' });
+
+  expect(renderer.root.findByType(Renderer).props.ast.children).toEqual([
+    intro,
+    ...diagrams.slice(0, supported.length),
+    ...unsupported.map((engine) => ({ type: 'code', value: `${engine} source` })),
+  ]);
+});
+
+test('enables and passes through inline and block math', async () => {
+  const markdown = 'Inline $x^2$\n\n$$\ny^2\n$$';
+  const children = [
+    { type: 'paragraph', children: [{ type: 'text', value: 'Inline ' }, { type: 'math_inline', value: 'x^2' }] },
+    { type: 'math_block', value: 'y^2' },
+  ];
+  parse.mockResolvedValueOnce({ type: 'root', children });
+
+  await render({ markdown });
+
+  const { ast, config } = renderer.root.findByType(Renderer).props;
+  expect(ast.children).toEqual(children);
+  expect(config.features).toContainEqual({ id: '@supramark/feature-math', enabled: true });
+  expect(parse).toHaveBeenCalledWith(markdown, { config });
+});
+
 test('parses again when returning from error mode with the same text', async () => {
   const markdown = '**failure**';
   await render({ markdown });

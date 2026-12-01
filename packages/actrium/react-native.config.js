@@ -9,6 +9,12 @@ module.exports = {
         ...appleCodegen,
       },
     },
+    '@goaskaway/graphviz-anywhere-rn': {
+      platforms: {
+        android: null,
+        ...appleCodegen,
+      },
+    },
     'react-native-svg': {
       platforms: {
         android: null,
