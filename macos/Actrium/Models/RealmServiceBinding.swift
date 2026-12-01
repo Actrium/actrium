@@ -769,9 +769,6 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     private let replyStreamsAllowed: Bool
     private let uploadsAllowed: Bool
     private var uploads = RealmServiceUploadPins<RuntimeConnection>()
-    private var activePinnedConnection: RuntimeConnection? {
-        activeReplyConnection ?? uploads.activePeer
-    }
     private struct ReplyStream {
         let streamId: String
         let fail: @Sendable (RealmServiceFailure) async -> Void
@@ -933,6 +930,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         } catch let error as ActrBindings.ActrError {
             if case .ConnectionNotReady = error {
                 failReplies(for: connection.target)
+                uploads.invalidate { $0.id == connection.id }
             }
             throw error
         }
@@ -980,12 +978,18 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     }
 
     private func openUpload(_ request: RealmServiceCall, scope: RealmServiceUploadScope) async throws -> Data {
+        guard request.remainingOpenMilliseconds() != nil else { throw ActrBindings.ActrError.TimedOut }
         try uploads.reserve(request.id, route: request.route, scope: scope)
         do {
             let generation = await eventPeers.activeGeneration()
             let peer = try await selectReplyConnection(eventGeneration: generation)
+            guard let remaining = request.remainingOpenMilliseconds() else { throw ActrBindings.ActrError.TimedOut }
+            guard publishedRuntimeID.withLock({ $0 == peer.id }) else {
+                throw RealmServiceError(message: "The Service connection changed. Start a new upload.")
+            }
             try uploads.pin(request.id, peer: peer)
-            let response = try await uploadRPC(request, peer: peer)
+            let response = try await uploadRPC(request, peer: peer, timeoutMs: remaining)
+            guard request.remainingOpenMilliseconds() != nil else { throw ActrBindings.ActrError.TimedOut }
             guard uploads.isActive(request.id) else { throw CancellationError() }
             uploads.release(request.id)
             return response
@@ -995,10 +999,12 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         }
     }
 
-    private func uploadRPC(_ request: RealmServiceCall, peer: RuntimeConnection) async throws -> Data {
+    private func uploadRPC(
+        _ request: RealmServiceCall, peer: RuntimeConnection, timeoutMs: UInt64? = nil
+    ) async throws -> Data {
         try await peer.call(
             route: request.route, capability: routeCapabilities[request.route] ?? "service",
-            payload: request.payload, timeoutMs: UInt64(request.timeoutMs)
+            payload: request.payload, timeoutMs: timeoutMs ?? UInt64(request.timeoutMs)
         )
     }
 
@@ -1393,7 +1399,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
 
     private func selectReplyConnection(eventGeneration: UInt64? = nil) async throws -> RuntimeConnection {
         let connection = try await RealmServiceReplySelection.resolve(pinned: {
-            guard let connection = activePinnedConnection, connection.session == nil else { return nil }
+            guard let connection = activeReplyConnection, connection.session == nil else { return nil }
             return connection
         }) {
             try await readyConnection(resolveTargetForCall: true, eventGeneration: eventGeneration)
@@ -1429,7 +1435,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
                         )
                     },
                     restart: {
-                        // A resume-only subscriber or upload may have joined the
+                        // A resume-only subscriber may have joined the
                         // offline old peer first. Its failure must not prevent
                         // this RPC from discovering and attaching a replacement.
                         if self.recovery?.id == id {
@@ -1560,7 +1566,14 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     private func publishStartup(_ connection: RuntimeConnection, id: UUID) {
         startup = (id, Task { connection })
         if localFrontHandoff == nil {
-            publishedRuntimeID.withLock { $0 = connection.id }
+            let previous = publishedRuntimeID.withLock { current in
+                let previous = current
+                current = connection.id
+                return previous
+            }
+            if let previous, previous != connection.id {
+                uploads.invalidate { $0.id == previous }
+            }
         }
     }
 
@@ -1659,7 +1672,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         _ connection: RuntimeConnection,
         to target: ActrBindings.ActrId
     ) async throws -> RuntimeConnection {
-        if let activePinnedConnection { return activePinnedConnection }
+        if let activeReplyConnection { return activeReplyConnection }
         try? await connection.session?.detach()
         guard !stopped else { throw CancellationError() }
         let replacement = try await openConnection(using: connection.reference, target: target)

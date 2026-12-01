@@ -216,16 +216,15 @@ export function createHostModules(options: {
         if (input.upload) await options.authorizeCapability('host:service-stream.send');
         requestSequence += 1;
         const timeoutMs = input.timeoutMs ?? 30_000;
-        const result = await withTimeout(
-          options.callActor({
-            requestId: `service-${Date.now()}-${requestSequence}`,
-            route: input.route,
-            payloadBase64: input.payloadBase64,
-            timeoutMs,
-            ...(input.upload === undefined ? {} : { upload: input.upload }),
-          }),
-          timeoutMs
-        );
+        const call = options.callActor({
+          requestId: `service-${Date.now()}-${requestSequence}`,
+          route: input.route,
+          payloadBase64: input.payloadBase64,
+          timeoutMs,
+          ...(input.upload === undefined ? {} : { upload: input.upload }),
+        });
+        // The native renderer owns upload timeouts and releases late upload opens.
+        const result = await (input.upload ? call : withTimeout(call, timeoutMs));
         if (!result.success || typeof result.payloadBase64 !== 'string') {
           throw new Error(result.message ?? 'Service call failed');
         }

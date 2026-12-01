@@ -12,7 +12,6 @@ struct RealmServiceUploadPinsTests {
         try uploads.pin(id, peer: "actor-A")
         uploads.release(id)
 
-        #expect(uploads.activePeer == "actor-A")
         let first = try uploads.acquire(id, scope: scope, sending: true)
         #expect(first.peer == "actor-A")
         #expect(first.route == route)
@@ -23,7 +22,6 @@ struct RealmServiceUploadPinsTests {
 
         uploads.close(id, scope: scope)
         #expect(!uploads.isActive(id))
-        #expect(uploads.activePeer == nil)
         #expect(throws: RealmServiceError.self) { try uploads.acquire(id, scope: scope, sending: false) }
     }
 
@@ -33,11 +31,11 @@ struct RealmServiceUploadPinsTests {
         let id = UUID()
         try uploads.reserve(id, route: "example.FileService.Open", scope: scope, now: .now - .seconds(301))
         uploads.release(id)
-        #expect(uploads.activePeer == nil)
         #expect(throws: RealmServiceError.self) { try uploads.acquire(id, scope: scope, sending: true) }
         try uploads.reserve(id, route: "example.FileService.Open", scope: scope)
         try uploads.pin(id, peer: "actor-B")
-        #expect(uploads.activePeer == "actor-B")
+        uploads.release(id)
+        #expect(try uploads.acquire(id, scope: scope, sending: false).peer == "actor-B")
     }
 
     @Test func hostChunksAWholeFileInOrder() {
@@ -63,13 +61,47 @@ extension RealmServiceUploadPinsTests {
         #expect(throws: RealmServiceError.self) { try uploads.acquire(id, scope: replacement, sending: true) }
         #expect(try uploads.acquire(id, scope: previous, sending: true).peer == "actor-A")
         previous.invalidate()
-        #expect(uploads.activePeer == nil)
         #expect(!uploads.isActive(id))
         #expect(throws: RealmServiceError.self) { try uploads.acquire(id, scope: previous, sending: false) }
 
         try uploads.reserve(id, route: "example.FileService.Open", scope: replacement)
         try uploads.pin(id, peer: "actor-B")
         uploads.close(id, scope: previous)
-        #expect(uploads.activePeer == "actor-B")
+        uploads.release(id)
+        #expect(try uploads.acquire(id, scope: replacement, sending: false).peer == "actor-B")
+    }
+}
+
+extension RealmServiceUploadPinsTests {
+    @Test func retiringOneServiceConnectionLeavesUnrelatedUploadsOnTheirPeer() throws {
+        var uploads = RealmServiceUploadPins<String>()
+        let scope = RealmServiceUploadScope()
+        let first = UUID()
+        let second = UUID()
+        for (id, peer) in [(first, "actor-A"), (second, "actor-B")] {
+            try uploads.reserve(id, route: "example.FileService.Open", scope: scope)
+            try uploads.pin(id, peer: peer)
+            uploads.release(id)
+        }
+        _ = try uploads.acquire(first, scope: scope, sending: true)
+
+        uploads.invalidate { $0 == "actor-A" }
+
+        #expect(!uploads.isActive(first))
+        #expect(throws: RealmServiceError.self) { try uploads.acquire(first, scope: scope, sending: false) }
+        #expect(try uploads.acquire(second, scope: scope, sending: true).peer == "actor-B")
+    }
+
+    @Test func closingAnOpeningUploadPreventsTheLateOpenFromReestablishingThePin() throws {
+        var uploads = RealmServiceUploadPins<String>()
+        let scope = RealmServiceUploadScope()
+        let id = UUID()
+        try uploads.reserve(id, route: "example.FileService.Open", scope: scope)
+
+        uploads.close(id, scope: scope)
+
+        #expect(throws: RealmServiceError.self) { try uploads.pin(id, peer: "actor-A") }
+        uploads.release(id)
+        #expect(!uploads.isActive(id))
     }
 }

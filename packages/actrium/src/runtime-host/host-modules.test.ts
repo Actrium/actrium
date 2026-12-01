@@ -5,13 +5,14 @@ import { contract } from './contract';
 import type { FileImportPickInput, FileImportPickOutput } from './contract';
 import type { FrontCapability } from './capabilities';
 import { decodeBase64, encodeBase64 } from './base64';
-import { createHostModules, type HostModules } from './host-modules';
+import { createHostModules, type ActorCall, type HostModules } from './host-modules';
 import { createTestServiceEventSource } from './service-events.test-utils';
 import { NativeServiceStreams } from './service-streams';
 
 const input = { route: 'echo.EchoService.Echo', payloadBase64: 'AAEC' };
 
 function createTestHostModules(options?: {
+  callActor?: ActorCall;
   hasServiceCapability?: boolean;
   hasServiceOnCapability?: boolean;
   serviceEventSource?: ReturnType<typeof createTestServiceEventSource>['source'];
@@ -28,7 +29,7 @@ function createTestHostModules(options?: {
   return createHostModules({
     hasServiceCapability: options?.hasServiceCapability ?? true,
     hasServiceOnCapability: options?.hasServiceOnCapability ?? true,
-    callActor: async () => ({ success: true, payloadBase64: 'AAEC' }),
+    callActor: options?.callActor ?? (async () => ({ success: true, payloadBase64: 'AAEC' })),
     serviceEventSource: options?.serviceEventSource,
     serviceStreams: options?.serviceStreams,
     authorizeCapability: options?.authorizeCapability ?? (async () => {}),
@@ -41,6 +42,30 @@ function createTestHostModules(options?: {
     recognizeSpeech: options?.recognizeSpeech,
   });
 }
+
+test('lets the native renderer arbitrate an upload RPC at its timeout boundary', async () => {
+  const uploadId = '12345678-1234-1234-1234-123456789abc';
+  const modules = createTestHostModules({
+    callActor: async (request) => {
+      expect(request.timeoutMs).toBe(1);
+      expect(request.upload).toEqual({ action: 'open' });
+      await Bun.sleep(10);
+      return { success: true, payloadBase64: 'AAEC', uploadId };
+    },
+  });
+  await expect(modules['host:service'].call({ ...input, timeoutMs: 1, upload: { action: 'open' } }))
+    .resolves.toEqual({ payloadBase64: 'AAEC', uploadId });
+});
+
+test('keeps the JS timeout for ordinary Service RPCs', async () => {
+  const modules = createTestHostModules({
+    callActor: async () => {
+      await Bun.sleep(20);
+      return { success: true, payloadBase64: 'AAEC' };
+    },
+  });
+  await expect(modules['host:service'].call({ ...input, timeoutMs: 1 })).rejects.toThrow('timed out');
+});
 
 test('rejects stream subscription and cleanup when the native bridge is missing', async () => {
   const streams = createTestHostModules()['host:service-stream'];

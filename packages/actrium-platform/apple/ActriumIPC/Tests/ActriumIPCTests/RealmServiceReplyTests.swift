@@ -59,3 +59,23 @@ extension RealmServiceReplyTests {
         XCTAssertEqual(decoded.payload, file)
     }
 }
+
+extension RealmServiceReplyTests {
+    func testUploadOpenSharesOneDeadlineAndCanBeClosedWithItsOriginalID() throws {
+        let id = UUID()
+        let now = DispatchTime(uptimeNanoseconds: 1_000_000_000)
+        let call = RealmServiceCall(
+            id: id, route: "example.FileService.Open", payload: Data(), timeoutMs: 1_000,
+            upload: .init(action: .open, reloadKey: 7, id: nil, streamId: nil, chunkSize: nil)
+        ).withOpenDeadline(now + .milliseconds(1_000))
+        let decoded = try JSONDecoder().decode(RealmServiceCall.self, from: call.encodedForIPC())
+        XCTAssertEqual(decoded.remainingOpenMilliseconds(now: now + .milliseconds(999)), 1)
+        XCTAssertNil(decoded.remainingOpenMilliseconds(now: now + .milliseconds(1_000)))
+        let close = try XCTUnwrap(decoded.closingTimedOutOpen())
+        XCTAssertNotEqual(close.id, id)
+        XCTAssertEqual(close.upload?.action, .close)
+        XCTAssertEqual(close.upload?.id, id)
+        XCTAssertEqual(close.upload?.reloadKey, 7)
+        XCTAssertNil(close.closingTimedOutOpen())
+    }
+}

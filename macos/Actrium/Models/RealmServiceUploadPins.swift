@@ -25,10 +25,6 @@ nonisolated struct RealmServiceUploadPins<Peer: Sendable> {
 
     private var entries: [UUID: Entry] = [:]
 
-    var activePeer: Peer? {
-        entries.values.lazy.filter { $0.scope.isCurrent && $0.expires > .now }.compactMap(\.peer).first
-    }
-
     mutating func reserve(
         _ id: UUID, route: String, scope: RealmServiceUploadScope, now: ContinuousClock.Instant = .now
     ) throws {
@@ -50,9 +46,11 @@ nonisolated struct RealmServiceUploadPins<Peer: Sendable> {
             throw unavailable()
         }
         guard !sending || !entry.submitted else {
-            throw RealmServiceError(message: "This Service upload already received a file.")
+            throw RealmServiceError(message: "A file send was already attempted. Start a new upload.")
         }
         entries[id]?.busy = true
+        // A partial send can have delivered some chunks. Reusing the same stream
+        // would restart at sequence one. A failed send requires a new upload.
         if sending { entries[id]?.submitted = true }
         return (peer, entry.route)
     }
@@ -68,6 +66,13 @@ nonisolated struct RealmServiceUploadPins<Peer: Sendable> {
     mutating func close(_ id: UUID, scope: RealmServiceUploadScope) {
         guard entries[id]?.scope === scope else { return }
         entries.removeValue(forKey: id)
+    }
+
+    mutating func invalidate(where matches: (Peer) -> Bool) {
+        entries = entries.filter { entry in
+            guard let peer = entry.value.peer else { return true }
+            return !matches(peer)
+        }
     }
 
     mutating func removeAll() {

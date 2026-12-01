@@ -863,7 +863,10 @@ final class RendererProcessPool: ObservableObject {
                 }
                 var uploadScope: RealmServiceUploadScope?
                 if let upload = request.upload {
-                    guard let scope = self.uploadScopes[tabId], scope.reloadKey == upload.reloadKey else { return }
+                    guard let scope = self.uploadScopes[tabId], scope.reloadKey == upload.reloadKey else {
+                        self.sendRealmServiceReply(Self.staleUploadReply(id: request.id), tabId: tab, to: worker.connection)
+                        return
+                    }
                     uploadScope = scope
                 }
                 Task { [weak self, weak worker, uploadScope] in
@@ -880,14 +883,9 @@ final class RendererProcessPool: ObservableObject {
                         AppLogger.reactNative.warning("Realm Service call failed: \(error.localizedDescription)")
                         response = RealmServiceReply(id: request.id, failure: RealmServiceFailure(serviceError: error))
                     }
-                    guard let self, let worker, self.worker(for: tabId) === worker,
-                          uploadScope?.isCurrent != false,
-                          let data = try? JSONEncoder().encode(response) else { return }
-                    try? worker.connection.sendHostEvent(
-                        name: RealmServiceCall.responseEvent,
-                        userInfoJSON: String(decoding: data, as: UTF8.self),
-                        tabId: tab
-                    )
+                    guard let self, let worker, self.worker(for: tabId) === worker else { return }
+                    let result = uploadScope?.isCurrent == false ? Self.staleUploadReply(id: request.id) : response
+                    self.sendRealmServiceReply(result, tabId: tab, to: worker.connection)
                 }
                 return
             }
@@ -1070,6 +1068,24 @@ final class RendererProcessPool: ObservableObject {
             )
         } catch {
             AppLogger.reactNative.error("Could not handle the file export request: \(error.localizedDescription)")
+        }
+    }
+
+    private static func staleUploadReply(id: UUID) -> RealmServiceReply {
+        RealmServiceReply(id: id, failure: RealmServiceFailure(
+            code: "realm_service_upload_renderer_changed",
+            message: "The tab reloaded. Start a new Service upload."
+        ))
+    }
+
+    private func sendRealmServiceReply(_ reply: RealmServiceReply, tabId: String, to connection: IPCConnection) {
+        do {
+            let data = try JSONEncoder().encode(reply)
+            try connection.sendHostEvent(
+                name: RealmServiceCall.responseEvent, userInfoJSON: String(decoding: data, as: UTF8.self), tabId: tabId
+            )
+        } catch {
+            AppLogger.reactNative.warning("Could not return a Realm Service reply: \(error.localizedDescription)")
         }
     }
 
