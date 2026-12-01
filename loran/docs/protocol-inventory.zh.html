@@ -28,7 +28,7 @@ button,input{font:inherit}button,a,input{touch-action:manipulation}
 code,.monospace{font-family:var(--mono);font-variant-ligatures:none;overflow-wrap:anywhere}
 .shell{width:min(1390px,calc(100% - clamp(36px,8vw,124px)));margin-inline:auto}
 .mast{border-bottom:1px solid var(--line);background:var(--surface)}
-.mast .shell,.brand,.mast nav,.figure-title,.kv-head,.kv-row,.filters,.section-heading,.software-head{display:flex;align-items:center}
+.mast .shell,.brand,.mast nav,.figure-title,.kv-head,.kv-row,.filters,.section-heading{display:flex;align-items:center}
 .mast .shell{justify-content:space-between;min-height:62px;gap:18px}
 .brand{gap:7px;font-size:15px;text-decoration:none;letter-spacing:.025em;color:var(--ink);font-weight:720;white-space:nowrap}
 .brand em{font-style:normal;font-weight:400;color:#647b6c}.brand strong{font-weight:620;color:var(--accent)}
@@ -74,8 +74,8 @@ h1{font-size:clamp(31px,3.75vw,54px);font-weight:720}
 #protocol-list th .protocol{margin-top:3px}
 #protocol-list th .purpose{display:block;margin-left:0}
 .carrier{display:block;color:var(--ink)}
-.empty{background:var(--surface);border:1px solid var(--line);border-radius:8px}.section-heading,.software-head{justify-content:space-between;align-items:baseline;gap:16px}
-.section-heading h2,.software-head h2{font-size:clamp(23px,2.4vw,33px)}.legend{font-size:12px;color:var(--muted)}
+.empty{background:var(--surface);border:1px solid var(--line);border-radius:8px}.section-heading{justify-content:space-between;align-items:baseline;gap:16px}
+.section-heading h2{font-size:clamp(23px,2.4vw,33px)}.legend{font-size:12px;color:var(--muted)}
 .section-note{font-size:13px;color:var(--muted);margin:8px 0 16px}.section-note b{font-weight:650;color:var(--ink)}
 .filters{justify-content:space-between;gap:14px;flex-wrap:wrap;margin:17px 0 14px}
 .switches{display:inline-flex;flex-wrap:wrap;gap:4px;padding:3px;border:1px solid var(--line);border-radius:8px;background:#eef5eb}
@@ -110,13 +110,9 @@ tr[data-entry]:hover{background:#f7fbf4}tr[data-entry]:target{background:#e9f5dd
 .doc{display:block;width:fit-content;max-width:100%;font-size:12px;margin:0 0 4px;text-decoration:underline;text-decoration-color:#94b6a1}
 a.ext:after{content:" ↗";font-size:.85em}.doc:hover{text-decoration-color:currentColor}
 .empty{padding:22px;text-align:center;color:var(--muted)}
-.software-list{margin:36px 0 24px}.software-head h2{font-size:24px}.software-map{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 30px;margin:13px 0 0;border-top:1px solid var(--line)}
-.software-map>div{padding:10px 0;display:grid;grid-template-columns:145px 1fr;gap:8px;border-bottom:1px solid var(--line)}
-.software-map dt{font:650 12px/1.7 var(--mono)}.software-map dd{margin:0;font-size:12px;color:var(--muted)}.software-map a{color:var(--accent)}
 .footer{padding:14px 0 32px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}.footer a{white-space:nowrap}
 .sr{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media(max-width:1050px){.kv-head,.kv-row{grid-template-columns:minmax(112px,1fr) minmax(0,1.6fr) minmax(102px,1fr);gap:8px;padding-inline:10px}.kv-value,.kv-key{font-size:12px}tr[data-entry]>td,tr[data-entry]>th,thead th{padding-inline:10px}}
-@media(max-width:850px){.software-map{grid-template-columns:1fr}}
 @media(max-width:720px){.mast .shell{min-height:49px}.mast nav{gap:12px}.mast nav a{font-size:12px}.mast nav button{display:none}
 .intro{display:block;padding:23px 0 17px}.meta{text-align:left;margin-top:8px}.meta br{display:none}.meta time{margin-right:9px}
 .figure-title{margin-bottom:12px}.figure-title h2{font-size:21px}.figbody{padding:16px}.instance{gap:10px;padding-inline:10px}.instance div+div{padding-inline-start:10px}.kv-head,.kv-row{grid-template-columns:minmax(108px,1fr) minmax(0,1.55fr);gap:4px 9px}
@@ -129,9 +125,9 @@ tr[data-entry]{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);ga
 tr[data-entry]>td,tr[data-entry]>th{padding:0;border:0}.rowname{font-size:15px}tr[data-entry] th,.docs{grid-column:1/-1}.component,.purpose{display:inline}.purpose{margin-left:7px}
 td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;color:#52685a;margin-bottom:3px}td[data-label="地址 scheme"]{grid-column:2;grid-row:2}.source-cell,td[data-label="报文 schema"]{grid-column:1/-1}
 .doc{display:inline-block;margin:0 10px 2px 0}.doc.ext:after{content:" ↗"}.detail{margin-top:3px}
-.software-map>div{grid-template-columns:127px minmax(0,1fr)}}
-@media(max-width:410px){.mast .shell{gap:10px}.brand{gap:6px;font-size:13px}.brand-logo{width:34px;height:34px}.mast nav{gap:9px}.mast nav a[href="#tools"]{display:none}.kv-head,.kv-row{grid-template-columns:98px minmax(0,1fr)}.switches button{padding-inline:7px}.switches small{padding-left:3px}.meta{font-size:11px}}
-@media print{@page{size:A4 landscape;margin:10mm}body{background:white;color:var(--ink);font-size:10pt}.shell{width:100%}.mast,.filters,.legend,.empty,.footer a[href="#top"]{display:none!important}.intro{padding:0 0 10px}.intro h1{font-size:24pt}.blueprint{break-inside:avoid;box-shadow:none;print-color-adjust:exact;-webkit-print-color-adjust:exact}.inventory,.software-list{margin-top:14px}.inventory-group[hidden]{display:block!important}.inventory>.inventory-group~.inventory-group{margin-top:14px}.table-shell{overflow:visible}.section-note{margin:4px 0 8px}table{display:table;font-size:9pt}thead{display:table-header-group}tbody,tbody[hidden]{display:table-row-group!important}tr[data-entry],tr[data-entry][hidden],tr.band{display:table-row!important;break-inside:avoid}tr.band th{display:table-cell}colgroup{display:table-column-group}td[data-label]::before{display:none}tr[data-entry]>td,tr[data-entry]>th{padding:6px 7px}.doc,.detail,.purpose{font-size:8pt}.state{font-size:7pt}.software-map>div{break-inside:avoid}.blueprint figcaption a{color:inherit}a{text-decoration:none}.table-shell th,.band th,.source-tag{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+}
+@media(max-width:410px){.mast .shell{gap:10px}.brand{gap:6px;font-size:13px}.brand-logo{width:34px;height:34px}.mast nav{gap:9px}.kv-head,.kv-row{grid-template-columns:98px minmax(0,1fr)}.switches button{padding-inline:7px}.switches small{padding-left:3px}.meta{font-size:11px}}
+@media print{@page{size:A4 landscape;margin:10mm}body{background:white;color:var(--ink);font-size:10pt}.shell{width:100%}.mast,.filters,.legend,.empty,.footer a[href="#top"]{display:none!important}.intro{padding:0 0 10px}.intro h1{font-size:24pt}.blueprint{break-inside:avoid;box-shadow:none;print-color-adjust:exact;-webkit-print-color-adjust:exact}.inventory{margin-top:14px}.inventory-group[hidden]{display:block!important}.inventory>.inventory-group~.inventory-group{margin-top:14px}.table-shell{overflow:visible}.section-note{margin:4px 0 8px}table{display:table;font-size:9pt}thead{display:table-header-group}tbody,tbody[hidden]{display:table-row-group!important}tr[data-entry],tr[data-entry][hidden],tr.band{display:table-row!important;break-inside:avoid}tr.band th{display:table-cell}colgroup{display:table-column-group}td[data-label]::before{display:none}tr[data-entry]>td,tr[data-entry]>th{padding:6px 7px}.doc,.detail,.purpose{font-size:8pt}.state{font-size:7pt}.blueprint figcaption a{color:inherit}a{text-decoration:none}.table-shell th,.band th,.source-tag{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
 .toolbar-right{display:flex;gap:9px;align-items:center}.skip:focus{position:fixed;z-index:2;top:4px;left:6px;width:auto;height:auto;margin:0;padding:6px 12px;clip-path:none;background:var(--surface)}.meta code{color:#3b5847}
 @media(max-width:720px){.toolbar-right{flex:1 1 100%;min-width:0}.searchbox input{width:50px}.section-note{margin-bottom:8px}}
 </style>
@@ -144,7 +140,7 @@ td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;c
 <a href="#inventory" class="sr skip">跳至工具与协议清单</a>
 <header class="mast"><div class="shell">
   <a href="#top" class="brand" aria-label="Actrium Loran 页首"><img class="brand-logo" src="https://avatars.githubusercontent.com/u/260816570?s=200&amp;v=4" width="44" height="44" alt="">Actrium <em>/</em> <strong>Loran</strong></a>
-  <nav aria-label="页内导航"><a data-jump href="#loran-services">工具</a><a data-jump href="#protocols">协议</a><a href="#tools">配套软件</a><a href="#instance">实例配置</a><button type="button" id="print" hidden>打印</button></nav>
+  <nav aria-label="页内导航"><a data-jump href="#loran-services">工具</a><a data-jump href="#protocols">协议</a><a href="#instance">实例配置</a><button type="button" id="print" hidden>打印</button></nav>
 </div></header>
 <main class="shell">
   <div class="intro"><h1>已有Loran 工具梳理</h1><p class="meta"><time datetime="2026-11-30">2026 年 11 月 30 日</time><br>上游主线 <a href="https://github.com/Actrium/actrium/tree/f81a7d2650ccbdd79ce385a179bcd8c16d10330d" class="ext" title="https://github.com/Actrium/actrium/tree/f81a7d2650ccbdd79ce385a179bcd8c16d10330d">f81a7d265</a></p></div>
@@ -325,18 +321,6 @@ td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;c
       </table></div>
     </section>
     <p class="empty" id="empty" hidden>未找到匹配项，请调整筛选条件。</p>
-  </section>
-  <section class="software-list" id="tools" aria-labelledby="tools-heading">
-    <div class="software-head"><h2 id="tools-heading">配套软件</h2></div>
-    <p class="section-note">同一 <code>loran</code> 进程可以承载多项服务。部署工具和共享库按其调用的服务使用相应协议。</p>
-    <dl class="software-map">
-      <div><dt><a href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/README.md" class="ext" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/README.md">loran</a></dt><dd>服务主程序，Cargo 包为 loran-server，按配置挂载监听器和路由。</dd></div>
-      <div><dt><a href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/deploy/README.md" class="ext" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/deploy/README.md">loran-deploy</a></dt><dd>二进制名为 deploy，负责组装和部署节点。</dd></div>
-      <div><dt><a href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-sdk/Cargo.toml" class="ext" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-sdk/Cargo.toml">loran-sdk</a></dt><dd>聚合 Loran 组件的 Rust 库，供节点在进程内调用。</dd></div>
-      <div><dt><a href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-proto/src/lib.rs" class="ext" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-proto/src/lib.rs">loran-proto</a></dt><dd>Signer、节点管理和状态上报的 Protobuf 类型与 gRPC 桩。</dd></div>
-      <div><dt><a href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-platform/Cargo.toml" class="ext" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/loran-platform/Cargo.toml">loran-platform</a></dt><dd>共用配置、存储、Realm 授权与监控实现。</dd></div>
-      <div><dt><a href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/actr-mock-loran/Cargo.toml" class="ext" title="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/crates/actr-mock-loran/Cargo.toml">actr-mock-loran</a></dt><dd>测试夹具。表中的服务行为以实际守护进程和所列契约为准。</dd></div>
-    </dl>
   </section>
   <figure class="blueprint" id="instance" aria-labelledby="figure-title">
     <div class="figbody">
