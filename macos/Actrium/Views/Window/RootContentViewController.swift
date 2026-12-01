@@ -689,6 +689,10 @@ struct MainWindowTabsView: View {
 
     @State private var addressText: String = ""
     @State private var hasInputActivity: Bool = false
+    /// True while an input method holds uncommitted (pre-edit) text in the
+    /// address field. That text never reaches the binding, so the placeholder
+    /// has to stand down on this signal instead of on the text.
+    @State private var isAddressComposing = false
     @State private var editingGroupID: UUID?
     @State private var groupNameDraft: String = ""
     @State private var hoveredTabID: UUID?
@@ -1863,12 +1867,26 @@ struct MainWindowTabsView: View {
             && interaction.isAddressEditing
             && addressPresentationPhase.showsFocusAffordances
 
+        // Half the stroke falls outside the path, so offsetting the path by half
+        // the line width puts the boundary's inner edge exactly on the Tab's own
+        // edge. The Tab then reads as having grown the outline, instead of being
+        // painted over by it — strokeBorder drew the whole line inside, which ate
+        // that much of the Tab's own surface.
+        let boundaryWidth = CompactToolbarLayout.tabSeparationWidth
         return tabShape(for: tab)
-            .strokeBorder(
+            .inset(by: -boundaryWidth / 2)
+            .stroke(
                 Color(nsColor: windowChrome.style.layeredTabSeparationColor),
-                lineWidth: CompactToolbarLayout.tabSeparationWidth
+                lineWidth: boundaryWidth
             )
-            .mask { layeredTabBoundaryMask(edge: edge) }
+            // The stroke reaches half a line width past the path, and a mask only
+            // covers the masked view's own bounds — so the mask is what needs the
+            // room, not the shape. Widening the shape instead re-fits its path and
+            // pushes the boundary out of the cap altogether.
+            .mask {
+                layeredTabBoundaryMask(edge: edge)
+                    .padding(-boundaryWidth)
+            }
             .opacity(isVisible && !isFocusedAddressTab ? 1 : 0)
             .allowsHitTesting(false)
     }
@@ -1979,7 +1997,7 @@ struct MainWindowTabsView: View {
                         .frame(width: 15)
 
                     ZStack(alignment: .leading) {
-                        if addressText.isEmpty && !hasInputActivity {
+                        if addressText.isEmpty && !hasInputActivity && !isAddressComposing {
                             Text("Search or enter website name")
                                 .font(.system(size: 13))
                                 .foregroundStyle(.secondary)
@@ -1993,7 +2011,8 @@ struct MainWindowTabsView: View {
                             requestsFirstResponder: addressPresentationPhase.showsFocusAffordances,
                             onSubmit: submitAddress,
                             onBlur: exitEditingMode,
-                            onInputActivity: { hasInputActivity = true }
+                            onInputActivity: { hasInputActivity = true },
+                            isComposing: $isAddressComposing
                         )
                     }
                     .frame(maxWidth: .infinity)
@@ -2255,6 +2274,7 @@ struct MainWindowTabsView: View {
         addressPresentationPhase = .backgroundOnly
         interaction.endAddressEditing(activeTabID: viewModel.currentTabId)
         hasInputActivity = false
+        isAddressComposing = false
         updateDisplayText()
     }
 
@@ -2513,6 +2533,8 @@ private struct SelfDrawnAddressInputField: NSViewRepresentable {
     var onSubmit: () -> Void
     var onBlur: () -> Void
     var onInputActivity: (() -> Void)?
+    /// Reports whether an input method is holding pre-edit text right now.
+    @Binding var isComposing: Bool
 
     func makeNSView(context: Context) -> NSTextField {
         let textField = NSTextField()
@@ -2555,6 +2577,7 @@ private struct SelfDrawnAddressInputField: NSViewRepresentable {
         weak var textField: NSTextField?
         private var firstResponderObservation: NSKeyValueObservation?
         private var didRequestFirstResponder = false
+        private var compositionObservers: [NSObjectProtocol] = []
 
         init(_ parent: SelfDrawnAddressInputField) {
             self.parent = parent
@@ -2563,6 +2586,7 @@ private struct SelfDrawnAddressInputField: NSViewRepresentable {
 
         deinit {
             stopObservingFirstResponder()
+            stopObservingComposition()
         }
 
         func requestFirstResponder(allowDeferredAttempt: Bool) {
@@ -2613,17 +2637,56 @@ private struct SelfDrawnAddressInputField: NSViewRepresentable {
 
         func controlTextDidEndEditing(_ obj: Notification) {
             stopObservingFirstResponder()
+            stopObservingComposition()
+            reportComposition(false)
             parent.onBlur()
         }
 
         func controlTextDidBeginEditing(_ obj: Notification) {
             startObservingFirstResponder()
+            observeComposition()
         }
 
         func controlTextDidChange(_ obj: Notification) {
             guard let tf = obj.object as? NSTextField else { return }
             parent.text = tf.stringValue
             parent.onInputActivity?()
+            reportComposition()
+        }
+
+        /// Pre-edit text from an input method lives only in the field editor
+        /// until the user commits a candidate. It never reaches `parent.text`,
+        /// so the placeholder — which is driven by that binding — used to sit
+        /// underneath the composing characters. Watch the editor itself instead.
+        private func observeComposition() {
+            guard compositionObservers.isEmpty,
+                  let editor = textField?.currentEditor() as? NSTextView else { return }
+            let center = NotificationCenter.default
+            compositionObservers = [
+                center.addObserver(
+                    forName: NSText.didChangeNotification,
+                    object: editor,
+                    queue: .main
+                ) { [weak self] _ in self?.reportComposition() },
+                center.addObserver(
+                    forName: NSTextView.didChangeSelectionNotification,
+                    object: editor,
+                    queue: .main
+                ) { [weak self] _ in self?.reportComposition() }
+            ]
+        }
+
+        private func stopObservingComposition() {
+            compositionObservers.forEach(NotificationCenter.default.removeObserver)
+            compositionObservers.removeAll()
+        }
+
+        private func reportComposition(_ composing: Bool? = nil) {
+            let isComposing = composing
+                ?? ((textField?.currentEditor() as? NSTextView)?.hasMarkedText() ?? false)
+            if parent.isComposing != isComposing {
+                parent.isComposing = isComposing
+            }
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
