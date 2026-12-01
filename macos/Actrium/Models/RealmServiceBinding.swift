@@ -323,9 +323,15 @@ final class RealmServiceBindings {
         }
     }
 
-    func call(_ request: RealmServiceCall, tabId: UUID) async throws -> Data {
+    func call(_ request: RealmServiceCall, tabId: UUID, uploadScope: RealmServiceUploadScope? = nil) async throws -> Data {
         guard let binding = bindings[tabId] else {
             throw RealmServiceError(message: "The tab has no Realm Service.")
+        }
+        if let upload = request.upload {
+            guard let uploadScope, let binding = binding as? RealmServiceBinding else {
+                throw RealmServiceError(message: "The renderer upload scope is unavailable.")
+            }
+            return try await binding.callUpload(request, upload, scope: uploadScope)
         }
         return try await binding.call(request)
     }
@@ -761,6 +767,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     private let routeCapabilities: [String: String]
     private let events: Set<String>
     private let replyStreamsAllowed: Bool
+    private let uploadsAllowed: Bool
+    private var uploads = RealmServiceUploadPins<RuntimeConnection>()
     private struct ReplyStream {
         let streamId: String
         let fail: @Sendable (RealmServiceFailure) async -> Void
@@ -818,7 +826,11 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             routes: declaredRoutes,
             events: Set(services.flatMap { $0.events ?? [] }),
             replyStreamsAllowed: streamRPC.contains("register")
-                && permissions.contains(where: { ["host:service-stream", "host:service-stream.register"].contains($0) })
+                && permissions.contains(where: { ["host:service-stream", "host:service-stream.register"].contains($0) }),
+            uploadsAllowed: streamRPC.isSuperset(of: ["send", "closeUpload"])
+                && permissions.contains("host:service-stream.send")
+                && permissions.contains("host:service-stream.closeUpload")
+                && metadata.programCapabilities.contains("host:service-stream.send")
         )
     }
 
@@ -832,7 +844,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         trustedFrontKey: Data,
         routes: Set<String>,
         events: Set<String>,
-        replyStreamsAllowed: Bool
+        replyStreamsAllowed: Bool,
+        uploadsAllowed: Bool
     ) throws {
         self.connection = connection
         self.profile = profile
@@ -850,6 +863,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         }
         self.events = events
         self.replyStreamsAllowed = replyStreamsAllowed
+        self.uploadsAllowed = uploadsAllowed
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
@@ -886,7 +900,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         return try RealmServiceBinding(
             connection: connection, profile: profile, front: front, metadata: metadata, frontType: frontType,
             serviceType: serviceType, trustedFrontKey: trustedFrontKey, routes: routes, events: events,
-            replyStreamsAllowed: replyStreamsAllowed
+            replyStreamsAllowed: replyStreamsAllowed, uploadsAllowed: uploadsAllowed
         )
     }
 
@@ -899,7 +913,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     }
 
     func call(_ request: RealmServiceCall) async throws -> Data {
-        guard !stopped, routes.contains(request.route),
+        guard request.upload == nil, !stopped, routes.contains(request.route),
               (1...300_000).contains(request.timeoutMs), request.payload.count <= 1_048_576 else {
             throw RealmServiceError(message: "The Service call is outside this tab's declared capabilities.")
         }
@@ -916,9 +930,127 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         } catch let error as ActrBindings.ActrError {
             if case .ConnectionNotReady = error {
                 failReplies(for: connection.target)
+                uploads.invalidate { $0.id == connection.id }
             }
             throw error
         }
+    }
+
+    func callUpload(
+        _ request: RealmServiceCall, _ upload: RealmServiceCall.Upload, scope: RealmServiceUploadScope
+    ) async throws -> Data {
+        guard uploadsAllowed, scope.isCurrent, !stopped, localFrontHandoff == nil,
+              (1...300_000).contains(request.timeoutMs) else {
+            throw RealmServiceError(message: "The Service upload is outside this tab's declared capabilities.")
+        }
+        if upload.action == .open {
+            try validateUploadRPC(request)
+            return try await openUpload(request, scope: scope)
+        }
+        guard let id = upload.id else { throw RealmServiceError(message: "Missing Service upload ID.") }
+        if upload.action == .close {
+            uploads.close(id, scope: scope)
+            return Data()
+        }
+        if upload.action == .send {
+            guard let streamId = upload.streamId, RealmServiceEventSubscription.isValidStreamID(streamId),
+                  let chunkSize = upload.chunkSize, (1...65_535).contains(chunkSize),
+                  request.payload.count <= GuestFileImportCall.maxBytes else {
+                throw RealmServiceError(message: "Invalid Service upload file.")
+            }
+            let pin = try uploads.acquire(id, scope: scope, sending: true)
+            defer { uploads.release(id) }
+            try await writeUpload(request, id: id, streamId: streamId, chunkSize: chunkSize, pin: pin)
+            return Data()
+        }
+        try validateUploadRPC(request)
+        let pin = try uploads.acquire(id, scope: scope, sending: false)
+        defer { uploads.release(id) }
+        let response = try await uploadRPC(request, peer: pin.peer)
+        guard uploads.isActive(id) else { throw CancellationError() }
+        return response
+    }
+
+    private func validateUploadRPC(_ request: RealmServiceCall) throws {
+        guard routes.contains(request.route), request.payload.count <= 1_048_576 else {
+            throw RealmServiceError(message: "The Service upload RPC is outside this tab's declared capabilities.")
+        }
+    }
+
+    private func openUpload(_ request: RealmServiceCall, scope: RealmServiceUploadScope) async throws -> Data {
+        guard request.remainingOpenMilliseconds() != nil else { throw ActrBindings.ActrError.TimedOut }
+        try uploads.reserve(request.id, route: request.route, scope: scope)
+        do {
+            let generation = await eventPeers.activeGeneration()
+            let peer = try await selectReplyConnection(eventGeneration: generation)
+            guard let remaining = request.remainingOpenMilliseconds() else { throw ActrBindings.ActrError.TimedOut }
+            guard publishedRuntimeID.withLock({ $0 == peer.id }) else {
+                throw RealmServiceError(message: "The Service connection changed. Start a new upload.")
+            }
+            try uploads.pin(request.id, peer: peer)
+            let response = try await uploadRPC(request, peer: peer, timeoutMs: remaining)
+            guard request.remainingOpenMilliseconds() != nil else { throw ActrBindings.ActrError.TimedOut }
+            guard uploads.isActive(request.id) else { throw CancellationError() }
+            uploads.release(request.id)
+            return response
+        } catch {
+            uploads.close(request.id, scope: scope)
+            throw error
+        }
+    }
+
+    private func uploadRPC(
+        _ request: RealmServiceCall, peer: RuntimeConnection, timeoutMs: UInt64? = nil
+    ) async throws -> Data {
+        try await peer.call(
+            route: request.route, capability: routeCapabilities[request.route] ?? "service",
+            payload: request.payload, timeoutMs: timeoutMs ?? UInt64(request.timeoutMs)
+        )
+    }
+
+    private func writeUpload(
+        _ request: RealmServiceCall, id: UUID, streamId: String, chunkSize: Int,
+        pin: (peer: RuntimeConnection, route: String)
+    ) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { tasks in
+            tasks.addTask {
+                try await self.writeUploadChunks(
+                    request, id: id, streamId: streamId, chunkSize: chunkSize, pin: pin
+                )
+            }
+            tasks.addTask {
+                try await Task.sleep(for: .milliseconds(request.timeoutMs))
+                throw ActrBindings.ActrError.TimedOut
+            }
+            defer { tasks.cancelAll() }
+            _ = try await tasks.next()
+        }
+    }
+
+    private func writeUploadChunks(
+        _ request: RealmServiceCall, id: UUID, streamId: String, chunkSize: Int,
+        pin: (peer: RuntimeConnection, route: String)
+    ) async throws {
+        for (sequence, payload) in RealmServiceUploadChunks(file: request.payload, chunkSize: chunkSize) {
+            try Task.checkCancellation()
+            guard uploads.isActive(id) else { throw CancellationError() }
+            let chunk = ActrBindings.DataChunk(
+                streamId: streamId, sequence: sequence, payload: payload,
+                metadata: [], timestampMs: Int64(Date().timeIntervalSince1970 * 1_000)
+            )
+            if let session = pin.peer.session {
+                try await session.sendDataChunk(
+                    route: pin.route, capability: "host:service-stream.send", chunk: chunk,
+                    payloadType: .streamReliable, timeoutMs: UInt64(request.timeoutMs)
+                )
+            } else {
+                try await pin.peer.reference.sendDataChunk(
+                    target: pin.peer.target, chunk: chunk, payloadType: .streamReliable
+                )
+            }
+        }
+        try Task.checkCancellation()
+        guard uploads.isActive(id) else { throw CancellationError() }
     }
 
     func discover(publish: @escaping DiscoveryPublisher) async throws -> DiscoveryResult {
@@ -1077,6 +1209,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         guard localFrontHandoff == nil else { return }
         let connection = try await readyConnection()
         localFrontHandoff = connection
+        uploads.removeAll()
         publishedRuntimeID.withLock { $0 = nil }
         try await connection.session?.detach()
     }
@@ -1302,7 +1435,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
                         )
                     },
                     restart: {
-                        // A resume-only subscriber or upload may have joined the
+                        // A resume-only subscriber may have joined the
                         // offline old peer first. Its failure must not prevent
                         // this RPC from discovering and attaching a replacement.
                         if self.recovery?.id == id {
@@ -1433,7 +1566,14 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     private func publishStartup(_ connection: RuntimeConnection, id: UUID) {
         startup = (id, Task { connection })
         if localFrontHandoff == nil {
-            publishedRuntimeID.withLock { $0 = connection.id }
+            let previous = publishedRuntimeID.withLock { current in
+                let previous = current
+                current = connection.id
+                return previous
+            }
+            if let previous, previous != connection.id {
+                uploads.invalidate { $0.id == previous }
+            }
         }
     }
 
@@ -1679,6 +1819,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
 
     func stop() async {
         stopped = true
+        uploads.removeAll()
         publishedRuntimeID.withLock { $0 = nil }
         replyPeerMonitor?.cancel()
         replyPeerMonitor = nil

@@ -36,16 +36,15 @@ describe('runtime capability manifest verification', () => {
     expect(result).toEqual({ ok: true, details: [] });
   });
 
-  test('rejects a guest requiring outbound Service DataStreams', () => {
+  test('accepts the whole-file upload methods when the package declares them', () => {
     const result = verifyRuntimeCapabilityManifestJSON(
       manifestJSON({
         imports: ['host:service-stream'],
-        hostModules: { 'host:service-stream': { rpc: ['send'] } },
+        hostModules: { 'host:service-stream': { rpc: ['send', 'closeUpload'] } },
       }),
-      ['host:service-stream.send']
+      ['host:service-stream.send', 'host:service-stream.closeUpload']
     );
-    expect(result.ok).toBe(false);
-    expect(result.details.join(' ')).toContain('send');
+    expect(result).toEqual({ ok: true, details: [] });
   });
 
   test('accepts an empty hostModules manifest', () => {

@@ -378,3 +378,16 @@ test('Service DataStream validates the stream ID and preserves the full sequence
   expect(() => streams.onChunk.schema?.parseEvent?.({ ...chunk, sequence: '18446744073709551616' }))
     .toThrow();
 });
+
+test('upload send accepts a whole file and rejects the old per-chunk call', () => {
+  const parse = contract.hostModules['host:service-stream'].send.schema?.parseInput;
+  const input = {
+    uploadId: '12345678-1234-1234-1234-123456789abc',
+    streamId: 'server-stream',
+    chunkSize: 16384,
+    payloadBase64: 'AAEC',
+  };
+  expect(parse?.(input)).toEqual(input);
+  expect(() => parse?.({ streamId: input.streamId, sequence: '1', payloadBase64: 'AAEC' })).toThrow();
+  expect(() => parse?.({ ...input, chunkSize: 65536 })).toThrow();
+});

@@ -71,6 +71,14 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     requiresSandbox: true,
     implemented: true,
   },
+  'host:service-stream.send': {
+    name: 'host:service-stream.send', audience: 'third_party', requiresGrant: 'none',
+    requiresBroker: false, requiresSandbox: true, implemented: true,
+  },
+  'host:service-stream.closeUpload': {
+    name: 'host:service-stream.closeUpload', audience: 'third_party', requiresGrant: 'none',
+    requiresBroker: false, requiresSandbox: true, implemented: true,
+  },
   'host:service-stream.register': {
     name: 'host:service-stream.register', audience: 'third_party', requiresGrant: 'none',
     requiresBroker: false, requiresSandbox: true, implemented: true,

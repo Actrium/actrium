@@ -415,24 +415,46 @@ final class RendererProcessController {
             reply(RealmServiceReply(id: call.id, failure: failure))
             return
         }
+        let openDeadline = DispatchTime.now() + .milliseconds(call.timeoutMs)
+        let request = call.withOpenDeadline(openDeadline)
         do {
-            let data = try JSONEncoder().encode(call)
-            try controller.connection.sendHostEvent(
-                name: RealmServiceCall.requestEvent,
-                userInfoJSON: String(decoding: data, as: UTF8.self),
-                tabId: tabId
-            )
-            controller.serviceCalls[call.id] = reply
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(call.timeoutMs)) { [weak controller] in
-                let failure = RealmServiceFailure(
-                    code: "realm_service_timeout", message: "The Service call timed out."
-                )
-                controller?.serviceCalls.removeValue(forKey: call.id)?(RealmServiceReply(id: call.id, failure: failure))
+            try controller.sendRealmServiceCall(request, tabId: tabId)
+            controller.serviceCalls[request.id] = reply
+            let deadline = request.upload?.action == .open
+                ? openDeadline : .now() + .milliseconds(request.timeoutMs)
+            DispatchQueue.main.asyncAfter(deadline: deadline) { [weak controller] in
+                guard let controller, let pending = controller.serviceCalls.removeValue(forKey: request.id) else {
+                    return
+                }
+                let failure = controller.realmServiceTimeout(request, tabId: tabId)
+                pending(RealmServiceReply(id: request.id, failure: failure))
             }
         } catch {
             reply(RealmServiceReply(id: call.id, failure: RealmServiceFailure(error: error)))
         }
     }
+
+    private func sendRealmServiceCall(_ request: RealmServiceCall, tabId: String) throws {
+        let data = try request.encodedForIPC()
+        try connection.sendHostEvent(
+            name: RealmServiceCall.requestEvent, userInfoJSON: String(decoding: data, as: UTF8.self), tabId: tabId
+        )
+    }
+
+    private func realmServiceTimeout(_ request: RealmServiceCall, tabId: String) -> RealmServiceFailure {
+        var details: [String: String]?
+        if let close = request.closingTimedOutOpen() {
+            do {
+                try sendRealmServiceCall(close, tabId: tabId)
+            } catch {
+                details = ["uploadCleanupError": error.localizedDescription]
+            }
+        }
+        return RealmServiceFailure(
+            code: "realm_service_timeout", message: "The Service call timed out.", details: details
+        )
+    }
+
     static func subscribeRealmServiceEvents(
         tabId: String,
         subscription: RealmServiceEventSubscription,

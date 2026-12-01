@@ -17,6 +17,7 @@ import type {
   SpeechRecognizeOutput,
   SpeechStateHandler,
 } from './contract';
+import type { ServiceUploadFile, ServiceUploadId } from './contract';
 import type { FrontCapability } from './capabilities';
 import type { LocalStorageCall } from './local-storage';
 import type { ServiceEventSource } from './service-events';
@@ -28,6 +29,7 @@ export type ServiceCallRequest = ServiceCallInput;
 export type ServiceCallResult = {
   success: boolean;
   payloadBase64?: string;
+  uploadId?: string;
   message?: string;
 };
 
@@ -36,6 +38,7 @@ export type ActorCall = (request: {
   route: string;
   payloadBase64: string;
   timeoutMs: number;
+  upload?: ServiceCallInput['upload'];
 }) => Promise<ServiceCallResult>;
 
 /**
@@ -48,7 +51,7 @@ export type HostModules = HostModulesImplementation<ActriumContract>;
 /** Methods with a real Host implementation, excluding throwing placeholders. */
 export const HOST_SUPPORTED_METHODS: Readonly<Record<string, ReadonlySet<string>>> = {
   'host:service': new Set(['call', 'on']),
-  'host:service-stream': new Set(['register', 'unregister', 'onChunk']),
+  'host:service-stream': new Set(['register', 'unregister', 'onChunk', 'send', 'closeUpload']),
   'host:clipboard': new Set(['writeText']),
   'host:tab': new Set(['setTitle']),
   'host:local-storage': new Set(['getItem', 'setItem', 'removeItem', 'replaceItems']),
@@ -96,6 +99,8 @@ export function createHostModules(options: {
   callActor: ActorCall;
   serviceEventSource?: ServiceEventSource;
   serviceStreams?: NativeServiceStreams;
+  sendServiceUpload?: (input: ServiceUploadFile) => Promise<void>;
+  closeServiceUpload?: (input: ServiceUploadId) => Promise<void>;
   authorizeCapability: (capability: FrontCapability) => Promise<void>;
   onCapabilityRevoked?: (
     capability: FrontCapability,
@@ -208,21 +213,25 @@ export function createHostModules(options: {
             'The application does not declare the service capability.'
           );
         }
+        if (input.upload) await options.authorizeCapability('host:service-stream.send');
         requestSequence += 1;
         const timeoutMs = input.timeoutMs ?? 30_000;
-        const result = await withTimeout(
-          options.callActor({
-            requestId: `service-${Date.now()}-${requestSequence}`,
-            route: input.route,
-            payloadBase64: input.payloadBase64,
-            timeoutMs,
-          }),
-          timeoutMs
-        );
+        const call = options.callActor({
+          requestId: `service-${Date.now()}-${requestSequence}`,
+          route: input.route,
+          payloadBase64: input.payloadBase64,
+          timeoutMs,
+          ...(input.upload === undefined ? {} : { upload: input.upload }),
+        });
+        // The native renderer owns upload timeouts and releases late upload opens.
+        const result = await (input.upload ? call : withTimeout(call, timeoutMs));
         if (!result.success || typeof result.payloadBase64 !== 'string') {
           throw new Error(result.message ?? 'Service call failed');
         }
-        return { payloadBase64: result.payloadBase64 };
+        return {
+          payloadBase64: result.payloadBase64,
+          ...(result.uploadId === undefined ? {} : { uploadId: result.uploadId }),
+        };
       },
       tell: async (_input: ServiceTellInput) => {
         throw notImplemented('host:service', 'tell');
@@ -243,6 +252,16 @@ export function createHostModules(options: {
       },
     },
     'host:service-stream': {
+      send: async (input) => {
+        await options.authorizeCapability('host:service-stream.send');
+        if (!options.sendServiceUpload) throw new Error('The native Service upload bridge is unavailable.');
+        await options.sendServiceUpload(input);
+      },
+      closeUpload: async (input) => {
+        await options.authorizeCapability('host:service-stream.closeUpload');
+        if (!options.closeServiceUpload) throw new Error('The native Service upload bridge is unavailable.');
+        await options.closeServiceUpload(input);
+      },
       register: async ({ streamId }) => {
         await options.authorizeCapability('host:service-stream.register');
         await requireServiceStreams().register(streamId, (revoke) =>
