@@ -121,90 +121,35 @@ final class RendererIPCWriterTests: XCTestCase {
         await fulfillment(of: [rejected], timeout: 1)
     }
 
-    func testHostRemainsResponsiveWhileDiscoveryRepliesWaitForTheRenderer() async throws {
-        let (host, renderer, hostSocket) = try pausedRenderer()
-        let unblock = DispatchWorkItem { _ = Darwin.shutdown(hostSocket, SHUT_RDWR) }
-        // Ensure a regression to a blocking write fails instead of hanging the test runner.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 2, execute: unblock)
-        defer { unblock.cancel(); renderer.disconnect(); host.stop() }
-        let responsive = expectation(description: "The main actor remains responsive")
-        let received = expectation(description: "The Renderer receives the terminal reply")
-        var replies: [String] = []
-        renderer.onHostEvent = { name, _, tabId in
-            XCTAssertEqual(tabId, "discovery")
-            replies.append(name)
-            if name == "final" { received.fulfill() }
-        }
-
-        let large = String(repeating: "x", count: 512 * 1024)
-        try host.sendHostEvent(name: "progress", userInfoJSON: large, tabId: "discovery")
-        try host.sendHostEvent(name: "final", userInfoJSON: "{}", tabId: "discovery")
-        DispatchQueue.main.async { responsive.fulfill() }
-        await fulfillment(of: [responsive], timeout: 1)
-        try renderer.connect()
-        await fulfillment(of: [received], timeout: 2)
-        XCTAssertEqual(replies, ["progress", "final"])
-    }
-
-    func testStalledHostReplyTimesOutAndRetiresTheSocket() async throws {
-        let (host, renderer, _) = try pausedRenderer(writeTimeout: .milliseconds(200))
+    func testPartialStreamFrameRetiresTheConnectionAndReportsUncertainDelivery() async throws {
+        let (host, renderer) = try pausedHost(writeTimeout: .milliseconds(200))
         defer { renderer.disconnect(); host.stop() }
-        let disconnected = expectation(description: "The Host retires the stalled socket")
-        let finished = expectation(description: "The waiting reply reports the write timeout")
+        let disconnected = expectation(description: "Partial frame retires the connection")
         host.onDisconnected = { disconnected.fulfill() }
-
-        let delivery = Task {
-            defer { finished.fulfill() }
-            do {
-                let large = String(repeating: "x", count: 512 * 1024)
-                try await host.sendHostEventAndWait(name: "progress", userInfoJSON: large, tabId: "discovery")
-                XCTFail("A paused reader cannot receive the complete reply")
-            } catch IPCError.writeTimedOut {
-                return
-            } catch {
-                XCTFail("Expected a write timeout, got \(error)")
-            }
-        }
-        await fulfillment(of: [disconnected, finished], timeout: 3)
-        host.stop()
-        await delivery.value
-    }
-
-    func testRejectedHostReplyDoesNotWriteAFrameOrRetireTheSocket() async throws {
-        enum StaleReply: Error { case changed }
-        let (host, renderer, _) = try pausedRenderer()
-        defer { renderer.disconnect(); host.stop() }
-        try renderer.connect()
-        let received = expectation(description: "The Renderer receives the replacement reply")
-        renderer.onHostEvent = { name, _, _ in
-            XCTAssertEqual(name, "failure")
-            if name == "failure" { received.fulfill() }
-        }
+        let payload = String(repeating: "x", count: 1024 * 1024)
         do {
-            try await host.sendHostEventAndWait(name: "stale", userInfoJSON: "{}", tabId: "discovery") {
-                throw StaleReply.changed
-            }
-            XCTFail("A stale reply cannot be written")
-        } catch StaleReply.changed {
-            try await host.sendHostEventAndWait(name: "failure", userInfoJSON: "{}", tabId: "discovery")
+            try await host.sendHostStreamEvent(name: "stream", tabId: "one", retainedBytes: payload.utf8.count) { payload }
+            XCTFail("The paused reader cannot accept the entire frame")
+        } catch IPCError.writeDeliveryUncertain {
+            // The reader might have received the frame header and some of its body.
         }
-        await fulfillment(of: [received], timeout: 2)
+        await fulfillment(of: [disconnected], timeout: 3)
     }
 
-    private func pausedRenderer(writeTimeout: DispatchTimeInterval = .seconds(10))
-        throws -> (IPCConnection, IPCHelperConnection, Int32) {
+    private func pausedHost(writeTimeout: DispatchTimeInterval = .seconds(10)) throws
+        -> (IPCConnection, IPCHelperConnection) {
         var descriptors: [Int32] = [-1, -1]
         guard Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else {
             throw IPCError.socketCreationFailed(errno)
         }
         let host = IPCConnection(tabId: "tab", connectedSocket: descriptors[0], writeTimeout: writeTimeout)
         let renderer = IPCHelperConnection(tabId: "tab", connectedSocket: descriptors[1])
-        var bytes: Int32 = 64 * 1024
+        var bytes: Int32 = 32 * 1024
         guard setsockopt(descriptors[0], SOL_SOCKET, SO_SNDBUF, &bytes, socklen_t(MemoryLayout.size(ofValue: bytes))) == 0 else {
             throw IPCError.socketCreationFailed(errno)
         }
         try host.start()
-        return (host, renderer, descriptors[0])
+        return (host, renderer)
     }
 
     private func sendRequiredFrames(_ renderer: IPCHelperConnection, payload: String) throws {

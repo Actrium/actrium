@@ -172,7 +172,7 @@ public final class IPCConnection {
         msg.updateViewport.requestID = requestId
         msg.updateViewport.isOverviewMode = isOverviewMode
 
-        try sendOneWay(msg)
+        try sendOneWay(msg, policy: .hostUpdate(.viewport(tabId)))
     }
 
     /// Send input event
@@ -180,41 +180,73 @@ public final class IPCConnection {
         var msg = Actrium_Ipc_IPCMessage()
         msg.inputEvent = event
 
-        try sendOneWay(msg)
+        let policy: IPCWritePolicy = event.type == .mouseMove ? .hostUpdate(.mouseMove(event.tabID)) : .required
+        try sendOneWay(msg, policy: policy)
     }
 
     public func sendHostEvent(name: String, userInfoJSON: String, tabId: String) throws {
-        try sendOneWay(Self.hostEvent(name: name, userInfoJSON: userInfoJSON, tabId: tabId))
-    }
-
-    /// Wait for the queued event to be written so callers can stop producing replies after a failed write.
-    public func sendHostEventAndWait(
-        name: String, userInfoJSON: String, tabId: String,
-        validate: @escaping @Sendable () throws -> Void = {}
-    ) async throws {
-        let data = try Self.hostEvent(name: name, userInfoJSON: userInfoJSON, tabId: tabId).serializedData()
-        guard data.count < IPCFrameLimits.maxFrameBytes else { throw IPCError.frameTooLarge }
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            do {
-                try server.enqueueSend(bytes: data.count + MemoryLayout<UInt32>.size, policy: .required, {
-                    try validate()
-                    return data
-                }) { error in
-                    if let error { continuation.resume(throwing: error) }
-                    else { continuation.resume() }
-                }
-            } catch {
-                continuation.resume(throwing: error)
-            }
-        }
-    }
-
-    private static func hostEvent(name: String, userInfoJSON: String, tabId: String) -> Actrium_Ipc_IPCMessage {
         var message = Actrium_Ipc_IPCMessage()
         message.hostEvent.name = name
         message.hostEvent.userInfoJson = userInfoJSON
         message.hostEvent.tabID = tabId
-        return message
+        try sendOneWay(message)
+    }
+
+    func enqueueHostStreamEvent(
+        name: String, tabId: String, retainedBytes: Int, terminal: Bool = false,
+        encode: @escaping @Sendable () throws -> String,
+        expectedConnection: UUID? = nil, deadline: DispatchTime? = nil,
+        pending: IPCPendingStreamWrite? = nil,
+        completion: @escaping @Sendable (Error?) -> Void = { _ in }
+    ) throws {
+        guard retainedBytes >= 0, retainedBytes < IPCFrameLimits.maxFrameBytes else { throw IPCError.frameTooLarge }
+        let bytes = retainedBytes + name.utf8.count + tabId.utf8.count + 64
+        let isCancelled: (@Sendable () -> Bool)?
+        if let pending {
+            isCancelled = { !pending.isWaiting }
+        } else {
+            isCancelled = nil
+        }
+        try server.enqueueSend(bytes: bytes, policy: terminal ? .terminal : .stream, {
+            guard pending?.isWaiting != false else { return nil }
+            var message = Actrium_Ipc_IPCMessage()
+            message.hostEvent.name = name
+            message.hostEvent.userInfoJson = try encode()
+            message.hostEvent.tabID = tabId
+            return try message.serializedData()
+        }, beginSend: {
+            guard let pending, let deadline else { return true }
+            return pending.begin(before: deadline)
+        }, deadline: deadline, expectedConnection: expectedConnection,
+           isCancelled: isCancelled, completion: completion)
+    }
+
+    /// Sends a stream frame within one deadline that covers admission, encoding, and writing.
+    public func sendHostStreamEvent(
+        name: String, tabId: String, retainedBytes: Int, terminal: Bool = false,
+        encode: @escaping @Sendable () throws -> String
+    ) async throws {
+        let deadline = server.streamWriteDeadline()
+        let connection = try server.connectionIdentity()
+        while true {
+            try Task.checkCancellation()
+            guard .now() < deadline else { throw IPCError.writeTimedOut }
+            let pending = IPCPendingStreamWrite()
+            do {
+                try await pending.wait(until: deadline) { completion in
+                    try enqueueHostStreamEvent(
+                        name: name, tabId: tabId, retainedBytes: retainedBytes, terminal: terminal, encode: encode,
+                        expectedConnection: connection, deadline: deadline, pending: pending, completion: completion
+                    )
+                }
+                return
+            } catch IPCError.sendQueueFull {
+                let now = DispatchTime.now()
+                guard now < deadline else { throw IPCError.writeTimedOut }
+                let remaining = deadline.uptimeNanoseconds - now.uptimeNanoseconds
+                try await Task.sleep(nanoseconds: min(25_000_000, remaining))
+            }
+        }
     }
 
     /// Execute JavaScript
@@ -328,8 +360,8 @@ public final class IPCConnection {
                 let data = try msg.serializedData()
                 guard data.count < IPCFrameLimits.maxFrameBytes else { throw IPCError.frameTooLarge }
                 try server.enqueueSend(
-                    bytes: data.count + MemoryLayout<UInt32>.size, policy: .required, { data },
-                    beginSend: { .now() < deadline }
+                    bytes: data.count + MemoryLayout<UInt32>.size, policy: .controlRequest,
+                    { data }, beginSend: { .now() < deadline }
                 ) { [weak self] error in
                     guard let error else { return }
                     DispatchQueue.main.async { [weak self] in
@@ -342,9 +374,9 @@ public final class IPCConnection {
         }
     }
 
-    private func sendOneWay(_ message: Actrium_Ipc_IPCMessage) throws {
+    private func sendOneWay(_ message: Actrium_Ipc_IPCMessage, policy: IPCWritePolicy = .required) throws {
         let data = try message.serializedData()
-        try server.send(data)
+        try server.send(data, policy: policy)
     }
 
     private func handleMessage(_ data: Data) {

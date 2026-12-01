@@ -1,8 +1,8 @@
 # OCI workloads
 
-An `actr.oci/1` package carries one complete OCI Image Layout for
-`linux/amd64` or `linux/arm64`. Hyper executes a native Guest that matches
-the Linux host architecture in a rootless Syd OCI container.
+An `actr.oci/1` package carries one self-contained OCI Image Layout tar for
+`linux/amd64` or `linux/arm64` in `bin/<name>.oci.tar`. Hyper executes a native
+Guest that matches the Linux host architecture in a rootless Syd OCI container.
 The executable is a static PIE binary built with the `actr-framework`
 `oci-guest` feature. Its entry point awaits
 `actr_framework::guest::oci::run(workload)`.
@@ -17,14 +17,16 @@ bubblewrap with unprivileged user namespace support.
 
 ## Build and sign
 
-Prepare an OCI Image Layout with a single image manifest and a complete set of
-config and layer blobs. The image can carry OCI tar or gzip layer descriptors.
-The pack manifest uses these fields:
+Export an uncompressed OCI Image Layout tar with a single image manifest and
+all of its config and layer blobs. Include the root files `index.json` and
+`oci-layout`, with blob files under `blobs/sha256/`. The image layers inside
+the tar may use OCI tar or gzip media types. The manifest identifies the tar
+and its execution settings.
 
 ```toml
 [workload]
 profile = "actr.oci/1"
-entry = "image/index.json"
+entry = "bin/echo.oci.tar"
 rpc-contract = "contracts/echo.proto"
 
 [workload.oci]
@@ -37,16 +39,23 @@ args = ["/app/echo"]
 profile = "actr.oci-host/1"
 api = "1.0.0"
 required-capabilities = ["actor.receive"]
+
+[[files]]
+path = "bin/echo.oci.tar"
+role = "workload"
+media-type = "application/x-tar"
+size = 0
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 ```
 
 Set `platform = "linux/arm64"` for an AArch64 Guest. The image config and
 any index descriptor platform must agree with the signed platform.
 
-The entry is a `workload` file. Declare `oci-layout` and each referenced blob
-with role `image`, and set each blob's media type to its OCI descriptor type.
-Declare the signed RPC Proto under role `contract`. The normal
-`actr-package/2` actor and signature tables are also required. The packer
-computes sizes, hashes, and the publisher key ID.
+Declare the tar as the sole file with role `workload` and the signed RPC
+Proto as a separate file with role `contract`. The normal `actr-package/2`
+actor and signature tables are also required. The packer computes sizes,
+hashes, and the publisher key ID. The signed workload digest identifies the
+image manifest inside the tar.
 
 ```sh
 actr pkg pack --manifest-path manifest.toml --payload-root . --key publisher-key.json --output service.actr
@@ -54,7 +63,10 @@ actr pkg verify --package service.actr --pubkey publisher-public.json
 ```
 
 Verification uses a private archive snapshot and checks signed file hashes,
-OCI descriptors, and layer DiffIDs. It can run without Syd or a registry.
+tar members, OCI descriptors, and layer DiffIDs. It can run without Syd or a
+registry. On a cold start, `actr run` materializes the verified tar's OCI layout
+and unpacks it to a read-only root filesystem. On a cache hit it reuses the
+prepared filesystem after verifying the package.
 
 ## Deploy
 
@@ -65,10 +77,11 @@ the selected Syd and extraction tools user namespace access through their
 deployed executable profiles.
 
 Provision a private state directory with space for short Unix socket paths.
-Use a separate private cache volume with hard byte and inode limits. When
-granting writable application data, provision a dedicated, bounded data volume
-owned by the same service user. A finite volume is required for extraction
-and writable data.
+Use a separate private cache volume with hard byte and inode limits. On a
+cold start it must fit both the materialized image layout and the unpacked
+root filesystem. For writable application data, provision a dedicated, bounded
+data volume owned by the same service user. A finite volume is required for
+extraction and writable data.
 
 Set a static publisher anchor for offline package verification. Configure the
 runtime separately from the package:
@@ -143,6 +156,8 @@ the same verified OCI archive digest.
 | `net.https` | Signed terminal aliases and matching host grants for exact URLs, methods, and data classes. |
 | `actor.receive` | Signed local unary routes and existing Hyper inbound ACL checks. |
 | `actor.call` | Signed dependency aliases, routes and locks, plus host grants for exact Actor identities. |
+| `actor.stream.receive` | Register a DataStream callback for a deployment-granted peer. |
+| `actor.stream.send` | Send DataChunks to deployment-granted peers from an active invocation. |
 
 The two filesystem access modes are mutually exclusive. A data grant has
 `path`, `access`, `max-bytes`, and `max-inodes` under `[hyper.oci.data]`.
@@ -160,6 +175,38 @@ For Actor RPC, add entries under `[[hyper.oci.actors]]` with `alias`, exact
 by the deploying host and must match the signed dependency lock.
 Set `allow-tell = true` to allow one-way sends on the granted routes. The OCI v1
 Guest handles RETURN unary RPC and TELL on the reliable lane.
+
+To grant DataStream access, add the corresponding required capabilities to the
+signed manifest and the deployment's `allowed-capabilities`. Bind each direction
+to a concrete Actor in the same Realm:
+
+```toml
+[[hyper.oci.streams]]
+peer = "123.example@realm.example"
+receive = true
+send = false
+```
+
+`Context::register_stream` selects the invocation caller if it has a receive
+grant, or the sole eligible receive peer otherwise. Register the stream before
+requesting data from that peer. The sender must also pass Hyper's inbound
+stream policy. With `[service_authorization]`, the policy accepts streams only
+from the selected Front type and requires its package to grant stream sending
+or attachment uploads. An OCI receive grant for a separate inference Actor
+still requires an inbound policy that accepts that Actor.
+
+Hyper delivers callbacks independently of RPC replies. A subscription can
+outlive its registering invocation. Unregister stops new chunks from joining
+the subscription. Already accepted chunks still run on the old callback while
+the Guest session remains open. If a callback times out, Hyper fails the Guest
+session and closes its subscriptions. Callbacks run without a new outbound
+invocation scope.
+
+`Context::send_data_chunk` supports reliable and latency-first stream lanes.
+Sending requires both a signed send capability and a peer-specific send grant.
+Deployments using a custom RPC egress policy cannot add OCI stream send grants
+until that policy supports stream authorization. Stream IDs, chunk sizes,
+subscriptions, and concurrent callback deliveries are bounded.
 
 An SDK host can construct a Hyper with an explicit trust provider and use
 `Node::attach_oci`, or verify once with `Hyper::verify_oci_package` and pass

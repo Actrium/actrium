@@ -129,12 +129,15 @@ struct RealmDiscoveryTests {
         let data = try JSONEncoder().encode(request)
         let response = try await bindings.discoveryReply(
             to: String(decoding: data, as: UTF8.self), from: tabId
-        ) { json, validate in
+        ) { json, terminal, validate in
             try validate()
             let update = try JSONDecoder().decode(RealmDiscoveryReply.self, from: Data(json.utf8))
             #expect(update.id == request.id)
             if case .progress = update.payload {
+                #expect(!terminal)
                 try publish(update.payload)
+            } else if case .failure = update.payload {
+                #expect(terminal)
             }
         }
         let reply = try JSONDecoder().decode(RealmDiscoveryReply.self, from: Data(response.utf8))
@@ -153,7 +156,7 @@ struct RealmDiscoveryTests {
                 runtime: ActriumRuntime(actriumVersion: "1.0.0", frontHostApi: "1.0", keelApi: "1.0"),
                 programCapabilities: [], routes: []
             ),
-            trustedFrontKey: Data(), capabilitiesJSON: #"{"hostModules":{}}"#, permissions: []
+            trustedFrontKey: Data(), capabilitiesJSON: #"{"hostModules":{}}"#
         )
     }
 

@@ -140,16 +140,6 @@ message DetachRequest {
   uint64 lease_epoch  = 2;
 }
 
-// CancelAttachmentResult — Host-only cancellation of one accepted Prepare.
-// The logical payload is carried in a signed BusinessRequest on route
-// actrium.session.v1.SessionRegistry.CancelAttachmentResult. The current Host
-// transport encodes this shape as JSON with the same field names, not protobuf;
-// neither the request nor its signed response proof enters the Guest.
-message CancelAttachmentResult {
-  string stream_id          = 1;  // Public result stream ID
-  string prepare_request_id = 2;  // Request ID of the accepted Prepare
-}
-
 // Takeover — Authorized transfer of the exclusive lease.
 // Requires independent permission and conflict-policy approval.
 // Atomically invalidates the old session, epoch, and channel.

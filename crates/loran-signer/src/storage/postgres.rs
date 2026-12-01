@@ -286,7 +286,7 @@ impl KeyStorageBackend for PostgresBackend {
         if let Some(key_pair) = self.named_key(name).await? {
             return Ok(key_pair);
         }
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let verifying_key_b64 = BASE64_STANDARD.encode(signing_key.verifying_key().as_bytes());
         let stored_secret = self.store_secret(&BASE64_STANDARD.encode(signing_key.as_bytes()))?;
         let now = SystemTime::now()

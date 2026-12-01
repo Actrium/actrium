@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use actr_protocol::{ActrType, Direction, RpcEnvelope};
 
 use super::manifest::SERVICE_STREAM_SEND_CAPABILITY;
-use crate::actrium::{ATTACHMENT_PREPARE_ROUTE, ATTACHMENT_UPLOAD_TRANSPORT, FrontSessionMetadata};
+use crate::actrium::FrontSessionMetadata;
 use crate::lifecycle::node::PeerTypes;
 use crate::lifecycle::{
     IncomingDispatchRequest, IncomingGuard, IncomingGuardError, IncomingGuardErrorCode,
@@ -20,17 +20,10 @@ pub(crate) struct OrdinaryServiceGuard {
 
 impl OrdinaryServiceGuard {
     pub(crate) fn new(metadata: FrontSessionMetadata, peer_types: PeerTypes) -> Self {
-        let uploads_allowed = metadata.routes.contains_key(ATTACHMENT_UPLOAD_TRANSPORT);
-        let streams_allowed = uploads_allowed
-            || metadata
-                .program_capabilities
-                .contains(SERVICE_STREAM_SEND_CAPABILITY);
-        let mut routes: BTreeSet<_> = metadata.routes.into_keys().collect();
-        routes.remove(ATTACHMENT_UPLOAD_TRANSPORT);
-        routes.remove(ATTACHMENT_PREPARE_ROUTE);
-        if uploads_allowed {
-            routes.insert(ATTACHMENT_PREPARE_ROUTE.to_owned());
-        }
+        let streams_allowed = metadata
+            .program_capabilities
+            .contains(SERVICE_STREAM_SEND_CAPABILITY);
+        let routes: BTreeSet<_> = metadata.routes.into_keys().collect();
         Self {
             peer_types,
             front_type: metadata.front_actor_type,
