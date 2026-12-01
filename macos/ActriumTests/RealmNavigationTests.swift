@@ -1456,6 +1456,7 @@ final class RealmNavigationTests: XCTestCase {
         let preferences = try makePreferences()
         preferences.set([realmName], forKey: "actr.redeemedRealms")
         var savedTitles: [String] = []
+        var visits: [Tab] = []
         let view = BrowserViewModel(
             realmPreferences: preferences,
             realmTrustDirectory: realmTrustDirectory,
@@ -1466,6 +1467,7 @@ final class RealmNavigationTests: XCTestCase {
             },
             joinOpenRealm: { _ in },
             downloadRealmArchive: { _ in fixture.archive },
+            historyVisitRecorder: { visits.append($0) },
             saveBrowserSession: { tabs, _ in savedTitles.append(contentsOf: tabs.map(\.title)) }
         )
         let restoredTabId = UUID()
@@ -1494,6 +1496,7 @@ final class RealmNavigationTests: XCTestCase {
         XCTAssertEqual(realmTab.unifiedScript, fixture.script)
         XCTAssertEqual(realmTab.title, "Saved Runtime Title")
         XCTAssertEqual(savedTitles.last, "Saved Runtime Title")
+        XCTAssertTrue(visits.isEmpty)
 
         view.updateTabTitle(for: restoredTabId, title: "Later Runtime Title")
         XCTAssertEqual(view.currentTab?.title, "Later Runtime Title")
@@ -1530,6 +1533,7 @@ final class RealmNavigationTests: XCTestCase {
         var downloads = 0
         var savedSelection: UUID?
         var savedAddresses: [String] = []
+        var visits: [Tab] = []
         let view = BrowserViewModel(
             realmPreferences: try makePreferences(),
             realmTrustDirectory: realmTrustDirectory,
@@ -1561,8 +1565,11 @@ final class RealmNavigationTests: XCTestCase {
                 XCTAssertEqual(url.absoluteString, "https://publisher.example/echo-front.actr")
                 XCTAssertTrue(joined)
                 downloads += 1
-                return fixture.archive
+                let downloaded = directory.appendingPathComponent("download-\(downloads).actr")
+                try FileManager.default.copyItem(at: fixture.archive, to: downloaded)
+                return downloaded
             },
+            historyVisitRecorder: { visits.append($0) },
             saveBrowserSession: { tabs, selection in
                 savedSelection = selection
                 savedAddresses.append(contentsOf: tabs.compactMap { $0.url?.absoluteString })
@@ -1585,6 +1592,7 @@ final class RealmNavigationTests: XCTestCase {
         XCTAssertEqual(view.currentTab?.url?.absoluteString, "https://old.example/")
         XCTAssertNil(view.currentTab?.appId)
         XCTAssertEqual(downloads, 0)
+        XCTAssertTrue(visits.isEmpty)
         if withInvite {
             XCTAssertTrue(view.inviteRedemptionInFlight)
             view.navigateCurrentTab(to: linkURL.absoluteString)
@@ -1608,6 +1616,8 @@ final class RealmNavigationTests: XCTestCase {
         // The console instance name comes from the signed Realm Profile, not
         // the Front package's application name ("echo-front").
         XCTAssertEqual(realmTab.title, "Echo")
+        XCTAssertEqual(visits.map(\.url), [instanceURL])
+        XCTAssertEqual(visits.map(\.title), ["Echo"])
         XCTAssertEqual(realmTab.verifiedAppName, "echo-front")
         XCTAssertEqual(joinAttempts, 1)
         XCTAssertEqual(downloads, 1)
@@ -1620,6 +1630,21 @@ final class RealmNavigationTests: XCTestCase {
 
         view.updateTabURL(for: tabId, url: try XCTUnwrap(URL(string: "https://old.example/late")))
         XCTAssertEqual(view.tabs.first { $0.id == tabId }?.url?.absoluteString, realmURI)
+        if !withInvite {
+            view.switchToTab(id: tabId)
+            view.navigateCurrentTab(to: realmURI)
+            try await waitUntil("second visit") { visits.count == 2 }
+            XCTAssertEqual(visits.map(\.url), [instanceURL, instanceURL])
+            XCTAssertEqual(downloads, 1)
+
+            ActrPackageCache.$rootOverrideForTesting.withValue(cacheDirectory) {
+                ActrPackageTrustStore.$supportDirectoryOverrideForTesting.withValue(trustDirectory) {
+                    view.openURLInNewTab(instanceURL)
+                }
+            }
+            try await waitUntil("history link visit") { visits.count == 3 }
+            XCTAssertEqual(visits.map(\.url), [instanceURL, instanceURL, instanceURL])
+        }
     }
 
     @MainActor
@@ -2054,6 +2079,7 @@ final class RealmNavigationTests: XCTestCase {
     private func assertNoEnrollment(after supersede: @MainActor (BrowserViewModel) async throws -> Void) async throws {
         let documents = try discoveryDocuments(membership: "open")
         let profile = NavigationGate()
+        var visits: [Tab] = []
         let unwantedWork = expectation(description: "A superseded load must not enroll or download a Front")
         unwantedWork.isInverted = true
         let view = BrowserViewModel(
@@ -2072,6 +2098,7 @@ final class RealmNavigationTests: XCTestCase {
                 unwantedWork.fulfill()
                 throw CancellationError()
             },
+            historyVisitRecorder: { visits.append($0) },
             saveBrowserSession: { _, _ in }
         )
         defer { profile.release() }
@@ -2083,6 +2110,7 @@ final class RealmNavigationTests: XCTestCase {
         await fulfillment(of: [unwantedWork], timeout: 0.25)
         XCTAssertNil(view.currentTab?.appId)
         XCTAssertNil(view.pendingInviteRedeem)
+        XCTAssertTrue(visits.isEmpty)
     }
 
     @MainActor
