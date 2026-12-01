@@ -559,7 +559,8 @@ public final class IPCHelperConnection {
         try send(msg)
     }
 
-    /// Send console log
+    /// Send console log. Diagnostic only: dropped when the send queue is
+    /// full rather than ever retiring the connection.
     nonisolated public func sendConsoleLog(level: String, message: String, source: String, tabId: String = "") throws {
         var msg = Actrium_Ipc_IPCMessage()
         msg.consoleLog = Actrium_Ipc_ConsoleLog()
@@ -568,7 +569,7 @@ public final class IPCHelperConnection {
         msg.consoleLog.source = source
         msg.consoleLog.tabID = tabId
 
-        try send(msg)
+        try send(msg, policy: .diagnostic)
     }
 
     /// Forward an allow-listed business action to the Browser Broker.

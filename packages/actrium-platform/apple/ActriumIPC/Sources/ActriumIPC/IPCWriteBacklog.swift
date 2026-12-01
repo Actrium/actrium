@@ -26,6 +26,10 @@ enum IPCHostUpdate: Equatable, Sendable {
 
 enum IPCWritePolicy: Sendable {
     case required
+    /// Droppable diagnostics (e.g. console forwarding): a full queue drops
+    /// the message instead of retiring the connection. Losing a log line is
+    /// always preferable to losing the renderer.
+    case diagnostic
     case controlRequest
     case stream
     case terminal
@@ -35,6 +39,11 @@ enum IPCWritePolicy: Sendable {
 
     var isRequired: Bool {
         if case .required = self { return true }
+        return false
+    }
+
+    var isDiagnostic: Bool {
+        if case .diagnostic = self { return true }
         return false
     }
 
@@ -134,9 +143,17 @@ final class IPCWriteBacklog: @unchecked Sendable {
                 release(dropped)
                 markDroppedSnapshot(dropped)
             }
+            // Diagnostics are droppable by contract: a required message must
+            // never be refused (and retire the connection) while log lines
+            // still hold queue capacity.
+            while !hasRoom(for: write), let diagnostic = pending.firstIndex(where: { $0.policy.isDiagnostic }) {
+                release(pending.remove(at: diagnostic))
+            }
+            guard hasRoom(for: write) else { throw IPCError.sendQueueFull }
+            return true
         case .hostUpdate(let update):
             coalesce(update, replacingWith: write)
-        case .request, .stream, .terminal:
+        case .request, .stream, .terminal, .diagnostic:
             break
         }
         guard hasRoom(for: write) else { throw IPCError.sendQueueFull }
@@ -171,7 +188,7 @@ final class IPCWriteBacklog: @unchecked Sendable {
         case .required, .controlRequest:
             byteLimit = Self.frameBytes * 3
             frameLimit = IPCFrameLimits.maxQueuedRendererFrames
-        case .request, .stream, .accessibilitySnapshot:
+        case .request, .stream, .accessibilitySnapshot, .diagnostic:
             byteLimit = Self.frameBytes * 2
             frameLimit = IPCFrameLimits.maxQueuedNonRequiredFrames
         }
