@@ -3307,6 +3307,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     logger.error("❌ [RestoreSession] package cache miss (digest \(handle.packageDigest.prefix(12))…)")
                     return
                 }
+                // Keep the instance address in history when recovering from an actro:// archive.
                 guard let tab = self.importACTRPackage(
                     from: archiveURL,
                     knownDigest: handle.packageDigest,
