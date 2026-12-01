@@ -225,11 +225,11 @@ async fn peer_reply_registration_is_exclusive_and_discarded_on_unregister() {
 
     reg.register("reply".into(), second_callback.clone());
     assert!(
-        reg.register_peer_stream("reply".into(), first.clone(), first_callback.clone())
+        reg.register_peer_stream("reply".into(), first.clone(), first_callback.clone(), None)
             .is_err()
     );
     reg.unregister("reply");
-    reg.register_peer_stream("reply".into(), first.clone(), first_callback)
+    reg.register_peer_stream("reply".into(), first.clone(), first_callback, None)
         .unwrap();
     assert!(
         reg.register_for_caller("reply".into(), second_callback.clone(), None)
@@ -243,7 +243,7 @@ async fn peer_reply_registration_is_exclusive_and_discarded_on_unregister() {
     assert_eq!(first_probe.wait_started().await, 1);
     dispatch_reply(&reg, chunk_seq("reply", 2), first.clone()).await;
     reg.unregister_reply_stream("reply").unwrap();
-    reg.register_peer_stream("reply".into(), second.clone(), second_callback)
+    reg.register_peer_stream("reply".into(), second.clone(), second_callback, None)
         .unwrap();
 
     release.send(()).unwrap();
@@ -261,19 +261,19 @@ async fn waiting_reply_frame_cannot_enter_a_replacement_registration() {
     let (waiting_callback, _) = counting_callback();
     let (latest, _, mut latest_probe) = Harness::new();
     let release = harness.gate(1);
-    reg.register_peer_stream("reply".into(), peer.clone(), first)
+    reg.register_peer_stream("reply".into(), peer.clone(), first, None)
         .unwrap();
     dispatch_reply(&reg, chunk_seq("reply", 1), peer.clone()).await;
     assert_eq!(first_probe.wait_started().await, 1);
     reg.unregister_reply_stream("reply").unwrap();
-    reg.register_peer_stream("reply".into(), peer.clone(), waiting_callback)
+    reg.register_peer_stream("reply".into(), peer.clone(), waiting_callback, None)
         .unwrap();
 
     let mut waiting = std::pin::pin!(dispatch_reply(&reg, chunk_seq("reply", 2), peer.clone()));
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(std::future::Future::poll(waiting.as_mut(), &mut context).is_pending());
     reg.unregister_reply_stream("reply").unwrap();
-    reg.register_peer_stream("reply".into(), peer.clone(), latest)
+    reg.register_peer_stream("reply".into(), peer.clone(), latest, None)
         .unwrap();
 
     release.send(()).unwrap();
@@ -287,18 +287,18 @@ async fn peer_reply_registration_rejects_replays_and_resets_on_replacement() {
     let reg = DataChunkRegistry::new();
     let peer = ActrId::default();
     let (callback, _, mut probe) = Harness::new();
-    reg.register_peer_stream("reply".into(), peer.clone(), callback.clone())
+    reg.register_peer_stream("reply".into(), peer.clone(), callback.clone(), None)
         .unwrap();
 
-    for sequence in [10, 8, 10, 8, 300, 12, 301] {
+    for sequence in [10, 8, 10, 8, 300, 12, 10, 12, 301] {
         dispatch_reply(&reg, chunk_seq("reply", sequence), peer.clone()).await;
     }
-    for expected in [10, 8, 300, 301] {
+    for expected in [10, 8, 300, 12, 301] {
         assert_eq!(probe.wait_done().await, expected);
     }
 
     reg.unregister_reply_stream("reply").unwrap();
-    reg.register_peer_stream("reply".into(), peer.clone(), callback)
+    reg.register_peer_stream("reply".into(), peer.clone(), callback, None)
         .unwrap();
     dispatch_reply(&reg, chunk_seq("reply", 10), peer).await;
     assert_eq!(probe.wait_done().await, 10);
@@ -327,16 +327,53 @@ async fn failed_reply_callback_can_accept_the_same_sequence_again() {
                     callback(chunk, sender).await
                 })
             }),
+            None,
         )
         .unwrap();
 
     dispatch_reply(&registry, chunk_seq("reply", 1), peer.clone()).await;
     assert_eq!(attempts_rx.recv().await, Some(1));
-    for sequence in [1, 1, 2] {
+    for sequence in [300, 1, 1, 301] {
         dispatch_reply(&registry, chunk_seq("reply", sequence), peer.clone()).await;
     }
+    assert_eq!(probe.wait_done().await, 300);
     assert_eq!(probe.wait_done().await, 1);
-    assert_eq!(probe.wait_done().await, 2);
+    assert_eq!(probe.wait_done().await, 301);
+}
+
+#[tokio::test]
+async fn fragmented_reply_history_signals_failure_and_stops_delivery() {
+    let registry = DataChunkRegistry::new();
+    let peer = ActrId::default();
+    let (callback, _, mut probe) = Harness::new();
+    let (failure_tx, mut failure_rx) = tokio_mpsc::unbounded_channel();
+    registry
+        .register_peer_stream(
+            "reply".into(),
+            peer.clone(),
+            callback,
+            Some(Arc::new(move || {
+                let failure_tx = failure_tx.clone();
+                Box::pin(async move {
+                    failure_tx.send(()).unwrap();
+                })
+            })),
+        )
+        .unwrap();
+
+    for sequence in (1..=255).step_by(2) {
+        dispatch_reply(&registry, chunk_seq("reply", sequence), peer.clone()).await;
+        assert_eq!(probe.wait_done().await, sequence);
+    }
+    dispatch_reply(&registry, chunk_seq("reply", 257), peer.clone()).await;
+    tokio::time::timeout(Duration::from_secs(2), failure_rx.recv())
+        .await
+        .expect("full history should signal failure")
+        .unwrap();
+    dispatch_reply(&registry, chunk_seq("reply", 2), peer).await;
+    registry.shutdown().await;
+    assert_eq!(probe.completions().len(), 128);
+    assert!(failure_rx.try_recv().is_err());
 }
 
 #[test]

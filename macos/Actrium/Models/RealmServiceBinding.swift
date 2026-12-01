@@ -66,21 +66,31 @@ nonisolated protocol RealmServiceReplyStreaming: RealmServiceBindingHandle {
 }
 
 /// Filters chunks from peers other than the Service selected for the stream.
-private final class RealmServiceDataChunkCallback: ActrBindings.DataChunkCallback {
+private final class RealmServiceDataChunkCallback: ActrBindings.ServiceReplyStreamCallback {
     private let expectedSender: ActrBindings.ActrId
     private let onChunk: @Sendable (ActrBindings.DataChunk) async -> Void
+    private let onFailure: @Sendable (RealmServiceFailure) async -> Void
 
     init(
         expectedSender: ActrBindings.ActrId,
-        onChunk: @escaping @Sendable (ActrBindings.DataChunk) async -> Void
+        onChunk: @escaping @Sendable (ActrBindings.DataChunk) async -> Void,
+        onFailure: @escaping @Sendable (RealmServiceFailure) async -> Void
     ) {
         self.expectedSender = expectedSender
         self.onChunk = onChunk
+        self.onFailure = onFailure
     }
 
     func onStream(chunk: ActrBindings.DataChunk, sender: ActrBindings.ActrId) async throws {
         guard sender == expectedSender else { return }
         await onChunk(chunk)
+    }
+
+    func onHistoryFull() async {
+        await onFailure(RealmServiceFailure(
+            code: "realm_service_stream_sequence_history_full",
+            message: "The Service reply has too many gaps in its sequence history."
+        ))
     }
 }
 
@@ -1090,7 +1100,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         let isFinish = request.route == LegacyUploads.finish
         guard isFinish || request.route == LegacyUploads.cancel else { return nil }
         let stream = try ResponsesUploadRouting_StreamRequest(serializedBytes: request.payload).streamID
-        guard let peer = legacyUploads.peer(for: stream) else {
+        guard let peer = legacyUploads.peer(for: stream, includeCompleted: true) else {
             if isFinish { throw RealmServiceError(message: "The Service upload stream is no longer active.") }
             return nil
         }
@@ -1239,7 +1249,9 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             }
             replyStreams[subscriptionId]?.connection = connection
             startReplyPeerMonitor(for: connection)
-            let callback = RealmServiceDataChunkCallback(expectedSender: connection.target, onChunk: deliver)
+            let callback = RealmServiceDataChunkCallback(
+                expectedSender: connection.target, onChunk: deliver, onFailure: fail
+            )
             // Let the native call report its result even if the renderer
             // cancels while the registration is in flight.
             try await Task {
@@ -1309,10 +1321,14 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         do {
             return try await reference.discoverService(serviceType: serviceType) != connection.target
         } catch ActrBindings.ActrError.NotFound {
-            // Unique discovery reports NotFound for both zero and multiple
-            // candidates. A single-candidate query distinguishes the two.
+            // The signaling server returns at most 64 ranked candidates.
+            // When the result reaches that cap, absence is inconclusive.
+            let limit: UInt32 = 64
             do {
-                return try await reference.discover(targetType: serviceType, count: 1).isEmpty
+                let candidates = try await reference.discover(targetType: serviceType, count: limit)
+                return RealmServiceReplySelection.isPeerMissing(
+                    connection.target, candidates: candidates, limit: Int(limit)
+                )
             } catch ActrBindings.ActrError.NotFound {
                 return true
             }

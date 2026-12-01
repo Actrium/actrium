@@ -35,6 +35,20 @@ pub trait DataChunkCallback: Send + Sync + 'static {
     ) -> ActrResult<()>;
 }
 
+/// Host callback for an Actor-bound Service reply stream.
+#[uniffi::export(callback_interface)]
+#[async_trait]
+pub trait ServiceReplyStreamCallback: Send + Sync + 'static {
+    async fn on_stream(
+        &self,
+        chunk: crate::types::DataChunk,
+        sender: crate::types::ActrId,
+    ) -> ActrResult<()>;
+
+    /// Delivery stopped because the stream exceeded its replay-history budget.
+    async fn on_history_full(&self);
+}
+
 pub(crate) fn bridge_data_chunk_callback(
     callback: Box<dyn DataChunkCallback>,
 ) -> impl Fn(DataChunk, ActrId) -> MaybeSendBoxFuture<'static, actr_protocol::ActorResult<()>>

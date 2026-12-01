@@ -178,6 +178,36 @@ final class RendererIPCWriterTests: XCTestCase {
         await fulfillment(of: [arrived, outcome], timeout: 3, enforceOrder: true)
     }
 
+    func testPartialUploadWriteTimesOutAndRetiresTheSocket() async throws {
+        var descriptors: [Int32] = [-1, -1]
+        guard Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else {
+            throw IPCError.socketCreationFailed(errno)
+        }
+        let host = IPCConnection(tabId: "tab", connectedSocket: descriptors[0])
+        let renderer = IPCHelperConnection(tabId: "tab", connectedSocket: descriptors[1])
+        defer { renderer.disconnect(); host.stop() }
+        var bytes: Int32 = 32 * 1024
+        guard setsockopt(descriptors[1], SOL_SOCKET, SO_SNDBUF, &bytes, socklen_t(MemoryLayout.size(ofValue: bytes))) == 0 else {
+            throw IPCError.socketCreationFailed(errno)
+        }
+        // The Host retains the socket but never starts reading.
+        try renderer.connect()
+        let result = expectation(description: "The Guest receives an uncertain outcome")
+        let disconnected = expectation(description: "The partial write closes the shared socket")
+        renderer.onDisconnected = { disconnected.fulfill() }
+        let sender = RealmServiceStreamSender(connection: renderer)
+        let request = RealmServiceStreamSend(
+            route: "upload", streamId: "one", sequence: 1,
+            payloadBase64: Data(repeating: 1, count: 512 * 1024).base64EncodedString(),
+            timeoutMs: 500
+        )
+        sender.send(request, tabId: "one") { reply in
+            XCTAssertEqual(reply.failure?.code, "delivery_uncertain")
+            result.fulfill()
+        }
+        await fulfillment(of: [result, disconnected], timeout: 3)
+    }
+
     private func pausedHost(writeTimeout: DispatchTimeInterval = .seconds(10)) throws
         -> (IPCConnection, IPCHelperConnection) {
         var descriptors: [Int32] = [-1, -1]

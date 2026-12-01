@@ -913,12 +913,26 @@ impl ActrRefWrapper {
         &self,
         stream_id: String,
         service: ActrId,
-        callback: Box<dyn crate::context::DataChunkCallback>,
+        callback: Box<dyn crate::context::ServiceReplyStreamCallback>,
     ) -> ActrResult<()> {
+        let chunks: Arc<dyn crate::context::ServiceReplyStreamCallback> = Arc::from(callback);
+        let failure = Arc::clone(&chunks);
         self.inner.app_context().await.register_peer_stream(
             stream_id,
             service.into(),
-            crate::context::bridge_data_chunk_callback(callback),
+            move |chunk, sender| {
+                let chunks = Arc::clone(&chunks);
+                Box::pin(async move {
+                    chunks
+                        .on_stream(chunk.into(), sender.into())
+                        .await
+                        .map_err(actr_protocol::ActrError::from)
+                })
+            },
+            move || {
+                let failure = Arc::clone(&failure);
+                Box::pin(async move { failure.on_history_full().await })
+            },
         )?;
         Ok(())
     }

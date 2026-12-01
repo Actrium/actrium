@@ -59,6 +59,7 @@
 //! A worker is never resurrected after its channel closes: once unregistered or
 //! shut down, a stream stays gone until explicitly re-registered.
 
+use super::reply_sequences::{ReplySequenceAdmission, ReplySequences};
 use actr_protocol::prost::Message as _;
 use actr_protocol::{ActorResult, ActrError, ActrId, DataChunk, PayloadType};
 use futures_util::FutureExt as _;
@@ -98,6 +99,8 @@ const SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 /// this one, so both stall forever.
 pub(crate) type DataChunkCallback =
     Arc<dyn Fn(DataChunk, ActrId) -> BoxFuture<'static, ActorResult<()>> + Send + Sync>;
+
+pub(crate) type ReplyHistoryFull = Arc<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
 
 /// A chunk queued for a stream's worker, carrying the sender identity and the
 /// callback captured at dispatch time.
@@ -201,37 +204,6 @@ struct StreamEntry {
     worker: Option<StreamWorker>,
     max_chunk_bytes: Option<usize>,
     reply_cancel: Option<CancellationToken>,
-}
-
-/// Keeps a bounded replay window per reply registration. The serial worker
-/// records delivery after the callback succeeds, so a failed frame may retry.
-#[derive(Default)]
-struct ReplySequenceWindow {
-    highest: u64,
-    seen: u128,
-}
-
-impl ReplySequenceWindow {
-    fn contains(&self, sequence: u64) -> bool {
-        if sequence > self.highest {
-            return false;
-        }
-        let distance = self.highest - sequence;
-        distance >= u128::BITS as u64 || self.seen & (1_u128 << distance) != 0
-    }
-
-    fn record(&mut self, sequence: u64) {
-        if sequence > self.highest {
-            let advance = sequence - self.highest;
-            self.seen = if advance < u128::BITS as u64 {
-                self.seen << advance
-            } else {
-                0
-            };
-            self.highest = sequence;
-        }
-        self.seen |= 1_u128 << (self.highest - sequence);
-    }
 }
 
 #[derive(Default)]
@@ -481,30 +453,45 @@ impl DataChunkRegistry {
         stream_id: String,
         peer: ActrId,
         callback: DataChunkCallback,
+        on_history_full: Option<ReplyHistoryFull>,
     ) -> ActorResult<()> {
         let cancel = CancellationToken::new();
         let active = cancel.clone();
-        let sequences = Arc::new(Mutex::new(ReplySequenceWindow::default()));
+        let sequences = Arc::new(Mutex::new(ReplySequences::default()));
         let callback: DataChunkCallback = Arc::new(move |chunk, sender| {
             let active = active.clone();
             let sequences = Arc::clone(&sequences);
             let callback = Arc::clone(&callback);
+            let on_history_full = on_history_full.clone();
             Box::pin(async move {
-                let sequence = chunk.sequence;
-                if active.is_cancelled()
-                    || sequences
-                        .lock()
-                        .expect("reply sequence window poisoned")
-                        .contains(sequence)
-                {
+                if active.is_cancelled() {
                     return Ok(());
                 }
-                callback(chunk, sender).await?;
-                sequences
+                let sequence = chunk.sequence;
+                let admission = sequences
                     .lock()
-                    .expect("reply sequence window poisoned")
-                    .record(sequence);
-                Ok(())
+                    .expect("reply history poisoned")
+                    .admit(sequence);
+                match admission {
+                    ReplySequenceAdmission::Duplicate => Ok(()),
+                    ReplySequenceAdmission::Accepted(insert) => {
+                        callback(chunk, sender).await?;
+                        sequences
+                            .lock()
+                            .expect("reply history poisoned")
+                            .record(sequence, insert);
+                        Ok(())
+                    }
+                    ReplySequenceAdmission::HistoryFull => {
+                        active.cancel();
+                        if let Some(notify) = on_history_full {
+                            notify().await;
+                        }
+                        Err(ActrError::Unavailable(
+                            "Service reply sequence history is full".into(),
+                        ))
+                    }
+                }
             })
         });
         self.register_callback(stream_id, callback, Some(peer), true, None, Some(cancel))

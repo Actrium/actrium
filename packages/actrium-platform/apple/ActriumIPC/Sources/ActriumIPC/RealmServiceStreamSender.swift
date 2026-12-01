@@ -90,15 +90,16 @@ public final class RealmServiceStreamSender {
         let retainedBytes = call.payloadBase64.utf8.count + call.route.utf8.count + call.streamId.utf8.count + 256
         do {
             try connection.enqueueHostEvent(
-                name: RealmServiceStreamSend.requestEvent, tabId: tabId, retainedBytes: retainedBytes
-            ) {
-                guard call.remainingMilliseconds > 0 else { return nil }
-                let encoder = JSONEncoder()
-                encoder.outputFormatting = .withoutEscapingSlashes
-                return try String(decoding: encoder.encode(call), as: UTF8.self)
-            } beginSend: {
-                state.begin(deadline: deadline)
-            } completion: { [weak self] error in
+                name: RealmServiceStreamSend.requestEvent, tabId: tabId, retainedBytes: retainedBytes,
+                prepareJSON: {
+                    guard call.remainingMilliseconds > 0 else { return nil }
+                    let encoder = JSONEncoder()
+                    encoder.outputFormatting = .withoutEscapingSlashes
+                    return try String(decoding: encoder.encode(call), as: UTF8.self)
+                },
+                beginSend: { state.begin(deadline: deadline) },
+                deadline: DispatchTime(uptimeNanoseconds: deadline)
+            ) { [weak self] error in
                 guard let error else { return }
                 DispatchQueue.main.async { [weak self] in self?.writeFailed(id: id, tabId: tabId, error: error) }
             }
@@ -134,6 +135,8 @@ public final class RealmServiceStreamSender {
         switch error {
         case IPCError.sendQueueFull:
             entry.reply(Self.failure(id, "realm_service_busy", "The stream send queue is full."))
+        case IPCError.writeTimedOut:
+            entry.reply(Self.failure(id, "realm_service_timeout", error.localizedDescription))
         case IPCError.writeDeliveryUncertain:
             entry.reply(Self.failure(id, "delivery_uncertain", error.localizedDescription))
         default:

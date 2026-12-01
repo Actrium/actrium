@@ -201,19 +201,28 @@ impl RuntimeContext {
     }
 
     /// Register an exclusive callback for a Host-owned Service reply stream.
-    pub fn register_peer_stream<F>(
+    ///
+    /// A fragmented sequence history can exhaust the replay budget. The
+    /// failure callback is then called once and delivery stops for this registration.
+    pub fn register_peer_stream<F, G>(
         &self,
         stream_id: String,
         peer: ActrId,
         callback: F,
+        on_history_full: G,
     ) -> ActorResult<()>
     where
         F: Fn(DataChunk, ActrId) -> MaybeSendBoxFuture<'static, ActorResult<()>>
             + MaybeSendSync
             + 'static,
+        G: Fn() -> MaybeSendBoxFuture<'static, ()> + MaybeSendSync + 'static,
     {
-        self.data_chunk_registry
-            .register_peer_stream(stream_id, peer, Arc::new(callback))
+        self.data_chunk_registry.register_peer_stream(
+            stream_id,
+            peer,
+            Arc::new(callback),
+            Some(Arc::new(on_history_full)),
+        )
     }
 
     /// Release a Host-owned reply callback and invalidate its queued frames.

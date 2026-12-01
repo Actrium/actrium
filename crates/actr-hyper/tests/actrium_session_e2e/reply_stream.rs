@@ -126,15 +126,20 @@ async fn register_reply(
 ) -> tokio::sync::mpsc::Receiver<(DataChunk, ActrId)> {
     let (send, receive) = tokio::sync::mpsc::channel(2);
     let ctx = front.app_context().await;
-    ctx.register_peer_stream(STREAM_ID.into(), service.clone(), move |chunk, sender| {
-        let send = send.clone();
-        Box::pin(async move {
-            send.send((chunk, sender))
-                .await
-                .expect("send to the test receiver");
-            Ok(())
-        })
-    })
+    ctx.register_peer_stream(
+        STREAM_ID.into(),
+        service.clone(),
+        move |chunk, sender| {
+            let send = send.clone();
+            Box::pin(async move {
+                send.send((chunk, sender))
+                    .await
+                    .expect("send to the test receiver");
+                Ok(())
+            })
+        },
+        || Box::pin(async { panic!("the test stream should not overflow its sequence history") }),
+    )
     .unwrap();
     receive
 }

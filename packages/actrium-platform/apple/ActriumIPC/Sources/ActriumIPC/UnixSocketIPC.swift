@@ -396,7 +396,7 @@ final class IPCClient {
             }
             guard result >= 0 else { throw IPCError.connectFailed(errno) }
         }
-        try configureConnectedSocket(socket.descriptor)
+        try configureConnectedSocket(socket.descriptor, nonBlocking: true)
         connection = socket
         outgoing.replace(with: socket)
         queue.async { [weak self] in
@@ -430,12 +430,13 @@ final class IPCClient {
         bytes: Int, policy: IPCWritePolicy,
         _ prepare: @escaping @Sendable () throws -> Data?,
         beginSend: @escaping @Sendable () -> Bool = { true },
+        deadline: DispatchTime? = nil,
         completion: @escaping @Sendable (Error?) -> Void
     ) throws {
         let socket = try outgoing.connectedSocket()
         try socket.enqueueSend(
             bytes: bytes, policy: policy, on: writer, prepare: prepare,
-            beginSend: beginSend, completion: completion
+            beginSend: beginSend, deadline: deadline, completion: completion
         ) { [weak self] in
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.connection === socket, !socket.isStopped,
@@ -524,7 +525,7 @@ private func writeExactly(to fd: Int32, buffer: UnsafeRawPointer, count: Int, de
         let remaining = count - totalWritten
         if let deadline, DispatchTime.now() >= deadline { throw IPCError.writeTimedOut }
         let written = Darwin.write(fd, start, remaining)
-        if let deadline, written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
+        if written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
             try waitUntilWritable(fd, deadline: deadline)
             continue
         }
@@ -538,12 +539,16 @@ private func writeExactly(to fd: Int32, buffer: UnsafeRawPointer, count: Int, de
     }
 }
 
-private func waitUntilWritable(_ fd: Int32, deadline: DispatchTime) throws {
+private func waitUntilWritable(_ fd: Int32, deadline: DispatchTime?) throws {
     while true {
-        let now = DispatchTime.now().uptimeNanoseconds
-        guard now < deadline.uptimeNanoseconds else { throw IPCError.writeTimedOut }
-        let remaining = deadline.uptimeNanoseconds - now
-        let timeout = Int32(clamping: max(1, remaining / 1_000_000))
+        let timeout: Int32
+        if let deadline {
+            let now = DispatchTime.now().uptimeNanoseconds
+            guard now < deadline.uptimeNanoseconds else { throw IPCError.writeTimedOut }
+            timeout = Int32(clamping: max(1, (deadline.uptimeNanoseconds - now) / 1_000_000))
+        } else {
+            timeout = -1
+        }
         var event = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
         let ready = Darwin.poll(&event, 1, timeout)
         if ready > 0 { return }

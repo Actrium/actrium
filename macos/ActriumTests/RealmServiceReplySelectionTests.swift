@@ -61,6 +61,18 @@ struct RealmServiceReplySelectionTests {
         #expect(try await RealmServiceReplySelection.resolve(pinned: { pin }) { advertised } == "service-B")
     }
 
+    @Test func checksThePinnedPeerInAnAmbiguousDiscoveryResult() {
+        #expect(RealmServiceReplySelection.isPeerMissing(
+            "service-A", candidates: ["service-B", "service-C"], limit: 64
+        ))
+        #expect(!RealmServiceReplySelection.isPeerMissing(
+            "service-A", candidates: ["service-B", "service-A"], limit: 64
+        ))
+        #expect(!RealmServiceReplySelection.isPeerMissing(
+            "service-A", candidates: ["service-B", "service-C"], limit: 2
+        ))
+    }
+
     @Test func cancelledMonitorDoesNotApplyAnInFlightDiscoveryResult() async {
         let monitor = Task {
             await RealmServiceReplySelection.waitForPeerLoss(

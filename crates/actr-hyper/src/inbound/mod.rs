@@ -8,6 +8,7 @@
 mod data_chunk_registry;
 pub(crate) mod dispatcher;
 mod media_frame_registry;
+mod reply_sequences;
 
 #[cfg(test)]
 pub(crate) use data_chunk_registry::DataChunkCallback;

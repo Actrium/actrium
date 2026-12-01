@@ -16,6 +16,10 @@ nonisolated enum RealmServiceReplySelection {
         }
     }
 
+    static func isPeerMissing<Peer: Equatable>(_ target: Peer, candidates: [Peer], limit: Int) -> Bool {
+        candidates.count < limit && !candidates.contains(target)
+    }
+
     static func waitForPeerLoss(
         isolation: isolated (any Actor)? = #isolation,
         waitForCheck: () async throws -> Void,

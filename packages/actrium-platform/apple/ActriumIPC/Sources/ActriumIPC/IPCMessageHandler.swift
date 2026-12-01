@@ -580,12 +580,13 @@ public final class IPCHelperConnection {
         name: String, tabId: String, retainedBytes: Int,
         prepareJSON: @escaping @Sendable () throws -> String?,
         beginSend: @escaping @Sendable () -> Bool,
+        deadline: DispatchTime? = nil,
         completion: @escaping @Sendable (Error?) -> Void
     ) throws {
         try client.enqueueSend(bytes: retainedBytes + tabId.utf8.count, policy: .request, {
             guard let json = try prepareJSON() else { return nil }
             return try Self.hostEvent(name: name, json: json, tabId: tabId).serializedData()
-        }, beginSend: beginSend, completion: completion)
+        }, beginSend: beginSend, deadline: deadline, completion: completion)
     }
 
     private nonisolated static func hostEvent(name: String, json: String, tabId: String) -> Actrium_Ipc_IPCMessage {

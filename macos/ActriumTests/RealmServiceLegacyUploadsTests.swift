@@ -28,6 +28,21 @@ struct RealmServiceLegacyUploadsTests {
         #expect(uploads.peer(for: "upload-id") == nil)
     }
 
+    @Test func completedUploadStillRoutesFinishRetryToItsPreparingPeer() throws {
+        var uploads = RealmServiceLegacyUploads<String>()
+        let started = ContinuousClock.now
+        try uploads.register(ack("upload-id"), peer: "service-A", now: started)
+        var finished = ResponsesUploadRouting_FinishResult()
+        finished.fileID = "file-id"
+        try uploads.finish("upload-id", response: finished.serializedData(), now: started)
+
+        #expect(uploads.peer(for: "upload-id", now: started) == nil)
+        #expect(uploads.peer(for: "upload-id", includeCompleted: true, now: started) == "service-A")
+        uploads.cancel("upload-id")
+        #expect(uploads.peer(for: "upload-id", includeCompleted: true, now: started + .seconds(1)) == "service-A")
+        #expect(uploads.peer(for: "upload-id", includeCompleted: true, now: started + .seconds(300)) == nil)
+    }
+
     @Test func rejectsAReplacementWithTheSameIdAndClearsOnCancel() throws {
         var uploads = RealmServiceLegacyUploads<String>()
         let response = try ack("upload-id")
