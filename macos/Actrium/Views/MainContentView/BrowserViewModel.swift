@@ -566,6 +566,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     func insertTabFromCrossWindow(_ tab: Tab, at index: Int, groupId: UUID?, select: Bool = true) {
         var newTab = tab
         newTab.groupId = groupId
+        var localRecoveryAddress: URL?
         if newTab.actrOpenFailure == nil, let address = newTab.url, address.scheme?.lowercased() == "actr" {
             let linkAddress = ActrLinkInvite.strippingInviteArgs(from: address.absoluteString)
             newTab.url = linkAddress.flatMap { URL(string: $0) }
@@ -574,9 +575,12 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     uri: $0.absoluteString, installationId: InstallationIdProvider.getOrCreate()
                 )
             }
-            // Transfer payloads contain serialized Guest content, so reopen remote
-            // Realm addresses through signed discovery in the destination.
-            if link?.isLocal != true {
+            if link?.isLocal == true {
+                if case .empty = newTab.contentType {
+                    localRecoveryAddress = newTab.url
+                }
+            } else {
+                // Reopen remote Realm addresses through signed discovery in the destination.
                 Self.clearRealmContent(&newTab)
                 deferredRealmLinks[newTab.id] = link
             }
@@ -591,7 +595,11 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         }
 
         logger.notice(" Insert across Window Tab: \(newTab.title) To Location \(targetIndex), Group: \(groupId?.uuidString ?? "None")")
-        persistBrowserPageSession()
+        if let localRecoveryAddress {
+            restoreInstanceTab(address: localRecoveryAddress, title: newTab.title, tabIndex: targetIndex)
+        } else {
+            persistBrowserPageSession()
+        }
     }
 
     private func openSelectedDeferredRealm() {

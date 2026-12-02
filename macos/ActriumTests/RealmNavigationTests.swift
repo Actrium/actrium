@@ -160,25 +160,15 @@ final class RealmNavigationTests: XCTestCase {
 
     @MainActor
     func testSubmittingSameLocalInstanceWhileRecoveringKeepsThePendingLoad() async throws {
-        let directory = realmTrustDirectory.appendingPathComponent("recover-local", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let fixture = try makeFrontArchive(in: directory)
-        let packageDigest = try digest(Data(contentsOf: fixture.archive))
-        try JSONSerialization.data(withJSONObject: [["public_key": fixture.publicKey.base64EncodedString()]])
-            .write(to: directory.appendingPathComponent("trusted-keys.json"))
-        let store = MockActrServiceInstanceStore(storeURL: directory.appendingPathComponent("instances.json"))
-        let instance = try await store.serviceCreate(
-            packagePath: fixture.archive.path, packageDigest: packageDigest,
-            displayName: "Recovered", idempotencyKey: UUID().uuidString
-        )
-        let address = try XCTUnwrap(ActrInstanceAddress.instanceURL(actorId: instance.actorId))
+        let fixture = try await makeLocalInstanceFixture()
+        let address = fixture.address
         let gate = NavigationGate()
         defer { gate.release() }
         var recoveryCalls = 0
         var visits: [URL] = []
         let view = BrowserViewModel(
             appRepository: AppRepository(database: DatabaseManager(path: ":memory:")),
-            serviceInstanceStore: GatedInstanceStore(store: store) {
+            serviceInstanceStore: GatedInstanceStore(store: fixture.store) {
                 recoveryCalls += 1
                 await gate.wait()
             },
@@ -188,9 +178,8 @@ final class RealmNavigationTests: XCTestCase {
             saveBrowserSession: { _, _ in }
         )
 
-        try await ActrPackageCache.$rootOverrideForTesting.withValue(directory.appendingPathComponent("cache")) {
-            try await ActrPackageTrustStore.$supportDirectoryOverrideForTesting.withValue(directory) {
-                _ = try ActrPackageCache.installArchive(at: fixture.archive, digest: packageDigest)
+        try await ActrPackageCache.$rootOverrideForTesting.withValue(fixture.cache) {
+            try await ActrPackageTrustStore.$supportDirectoryOverrideForTesting.withValue(fixture.trust) {
                 view.navigateCurrentTab(to: address.absoluteString, fromAddressBar: true)
                 let tabId = try XCTUnwrap(view.currentTabId)
                 try await waitUntil { gate.waiting }
@@ -204,6 +193,75 @@ final class RealmNavigationTests: XCTestCase {
                 XCTAssertEqual(visits, [address])
             }
         }
+    }
+
+    @MainActor
+    func testMovingPendingLocalInstanceRestartsRecoveryInTheDestination() async throws {
+        let fixture = try await makeLocalInstanceFixture()
+        let sourceGate = NavigationGate()
+        let destinationGate = NavigationGate()
+        defer {
+            sourceGate.release()
+            destinationGate.release()
+        }
+        let source = BrowserViewModel(
+            serviceInstanceStore: GatedInstanceStore(store: fixture.store) { await sourceGate.wait() },
+            saveBrowserSession: { _, _ in }
+        )
+        let destination = BrowserViewModel(
+            appRepository: AppRepository(database: DatabaseManager(path: ":memory:")),
+            serviceInstanceStore: GatedInstanceStore(store: fixture.store) { await destinationGate.wait() },
+            saveBrowserSession: { _, _ in }
+        )
+
+        try await ActrPackageCache.$rootOverrideForTesting.withValue(fixture.cache) {
+            try await ActrPackageTrustStore.$supportDirectoryOverrideForTesting.withValue(fixture.trust) {
+                source.navigateCurrentTab(to: fixture.address.absoluteString, fromAddressBar: true)
+                let sourceId = try XCTUnwrap(source.currentTabId)
+                let previousSelection = try XCTUnwrap(destination.currentTabId)
+                try await waitUntil { sourceGate.waiting }
+
+                XCTAssertTrue(TabWindowTransfer.moveTab(
+                    sourceId, from: source, to: destination, at: destination.tabs.count, groupId: nil
+                ))
+                let movedId = try XCTUnwrap(destination.currentTabId)
+                XCTAssertNotEqual(movedId, previousSelection)
+                XCTAssertFalse(source.tabs.contains { $0.id == sourceId })
+                destination.switchToTab(id: previousSelection)
+                try await waitUntil { destinationGate.waiting }
+                destinationGate.release()
+
+                try await waitUntil {
+                    destination.tabs.first { $0.id == movedId }?.unifiedScript == fixture.script
+                }
+                XCTAssertEqual(destination.tabs.first { $0.id == movedId }?.url, fixture.address)
+                XCTAssertEqual(destination.currentTabId, previousSelection)
+                XCTAssertTrue(source.tabs.isEmpty)
+            }
+        }
+    }
+
+    @MainActor
+    private func makeLocalInstanceFixture() async throws -> (
+        address: URL, script: String, cache: URL, trust: URL, store: MockActrServiceInstanceStore
+    ) {
+        let directory = realmTrustDirectory.appendingPathComponent("recover-local", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fixture = try makeFrontArchive(in: directory)
+        let packageDigest = try digest(Data(contentsOf: fixture.archive))
+        let cache = directory.appendingPathComponent("cache")
+        try JSONSerialization.data(withJSONObject: [["public_key": fixture.publicKey.base64EncodedString()]])
+            .write(to: directory.appendingPathComponent("trusted-keys.json"))
+        let store = MockActrServiceInstanceStore(storeURL: directory.appendingPathComponent("instances.json"))
+        let instance = try await store.serviceCreate(
+            packagePath: fixture.archive.path, packageDigest: packageDigest,
+            displayName: "Recovered", idempotencyKey: UUID().uuidString
+        )
+        let address = try XCTUnwrap(ActrInstanceAddress.instanceURL(actorId: instance.actorId))
+        try ActrPackageCache.$rootOverrideForTesting.withValue(cache) {
+            _ = try ActrPackageCache.installArchive(at: fixture.archive, digest: packageDigest)
+        }
+        return (address, fixture.script, cache, directory, store)
     }
 
     @MainActor
