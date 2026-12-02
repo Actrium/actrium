@@ -650,6 +650,15 @@ public convenience init(path: String) {
     }
 
 
+public static func newSplit(path: String, publisher: GuestLocalStorage) -> GuestLocalStorage  {
+    return try!  FfiConverterTypeGuestLocalStorage_lift(try! rustCall() {
+    uniffi_actrium_core_fn_constructor_guestlocalstorage_new_split(
+        FfiConverterString.lower(path),
+        FfiConverterTypeGuestLocalStorage_lower(publisher),$0
+    )
+})
+}
+
 
 
 open func acceptPublisherProfile(body: String, domain: String, previousPinsJson: String?, previousProfileBody: String?)throws  -> PublisherProfileAcceptance  {
@@ -12517,6 +12526,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_actrium_core_checksum_constructor_guestlocalstorage_new() != 18051) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_actrium_core_checksum_constructor_guestlocalstorage_new_split() != 32500) {
         return InitializationResult.apiChecksumMismatch
     }
 

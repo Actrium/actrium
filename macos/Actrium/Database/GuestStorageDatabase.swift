@@ -3,11 +3,15 @@ import Foundation
 
 enum GuestStorageDatabaseError: Error { case busy, expiredBeforeStart }
 
-/// Serializes blocking Core calls and shares one profile database with Publisher acceptance.
+/// Serializes Guest operations and preserves the ordering of Publisher trust checks.
 @MainActor
 final class GuestStorageDatabase {
+    private enum Store { case guest, publisher }
+
     static let shared = GuestStorageDatabase()
-    private var database: GuestLocalStorage?
+    private var guestDatabase: GuestLocalStorage?
+    private var publisherDatabase: GuestLocalStorage?
+    private let profileDirectory: URL?
     private let queue = DispatchQueue(label: "com.actrium.guest-storage", qos: .userInitiated)
     private let pendingLimit: Int
     private var publisherTrustBusy = false
@@ -15,22 +19,31 @@ final class GuestStorageDatabase {
     private(set) var pendingOperationCount = 0
     var pendingPublisherTrustCount: Int { publisherTrustWaiters.count + (publisherTrustBusy ? 1 : 0) }
 
-    init(database: GuestLocalStorage? = nil, pendingLimit: Int = 128) {
-        self.database = database
+    init(database: GuestLocalStorage? = nil, pendingLimit: Int = 128, profileDirectory: URL? = nil) {
+        guestDatabase = database
+        publisherDatabase = database
         self.pendingLimit = pendingLimit
+        self.profileDirectory = profileDirectory
     }
 
     func run<T: Sendable>(deadline: UInt64? = nil, _ operation: @escaping @Sendable (GuestLocalStorage) throws -> T) async throws -> T {
+        try await run(on: .guest, deadline: deadline, operation)
+    }
+
+    private func run<T: Sendable>(
+        on store: Store, deadline: UInt64? = nil,
+        _ operation: @escaping @Sendable (GuestLocalStorage) throws -> T
+    ) async throws -> T {
         if let deadline, DispatchTime.now().uptimeNanoseconds >= deadline { throw GuestStorageDatabaseError.expiredBeforeStart }
         guard pendingOperationCount < pendingLimit else { throw GuestStorageDatabaseError.busy }
         pendingOperationCount += 1
         defer { pendingOperationCount -= 1 }
-        let store = try open()
+        let database = try open(store)
         return try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 continuation.resume(with: Result {
                     if let deadline, DispatchTime.now().uptimeNanoseconds >= deadline { throw GuestStorageDatabaseError.expiredBeforeStart }
-                    return try operation(store)
+                    return try operation(database)
                 })
             }
         }
@@ -38,7 +51,7 @@ final class GuestStorageDatabase {
 
     func acceptPublisherProfile(body: String, domain: String, previousPins: String? = nil, previousProfile: String? = nil) async throws -> PublisherProfileAcceptance {
         try await withPublisherTrust {
-            try await run {
+            try await run(on: .publisher) {
                 try $0.acceptPublisherProfile(body: body, domain: domain, previousPinsJson: previousPins, previousProfileBody: previousProfile)
             }
         }
@@ -61,11 +74,11 @@ final class GuestStorageDatabase {
     }
 
     func acceptedPublisherPins(domain: String) async throws -> String? {
-        try await run { try $0.acceptedPublisherPins(domain: domain) }
+        try await run(on: .publisher) { try $0.acceptedPublisherPins(domain: domain) }
     }
 
     func acceptedPublishers(domains: [String]) async throws -> [PublisherProfileInfo] {
-        try await run { try $0.acceptedPublishers(domains: domains) }
+        try await run(on: .publisher) { try $0.acceptedPublishers(domains: domains) }
     }
 
     func resolveSignedOrigin(_ origin: String, publisherIdentity: String? = nil, migrationApproval: String? = nil) async throws -> String {
@@ -80,15 +93,41 @@ final class GuestStorageDatabase {
         try await run { try $0.keepStorageSeparate(origin: origin, publisherIdentity: publisherIdentity) }
     }
 
-    private func open() throws -> GuestLocalStorage {
-        if let database { return database }
-        let support = try FileManager.default.url(
-            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
-        )
-        let folder = DatabaseManager.appDataDirectory(in: support)
+    private func open(_ store: Store) throws -> GuestLocalStorage {
+        switch store {
+        case .guest:
+            if let guestDatabase { return guestDatabase }
+            let folder = try storageDirectory()
+            let database = GuestLocalStorage.newSplit(
+                path: folder.appendingPathComponent("guest-storage.sqlite").path,
+                publisher: publisherStore(in: folder)
+            )
+            guestDatabase = database
+            return database
+        case .publisher:
+            if let publisherDatabase { return publisherDatabase }
+            return publisherStore(in: try storageDirectory())
+        }
+    }
+
+    private func publisherStore(in folder: URL) -> GuestLocalStorage {
+        if let publisherDatabase { return publisherDatabase }
+        let database = GuestLocalStorage(path: folder.appendingPathComponent("guest-local-storage.sqlite").path)
+        publisherDatabase = database
+        return database
+    }
+
+    private func storageDirectory() throws -> URL {
+        let folder: URL
+        if let profileDirectory {
+            folder = profileDirectory
+        } else {
+            let support = try FileManager.default.url(
+                for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+            )
+            folder = DatabaseManager.appDataDirectory(in: support)
+        }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let store = GuestLocalStorage(path: folder.appendingPathComponent("guest-local-storage.sqlite").path)
-        database = store
-        return store
+        return folder
     }
 }

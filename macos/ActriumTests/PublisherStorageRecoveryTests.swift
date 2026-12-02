@@ -42,6 +42,36 @@ struct PublisherStorageRecoveryTests {
         try await RealmProfileStore.requirePublisherKey(key, domain: "publisher.example", database: GuestStorageDatabase(database: reopened))
     }
 
+    @Test func publisherTrustRemainsAvailableWhenTheGuestDatabaseCannotOpen() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let guestPath = directory.appendingPathComponent("guest-storage.sqlite", isDirectory: true)
+        try FileManager.default.createDirectory(at: guestPath, withIntermediateDirectories: false)
+
+        let publisherPath = directory.appendingPathComponent("guest-local-storage.sqlite").path
+        let existing = GuestLocalStorage(path: publisherPath)
+        let accepted = try existing.acceptPublisherProfile(
+            body: PublisherStorageFixture.profile(rotated: false), domain: "publisher.example",
+            previousPinsJson: nil, previousProfileBody: nil
+        )
+        let identity = try #require(accepted.profile.storageIdentity)
+
+        let database = GuestStorageDatabase(profileDirectory: directory)
+        await #expect(throws: GuestLocalStorageError.self) {
+            try await database.run { try $0.getItem(origin: "guest", key: "theme") }
+        }
+        let restored = try await database.acceptedPublishers(domains: ["publisher.example"])
+        #expect(restored.first?.storageIdentity == identity)
+
+        let rotated = try await database.acceptPublisherProfile(
+            body: PublisherStorageFixture.profile(rotated: true), domain: "publisher.example"
+        )
+        #expect(rotated.profile.storageIdentity == identity)
+        let latestKey = try PublisherStorageFixture.key(4).publicKey.rawRepresentation
+        try await RealmProfileStore.requirePublisherKey(latestKey, domain: "publisher.example", database: database)
+    }
+
     @Test func registeredDatabaseTrustRepairsAnUnreadablePreferenceCache() async throws {
         let suite = "publisher-cache-repair-\(UUID().uuidString)"
         let preferences = try #require(UserDefaults(suiteName: suite))

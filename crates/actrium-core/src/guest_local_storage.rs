@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -43,6 +43,7 @@ impl From<rusqlite::Error> for GuestLocalStorageError {
 /// Owns a lazily opened SQLite connection for one local profile.
 pub struct GuestLocalStorage {
     path: PathBuf,
+    publisher: Option<Arc<GuestLocalStorage>>,
     connection: Mutex<Option<Connection>>,
 }
 
@@ -56,7 +57,16 @@ impl GuestLocalStorage {
     pub fn new(path: String) -> Self {
         Self {
             path: path.into(),
+            publisher: None,
             connection: Mutex::new(None),
+        }
+    }
+
+    /// Store Guest values separately while using the existing Publisher trust database.
+    pub fn new_split(path: String, publisher: Arc<GuestLocalStorage>) -> Self {
+        Self {
+            publisher: Some(publisher),
+            ..Self::new(path)
         }
     }
 
@@ -182,8 +192,34 @@ impl GuestLocalStorage {
                 PRIMARY KEY (origin, key)
             ) WITHOUT ROWID",
         )?;
-        crate::publisher_storage::initialize(&connection)?;
+        if self.publisher.is_none() {
+            crate::publisher_storage::initialize_trust(&connection)?;
+        }
+        crate::publisher_storage::initialize_storage(&connection)?;
         Ok(connection)
+    }
+
+    pub(crate) fn with_storage_transaction<T>(
+        &self,
+        behavior: TransactionBehavior,
+        operation: impl FnOnce(&Connection, &Connection) -> Result<T, GuestLocalStorageError>,
+    ) -> Result<T, GuestLocalStorageError> {
+        let run_on_storage = |trust: Option<&Connection>| {
+            self.with_connection(|connection| {
+                let storage = connection.transaction_with_behavior(behavior)?;
+                let result = operation(&storage, trust.unwrap_or(&storage))?;
+                storage.commit()?;
+                Ok(result)
+            })
+        };
+        match &self.publisher {
+            Some(publisher) => publisher.with_connection(|connection| {
+                // Lock Publisher before Guest and keep trust stable through the Guest commit.
+                let trust = connection.transaction_with_behavior(behavior)?;
+                run_on_storage(Some(&trust))
+            }),
+            None => run_on_storage(None),
+        }
     }
 
     pub(crate) fn with_connection<T>(

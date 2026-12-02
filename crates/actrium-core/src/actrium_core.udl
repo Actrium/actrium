@@ -1690,6 +1690,8 @@ dictionary GuestLocalStorageItem {
 /// A profile database. Callers supply an origin from the authorized Host document.
 interface GuestLocalStorage {
     constructor(string path);
+    [Name=new_split]
+    constructor(string path, GuestLocalStorage publisher);
     [Throws=GuestLocalStorageError]
     sequence<PublisherProfileInfo> accepted_publishers(sequence<string> domains);
     [Throws=GuestLocalStorageError]
