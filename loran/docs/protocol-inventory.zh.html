@@ -121,10 +121,10 @@ td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;c
   <div class="intro"><h1>已有Loran 工具梳理</h1><p class="meta"><time datetime="2026-11-30">2026 年 11 月 30 日</time><br>上游主线 <a href="https://github.com/Actrium/actrium/tree/f81a7d2650ccbdd79ce385a179bcd8c16d10330d" class="ext" title="https://github.com/Actrium/actrium/tree/f81a7d2650ccbdd79ce385a179bcd8c16d10330d">f81a7d265</a></p></div>
   <section class="inventory" id="inventory" aria-label="工具与协议清单">
     <div class="inventory-toolbar">
-      <span class="legend" id="result" role="status" aria-live="polite">待补充 4 项 · 已有 18 项</span>
+      <span class="legend" id="result" role="status" aria-live="polite">待补充 5 项 · 已有 18 项</span>
       <div class="filters" id="controls" hidden>
         <div class="switches" role="group" aria-label="按草案状态筛选">
-          <button type="button" data-filter="all" aria-pressed="true">全部<small>22</small></button>
+          <button type="button" data-filter="all" aria-pressed="true">全部<small>23</small></button>
           <button type="button" data-filter="new" aria-pressed="false">本地补充<small>1</small></button>
         </div>
         <div class="searchbox"><label for="filter-text">搜索</label><input type="search" id="filter-text" autocomplete="off" placeholder="名称、协议或地址"></div>
@@ -146,11 +146,13 @@ td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;c
             <td class="docs" data-label="相关工具与文档"><a class="doc" data-jump href="#issuer">已有 Issuer 接口</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/ea0956572a052865be362bf931d6e23643f39829/actr/protocols/issuer.zh.md" title="https://github.com/Actrium/actrium/blob/ea0956572a052865be362bf931d6e23643f39829/actr/protocols/issuer.zh.md">Issuer 草案（PR #566）</a></td>
           </tr>
           <tr id="application-management" data-entry data-new="0">
-            <th scope="row"><a class="rowname" href="#application-management">应用与包管理</a><span class="component">Loran Admin</span></th>
-            <td class="plan" data-label="待补内容">
-              <p><strong>应用</strong>支持上传、更新、停用和删除应用。创建实例时可选已发布应用。</p>
-              <p><strong>包</strong>新增 <code>/admin/packages</code> 管理页，查看 <code>.actr</code> 包的版本、来源和 App 引用。管理接口使用 Admin HTTPS / JSON。</p>
-            </td>
+            <th scope="row"><a class="rowname" href="#application-management">应用管理</a><span class="component">Loran Admin</span></th>
+            <td class="plan" data-label="待补内容">支持上传、更新、停用和删除应用。创建实例时可选已发布应用。</td>
+            <td class="docs" data-label="相关工具与文档"><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#admin" title="Loran Admin API">Admin API 参考</a></td>
+          </tr>
+          <tr id="package-management" data-entry data-new="0">
+            <th scope="row"><a class="rowname" href="#package-management">包管理</a><span class="component">Loran Admin</span></th>
+            <td class="plan" data-label="待补内容">新增 <code>/admin/packages</code> 管理页，查看 <code>.actr</code> 包的版本、来源和 App 引用。管理接口使用 Admin HTTPS / JSON。</td>
             <td class="docs" data-label="相关工具与文档"><a class="doc" data-jump href="#packages">包下载</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/f81a7d2650ccbdd79ce385a179bcd8c16d10330d/loran/docs/API.zh.md#admin" title="Loran Admin API">Admin API 参考</a></td>
           </tr>
           <tr id="publisher-release" data-entry data-new="0">
