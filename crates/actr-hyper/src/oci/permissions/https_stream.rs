@@ -15,6 +15,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::egress::{EgressPermit, send_https};
+use crate::timer;
 use crate::workload::InvocationContext;
 
 use super::denied;
@@ -105,7 +106,7 @@ impl HttpsStreams {
                 biased;
                 _ = abort.cancelled() => return,
                 _ = revocation.cancelled() => Err(denied("HTTPS stream grant was revoked")),
-                _ = tokio::time::sleep_until(deadline) => Err(ActrError::TimedOut),
+                _ = timer::sleep_until(timer::ids::OCI_HTTPS_STREAM_LIFETIME, deadline) => Err(ActrError::TimedOut),
                 result = transfer(rule, body, headers, &sender) => result,
             };
             *error.lock().unwrap() = result.err();
@@ -113,7 +114,7 @@ impl HttpsStreams {
             tokio::select! {
                 _ = abort.cancelled() => return,
                 _ = revocation.cancelled() => {},
-                _ = tokio::time::sleep_until(deadline) => {},
+                _ = timer::sleep_until(timer::ids::OCI_HTTPS_STREAM_LIFETIME, deadline) => {},
             }
             if let Some(entries) = entries.upgrade() {
                 entries.lock().unwrap().remove(&worker_handle);
@@ -216,7 +217,8 @@ async fn transfer(
     sender: &Sender<Bytes>,
 ) -> ActorResult<()> {
     let dispatch = OnceLock::new();
-    let mut response = tokio::time::timeout(
+    let mut response = timer::timeout(
+        timer::ids::OCI_HTTPS_STREAM_HEADERS,
         CONNECT_TIMEOUT,
         send_https(
             &rule,
@@ -249,20 +251,28 @@ async fn transfer(
         ));
     }
     let mut remaining = MAX_STREAM_BYTES;
-    while let Some(mut chunk) = tokio::time::timeout(IDLE_TIMEOUT, response.chunk())
-        .await
-        .map_err(|_| stream_error(&dispatch, "HTTPS stream read timed out"))?
-        .map_err(|_| stream_error(&dispatch, "HTTPS stream read failed"))?
+    while let Some(mut chunk) = timer::timeout(
+        timer::ids::OCI_HTTPS_STREAM_UPSTREAM_IDLE,
+        IDLE_TIMEOUT,
+        response.chunk(),
+    )
+    .await
+    .map_err(|_| stream_error(&dispatch, "HTTPS stream read timed out"))?
+    .map_err(|_| stream_error(&dispatch, "HTTPS stream read failed"))?
     {
         remaining = remaining
             .checked_sub(chunk.len())
             .ok_or_else(|| stream_error(&dispatch, "HTTPS stream exceeds its byte limit"))?;
         while !chunk.is_empty() {
             let next = chunk.split_to(CHUNK_BYTES.min(chunk.len()));
-            tokio::time::timeout(IDLE_TIMEOUT, sender.send(next))
-                .await
-                .map_err(|_| stream_error(&dispatch, "HTTPS stream consumer timed out"))?
-                .map_err(|_| stream_error(&dispatch, "HTTPS stream closed"))?;
+            timer::timeout(
+                timer::ids::OCI_HTTPS_STREAM_CONSUMER_IDLE,
+                IDLE_TIMEOUT,
+                sender.send(next),
+            )
+            .await
+            .map_err(|_| stream_error(&dispatch, "HTTPS stream consumer timed out"))?
+            .map_err(|_| stream_error(&dispatch, "HTTPS stream closed"))?;
         }
     }
     Ok(())
