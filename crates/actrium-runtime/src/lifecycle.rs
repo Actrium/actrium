@@ -433,6 +433,7 @@ impl Drop for FileLockGuard {
 }
 
 struct ActiveGuard {
+    actor_state: Option<Arc<[u8; 32]>>,
     _lifecycle: File,
     _ownership: File,
 }
@@ -593,22 +594,33 @@ impl LifecycleService {
         }
     }
 
-    fn retain_active_guard(&self, actor_id: &str, lifecycle: File, ownership: Option<File>) {
+    fn retain_active_guard(
+        &self,
+        actor_id: &str,
+        lifecycle: File,
+        ownership: Option<File>,
+        actor_state: Option<Arc<[u8; 32]>>,
+    ) {
         let mut guards = self
             .inner
             .active_guards
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let ownership = ownership
-            .or_else(|| guards.remove(actor_id).map(|guard| guard._ownership))
-            .expect("an active transition must own or acquire the Actor lock");
-        guards.insert(
-            actor_id.into(),
-            ActiveGuard {
-                _lifecycle: lifecycle,
-                _ownership: ownership,
-            },
-        );
+        if let Some(ownership) = ownership {
+            guards.insert(
+                actor_id.into(),
+                ActiveGuard {
+                    _lifecycle: lifecycle,
+                    _ownership: ownership,
+                    actor_state,
+                },
+            );
+        } else if actor_state.is_some() {
+            guards
+                .get_mut(actor_id)
+                .expect("active Actor owns its lock")
+                .actor_state = actor_state;
+        }
     }
 
     fn release_active_guard(&self, actor_id: &str) {
@@ -895,12 +907,13 @@ impl LifecycleService {
         instance.attachment = AttachmentState::Idle;
         instance.last_opened_at_epoch_secs = Some(now_epoch_secs());
         self.persist_transition(&mut instance, LifecycleState::Running)?;
-        self.retain_active_guard(actor_id, lifecycle_guard, active_guard);
+        self.retain_active_guard(actor_id, lifecycle_guard, active_guard, None);
         Ok(instance)
     }
 
     pub async fn stop(&self, actor_id: &str) -> Result<ServiceInstance, LifecycleError> {
-        self.stop_with(actor_id, self.invalidate_and_rotate()).await
+        self.stop_with(actor_id, self.invalidate_and_rotate(actor_id))
+            .await
     }
 
     async fn stop_with<F>(
@@ -961,11 +974,11 @@ impl LifecycleService {
                 self.mark_offline(&mut instance, DesiredState::Stopped);
                 self.persist_transition(&mut instance, LifecycleState::Stopping)?;
             }
-            let runtime_instance_id = self.invalidate_and_rotate().await?;
+            let runtime_instance_id = self.invalidate_and_rotate(actor_id).await?;
             instance.runtime_instance_id = runtime_instance_id;
             self.persist_transition(&mut instance, LifecycleState::Stopped)?;
         } else {
-            instance.runtime_instance_id = self.invalidate_and_rotate().await?;
+            instance.runtime_instance_id = self.invalidate_and_rotate(actor_id).await?;
             self.persist(&mut instance)?;
         }
 
@@ -974,7 +987,7 @@ impl LifecycleService {
         instance.health = Health::Unknown;
         instance.attachment = AttachmentState::Idle;
         self.persist_transition(&mut instance, LifecycleState::Starting)?;
-        self.retain_active_guard(actor_id, lifecycle_guard, active_guard);
+        self.retain_active_guard(actor_id, lifecycle_guard, active_guard, None);
         Ok(instance)
     }
 
@@ -1024,6 +1037,7 @@ impl LifecycleService {
                 "the running runtime instance does not match the pending start".into(),
             ));
         }
+        let mut publication = None;
         if let Some(fingerprints) = fingerprints {
             if !fingerprints.is_complete() {
                 return Err(LifecycleError::InvalidRequest(
@@ -1041,10 +1055,18 @@ impl LifecycleService {
                     LifecycleError::InvalidRequest("Actor state revision is exhausted".into())
                 })?,
             };
+            let digest = fingerprints.digest(actor_id, revision);
+            if let Some(sessions) = self.session_service() {
+                let pending = sessions
+                    .registry()
+                    .prepare_actor_state(actor_id, runtime_instance_id, &fingerprints.package)
+                    .await?;
+                publication = Some((pending, Arc::new(digest)));
+            }
             instance.actor_state = Some(ActorStateCommit {
                 revision,
                 fingerprints,
-                digest: fingerprints.digest(actor_id, revision),
+                digest,
                 running_instance: Some(runtime_instance_id.to_owned()),
             });
         }
@@ -1053,7 +1075,11 @@ impl LifecycleService {
         instance.attachment = AttachmentState::Idle;
         instance.last_opened_at_epoch_secs = Some(now_epoch_secs());
         self.persist_transition(&mut instance, LifecycleState::Running)?;
-        self.retain_active_guard(actor_id, lifecycle_guard, active_guard);
+        let actor_state = publication.map(|(pending, digest)| {
+            pending.publish(&digest);
+            digest
+        });
+        self.retain_active_guard(actor_id, lifecycle_guard, active_guard, actor_state);
         Ok(instance)
     }
 
@@ -1096,7 +1122,7 @@ impl LifecycleService {
         instance.reachability = Reachability::Offline;
         instance.health = Health::Unknown;
         self.persist_transition(&mut instance, LifecycleState::Suspended)?;
-        self.retain_active_guard(actor_id, lifecycle_guard, active_guard);
+        self.retain_active_guard(actor_id, lifecycle_guard, active_guard, None);
         Ok(instance)
     }
 
@@ -1111,7 +1137,7 @@ impl LifecycleService {
         instance.reachability = Reachability::Online;
         instance.health = Health::Healthy;
         self.persist_transition(&mut instance, LifecycleState::Running)?;
-        self.retain_active_guard(actor_id, lifecycle_guard, active_guard);
+        self.retain_active_guard(actor_id, lifecycle_guard, active_guard, None);
         Ok(instance)
     }
 
@@ -1136,7 +1162,7 @@ impl LifecycleService {
         let mut instance = self.instance(actor_id)?;
         ensure_transition(&instance, LifecycleState::Trashed)?;
         self.mark_offline(&mut instance, DesiredState::Stopped);
-        instance.runtime_instance_id = self.invalidate_and_rotate().await?;
+        instance.runtime_instance_id = self.invalidate_and_rotate(actor_id).await?;
         self.persist_transition(&mut instance, LifecycleState::Trashed)?;
         self.release_active_guard(actor_id);
         Ok(instance)
@@ -1161,7 +1187,7 @@ impl LifecycleService {
         actor_id: &str,
         placement: Placement,
     ) -> Result<ServiceInstance, LifecycleError> {
-        self.migrate_with(actor_id, placement, self.invalidate_and_rotate())
+        self.migrate_with(actor_id, placement, self.invalidate_and_rotate(actor_id))
             .await
     }
 
@@ -1209,7 +1235,7 @@ impl LifecycleService {
         self.mark_offline(&mut instance, DesiredState::Stopped);
         instance.credential_state = CredentialState::Revoked;
         self.persist_transition(&mut instance, LifecycleState::Deleting)?;
-        instance.runtime_instance_id = self.invalidate_and_rotate().await?;
+        instance.runtime_instance_id = self.invalidate_and_rotate(actor_id).await?;
         self.persist(&mut instance)?;
         let result = self.finish_purge(instance).await;
         if result.is_ok() {
@@ -1337,24 +1363,28 @@ impl LifecycleService {
             match instance.lifecycle_state {
                 LifecycleState::Deleting => {
                     let mut instance = instance;
-                    instance.runtime_instance_id = self.invalidate_and_rotate().await?;
+                    instance.runtime_instance_id =
+                        self.invalidate_and_rotate(&instance.actor_id).await?;
                     self.persist(&mut instance)?;
                     self.finish_purge(instance).await?;
                 }
                 LifecycleState::Starting => {
                     self.mark_offline(&mut instance, DesiredState::Stopped);
                     instance.health = Health::Failed;
-                    instance.runtime_instance_id = self.invalidate_and_rotate().await?;
+                    instance.runtime_instance_id =
+                        self.invalidate_and_rotate(&instance.actor_id).await?;
                     self.persist_transition(&mut instance, LifecycleState::Stopped)?;
                 }
                 LifecycleState::Stopping | LifecycleState::Migrating => {
                     self.mark_offline(&mut instance, DesiredState::Stopped);
-                    instance.runtime_instance_id = self.invalidate_and_rotate().await?;
+                    instance.runtime_instance_id =
+                        self.invalidate_and_rotate(&instance.actor_id).await?;
                     self.persist_transition(&mut instance, LifecycleState::Stopped)?;
                 }
                 LifecycleState::Running | LifecycleState::Suspended => {
                     self.mark_offline(&mut instance, DesiredState::Stopped);
-                    instance.runtime_instance_id = self.invalidate_and_rotate().await?;
+                    instance.runtime_instance_id =
+                        self.invalidate_and_rotate(&instance.actor_id).await?;
                     instance.lifecycle_state = LifecycleState::Stopped;
                     self.persist(&mut instance)?;
                 }
@@ -1375,9 +1405,11 @@ impl LifecycleService {
         instance.attachment = AttachmentState::Idle;
     }
 
-    async fn invalidate_and_rotate(&self) -> Result<String, LifecycleError> {
+    async fn invalidate_and_rotate(&self, actor_id: &str) -> Result<String, LifecycleError> {
         let runtime_instance_id = fresh_runtime_instance_id();
-        if let Some(sessions) = &self.inner.sessions {
+        if let Some(sessions) = &self.inner.sessions
+            && sessions.registry().service_actor_id() == actor_id
+        {
             sessions.invalidate_all().await;
             sessions.restart(runtime_instance_id.clone()).await?;
         }
@@ -1427,15 +1459,26 @@ impl LifecycleService {
     }
 
     fn persist(&self, instance: &mut ServiceInstance) -> Result<(), LifecycleError> {
-        if !matches!(
+        let keeps_run = matches!(
             instance.lifecycle_state,
             LifecycleState::Running | LifecycleState::Suspended
-        ) && let Some(state) = &mut instance.actor_state
-        {
+        );
+        if !keeps_run && let Some(state) = &mut instance.actor_state {
             state.running_instance = None;
         }
         instance.updated_at_epoch_secs = now_epoch_secs();
-        atomic_write_json(&self.instance_path(&instance.actor_id), instance)
+        atomic_write_json(&self.instance_path(&instance.actor_id), instance)?;
+        if !keeps_run
+            && let Some(guard) = self
+                .inner
+                .active_guards
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get_mut(&instance.actor_id)
+        {
+            guard.actor_state = None;
+        }
+        Ok(())
     }
 }
 

@@ -77,6 +77,8 @@ pub struct RequestAuthorizationDecision {
 
 #[derive(Debug, Clone)]
 pub struct PrivacyContext {
+    /// Measured state to which this evaluation must bind its evidence and capabilities.
+    pub committed_actor_state_digest: Option<[u8; 32]>,
     pub front_actor_id: String,
     pub member: String,
     pub client_key: String,

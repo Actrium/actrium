@@ -124,6 +124,7 @@ impl AuthorizeRequest for RequestAuthorizer {
 }
 
 struct Privacy {
+    actor_state_digest: Mutex<Vec<u8>>,
     allowed: AtomicBool,
     expires_at: AtomicU64,
 }
@@ -134,7 +135,7 @@ impl PrivacyPolicy for Privacy {
         let allowed = self.allowed.load(Ordering::SeqCst);
         Ok(PrivacyDecision {
             state: PrivacyState {
-                actor_state_digest: test_digest("actor-state"),
+                actor_state_digest: self.actor_state_digest.lock().unwrap().clone(),
                 application_state_digest: test_digest("application-state"),
                 assurance_digest: test_digest("assurance"),
                 expires_at_epoch_secs: self.expires_at.load(Ordering::SeqCst),
@@ -217,6 +218,7 @@ impl Policies {
             takeover: Arc::new(TakeoverAuthorizer(AtomicBool::new(false))),
             request: Arc::new(RequestAuthorizer(AtomicBool::new(true))),
             privacy: Arc::new(Privacy {
+                actor_state_digest: Mutex::new(test_digest("actor-state")),
                 allowed: AtomicBool::new(true),
                 expires_at: AtomicU64::new(10_000),
             }),
@@ -447,6 +449,11 @@ async fn independent_identity_attach_and_service_proof() {
         .await
         .unwrap();
 
+    assert_eq!(
+        outcome.response.privacy.actor_state_digest,
+        test_digest("actor-state")
+    );
+    assert_eq!(outcome.response.committed_actor_state_digest, None);
     assert_eq!(outcome.response.service.actor_id, "service:documents");
     assert_eq!(outcome.response.session_capability_ceiling, [READ, WRITE]);
     assert_eq!(outcome.response.lease_epoch, 1);
@@ -476,6 +483,131 @@ async fn independent_identity_attach_and_service_proof() {
         .is_err()
     );
     assert_ne!(outcome.session_secret.as_bytes(), &[0; 32]);
+}
+
+#[tokio::test]
+async fn measured_start_binds_policy_package_and_registry_to_the_live_generation() {
+    let root = tempfile::tempdir().unwrap();
+    let inventory = LifecycleService::open(root.path()).unwrap();
+    let actor = inventory
+        .create(CreateInstanceRequest::new(
+            "measured",
+            program(),
+            "package",
+            "test@example.com",
+        ))
+        .await
+        .unwrap();
+    let front = Front::new("alice");
+    let policies = Policies::new(std::slice::from_ref(&front));
+    let key = test_key("measured-service");
+    let mut config = service_config(key.clone());
+    config.service_actor_id = actor.actor_id.clone();
+    let sessions = InMemorySessionService::new_with_clock(
+        config,
+        policies.erased(),
+        Arc::new(ManualClock::new(1_000)),
+    )
+    .unwrap();
+    let lifecycle = LifecycleService::with_session_service(root.path(), sessions.clone()).unwrap();
+    let actor_id = &actor.actor_id;
+    let generation = lifecycle
+        .restart(actor_id)
+        .await
+        .unwrap()
+        .runtime_instance_id;
+    let fingerprints = ActorStateFingerprints {
+        package: test_digest("package").try_into().unwrap(),
+        instance_configuration: [2; 32],
+        effective_capabilities: [3; 32],
+        workload: ActorStateWorkload::Wasm,
+    };
+    let wrong_package = ActorStateFingerprints {
+        package: [4; 32],
+        ..fingerprints
+    };
+    assert!(matches!(
+        lifecycle.mark_running_with_actor_state(actor_id, &generation, wrong_package).await,
+        Err(LifecycleError::Session(error)) if error.code == AttachErrorCode::PackageDigestMismatch
+    ));
+    let pending = lifecycle.instance(actor_id).unwrap();
+    assert_eq!(pending.lifecycle_state, LifecycleState::Starting);
+    assert_eq!(pending.actor_state_revision(), None);
+
+    let running = lifecycle
+        .mark_running_with_actor_state(actor_id, &generation, fingerprints)
+        .await
+        .unwrap();
+    let digest = running.current_actor_state_digest().unwrap();
+    let make_request = |channel: &VerifiedChannel, id: &str| {
+        let mut request = attach_request(&front, channel, id);
+        request.service_actor_id = actor_id.clone();
+        sign_attach_request(&mut request, &front.key);
+        request
+    };
+    let channel = channel_with_runtime(&front, "first", 2_000, &generation);
+    let request = make_request(&channel, "first");
+    assert_code(
+        sessions.attach(request.clone(), &channel).await,
+        AttachErrorCode::PrivacyPolicyUnsatisfied,
+    );
+    *policies.privacy.actor_state_digest.lock().unwrap() = digest.to_vec();
+    let attached = lifecycle.attach(request.clone(), &channel).await.unwrap();
+    assert_eq!(attached.response.committed_actor_state_digest, Some(digest));
+    let signed_request = attach_request_digest(&request);
+    let public_key = key.verifying_key().to_bytes();
+    verify_attach_response(&attached.response, &signed_request, &public_key).unwrap();
+    let mut stripped = attached.response.clone();
+    stripped.committed_actor_state_digest = None;
+    assert!(verify_attach_response(&stripped, &signed_request, &public_key).is_err());
+
+    lifecycle.stop(actor_id).await.unwrap();
+    assert!(
+        sessions
+            .registry()
+            .session_secret(&attached.response.session_id)
+            .await
+            .is_none()
+    );
+    assert_code(
+        sessions.attach(request, &channel).await,
+        AttachErrorCode::ChannelTargetMismatch,
+    );
+    let next = lifecycle
+        .restart(actor_id)
+        .await
+        .unwrap()
+        .runtime_instance_id;
+    let running = lifecycle
+        .mark_running_with_actor_state(actor_id, &next, fingerprints)
+        .await
+        .unwrap();
+    let next_digest = running.current_actor_state_digest().unwrap();
+    assert_ne!(next_digest, digest);
+    let channel = channel_with_runtime(&front, "second", 2_000, &next);
+    let request = make_request(&channel, "second");
+    assert_code(
+        sessions.attach(request.clone(), &channel).await,
+        AttachErrorCode::PrivacyPolicyUnsatisfied,
+    );
+    *policies.privacy.actor_state_digest.lock().unwrap() = next_digest.to_vec();
+    let attached = sessions.attach(request.clone(), &channel).await.unwrap();
+    assert_eq!(
+        attached.response.committed_actor_state_digest,
+        Some(next_digest)
+    );
+    drop(lifecycle);
+    assert!(
+        sessions
+            .registry()
+            .session_secret(&attached.response.session_id)
+            .await
+            .is_none()
+    );
+    assert_code(
+        sessions.attach(request, &channel).await,
+        AttachErrorCode::SessionExpired,
+    );
 }
 
 #[tokio::test]

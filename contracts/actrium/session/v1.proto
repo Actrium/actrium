@@ -67,6 +67,8 @@ message AttachResponse {
   // encrypted Actor channel and covered by service_challenge. Never exposed
   // to the Guest, logs, URIs, or crash reports.
   bytes         session_secret               = 8;
+  // Present only for a lifecycle-committed measurement, covered by service_challenge.
+  optional bytes committed_actor_state_digest = 9;
 }
 
 // ---------------------------------------------------------------------------

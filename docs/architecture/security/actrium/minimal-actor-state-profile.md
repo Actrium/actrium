@@ -67,13 +67,23 @@ transition. Stopped runs retain the last commit for the next revision. An
 unmeasured start publishes no committed digest, and a corrupt prior commit
 prevents a measured start from silently restarting the revision history.
 
-The Host creates its session service from the returned instance using
-`InMemorySessionService::new_with_actor_state`. The Service ActorId and runtime
-generation must match. The signed Attach, Takeover, and Resume replies carry
-the digest in the existing privacy field for that run. The session registry
-retires that digest when invalidating or restarting the runtime. Hyper retains
-the snapshot only after verifying the response. A future assurance query must
-establish freshness against the then-current digest.
+For session publication the Host passes its session service to
+`LifecycleService::with_session_service` before calling `restart`. It serves
+requests through that same registry. A measured start checks the registry's
+ActorId, current runtime generation and configured package digest. It holds
+the registry lock across the durable Running transition, then clears any
+pre-commit leases and publishes the digest. The lifecycle owner retains the
+measurement for the live generation. Stop, restart, or loss of that owner
+invalidates the old generation even when the Host retains a registry handle.
+
+Privacy policies receive the committed digest when evaluating a measured run.
+Their decision must cover that exact state before its capabilities or assurance
+can be used. Signed Attach, Takeover and Resume responses carry the Host's
+measurement in the optional `committed_actor_state_digest` field. A measured
+reply must also name the same digest in its privacy decision. An unmeasured
+reply omits the committed field even when its policy supplies a digest.
+Hyper retains the committed field after verifying the Service proof. A future
+assurance query must establish freshness against the then-current digest.
 
 This profile covers local restart and configuration rollback under the same
 ActorId. Actual WASM and OCI measurements and production launch wiring are

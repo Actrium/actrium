@@ -222,6 +222,9 @@ pub struct AttachResponse {
     pub service: ServiceInfo,
     pub session_capability_ceiling: Vec<String>,
     pub privacy: PrivacyState,
+    /// The lifecycle owner's measured state for this run, covered by the Service proof.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed_actor_state_digest: Option<[u8; 32]>,
     pub service_challenge: Vec<u8>,
     /// Host-to-Host session secret for business request proofs. It travels
     /// only inside the authenticated, encrypted Actor channel of an Attach,

@@ -121,10 +121,6 @@ impl SessionState {
         secret: SessionSecret,
         channel: Arc<VerifiedPeerContext>,
     ) -> Self {
-        let service_actor_state_digest =
-            <[u8; 32]>::try_from(response.privacy.actor_state_digest.as_slice())
-                .ok()
-                .filter(|digest| *digest != [0; 32]);
         let expires_at_epoch_secs = response
             .lease
             .expires_at_epoch_secs
@@ -135,7 +131,7 @@ impl SessionState {
             lease_epoch: response.lease_epoch,
             secret,
             channel,
-            service_actor_state_digest,
+            service_actor_state_digest: response.committed_actor_state_digest,
             expires_at_epoch_secs,
             recovery_required: false,
         }
