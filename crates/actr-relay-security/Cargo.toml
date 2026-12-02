@@ -20,7 +20,7 @@ zeroize = "1"
 getrandom = "0.2"
 sha2 = "0.10"
 subtle = "2"
-snow = { version = "0.10", default-features = false }
+snow = { version = "0.10.2", default-features = false }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.2", features = ["js"] }
