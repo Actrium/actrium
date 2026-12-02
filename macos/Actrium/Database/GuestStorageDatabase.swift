@@ -3,20 +3,30 @@ import Foundation
 
 enum GuestStorageDatabaseError: Error { case busy, expiredBeforeStart }
 
-/// Serializes Guest operations and preserves the ordering of Publisher trust checks.
+/// Runs Guest and Publisher operations on independent queues.
 @MainActor
 final class GuestStorageDatabase {
     private enum Store { case guest, publisher }
+
+    private final class Requests {
+        let queue: DispatchQueue
+        var pending = 0
+
+        init(label: String) {
+            queue = DispatchQueue(label: label, qos: .userInitiated)
+        }
+    }
 
     static let shared = GuestStorageDatabase()
     private var guestDatabase: GuestLocalStorage?
     private var publisherDatabase: GuestLocalStorage?
     private let profileDirectory: URL?
-    private let queue = DispatchQueue(label: "com.actrium.guest-storage", qos: .userInitiated)
+    private let guestRequests = Requests(label: "com.actrium.guest-storage")
+    private let publisherRequests = Requests(label: "com.actrium.publisher-trust")
     private let pendingLimit: Int
     private var publisherTrustBusy = false
     private var publisherTrustWaiters: [CheckedContinuation<Void, Never>] = []
-    private(set) var pendingOperationCount = 0
+    var pendingOperationCount: Int { guestRequests.pending }
     var pendingPublisherTrustCount: Int { publisherTrustWaiters.count + (publisherTrustBusy ? 1 : 0) }
 
     init(database: GuestLocalStorage? = nil, pendingLimit: Int = 128, profileDirectory: URL? = nil) {
@@ -35,12 +45,16 @@ final class GuestStorageDatabase {
         _ operation: @escaping @Sendable (GuestLocalStorage) throws -> T
     ) async throws -> T {
         if let deadline, DispatchTime.now().uptimeNanoseconds >= deadline { throw GuestStorageDatabaseError.expiredBeforeStart }
-        guard pendingOperationCount < pendingLimit else { throw GuestStorageDatabaseError.busy }
-        pendingOperationCount += 1
-        defer { pendingOperationCount -= 1 }
+        let requests = switch store {
+        case .guest: guestRequests
+        case .publisher: publisherRequests
+        }
+        guard requests.pending < pendingLimit else { throw GuestStorageDatabaseError.busy }
+        requests.pending += 1
+        defer { requests.pending -= 1 }
         let database = try open(store)
         return try await withCheckedThrowingContinuation { continuation in
-            queue.async {
+            requests.queue.async {
                 continuation.resume(with: Result {
                     if let deadline, DispatchTime.now().uptimeNanoseconds >= deadline { throw GuestStorageDatabaseError.expiredBeforeStart }
                     return try operation(database)

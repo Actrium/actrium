@@ -144,7 +144,7 @@ final class RendererLocalStorage {
 
     private func execute(_ call: GuestLocalStorageCall, origin: String, principal: String, publisherIdentity: String?, deadline: UInt64) async throws -> String? {
         try await databaseAccess.run(deadline: deadline) { store in
-            let current = try store.resolveSignedOrigin(origin: principal, publisherIdentity: publisherIdentity, migrationApproval: nil)
+            let current = try store.authorizedSignedOrigin(origin: principal, publisherIdentity: publisherIdentity)
             guard current == origin else {
                 throw GuestLocalStorageError.InvalidPublisher(message: "The storage identity changed.")
             }

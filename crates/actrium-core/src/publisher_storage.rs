@@ -183,6 +183,23 @@ impl GuestLocalStorage {
         })
     }
 
+    /// Recheck a storage binding supplied by the Host without touching Guest data.
+    pub fn authorized_signed_origin(
+        &self,
+        origin: String,
+        publisher_identity: Option<String>,
+    ) -> Result<String, Error> {
+        let Some(identity) = publisher_identity else {
+            return Ok(origin);
+        };
+        let signed = SignedOrigin::parse(&origin)?
+            .ok_or_else(|| invalid("Publisher context requires a canonical signed origin"))?;
+        self.read_publisher(|trust| {
+            let saved = validated_publisher(trust, &signed, &identity)?;
+            Ok(signed.publisher_origin(&saved.identity))
+        })
+    }
+
     /// Publisher context comes only from an authenticated Host selection, never a Guest.
     pub fn resolve_signed_origin(
         &self,
@@ -195,15 +212,19 @@ impl GuestLocalStorage {
         };
         let signed = SignedOrigin::parse(&origin)?
             .ok_or_else(|| invalid("Publisher context requires a canonical signed origin"))?;
-        self.with_storage_transaction(TransactionBehavior::Immediate, |storage, trust| {
-            resolve_context(
-                storage,
-                trust,
-                &signed,
-                &identity,
-                migration_approval.as_deref(),
-            )
-        })
+        self.with_storage_transaction(
+            TransactionBehavior::Immediate,
+            |trust| verified_storage_sources(trust, &signed, &identity),
+            |storage, sources| {
+                resolve_context(
+                    storage,
+                    &signed,
+                    &identity,
+                    migration_approval.as_deref(),
+                    &sources,
+                )
+            },
+        )
     }
 
     pub fn storage_migration_token(
@@ -213,13 +234,15 @@ impl GuestLocalStorage {
     ) -> Result<Option<String>, Error> {
         let signed = SignedOrigin::parse(&origin)?
             .ok_or_else(|| invalid("Signed storage origin is required"))?;
-        self.with_storage_transaction(TransactionBehavior::Deferred, |storage, trust| {
-            let saved = validated_publisher(trust, &signed, &publisher_identity)?;
-            let established: bool = storage.query_row("SELECT EXISTS(SELECT 1 FROM guest_storage_programs WHERE publisher_identity = ?1 AND program = ?2)", params![saved.identity, signed.program], |row| row.get(0))?;
-            if established { return Ok(None); }
-            let sources = program_sources(trust, &signed)?;
-            migration_token(storage, &saved.identity, signed.program, &sources)
-        })
+        self.with_storage_transaction(
+            TransactionBehavior::Deferred,
+            |trust| verified_storage_sources(trust, &signed, &publisher_identity),
+            |storage, sources| {
+                let established: bool = storage.query_row("SELECT EXISTS(SELECT 1 FROM guest_storage_programs WHERE publisher_identity = ?1 AND program = ?2)", params![publisher_identity, signed.program], |row| row.get(0))?;
+                if established { return Ok(None); }
+                migration_token(storage, &publisher_identity, signed.program, &sources)
+            },
+        )
     }
 
     /// Explicitly start a separate Publisher space without adopting signer-scoped data.
@@ -230,12 +253,15 @@ impl GuestLocalStorage {
     ) -> Result<String, Error> {
         let signed = SignedOrigin::parse(&origin)?
             .ok_or_else(|| invalid("Signed storage origin is required"))?;
-        self.with_storage_transaction(TransactionBehavior::Immediate, |storage, trust| {
-            let saved = validated_publisher(trust, &signed, &publisher_identity)?;
-            let canonical = format!("publisher:{}:{}", saved.identity, signed.program);
-            provision_program(storage, &saved.identity, signed.program, &canonical)?;
-            Ok(canonical)
-        })
+        self.with_storage_transaction(
+            TransactionBehavior::Immediate,
+            |trust| Ok(validated_publisher(trust, &signed, &publisher_identity)?.identity),
+            |storage, identity| {
+                let canonical = signed.publisher_origin(&identity);
+                provision_program(storage, &identity, signed.program, &canonical)?;
+                Ok(canonical)
+            },
+        )
     }
 }
 
@@ -296,18 +322,26 @@ fn validated_publisher(
     Ok(saved)
 }
 
-fn resolve_context(
-    storage: &Connection,
+fn verified_storage_sources(
     trust: &Connection,
     signed: &SignedOrigin<'_>,
     identity: &str,
+) -> Result<Vec<String>, Error> {
+    validated_publisher(trust, signed, identity)?;
+    program_sources(trust, signed)
+}
+
+fn resolve_context(
+    storage: &Connection,
+    signed: &SignedOrigin<'_>,
+    identity: &str,
     approval: Option<&str>,
+    sources: &[String],
 ) -> Result<String, Error> {
-    let saved = validated_publisher(trust, signed, identity)?;
-    let canonical = format!("publisher:{}:{}", saved.identity, signed.program);
+    let canonical = signed.publisher_origin(identity);
     let established: bool = storage.query_row("SELECT EXISTS(SELECT 1 FROM guest_storage_programs WHERE publisher_identity = ?1 AND program = ?2)", params![identity, signed.program], |row| row.get(0))?;
     if !established || approval.is_some() {
-        bind_program(storage, trust, identity, signed, &canonical, approval)?;
+        bind_program(storage, identity, signed, &canonical, approval, sources)?;
     }
     Ok(canonical)
 }
@@ -472,6 +506,10 @@ struct SignedOrigin<'a> {
 }
 
 impl<'a> SignedOrigin<'a> {
+    fn publisher_origin(&self, identity: &str) -> String {
+        format!("publisher:{identity}:{}", self.program)
+    }
+
     fn parse(origin: &'a str) -> Result<Option<Self>, Error> {
         let Some(rest) = origin.strip_prefix("signed:") else {
             return Ok(None);
@@ -505,22 +543,21 @@ impl<'a> SignedOrigin<'a> {
 
 fn bind_program(
     connection: &Connection,
-    trust: &Connection,
     identity: &str,
     signed: &SignedOrigin<'_>,
     canonical: &str,
     migration_approval: Option<&str>,
+    sources: &[String],
 ) -> Result<(), Error> {
     let copied: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM guest_storage_copies WHERE publisher_identity = ?1 AND program = ?2)", params![identity, signed.program], |row| row.get(0))?;
     if copied {
         return Ok(());
     }
-    let sources = program_sources(trust, signed)?;
-    if let Some(token) = migration_token(connection, identity, signed.program, &sources)? {
+    if let Some(token) = migration_token(connection, identity, signed.program, sources)? {
         if migration_approval != Some(token.as_str()) {
             return Err(Error::MigrationRequired);
         }
-        let sources = nonempty_sources(connection, &sources)?;
+        let sources = nonempty_sources(connection, sources)?;
         copy_values(connection, canonical, &sources)?;
         connection.execute(
             "INSERT INTO guest_storage_copies (publisher_identity, program) VALUES (?1, ?2)",

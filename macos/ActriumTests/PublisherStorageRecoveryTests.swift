@@ -72,6 +72,40 @@ struct PublisherStorageRecoveryTests {
         try await RealmProfileStore.requirePublisherKey(latestKey, domain: "publisher.example", database: database)
     }
 
+    @Test func publisherWorksWhileGuestRequestsFillTheirQueue() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let database = GuestStorageDatabase(pendingLimit: 1, profileDirectory: directory)
+        let first = try await database.acceptPublisherProfile(
+            body: PublisherStorageFixture.profile(rotated: false), domain: "publisher.example"
+        )
+        let (entered, signalEntered) = AsyncStream<Void>.makeStream()
+        let resume = DispatchSemaphore(value: 0)
+        let guest = Task {
+            try await database.run { store in
+                signalEntered.yield(())
+                guard resume.wait(timeout: .now() + 5) == .success else {
+                    throw GuestStorageDatabaseError.expiredBeforeStart
+                }
+                try store.setItem(origin: "guest", key: "theme", value: "dark")
+            }
+        }
+        defer { resume.signal() }
+        var entries = entered.makeAsyncIterator()
+        await entries.next()
+        await #expect(throws: GuestStorageDatabaseError.self) {
+            try await database.run { try $0.getItem(origin: "guest", key: "theme") }
+        }
+        let stored = try await database.acceptedPublishers(domains: ["publisher.example"])
+        #expect(stored.first?.storageIdentity == first.profile.storageIdentity)
+        let rotated = try await database.acceptPublisherProfile(
+            body: PublisherStorageFixture.profile(rotated: true), domain: "publisher.example"
+        )
+        #expect(rotated.profile.storageIdentity == first.profile.storageIdentity)
+        resume.signal()
+        try await guest.value
+    }
+
     @Test func registeredDatabaseTrustRepairsAnUnreadablePreferenceCache() async throws {
         let suite = "publisher-cache-repair-\(UUID().uuidString)"
         let preferences = try #require(UserDefaults(suiteName: suite))

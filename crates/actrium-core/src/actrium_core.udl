@@ -1701,6 +1701,8 @@ interface GuestLocalStorage {
     [Throws=GuestLocalStorageError]
     string resolve_signed_origin(string origin, string? publisher_identity, string? migration_approval);
     [Throws=GuestLocalStorageError]
+    string authorized_signed_origin(string origin, string? publisher_identity);
+    [Throws=GuestLocalStorageError]
     string? storage_migration_token(string origin, string publisher_identity);
     [Throws=GuestLocalStorageError]
     string keep_storage_separate(string origin, string publisher_identity);

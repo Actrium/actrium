@@ -574,6 +574,8 @@ public protocol GuestLocalStorageProtocol: AnyObject, Sendable {
 
     func acceptedPublishers(domains: [String]) throws  -> [PublisherProfileInfo]
 
+    func authorizedSignedOrigin(origin: String, publisherIdentity: String?) throws  -> String
+
     func getItem(origin: String, key: String) throws  -> String?
 
     func keepStorageSeparate(origin: String, publisherIdentity: String) throws  -> String
@@ -684,6 +686,15 @@ open func acceptedPublishers(domains: [String])throws  -> [PublisherProfileInfo]
     return try  FfiConverterSequenceTypePublisherProfileInfo.lift(try rustCallWithError(FfiConverterTypeGuestLocalStorageError_lift) {
     uniffi_actrium_core_fn_method_guestlocalstorage_accepted_publishers(self.uniffiClonePointer(),
         FfiConverterSequenceString.lower(domains),$0
+    )
+})
+}
+
+open func authorizedSignedOrigin(origin: String, publisherIdentity: String?)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeGuestLocalStorageError_lift) {
+    uniffi_actrium_core_fn_method_guestlocalstorage_authorized_signed_origin(self.uniffiClonePointer(),
+        FfiConverterString.lower(origin),
+        FfiConverterOptionString.lower(publisherIdentity),$0
     )
 })
 }
@@ -12502,6 +12513,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_actrium_core_checksum_method_guestlocalstorage_accepted_publishers() != 2251) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_actrium_core_checksum_method_guestlocalstorage_authorized_signed_origin() != 27590) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_actrium_core_checksum_method_guestlocalstorage_get_item() != 63346) {

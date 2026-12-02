@@ -109,6 +109,46 @@ fn a_signed_guest_can_adopt_old_signer_data_within_the_new_store() {
     assert_eq!(stored(&publisher, canonical, "theme"), None);
 }
 
+#[test]
+fn checking_a_bound_origin_observes_revocation_without_opening_guest_storage() {
+    let directory = tempfile::tempdir().unwrap();
+    let guest_path = directory.path().join("guest-storage.sqlite");
+    let trust_path = directory
+        .path()
+        .join("guest-local-storage.sqlite")
+        .display()
+        .to_string();
+    let publisher = Arc::new(GuestLocalStorage::new(trust_path.clone()));
+    let publisher_updater = GuestLocalStorage::new(trust_path);
+    let guest =
+        GuestLocalStorage::new_split(guest_path.display().to_string(), Arc::clone(&publisher));
+    let (root, original, current) = (key(1), key(2), key(3));
+    let identity = accepted(&publisher, signed_profile(1, &root, &original));
+    let expected = format!("publisher:{identity}:publisher.example/counter");
+    assert_eq!(
+        guest
+            .authorized_signed_origin(origin(&original, "counter"), Some(identity.clone()))
+            .unwrap(),
+        expected
+    );
+
+    assert_eq!(
+        accepted(&publisher_updater, signed_profile(2, &root, &current)),
+        identity
+    );
+    assert!(matches!(
+        guest.authorized_signed_origin(origin(&original, "counter"), Some(identity.clone())),
+        Err(GuestLocalStorageError::InvalidPublisher(_))
+    ));
+    assert_eq!(
+        guest
+            .authorized_signed_origin(origin(&current, "counter"), Some(identity))
+            .unwrap(),
+        expected
+    );
+    assert!(!guest_path.exists());
+}
+
 fn signed_profile(sequence: u64, root: &SigningKey, signer: &SigningKey) -> String {
     profile(
         sequence,

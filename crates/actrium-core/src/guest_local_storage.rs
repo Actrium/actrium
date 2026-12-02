@@ -199,27 +199,39 @@ impl GuestLocalStorage {
         Ok(connection)
     }
 
-    pub(crate) fn with_storage_transaction<T>(
+    pub(crate) fn read_publisher<T>(
         &self,
-        behavior: TransactionBehavior,
-        operation: impl FnOnce(&Connection, &Connection) -> Result<T, GuestLocalStorageError>,
+        operation: impl FnOnce(&Connection) -> Result<T, GuestLocalStorageError>,
     ) -> Result<T, GuestLocalStorageError> {
-        let run_on_storage = |trust: Option<&Connection>| {
-            self.with_connection(|connection| {
-                let storage = connection.transaction_with_behavior(behavior)?;
-                let result = operation(&storage, trust.unwrap_or(&storage))?;
-                storage.commit()?;
+        self.publisher
+            .as_deref()
+            .unwrap_or(self)
+            .with_connection(|connection| {
+                let trust = connection.transaction()?;
+                let result = operation(&trust)?;
+                trust.commit()?;
                 Ok(result)
             })
-        };
-        match &self.publisher {
-            Some(publisher) => publisher.with_connection(|connection| {
-                // Lock Publisher before Guest and keep trust stable through the Guest commit.
-                let trust = connection.transaction_with_behavior(behavior)?;
-                run_on_storage(Some(&trust))
-            }),
-            None => run_on_storage(None),
-        }
+    }
+
+    pub(crate) fn with_storage_transaction<Trust, T>(
+        &self,
+        behavior: TransactionBehavior,
+        read_trust: impl FnOnce(&Connection) -> Result<Trust, GuestLocalStorageError>,
+        operation: impl FnOnce(&Connection, Trust) -> Result<T, GuestLocalStorageError>,
+    ) -> Result<T, GuestLocalStorageError> {
+        self.with_connection(|connection| {
+            let storage = connection.transaction_with_behavior(behavior)?;
+            // In split mode, finish the trust read before operating on Guest data.
+            let trust = if self.publisher.is_some() {
+                self.read_publisher(read_trust)?
+            } else {
+                read_trust(&storage)?
+            };
+            let result = operation(&storage, trust)?;
+            storage.commit()?;
+            Ok(result)
+        })
     }
 
     pub(crate) fn with_connection<T>(
@@ -258,4 +270,60 @@ fn validate_key(key: &str) -> Result<(), GuestLocalStorageError> {
 
 fn database_failure(error: rusqlite::Error) -> GuestLocalStorageError {
     GuestLocalStorageError::DatabaseFailure(error.to_string())
+}
+
+#[cfg(test)]
+mod split_tests {
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::thread;
+
+    use base64::Engine;
+
+    use super::*;
+
+    static GUEST_BUSY: Mutex<Option<(Sender<()>, Receiver<()>)>> = Mutex::new(None);
+
+    #[test]
+    fn waiting_for_a_guest_transaction_does_not_lock_publisher_writes() {
+        let directory = tempfile::tempdir().unwrap();
+        let publisher_path = directory.path().join("guest-local-storage.sqlite");
+        let guest_path = directory.path().join("guest-storage.sqlite");
+        let publisher = Arc::new(GuestLocalStorage::new(publisher_path.display().to_string()));
+        publisher.get_item("unused".into(), "key".into()).unwrap();
+        let guest = GuestLocalStorage::new_split(guest_path.display().to_string(), publisher);
+        guest
+            .with_connection(|connection| Ok(connection.busy_handler(Some(wait_while_guest_busy))?))
+            .unwrap();
+
+        let blocked_guest = Connection::open(guest_path).unwrap();
+        blocked_guest.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let publisher_writer = Connection::open(publisher_path).unwrap();
+        publisher_writer.busy_timeout(Duration::ZERO).unwrap();
+        let (waiting, wait_for_guest) = channel();
+        let (resume_guest, resume) = channel();
+        *GUEST_BUSY.lock().unwrap() = Some((waiting, resume));
+
+        let key = base64::engine::general_purpose::STANDARD.encode([3; 32]);
+        thread::scope(|scope| {
+            let guest_request = scope.spawn(move || {
+                guest.resolve_signed_origin(
+                    format!("signed:{key}:publisher.example/counter"),
+                    Some("stored-identity".into()),
+                    None,
+                )
+            });
+            wait_for_guest.recv_timeout(Duration::from_secs(5)).unwrap();
+            let publisher_result = publisher_writer.execute_batch("BEGIN IMMEDIATE; ROLLBACK");
+            resume_guest.send(()).unwrap();
+            assert!(guest_request.join().unwrap().is_err());
+            publisher_result.expect("Publisher write was blocked by the Guest lock");
+        });
+    }
+
+    fn wait_while_guest_busy(_: i32) -> bool {
+        let (waiting, resume) = GUEST_BUSY.lock().unwrap().take().unwrap();
+        waiting.send(()).unwrap();
+        resume.recv_timeout(Duration::from_secs(5)).unwrap();
+        false
+    }
 }
