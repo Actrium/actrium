@@ -30,8 +30,22 @@ test('checks a signed manifest against the linkage before loading a Guest', () =
   expect(verifyV1RuntimeGuest(script, JSON.stringify(manifest), declarations).ok).toBe(true);
   expect(
     verifyV1RuntimeGuest(script, JSON.stringify({ ...manifest, components: [] }), declarations)
-  ).toMatchObject({ ok: false, code: 'capability_mismatch' });
+  ).toMatchObject({
+    ok: false,
+    code: 'capability_mismatch',
+    userDetail: 'The signed capability manifest differs from the Guest linkage.',
+  });
   expect(verifyV1RuntimeGuest('module.exports = {};', JSON.stringify(manifest), declarations).ok).toBe(false);
+});
+
+test('identifies the unavailable Host method in the Guest linkage', () => {
+  const linked: V1Linkage = { ...linkage, links: [['host:service-stream', 'closeUpload']] };
+  const bundle = writeV1Bundle(linked, 'module.exports = {};');
+  expect(verifyV1RuntimeGuest(bundle, JSON.stringify(manifest), declarations)).toMatchObject({
+    ok: false,
+    code: 'unknown_capability',
+    userDetail: '"host:service-stream.closeUpload" is absent from the contract',
+  });
 });
 
 test('retains the error code for a Guest component that the Host cannot load', () => {
@@ -40,6 +54,7 @@ test('retains the error code for a Guest component that the Host cannot load', (
   expect(verifyV1RuntimeGuest(bundle, JSON.stringify(manifest), declarations)).toMatchObject({
     ok: false,
     code: 'component_not_allowed',
+    userDetail: 'keel/guest export "Modal" is unavailable in v1',
   });
 });
 
@@ -48,7 +63,17 @@ test('requires the package declaration for a linked file import picker', () => {
   const profile = JSON.stringify(createV1CapabilityManifest(linked, contract));
   const bundle = writeV1Bundle(linked, 'module.exports = {};');
   expect(verifyV1RuntimeGuest(bundle, profile, ['host:file-import.pick']).ok).toBe(true);
-  expect(verifyV1RuntimeGuest(bundle, profile, []).ok).toBe(false);
+  expect(verifyV1RuntimeGuest(bundle, profile, [])).toMatchObject({
+    ok: false,
+    code: 'capability_mismatch',
+    userDetail: 'Capability "host:file-import" is used but not declared by the package.',
+  });
+});
+
+test('keeps unexpected manifest parser diagnostics in logs', () => {
+  const result = verifyV1RuntimeGuest(script, '{not JSON', declarations);
+  expect(result).toMatchObject({ ok: false, code: 'capability_mismatch' });
+  expect(result).not.toHaveProperty('userDetail');
 });
 
 test('requires the package declaration for linked speech recognition', () => {

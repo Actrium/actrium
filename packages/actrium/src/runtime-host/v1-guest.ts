@@ -2,7 +2,7 @@ import { type HostModuleImplementationMap, type KeelContractShape, isHostModuleI
 import {
   type V1CapabilityManifest,
   type V1Linkage,
-  V1ComponentNotAllowedError,
+  V1CapabilityError,
   V1_SERVICE_PREFIX,
   createV1CapabilityManifest,
   readV1Linkage,
@@ -36,7 +36,7 @@ export function verifyV1RuntimeGuest(
   declarations: readonly string[]
 ):
   | { ok: true; linkage: V1Linkage; manifest: V1CapabilityManifest }
-  | { ok: false; code: CapabilityVerificationCode; details: string[] } {
+  | { ok: false; code: CapabilityVerificationCode; details: string[]; userDetail?: string } {
   try {
     const linkage = readV1Linkage(script);
     const manifest = createV1CapabilityManifest(linkage, contract);
@@ -49,31 +49,38 @@ export function verifyV1RuntimeGuest(
       // HOST_SUPPORTED_METHODS is the single source of truth for implemented
       // Service operations; fixed links reuse the same support decision.
       if (!HOST_SUPPORTED_METHODS[hostId]?.has(exportName)) {
+        const userDetail = `Host method "${hostId}.${exportName}" is not implemented.`;
         return {
           ok: false,
           code: 'unknown_capability',
-          details: [`Host method "${hostId}.${exportName}" is not implemented.`],
+          details: [userDetail],
+          userDetail,
         };
       }
     }
     // Compare independently reconstructed usage with the package's signed profile.
     if (manifestKey(JSON.parse(manifestJSON)) !== manifestKey(manifest)) {
+      const userDetail = 'The signed capability manifest differs from the Guest linkage.';
       return {
         ok: false,
         code: 'capability_mismatch',
-        details: ['The signed capability manifest differs from the Guest linkage.'],
+        details: [userDetail],
+        userDetail,
       };
     }
     const verified = verifyRuntimeCapabilityManifestJSON(manifestJSON, declarations);
     // Preserve existing Host allowlists and declaration checks.
     if (!verified.ok) {
-      return { ok: false, code: verified.code ?? 'capability_mismatch', details: verified.details };
+      return { ...verified, ok: false, code: verified.code ?? 'capability_mismatch' };
     }
     return { ok: true, linkage, manifest };
   } catch (cause) {
+    if (cause instanceof V1CapabilityError) {
+      return { ok: false, code: cause.code, details: [cause.message], userDetail: cause.detail };
+    }
     return {
       ok: false,
-      code: cause instanceof V1ComponentNotAllowedError ? 'component_not_allowed' : 'capability_mismatch',
+      code: 'capability_mismatch',
       details: [cause instanceof Error ? cause.message : String(cause)],
     };
   }

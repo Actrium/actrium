@@ -17,6 +17,19 @@ test('presents an unsupported Guest component as a compatibility error', () => {
   });
 });
 
+test('presents the exact unsupported capability alongside the error code', () => {
+  const detail = '"host:service-stream.closeUpload" is absent from the contract';
+  expect(describeActrError('unknown_capability', detail)).toMatchObject({
+    code: 'unknown_capability',
+    detail,
+  });
+});
+
+test('does not render multiline or oversized capability details', () => {
+  expect(describeActrError('capability_mismatch', 'Invalid manifest\n')).not.toHaveProperty('detail');
+  expect(describeActrError('capability_mismatch', 'x'.repeat(401))).not.toHaveProperty('detail');
+});
+
 test('uses generic copy for unknown or malformed error codes', () => {
   expect(describeActrError('FUTURE_CODE')).toEqual({
     title: 'Could not open the application',

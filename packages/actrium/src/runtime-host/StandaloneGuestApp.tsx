@@ -214,7 +214,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   containerHeight,
 }) => {
   const [content, setContent] = React.useState<React.ReactElement | null>(null);
-  const [error, setError] = React.useState('');
+  const [error, setError] = React.useState<{ code: string; detail?: string } | null>(null);
   const [preview, setPreview] = React.useState<{ fileId: string; uri: string } | null>(null);
   const guestScript = tab.unifiedScript || tab.guestScript;
   const hasServiceCapability = hasDeclaredCapability(
@@ -262,14 +262,15 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   React.useEffect(() => {
     // A reload must start from a clean state, otherwise a previous load
     // failure keeps rendering even after the new bundle loads successfully.
-    setError('');
+    setError(null);
     setContent(null);
     setPreview(null);
 
-    const fail = (code: string, detail: unknown) => {
-      logToNative(`[StandaloneGuestApp] ${code}: ${String(detail)}`);
-      setError(code);
+    const fail = (code: string, diagnostic: unknown, detail?: string) => {
+      logToNative(`[StandaloneGuestApp] ${code}: ${String(diagnostic)}`);
+      setError({ code, detail });
     };
+    const failMissingFeature = (detail: string) => fail('ACTR_HOST_FEATURE_MISSING', detail, detail);
     if (!guestScript) {
       fail('PACKAGE_INVALID', 'The application does not contain a Keel guest bundle.');
       return;
@@ -289,22 +290,22 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       tab.permissions ?? []
     );
     if (!verification.ok) {
-      fail(verification.code ?? 'capability_mismatch', verification.details.join(' '));
+      fail(verification.code ?? 'capability_mismatch', verification.details.join(' '), verification.userDetail);
       return;
     }
     if (v1?.ok && v1.manifest.components.includes('Supramark') && !Supramark) {
-      fail('ACTR_HOST_FEATURE_MISSING', 'Supramark rendering is unavailable.');
+      failMissingFeature('Supramark rendering is unavailable.');
       return;
     }
     if (v1?.ok && v1.manifest.components.includes('Svg') && !Svg) {
-      fail('ACTR_HOST_FEATURE_MISSING', 'SVG rendering is unavailable.');
+      failMissingFeature('SVG rendering is unavailable.');
       return;
     }
     const menus = createGuestMenuComponents(tab.id, tab.reloadKey ?? 0, (error) => {
       logToNative(`[StandaloneGuestApp] Guest menu failed: ${String(error)}`);
     });
     if (v1?.ok && !menus && guestMenuNames.some((name) => v1.manifest.components.includes(name))) {
-      fail('ACTR_HOST_FEATURE_MISSING', 'Native menus are unavailable.');
+      failMissingFeature('Native menus are unavailable.');
       return;
     }
     const authorizer = authorizerRef.current;
@@ -334,7 +335,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       NativeModules.GuestLocalStorage, tab.id, tab.localStorageDocumentId
     );
     if (v1?.ok && v1.linkage.links.some(([id]) => id === 'host:local-storage') && !localStorage) {
-      fail('ACTR_HOST_FEATURE_MISSING', 'Local storage is unavailable.');
+      failMissingFeature('Local storage is unavailable.');
       return;
     }
 
@@ -378,12 +379,12 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     const nativePick = fileImport?.pick?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
     const nativePickCached = fileImport?.pickCached?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
     if (v1?.ok && v1.linkage.links.some(([id]) => id === 'host:file-import') && !nativePick) {
-      fail('ACTR_HOST_FEATURE_MISSING', 'File import is unavailable.');
+      failMissingFeature('File import is unavailable.');
       return;
     }
     const speechAvailable = isGuestSpeechAvailable();
     if (v1?.ok && v1.linkage.links.some(([id]) => id === 'host:speech') && !speechAvailable) {
-      fail('ACTR_HOST_FEATURE_MISSING', 'Speech recognition is unavailable.');
+      failMissingFeature('Speech recognition is unavailable.');
       return;
     }
     const ttsBridge = NativeModules.GuestTTS as GuestTTSBridge | undefined;
@@ -400,7 +401,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         })
       : undefined;
     if (ttsLinked && !tts) {
-      fail('ACTR_HOST_FEATURE_MISSING', 'Text-to-speech is unavailable.');
+      failMissingFeature('Text-to-speech is unavailable.');
       return;
     }
     // The fixed upload transport is native-only through the per-tab
@@ -437,7 +438,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         }
         if (!uploadAvailable) {
           attachmentUploader.dispose();
-          fail('ACTR_HOST_FEATURE_MISSING', 'Attachment upload is unavailable.');
+          failMissingFeature('Attachment upload is unavailable.');
           return;
         }
       }
@@ -634,7 +635,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   ]);
 
   if (error) {
-    return <ActrErrorPage code={error} />;
+    return <ActrErrorPage code={error.code} detail={error.detail} />;
   }
 
   const body = (

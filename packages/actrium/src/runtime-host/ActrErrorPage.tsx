@@ -2,8 +2,8 @@ import React from 'react';
 import { StyleSheet, Text, View, useColorScheme } from 'react-native';
 import { describeActrError } from './actr-error';
 
-export function ActrErrorPage({ code }: { code: unknown }) {
-  const error = describeActrError(code);
+export function ActrErrorPage({ code, detail }: { code: unknown; detail?: string }) {
+  const error = describeActrError(code, detail);
   const dark = useColorScheme() === 'dark';
   const backgroundColor = dark ? '#1c1c1e' : '#f6f6f7';
   const color = dark ? '#f5f5f7' : '#1d1d1f';
@@ -13,6 +13,7 @@ export function ActrErrorPage({ code }: { code: unknown }) {
       <View style={styles.content}>
         <Text accessibilityRole="header" style={[styles.title, { color }]}>{error.title}</Text>
         <Text style={{ color }}>{error.message}</Text>
+        {error.detail && <Text selectable style={{ color }}>{error.detail}</Text>}
         <Text selectable style={[styles.code, { color: secondaryColor }]}>{error.code}</Text>
       </View>
     </View>
