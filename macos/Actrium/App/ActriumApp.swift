@@ -231,7 +231,7 @@ struct ActriumApp: App {
     }
 
     /// Start of the resolution from the command line parameter URL
-    static var launchURL: URL? = {
+    private static var launchURL: URL? = {
         let args = CommandLine.arguments
         NSLog("🚀 Actro: Command line args: \(args)")
         if let urlIndex = args.firstIndex(where: { $0 == "--url" || $0 == "-url" }),
@@ -244,6 +244,13 @@ struct ActriumApp: App {
         }
         return nil
     }()
+
+    /// One-shot launch URL: only the first window to handle it may open it;
+    /// windows created later (⌘N, dock reopen) must stay on the Start Page.
+    static func consumeLaunchURL() -> URL? {
+        defer { launchURL = nil }
+        return launchURL
+    }
 
     /// Host-designated package allowed to use the legacy ACTR_CALL bridge.
     /// Supplied by the trusted launch configuration, never by package data.

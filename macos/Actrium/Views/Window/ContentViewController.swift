@@ -227,7 +227,7 @@ private struct ContentAreaView: View {
 
     private func handleLaunchURLIfNeeded() {
         guard !hasHandledLaunchURL,
-              let launchURL = ActriumApp.launchURL else { return }
+              let launchURL = ActriumApp.consumeLaunchURL() else { return }
         hasHandledLaunchURL = true
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {

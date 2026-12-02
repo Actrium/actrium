@@ -278,6 +278,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         if groupTransfer == nil && !didRestoreLaunchSession {
             didRestoreLaunchSession = true
             viewModel.restoreSessionIfNeeded()
+        } else {
+            // Only the launch-restore window owns the shared restart
+            // snapshot; later windows must not overwrite it with their
+            // own tabs (a fresh window holds just a Start Page).
+            viewModel.ownsSessionPersistence = false
         }
 
         // Register with DevTools
@@ -285,7 +290,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     func removeWindowController(_ controller: MainWindowController) {
+        let wasSessionOwner = controller.viewModel.ownsSessionPersistence
         windowControllers.removeAll { $0 === controller }
+        ViewBridgeCoordinatorManager.shared.unbind(from: controller.viewModel)
+        if wasSessionOwner, let heir = windowControllers.first {
+            // Keep the restart snapshot owned by a live window.
+            heir.viewModel.adoptSessionPersistence()
+        }
         refreshFocusedViewModel()
     }
 
