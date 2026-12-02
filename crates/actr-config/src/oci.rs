@@ -57,6 +57,10 @@ pub struct OciHttpsGrant {
     pub url: String,
     pub method: String,
     pub data_classes: Vec<String>,
+    #[serde(default)]
+    pub allow_stream: bool,
+    #[serde(default)]
+    pub bearer_token_env: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

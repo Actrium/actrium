@@ -59,6 +59,7 @@ impl EgressPolicy for LocalPolicy {
                     method: "GET",
                     url,
                     required: false,
+                    streaming: false,
                 },
             ) if self.weather_allowed.load(Ordering::Relaxed) && url == self.weather_url => {
                 (None, CancellationToken::new())
@@ -236,6 +237,8 @@ async fn notebook_scoped_egress_wasm() {
     weather_contract.egress.https.insert(
         "tokyo-weather".into(),
         HttpsPermission {
+            streaming: false,
+            bearer: false,
             url: weather_url,
             method: "GET".into(),
             required: false,

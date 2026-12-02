@@ -1,4 +1,4 @@
-//! Embedding boundary for scoped WASM Service egress.
+//! Embedding boundary for scoped Service egress.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -42,6 +42,7 @@ pub enum EgressOperation<'a> {
         url: &'a str,
         method: &'a str,
         required: bool,
+        streaming: bool,
     },
 }
 
@@ -241,18 +242,7 @@ impl EgressBroker {
         {
             return Err(deny("HTTPS request body violates its scope"));
         }
-        let permit = self.policy.authorize(EgressRequest {
-            invocation,
-            source_package_sha256: &self.digest,
-            privacy_contract_sha256: &self.contract_sha256,
-            data_classes: &rule.data_classes,
-            alias,
-            operation: EgressOperation::Https {
-                url: &rule.url,
-                method: &rule.method,
-                required: rule.required,
-            },
-        })?;
+        let permit = self.authorize_https(invocation, alias, rule, false)?;
         let deadline = permit.expires_at.min(Instant::now() + MAX_DURATION);
         let deadline = scope.map_or(deadline, |scope| deadline.min(scope.deadline()));
         run_permitted(
@@ -278,6 +268,37 @@ impl EgressBroker {
             ),
         )
         .await
+    }
+
+    #[cfg(feature = "oci-engine")]
+    pub(crate) fn streaming_rule(&self, alias: &str) -> ActorResult<&HttpsPermission> {
+        self.permissions
+            .https
+            .get(alias)
+            .filter(|rule| rule.streaming)
+            .ok_or_else(|| deny("HTTPS streaming alias is outside the signed scope"))
+    }
+
+    pub(crate) fn authorize_https(
+        &self,
+        invocation: &InvocationContext,
+        alias: &str,
+        rule: &HttpsPermission,
+        streaming: bool,
+    ) -> ActorResult<EgressPermit> {
+        self.policy.authorize(EgressRequest {
+            invocation,
+            source_package_sha256: &self.digest,
+            privacy_contract_sha256: &self.contract_sha256,
+            data_classes: &rule.data_classes,
+            alias,
+            operation: EgressOperation::Https {
+                url: &rule.url,
+                method: &rule.method,
+                required: rule.required,
+                streaming,
+            },
+        })
     }
 }
 
@@ -320,7 +341,7 @@ pub(crate) async fn run_permitted<T>(
 }
 
 #[cfg(test)]
-struct HttpsFixture {
+pub(crate) struct HttpsFixture {
     address: std::net::SocketAddr,
     root: reqwest::Certificate,
 }
@@ -332,6 +353,50 @@ async fn fixed_https(
     check_before_send: impl FnOnce() -> ActorResult<()>,
     #[cfg(test)] fixture: Option<&HttpsFixture>,
 ) -> ActorResult<Vec<u8>> {
+    let mut response = send_https(
+        rule,
+        body,
+        dispatch_id,
+        check_before_send,
+        None,
+        #[cfg(test)]
+        fixture,
+    )
+    .await?;
+    if response
+        .content_length()
+        .is_some_and(|size| size > MAX_RESPONSE as u64)
+    {
+        return Err(delivery_failure(
+            dispatch_id,
+            "HTTPS response exceeds its limit",
+        ));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| delivery_failure(dispatch_id, "HTTPS response read failed"))?
+    {
+        if chunk.len() > MAX_RESPONSE - bytes.len() {
+            return Err(delivery_failure(
+                dispatch_id,
+                "HTTPS response exceeds its limit",
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+pub(crate) async fn send_https(
+    rule: &HttpsPermission,
+    body: Vec<u8>,
+    dispatch_id: &OnceLock<String>,
+    check_before_send: impl FnOnce() -> ActorResult<()>,
+    sse: Option<reqwest::header::HeaderMap>,
+    #[cfg(test)] fixture: Option<&HttpsFixture>,
+) -> ActorResult<reqwest::Response> {
     let url = url::Url::parse(&rule.url).map_err(|_| deny("invalid signed HTTPS URL"))?;
     let Some(url::Host::Domain(domain)) = url.host() else {
         return Err(deny("HTTPS requires a DNS host"));
@@ -388,7 +453,10 @@ async fn fixed_https(
         .map_err(|_| deny("HTTPS client construction failed"))?;
     let method = reqwest::Method::from_bytes(rule.method.as_bytes())
         .map_err(|_| deny("invalid signed method"))?;
-    let request = client.request(method, url);
+    let mut request = client.request(method, url);
+    if let Some(headers) = sse {
+        request = request.headers(headers);
+    }
     let request = if body.is_empty() {
         request
     } else {
@@ -398,7 +466,7 @@ async fn fixed_https(
     if !matches!(rule.method.as_str(), "GET" | "HEAD" | "OPTIONS") {
         let _ = dispatch_id.set(uuid::Uuid::new_v4().to_string());
     }
-    let mut response = request.send().await.map_err(|error| {
+    let response = request.send().await.map_err(|error| {
         if error.is_connect() || error.is_builder() {
             deny("HTTPS request failed before sending")
         } else {
@@ -411,30 +479,7 @@ async fn fixed_https(
             "HTTPS returned a non-success response",
         ));
     }
-    if response
-        .content_length()
-        .is_some_and(|size| size > MAX_RESPONSE as u64)
-    {
-        return Err(delivery_failure(
-            dispatch_id,
-            "HTTPS response exceeds its limit",
-        ));
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| delivery_failure(dispatch_id, "HTTPS response read failed"))?
-    {
-        if chunk.len() > MAX_RESPONSE - bytes.len() {
-            return Err(delivery_failure(
-                dispatch_id,
-                "HTTPS response exceeds its limit",
-            ));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
+    Ok(response)
 }
 
 fn delivery_failure(dispatch_id: &OnceLock<String>, cause: &str) -> ActrError {

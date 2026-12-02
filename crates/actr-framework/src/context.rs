@@ -4,6 +4,14 @@ use actr_protocol::{ActorResult, ActrError, ActrId, ActrType, DataChunk, Payload
 use async_trait::async_trait;
 use futures_util::future::BoxFuture;
 
+/// A bounded batch from an open HTTPS stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpsStreamBatch {
+    pub data: bytes::Bytes,
+    pub next_cursor: u64,
+    pub finished: bool,
+}
+
 /// Boxed callback future that is `Send` on native targets and local on WASM.
 ///
 /// This mirrors [`MaybeSendSync`]: native runtimes may move callbacks between
@@ -109,6 +117,31 @@ pub trait Context: Clone + MaybeSendSync + 'static {
     async fn https_request(&self, _alias: &str, _body: bytes::Bytes) -> ActorResult<bytes::Bytes> {
         Err(ActrError::PermissionDenied(
             "scoped HTTPS is unavailable".into(),
+        ))
+    }
+
+    /// Open an SSE response through a signed HTTPS alias and return its Host handle.
+    async fn https_stream_open(&self, _alias: &str, _body: bytes::Bytes) -> ActorResult<String> {
+        Err(ActrError::PermissionDenied(
+            "scoped HTTPS streaming is unavailable".into(),
+        ))
+    }
+
+    /// Read the next bounded batch. A repeated cursor replays the previous batch.
+    async fn https_stream_read(
+        &self,
+        _handle: &str,
+        _cursor: u64,
+    ) -> ActorResult<HttpsStreamBatch> {
+        Err(ActrError::PermissionDenied(
+            "scoped HTTPS streaming is unavailable".into(),
+        ))
+    }
+
+    /// Cancel an upstream response and release its Host handle.
+    async fn https_stream_close(&self, _handle: &str) -> ActorResult<()> {
+        Err(ActrError::PermissionDenied(
+            "scoped HTTPS streaming is unavailable".into(),
         ))
     }
 

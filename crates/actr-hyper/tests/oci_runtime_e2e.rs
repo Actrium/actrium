@@ -467,6 +467,8 @@ data_classes = ["public"]
     if let Some(url) = &https {
         caller.host.required_capabilities.push("net.https".into());
         host.https.push(actr_config::OciHttpsGrant {
+            allow_stream: false,
+            bearer_token_env: None,
             alias: "health".into(),
             url: url.clone(),
             method: "HEAD".into(),
