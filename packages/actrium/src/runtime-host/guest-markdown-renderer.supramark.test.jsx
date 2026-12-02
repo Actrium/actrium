@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import React, { act, useEffect, useRef } from 'react';
 import { create } from 'react-test-renderer';
+import { shouldDeferDiagramRender } from '@goaskaway/supramark-core';
 import { createDocumentSelection } from './document-selection';
 
 const paragraph = (value) => ({ type: 'paragraph', children: [{ type: 'text', value }] });
@@ -30,7 +31,10 @@ function Renderer({ ast, selection, theme, containerRenderers }) {
 }
 
 mock.module('react-native', () => ({ Text: 'text', View: 'view' }));
+mock.module('@goaskaway/supramark-d2-native-rn', () => ({}));
 mock.module('@goaskaway/supramark-markdown-native-rn', () => ({}));
+mock.module('@goaskaway/supramark-mermaid-native-rn', () => ({}));
+mock.module('@goaskaway/supramark-plantuml-native-rn', () => ({}));
 mock.module('@goaskaway/supramark-core/rn', () => ({ parse }));
 mock.module('@goaskaway/supramark-rn', () => ({ Supramark: Renderer }));
 mock.module('keel/host/preset', () => ({ InitialScrollContent: ({ children }) => children }));
@@ -85,8 +89,11 @@ test('applies the source length limit only to ordinary Markdown', async () => {
 });
 
 test('passes supported diagram nodes through and keeps other diagrams readable as code', async () => {
-  const supported = ['echarts', 'vega', 'vega-lite', 'chart', 'chartjs', 'dot', 'graphviz'];
-  const unsupported = ['mermaid', 'd2', 'plantuml'];
+  const supported = [
+    'echarts', 'vega', 'vega-lite', 'chart', 'chartjs', 'dot', 'graphviz',
+    'mermaid', 'd2',
+  ];
+  const unsupported = ['unknown'];
   const diagrams = [...supported, ...unsupported].map((engine) => ({
     type: 'diagram', engine, code: `${engine} source`, meta: {},
   }));
@@ -100,6 +107,65 @@ test('passes supported diagram nodes through and keeps other diagrams readable a
     ...diagrams.slice(0, supported.length),
     ...unsupported.map((engine) => ({ type: 'code', value: `${engine} source` })),
   ]);
+});
+
+test('defers an open diagram until its fence closes or the Guest completes that revision', async () => {
+  const markdown = '```mermaid\nflowchart LR\nA --> B';
+  const diagram = { type: 'diagram', engine: 'mermaid', code: 'flowchart LR\nA --> B', fence_closed: false };
+  const root = { type: 'root', children: [diagram] };
+  parse.mockResolvedValueOnce(root);
+  await render({ markdown });
+  const deferred = () => {
+    const { ast, sourceState } = renderer.root.findByType(Renderer).props;
+    return shouldDeferDiagramRender(ast.children[0], sourceState);
+  };
+  expect(deferred()).toBe(true);
+
+  await render({ markdown, sourceState: 'complete' });
+  expect(deferred()).toBe(false);
+  expect(parse).toHaveBeenCalledTimes(1);
+
+  await render({ markdown, sourceState: 'streaming' });
+  let finishParse;
+  parse.mockImplementationOnce(() => new Promise((resolve) => { finishParse = resolve; }));
+  const closed = markdown + '\n```';
+  await render({ markdown: closed, sourceState: 'complete' });
+  expect(deferred()).toBe(true);
+  await act(async () => finishParse({ ...root, children: [{ ...diagram, fence_closed: true }] }));
+  await render({ markdown: closed, sourceState: 'streaming' });
+  expect(deferred()).toBe(false);
+});
+
+test.each([
+  '@startuml\n!include /tmp/private.puml\n@enduml',
+  '@startuml\n!inc\\\nlude /tmp/private.puml\n@enduml',
+  '@startuml\ntitle %getenv("HOME")\n@enduml',
+  '@startuml\ntitle %load_json("/tmp/private.json")\n@enduml',
+  '@startuml\nAlice -> Bob: <img:/tmp/private.png>\n@enduml',
+  '@startuml\nAlice -> Bob: <i\\\nmg:/tmp/private.png>\n@enduml',
+  '@startuml\nAlice -> Bob:   \n@enduml',
+  '@startuml\nAlice -> Bob: Hello: Bob\n@enduml',
+])('keeps unsupported PlantUML as source', async (code) => {
+  parse.mockResolvedValueOnce({
+    type: 'root', children: [{ type: 'diagram', engine: 'plantuml', code, meta: {} }],
+  });
+
+  await render({ markdown: code });
+
+  expect(renderer.root.findByType(Renderer).props.ast.children).toEqual([{ type: 'code', value: code }]);
+});
+
+test.each([
+  '@startuml\nparticipant Alice\nAlice -> Bob: Hello!\n@enduml',
+  '@startuml\nAlice -> Bob \t: \t Cafe\u0301 (ready)!\n@enduml',
+  '@startuml\nclass Client\nclass Service\nClient --> Service\n@enduml',
+])('renders plain PlantUML declarations and relationships', async (code) => {
+  const diagram = { type: 'diagram', engine: 'plantuml', code, meta: {} };
+  parse.mockResolvedValueOnce({ type: 'root', children: [diagram] });
+
+  await render({ markdown: diagram.code });
+
+  expect(renderer.root.findByType(Renderer).props.ast.children).toEqual([diagram]);
 });
 
 test('enables and passes through inline and block math', async () => {

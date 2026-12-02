@@ -64,7 +64,10 @@ target 'ActriumRenderer' do
   ENV['REACT_NATIVE_NODE_MODULES_DIR'] ||= File.join(ACTRIUM_RUNTIME_PATH, 'node_modules')
   pod 'GraphvizNative', :path => File.join(ACTRIUM_RUNTIME_RELATIVE_PATH, 'node_modules/@goaskaway/graphviz-anywhere-rn')
   pod 'RNSVG', :path => File.join(ACTRIUM_RUNTIME_RELATIVE_PATH, 'node_modules/react-native-svg')
+  pod 'SupramarkD2Native', :path => File.join(ACTRIUM_RUNTIME_RELATIVE_PATH, 'node_modules/@goaskaway/supramark-d2-native-rn')
   pod 'SupramarkMarkdownNative', :path => File.join(ACTRIUM_RUNTIME_RELATIVE_PATH, 'node_modules/@goaskaway/supramark-markdown-native-rn')
+  pod 'SupramarkMermaidNative', :path => File.join(ACTRIUM_RUNTIME_RELATIVE_PATH, 'node_modules/@goaskaway/supramark-mermaid-native-rn')
+  pod 'SupramarkPlantumlNative', :path => File.join(ACTRIUM_RUNTIME_RELATIVE_PATH, 'node_modules/@goaskaway/supramark-plantuml-native-rn')
   pod 'SupramarkSelectionMetrics', :path => File.join(ACTRIUM_RUNTIME_RELATIVE_PATH, 'node_modules/@goaskaway/supramark-rn-selection/native/macos')
 end
 
