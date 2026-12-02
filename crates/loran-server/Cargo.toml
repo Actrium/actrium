@@ -58,6 +58,7 @@ axum-server = { version = "0.8.0", default-features = false, features = [
 # Local dependencies
 loran-sdk = { path = "../loran-sdk", version = "0.10.7" }
 actr-protocol = { workspace = true }
+actr-pack = { workspace = true }
 loran-packages = { path = "../loran-packages", version = "0.10.7" }
 platform = { path = "../loran-platform", package = "loran-platform", version = "0.10.7" }
 signaling = { path = "../loran-signaling", package = "loran-signaling", version = "0.10.7" }
@@ -81,6 +82,8 @@ hostname = "0.4.0"
 base64 = { workspace = true }
 subtle = "2"
 hex = { workspace = true }
+sha2 = { workspace = true }
+ed25519-dalek = { version = "3", features = ["rand_core"] }
 async-trait = "0.1.88"
 strum = { version = "0.26", features = ["derive"] }
 toml = { version = "0.8" }
@@ -126,7 +129,6 @@ actr-runtime = { workspace = true }
 actr-runtime-mailbox = { workspace = true }
 prost = { workspace = true }
 serial_test = "3.3"
-ed25519-dalek = { version = "3", features = ["rand_core"] }
 hmac = { workspace = true }
 sha1 = "0.10"
 opentelemetry-proto = { version = "0.32.0", default-features = false, features = ["gen-tonic", "trace"] }

@@ -21,8 +21,10 @@ use std::sync::Arc;
 
 mod app_members;
 mod app_profiles;
+mod application_templates;
 mod login_admission;
 mod package_release;
+pub(super) mod packages;
 mod service_access;
 pub(super) use app_members::AppManagement;
 pub(super) use service_access::service_access;
@@ -43,6 +45,7 @@ pub struct AdminApiState {
     pub(super) access: Value,
     pub(super) provider: Option<String>,
     pub(super) package_verifier: tokio::sync::OnceCell<Option<std::ffi::OsString>>,
+    pub(super) package_catalog: Option<Arc<packages::PackageCatalog>>,
 }
 
 // ── JWT ────────────────────────────────────────────────────────
@@ -306,6 +309,7 @@ struct CreateRealmBody {
         deserialize_with = "RealmPackageSelection::deserialize_optional"
     )]
     selection: Option<RealmPackageSelection>,
+    template_id: Option<String>,
     #[serde(default)]
     display_name: Option<String>,
 }
@@ -322,6 +326,17 @@ async fn create_realm(
         return realm_writes_disabled_response();
     }
 
+    let selection = match body.template_id.as_deref() {
+        Some(id) => {
+            match application_templates::find(platform::storage::db::get_database().get_pool(), id)
+                .await
+            {
+                Ok(template) => body.selection.or(Some(template.selection)),
+                Err(response) => return response,
+            }
+        }
+        None => body.selection,
+    };
     let req = CreateRealmRequest {
         realm: body.realm,
         enabled: body.enabled,
@@ -331,7 +346,7 @@ async fn create_realm(
 
     let profile = ProfileChange {
         policy: body.policy,
-        selection: body.selection,
+        selection,
         display_name: body.display_name,
         ..Default::default()
     };
@@ -1115,6 +1130,8 @@ pub fn build_admin_api_router(
     publisher_registry_router: Option<Router>,
 ) -> Router {
     let authed_api = Router::new()
+        .merge(application_templates::routes())
+        .merge(packages::routes())
         .route("/admin/api/capabilities", get(get_admin_capabilities))
         .route("/admin/api/node", get(get_node_info))
         .route("/admin/api/node/services", get(get_node_services))

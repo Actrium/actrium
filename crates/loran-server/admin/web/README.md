@@ -18,7 +18,34 @@ signed again with the same key, select **Allow rebuilds signed by this key**.
 The signed Profile carries the selection, including the path. The client
 requests permission and checks the archive before opening it.
 
-## Package releases
+## Application Templates
+
+Create a template from the form or paste a JSON object with `id`, `name` and
+`selection`. The selection has the same `primary_package`, `front_package` and
+`packages` fields used in Create app. Choose a template in Create app to fill
+in its package references. Search published Service or Front packages by their
+type, including the publisher, name and version.
+
+## Publisher Releases
+
+Sign in as an administrator to upload an `actr-package/2` from **Packages**.
+Open **Publisher Releases** to download the
+candidate for review and approve it. **Sign and distribute** publishes the
+approved payload with the Publisher's package signing key. The Published
+Packages tab supplies the download and the package reference for an App.
+
+Configure each Publisher's dedicated Ed25519 key ID in the Signer used by the
+Issuer. The matching public key must be active in Publisher Registry.
+
+```toml
+[services.packages.release_signers]
+"publisher.example" = 42
+```
+
+Release archives are stored in `managed-packages` under `sqlite_path`. Back up
+that directory with the Loran database.
+
+## Updating an App's packages
 
 After the Owner connects an Admin device, use **Release packages** from the
 App detail page. Set `LORAN_PACKAGE_VERIFIER` in the AFP service environment

@@ -29,7 +29,7 @@ struct AuthorityState {
 }
 
 /// Advertised HTTP origin and signaling URL of this instance.
-fn advertised(config: &LoranConfig) -> anyhow::Result<(String, String)> {
+pub(super) fn advertised(config: &LoranConfig) -> anyhow::Result<(String, String)> {
     let http = config
         .bind
         .http
@@ -308,7 +308,7 @@ pub async fn build_authority_router(
     profiles: Option<Arc<RealmProfiles>>,
 ) -> anyhow::Result<Router> {
     let (state, packages) = authority_composition(config, profiles).await?;
-    let mut router = Router::new();
+    let mut router = super::admin_api::packages::distribution_router(config);
     if let Some(packages) = packages {
         platform::recording::info!("Adding Actr package hosting routes");
         for href in packages.artifact_hrefs() {
@@ -363,6 +363,7 @@ mod tests {
         };
         config.services.packages = Some(PackagesConfig {
             artifacts: vec![artifact.display().to_string()],
+            ..Default::default()
         });
         config
     }

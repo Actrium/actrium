@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{ActorPackageManifest, PackError, egress};
 
 #[cfg(not(target_arch = "wasm32"))]
-mod archive;
+pub(crate) mod archive;
 #[cfg(not(target_arch = "wasm32"))]
 mod image;
 #[cfg(not(target_arch = "wasm32"))]
@@ -29,6 +29,15 @@ pub const DATA_READ_WRITE: &str = "fs.data.read-write";
 pub const ACTOR_RECEIVE: &str = "actor.receive";
 pub const STREAM_RECEIVE: &str = "actor.stream.receive";
 pub const STREAM_SEND: &str = "actor.stream.send";
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn validate_package_image(
+    manifest: &ActorPackageManifest,
+    directory: &std::path::Path,
+    unpacked_layer_bytes: u64,
+) -> Result<(), PackError> {
+    image::verify(manifest, directory, unpacked_layer_bytes).map(drop)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

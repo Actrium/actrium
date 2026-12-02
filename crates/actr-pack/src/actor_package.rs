@@ -879,6 +879,47 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn publisher_signs_a_candidate_without_an_uploader_signature() {
+        use crate::{oci::OciLimits, release::ReleaseCandidate};
+        use std::io::Seek;
+
+        let mut manifest = manifest();
+        let payload = b"globalThis.echo = true;";
+        manifest.files[0].size = payload.len() as u64;
+        manifest.files[0].sha256 = sha256_hex(payload);
+        let dir = tempfile::tempdir().unwrap();
+        let mut zip = zip::ZipWriter::new(tempfile::tempfile_in(dir.path()).unwrap());
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        zip.start_file("manifest.toml", stored).unwrap();
+        zip.write_all(manifest.to_toml().unwrap().as_bytes())
+            .unwrap();
+        zip.start_file("workload/guest.js", stored).unwrap();
+        zip.write_all(payload).unwrap();
+        let mut file = zip.finish().unwrap();
+        file.rewind().unwrap();
+
+        let candidate = ReleaseCandidate::inspect(file, OciLimits::default(), dir.path()).unwrap();
+        let publisher = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+        let key = publisher.verifying_key();
+        let document = candidate.signing_manifest(&key).unwrap();
+        let output = candidate
+            .write_signed(
+                Cursor::new(Vec::new()),
+                &key,
+                &publisher.sign(document.as_bytes()).to_bytes(),
+            )
+            .unwrap()
+            .into_inner();
+        let verified = verify_actor_package(&output, &key).unwrap();
+        assert_eq!(
+            verified.manifest.signature.key_id,
+            crate::compute_key_id(&key.to_bytes())
+        );
+        assert_eq!(read_actor_workload(&output, &verified).unwrap(), payload);
+    }
+
     #[test]
     fn component_capability_ids_are_validated() {
         let source = include_str!("../tests/fixtures/registration-v2.toml");

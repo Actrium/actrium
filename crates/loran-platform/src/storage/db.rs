@@ -8,7 +8,7 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
-const LORAN_SCHEMA_VERSION: i64 = 19;
+const LORAN_SCHEMA_VERSION: i64 = 20;
 const LORAN_SCHEMA_VERSION_WITH_REALM_CLIENT_KEYS: i64 = 10;
 
 /// Database manager
@@ -62,6 +62,7 @@ impl Database {
                 | 16
                 | 17
                 | 18
+                | 19
                 | LORAN_SCHEMA_VERSION
         ) {
             return Ok(version);
@@ -113,6 +114,39 @@ impl Database {
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER
             )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS application_template (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                selection TEXT NOT NULL
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS publisher_release (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                actor_type TEXT NOT NULL,
+                publisher TEXT NOT NULL,
+                runtime TEXT NOT NULL,
+                candidate_sha256 TEXT NOT NULL UNIQUE,
+                candidate_size INTEGER NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('pending_review', 'approved', 'published', 'withdrawn')),
+                published_sha256 TEXT UNIQUE,
+                published_size INTEGER,
+                signing_key_id TEXT
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "CREATE UNIQUE INDEX IF NOT EXISTS publisher_release_version
+             ON publisher_release(actor_type) WHERE published_sha256 IS NOT NULL",
         )
         .execute(&mut *tx)
         .await?;

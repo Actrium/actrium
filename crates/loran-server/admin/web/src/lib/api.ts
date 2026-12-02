@@ -1,10 +1,10 @@
 const BASE = "/admin/api";
 const TOKEN_KEY = "loran_admin_token";
 
-async function request<T>(
+async function apiResponse(
   path: string,
   options: RequestInit = {},
-): Promise<T> {
+): Promise<Response> {
   const token = localStorage.getItem(TOKEN_KEY);
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -27,7 +27,11 @@ async function request<T>(
     throw new Error(body.error || body.error_message || res.statusText);
   }
 
-  return res.json();
+  return res;
+}
+
+async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  return (await apiResponse(path, options)).json();
 }
 
 // Types
@@ -166,6 +170,26 @@ export interface AppPackage {
   local_path?: LocalFront;
 }
 export interface PackageSelection {primary_package:string; front_package:string; packages:Record<string,AppPackage>}
+export interface ApplicationTemplate {
+  id: string;
+  name: string;
+  selection: PackageSelection;
+}
+
+export interface PublisherRelease {
+  id: number;
+  actor_type: string;
+  publisher: string;
+  runtime: string;
+  candidate_sha256: string;
+  candidate_size: number;
+  status: "pending_review" | "approved" | "published";
+  published_sha256: string | null;
+  published_size: number | null;
+  signing_key_id: string | null;
+  href: string | null;
+  signing_available: boolean;
+}
 export interface RealmPackageState {
   sequence: number;
   selection: PackageSelection;
@@ -304,12 +328,29 @@ export const api = {
 
   listRealms: () => request<RealmsResponse>("/realms"),
 
+  listApplicationTemplates: () => request<ApplicationTemplate[]>("/application-templates"),
+  saveApplicationTemplate: (template: ApplicationTemplate, existingId?: string) =>
+    request<ApplicationTemplate>(
+      existingId ? `/application-templates/${encodeURIComponent(existingId)}` : "/application-templates",
+      { method: existingId ? "PUT" : "POST", body: JSON.stringify(template) },
+    ),
+  deleteApplicationTemplate: (id: string) =>
+    request<{ success: boolean }>(`/application-templates/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  listPublisherReleases: () => request<PublisherRelease[]>("/packages"),
+  uploadPublisherRelease: (file: File) =>
+    request<PublisherRelease>("/packages", { method: "POST", body: file, headers: { "Content-Type": "application/octet-stream" } }),
+  downloadReleaseCandidate: async (id: number) => (await apiResponse(`/packages/${id}/candidate`)).blob(),
+  approvePublisherRelease: (id: number) => request<PublisherRelease>(`/packages/${id}/approve`, { method: "POST" }),
+  publishPublisherRelease: (id: number) => request<PublisherRelease>(`/packages/${id}/publish`, { method: "POST" }),
+  deletePublishedPackage: (id: number) => request<{ success: boolean }>(`/packages/${id}`, { method: "DELETE" }),
+
   /** A Realm under the Provider domain needs the Service and Front selection of its first Realm Profile. */
   createRealm: (data: {
     realm: string;
     policy?: RealmPolicy;
     enabled?: boolean;
     display_name?: string;
+    template_id?: string;
     primary_package?: string;
     front_package?: string;
     packages?: Record<string, AppPackage>;

@@ -3787,6 +3787,7 @@ dependencies = [
 name = "loran-server"
 version = "0.10.7"
 dependencies = [
+ "actr-pack",
  "actr-protocol",
  "actr-relay-security",
  "actr-runtime",
@@ -3841,6 +3842,7 @@ dependencies = [
  "serde_json",
  "serial_test",
  "sha1 0.10.7",
+ "sha2 0.10.9",
  "sqlx",
  "strum 0.26.3",
  "stun",

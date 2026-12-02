@@ -66,15 +66,15 @@ impl LoranHarness {
     }
 
     async fn start_with_login_limits(token_ttl: u64, limits: Option<&str>) -> Self {
-        Self::start_with_options(token_ttl, limits, false, false).await
+        Self::start_with_options(token_ttl, limits, false, false, None).await
     }
 
     async fn start_with_relay(token_ttl: u64) -> Self {
-        Self::start_with_options(token_ttl, None, true, false).await
+        Self::start_with_options(token_ttl, None, true, false, None).await
     }
 
     async fn start_tls(token_ttl: u64) -> Self {
-        Self::start_with_options(token_ttl, None, false, true).await
+        Self::start_with_options(token_ttl, None, false, true, None).await
     }
 
     async fn start_with_options(
@@ -82,6 +82,7 @@ impl LoranHarness {
         limits: Option<&str>,
         relay: bool,
         tls: bool,
+        package_publisher: Option<&str>,
     ) -> Self {
         let tmp = tempfile::tempdir().expect("temp dir");
         let port = choose_port();
@@ -124,6 +125,37 @@ impl LoranHarness {
         let log_path = tmp.path().join("loran_fullstack.log");
         let data_dir = tmp.path().join("data");
         ensure_realm(&data_dir, TEST_REALM).await;
+        if let Some(publisher) = package_publisher {
+            let keys = signer::storage::KeyStorage::from_config(
+                &Default::default(),
+                signer::crypto::KeyEncryptor::no_encryption(),
+                &data_dir,
+            )
+            .await
+            .unwrap();
+            let key = keys.ensure_named_key("package-release-test").await.unwrap();
+            let key_id =
+                loran_publisher_registry::crypto::compute_key_id_from_b64(&key.verifying_key)
+                    .unwrap();
+            let db = platform::storage::db::Database::new(&data_dir)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO publisher (name, public_key, key_id, status, created_at, key_expires_at)
+                 VALUES (?, ?, ?, 'active', 1, strftime('%s','now') + 86400)",
+            ).bind(publisher).bind(key.verifying_key).bind(key_id)
+                .execute(db.get_pool()).await.unwrap();
+            let mut file = fs::OpenOptions::new()
+                .append(true)
+                .open(&config_path)
+                .unwrap();
+            writeln!(
+                file,
+                "\n[services.packages.release_signers]\n{publisher:?} = {}",
+                key.key_id
+            )
+            .unwrap();
+        }
         if relay {
             ensure_realm(&data_dir, SECOND_REALM).await;
         }
@@ -5773,6 +5805,264 @@ fn create_body(realm: &str) -> Value {
     let mut body = package_selection("acme.com/notes@1.0.0");
     body["realm"] = json!(realm);
     body
+}
+
+#[tokio::test]
+#[serial]
+async fn publisher_release_can_supply_an_application_template() {
+    use actr_pack::{ActorPackOptions, ActorPackageManifest};
+    use reqwest::StatusCode;
+    use sha2::{Digest, Sha256};
+
+    let publisher = "publisher.example";
+    let harness =
+        LoranHarness::start_with_options(DEFAULT_TOKEN_TTL, None, false, true, Some(publisher))
+            .await;
+    let base = harness.base_url();
+    let client = test_http_client();
+    let login: Value = client
+        .post(format!("{base}/admin/api/auth/login"))
+        .json(&json!({ "password": "testpassword123" }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = login["token"].as_str().unwrap();
+    let packages = format!("{base}/admin/api/packages");
+    let templates = format!("{base}/admin/api/application-templates");
+    let manifest = ActorPackageManifest::from_toml(
+        r#"
+format = "actr-package/2"
+[actor]
+publisher = "publisher.example"
+name = "echo-front"
+version = "1.0.0"
+[workload]
+profile = "keel.guest/1"
+entry = "workload/guest.js"
+[workload.keel]
+runtime = "js"
+guest-api = "keel.guest/1"
+[host]
+profile = "actr.host/1"
+api = "^1.0.0"
+[signature]
+algorithm = "ed25519"
+key-id = "placeholder"
+[[files]]
+path = "workload/guest.js"
+role = "workload"
+media-type = "text/javascript"
+size = 0
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+"#,
+    )
+    .unwrap();
+    let payload = b"globalThis.echo = true;";
+    let candidate = actr_pack::pack_actor_package(&ActorPackOptions {
+        manifest,
+        payloads: [("workload/guest.js".into(), payload.to_vec())].into(),
+        signing_key: ed25519_dalek::SigningKey::from_bytes(&rand::random()),
+    })
+    .unwrap();
+    assert_eq!(
+        client
+            .post(&packages)
+            .body(candidate.clone())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        client.get(&templates).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let submitted: Value = client
+        .post(&packages)
+        .bearer_auth(token)
+        .body(candidate.clone())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(submitted["status"], "pending_review");
+    let id = submitted["id"].as_i64().unwrap();
+    let release = format!("{packages}/{id}");
+    let candidate_digest = hex::encode(Sha256::digest(&candidate));
+    assert_eq!(submitted["candidate_sha256"], candidate_digest);
+    assert_eq!(
+        client
+            .get(format!("{base}/actr/packages/releases/{candidate_digest}"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .post(format!("{release}/publish"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let from_review = client
+        .get(format!("{release}/candidate"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(from_review.as_ref(), candidate);
+    let approved: Value = client
+        .post(format!("{release}/approve"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(approved["status"], "approved");
+    assert!(approved["href"].is_null());
+    let published: Value = client
+        .post(format!("{release}/publish"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(published["status"], "published");
+
+    let archive = client
+        .get(published["href"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(
+        published["published_sha256"],
+        hex::encode(Sha256::digest(&archive))
+    );
+    assert_ne!(archive.as_ref(), candidate);
+    let db = platform::storage::db::Database::new(&harness.data_dir)
+        .await
+        .unwrap();
+    let public: String = sqlx::query_scalar("SELECT public_key FROM publisher WHERE name = ?")
+        .bind(publisher)
+        .fetch_one(db.get_pool())
+        .await
+        .unwrap();
+    let key_bytes: [u8; 32] = base64::engine::general_purpose::STANDARD
+        .decode(public)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let key = ed25519_dalek::VerifyingKey::from_bytes(&key_bytes).unwrap();
+    let verified = actr_pack::verify_actor_package(&archive, &key).unwrap();
+    assert_eq!(
+        actr_pack::read_actor_workload(&archive, &verified).unwrap(),
+        payload
+    );
+
+    let mut selection = create_body("using-template@localhost");
+    let fields = selection.as_object_mut().unwrap();
+    fields.remove("realm");
+    let front = fields["front_package"].as_str().unwrap().to_owned();
+    fields.get_mut("packages").unwrap()[&front] = json!({
+        "href": published["href"], "sha256": published["published_sha256"], "type": published["actor_type"],
+    });
+    let template = json!({ "id": "echo-chat", "name": "Echo Chat", "selection": selection });
+    let created: Value = client
+        .post(&templates)
+        .bearer_auth(token)
+        .json(&template)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(created, template);
+    assert_eq!(
+        client
+            .post(&templates)
+            .bearer_auth(token)
+            .json(&template)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let app = create_provider_realm_with(
+        &client,
+        &base,
+        token,
+        json!({
+            "realm": "using-template@localhost", "template_id": "echo-chat",
+        }),
+    )
+    .await;
+    assert!(app["owner_invite"].is_string());
+    let profile: Value = client
+        .get(format!(
+            "{base}/admin/api/realms/using-template%40localhost/profile"
+        ))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        profile["profile"]["packages"],
+        template["selection"]["packages"]
+    );
+    assert_eq!(
+        client
+            .delete(&release)
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    harness.shutdown();
 }
 
 async fn create_provider_realm(
