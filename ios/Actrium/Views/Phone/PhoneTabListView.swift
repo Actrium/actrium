@@ -1,108 +1,316 @@
 import SwiftUI
 import Kingfisher
 
+/// Safari-style tab switcher — the "edit view" of the shell.
+///
+/// Layout follows the iOS Safari tab switcher: circular search and overflow
+/// controls on top, a grid of page cards (each with a close badge and its title
+/// underneath), and a bottom row of new-tab, an Active/Bookmarks segment and a
+/// done button.
 struct PhoneTabListView: View {
+    enum Segment: Hashable {
+        /// The open pages grid.
+        case recentlyVisited
+        /// Bookmarked pages.
+        case favorites
+    }
+
     @ObservedObject var viewModel: BrowserViewModel
     @ObservedObject var historyVM: HistoryViewModel
     var animation: Namespace.ID
     var onSelect: (Tab) -> Void
-    
+    var onDone: () -> Void
+
+    @State private var segment: Segment = .recentlyVisited
+    @Namespace private var segmentNamespace
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 18),
+        GridItem(.flexible(), spacing: 18)
+    ]
+
+    private let controlSize: CGFloat = 54
+
+    private var bookmarkedTabs: [Tab] {
+        viewModel.tabs.filter { $0.isBookmarked }
+    }
+
     var body: some View {
-        ZStack(alignment: .top) {
-            Color.black.ignoresSafeArea()
-            
-            PhoneNavigationBar(title: "Actrium", showLargeTitle: true, rightItems: {
-                ZStack {
-                    Circle().fill(Color.accent)
-                    Image(systemName: "plus")
-                        .renderingMode(.template)
-                        .font(.system(size: 19))
-                        .frame(width: 44, height: 44)
-                        .foregroundColor(.white)
-                        .onTapGesture {
-                            let newTab = viewModel.addNewTab(deferAppend: true)
-                            onSelect(newTab)
-                        }
-                }
-                .asGlassClearEffect(.accent)
-                .asCornerRadius(22)
-            })
-            .ignoresSafeArea(edges: .top)
-            .zIndex(10)
-            
-            if viewModel.tabs.isEmpty {
-                // Empty list place: in ZStack Centre, no. ScrollView Impact
-                VStack {
-                    Spacer()
-                    VStack(spacing: 43) {
-                        Image("active_black")
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .frame(height: 52)
-                        
-                        Text("\(TM.emptyActive.title())\n\(TM.emptyActive.subtitle())")
-                            .font(.system(size: 20))
-                            .foregroundColor(Color(hex: "#565656"))
-                            .multilineTextAlignment(.center)
-                            .lineSpacing(3)
+        ZStack {
+            ActriumTheme.workspaceBackground.ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                topBar
+
+                Group {
+                    switch segment {
+                    case .recentlyVisited:
+                        activeGrid
+                    case .favorites:
+                        bookmarksList
                     }
-                    Spacer()
                 }
-                .ignoresSafeArea()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                bottomBar
             }
+        }
+        .background(ActriumTheme.workspaceBackground)
+    }
 
-            ScrollViewReader { proxy in
-                ScrollView {
-                    // Top spacing: Adapt to custom navigation bar
-                    Color.clear.frame(height: UIApplication.shared.statusBarHeight + 66 + 26)
+    // MARK: - Top bar
 
-                    if !viewModel.tabs.isEmpty {
-                        LazyVStack(spacing: 16) {
-                            ForEach(viewModel.tabs) { tab in
-                                PhoneTabCardView(
-                                    tab: tab,
-                                    viewModel: viewModel,
-                                    historyVM: historyVM,
-                                    animation: animation,
-                                    onSelect: {
-                                        // Switch Now IDMake sure. UI Response (Blue Border)
-                                        withAnimation(.easeInOut(duration: 0.2)) {
-                                            viewModel.currentTabId = tab.id
-                                        }
-                                        // Delay a little bit to get to the full screen so that the user can see the selection.
-                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                                            onSelect(tab)
-                                        }
-                                    },
-                                    onClose: {
-                                        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                                            viewModel.closeTab(id: tab.id)
-                                        }
-                                    }
-                                )
-                                .id(tab.id)
-                            }
-                            Color.clear.frame(height: 80).id("bottomSpacer")
-                        }
-                        .padding(.horizontal, 16)
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            circleControl("magnifyingglass", accessibility: TM.active.search(), action: openSearch)
+
+            Spacer()
+
+            Menu {
+                Button {
+                    addTab()
+                } label: {
+                    Label("New Tab", systemImage: "plus.square")
+                }
+                Button {
+                    openSystemTab(.history)
+                } label: {
+                    Label(SystemTabType.history.title, systemImage: SystemTabType.history.icon)
+                }
+                Button {
+                    openSystemTab(.bookmarks)
+                } label: {
+                    Label(SystemTabType.bookmarks.title, systemImage: SystemTabType.bookmarks.icon)
+                }
+                Button {
+                    openSystemTab(.settings)
+                } label: {
+                    Label(SystemTabType.settings.title, systemImage: SystemTabType.settings.icon)
+                }
+                if !viewModel.tabs.isEmpty {
+                    Divider()
+                    Button(role: .destructive) {
+                        closeAllTabs()
+                    } label: {
+                        Label(TM.tabContextMenu.closeOtherTabs(), systemImage: "xmark")
                     }
                 }
-                .ignoresSafeArea()
-                .onChange(of: viewModel.tabs.count) { oldCount, newCount in
-                    if newCount > oldCount {
-                        withAnimation {
-                            proxy.scrollTo("bottomSpacer", anchor: .bottom)
+            } label: {
+                circleControlLabel("ellipsis")
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+    }
+
+    // MARK: - Active grid
+
+    private var activeGrid: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                if viewModel.tabs.isEmpty {
+                    emptyState
+                } else {
+                    LazyVGrid(columns: columns, spacing: 22) {
+                        ForEach(viewModel.tabs) { tab in
+                            PhoneTabCardView(
+                                tab: tab,
+                                viewModel: viewModel,
+                                historyVM: historyVM,
+                                animation: animation,
+                                onSelect: {
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        viewModel.currentTabId = tab.id
+                                    }
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                                        onSelect(tab)
+                                    }
+                                },
+                                onClose: {
+                                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                                        viewModel.closeTab(id: tab.id)
+                                    }
+                                }
+                            )
+                            .id(tab.id)
                         }
+                    }
+                    .padding(.horizontal, 20)
+                    Color.clear.frame(height: 24).id("bottomSpacer")
+                }
+            }
+            .onChange(of: viewModel.tabs.count) { oldCount, newCount in
+                if newCount > oldCount {
+                    withAnimation {
+                        proxy.scrollTo("bottomSpacer", anchor: .bottom)
                     }
                 }
             }
         }
-        .background(Color.black)
+    }
+
+    // MARK: - Bookmarks
+
+    private var bookmarksList: some View {
+        ScrollView {
+            if bookmarkedTabs.isEmpty {
+                emptyState
+            } else {
+                LazyVStack(spacing: 0) {
+                    ForEach(bookmarkedTabs) { tab in
+                        BookmarkRow(
+                            tab: tab,
+                            snapshotLoader: { viewModel.loadSnapshotIfNeeded(for: tab.id) },
+                            onOpen: {
+                                viewModel.switchToTab(id: tab.id)
+                                onSelect(tab)
+                            }
+                        )
+                        Divider()
+                            .overlay(ActriumTheme.separator)
+                            .padding(.leading, 64)
+                    }
+                }
+                .padding(.horizontal, 20)
+            }
+        }
+    }
+
+    // MARK: - Bottom bar
+
+    private var bottomBar: some View {
+        HStack(spacing: 8) {
+            circleControl("plus", accessibility: TM.active.activity(), action: addTab)
+
+            // The segment shares the middle so its longer English label fits
+            // between the two round buttons.
+            segmentedControl
+                .frame(maxWidth: .infinity)
+
+            Button(action: onDone) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: controlSize, height: controlSize)
+                    .background(Circle().fill(Color.accentColor))
+            }
+            .accessibilityLabel(TM.active.goback())
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
+    }
+
+    private var segmentedControl: some View {
+        HStack(spacing: 0) {
+            // English wording shared with the macOS start page sections.
+            segmentButton(.recentlyVisited, title: "Recently Visited")
+            segmentButton(.favorites, title: "Favorites")
+        }
+        .padding(3)
+        .background(Capsule().fill(Color.primary.opacity(0.06)))
+    }
+
+    private func segmentButton(_ value: Segment, title: String) -> some View {
+        let isSelected = segment == value
+        return Button {
+            withAnimation(.snappy(duration: 0.22)) {
+                segment = value
+            }
+        } label: {
+            Text(title)
+                .font(.system(size: 15, weight: isSelected ? .semibold : .regular))
+                .foregroundStyle(isSelected ? ActriumTheme.label : ActriumTheme.secondaryLabel)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .padding(.horizontal, 8)
+                // Fills the control so it stands as tall as the round buttons
+                // beside it (54pt minus the 3pt padding on each side).
+                .frame(maxWidth: .infinity)
+                .frame(height: controlSize - 6)
+                .background {
+                    if isSelected {
+                        Capsule()
+                            .fill(ActriumTheme.activeTabPlate)
+                            .matchedGeometryEffect(id: "segmentHighlight", in: segmentNamespace)
+                    }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Shared pieces
+
+    private var emptyState: some View {
+        VStack(spacing: 43) {
+            Image("active_black")
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(height: 52)
+
+            Text("\(TM.emptyActive.title())\n\(TM.emptyActive.subtitle())")
+                .font(.system(size: 20))
+                .foregroundColor(Color(hex: "#565656"))
+                .multilineTextAlignment(.center)
+                .lineSpacing(3)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 80)
+    }
+
+    private func circleControl(
+        _ symbol: String,
+        accessibility: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            circleControlLabel(symbol)
+        }
+        .accessibilityLabel(accessibility)
+    }
+
+    private func circleControlLabel(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 20, weight: .medium))
+            .foregroundStyle(ActriumTheme.label)
+            .frame(width: controlSize, height: controlSize)
+            .asGlassEffect(in: Circle(), interactive: true)
+    }
+
+    // MARK: - Actions
+
+    private func addTab() {
+        let newTab = viewModel.addNewTab()
+        viewModel.switchToTab(id: newTab.id)
+        onDone()
+    }
+
+    private func openSearch() {
+        let tab = viewModel.openSystemTab(.globalSearch)
+        viewModel.switchToTab(id: tab.id)
+        onDone()
+    }
+
+    private func openSystemTab(_ type: SystemTabType) {
+        let tab = viewModel.openSystemTab(type)
+        viewModel.switchToTab(id: tab.id)
+        onDone()
+    }
+
+    private func closeAllTabs() {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+            for tab in viewModel.tabs where tab.id != viewModel.currentTabId {
+                viewModel.closeTab(id: tab.id)
+            }
+        }
     }
 }
 
-// Sub-component: Pagemark card, reference ASActiveItem Layout
+// MARK: - Card
+
+/// One page card: the snapshot with a close badge on its corner, and the page
+/// identity underneath — the arrangement the iOS tab switcher uses.
 struct PhoneTabCardView: View {
     let tab: Tab
     @ObservedObject var viewModel: BrowserViewModel
@@ -110,10 +318,23 @@ struct PhoneTabCardView: View {
     var animation: Namespace.ID
     let onSelect: () -> Void
     let onClose: () -> Void
-    
-    @EnvironmentObject private var theme: ThemeManager
 
-    private let iconWidth = 32.0
+    /// Name shown under the card. Blank tabs are named by the shell in English;
+    /// see `BrowserViewModel.displayTitle(for:)`.
+    private var displayTitle: String {
+        viewModel.displayTitle(for: tab)
+    }
+
+    /// Width / height of a card: the screen's own proportions, shortened a
+    /// little so the grid reads as cards rather than full-height page columns.
+    /// Raise the factor for shorter cards.
+    private static var cardAspectRatio: CGFloat {
+        let bounds = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first?.screen.bounds
+        guard let bounds, bounds.height > 0 else { return 0.55 }
+        return (bounds.width / bounds.height) * 1.2
+    }
 
     private func toggleBookmark() {
         let newBookmarkStatus = !tab.isBookmarked
@@ -133,111 +354,34 @@ struct PhoneTabCardView: View {
             viewModel.closeOtherTabs(keepTabId: tab.id)
         }
     }
-    
+
     var body: some View {
-        ZStack(alignment: .bottom) {
-            // Content Preview Area
-            HStack {
-                if let snapshot = viewModel.tabSnapshots[tab.id] {
-                    GeometryReader { geo in
-                        Image(uiImage: snapshot)
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
-                            .frame(width: geo.size.width, height: geo.size.height - 56)
-                    }
-                } else {
-                    Color.white
-                }
-            }
-            .clipped()
-            .allowsHitTesting(false)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                onSelect()
-            }
-            
-            // Bottom service line
-            HStack(alignment: .center, spacing: 12) {
-                // Apply Icon
-                ZStack(alignment: .topTrailing) {
-                    Circle()
-                        .fill(Color(hslString: tab.backgroundColor))
-                        .frame(width: iconWidth, height: iconWidth)
-                        .overlay {
-                            if tab.status == .dead {
-                                Image("service_stop")
-                                    .font(.system(size: iconWidth))
-                            } else if let icon = tab.icon, let url = URL(string: icon) {
-                                KFImage(url)
-                                    .resizable()
-                                    .scaledToFit()
-                                    .frame(width: iconWidth, height: iconWidth)
-                                    .cornerRadius(iconWidth/2)
-                            } else {
-                                Image(systemName: "plus.viewfinder")
-                                    .font(.system(size: 14))
-                                    .foregroundColor(.white.opacity(0.9))
-                            }
-                        }
-                    
-                    // Unread message small red dot
-                    if tab.hasUnreadMessage {
-                        Circle()
-                            .fill(Color.red)
-                            .frame(width: 10, height: 10)
-                            .overlay(
-                                Circle()
-                                    .stroke(Color(.systemBackground), lineWidth: 2)
-                            )
-                            .offset(x: 2, y: -2)
-                    }
-                }
-                .frame(width: iconWidth, height: iconWidth)
-                
-                // Title
-                Text(tab.status == .dead ? "\(tab.title)(\(TM.tabStatus.serverClosed()))" : tab.title)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(theme.isDarkMode ? Color(hex: "#ECECED") : Color(hex: "#404040"))
-                    .lineLimit(1)
-                
-                Spacer()
-                
-                // Collection Star (titled "Step-In-Sight")
-                if tab.title != TM.active.blackTab() {
-                    Button(action: {
-                        toggleBookmark()
-                    }) {
-                        Image(systemName: "star.circle.fill")
-                            .font(.system(size: 20))
-                            .foregroundColor(tab.isBookmarked ? Color(hex: "#EAC15B") : Color(hex: "#9E9EA7"))
-                            .frame(width: 36, height: 36)
-                            .background(Circle().fill(Color.clear))
-                    }
-                }
-                
-                // Close button
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack(alignment: .topTrailing) {
+                preview
+
                 Button(action: onClose) {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 20))
-                        .foregroundColor(Color(hex: "#9E9EA7"))
-                        .frame(width: 36, height: 36)
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(Color(hex: "#8E8E93"))
+                        .frame(width: 26, height: 26)
+                        .background(Circle().fill(Color.white))
+                        .shadow(color: Color.black.opacity(0.18), radius: 2, y: 1)
                 }
+                // Sits inside the card's own top-right corner.
+                .padding(8)
+                .accessibilityLabel(TM.tabContextMenu.closeTab())
             }
-            .frame(height: 56)
-            .padding(.horizontal, 14)
-            .background(Color(hex: theme.isDarkMode ? "#2C2C2C" : "#E5E5EA"))
+
+            titleRow
         }
-        .frame(maxWidth: .infinity)
-        .aspectRatio(1 / 0.54, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: 22))
-        .shadow(color: Color.black.opacity(0.1), radius: 8, x: 0, y: 2)
         .asMatchedTransitionSource(id: tab.id, in: animation)
         .onAppear {
-            // Memory Warning Recovered Snapshots When Cards appear, load from disk as necessary
+            // Memory warning recovery: cards reload snapshots from disk as needed.
             viewModel.loadSnapshotIfNeeded(for: tab.id)
         }
         .contextMenu {
-            if tab.title != TM.active.blackTab() {
+            if displayTitle != TM.active.blackTab() {
                 Button {
                     toggleBookmark()
                 } label: {
@@ -262,8 +406,130 @@ struct PhoneTabCardView: View {
             }
         }
     }
+
+    private var preview: some View {
+        // `Color.clear` is the sizing base: it accepts whatever the grid cell
+        // proposes, so the snapshot (an overlay) can never widen the cell and
+        // collapse the two-column grid into one.
+        Color.clear
+            .aspectRatio(Self.cardAspectRatio, contentMode: .fit)
+            .overlay {
+                if let snapshot = viewModel.tabSnapshots[tab.id] {
+                    Image(uiImage: snapshot)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    ActriumTheme.tabContentBackground
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            // macOS card treatment: a soft shadow, no stroke.
+            .shadow(
+                color: Color.black.opacity(ActriumTheme.Metrics.cardShadowOpacity),
+                radius: ActriumTheme.Metrics.cardShadowRadius,
+                x: ActriumTheme.Metrics.cardShadowOffset.width,
+                y: ActriumTheme.Metrics.cardShadowOffset.height
+            )
+            .allowsHitTesting(false)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onSelect)
+    }
+
+    private var titleRow: some View {
+        HStack(spacing: 6) {
+            identityIcon
+
+            Text(tab.status == .dead ? "\(displayTitle)(\(TM.tabStatus.serverClosed()))" : displayTitle)
+                .font(.system(size: 15))
+                .foregroundStyle(ActriumTheme.label)
+                .lineLimit(1)
+
+            Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onSelect)
+    }
+
+    private var identityIcon: some View {
+        ZStack(alignment: .topTrailing) {
+            Group {
+                if tab.status == .dead {
+                    Image("service_stop")
+                } else if let icon = tab.icon, let url = URL(string: icon) {
+                    KFImage(url)
+                        .resizable()
+                        .scaledToFit()
+                } else {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(Color(hslString: tab.backgroundColor))
+                        .overlay(
+                            Image(systemName: "globe")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.white.opacity(0.9))
+                        )
+                }
+            }
+            .frame(width: 16, height: 16)
+
+            if tab.hasUnreadMessage {
+                Circle()
+                    .fill(Color.red)
+                    .frame(width: 7, height: 7)
+                    .offset(x: 2, y: -2)
+            }
+        }
+        .frame(width: 16, height: 16)
+    }
 }
 
+// MARK: - Bookmark row
+
+private struct BookmarkRow: View {
+    let tab: Tab
+    let snapshotLoader: () -> Void
+    let onOpen: () -> Void
+
+    var body: some View {
+        Button(action: onOpen) {
+            HStack(spacing: 12) {
+                ZStack(alignment: .topTrailing) {
+                    if let icon = tab.icon, let url = URL(string: icon) {
+                        KFImage(url)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 32, height: 32)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                    } else {
+                        RoundedRectangle(cornerRadius: 7)
+                            .fill(Color(hslString: tab.backgroundColor))
+                            .frame(width: 32, height: 32)
+                    }
+                }
+                .frame(width: 32, height: 32)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tab.title)
+                        .font(.system(size: 16))
+                        .foregroundStyle(ActriumTheme.label)
+                        .lineLimit(1)
+
+                    if let url = tab.url {
+                        Text(url.absoluteString)
+                            .font(.system(size: 12))
+                            .foregroundStyle(ActriumTheme.secondaryLabel)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onAppear(perform: snapshotLoader)
+    }
+}
 struct PhoneBrowserView: View {
     let tab: Tab
     @ObservedObject var viewModel: BrowserViewModel
@@ -357,31 +623,9 @@ private struct SheetWillDismissObserver: UIViewRepresentable {
         }
 
         private func captureSnapshotSync(for tab: Tab) {
-            guard let window = UIApplication.shared.connectedScenes
-                .filter({ $0.activationState == .foregroundActive })
-                .compactMap({ $0 as? UIWindowScene })
-                .first?.windows
-                .filter({ $0.isKeyWindow }).first else {
-                return
-            }
-
-            let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
-            let fullImage = renderer.image { _ in
-                window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
-            }
-
-            let screenWidth = window.bounds.width
-            let screenHeight = window.bounds.height
-            let cropHeight = screenWidth * 0.54 - 56
-            let cropY = (screenHeight - cropHeight) / 2
-
-            let cropRect = CGRect(x: 0, y: cropY, width: screenWidth, height: cropHeight)
-
-            if let croppedImage = fullImage.cropped(to: cropRect) {
-                viewModel.setTabSnapshot(croppedImage, for: tab.id)
-            } else {
-                viewModel.setTabSnapshot(fullImage, for: tab.id)
-            }
+            // Same capture rule as the macOS shell: the tab's own content view,
+            // at its own bounds, with no cropping.
+            viewModel.captureTabSnapshot(for: tab.id)
         }
     }
 }
