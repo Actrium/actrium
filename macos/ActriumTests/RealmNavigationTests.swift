@@ -159,6 +159,48 @@ final class RealmNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testSubmittingSameLocalInstanceWhileRecoveringKeepsThePendingLoad() async throws {
+        let directory = realmTrustDirectory.appendingPathComponent("recover-local", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fixture = try makeFrontArchive(in: directory)
+        let packageDigest = try digest(Data(contentsOf: fixture.archive))
+        try JSONSerialization.data(withJSONObject: [["public_key": fixture.publicKey.base64EncodedString()]])
+            .write(to: directory.appendingPathComponent("trusted-keys.json"))
+        let store = MockActrServiceInstanceStore(storeURL: directory.appendingPathComponent("instances.json"))
+        let instance = try await store.serviceCreate(
+            packagePath: fixture.archive.path, packageDigest: packageDigest,
+            displayName: "Recovered", idempotencyKey: UUID().uuidString
+        )
+        let address = try XCTUnwrap(ActrInstanceAddress.instanceURL(actorId: instance.actorId))
+        let gate = NavigationGate()
+        defer { gate.release() }
+        var recoveryCalls = 0
+        let view = BrowserViewModel(
+            appRepository: AppRepository(database: DatabaseManager(path: ":memory:")),
+            serviceInstanceStore: GatedInstanceStore(store: store) {
+                recoveryCalls += 1
+                await gate.wait()
+            },
+            saveBrowserSession: { _, _ in }
+        )
+
+        try await ActrPackageCache.$rootOverrideForTesting.withValue(directory.appendingPathComponent("cache")) {
+            try await ActrPackageTrustStore.$supportDirectoryOverrideForTesting.withValue(directory) {
+                _ = try ActrPackageCache.installArchive(at: fixture.archive, digest: packageDigest)
+                view.navigateCurrentTab(to: address.absoluteString, fromAddressBar: true)
+                let tabId = try XCTUnwrap(view.currentTabId)
+                try await waitUntil { gate.waiting }
+                view.navigateCurrentTab(to: address.absoluteString, fromAddressBar: true)
+                gate.release()
+                try await waitUntil { view.currentTab?.unifiedScript == fixture.script }
+                XCTAssertEqual(view.currentTabId, tabId)
+                XCTAssertEqual(view.currentTab?.url, address)
+                XCTAssertEqual(recoveryCalls, 1)
+            }
+        }
+    }
+
+    @MainActor
     func testOfflineRestoredRealmKeepsItsSavedAddress() async throws {
         let preferences = try makePreferences()
         preferences.set([realmName], forKey: "actr.redeemedRealms")
@@ -1125,6 +1167,33 @@ final class RealmNavigationTests: XCTestCase {
         var link = try XCTUnwrap(URLComponents(url: instanceURL, resolvingAgainstBaseURL: false))
         link.queryItems = [URLQueryItem(name: "args", value: #"{"invite":"\#(invite)"}"#)]
         return try XCTUnwrap(link.url)
+    }
+}
+
+private struct GatedInstanceStore: ActrServiceInstanceProviding {
+    let store: MockActrServiceInstanceStore
+    let beforeRecovery: @MainActor @Sendable () async -> Void
+
+    func serviceCreate(
+        packagePath: String, packageDigest: String, displayName: String?, idempotencyKey: String
+    ) async throws -> ActrServiceHandle {
+        try await store.serviceCreate(
+            packagePath: packagePath, packageDigest: packageDigest,
+            displayName: displayName, idempotencyKey: idempotencyKey
+        )
+    }
+
+    func serviceRecover(actorId: String, expectedPackageDigest: String) async throws -> ActrServiceHandle {
+        await beforeRecovery()
+        return try await store.serviceRecover(actorId: actorId, expectedPackageDigest: expectedPackageDigest)
+    }
+
+    func resolveActorId(byAddressLabel label: String) -> String? {
+        store.resolveActorId(byAddressLabel: label)
+    }
+
+    func knownDigest(actorId: String) -> String? {
+        store.knownDigest(actorId: actorId)
     }
 }
 

@@ -149,7 +149,9 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     private var deferredRealmLinks: [UUID: ActrUriInfo] = [:]
 
     private var loadedRealmFronts: [UUID: LoadedRealmFront] = [:]
-    private var realmRefreshes: [UUID: (id: UUID, task: Task<Void, Never>, inviteCode: String?)] = [:]
+    private var realmRefreshes: [UUID: (
+        id: UUID, task: Task<Void, Never>, inviteCode: String?, localInstanceAddress: URL?
+    )] = [:]
 
     // MARK: - Instance Creation (15-B B6)
     // Confirm → serviceCreate → URI replace (replace, not push; history keeps only the
@@ -1022,6 +1024,9 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             return
         }
 
+        if let pendingAddress = realmRefreshes[currentTabId]?.localInstanceAddress,
+           ActrLinkInvite.strippingInviteArgs(from: trimmed) == pendingAddress.absoluteString { return }
+
         cancelRealmRefresh(currentTabId)
         cancelPackageDownload(for: currentTabId)
         localFrontApprovals.removeValue(forKey: currentTabId)
@@ -1579,11 +1584,14 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         // 04 §3: a local instance address opens the same instance — focus it
         // when already open, otherwise recover it through the instance store.
         if info.isLocal {
-            if let existing = tabs.first(where: { $0.actrOpenFailure == nil && $0.url?.absoluteString == linkAddress }) {
+            guard let address = URL(string: linkAddress) else { return }
+            if let existing = tabs.first(where: { tab in
+                tab.url == address && tab.actrOpenFailure == nil
+                    && (tab.bundleFingerprint != nil || realmRefreshes[tab.id]?.localInstanceAddress == address)
+            }) {
                 switchToTab(id: existing.id)
                 return
             }
-            guard let address = URL(string: linkAddress) else { return }
             let index = localInstanceTabIndex(tabIndex, opensInNewTab: opensInNewTab)
             restoreInstanceTab(address: address, title: realmDisplay, tabIndex: index)
             return
@@ -2127,7 +2135,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 }
             }
         }
-        realmRefreshes[replacingTabId] = (refreshId, task, invite?.code)
+        realmRefreshes[replacingTabId] = (refreshId, task, invite?.code, nil)
     }
 
     private func realmPublisher(for actorType: String) async throws -> PublisherProfileInfo {
@@ -3207,7 +3215,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 showActrOpenFailure(.init(error), at: index, address: address, title: title)
             }
         }
-        realmRefreshes[tabId] = (restoreId, task, nil)
+        realmRefreshes[tabId] = (restoreId, task, nil, address)
         persistBrowserPageSession()
     }
 
