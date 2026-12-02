@@ -29,12 +29,32 @@ void RCTHostCallFunction(id host, NSString *module, NSString *method, NSArray *a
 
 // MARK: - Capability Permission
 
+@interface RCT_EXTERN_MODULE(DocumentSelection, NSObject)
+RCT_EXTERN_METHOD(setAvailable:(NSString *)tabId active:(BOOL)active)
+@end
+
 @interface RCT_EXTERN_MODULE(RealmService, NSObject)
 
 RCT_EXTERN_METHOD(call:(NSString *)tabId
                   route:(NSString *)route
                   payloadBase64:(NSString *)payloadBase64
                   timeoutMs:(NSNumber *)timeoutMs
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(upload:(NSString *)tabId
+                  request:(NSDictionary *)request
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(listDiscoveryTabs:(NSString *)tabId
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(discover:(NSString *)tabId
+                  sourceTabId:(NSString *)sourceTabId
+                  sourceBindingId:(NSString *)sourceBindingId
+                  requestId:(NSNumber *)requestId
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
@@ -45,22 +65,8 @@ RCT_EXTERN_METHOD(subscribeServiceEvents:(NSString *)tabId
 
 RCT_EXTERN_METHOD(unsubscribeServiceEvents:(NSString *)tabId
                   subscriptionId:(NSString *)subscriptionId)
-RCT_EXTERN_METHOD(prepareAttachmentUpload:(NSString *)tabId
-                  request:(NSDictionary *)request
-                  resolver:(RCTPromiseResolveBlock)resolve
-                  rejecter:(RCTPromiseRejectBlock)reject)
-
-RCT_EXTERN_METHOD(sendAttachmentChunk:(NSString *)tabId
-                  request:(NSDictionary *)request
-                  resolver:(RCTPromiseResolveBlock)resolve
-                  rejecter:(RCTPromiseRejectBlock)reject)
-
-RCT_EXTERN_METHOD(unregisterStream:(NSString *)tabId
+RCT_EXTERN_METHOD(subscribeServiceStream:(NSString *)tabId
                   streamId:(NSString *)streamId
-                  resolver:(RCTPromiseResolveBlock)resolve
-                  rejecter:(RCTPromiseRejectBlock)reject)
-
-RCT_EXTERN_METHOD(attachmentUploadAvailable:(NSString *)tabId
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
@@ -69,6 +75,14 @@ RCT_EXTERN_METHOD(attachmentUploadAvailable:(NSString *)tabId
 @interface RCT_EXTERN_MODULE(CapabilityPermission, NSObject)
 
 RCT_EXTERN_METHOD(requestGrant:(NSString *)tabId capability:(NSString *)capability)
+
+@end
+
+@interface RCT_EXTERN_MODULE(TabTitle, NSObject)
+
+RCT_EXTERN_METHOD(setTitle:(NSString *)title
+                  tabId:(NSString *)tabId
+                  reloadKey:(NSNumber *)reloadKey)
 
 @end
 
@@ -83,6 +97,23 @@ RCT_EXTERN_METHOD(perform:(NSString *)tabId
 
 @end
 
+@interface RCT_EXTERN_MODULE(GuestMenu, NSObject)
+RCT_EXTERN_METHOD(show:(NSString *)tabId
+                  reloadKey:(NSNumber *)reloadKey
+                  contentJSON:(NSString *)contentJSON
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+@end
+
+@interface RCT_EXTERN_MODULE(GuestFileExport, NSObject)
+RCT_EXTERN_METHOD(save:(NSString *)tabId
+                  reloadKey:(NSNumber *)reloadKey
+                  name:(NSString *)name
+                  base64:(NSString *)base64
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+@end
+
 @interface RCT_EXTERN_MODULE(GuestFileImport, NSObject)
 
 RCT_EXTERN_METHOD(pick:(NSString *)tabId
@@ -90,6 +121,36 @@ RCT_EXTERN_METHOD(pick:(NSString *)tabId
                   source:(NSString *)source
                   accept:(NSArray *)accept
                   multiple:(BOOL)multiple
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(pickCached:(NSString *)tabId
+                  reloadKey:(NSNumber *)reloadKey
+                  source:(NSString *)source
+                  accept:(NSArray *)accept
+                  multiple:(BOOL)multiple
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(cachedAttachment:(NSString *)tabId
+                  reloadKey:(NSNumber *)reloadKey
+                  action:(NSString *)action
+                  fileId:(NSString *)fileId
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+@end
+
+@interface RCT_EXTERN_MODULE(GuestTTS, NSObject)
+
+RCT_EXTERN_METHOD(speak:(NSString *)sessionId
+                  text:(NSString *)text
+                  locale:(NSString *)locale
+                  voice:(NSString *)voice
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(stop:(NSString *)sessionId
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 

@@ -43,13 +43,24 @@ These checks do not read Realm private keys or require signing certificates.
 Runtime bundles can be generated independently with
 `npm run bundle:macos:system`.
 
-To enable the local Guest `Supramark` component, point
-`ACTRIUM_SUPRAMARK_DIR` to a Supramark checkout with its workspace dependencies
-and macOS parser dylib prepared. Use `react-native-svg` 15.15.3 in that checkout;
-its example's 15.12.1 pin fails to compile with macOS Fabric.
+The macOS renderer includes the Guest `Supramark` component. The bundled
+JavaScript uses the `@goaskaway` npm packages, and CocoaPods links the macOS
+parser dylib and native selection metrics shipped in those packages. Guest SVG
+and Supramark share the runtime's pinned `react-native-svg` dependency.
+Mermaid, D2, and PlantUML use their published macOS native adapters. Guest PlantUML supports
+plain participant and class declarations, relationships, and message labels
+(for example, `Alice -> Bob: Hello`). Other PlantUML syntax is shown as
+source because the native engine can access host files during rendering. The renderer bundle includes the adapters' license
+texts and notices.
+
+Guest diagram images are filtered before display. Closed diagram fences render
+as soon as they arrive. For a final message with an unclosed fence, pass
+`sourceState="complete"` to the Guest `Supramark` component.
+
+From the repository root, install the runtime packages before installing Pods.
 
 ```sh
-export ACTRIUM_SUPRAMARK_DIR=/path/to/supramark
+pnpm --filter @actrium/runtime install --frozen-lockfile
 (cd macos && pod install)
 npm run verify:macos
 ```

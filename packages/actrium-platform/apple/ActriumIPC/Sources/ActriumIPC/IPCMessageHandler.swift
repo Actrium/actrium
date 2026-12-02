@@ -28,7 +28,7 @@ public final class IPCConnection {
     public var onDisconnected: (() -> Void)?
     public var onRendererReady: ((String, Int32) -> Void)?
     public var onTabSurfaceUpdated: ((String, UInt32) -> Void)?
-    public var onTabTitleChanged: ((String, String) -> Void)?
+    public var onTabTitleChanged: ((String, String, Int) -> Void)?
     public var onTabNavigationRequest: ((String, String, Bool) -> Void)?
     public var onTabConsoleLog: ((String, String, String, String) -> Void)?
     public var onTabCrash: ((String, String) -> Void)?
@@ -48,10 +48,14 @@ public final class IPCConnection {
     /// Creates the Broker side of a connection over an already-connected Unix
     /// socket. This is used when the Renderer inherits the peer descriptor at
     /// launch, avoiding any filesystem IPC path.
-    public init(tabId: String, connectedSocket: Int32) {
+    public convenience init(tabId: String, connectedSocket: Int32) {
+        self.init(tabId: tabId, connectedSocket: connectedSocket, writeTimeout: IPCServer.frameWriteTimeout)
+    }
+
+    init(tabId: String, connectedSocket: Int32, writeTimeout: DispatchTimeInterval) {
         self.tabId = tabId
         self.filesystemSocketPath = nil
-        self.server = IPCServer(connectedSocket: connectedSocket)
+        self.server = IPCServer(connectedSocket: connectedSocket, writeTimeout: writeTimeout)
 
         configureServerCallbacks()
     }
@@ -153,12 +157,15 @@ public final class IPCConnection {
     }
 
     /// Update a specific Tab viewport in a multiplexed Renderer process.
+    /// `completion` receives the asynchronous write outcome, so a caller can
+    /// re-send the newest size when an accepted frame times out unwritten.
     public func updateViewport(
         tabId: String,
         width: Double,
         height: Double,
         requestId: UInt32,
-        isOverviewMode: Bool
+        isOverviewMode: Bool,
+        completion: (@Sendable (Error?) -> Void)? = nil
     ) throws {
         var msg = Actrium_Ipc_IPCMessage()
         msg.updateViewport = Actrium_Ipc_UpdateViewportRequest()
@@ -168,7 +175,7 @@ public final class IPCConnection {
         msg.updateViewport.requestID = requestId
         msg.updateViewport.isOverviewMode = isOverviewMode
 
-        try sendOneWay(msg)
+        try sendOneWay(msg, policy: .hostUpdate(.viewport(tabId)), completion: completion)
     }
 
     /// Send input event
@@ -176,7 +183,8 @@ public final class IPCConnection {
         var msg = Actrium_Ipc_IPCMessage()
         msg.inputEvent = event
 
-        try sendOneWay(msg)
+        let policy: IPCWritePolicy = event.type == .mouseMove ? .hostUpdate(.mouseMove(event.tabID)) : .required
+        try sendOneWay(msg, policy: policy)
     }
 
     public func sendHostEvent(name: String, userInfoJSON: String, tabId: String) throws {
@@ -185,6 +193,63 @@ public final class IPCConnection {
         message.hostEvent.userInfoJson = userInfoJSON
         message.hostEvent.tabID = tabId
         try sendOneWay(message)
+    }
+
+    func enqueueHostStreamEvent(
+        name: String, tabId: String, retainedBytes: Int, terminal: Bool = false,
+        encode: @escaping @Sendable () throws -> String,
+        expectedConnection: UUID? = nil, deadline: DispatchTime? = nil,
+        pending: IPCPendingStreamWrite? = nil,
+        completion: @escaping @Sendable (Error?) -> Void = { _ in }
+    ) throws {
+        guard retainedBytes >= 0, retainedBytes < IPCFrameLimits.maxFrameBytes else { throw IPCError.frameTooLarge }
+        let bytes = retainedBytes + name.utf8.count + tabId.utf8.count + 64
+        let isCancelled: (@Sendable () -> Bool)?
+        if let pending {
+            isCancelled = { !pending.isWaiting }
+        } else {
+            isCancelled = nil
+        }
+        try server.enqueueSend(bytes: bytes, policy: terminal ? .terminal : .stream, {
+            guard pending?.isWaiting != false else { return nil }
+            var message = Actrium_Ipc_IPCMessage()
+            message.hostEvent.name = name
+            message.hostEvent.userInfoJson = try encode()
+            message.hostEvent.tabID = tabId
+            return try message.serializedData()
+        }, beginSend: {
+            guard let pending, let deadline else { return true }
+            return pending.begin(before: deadline)
+        }, deadline: deadline, expectedConnection: expectedConnection,
+           isCancelled: isCancelled, completion: completion)
+    }
+
+    /// Sends a stream frame within one deadline that covers admission, encoding, and writing.
+    public func sendHostStreamEvent(
+        name: String, tabId: String, retainedBytes: Int, terminal: Bool = false,
+        encode: @escaping @Sendable () throws -> String
+    ) async throws {
+        let deadline = server.streamWriteDeadline()
+        let connection = try server.connectionIdentity()
+        while true {
+            try Task.checkCancellation()
+            guard .now() < deadline else { throw IPCError.writeTimedOut }
+            let pending = IPCPendingStreamWrite()
+            do {
+                try await pending.wait(until: deadline) { completion in
+                    try enqueueHostStreamEvent(
+                        name: name, tabId: tabId, retainedBytes: retainedBytes, terminal: terminal, encode: encode,
+                        expectedConnection: connection, deadline: deadline, pending: pending, completion: completion
+                    )
+                }
+                return
+            } catch IPCError.sendQueueFull {
+                let now = DispatchTime.now()
+                guard now < deadline else { throw IPCError.writeTimedOut }
+                let remaining = deadline.uptimeNanoseconds - now.uptimeNanoseconds
+                try await Task.sleep(nanoseconds: min(25_000_000, remaining))
+            }
+        }
     }
 
     /// Execute JavaScript
@@ -288,26 +353,36 @@ public final class IPCConnection {
         msg.id = requestId
 
         return try await withCheckedThrowingContinuation { continuation in
+            let deadline = DispatchTime.now() + .seconds(10)
             pendingRequests[requestId] = continuation
+            DispatchQueue.main.asyncAfter(deadline: deadline) { [weak self] in
+                self?.pendingRequests.removeValue(forKey: requestId)?.resume(throwing: IPCError.timeout)
+            }
 
             do {
                 let data = try msg.serializedData()
-                try server.send(data)
+                guard data.count < IPCFrameLimits.maxFrameBytes else { throw IPCError.frameTooLarge }
+                try server.enqueueSend(
+                    bytes: data.count + MemoryLayout<UInt32>.size, policy: .controlRequest,
+                    { data }, beginSend: { .now() < deadline }
+                ) { [weak self] error in
+                    guard let error else { return }
+                    DispatchQueue.main.async { [weak self] in
+                        self?.pendingRequests.removeValue(forKey: requestId)?.resume(throwing: error)
+                    }
+                }
             } catch {
-                pendingRequests.removeValue(forKey: requestId)
-                continuation.resume(throwing: error)
-            }
-
-            // Timeout, replies, and stop all remove requests on the main actor.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
-                self?.pendingRequests.removeValue(forKey: requestId)?.resume(throwing: IPCError.timeout)
+                pendingRequests.removeValue(forKey: requestId)?.resume(throwing: error)
             }
         }
     }
 
-    private func sendOneWay(_ message: Actrium_Ipc_IPCMessage) throws {
+    private func sendOneWay(
+        _ message: Actrium_Ipc_IPCMessage, policy: IPCWritePolicy = .required,
+        completion: (@Sendable (Error?) -> Void)? = nil
+    ) throws {
         let data = try message.serializedData()
-        try server.send(data)
+        try server.send(data, policy: policy, completion: completion)
     }
 
     private func handleMessage(_ data: Data) {
@@ -335,7 +410,7 @@ public final class IPCConnection {
 
             case .titleChanged(let title):
                 onTitleChanged?(title.title)
-                onTabTitleChanged?(title.tabID, title.title)
+                onTabTitleChanged?(title.tabID, title.title, Int(title.reloadKey))
 
             case .navigationRequest(let nav):
                 onNavigationRequest?(nav.url, nav.newTab)
@@ -389,6 +464,7 @@ public final class IPCHelperConnection {
     public var onTabGetSurfaceID: ((String, @escaping (UInt32) -> Void) -> Void)?
     public var onDestroyTab: ((String) -> Void)?
     public var onGetAccessibilityTree: ((String, @escaping (Actrium_Ipc_AccessibilityTree) -> Void) -> Void)?
+    public var onAccessibilitySnapshotRefresh: (() -> Void)?
     public var onAccessibilityAction: ((Actrium_Ipc_AccessibilityActionRequest, @escaping (Bool, String?) -> Void) -> Void)?
     public var onHostEvent: ((String, String, String) -> Void)?
 
@@ -415,6 +491,10 @@ public final class IPCHelperConnection {
 
         client.onDisconnected = { [weak self] in
             self?.onDisconnected?()
+        }
+
+        client.onAccessibilityRefresh = { [weak self] in
+            self?.onAccessibilitySnapshotRefresh?()
         }
     }
 
@@ -460,11 +540,16 @@ public final class IPCHelperConnection {
     }
 
     /// Send title changed notification
-    nonisolated public func sendTitleChanged(_ title: String, tabId: String = "") throws {
+    nonisolated public func sendTitleChanged(
+        _ title: String,
+        tabId: String = "",
+        reloadKey: Int = 0
+    ) throws {
         var msg = Actrium_Ipc_IPCMessage()
         msg.titleChanged = Actrium_Ipc_TitleChanged()
         msg.titleChanged.title = title
         msg.titleChanged.tabID = tabId
+        msg.titleChanged.reloadKey = Int32(reloadKey)
 
         try send(msg)
     }
@@ -480,7 +565,8 @@ public final class IPCHelperConnection {
         try send(msg)
     }
 
-    /// Send console log
+    /// Send console log. Diagnostic only: dropped when the send queue is
+    /// full rather than ever retiring the connection.
     nonisolated public func sendConsoleLog(level: String, message: String, source: String, tabId: String = "") throws {
         var msg = Actrium_Ipc_IPCMessage()
         msg.consoleLog = Actrium_Ipc_ConsoleLog()
@@ -489,17 +575,33 @@ public final class IPCHelperConnection {
         msg.consoleLog.source = source
         msg.consoleLog.tabID = tabId
 
-        try send(msg)
+        try send(msg, policy: .diagnostic)
     }
 
     /// Forward an allow-listed business action to the Browser Broker.
     nonisolated public func sendHostEvent(name: String, userInfoJSON: String, tabId: String = "") throws {
+        try send(Self.hostEvent(name: name, json: userInfoJSON, tabId: tabId))
+    }
+
+    nonisolated func enqueueHostEvent(
+        name: String, tabId: String, retainedBytes: Int,
+        prepareJSON: @escaping @Sendable () throws -> String?,
+        beginSend: @escaping @Sendable () -> Bool,
+        completion: @escaping @Sendable (Error?) -> Void
+    ) throws {
+        try client.enqueueSend(bytes: retainedBytes + tabId.utf8.count, policy: .request, {
+            guard let json = try prepareJSON() else { return nil }
+            return try Self.hostEvent(name: name, json: json, tabId: tabId).serializedData()
+        }, beginSend: beginSend, completion: completion)
+    }
+
+    private nonisolated static func hostEvent(name: String, json: String, tabId: String) -> Actrium_Ipc_IPCMessage {
         var msg = Actrium_Ipc_IPCMessage()
         msg.hostEvent = Actrium_Ipc_HostEvent()
         msg.hostEvent.name = name
-        msg.hostEvent.userInfoJson = userInfoJSON
+        msg.hostEvent.userInfoJson = json
         msg.hostEvent.tabID = tabId
-        try send(msg)
+        return msg
     }
 
     /// Send crash report
@@ -528,17 +630,24 @@ public final class IPCHelperConnection {
         try send(msg)
     }
 
-    nonisolated public func sendAccessibilityTree(_ tree: Actrium_Ipc_AccessibilityTree) throws {
+    nonisolated public func sendAccessibilityTree(
+        _ tree: Actrium_Ipc_AccessibilityTree, delivery: AccessibilitySnapshotDelivery? = nil
+    ) throws {
         var msg = Actrium_Ipc_IPCMessage()
         msg.accessibilityTree = tree
-        try send(msg)
+        try send(msg, policy: .accessibilitySnapshot(tree.tabID, delivery))
     }
 
     // MARK: - Private
 
-    nonisolated private func send(_ message: Actrium_Ipc_IPCMessage) throws {
+    nonisolated private func send(_ message: Actrium_Ipc_IPCMessage, policy: IPCWritePolicy = .required) throws {
         let data = try message.serializedData()
-        try client.send(data)
+        guard data.count < IPCFrameLimits.maxFrameBytes else { throw IPCError.frameTooLarge }
+        try client.enqueueSend(bytes: data.count + MemoryLayout<UInt32>.size, policy: policy, { data }) { error in
+            if let error, case IPCError.writeFailed = error {
+                NSLog("IPCHelperConnection: Failed to send a frame: %@", error.localizedDescription)
+            }
+        }
     }
 
     nonisolated private func sendResponse(requestId: UInt32, _ message: Actrium_Ipc_IPCMessage) throws {

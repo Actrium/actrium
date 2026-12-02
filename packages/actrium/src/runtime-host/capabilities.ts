@@ -41,11 +41,11 @@ export const FRONT_CAPABILITY_SPECS = {
     hostModule: 'host:service',
     hostMethod: 'on',
   },
-  'service.attachmentUpload': {
-    module: 'service',
-    hostModule: 'host:service',
-    hostMethod: 'uploadAttachment',
-  },
+  'host:service-stream.send': { module: 'host:service-stream', hostModule: 'host:service-stream', hostMethod: 'send' },
+  'host:service-stream.closeUpload': { module: 'host:service-stream', hostModule: 'host:service-stream', hostMethod: 'closeUpload' },
+  'host:service-stream.register': { module: 'host:service-stream', hostModule: 'host:service-stream', hostMethod: 'register' },
+  'host:service-stream.unregister': { module: 'host:service-stream', hostModule: 'host:service-stream', hostMethod: 'unregister' },
+  'host:service-stream.onChunk': { module: 'host:service-stream', hostModule: 'host:service-stream', hostMethod: 'onChunk' },
   'host:assets.read': {
     module: 'host:assets',
     hostModule: 'host:assets',
@@ -55,6 +55,11 @@ export const FRONT_CAPABILITY_SPECS = {
     module: 'host:clipboard',
     hostModule: 'host:clipboard',
     hostMethod: 'writeText',
+  },
+  'host:tab.setTitle': {
+    module: 'host:tab',
+    hostModule: 'host:tab',
+    hostMethod: 'setTitle',
   },
   'host:local-storage.getItem': {
     module: 'host:local-storage',
@@ -70,6 +75,11 @@ export const FRONT_CAPABILITY_SPECS = {
     module: 'host:local-storage',
     hostModule: 'host:local-storage',
     hostMethod: 'removeItem',
+  },
+  'host:local-storage.replaceItems': {
+    module: 'host:local-storage',
+    hostModule: 'host:local-storage',
+    hostMethod: 'replaceItems',
   },
   'host:notifications.show': {
     module: 'host:notifications',
@@ -98,6 +108,8 @@ export const FRONT_CAPABILITY_SPECS = {
   },
   'host:speech.stop': { module: 'host:speech', hostModule: 'host:speech', hostMethod: 'stop' },
   'host:speech.onStateChange': { module: 'host:speech', hostModule: 'host:speech', hostMethod: 'onStateChange' },
+  'host:tts.speak': { module: 'host:tts', hostModule: 'host:tts', hostMethod: 'speak' },
+  'host:tts.stop': { module: 'host:tts', hostModule: 'host:tts', hostMethod: 'stop' },
   'host:location.getCurrentPosition': {
     module: 'host:location',
     hostModule: 'host:location',
@@ -117,6 +129,12 @@ export const FRONT_CAPABILITY_SPECS = {
     module: 'host:file-import',
     hostModule: 'host:file-import',
     hostMethod: 'pick',
+  },
+  'host:file-import.openPreview': {
+    module: 'host:file-import', hostModule: 'host:file-import', hostMethod: 'openPreview',
+  },
+  'host:file-import.release': {
+    module: 'host:file-import', hostModule: 'host:file-import', hostMethod: 'release',
   },
   'host:file-export.save': {
     module: 'host:file-export',
@@ -194,15 +212,6 @@ function buildCapabilitiesByModule(): Record<
 
 export const CAPABILITIES_BY_MODULE = buildCapabilitiesByModule();
 
-/**
- * Capabilities that must be declared by their exact name. Module shorthands
- * such as `service` or `host:service` keep covering the pre-existing methods
- * but must not silently opt a package into these.
- */
-const EXPLICIT_ONLY_CAPABILITIES: ReadonlySet<FrontCapability> = new Set([
-  'service.attachmentUpload',
-]);
-
 const CONTRACT_MODULE_TO_CAPABILITY_MODULE = new Map<
   string,
   FrontCapabilityModule
@@ -243,9 +252,7 @@ export function expandCapabilityName(name: string): FrontCapability[] {
   }
 
   if (hasOwn(CAPABILITIES_BY_MODULE, aliased)) {
-    return CAPABILITIES_BY_MODULE[aliased as FrontCapabilityModule].filter(
-      (capability) => !EXPLICIT_ONLY_CAPABILITIES.has(capability)
-    );
+    return [...CAPABILITIES_BY_MODULE[aliased as FrontCapabilityModule]];
   }
 
   const capability = CONTRACT_CAPABILITY_TO_CAPABILITY.get(aliased);
@@ -255,9 +262,7 @@ export function expandCapabilityName(name: string): FrontCapability[] {
 
   const module = CONTRACT_MODULE_TO_CAPABILITY_MODULE.get(aliased);
   if (module) {
-    return CAPABILITIES_BY_MODULE[module].filter(
-      (capability) => !EXPLICIT_ONLY_CAPABILITIES.has(capability)
-    );
+    return [...CAPABILITIES_BY_MODULE[module]];
   }
 
   return [];

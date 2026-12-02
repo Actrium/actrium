@@ -31,7 +31,20 @@ const service = contract.hostModules['host:service'];
 const call = service.call as unknown as InputSchema;
 const tell = service.tell as unknown as InputSchema;
 const on = service.on as unknown as EventSchema;
-const uploadAttachment = service.uploadAttachment as unknown as InputSchema;
+
+const cachedFileId = '824be89f-48d0-451e-b016-ef133fde55c2';
+
+test('cached picks return opaque metadata with the original bytes withheld', () => {
+  const pick = descriptor('host:file-import', 'pick').schema!;
+  expect(pick.parseInput?.({ cache: true })).toMatchObject({ cache: true });
+  expect(pick.parseOutput?.({ files: [{ fileId: cachedFileId, name: 'original.png', size: 10 }] }))
+    .toEqual({ files: [{ fileId: cachedFileId, name: 'original.png', size: 10 }] });
+  const image = { fileId: cachedFileId, name: 'original.png', size: 10, canPreview: true };
+  expect(pick.parseOutput?.({ files: [image] })).toEqual({ files: [image] });
+  expect(() => pick.parseOutput?.({ files: [{ ...image, canPreview: 'yes' }] })).toThrow();
+  expect(() => pick.parseOutput?.({ files: [{ fileId: cachedFileId, name: 'override.png', base64: 'AAEC', size: 10 }] })).toThrow();
+  expect(() => pick.parseOutput?.({ files: [{ fileId: 'file:///private/image.png', name: 'image.png', size: 10 }] })).toThrow();
+});
 
 describe('host:service contract', () => {
   test('call accepts a valid request and keeps the route opaque', () => {
@@ -149,47 +162,46 @@ describe('host:service contract', () => {
     });
     expect(() => on.schema?.parseEvent?.({ event: '', payloadBase64: '' })).toThrow();
   });
+});
 
-  test('uploadAttachment accepts a valid request and defaults the type', () => {
-    expect(
-      uploadAttachment.schema?.parseInput?.({
-        filename: 'report.pdf',
-        base64: 'AAEC',
-      })
-    ).toEqual({ filename: 'report.pdf', base64: 'AAEC', type: 'document', id: undefined });
-    expect(
-      uploadAttachment.schema?.parseInput?.({
-        filename: 'photo.png',
-        base64: 'AAEC',
-        type: 'image',
-        id: 'fixed-id',
-      })
-    ).toEqual({ filename: 'photo.png', base64: 'AAEC', type: 'image', id: 'fixed-id' });
+describe('host:tab.setTitle contract', () => {
+  const parse = descriptor('host:tab', 'setTitle').schema?.parseInput;
+
+  test('accepts a valid title', () => {
+    expect(parse?.({ title: 'Inbox' })).toEqual({ title: 'Inbox' });
   });
 
-  test('uploadAttachment rejects invalid input', () => {
-    const reject = (input: unknown) =>
-      expect(() => uploadAttachment.schema?.parseInput?.(input)).toThrow();
-    reject({ base64: 'AAEC' }); // missing filename
-    reject({ filename: '', base64: 'AAEC' });
-    reject({ filename: 'a.txt', base64: 'AAE' }); // unpadded base64
-    reject({ filename: 'a.txt', base64: '!!!' });
-    reject({ filename: 'a.txt', base64: 'AAEC', type: 'archive' });
-    reject({ filename: 'a.txt', base64: 'AAEC', id: '' });
-    reject({ filename: 'a.txt', base64: 'AAEC', id: 1 });
-    // 7 MiB + 1 byte, base64-encoded.
-    const oversized = Buffer.alloc(7 * 1024 * 1024 + 1).toString('base64');
-    reject({ filename: 'big.bin', base64: oversized });
+  test('enforces the UTF-8 byte limit on the ASCII boundary', () => {
+    expect(parse?.({ title: 'a'.repeat(256) })).toEqual({ title: 'a'.repeat(256) });
+    expect(() => parse?.({ title: 'a'.repeat(257) })).toThrow();
   });
 
-  test('uploadAttachment validates the output attachment id', () => {
-    expect(uploadAttachment.schema?.parseOutput?.({ attachmentId: 'a-1' })).toEqual({
-      attachmentId: 'a-1',
+  test('counts multibyte characters as UTF-8 bytes, not characters', () => {
+    const twoByteCharacter = String.fromCharCode(0xfc);
+    const fourByteCharacter = String.fromCodePoint(0x1f642);
+    // The two-byte character makes 128 chars = 256 bytes and 129 = 258 bytes.
+    expect(parse?.({ title: twoByteCharacter.repeat(128) })).toEqual({
+      title: twoByteCharacter.repeat(128),
     });
-    expect(() => uploadAttachment.schema?.parseOutput?.({})).toThrow();
-    expect(() =>
-      uploadAttachment.schema?.parseOutput?.({ attachmentId: 1 })
-    ).toThrow();
+    expect(() => parse?.({ title: twoByteCharacter.repeat(129) })).toThrow();
+    // Mixed boundary: 254 ASCII bytes + one 2-byte char = 256 bytes exactly.
+    expect(parse?.({ title: `${'a'.repeat(254)}${twoByteCharacter}` })).toEqual({
+      title: `${'a'.repeat(254)}${twoByteCharacter}`,
+    });
+    expect(() => parse?.({ title: `${'a'.repeat(255)}${twoByteCharacter}` })).toThrow();
+    // The emoji is a surrogate pair in UTF-16 and four bytes in UTF-8.
+    expect(parse?.({ title: fourByteCharacter.repeat(64) })).toEqual({
+      title: fourByteCharacter.repeat(64),
+    });
+    expect(() => parse?.({ title: fourByteCharacter.repeat(65) })).toThrow();
+  });
+
+  test('rejects a missing or non-string title', () => {
+    expect(() => parse?.({})).toThrow();
+    expect(() => parse?.({ title: 1 })).toThrow();
+    // Empty strings stay allowed (matching clipboard.writeText): the shell
+    // renders its own fallback for a blank title.
+    expect(parse?.({ title: '' })).toEqual({ title: '' });
   });
 });
 
@@ -348,4 +360,34 @@ describe('placeholder host module contracts', () => {
       ).toThrow();
     }
   });
+
+  test('rejects a truncated file picker thumbnail', () => {
+    const parse = descriptor('host:file-import', 'pick').schema?.parseOutput;
+    const file = { name: 'photo.jpg', base64: 'AAEC', thumbnailBase64: '/9j/4AAQSkZJRg==' };
+    expect(() => parse?.({ files: [file] })).toThrow('JPEG thumbnail');
+  });
+});
+
+test('Service DataStream validates the stream ID and preserves the full sequence', () => {
+  const streams = contract.hostModules['host:service-stream'];
+  expect(streams.register.schema?.parseInput?.({ streamId: 'reply-abc_123' }))
+    .toEqual({ streamId: 'reply-abc_123' });
+  expect(() => streams.unregister.schema?.parseInput?.({ streamId: 'bad stream' })).toThrow();
+  const chunk = { streamId: 'reply-abc_123', sequence: '18446744073709551615', payloadBase64: 'AAEC' };
+  expect(streams.onChunk.schema?.parseEvent?.(chunk)).toEqual(chunk);
+  expect(() => streams.onChunk.schema?.parseEvent?.({ ...chunk, sequence: '18446744073709551616' }))
+    .toThrow();
+});
+
+test('upload send accepts a whole file and rejects the old per-chunk call', () => {
+  const parse = contract.hostModules['host:service-stream'].send.schema?.parseInput;
+  const input = {
+    uploadId: '12345678-1234-1234-1234-123456789abc',
+    streamId: 'server-stream',
+    chunkSize: 16384,
+    payloadBase64: 'AAEC',
+  };
+  expect(parse?.(input)).toEqual(input);
+  expect(() => parse?.({ streamId: input.streamId, sequence: '1', payloadBase64: 'AAEC' })).toThrow();
+  expect(() => parse?.({ ...input, chunkSize: 65536 })).toThrow();
 });

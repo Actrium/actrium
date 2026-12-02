@@ -17,6 +17,134 @@ struct IMECommandPayload: Codable {
     var command: String
 }
 
+// MARK: - RN TextInput marked-text event gate
+
+/// Restores iOS-style IME composition semantics to RN macOS's Fabric
+/// `RCTTextInputComponentView`:
+///
+/// 1. `textInputDidChange` (the native origin of JS `onChangeText`) is
+///    suppressed while the component is composing. RN macOS emits the event
+///    for the FIRST marked-text update, polluting the JS controlled state
+///    with the first composition letter (pinyin "nihao" → state stuck at
+///    "n"). iOS emits no change events during composition. The mirror feeds
+///    marked text via `applyMarkedText`, so composition membership is tracked
+///    explicitly in `rnComposingComponents` rather than read back from
+///    `markedRange` — the delegate callback fires while `setMarkedText:` is
+///    still in flight, before the marked range (or even the backing view
+///    resolution) is reliable.
+/// 2. The commit path (`applyInsertText`, detected by marked text being
+///    present on the editor right before the insert) clears RN's
+///    `_ignoreNextTextInputCall` latch and re-drives the event explicitly.
+///    Plain-text inserts never see pre-insert marked text, so ordinary
+///    characters emit exactly one `onChange` from RN's own callback.
+private var rnMarkedTextGateInstalled = false
+
+/// Components with an in-flight IME composition, fed by `applyMarkedText`
+/// and consumed by `applyInsertText`. Each entry records the editor the
+/// component was composing in: a stale entry (recycled Fabric input, ended
+/// field-editor session) never matches the component's current editor, so a
+/// recycled `RCTTextInputComponentView` cannot carry composition state into
+/// a new editor. Weak keys and values: a forgotten entry must not keep a
+/// dead component or editor alive. The table is global to match the
+/// swizzled method; window ownership is enforced by the prune paths.
+private let rnComposingComponents = NSMapTable<AnyObject, AnyObject>.weakToWeakObjects()
+
+private func installRNMarkedTextGate() {
+    guard !rnMarkedTextGateInstalled,
+          let cls = NSClassFromString("RCTTextInputComponentView")
+    else { return }
+    rnMarkedTextGateInstalled = true
+
+    // method_setImplementation + direct old-IMP calls: an exchange-based
+    // swizzle recursed here because Swift statically dispatched the
+    // "original" call back into the probe, overflowing the stack.
+    let changeSel = NSSelectorFromString("textInputDidChange")
+    guard let method = class_getInstanceMethod(cls, changeSel) else { return }
+    typealias ChangeIMP = @convention(c) (AnyObject, Selector) -> Void
+    let oldIMP = method_getImplementation(method)
+    let block: @convention(block) (AnyObject) -> Void = { obj in
+        if let composingEditor = rnComposingComponents.object(forKey: obj) {
+            // Suppress only while the component still edits through the same
+            // editor the composition started in. A recycled Fabric input
+            // re-mounted with a new editor must not inherit the stale entry.
+            if let backing = (try? obj.value(forKey: "backedTextInputView")) as? NSView,
+               rnEditorTextView(under: backing) === composingEditor {
+                return
+            }
+            rnComposingComponents.removeObject(forKey: obj)
+        }
+        unsafeBitCast(oldIMP, to: ChangeIMP.self)(obj, changeSel)
+    }
+    method_setImplementation(method, imp_implementationWithBlock(block))
+}
+
+/// The Fabric `RCTTextInputComponentView` owning `resolved` — the text view
+/// the renderer resolved as first responder. For a single-line input that
+/// view is AppKit's shared field editor; its `delegate` is the owning
+/// `RCTUITextField`, which exposes `textInputDelegate`. Returns nil unless
+/// the delegate really is the expected Fabric component, so RN internals are
+/// only touched through the documented key paths.
+private func rnComponentView(for resolved: NSView?) -> NSObject? {
+    guard let resolved else { return nil }
+    let backing: NSView
+    if let editor = resolved as? NSTextView,
+       let field = editor.delegate as? NSTextField {
+        backing = field
+    } else {
+        backing = resolved
+    }
+    guard let component = (try? backing.value(forKey: "textInputDelegate")) as? NSObject,
+          let cls = NSClassFromString("RCTTextInputComponentView"),
+          component.isKind(of: cls)
+    else { return nil }
+    return component
+}
+
+/// The text view a component edits through: the field's active field editor
+/// for a single-line input, otherwise the NSTextView inside the backing
+/// view hierarchy.
+private func rnEditorTextView(under view: NSView) -> NSTextView? {
+    if let field = view as? NSTextField {
+        return field.currentEditor() as? NSTextView
+    }
+    if let textView = view as? NSTextView { return textView }
+    var queue = view.subviews
+    while !queue.isEmpty {
+        let sub = queue.removeFirst()
+        if let textView = sub as? NSTextView { return textView }
+        queue.append(contentsOf: sub.subviews)
+    }
+    return nil
+}
+
+/// Drop composition state owned by `window` for every component whose
+/// editor is not `activeEditor`. Editing ends or focus moves while a
+/// composition is in flight (blur, click into another input) never reaches
+/// the commit path, so without this the abandoned component would stay in
+/// the gate's composing set and have ALL of its later change events
+/// suppressed. A nil `activeEditor` drops every entry owned by the window
+/// (e.g. a single-line blur with no replacement editor — `currentEditor()`
+/// is nil for the old field, and `nil !== nil` would otherwise retain it).
+/// Entries owned by OTHER windows are left untouched: a shared renderer
+/// process serves several tabs, and a first-responder change in one tab
+/// must not evict a live composition in another.
+private func rnPruneComposingComponents(activeEditor: NSTextView?, inWindow window: NSWindow?) {
+    guard let keys = rnComposingComponents.keyEnumerator().allObjects as? [AnyObject] else { return }
+    for component in keys {
+        guard let backing = (try? component.value(forKey: "backedTextInputView")) as? NSView else {
+            rnComposingComponents.removeObject(forKey: component)
+            continue
+        }
+        guard backing.window === window else { continue }
+        // Keep an entry only for a non-nil active editor that is still the
+        // editor the composition was recorded on: a single-line blur leaves
+        // currentEditor() nil, and `nil !== nil` would otherwise retain it.
+        if activeEditor == nil || rnComposingComponents.object(forKey: component) !== activeEditor {
+            rnComposingComponents.removeObject(forKey: component)
+        }
+    }
+}
+
 /// Notification posted on the renderer's main queue after any
 /// `NSWindow.makeFirstResponder(_:)` call, carrying the window.
 let ActriumFirstResponderDidChangeNotification = Notification.Name(
@@ -77,6 +205,7 @@ final class RendererProcessController {
     nonisolated static let fingerprintArgument = "--fingerprint"
     nonisolated static let ipcStdinArgument = "--ipc-stdin"
     nonisolated static let hostPidArgument = "--host-pid"
+    nonisolated static let attachmentCacheArgument = "--attachment-cache-directory"
 
     nonisolated static var isRendererProcess: Bool {
         ProcessInfo.processInfo.arguments.contains(rendererIdArgument)
@@ -112,6 +241,22 @@ final class RendererProcessController {
     }
 
     @discardableResult
+    nonisolated static func sendTitleChanged(_ title: String, tabId: String, reloadKey: Int) -> Bool {
+        guard isRendererProcess else { return false }
+        // React Native may call from its module queue. Only immutable values
+        // cross to the renderer's main-actor lifecycle and callback state.
+        DispatchQueue.main.async {
+            guard let controller = RendererProcessLifetime.shared.controller else { return }
+            do {
+                try controller.connection.sendTitleChanged(title, tabId: tabId, reloadKey: reloadKey)
+            } catch {
+                NSLog("ActriumRenderer title change failed: %@", error.localizedDescription)
+            }
+        }
+        return true
+    }
+
+    @discardableResult
     nonisolated static func sendConsoleLog(level: String, source: String, message: String) -> Bool {
         guard isRendererProcess else { return false }
         DispatchQueue.main.async {
@@ -133,6 +278,7 @@ final class RendererProcessController {
         let rendererId: String
         let fingerprint: String
         let hostPid: Int32
+        let attachmentDirectory: URL?
 
         static func parse(_ values: [String]) -> Arguments? {
             func value(after key: String) -> String? {
@@ -151,10 +297,13 @@ final class RendererProcessController {
                 return nil
             }
 
+            let attachmentPath = value(after: attachmentCacheArgument)
+            guard attachmentPath?.hasPrefix("/") != false else { return nil }
             return Arguments(
                 rendererId: rendererId,
                 fingerprint: fingerprint,
-                hostPid: hostPid
+                hostPid: hostPid,
+                attachmentDirectory: attachmentPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
             )
         }
     }
@@ -162,6 +311,7 @@ final class RendererProcessController {
     private let arguments: Arguments
     private let connection: IPCHelperConnection
     private var serviceCalls: [UUID: (RealmServiceReply) -> Void] = [:]
+    private lazy var realmDiscovery = RealmDiscoveryClient(connection: connection)
     private lazy var localStorage = GuestLocalStorageClient(connection: connection)
 
     static func callLocalStorage(
@@ -180,10 +330,43 @@ final class RendererProcessController {
     private var serviceEventTabs: [UUID: String] = [:]
     private var cancelledServiceEventSubscriptions: Set<UUID> = []
     private var fileImports: [String: (id: UUID, reloadKey: Int, reply: (GuestFileImportReply) -> Void)] = [:]
-    private var attachmentPrepareReplies: [UUID: (tabId: String, reply: (RealmServiceAttachmentPrepareReply) -> Void)] = [:]
-    private var attachmentChunkReplies: [UUID: (tabId: String, reply: (RealmServiceAttachmentChunkReply) -> Void)] = [:]
-    private var attachmentUnregisterReplies: [UUID: (tabId: String, reply: (RealmServiceAttachmentUnregisterReply) -> Void)] = [:]
-    private var attachmentAvailabilityReplies: [UUID: (tabId: String, reply: (RealmServiceAttachmentAvailabilityReply) -> Void)] = [:]
+    private lazy var fileExport = GuestFileExportClient(connection: connection)
+    private var guestMenus: [String: (call: GuestMenuCall, reply: (GuestMenuReply) -> Void)] = [:]
+    private let attachmentStorage: (cache: RendererAttachmentCache, lock: FileHandle)?
+    private var attachmentCache: RendererAttachmentCache? { attachmentStorage?.cache }
+
+    static func showGuestMenu(
+        _ call: GuestMenuCall, tabId: String, reply: @escaping (GuestMenuReply) -> Void
+    ) {
+        guard let controller = RendererProcessLifetime.shared.controller,
+              controller.surfaces[tabId] != nil, controller.guestMenus[tabId] == nil else {
+            reply(GuestMenuReply(id: call.id, error: "The tab cannot open a menu."))
+            return
+        }
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .withoutEscapingSlashes
+            let data = try encoder.encode(call)
+            guard data.count <= GuestMenuCall.maxEncodedRequestBytes else {
+                reply(GuestMenuReply(id: call.id, error: "The menu request is too large."))
+                return
+            }
+            try controller.connection.sendHostEvent(
+                name: GuestMenuCall.requestEvent, userInfoJSON: String(decoding: data, as: UTF8.self), tabId: tabId
+            )
+            controller.guestMenus[tabId] = (call, reply)
+        } catch {
+            reply(GuestMenuReply(id: call.id, error: "Could not contact the menu host."))
+        }
+    }
+
+    static func attachmentCache(for tabId: String) throws -> RendererAttachmentCache {
+        guard let controller = RendererProcessLifetime.shared.controller, controller.surfaces[tabId] != nil,
+              let cache = controller.attachmentCache else {
+            throw RendererAttachmentCache.Failure.unavailable
+        }
+        return cache
+    }
 
     static func pickFiles(
         _ call: GuestFileImportCall, tabId: String, reply: @escaping (GuestFileImportReply) -> Void
@@ -210,6 +393,17 @@ final class RendererProcessController {
         }
     }
 
+    static func saveFile(
+        _ call: GuestFileExportCall, tabId: String, reply: @escaping (GuestFileExportReply) -> Void
+    ) {
+        guard let controller = RendererProcessLifetime.shared.controller,
+              controller.surfaces[tabId] != nil else {
+            reply(GuestFileExportReply(id: call.id, error: "The export tab is unavailable."))
+            return
+        }
+        controller.fileExport.send(call, tabId: tabId, reply: reply)
+    }
+
     static func callRealmService(
         tabId: String,
         call: RealmServiceCall,
@@ -221,24 +415,46 @@ final class RendererProcessController {
             reply(RealmServiceReply(id: call.id, failure: failure))
             return
         }
+        let openDeadline = DispatchTime.now() + .milliseconds(call.timeoutMs)
+        let request = call.withOpenDeadline(openDeadline)
         do {
-            let data = try JSONEncoder().encode(call)
-            try controller.connection.sendHostEvent(
-                name: RealmServiceCall.requestEvent,
-                userInfoJSON: String(decoding: data, as: UTF8.self),
-                tabId: tabId
-            )
-            controller.serviceCalls[call.id] = reply
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(call.timeoutMs)) { [weak controller] in
-                let failure = RealmServiceFailure(
-                    code: "realm_service_timeout", message: "The Service call timed out."
-                )
-                controller?.serviceCalls.removeValue(forKey: call.id)?(RealmServiceReply(id: call.id, failure: failure))
+            try controller.sendRealmServiceCall(request, tabId: tabId)
+            controller.serviceCalls[request.id] = reply
+            let deadline = request.upload?.action == .open
+                ? openDeadline : .now() + .milliseconds(request.timeoutMs)
+            DispatchQueue.main.asyncAfter(deadline: deadline) { [weak controller] in
+                guard let controller, let pending = controller.serviceCalls.removeValue(forKey: request.id) else {
+                    return
+                }
+                let failure = controller.realmServiceTimeout(request, tabId: tabId)
+                pending(RealmServiceReply(id: request.id, failure: failure))
             }
         } catch {
             reply(RealmServiceReply(id: call.id, failure: RealmServiceFailure(error: error)))
         }
     }
+
+    private func sendRealmServiceCall(_ request: RealmServiceCall, tabId: String) throws {
+        let data = try request.encodedForIPC()
+        try connection.sendHostEvent(
+            name: RealmServiceCall.requestEvent, userInfoJSON: String(decoding: data, as: UTF8.self), tabId: tabId
+        )
+    }
+
+    private func realmServiceTimeout(_ request: RealmServiceCall, tabId: String) -> RealmServiceFailure {
+        var details: [String: String]?
+        if let close = request.closingTimedOutOpen() {
+            do {
+                try sendRealmServiceCall(close, tabId: tabId)
+            } catch {
+                details = ["uploadCleanupError": error.localizedDescription]
+            }
+        }
+        return RealmServiceFailure(
+            code: "realm_service_timeout", message: "The Service call timed out.", details: details
+        )
+    }
+
     static func subscribeRealmServiceEvents(
         tabId: String,
         subscription: RealmServiceEventSubscription,
@@ -296,152 +512,37 @@ final class RendererProcessController {
         )
     }
 
-
-    // MARK: - Attachment upload transport
-
-    /// The Host RPC budget is 20 seconds; add IPC slack so a slow-but-honest
-    /// Host answer still wins over the local timeout.
-    nonisolated static let attachmentPrepareTimeoutMs = 25_000
-    nonisolated static let attachmentChunkTimeoutMs = 30_000
-    nonisolated static let attachmentUnregisterTimeoutMs = 10_000
-    nonisolated static let attachmentAvailabilityTimeoutMs = 5_000
-
-    /// Queries the Host whether the owning tab has a usable Realm Service
-    /// upload binding. Fails closed on every transport or timeout error.
-    static func attachmentUploadAvailable(
-        tabId: String,
-        call: RealmServiceAttachmentAvailabilityCall,
-        reply: @escaping (RealmServiceAttachmentAvailabilityReply) -> Void
-    ) {
+    static func discoveryClient(for tabId: String) -> RealmDiscoveryClient? {
         guard let controller = RendererProcessLifetime.shared.controller,
-              controller.surfaces[tabId] != nil else {
-            reply(RealmServiceAttachmentAvailabilityReply(id: call.id, available: false))
-            return
-        }
-        do {
-            let data = try JSONEncoder().encode(call)
-            try controller.connection.sendHostEvent(
-                name: RealmServiceAttachmentAvailabilityCall.requestEvent,
-                userInfoJSON: String(decoding: data, as: UTF8.self),
-                tabId: tabId
-            )
-            controller.attachmentAvailabilityReplies[call.id] = (tabId, reply)
-            let requestId = call.id
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(attachmentAvailabilityTimeoutMs)) { [weak controller] in
-                controller?.attachmentAvailabilityReplies.removeValue(forKey: requestId)?
-                    .reply(RealmServiceAttachmentAvailabilityReply(id: requestId, available: false))
-            }
-        } catch {
-            reply(RealmServiceAttachmentAvailabilityReply(id: call.id, available: false))
-        }
+              controller.surfaces[tabId] != nil else { return nil }
+        return controller.realmDiscovery
     }
 
-    static func prepareAttachmentUpload(
-        tabId: String,
-        call: RealmServiceAttachmentPrepareCall,
-        reply: @escaping (RealmServiceAttachmentPrepareReply) -> Void
-    ) {
-        guard let controller = RendererProcessLifetime.shared.controller,
-              controller.surfaces[tabId] != nil else {
-            reply(RealmServiceAttachmentPrepareReply(
-                id: call.id,
-                failure: RealmServiceFailure(code: "realm_tab_unavailable", message: "The Realm tab is unavailable.")
-            ))
-            return
-        }
-        do {
-            let data = try JSONEncoder().encode(call)
-            try controller.connection.sendHostEvent(
-                name: RealmServiceAttachmentPrepareCall.requestEvent,
-                userInfoJSON: String(decoding: data, as: UTF8.self),
-                tabId: tabId
-            )
-            controller.attachmentPrepareReplies[call.id] = (tabId, reply)
-            let requestId = call.id
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(attachmentPrepareTimeoutMs)) { [weak controller] in
-                let failure = RealmServiceFailure(
-                    code: "realm_attachment_timeout", message: "The attachment prepare timed out."
-                )
-                controller?.attachmentPrepareReplies.removeValue(forKey: requestId)?
-                    .reply(RealmServiceAttachmentPrepareReply(id: requestId, failure: failure))
-            }
-        } catch {
-            reply(RealmServiceAttachmentPrepareReply(id: call.id, failure: RealmServiceFailure(error: error)))
-        }
-    }
-
-    static func sendAttachmentChunk(
-        tabId: String,
-        call: RealmServiceAttachmentChunkCall,
-        reply: @escaping (RealmServiceAttachmentChunkReply) -> Void
-    ) {
-        guard let controller = RendererProcessLifetime.shared.controller,
-              controller.surfaces[tabId] != nil else {
-            reply(RealmServiceAttachmentChunkReply(
-                id: call.id,
-                failure: RealmServiceFailure(code: "realm_tab_unavailable", message: "The Realm tab is unavailable.")
-            ))
-            return
-        }
-        do {
-            let data = try JSONEncoder().encode(call)
-            try controller.connection.sendHostEvent(
-                name: RealmServiceAttachmentChunkCall.requestEvent,
-                userInfoJSON: String(decoding: data, as: UTF8.self),
-                tabId: tabId
-            )
-            controller.attachmentChunkReplies[call.id] = (tabId, reply)
-            let requestId = call.id
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(attachmentChunkTimeoutMs)) { [weak controller] in
-                let failure = RealmServiceFailure(
-                    code: "realm_attachment_timeout", message: "The attachment chunk timed out."
-                )
-                controller?.attachmentChunkReplies.removeValue(forKey: requestId)?
-                    .reply(RealmServiceAttachmentChunkReply(id: requestId, failure: failure))
-            }
-        } catch {
-            reply(RealmServiceAttachmentChunkReply(id: call.id, failure: RealmServiceFailure(error: error)))
-        }
-    }
-
-    static func unregisterAttachmentStream(
-        tabId: String,
-        call: RealmServiceAttachmentUnregisterCall,
-        reply: @escaping (RealmServiceAttachmentUnregisterReply) -> Void
-    ) {
-        guard let controller = RendererProcessLifetime.shared.controller,
-              controller.surfaces[tabId] != nil else {
-            reply(RealmServiceAttachmentUnregisterReply(
-                id: call.id,
-                failure: RealmServiceFailure(code: "realm_tab_unavailable", message: "The Realm tab is unavailable.")
-            ))
-            return
-        }
-        do {
-            let data = try JSONEncoder().encode(call)
-            try controller.connection.sendHostEvent(
-                name: RealmServiceAttachmentUnregisterCall.requestEvent,
-                userInfoJSON: String(decoding: data, as: UTF8.self),
-                tabId: tabId
-            )
-            controller.attachmentUnregisterReplies[call.id] = (tabId, reply)
-            let requestId = call.id
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(attachmentUnregisterTimeoutMs)) { [weak controller] in
-                let failure = RealmServiceFailure(
-                    code: "realm_attachment_timeout", message: "The attachment unregister timed out."
-                )
-                controller?.attachmentUnregisterReplies.removeValue(forKey: requestId)?
-                    .reply(RealmServiceAttachmentUnregisterReply(id: requestId, failure: failure))
-            }
-        } catch {
-            reply(RealmServiceAttachmentUnregisterReply(id: call.id, failure: RealmServiceFailure(error: error)))
-        }
-    }
     private let reactNativeHost = ServiceReactNativeHost.shared
     private var surfaces: [String: RendererTabSurface] = [:]
+    /// Last size applied through the viewport channel, per tab. Once a
+    /// viewport update has been applied, the viewport channel owns the
+    /// surface size: a config (loadContent) that raced with a newer viewport
+    /// update must not snap the surface back to a stale width.
+    private var lastViewportSizes: [String: CGSize] = [:]
+    /// Latest unapplied viewport request per tab. New requests overwrite the
+    /// pending one so the main thread only ever applies the newest size.
+    private var pendingViewportRequests: [String: (size: CGSize, requestId: UInt32, isOverviewMode: Bool)] = [:]
+    private var viewportApplyScheduled = false
+    private var isTerminating = false
 
     private init(arguments: Arguments) {
         self.arguments = arguments
+        attachmentStorage = arguments.attachmentDirectory.flatMap { directory in
+            do {
+                let lock = try RendererAttachmentDirectory.acquireRendererLock(for: directory)
+                return (RendererAttachmentCache(directory: directory), lock)
+            } catch {
+                NSLog("Could not lock the renderer attachment cache: %@", error.localizedDescription)
+                return nil
+            }
+        }
+        installRNMarkedTextGate()
         connection = IPCHelperConnection(
             tabId: arguments.rendererId,
             connectedSocket: STDIN_FILENO
@@ -495,17 +596,29 @@ final class RendererProcessController {
         ) { [weak self] note in
             guard let self, let window = note.object as? NSWindow else { return }
             for (tabId, surface) in self.surfaces where surface.window === window {
+                // Focus moved: an interrupted composition must not leave its
+                // component in the composing gate forever.
+                surface.pruneComposingState()
                 self.reportTextInputFocus(tabId: tabId, surface: surface)
             }
         }
         connection.onHostEvent = { [weak self] name, json, tabId in
             guard let self else { return }
+            if realmDiscovery.receive(name: name, json: json) { return }
             if name == GuestLocalStorageCall.responseEvent {
                 localStorage.receive(json: json, tabId: tabId)
                 return
             }
             if name == GuestFileImportCall.responseEvent {
                 receiveFileImport(json, tabId: tabId)
+                return
+            }
+            if name == GuestFileExportCall.responseEvent {
+                fileExport.receive(json: json, tabId: tabId)
+                return
+            }
+            if name == GuestMenuCall.responseEvent {
+                receiveGuestMenu(json, tabId: tabId)
                 return
             }
             if name == "com.actrium.rendererKeyboardFocus" {
@@ -540,59 +653,17 @@ final class RendererProcessController {
                 }
                 return
             }
+            if name == RealmServiceReplyChunk.eventName {
+                guard let chunk = try? JSONDecoder().decode(RealmServiceReplyChunk.self, from: Data(json.utf8)),
+                      serviceEventTabs[chunk.subscriptionId] == tabId else { return }
+                if chunk.failure != nil { serviceEventTabs.removeValue(forKey: chunk.subscriptionId) }
+                RealmService.emitReplyChunk(chunk, tabId: tabId)
+                return
+            }
             if name == RealmServiceEventSubscription.eventEvent,
                let event = try? JSONDecoder().decode(RealmServiceEvent.self, from: Data(json.utf8)),
                let tabId = self.serviceEventTabs[event.subscriptionId] {
                 RealmService.emit(event, tabId: tabId)
-                return
-            }
-            if name == RealmServiceAttachmentPrepareCall.responseEvent {
-                guard let response = try? JSONDecoder().decode(RealmServiceAttachmentPrepareReply.self, from: Data(json.utf8)) else {
-                    return
-                }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.attachmentPrepareReplies[response.id]?.tabId == tabId else { return }
-                    self.attachmentPrepareReplies.removeValue(forKey: response.id)?.reply(response)
-                }
-                return
-            }
-            if name == RealmServiceAttachmentChunkCall.responseEvent {
-                guard let response = try? JSONDecoder().decode(RealmServiceAttachmentChunkReply.self, from: Data(json.utf8)) else {
-                    return
-                }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.attachmentChunkReplies[response.id]?.tabId == tabId else { return }
-                    self.attachmentChunkReplies.removeValue(forKey: response.id)?.reply(response)
-                }
-                return
-            }
-            if name == RealmServiceAttachmentUnregisterCall.responseEvent {
-                guard let response = try? JSONDecoder().decode(RealmServiceAttachmentUnregisterReply.self, from: Data(json.utf8)) else {
-                    return
-                }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.attachmentUnregisterReplies[response.id]?.tabId == tabId else { return }
-                    self.attachmentUnregisterReplies.removeValue(forKey: response.id)?.reply(response)
-                }
-                return
-            }
-            if name == RealmServiceAttachmentAvailabilityCall.responseEvent {
-                guard let response = try? JSONDecoder().decode(RealmServiceAttachmentAvailabilityReply.self, from: Data(json.utf8)) else {
-                    return
-                }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.attachmentAvailabilityReplies[response.id]?.tabId == tabId else { return }
-                    self.attachmentAvailabilityReplies.removeValue(forKey: response.id)?.reply(response)
-                }
-                return
-            }
-            if name == RealmServiceAttachmentResultEvent.event {
-                guard let event = try? JSONDecoder().decode(RealmServiceAttachmentResultEvent.self, from: Data(json.utf8)) else {
-                    return
-                }
-                DispatchQueue.main.async {
-                    ServiceReactNativeHost.shared.emitAttachmentUploadResult(tabId: tabId, event: event)
-                }
                 return
             }
             // IME composition runs in the Host process (TSM never engages in
@@ -608,6 +679,9 @@ final class RendererProcessController {
                     self.surfaces[tabId]?.applyInsertText(op.text)
                 case "com.actrium.textInputBlurRequest":
                     self.surfaces[tabId]?.resignTextInputFocus()
+                case "com.actrium.documentSelectionCommand":
+                    guard let payload = try? JSONDecoder().decode(IMECommandPayload.self, from: Data(json.utf8)) else { return }
+                    self.surfaces[tabId]?.performDocumentSelectionCommand(payload.command)
                 case "com.actrium.textCommand":
                     guard let payload = try? JSONDecoder().decode(IMECommandPayload.self, from: Data(json.utf8)) else { return }
                     self.surfaces[tabId]?.performTextCommand(payload.command)
@@ -631,13 +705,30 @@ final class RendererProcessController {
         }
 
         connection.onTabUpdateViewport = { [weak self] tabId, width, height, requestId, overview in
+            guard let self else { return }
+            // Coalesce viewport requests per tab: while the main thread is
+            // busy applying one size, newer sizes replace the queued one
+            // instead of stacking behind it. Superseded intermediate sizes
+            // are dropped so a slow layout can never delay the final size.
+            self.pendingViewportRequests[tabId] = (
+                size: CGSize(width: width, height: height),
+                requestId: requestId,
+                isOverviewMode: overview
+            )
+            guard !self.viewportApplyScheduled else { return }
+            self.viewportApplyScheduled = true
             DispatchQueue.main.async {
-                self?.updateViewport(
-                    tabId: tabId,
-                    size: CGSize(width: width, height: height),
-                    requestId: requestId,
-                    isOverviewMode: overview
-                )
+                self.viewportApplyScheduled = false
+                let pending = self.pendingViewportRequests
+                self.pendingViewportRequests.removeAll()
+                for (tabId, request) in pending {
+                    self.updateViewport(
+                        tabId: tabId,
+                        size: request.size,
+                        requestId: request.requestId,
+                        isOverviewMode: request.isOverviewMode
+                    )
+                }
             }
         }
 
@@ -663,6 +754,10 @@ final class RendererProcessController {
             DispatchQueue.main.async {
                 reply(self?.surfaces[tabId]?.accessibilityTree() ?? Actrium_Ipc_AccessibilityTree())
             }
+        }
+
+        connection.onAccessibilitySnapshotRefresh = { [weak self] in
+            self?.refreshAccessibilitySnapshots()
         }
 
         connection.onAccessibilityAction = { [weak self] request, reply in
@@ -718,6 +813,10 @@ final class RendererProcessController {
         if let pending = fileImports[tabId], pending.reloadKey != Int(request.reloadKey) {
             cancelFileImport(tabId)
         }
+        if let pending = guestMenus[tabId], pending.call.reloadKey != Int(request.reloadKey) {
+            cancelGuestMenu(tabId)
+        }
+        attachmentCache?.load(tabId: tabId, reloadKey: Int(request.reloadKey))
         config["tabId"] = tabId
         if config["title"] == nil {
             config["title"] = request.title
@@ -729,6 +828,17 @@ final class RendererProcessController {
             config["unifiedScript"] = request.content
         }
 
+        // The viewport channel owns the size of a live surface: a config that
+        // raced with a newer viewport update carries a stale containerSize.
+        // Resolve it before the config reaches React Native so
+        // applyRendererConfig never publishes stale dimensions — otherwise a
+        // stale didUpdateDimensions event would lay the guest out once at the
+        // old width before any post-hoc correction could run.
+        if let viewportSize = lastViewportSizes[tabId] {
+            config["containerWidth"] = viewportSize.width
+            config["containerHeight"] = viewportSize.height
+        }
+
         let width = (config["containerWidth"] as? NSNumber)?.doubleValue ?? 1280
         let height = (config["containerHeight"] as? NSNumber)?.doubleValue ?? 720
         let size = CGSize(width: max(width, 1), height: max(height, 1))
@@ -736,6 +846,8 @@ final class RendererProcessController {
         let surface: RendererTabSurface
         if let existing = surfaces[tabId] {
             surface = existing
+            // `size` already carries the last applied viewport size when one
+            // exists, so a stale config cannot resize the surface backwards.
             surface.resize(to: size)
         } else {
             let entry = reactNativeHost.createRendererEntry(tabId: tabId, size: size)
@@ -754,6 +866,20 @@ final class RendererProcessController {
             }
 
             if success {
+                // The config above was resolved against the viewport size at
+                // entry. A viewport update that landed while the config was
+                // being applied is newer still; re-assert the latest size so
+                // entry.containerSize, the containerWidth/Height props, and
+                // the JS Dimensions always end at the newest viewport.
+                if let viewportSize = self.lastViewportSizes[tabId] {
+                    let overview = surface.entry.currentProperties["isOverviewMode"] as? Bool ?? false
+                    self.reactNativeHost.resizeRendererEntry(
+                        tabId: tabId,
+                        size: viewportSize,
+                        requestId: 0,
+                        isOverviewMode: overview
+                    )
+                }
                 surface.commit()
                 self.publishAccessibilityTree(tabId: tabId)
                 try? self.connection.sendSurfaceUpdated(
@@ -783,6 +909,7 @@ final class RendererProcessController {
             return
         }
 
+        lastViewportSizes[tabId] = size
         surface.resize(to: size)
         reactNativeHost.resizeRendererEntry(
             tabId: tabId,
@@ -848,36 +975,47 @@ final class RendererProcessController {
 
     func publishAccessibilityTree(tabId: String) {
         guard let surface = surfaces[tabId] else { return }
-        try? connection.sendAccessibilityTree(surface.accessibilityTree())
+        do {
+            try connection.sendAccessibilityTree(surface.accessibilityTree(), delivery: surface.accessibilityDelivery)
+        } catch IPCError.notConnected {
+            // The connection's disconnect handler owns teardown.
+        } catch {
+            NSLog("Renderer accessibility snapshot failed: %@", error.localizedDescription)
+        }
+    }
+
+    private func refreshAccessibilitySnapshots() {
+        for surface in surfaces.values where surface.accessibilityDelivery.takeRefreshRequest() {
+            publishAccessibilityTree(tabId: surface.tabId)
+        }
     }
 
     private func destroyTab(_ tabId: String) {
         cancelFileImport(tabId)
-        failPendingAttachmentCalls(tabId: tabId)
-        surfaces.removeValue(forKey: tabId)?.close()
+        fileExport.close(tabId: tabId)
+        cancelGuestMenu(tabId)
+        attachmentCache?.close(tabId: tabId)
+        lastViewportSizes.removeValue(forKey: tabId)
+        pendingViewportRequests.removeValue(forKey: tabId)
+        if let surface = surfaces.removeValue(forKey: tabId) {
+            // Before the hierarchy is detached: afterwards backing.window is
+            // nil and no prune can reach the tab's composition entries, while
+            // a recycled Fabric input could carry them into a new editor.
+            surface.invalidateComposingState()
+            surface.close()
+        }
         reactNativeHost.destroyRendererEntry(tabId: tabId)
     }
 
-    /// Rejects every attachment Promise still waiting on this tab so JS
-    /// never hangs when the surface disappears mid-upload.
-    private func failPendingAttachmentCalls(tabId: String) {
-        let failure = RealmServiceFailure(code: "realm_tab_closed", message: "The tab was closed.")
-        for (id, pending) in attachmentPrepareReplies where pending.tabId == tabId {
-            attachmentPrepareReplies.removeValue(forKey: id)?
-                .reply(RealmServiceAttachmentPrepareReply(id: id, failure: failure))
-        }
-        for (id, pending) in attachmentChunkReplies where pending.tabId == tabId {
-            attachmentChunkReplies.removeValue(forKey: id)?
-                .reply(RealmServiceAttachmentChunkReply(id: id, failure: failure))
-        }
-        for (id, pending) in attachmentUnregisterReplies where pending.tabId == tabId {
-            attachmentUnregisterReplies.removeValue(forKey: id)?
-                .reply(RealmServiceAttachmentUnregisterReply(id: id, failure: failure))
-        }
-        for (id, pending) in attachmentAvailabilityReplies where pending.tabId == tabId {
-            attachmentAvailabilityReplies.removeValue(forKey: id)?
-                .reply(RealmServiceAttachmentAvailabilityReply(id: id, available: false))
-        }
+    private func cancelGuestMenu(_ tabId: String) {
+        guard let pending = guestMenus.removeValue(forKey: tabId) else { return }
+        pending.reply(GuestMenuReply(id: pending.call.id))
+    }
+
+    private func receiveGuestMenu(_ json: String, tabId: String) {
+        guard let response = try? JSONDecoder().decode(GuestMenuReply.self, from: Data(json.utf8)),
+              guestMenus[tabId]?.call.id == response.id else { return }
+        guestMenus.removeValue(forKey: tabId)?.reply(response)
     }
 
     private func cancelFileImport(_ tabId: String, message: String = "The picker document changed or closed.") {
@@ -893,13 +1031,18 @@ final class RendererProcessController {
     }
 
     private func terminate(reason: String) {
+        guard !isTerminating else { return }
+        isTerminating = true
         NSLog("ActriumRenderer terminating: %@", reason)
         let tabIds = Array(surfaces.keys)
         for tabId in tabIds {
             destroyTab(tabId)
         }
         connection.disconnect()
-        NSApplication.shared.terminate(nil)
+        Task { @MainActor in
+            await attachmentCache?.finishClosing()
+            NSApplication.shared.terminate(nil)
+        }
     }
 
     private static func metrics() -> Actrium_Ipc_MetricsResponse {
@@ -939,11 +1082,96 @@ final class RendererSurfaceMountObserver: NSObject {
     }
 }
 
+/// Renderer-side state machine for text-selection gestures. AppKit's native
+/// mouse tracking expects the drag and mouse-up in the local event queue, but
+/// they arrive asynchronously over IPC, so press, drag and release are driven
+/// here. One object owns both the active gesture and the anchor a later Shift
+/// gesture extends from, which keeps the invalidation rules in one place.
+private final class TextSelectionGesture {
+    private enum Phase: Int {
+        /// No text-input button is down.
+        case idle = 0
+        /// The press that starts a gesture has been handled.
+        case pressing = 1
+        /// A move while the button is down has applied a range.
+        case dragging = 2
+    }
+
+    private var phase: Phase = .idle
+    /// The control this record belongs to, weak so an unmounted control takes
+    /// its anchor with it and a fresh one cannot inherit it.
+    private weak var owner: AnyObject?
+    /// Character index the current selection was built from.
+    private(set) var anchor: Int?
+    /// The selection this anchor created.
+    private(set) var trackedRange: NSRange?
+
+    /// Records the selection a mouse-down or Shift+click just applied.
+    func beginPress(owner: AnyObject, anchor: Int, range: NSRange) {
+        self.owner = owner
+        self.anchor = anchor
+        trackedRange = range
+        phase = .pressing
+    }
+
+    /// Anchors the range a drag move applies. Returns `false` once the drag no
+    /// longer belongs to the press that started it. For multi-click drags, pass
+    /// the extended anchor so Shift+click after mouse-up extends from the
+    /// stationary end of the drag.
+    func trackDrag(owner: AnyObject, range: NSRange, anchor: Int? = nil) -> Bool {
+        guard phase != .idle, self.owner === owner else { return false }
+        trackedRange = range
+        if let anchor { self.anchor = anchor }
+        phase = .dragging
+        return true
+    }
+
+    /// The button came up; the anchor stays for a later Shift gesture.
+    func endPress() {
+        phase = .idle
+    }
+
+    /// The anchor a Shift+click may extend from. Only the anchor that built
+    /// this control's current selection qualifies: an equal range created some
+    /// other way (keyboard, a controlled update) does not describe it.
+    func shiftAnchor(owner: AnyObject, current: NSRange) -> Int? {
+        guard self.owner === owner, trackedRange == current else { return nil }
+        return anchor
+    }
+
+    /// A selection change the gesture did not make retires the anchor, so a
+    /// keyboard-built selection or a controlled update cannot be extended from
+    /// a stale base. Changes applied by the gesture itself are ignored through
+    /// `phase`.
+    func noteSelectionChange(owner: AnyObject, current: NSRange) {
+        guard phase == .idle, self.owner === owner else { return }
+        guard trackedRange != current else { return }
+        invalidate()
+    }
+
+    /// Invalidates the gesture only if the given owner matches the current
+    /// gesture owner and no drag is in progress. Used by text-change observers
+    /// to avoid retiring an anchor that belongs to a different control or
+    /// interrupting an active drag.
+    func invalidateIfOwned(by owner: AnyObject) {
+        guard phase == .idle, self.owner === owner else { return }
+        invalidate()
+    }
+
+    func invalidate() {
+        phase = .idle
+        owner = nil
+        anchor = nil
+        trackedRange = nil
+    }
+}
+
 /// One Tab root and its remotely hosted CoreAnimation context.
 @MainActor
 private final class RendererTabSurface {
 
     let tabId: String
+    let accessibilityDelivery = AccessibilitySnapshotDelivery()
     let entry: TabViewControllerEntry
     let container: ResizableContainerView
     let window: RendererWindow
@@ -952,28 +1180,21 @@ private final class RendererTabSurface {
     private var hasCommitted = false
     private var accessibilityObservers: [NSObjectProtocol] = []
     private var accessibilityPublishWork: DispatchWorkItem?
-    private var pressedRecognizers: [UInt32: [NSGestureRecognizer]] = [:]
+    private let mouseTracking = RendererMouseTracking()
+    private let hoverTracking = RendererHoverTracking(tracksHover: ActriumRendererTracksHover)
+    private var mousePressEventNumbers: [UInt32: Int] = [:]
     private var textInputPresses: Set<UInt32> = []
-    /// Character index where the current text drag started. AppKit's
-    /// mouse-tracking selection cannot run here (mouse events arrive
-    /// asynchronously over IPC), so drag selection is driven manually.
-    private var dragSelectionAnchor: Int?
-    /// The selection that created `dragSelectionAnchor`. An anchor is only
-    /// reused while this still equals the current selection; keyboard-built
-    /// selections leave a stale anchor whose offset may coincidentally fall
-    /// inside the new range but does not describe it.
-    private var dragSelectionAnchorRange: NSRange?
-    /// The control the active drag belongs to. A programmatic focus change
-    /// mid-drag (e.g. an RN callback) must not apply this drag's anchor to
-    /// a different input.
-    private var dragOwner: AnyObject?
-    /// The control the saved anchor/range pair belongs to. A range match in
-    /// another control (e.g. the same offsets re-selected with the keyboard)
-    /// must not reuse this anchor.
-    private weak var anchorOwner: AnyObject?
+    /// The active drag and the anchor a later Shift gesture extends from;
+    /// every invalidation path funnels through this one object.
+    private let selectionGesture = TextSelectionGesture()
+    private var selectionObservers: [NSObjectProtocol] = []
+    /// Multi-click selection state: the initial range and granularity for
+    /// double-click (word) or triple-click (paragraph) drag extension.
+    private var multiClickStart: (range: NSRange, granularity: NSSelectionGranularity)?
     /// Last text-input focus state reported to the Host. The Host mirrors
     /// IME composition for whichever surface owns the focused text input.
     private var lastReportedTextFocus = false
+    private var lastCursor: String?
     private weak var focusedEditor: NSTextView?
     private var lastCaretRect: CGRect?
     /// Snapshot-based undo/redo for Host-mirrored text commits. AppKit's
@@ -997,12 +1218,20 @@ private final class RendererTabSurface {
     /// inherit a stale stack.
     private let undoHistories = NSMapTable<AnyObject, UndoHistoryBox>.weakToStrongObjects()
 
-    private func currentControl() -> AnyObject? {
-        guard let editor = resolvedTextView(window.firstResponder) else { return nil }
+    /// The identity a control's selection and undo state is keyed on. The
+    /// window field editor is shared between fields, so a field is identified
+    /// by its delegate rather than the shared editor. Returns nil when the
+    /// delegate is unknown, so callers can treat it as "no owner".
+    private func control(for editor: NSTextView) -> AnyObject? {
         if editor.isFieldEditor {
             return editor.delegate.map { $0 as AnyObject }
         }
         return editor
+    }
+
+    private func currentControl() -> AnyObject? {
+        guard let editor = resolvedTextView(window.firstResponder) else { return nil }
+        return control(for: editor)
     }
 
     /// Unwraps RN macOS's `RCTWrappedTextView` container: when JS issues a
@@ -1072,6 +1301,7 @@ private final class RendererTabSurface {
         container.wantsLayer = true
         commit()
         observeAccessibility()
+        observeTextSelection()
     }
 
     func accessibilityTree() -> Actrium_Ipc_AccessibilityTree {
@@ -1111,11 +1341,22 @@ private final class RendererTabSurface {
 
     func setKeyboardFocus(_ focused: Bool) {
         guard window.hasHostKeyboardFocus != focused else { return }
+        if !focused {
+            ServiceReactNativeHost.shared.sendDocumentSelectionCommand("clear", tabId: tabId)
+            mouseTracking.cancel()
+            mousePressEventNumbers.removeAll()
+            textInputPresses.removeAll()
+            // Reset the gesture so a stale phase cannot block anchor retirement.
+            selectionGesture.invalidate()
+            multiClickStart = nil
+        }
         window.setHostKeyboardFocus(focused)
         commit()
     }
 
     func close() {
+        mouseTracking.cancel()
+        mousePressEventNumbers.removeAll()
         undoHistories.removeAllObjects()
         accessibilityPublishWork?.cancel()
         accessibilityPublishWork = nil
@@ -1123,6 +1364,10 @@ private final class RendererTabSurface {
             NotificationCenter.default.removeObserver(observer)
         }
         accessibilityObservers.removeAll()
+        for observer in selectionObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        selectionObservers.removeAll()
         context.layer = nil
         window.contentView = nil
         window.close()
@@ -1155,6 +1400,48 @@ private final class RendererTabSurface {
         }
     }
 
+    /// Retires a saved selection anchor when the selection or the text changes
+    /// behind the gesture's back: a keyboard selection, an independent edit,
+    /// or a controlled React Native update replacing the value. Changes the
+    /// gesture itself applies are filtered by `TextSelectionGesture`'s phase.
+    private func observeTextSelection() {
+        let center = NotificationCenter.default
+        selectionObservers.append(center.addObserver(
+            forName: NSTextView.didChangeSelectionNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            MainActor.assumeIsolated {
+                guard let self,
+                      let view = notification.object as? NSTextView,
+                      view.window === self.window,
+                      let owner = self.control(for: view) else { return }
+                self.selectionGesture.noteSelectionChange(
+                    owner: owner,
+                    current: view.selectedRange()
+                )
+            }
+        })
+        selectionObservers.append(center.addObserver(
+            forName: NSText.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            MainActor.assumeIsolated {
+                guard let self,
+                      let view = notification.object as? NSTextView,
+                      view.window === self.window,
+                      let owner = self.control(for: view) else { return }
+                // Marked text churns during composition; the anchor retires
+                // when committed text changes instead.
+                guard view.markedRange().length == 0 else { return }
+                // Only invalidate if the edit belongs to the gesture's owner,
+                // so typing in field B does not retire field A's anchor.
+                self.selectionGesture.invalidateIfOwned(by: owner)
+            }
+        })
+    }
+
     private func scheduleAccessibilityPublish() {
         accessibilityPublishWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -1177,18 +1464,21 @@ private final class RendererTabSurface {
         let timestamp = ProcessInfo.processInfo.systemUptime
 
         switch input.type {
-        case .mouseDown, .mouseUp, .mouseMove:
-            let type: NSEvent.EventType
-            if input.type == .mouseMove {
-                type = .mouseMoved
-            } else if input.button == 1 {
-                type = input.type == .mouseDown ? .rightMouseDown : .rightMouseUp
-            } else if input.button == 2 {
-                type = input.type == .mouseDown ? .otherMouseDown : .otherMouseUp
+        case .mouseDown, .mouseUp, .mouseMove, .mouseDragged:
+            guard let type = RendererMouseTracking.eventType(for: input) else { return }
+            let originalEventNumber = input.hasEventNumber ? Int(input.eventNumber) : Int(input.button) + 1
+            let eventNumber: Int
+            if input.type == .mouseDown {
+                mousePressEventNumbers[input.button] = originalEventNumber
+                eventNumber = originalEventNumber
+            } else if input.type == .mouseUp {
+                eventNumber = mousePressEventNumbers.removeValue(forKey: input.button) ?? originalEventNumber
+            } else if input.type == .mouseDragged {
+                // React Native identifies a press by its mouse-down event number.
+                eventNumber = mousePressEventNumbers[input.button] ?? originalEventNumber
             } else {
-                type = input.type == .mouseDown ? .leftMouseDown : .leftMouseUp
+                eventNumber = originalEventNumber
             }
-
             guard let event = NSEvent.mouseEvent(
                 with: type,
                 location: location,
@@ -1196,23 +1486,31 @@ private final class RendererTabSurface {
                 timestamp: timestamp,
                 windowNumber: window.windowNumber,
                 context: nil,
-                eventNumber: 0,
-                clickCount: input.type == .mouseMove ? 0 : 1,
-                pressure: input.type == .mouseDown ? 1 : 0
+                eventNumber: eventNumber,
+                clickCount: input.hasClickCount ? Int(input.clickCount) : (input.type == .mouseMove ? 0 : 1),
+                pressure: input.type == .mouseDown || input.type == .mouseDragged ? 1 : 0
             ) else {
                 return
             }
 
             let hitView = hitTest(at: location)
+            window.hostMouseLocation = location
+            hoverTracking.update(hitView: hitView, windowNumber: window.windowNumber, location: location)
+            if input.type == .mouseMove {
+                updateCursor(for: hitView)
+            }
             // Editable RN controls keep AppKit's native focus path; routing
             // their clicks through the JS responder revokes first responder.
             if input.type == .mouseDown {
+                textInputPresses.remove(input.button)
                 let ancestors = sequence(first: hitView, next: { $0?.superview })
                     .prefix(while: { $0 != nil }).compactMap { $0 }
                 let textInput = ancestors.first { $0 is NSTextView || $0 is NSTextField }
                 if input.button == 0, let textInput {
+                    mouseTracking.cancel(button: input.button)
+                    ServiceReactNativeHost.shared.sendDocumentSelectionCommand("clear", tabId: tabId)
                     textInputPresses.insert(input.button)
-                    focusTextInput(textInput, at: location, modifiers: modifiers)
+                    focusTextInput(textInput, at: location, modifiers: modifiers, clickCount: event.clickCount)
                     // AppKit adds the field editor to the offscreen view
                     // hierarchy on focus. Republish after that update.
                     DispatchQueue.main.async { [weak self] in
@@ -1222,23 +1520,21 @@ private final class RendererTabSurface {
                     return
                 }
                 window.makeFirstResponder(hitView ?? container)
+                // The click leaves the text input; no anchor survives it.
+                selectionGesture.invalidate()
                 let recognizers = ancestors.flatMap(\.gestureRecognizers)
-                forwardMouse(event, to: recognizers)
-                pressedRecognizers[input.button] = recognizers
-            } else if input.type == .mouseMove, input.button == 0,
+                mouseTracking.begin(event, button: input.button, recognizers: recognizers)
+            } else if input.type == .mouseDragged, input.button == 0,
                       textInputPresses.contains(0),
-                      let anchor = dragSelectionAnchor,
+                      let anchor = selectionGesture.anchor,
                       let editor = resolvedTextView(window.firstResponder) {
-                // Drive drag selection manually (see dragSelectionAnchor).
+                // Drive drag selection manually (see TextSelectionGesture).
                 // The drag belongs to the control it started in; a focus
                 // change mid-drag ends it instead of selecting in the new
                 // control with a foreign anchor.
-                guard currentControl() === dragOwner else {
+                guard let owner = currentControl() else {
                     textInputPresses.remove(input.button)
-                    dragOwner = nil
-                    dragSelectionAnchor = nil
-                    dragSelectionAnchorRange = nil
-                    anchorOwner = nil
+                    selectionGesture.invalidate()
                     return
                 }
                 // A controlled input may replace its value while the mouse
@@ -1248,23 +1544,33 @@ private final class RendererTabSurface {
                 let textLength = (editor.string as NSString).length
                 guard anchor <= textLength else {
                     textInputPresses.remove(input.button)
-                    dragOwner = nil
-                    dragSelectionAnchor = nil
-                    dragSelectionAnchorRange = nil
-                    anchorOwner = nil
+                    selectionGesture.invalidate()
                     return
                 }
                 let point = editor.convert(location, from: nil)
                 let index = editor.characterIndexForInsertion(at: point)
-                if index != NSNotFound {
-                    let range = NSRange(
+                if index != NSNotFound, index <= textLength {
+                    var range = NSRange(
                         location: min(anchor, index),
                         length: abs(index - anchor)
                     )
+                    // Extend multi-click selection (double-click word, triple-click paragraph).
+                    var extendedAnchor: Int?
+                    if let start = multiClickStart, start.range.upperBound <= textLength {
+                        let caret = NSRange(location: index, length: 0)
+                        let target = editor.selectionRange(forProposedRange: caret, granularity: start.granularity)
+                        let extended = extendMultiClickSelection(from: start.range, to: target, at: index)
+                        range = extended.range
+                        extendedAnchor = extended.anchor
+                    }
                     // Keep the stored selection in sync with what the drag
                     // applies, so a later Shift+click still recognises the
                     // anchor as the creator of the current selection.
-                    dragSelectionAnchorRange = range
+                    guard selectionGesture.trackDrag(owner: owner, range: range, anchor: extendedAnchor) else {
+                        textInputPresses.remove(input.button)
+                        selectionGesture.invalidate()
+                        return
+                    }
                     if editor.selectedRange() != range {
                         editor.setSelectedRange(range)
                         editor.scrollRangeToVisible(range)
@@ -1273,22 +1579,28 @@ private final class RendererTabSurface {
                     }
                 }
                 return
+            } else if input.type == .mouseDragged {
+                // Without the original press, the drag has no valid gesture target.
+                guard mouseTracking.drag(event, button: input.button) else { return }
             } else if input.type == .mouseUp {
                 if textInputPresses.remove(input.button) != nil {
-                    dragOwner = nil
+                    selectionGesture.endPress()
+                    multiClickStart = nil
                     return
                 }
-                if let recognizers = pressedRecognizers.removeValue(forKey: input.button) {
-                    forwardMouse(event, to: recognizers)
-                }
+                mouseTracking.end(event, button: input.button)
             }
             window.sendEvent(event)
 
         case .scroll:
             guard let hitView = hitTest(at: location) else { return }
+            window.hostMouseLocation = location
             let delta = NSPoint(x: input.scrollDeltaX, y: input.scrollDeltaY)
             if ActriumScrollRendererContent(hitView, delta) {
                 commit()
+                let target = hitTest(at: location)
+                hoverTracking.update(hitView: target, windowNumber: window.windowNumber, location: location)
+                updateCursor(for: target)
             }
 
         case .keyDown, .keyUp:
@@ -1330,7 +1642,16 @@ private final class RendererTabSurface {
                 publishCaret()
             }
 
-        case .mouseEntered, .mouseExited, .UNRECOGNIZED(_):
+        case .mouseEntered:
+            let target = hitTest(at: location)
+            window.hostMouseLocation = location
+            hoverTracking.update(hitView: target, windowNumber: window.windowNumber, location: location)
+            updateCursor(for: target, force: true)
+        case .mouseExited:
+            window.hostMouseLocation = nil
+            hoverTracking.update(hitView: nil, windowNumber: window.windowNumber, location: location)
+            lastCursor = nil
+        case .UNRECOGNIZED(_):
             break
         }
     }
@@ -1338,6 +1659,14 @@ private final class RendererTabSurface {
     private func hitTest(at location: NSPoint) -> NSView? {
         let point = container.superview?.convert(location, from: nil) ?? location
         return container.hitTest(point)
+    }
+
+    private func updateCursor(for hitView: NSView?, force: Bool = false) {
+        let cursor = ActriumRendererCursorForHitView(hitView)
+        guard force || cursor != lastCursor else { return }
+        lastCursor = cursor
+        RendererProcessController.sendHostEvent(name: "com.actrium.rendererCursor",
+                                               userInfo: ["cursor": cursor], tabId: tabId)
     }
 
 
@@ -1351,6 +1680,7 @@ private final class RendererTabSurface {
             || (responder as? NSTextField)?.isEditable == true
         guard focused != lastReportedTextFocus else { return }
         lastReportedTextFocus = focused
+        if focused { performDocumentSelectionCommand("clear") }
         try? report(focused)
         if focused { publishCaret() }
     }
@@ -1367,6 +1697,17 @@ private final class RendererTabSurface {
     /// Applies Host-mirrored IME marked text to the focused text input.
     func applyMarkedText(_ text: String, selectedRange: NSRange) {
         guard let client = resolvedTextView(window.firstResponder) as? NSTextInputClient else { return }
+        // Join the composing table BEFORE `setMarkedText:`: RN fires
+        // `textInputDidChange` synchronously inside it, and the gate must
+        // already recognize this component as composing to keep that event
+        // away from JS. An empty payload means composition ended (cancel).
+        if let component = rnComponentView(for: resolvedTextView(window.firstResponder)) {
+            if text.isEmpty {
+                rnComposingComponents.removeObject(forKey: component)
+            } else if let editor = resolvedTextView(window.firstResponder) {
+                rnComposingComponents.setObject(editor, forKey: component)
+            }
+        }
         client.setMarkedText(
             text,
             selectedRange: selectedRange,
@@ -1378,10 +1719,33 @@ private final class RendererTabSurface {
 
     /// Applies Host-mirrored committed IME text to the focused text input.
     func applyInsertText(_ text: String) {
-        guard let client = resolvedTextView(window.firstResponder) as? NSTextInputClient else { return }
+        let resolved = resolvedTextView(window.firstResponder)
+        guard let client = resolved as? NSTextInputClient else { return }
+        // Composition commit is detected by marked text present on the
+        // editor BEFORE the insert: `insertText` replaces the marked text,
+        // so reading the marked range after it would always see a cleared
+        // range. (Zero-length ranges like {2, 0} linger after a commit —
+        // only a NON-ZERO length means an active composition, which also
+        // keeps plain-text inserts from entering the recovery path.)
+        let preMarkedLength = resolved?.markedRange().length ?? 0
         beginUndoableEdit()
         client.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
         endUndoableEdit()
+        // The insert fires NSTextView delegate callbacks while RN's
+        // `_ignoreNextTextInputCall` latch is set (composition selection
+        // updates set it even though our gate kept the composition change
+        // events away from JS), so RN's own textInputDidChange swallows the
+        // commit's onChange and JS never receives the final text. Clear the
+        // latch and drive the event explicitly — identical bookkeeping to a
+        // real keystroke. Plain-text inserts see no pre-insert marked text,
+        // so ordinary characters keep exactly one onChange from RN's own
+        // callback.
+        let component = rnComponentView(for: resolved)
+        if preMarkedLength > 0, let component {
+            rnComposingComponents.removeObject(forKey: component)
+            component.setValue(false, forKey: "ignoreNextTextInputCall")
+            _ = component.perform(NSSelectorFromString("textInputDidChange"))
+        }
         publishCaret()
         commit()
     }
@@ -1426,8 +1790,26 @@ private final class RendererTabSurface {
         editor.setSelectedRange(full)
         editor.insertText(snapshot, replacementRange: full)
         editor.setSelectedRange(NSRange(location: caret, length: 0))
+        // Undo/redo bypasses applyInsertText, so a change made while an IME
+        // composition is active would have its event discarded by the gate.
+        rnPublishEditingMutation(on: editor)
         publishCaret()
         commit()
+    }
+
+    /// Mutating editing commands (undo/redo/cut/paste) apply changes directly
+    /// to the editor instead of going through `applyInsertText`, so the
+    /// composing gate never sees the edit resolved. Drop the composition
+    /// entry and re-drive RN's change event explicitly — identical
+    /// bookkeeping to the commit recovery — otherwise JS keeps its pre-edit
+    /// value while the native field shows the restored text.
+    private func rnPublishEditingMutation(on editor: NSTextView?) {
+        guard let editor, let component = rnComponentView(for: editor),
+              rnComposingComponents.object(forKey: component) != nil
+        else { return }
+        rnComposingComponents.removeObject(forKey: component)
+        component.setValue(false, forKey: "ignoreNextTextInputCall")
+        _ = component.perform(NSSelectorFromString("textInputDidChange"))
     }
 
     private func undoTextEdit() {
@@ -1457,6 +1839,17 @@ private final class RendererTabSurface {
         }
     }
 
+    func performDocumentSelectionCommand(_ command: String) {
+        switch command {
+        case "clear": break
+        case "copy":
+            guard window.hasHostKeyboardFocus, !(window.firstResponder is NSTextView),
+                  !(window.firstResponder is NSTextField) else { return }
+        default: return
+        }
+        ServiceReactNativeHost.shared.sendDocumentSelectionCommand(command, tabId: tabId)
+    }
+
     /// Applies Host-forwarded editing actions (menu key equivalents) to the
     /// focused text input. copy/cut/paste/selectAll run through AppKit's own
     /// implementations on the real text storage; undo/redo restore snapshots
@@ -1476,11 +1869,38 @@ private final class RendererTabSurface {
         let mutates = command == "cut" || command == "paste"
         if mutates { beginUndoableEdit() }
         ActriumSendEditingAction(selector, target ?? NSApp)
-        if mutates { endUndoableEdit() }
+        if mutates {
+            endUndoableEdit()
+            // Same gate gap as undo/redo: the mutation bypasses
+            // applyInsertText, so publish explicitly after it.
+            rnPublishEditingMutation(on: resolvedTextView(window.firstResponder))
+        }
         publishCaret()
         commit()
     }
 
+
+    /// Drop ALL composition state owned by this surface, regardless of the
+    /// current first responder. Called before the view hierarchy is torn
+    /// down: once detached, `backing.window` is nil and window-scoped
+    /// pruning can no longer reach the entries, while a recycled Fabric
+    /// input could otherwise carry the stale state into a new editor.
+    func invalidateComposingState() {
+        rnPruneComposingComponents(activeEditor: nil, inWindow: window)
+    }
+
+    /// Drop composition state for components whose editor is no longer the
+    /// focused text view of THIS surface. Called when the first responder
+    /// changes; an interrupted composition must not keep its component in
+    /// the gate's composing set (which would suppress its ordinary change
+    /// events). Entries owned by other windows (tabs sharing this renderer)
+    /// are left untouched.
+    func pruneComposingState() {
+        rnPruneComposingComponents(
+            activeEditor: resolvedTextView(window.firstResponder),
+            inWindow: window
+        )
+    }
 
     /// The Host asked this text input to give up focus (its own IME client
     /// resigned first responder, e.g. the user focused the address bar).
@@ -1489,37 +1909,44 @@ private final class RendererTabSurface {
             || window.firstResponder is NSTextField {
             window.makeFirstResponder(container)
         }
+        selectionGesture.invalidate()
+        // Editing ended: drop any composition state still attached to inputs
+        // owned by this surface.
+        rnPruneComposingComponents(activeEditor: nil, inWindow: window)
         focusedEditor = nil
         lastCaretRect = nil
         RendererProcessLifetime.shared.controller?.publishCaret(tabId: tabId, rect: nil)
     }
 
-    private func focusTextInput(_ view: NSView, at location: NSPoint, modifiers: NSEvent.ModifierFlags) {
+    private func focusTextInput(
+        _ view: NSView, at location: NSPoint, modifiers: NSEvent.ModifierFlags, clickCount: Int
+    ) {
         // AppKit's native mouse tracking waits synchronously for mouse-up.
         // Renderer mouse-up arrives on the main queue over IPC.
         let focused = window.makeFirstResponder(view)
         let editor = (view as? NSTextField)?.currentEditor() as? NSTextView ?? view as? NSTextView
         focusedEditor = focused ? editor : nil
-        guard focused, let editor else { return }
-        dragOwner = currentControl()
+        multiClickStart = nil
+        guard focused, let editor, let owner = control(for: editor) else { return }
         let point = editor.convert(location, from: nil)
         let index = editor.characterIndexForInsertion(at: point)
-        guard index != NSNotFound, index <= (editor.string as NSString).length else { return }
+        guard index != NSNotFound, index <= (editor.string as NSString).length else {
+            // No gesture starts at an invalid position; a leftover anchor
+            // from an earlier press must not drive the coming moves.
+            selectionGesture.invalidate()
+            return
+        }
         if modifiers.contains(.shift) {
             // Shift+click/drag extends the selection; the mouse-down and
             // mouse-up paths consume the event, so AppKit's own extension
             // never runs. The base is the existing selection's anchor when a
-            // selection is live, and the caret otherwise — a stored anchor
-            // is only trusted while it still belongs to the current
-            // selection (the caret may have moved since, via keyboard or
-            // undo). The resolved base is stored back so the whole gesture
-            // (mouse-down, drag, and repeated Shift+clicks) uses one anchor.
+            // selection is live, and the opposite edge otherwise, so the
+            // whole range stays selected. The resolved base is stored back so
+            // the rest of the gesture uses one anchor.
             let current = editor.selectedRange()
             let base: Int
             if current.length > 0,
-               let anchor = dragSelectionAnchor,
-               dragSelectionAnchorRange == current,
-               anchorOwner === currentControl() {
+               let anchor = selectionGesture.shiftAnchor(owner: owner, current: current) {
                 // The stored anchor still describes the current selection
                 // in this control.
                 base = anchor
@@ -1537,20 +1964,54 @@ private final class RendererTabSurface {
                     ? current.location
                     : current.upperBound
             }
-            dragSelectionAnchor = base
             let range = NSRange(location: min(base, index), length: abs(index - base))
-            dragSelectionAnchorRange = range
-            anchorOwner = currentControl()
+            selectionGesture.beginPress(owner: owner, anchor: base, range: range)
             editor.setSelectedRange(range)
             publishCaret()
             commit()
         } else {
-            dragSelectionAnchor = index
-            dragSelectionAnchorRange = NSRange(location: index, length: 0)
-            anchorOwner = currentControl()
-            editor.setSelectedRange(NSRange(location: index, length: 0))
+            // Determine selection granularity from click count.
+            let granularity: NSSelectionGranularity = switch clickCount {
+            case 2: .selectByWord
+            case 3...: .selectByParagraph
+            default: .selectByCharacter
+            }
+            let caret = NSRange(location: index, length: 0)
+            let range = editor.selectionRange(forProposedRange: caret, granularity: granularity)
+            if granularity != .selectByCharacter {
+                multiClickStart = (range, granularity)
+            }
+            selectionGesture.beginPress(
+                owner: owner,
+                anchor: range.location,
+                range: range
+            )
+            editor.setSelectedRange(range)
             publishCaret()
         }
+    }
+
+    /// Extends a multi-click selection (word or paragraph) during drag.
+    /// Returns the new range and anchor to use for the selection.
+    private func extendMultiClickSelection(
+        from start: NSRange,
+        to target: NSRange,
+        at index: Int
+    ) -> (range: NSRange, anchor: Int) {
+        // Dragging right: extend from start's left edge to target's right edge.
+        if index >= start.location {
+            let range = NSRange(
+                location: start.location,
+                length: target.upperBound - start.location
+            )
+            return (range, start.location)
+        }
+        // Dragging left: extend from target's left edge to start's right edge.
+        let range = NSRange(
+            location: target.location,
+            length: start.upperBound - target.location
+        )
+        return (range, start.upperBound)
     }
 
     /// Publishes the caret rect to the Host so native IME UI (candidate
@@ -1594,22 +2055,6 @@ private final class RendererTabSurface {
         return CGRect(x: localRect.minX, y: localRect.minY, width: 2, height: localRect.height)
     }
 
-    private func forwardMouse(_ event: NSEvent, to recognizers: [NSGestureRecognizer]) {
-        // Synthetic AppKit events do not drive recognizers in this offscreen
-        // window. Release only the recognizers that received the press.
-        for recognizer in recognizers {
-            switch event.type {
-            case .leftMouseDown: recognizer.mouseDown(with: event)
-            case .rightMouseDown: recognizer.rightMouseDown(with: event)
-            case .otherMouseDown: recognizer.otherMouseDown(with: event)
-            case .leftMouseUp: recognizer.mouseUp(with: event)
-            case .rightMouseUp: recognizer.rightMouseUp(with: event)
-            case .otherMouseUp: recognizer.otherMouseUp(with: event)
-            default: break
-            }
-        }
-    }
-
     private func modifierFlags(from encoded: UInt32) -> NSEvent.ModifierFlags {
         var result: NSEvent.ModifierFlags = []
         if encoded & 1 != 0 { result.insert(.shift) }
@@ -1618,5 +2063,23 @@ private final class RendererTabSurface {
         if encoded & 8 != 0 { result.insert(.command) }
         if encoded & 16 != 0 { result.insert(.capsLock) }
         return result
+    }
+}
+
+private extension RendererMouseTracking {
+    static func eventType(for input: Actrium_Ipc_InputEvent) -> NSEvent.EventType? {
+        switch (input.type, input.button) {
+        case (.mouseMove, _): return .mouseMoved
+        case (.mouseDown, 0): return .leftMouseDown
+        case (.mouseDown, 1): return .rightMouseDown
+        case (.mouseDown, 2): return .otherMouseDown
+        case (.mouseDragged, 0): return .leftMouseDragged
+        case (.mouseDragged, 1): return .rightMouseDragged
+        case (.mouseDragged, 2): return .otherMouseDragged
+        case (.mouseUp, 0): return .leftMouseUp
+        case (.mouseUp, 1): return .rightMouseUp
+        case (.mouseUp, 2): return .otherMouseUp
+        default: return nil
+        }
     }
 }

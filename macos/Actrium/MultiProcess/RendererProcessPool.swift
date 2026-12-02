@@ -33,6 +33,8 @@ extension Notification.Name {
     static let rendererViewportApplied = Notification.Name("rendererViewportApplied")
     static let rendererAccessibilityUpdated = Notification.Name("rendererAccessibilityUpdated")
     static let rendererCaretUpdated = Notification.Name("rendererCaretUpdated")
+    static let rendererDocumentSelection = Notification.Name("rendererDocumentSelection")
+    static let rendererCursor = Notification.Name("rendererCursor")
     static let rendererTextInputFocusChanged = Notification.Name("rendererTextInputFocusChanged")
 }
 
@@ -72,6 +74,7 @@ struct RendererProcessPoolSnapshot: Sendable, Equatable {
 @MainActor
 final class RendererProcessPool: ObservableObject {
     static let shared = RendererProcessPool(localStorage: RendererLocalStorage(access: .shared))
+    private let guestMenu = RendererGuestMenu()
 
     nonisolated static let systemFingerprintPrefix = "system."
 
@@ -106,12 +109,25 @@ final class RendererProcessPool: ObservableObject {
     /// A captured renderer operation is valid only while the tab remains on
     /// the same epoch. A tab that has never released a renderer has no stored
     /// epoch, which is the same as epoch 0; both reads must apply that default
-    /// or the first attachment result or event subscription is dropped.
+    /// or the first event subscription is dropped.
     nonisolated static func rendererEpochIsCurrent(
         capturedEpoch: Int,
         currentEpoch: Int?
     ) -> Bool {
         (currentEpoch ?? 0) == capturedEpoch
+    }
+
+    /// Gate for tab-scoped renderer messages (e.g. TitleChanged): the queued
+    /// message applies only while the sending worker still owns the tab and
+    /// the renderer generation is unchanged. A late message from a released
+    /// renderer generation must not overwrite newer content's state.
+    nonisolated static func acceptsTabRendererMessage(
+        senderOwnsTab: Bool,
+        capturedEpoch: Int,
+        currentEpoch: Int?
+    ) -> Bool {
+        senderOwnsTab
+            && rendererEpochIsCurrent(capturedEpoch: capturedEpoch, currentEpoch: currentEpoch)
     }
 
     private final class Worker {
@@ -145,8 +161,21 @@ final class RendererProcessPool: ObservableObject {
     private var tabWorkerMap: [UUID: String] = [:]
     private let localStorage: RendererLocalStorage
     private let fileImport = RendererFileImport()
+    private let fileExport = RendererFileExport()
+    private lazy var attachmentStorage: (container: URL, lock: FileHandle)? = {
+        guard let container = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: ActriumRuntimePaths.appGroupID
+        ) else { return nil }
+        do {
+            return (container, try RendererAttachmentDirectory.acquireHostLock(in: container))
+        } catch {
+            NSLog("Could not prepare the Host attachment cache: %@", error.localizedDescription)
+            return nil
+        }
+    }()
     var documentWindow: ((UUID, Int) -> NSWindow?)?
     var fileImportWindow: ((UUID, Int) -> NSWindow?)?
+    var fileExportWindow: ((UUID, Int) -> NSWindow?)?
     private var fingerprintWorkerMap: [String: String] = [:]
     private var systemWorkerId: String?
     private var viewportRequestId: UInt32 = 1
@@ -154,14 +183,18 @@ final class RendererProcessPool: ObservableObject {
     private var consecutivePrewarmFailures = 0
     private var prewarmRetryWorkItem: DispatchWorkItem?
     /// Per-tab renderer ownership epoch. Bumped whenever the tab's renderer is
-    /// released or replaced, so late attachment results and queued Service
-    /// event subscriptions can never belong to a replacement renderer.
+    /// released or replaced, so queued Service event subscriptions can never
+    /// belong to a replacement renderer.
     private var rendererEpoch: [UUID: Int] = [:]
+    private var uploadScopes: [UUID: RealmServiceUploadScope] = [:]
 
     init(localStorage: RendererLocalStorage) {
         self.localStorage = localStorage
         RealmServiceBindings.shared.eventHandler = { tabId, event in
             RendererProcessPool.shared.forwardServiceEvent(event, tabId: tabId)
+        }
+        RealmServiceBindings.shared.replyStreamHandler = { tabId, event in
+            await RendererProcessPool.shared.forwardReplyChunk(event, tabId: tabId)
         }
         setupMemoryPressureHandling()
     }
@@ -174,6 +207,66 @@ final class RendererProcessPool: ObservableObject {
             userInfoJSON: String(decoding: data, as: UTF8.self),
             tabId: tabId.uuidString
         )
+    }
+
+    private func forwardReplyChunk(_ event: RealmServiceEvent, tabId: UUID) async {
+        let bindings = RealmServiceBindings.shared
+        guard let worker = worker(for: tabId) else {
+            _ = bindings.failReplyStream(event.subscriptionId, tabId: tabId)
+            return
+        }
+        let epoch = rendererEpoch[tabId] ?? 0
+        do {
+            try await sendReplyChunk(event, connection: worker.connection, tabId: tabId)
+        } catch {
+            guard self.worker(for: tabId) === worker,
+                  Self.rendererEpochIsCurrent(capturedEpoch: epoch, currentEpoch: rendererEpoch[tabId]) else { return }
+            if event.failure != nil {
+                replyNotificationFailed(for: tabId, error: error)
+                return
+            }
+            let failure = RealmServiceFailure(
+                code: "realm_service_stream_delivery_failed",
+                message: "Could not deliver the Service reply: \(error.localizedDescription)"
+            )
+            guard let terminal = bindings.retireReplyForFailure(
+                failure, subscriptionId: event.subscriptionId, expectedTab: tabId, replacingSequence: event.sequence
+            ) else { return }
+            do {
+                try await sendReplyChunk(terminal, connection: worker.connection, tabId: tabId)
+            } catch {
+                guard self.worker(for: tabId) === worker,
+                      Self.rendererEpochIsCurrent(capturedEpoch: epoch, currentEpoch: rendererEpoch[tabId]) else { return }
+                replyNotificationFailed(for: tabId, error: error)
+            }
+        }
+    }
+
+    private func replyNotificationFailed(for tabId: UUID, error: Error) {
+        AppLogger.reactNative.error("Could not report Service reply failure: \(error.localizedDescription)")
+        releaseRenderer(for: tabId)
+        NotificationCenter.default.post(name: .rendererProcessCrashed, object: nil, userInfo: [
+            "tabId": tabId, "reason": "Service reply delivery failed"
+        ])
+    }
+
+    private func sendReplyChunk(_ event: RealmServiceEvent, connection: IPCConnection, tabId: UUID) async throws {
+        guard let sequence = event.sequence, event.payload.count <= RealmServiceReplyChunk.maxPayloadBytes else {
+            throw ActriumIPC.IPCError.frameTooLarge
+        }
+        let retainedBytes = event.payload.count + event.event.utf8.count + (event.failure?.message.utf8.count ?? 0)
+        try await connection.sendHostStreamEvent(
+            name: RealmServiceReplyChunk.eventName, tabId: tabId.uuidString,
+            retainedBytes: retainedBytes, terminal: event.failure != nil
+        ) {
+            let chunk = RealmServiceReplyChunk(
+                subscriptionId: event.subscriptionId, streamId: event.event,
+                sequence: sequence, payload: event.payload, failure: event.failure
+            )
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .withoutEscapingSlashes
+            return try String(decoding: encoder.encode(chunk), as: UTF8.self)
+        }
     }
 
     // MARK: - Allocation
@@ -231,13 +324,15 @@ final class RendererProcessPool: ObservableObject {
     }
 
     func releaseRenderer(for tabId: UUID) {
+        guestMenu.cancel(tabId: tabId)
         localStorage.remove(tabId)
         fileImport.cancel(tabId: tabId)
+        fileExport.cancel(tabId: tabId)
         // The renderer is going away (close or fingerprint replacement):
-        // invalidate late attachment results and cancel the tab's sessions
-        // without touching any other tab.
+        // invalidate late results and cancel the tab's subscriptions without
+        // touching any other tab.
         rendererEpoch[tabId, default: 0] &+= 1
-        RealmServiceBindings.shared.cancelAttachmentUploads(tabId)
+        uploadScopes.removeValue(forKey: tabId)?.invalidate()
         RealmServiceBindings.shared.retireSubscriptions(for: tabId)
         guard let workerId = tabWorkerMap.removeValue(forKey: tabId),
               let worker = workers[workerId] else {
@@ -308,7 +403,13 @@ final class RendererProcessPool: ObservableObject {
         guard self.worker(for: tabId) === worker else {
             throw RendererProcessPoolError.rendererExited("Tab changed renderer")
         }
-        fileImport.update(tabId: tabId, reloadKey: resolvedConfig["reloadKey"] as? Int ?? 0)
+        let reloadKey = resolvedConfig["reloadKey"] as? Int ?? 0
+        if uploadScopes[tabId]?.reloadKey != reloadKey {
+            uploadScopes.updateValue(.init(reloadKey: reloadKey), forKey: tabId)?.invalidate()
+        }
+        guestMenu.update(tabId: tabId, reloadKey: reloadKey)
+        fileImport.update(tabId: tabId, reloadKey: reloadKey)
+        fileExport.update(tabId: tabId, reloadKey: reloadKey)
 
         let config = localStorage.prepare(tabId: tabId, config: resolvedConfig)
         guard JSONSerialization.isValidJSONObject(config),
@@ -338,24 +439,57 @@ final class RendererProcessPool: ObservableObject {
         return surface
     }
 
+    /// Returns false only when the send was refused by IPC backpressure
+    /// (`sendQueueFull`) and the caller should retain the size and retry.
+    /// Intentional drops (no ready worker, invalid size) and hard send
+    /// failures (dead connection — crash recovery owns those) report true.
+    ///
+    /// Sends a viewport update without waiting for the renderer's ack. The
+    /// frame uses the `.hostUpdate(.viewport)` write policy, whose backlog
+    /// coalesces same-tab updates (the newest replaces any queued older frame)
+    /// and never retires the connection when full — it throws `sendQueueFull`
+    /// so the caller can retain the size and retry. The 33ms view-side throttle
+    /// therefore sets the cadence, and the renderer's `ViewportApplied` stays
+    /// purely informational. Gating sends on that ack instead would tie the
+    /// send rate to the renderer's layout round-trip, so a busy renderer would
+    /// stall the focused tab's resize until the drag stopped.
+    ///
+    /// `onWriteTimeout` fires on the main actor when an accepted frame later
+    /// times out before its first byte: the connection survives that failure,
+    /// so without the callback the caller would believe the size was sent.
+    @discardableResult
     func updateViewport(
         tabId: UUID,
         size: CGSize,
-        isOverviewMode: Bool
-    ) {
+        isOverviewMode: Bool,
+        onWriteTimeout: (() -> Void)? = nil
+    ) -> Bool {
         guard let worker = worker(for: tabId), worker.isReady,
               size.width > 0, size.height > 0 else {
-            return
+            return true
         }
 
         let requestId = nextViewportRequestId()
-        try? worker.connection.updateViewport(
-            tabId: tabId.uuidString,
-            width: size.width,
-            height: size.height,
-            requestId: requestId,
-            isOverviewMode: isOverviewMode
-        )
+        do {
+            try worker.connection.updateViewport(
+                tabId: tabId.uuidString,
+                width: size.width,
+                height: size.height,
+                requestId: requestId,
+                isOverviewMode: isOverviewMode
+            ) { error in
+                // Only a pre-write timeout leaves the connection usable and
+                // the frame undelivered; other errors either delivered the
+                // frame or retired the connection (crash recovery owns that).
+                guard let error, case ActriumIPC.IPCError.writeTimedOut = error else { return }
+                DispatchQueue.main.async { onWriteTimeout?() }
+            }
+            return true
+        } catch ActriumIPC.IPCError.sendQueueFull {
+            return false
+        } catch {
+            return true
+        }
     }
 
     func sendInput(_ event: Actrium_Ipc_InputEvent, to tabId: UUID) {
@@ -473,7 +607,11 @@ final class RendererProcessPool: ObservableObject {
     }
 
     func shutdown() {
-        for tabId in tabWorkerMap.keys { fileImport.cancel(tabId: tabId) }
+        for tabId in tabWorkerMap.keys {
+            guestMenu.cancel(tabId: tabId)
+            fileImport.cancel(tabId: tabId)
+            fileExport.cancel(tabId: tabId)
+        }
         let activeWorkers = Array(workers.values)
         for worker in activeWorkers {
             terminate(worker, reason: "Actrium is terminating")
@@ -520,12 +658,19 @@ final class RendererProcessPool: ObservableObject {
 
         let process = Process()
         process.executableURL = executableURL
-        process.arguments = [
+        let attachmentDirectory = attachmentStorage.flatMap {
+            RendererAttachmentDirectory.url(rendererID: id, in: $0.container)
+        }
+        var arguments = [
             "--renderer-id", id,
             "--fingerprint", fingerprint ?? "prewarm",
             "--ipc-stdin",
             "--host-pid", String(ProcessInfo.processInfo.processIdentifier)
         ]
+        if let attachmentDirectory {
+            arguments += ["--attachment-cache-directory", attachmentDirectory.path]
+        }
+        process.arguments = arguments
         process.standardInput = childInput
 
         let worker = Worker(
@@ -537,6 +682,10 @@ final class RendererProcessPool: ObservableObject {
         configureCallbacks(for: worker)
 
         process.terminationHandler = { [weak self, weak worker] process in
+            if let attachmentDirectory {
+                do { try RendererAttachmentDirectory.remove(attachmentDirectory) }
+                catch { NSLog("Could not remove the exited renderer's attachment cache: %@", error.localizedDescription) }
+            }
             DispatchQueue.main.async {
                 guard let self, let worker else { return }
                 self.handleTermination(
@@ -595,13 +744,26 @@ final class RendererProcessPool: ObservableObject {
             self?.publish(tree: tree)
         }
 
-        worker.connection.onTabTitleChanged = { tabIdString, title in
-            guard let tabId = UUID(uuidString: tabIdString) else { return }
-            NotificationCenter.default.post(
-                name: .tabTitleChanged,
-                object: nil,
-                userInfo: ["tabId": tabId, "title": title]
-            )
+        worker.connection.onTabTitleChanged = { [weak self, weak worker] tabIdString, title, reloadKey in
+            guard let self, let worker, let tabId = UUID(uuidString: tabIdString),
+                  self.worker(for: tabId) === worker else { return }
+            // Re-check renderer ownership after queueing. The BrowserViewModel
+            // separately compares reloadKey with the tab's current content
+            // generation, which also changes during a same-worker reload.
+            let capturedEpoch = self.rendererEpoch[tabId] ?? 0
+            Task { [weak self, weak worker] in
+                guard let self, let worker,
+                      Self.acceptsTabRendererMessage(
+                          senderOwnsTab: self.worker(for: tabId) === worker,
+                          capturedEpoch: capturedEpoch,
+                          currentEpoch: self.rendererEpoch[tabId]
+                      ) else { return }
+                NotificationCenter.default.post(
+                    name: .tabTitleChanged,
+                    object: nil,
+                    userInfo: ["tabId": tabId, "title": title, "reloadKey": reloadKey]
+                )
+            }
         }
 
         worker.connection.onTabNavigationRequest = { tabIdString, url, newTab in
@@ -637,7 +799,28 @@ final class RendererProcessPool: ObservableObject {
             }
         }
 
-        worker.connection.onHostEvent = { [weak self, weak worker] name, userInfoJSON, tab in
+        worker.connection.onHostEvent = RealmServiceBindings.shared.handlingDiscoveryEvents(on: worker.connection) { [weak self, weak worker] tabId in
+            guard let self, let worker else { return false }
+            return worker.id == self.systemWorkerId && self.worker(for: tabId) === worker
+        } otherwise: { [weak self, weak worker] name, userInfoJSON, tab in
+            if name == "com.actrium.rendererCursor" {
+                guard let self, let worker, let id = UUID(uuidString: tab), self.worker(for: id) === worker,
+                      let payload = try? JSONDecoder().decode([String: String].self, from: Data(userInfoJSON.utf8)),
+                      let value = payload["cursor"] else { return }
+                let cursor = RendererCursor(rawValue: value) ?? .arrow
+                NotificationCenter.default.post(name: .rendererCursor, object: nil, userInfo: ["tabId": id, "cursor": cursor])
+                return
+            }
+            if name == "com.actrium.documentSelection" {
+                guard let self, let worker, let id = UUID(uuidString: tab), self.worker(for: id) === worker,
+                      let flag = try? JSONDecoder().decode([String: Bool].self, from: Data(userInfoJSON.utf8)),
+                      let active = flag["active"] else { return }
+                NotificationCenter.default.post(
+                    name: .rendererDocumentSelection,
+                    object: nil, userInfo: ["tabId": id, "active": active]
+                )
+                return
+            }
             if name == GuestLocalStorageCall.requestEvent {
                 guard let self, let worker, let tabId = UUID(uuidString: tab),
                       self.worker(for: tabId) === worker else { return }
@@ -661,6 +844,22 @@ final class RendererProcessPool: ObservableObject {
                 guard let self, let worker, let tabId = UUID(uuidString: tab),
                       self.worker(for: tabId) === worker else { return }
                 Task { await self.handleFileImport(userInfoJSON, tabId: tabId, worker: worker) }
+                return
+            }
+            if name == GuestFileExportCall.requestEvent {
+                guard let self, let worker, let tabId = UUID(uuidString: tab),
+                      self.worker(for: tabId) === worker else { return }
+                Task { await self.handleFileExport(userInfoJSON, tabId: tabId, worker: worker) }
+                return
+            }
+            if name == GuestMenuCall.requestEvent {
+                guard let self, let worker, let tabId = UUID(uuidString: tab) else { return }
+                // Start tracking outside the main dispatch queue so renderer events can cancel the menu.
+                RunLoop.main.perform {
+                    MainActor.assumeIsolated {
+                        self.handleGuestMenu(userInfoJSON, tabId: tabId, worker: worker)
+                    }
+                }
                 return
             }
             if name == "com.actrium.textInputFocus" {
@@ -689,107 +888,37 @@ final class RendererProcessPool: ObservableObject {
                 )
                 return
             }
-            if name == RealmServiceAttachmentAvailabilityCall.requestEvent {
-                guard let self, let worker, let tabId = UUID(uuidString: tab),
-                      self.worker(for: tabId) === worker,
-                      let request = try? JSONDecoder().decode(RealmServiceAttachmentAvailabilityCall.self, from: Data(userInfoJSON.utf8)) else {
-                    return
-                }
-                Task { [weak self, weak worker] in
-                    let available = await RealmServiceBindings.shared
-                        .attachmentUploadAvailable(tabId)
-                    let response = RealmServiceAttachmentAvailabilityReply(
-                        id: request.id, available: available
-                    )
-                    guard let self, let worker, self.worker(for: tabId) === worker,
-                          let data = try? JSONEncoder().encode(response) else { return }
-                    try? worker.connection.sendHostEvent(
-                        name: RealmServiceAttachmentAvailabilityCall.responseEvent,
-                        userInfoJSON: String(decoding: data, as: UTF8.self),
-                        tabId: tab
-                    )
-                }
-                return
-            }
-            if name == RealmServiceAttachmentPrepareCall.requestEvent {
-                guard let self, let worker, let tabId = UUID(uuidString: tab),
-                      self.worker(for: tabId) === worker,
-                      let request = try? JSONDecoder().decode(RealmServiceAttachmentPrepareCall.self, from: Data(userInfoJSON.utf8)) else {
-                    return
-                }
-                Task { [weak self, weak worker] in
-                    let deliver = self?.makeAttachmentResultDeliver(tabId: tabId) ?? { _ in }
-                    let response = await RealmServiceBindings.shared.prepareAttachmentUpload(
-                        request, tabId: tabId, deliver: deliver
-                    )
-                    guard let self, let worker, self.worker(for: tabId) === worker,
-                          let data = try? JSONEncoder().encode(response) else { return }
-                    try? worker.connection.sendHostEvent(
-                        name: RealmServiceAttachmentPrepareCall.responseEvent,
-                        userInfoJSON: String(decoding: data, as: UTF8.self),
-                        tabId: tab
-                    )
-                }
-                return
-            }
-            if name == RealmServiceAttachmentChunkCall.requestEvent {
-                guard let self, let worker, let tabId = UUID(uuidString: tab),
-                      self.worker(for: tabId) === worker,
-                      let request = try? JSONDecoder().decode(RealmServiceAttachmentChunkCall.self, from: Data(userInfoJSON.utf8)) else {
-                    return
-                }
-                Task { [weak self, weak worker] in
-                    let response = await RealmServiceBindings.shared.sendAttachmentChunk(request, tabId: tabId)
-                    guard let self, let worker, self.worker(for: tabId) === worker,
-                          let data = try? JSONEncoder().encode(response) else { return }
-                    try? worker.connection.sendHostEvent(
-                        name: RealmServiceAttachmentChunkCall.responseEvent,
-                        userInfoJSON: String(decoding: data, as: UTF8.self),
-                        tabId: tab
-                    )
-                }
-                return
-            }
-            if name == RealmServiceAttachmentUnregisterCall.requestEvent {
-                guard let self, let worker, let tabId = UUID(uuidString: tab),
-                      self.worker(for: tabId) === worker,
-                      let request = try? JSONDecoder().decode(RealmServiceAttachmentUnregisterCall.self, from: Data(userInfoJSON.utf8)) else {
-                    return
-                }
-                Task { [weak self, weak worker] in
-                    let response = await RealmServiceBindings.shared.unregisterAttachmentStream(request, tabId: tabId)
-                    guard let self, let worker, self.worker(for: tabId) === worker,
-                          let data = try? JSONEncoder().encode(response) else { return }
-                    try? worker.connection.sendHostEvent(
-                        name: RealmServiceAttachmentUnregisterCall.responseEvent,
-                        userInfoJSON: String(decoding: data, as: UTF8.self),
-                        tabId: tab
-                    )
-                }
-                return
-            }
             if name == RealmServiceCall.requestEvent {
                 guard let self, let worker, let tabId = UUID(uuidString: tab),
                       self.worker(for: tabId) === worker,
                       let request = try? JSONDecoder().decode(RealmServiceCall.self, from: Data(userInfoJSON.utf8)) else {
                     return
                 }
-                Task { [weak self, weak worker] in
+                var uploadScope: RealmServiceUploadScope?
+                if let upload = request.upload {
+                    guard let scope = self.uploadScopes[tabId], scope.reloadKey == upload.reloadKey else {
+                        self.sendRealmServiceReply(Self.staleUploadReply(id: request.id), tabId: tab, to: worker.connection)
+                        return
+                    }
+                    uploadScope = scope
+                }
+                Task { [weak self, weak worker, uploadScope] in
                     let response: RealmServiceReply
                     do {
-                        let payload = try await RealmServiceBindings.shared.call(request, tabId: tabId)
-                        response = RealmServiceReply(id: request.id, payload: payload)
+                        let payload = try await RealmServiceBindings.shared.call(
+                            request, tabId: tabId, uploadScope: uploadScope
+                        )
+                        response = RealmServiceReply(
+                            id: request.id, payload: payload,
+                            uploadId: request.upload?.action == .open ? request.id : nil
+                        )
                     } catch {
                         AppLogger.reactNative.warning("Realm Service call failed: \(error.localizedDescription)")
                         response = RealmServiceReply(id: request.id, failure: RealmServiceFailure(serviceError: error))
                     }
-                    guard let self, let worker, self.worker(for: tabId) === worker,
-                          let data = try? JSONEncoder().encode(response) else { return }
-                    try? worker.connection.sendHostEvent(
-                        name: RealmServiceCall.responseEvent,
-                        userInfoJSON: String(decoding: data, as: UTF8.self),
-                        tabId: tab
-                    )
+                    guard let self, let worker, self.worker(for: tabId) === worker else { return }
+                    let result = uploadScope?.isCurrent == false ? Self.staleUploadReply(id: request.id) : response
+                    self.sendRealmServiceReply(result, tabId: tab, to: worker.connection)
                 }
                 return
             }
@@ -904,6 +1033,8 @@ final class RendererProcessPool: ObservableObject {
 
         worker.connection.onViewportApplied = { tabIdString, requestId, width, height in
             guard let tabId = UUID(uuidString: tabIdString) else { return }
+            // Sends are not gated on this ack (the `.hostUpdate` backlog
+            // already coalesces per-tab frames), so it only feeds observers.
             NotificationCenter.default.post(
                 name: .rendererViewportApplied,
                 object: nil,
@@ -925,27 +1056,18 @@ final class RendererProcessPool: ObservableObject {
         }
     }
 
-    /// Builds the result-delivery closure for one prepare call. The captured
-    /// epoch invalidates the closure as soon as the tab's renderer is
-    /// released or replaced, which stops in-flight or ghost results from
-    /// reaching a renderer that no longer owns the upload session.
-    private func makeAttachmentResultDeliver(tabId: UUID) -> @Sendable (RealmServiceAttachmentResultEvent) -> Void {
-        let epoch = rendererEpoch[tabId] ?? 0
-        return { [weak self] event in
-            Task { @MainActor in
-                guard let self,
-                      Self.rendererEpochIsCurrent(
-                          capturedEpoch: epoch,
-                          currentEpoch: self.rendererEpoch[tabId]
-                      ),
-                      let worker = self.worker(for: tabId), worker.isReady,
-                      let data = try? JSONEncoder().encode(event) else { return }
-                try? worker.connection.sendHostEvent(
-                    name: RealmServiceAttachmentResultEvent.event,
-                    userInfoJSON: String(decoding: data, as: UTF8.self),
-                    tabId: tabId.uuidString
-                )
+    private func handleGuestMenu(_ json: String, tabId: UUID, worker: Worker) {
+        do {
+            let reply = try RendererGuestMenu.reply(to: json, isCurrent: { self.worker(for: tabId) === worker }) { call in
+                guestMenu.show(call, tabId: tabId)
             }
+            let data = try JSONEncoder().encode(reply)
+            try worker.connection.sendHostEvent(
+                name: GuestMenuCall.responseEvent, userInfoJSON: String(decoding: data, as: UTF8.self),
+                tabId: tabId.uuidString
+            )
+        } catch {
+            AppLogger.reactNative.error("Could not reply to guest menu request: \(error.localizedDescription)")
         }
     }
 
@@ -965,6 +1087,43 @@ final class RendererProcessPool: ObservableObject {
         }
     }
 
+    private func handleFileExport(_ json: String, tabId: UUID, worker: Worker) async {
+        do {
+            guard worker === self.worker(for: tabId) else { return }
+            let call = try JSONDecoder().decode(GuestFileExportCall.self, from: Data(json.utf8))
+            let reply = await fileExport.reply(to: call, tabId: tabId) { reloadKey in
+                guard self.worker(for: tabId) === worker else { return nil }
+                return self.fileExportWindow?(tabId, reloadKey)
+            }
+            guard self.worker(for: tabId) === worker else { return }
+            let response = try JSONEncoder().encode(reply)
+            try worker.connection.sendHostEvent(
+                name: GuestFileExportCall.responseEvent, userInfoJSON: String(decoding: response, as: UTF8.self),
+                tabId: tabId.uuidString
+            )
+        } catch {
+            AppLogger.reactNative.error("Could not handle the file export request: \(error.localizedDescription)")
+        }
+    }
+
+    private static func staleUploadReply(id: UUID) -> RealmServiceReply {
+        RealmServiceReply(id: id, failure: RealmServiceFailure(
+            code: "realm_service_upload_renderer_changed",
+            message: "The tab reloaded. Start a new Service upload."
+        ))
+    }
+
+    private func sendRealmServiceReply(_ reply: RealmServiceReply, tabId: String, to connection: IPCConnection) {
+        do {
+            let data = try JSONEncoder().encode(reply)
+            try connection.sendHostEvent(
+                name: RealmServiceCall.responseEvent, userInfoJSON: String(decoding: data, as: UTF8.self), tabId: tabId
+            )
+        } catch {
+            AppLogger.reactNative.warning("Could not return a Realm Service reply: \(error.localizedDescription)")
+        }
+    }
+
     private func handleTermination(of worker: Worker, status: Int32) {
         guard workers[worker.id] != nil else { return }
         worker.isTerminating = true
@@ -972,9 +1131,11 @@ final class RendererProcessPool: ObservableObject {
 
         let affectedTabs = worker.tabs
         for tabId in affectedTabs {
+            guestMenu.cancel(tabId: tabId)
             fileImport.cancel(tabId: tabId)
+            fileExport.cancel(tabId: tabId)
             rendererEpoch[tabId, default: 0] &+= 1
-            RealmServiceBindings.shared.cancelAttachmentUploads(tabId)
+            uploadScopes.removeValue(forKey: tabId)?.invalidate()
             RealmServiceBindings.shared.retireSubscriptions(for: tabId)
             tabWorkerMap.removeValue(forKey: tabId)
             localStorage.remove(tabId)

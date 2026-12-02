@@ -17,7 +17,9 @@ impl RealmKeySigner for DeviceSigner {
 }
 
 fn device(endpoint: &str, realm: &str) -> RealmMembershipClient {
-    let signer = DeviceSigner(ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng));
+    let signer = DeviceSigner(ed25519_dalek::SigningKey::from_bytes(&rand::Rng::r#gen(
+        &mut rand::rngs::OsRng,
+    )));
     let key = RealmClientKey::from_signer(realm.into(), PROVIDER_ID.into(), Arc::new(signer));
     RealmMembershipClient::new(
         MembershipEndpoint {
@@ -187,7 +189,7 @@ async fn open_admission_is_per_realm_and_issues_actor_credentials() {
     // Raw clients may supply any string; signature and nonce checks still run.
     let unknown = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([42u8; 32]);
     for invite in [None, Some(""), Some("anything"), Some(unknown.as_str())] {
-        let key = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let key = ed25519_dalek::SigningKey::from_bytes(&rand::Rng::r#gen(&mut rand::rngs::OsRng));
         let mut request = MembershipRequest::new(
             MembershipOp::Join,
             TEST_REALM,
@@ -434,9 +436,14 @@ async fn sdk_devices_join_retry_register_renew_reissue_and_revoke() {
     assert!(client_a.renew_credential(renew(&aa)).await.is_err());
     assert!(client_b.renew_credential(renew(&bb)).await.is_ok());
     assert!(client_b.register_linked(registration.clone()).await.is_ok());
+    let mut reissue_registration = registration;
+    crate::sign_test_actor_key(
+        &mut reissue_registration,
+        actr_protocol::actor_key_proof::ActorKeyProofOperation::Reissue,
+    );
     let reissue = ReissueCredentialRequest {
         actr_id: bb.actr_id.clone(),
-        registration,
+        registration: reissue_registration,
         renewal_proof: bb.renewal_token,
         attempt_id: control_attempt_id(),
     };

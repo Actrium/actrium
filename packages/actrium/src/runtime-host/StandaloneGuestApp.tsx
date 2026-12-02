@@ -1,11 +1,12 @@
 import React from 'react';
 import {
   ActivityIndicator as NativeActivityIndicator,
-  DeviceEventEmitter,
   Image as NativeImage,
+  NativeEventEmitter,
   NativeModules,
   Pressable as NativePressable,
   Text as NativeText,
+  type ViewStyle,
   View as NativeView,
 } from 'react-native';
 import { EventHandler } from 'askit/host-events';
@@ -25,18 +26,21 @@ import {
   CapabilityAuthorizer,
   evaluateCapabilityAccess,
 } from './capability-authorization';
-import { contract, type FileImportPickInput, type FileImportPickOutput } from './contract';
 import {
-  AttachmentUploadManager,
-  createRealmServiceAttachmentAdapter,
-  type RealmServiceAttachmentBridge,
-} from './attachment-upload';
+  contract, type FileExportSaveInput, type FileExportSaveOutput, type FileImportPickInput, type FileImportPickOutput,
+} from './contract';
 import { createHostModules, type ActorCall } from './host-modules';
+import { createGuestMenuComponents, guestMenuNames } from './guest-menu';
+import { GuestTTS, type GuestTTSBridge } from './guest-tts';
 import { isAllowedImageSource, pickGuestImageProps } from './image-asset';
 import { bindNativeLocalStorage } from './local-storage';
 import { Supramark } from './guest-markdown-renderer';
+import { Svg } from './guest-svg-renderer';
+import { DocumentSelectionSurface } from './DocumentSelectionSurface';
+import { CachedImagePreview } from './CachedImagePreview';
 import { verifyRuntimeCapabilityManifestJSON } from './runtime-capability-verify';
-import { callHttpService, callNativeService } from './service-call';
+import { callHttpService, callNativeService, closeNativeServiceUpload, sendNativeServiceUpload } from './service-call';
+import { NativeServiceStreams } from './service-streams';
 import {
   createHttpServiceEventSource,
   createNativeServiceEventSource,
@@ -53,6 +57,10 @@ type GuestButtonProps = {
   onPress?: () => void;
   color?: string;
   disabled?: boolean;
+  style?: ViewStyle;
+  children?: React.ReactNode;
+  accessibilityLabel?: string;
+  testID?: string;
 };
 
 const GuestButton: React.FC<GuestButtonProps> = ({
@@ -60,22 +68,27 @@ const GuestButton: React.FC<GuestButtonProps> = ({
   onPress,
   color = '#2563eb',
   disabled = false,
+  style,
+  children,
+  accessibilityLabel,
+  testID,
 }) => (
   <NativePressable
     accessibilityRole='button'
+    accessibilityLabel={accessibilityLabel ?? title}
+    testID={testID}
     disabled={disabled}
-    onPress={onPress}
-    style={({ pressed }) => ({
+    onPress={() => onPress?.()}
+    style={({ pressed }) => [{
       alignItems: 'center',
       backgroundColor: disabled ? '#31527f' : color,
       borderRadius: 10,
-      opacity: pressed ? 0.8 : 1,
       padding: 14,
-    })}
+    }, style, pressed && { opacity: 0.8 }]}
   >
-    <NativeText style={{ color: '#ffffff', fontSize: 16, fontWeight: '600' }}>
+    {children ?? <NativeText style={{ color: '#ffffff', fontSize: 16, fontWeight: '600' }}>
       {title}
-    </NativeText>
+    </NativeText>}
   </NativePressable>
 );
 
@@ -103,6 +116,7 @@ const hostComponents: ComponentMap = {
     Record<string, unknown>
   >,
   ...(Supramark && { Supramark }),
+  ...(Svg && { Svg: Svg as unknown as ComponentMap[string] }),
   ScrollView: ScrollView as React.ComponentType<Record<string, unknown>>,
   Switch: Switch as unknown as React.ComponentType<Record<string, unknown>>,
   Text: Text as React.ComponentType<Record<string, unknown>>,
@@ -130,7 +144,7 @@ const logToNative = (message: string) => {
  * RN's Clipboard JS wrapper is deprecated; call the native module directly.
  * RCTClipboard is part of react-native-macos and exports `setString`.
  */
-const writeClipboardText = async (text: string): Promise<void> => {
+const setClipboardText = (text: string): void => {
   const clipboard = NativeModules.Clipboard as
     | { setString?: (value: string) => void }
     | undefined;
@@ -140,15 +154,39 @@ const writeClipboardText = async (text: string): Promise<void> => {
   clipboard.setString(text);
 };
 
+const writeClipboardText = async (text: string): Promise<void> => setClipboardText(text);
+
+type TabTitleBridge = {
+  setTitle?: (title: string, tabId: string, reloadKey: number) => void;
+};
+
+/** Runtime tab title update, analogous to `document.title`. */
+const setTabTitle = (tabId: string, reloadKey: number, title: string): void => {
+  const bridge = NativeModules.TabTitle as TabTitleBridge | undefined;
+  if (!bridge?.setTitle) {
+    throw new Error('The host tab title bridge is not available.');
+  }
+  bridge.setTitle(title, tabId, reloadKey);
+};
+
 type CapabilityPermissionBridge = {
   requestGrant?: (tabId: string, capability: string) => void;
 };
 
+type NativePick = (
+  tabId: string, reloadKey: number, source: NonNullable<FileImportPickInput['source']>,
+  accept: string[], multiple: boolean
+) => Promise<FileImportPickOutput>;
+type CachedFileResult = { read: { filename: string; base64: string }; preview: string; release: void };
 type FileImportBridge = {
-  pick?: (
-    tabId: string, reloadKey: number, source: NonNullable<FileImportPickInput['source']>,
-    accept: string[], multiple: boolean
-  ) => Promise<FileImportPickOutput>;
+  pick?: NativePick;
+  pickCached?: NativePick;
+  cachedAttachment?<Action extends keyof CachedFileResult>(
+    tabId: string, reloadKey: number, action: Action, fileId: string
+  ): Promise<CachedFileResult[Action]>;
+};
+type FileExportBridge = {
+  save?(tabId: string, reloadKey: number, name: string, base64: string): Promise<FileExportSaveOutput>;
 };
 
 const requestNativeCapabilityGrant = (
@@ -172,6 +210,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
 }) => {
   const [content, setContent] = React.useState<React.ReactElement | null>(null);
   const [error, setError] = React.useState('');
+  const [preview, setPreview] = React.useState<{ fileId: string; uri: string } | null>(null);
   const guestScript = tab.unifiedScript || tab.guestScript;
   const hasServiceCapability = hasDeclaredCapability(
     tab.permissions ?? [],
@@ -220,6 +259,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     // failure keeps rendering even after the new bundle loads successfully.
     setError('');
     setContent(null);
+    setPreview(null);
 
     if (!guestScript) {
       setError('The application does not contain a Keel guest bundle.');
@@ -251,6 +291,17 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       setError('Supramark rendering is unavailable in this Host build.');
       return;
     }
+    if (v1?.ok && v1.manifest.components.includes('Svg') && !Svg) {
+      setError('SVG rendering is unavailable in this Host build.');
+      return;
+    }
+    const menus = createGuestMenuComponents(tab.id, tab.reloadKey ?? 0, (error) => {
+      logToNative(`[StandaloneGuestApp] Guest menu failed: ${String(error)}`);
+    });
+    if (v1?.ok && !menus && guestMenuNames.some((name) => v1.manifest.components.includes(name))) {
+      setError('Native menus are unavailable in this Host build.');
+      return;
+    }
     const authorizer = authorizerRef.current;
     if (!authorizer) {
       setError('The Native capability authorization snapshot is unavailable.');
@@ -269,7 +320,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       // The global echo gateway is legacy-bridge only. New service calls must
       // target the tab's attached Service actor.
       if (!tab.serviceCallUrl) {
-        return callNativeService(NativeModules.RealmService, tab.id, request);
+        return callNativeService(NativeModules.RealmService, tab.id, request, tab.reloadKey ?? 0);
       }
       logToNative(`[StandaloneGuestApp] service call ${request.route}`);
       return callHttpService(tab.serviceCallUrl, request);
@@ -317,7 +368,10 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     };
 
     const fileImport = NativeModules.GuestFileImport as FileImportBridge | undefined;
+    const fileExport = NativeModules.GuestFileExport as FileExportBridge | undefined;
+    const nativeSave = fileExport?.save?.bind(fileExport, tab.id, tab.reloadKey ?? 0);
     const nativePick = fileImport?.pick?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
+    const nativePickCached = fileImport?.pickCached?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
     if (v1?.ok && v1.linkage.links.some(([id]) => id === 'host:file-import') && !nativePick) {
       setError('File import is unavailable for this application.');
       return;
@@ -327,46 +381,33 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       setError('Speech recognition is unavailable for this application.');
       return;
     }
-    // The fixed upload transport is native-only through the per-tab
-    // RealmService module. HTTP tabs and the legacy echo tab never reach the
-    // native uploader; when the manifest links uploadAttachment there, the
-    // app fails closed instead of silently uploading.
-    const nativeUploadSupported = !tab.serviceCallUrl && !legacyEchoTab;
-    const attachmentBridge = nativeUploadSupported
-      ? (NativeModules.RealmService as RealmServiceAttachmentBridge | undefined)
+    const ttsBridge = NativeModules.GuestTTS as GuestTTSBridge | undefined;
+    const ttsLinked = v1?.ok && v1.linkage.links.some(([id]) => id === 'host:tts');
+    const reportTTSCleanupError = () => {
+      logToNative('[StandaloneGuestApp] Could not stop text-to-speech playback.');
+    };
+    const tts = ttsLinked && typeof ttsBridge?.speak === 'function' && typeof ttsBridge.stop === 'function'
+      ? new GuestTTS({
+          bridge: ttsBridge,
+          authorize: (capability) => authorizer.authorize(capability),
+          onRevoked: (capability, listener) => authorizer.onRevoked(capability, listener),
+          onCleanupError: reportTTSCleanupError,
+        })
       : undefined;
-    const attachmentUploader = new AttachmentUploadManager({
-      adapter: createRealmServiceAttachmentAdapter({
-        bridge: attachmentBridge,
-        emitter: DeviceEventEmitter,
-        tabId: tab.id,
-      }),
-    });
-    const attachmentsLinked =
-      v1?.ok === true &&
-      v1.linkage.links.some(
-        ([id, exportName]) => id === 'host:service' && exportName === 'uploadAttachment'
-      );
+    if (ttsLinked && !tts) {
+      setError('Text-to-speech is unavailable for this application.');
+      return;
+    }
+    const streamBridge = !tab.serviceCallUrl && !legacyEchoTab ? NativeModules.RealmService : undefined;
+    const serviceStreams = streamBridge?.subscribeServiceStream && streamBridge?.unsubscribeServiceEvents
+      ? new NativeServiceStreams(tab.id, streamBridge, (handler) => {
+          const listener = new NativeEventEmitter(streamBridge).addListener('realmServiceEvent', handler);
+          return () => listener.remove();
+        })
+      : undefined;
     let stopEngine: (() => void) | undefined;
     const start = async () => {
-      if (attachmentsLinked) {
-        // Process-wide module presence is not tab availability: a locally
-        // bundled Guest shares this renderer process without owning a
-        // Realm Service binding. Query the Host about this tab before the
-        // engine starts so the Guest never links an unusable transport.
-        const uploadAvailable = await attachmentUploader.checkAvailable();
-        if (disposed) {
-          attachmentUploader.dispose();
-          return;
-        }
-        if (!uploadAvailable) {
-          attachmentUploader.dispose();
-          setError('Attachment upload is unavailable for this application.');
-          return;
-        }
-      }
       if (disposed) {
-        attachmentUploader.dispose();
         return;
       }
     const hostModules = createHostModules({
@@ -374,15 +415,36 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       hasServiceOnCapability,
       callActor: callServiceActor,
       serviceEventSource,
+      serviceStreams,
+      sendServiceUpload: (input) => sendNativeServiceUpload(streamBridge, tab.id, tab.reloadKey ?? 0, input),
+      closeServiceUpload: (input) => closeNativeServiceUpload(streamBridge, tab.id, tab.reloadKey ?? 0, input),
       authorizeCapability: (capability) => authorizer.authorize(capability),
       onCapabilityRevoked: (capability, listener) =>
         authorizer.onRevoked(capability, listener),
       trackServiceEventSubscription,
       writeClipboardText,
+      setTabTitle: (title) => setTabTitle(tab.id, tab.reloadKey ?? 0, title),
       localStorage,
-      pickFiles: nativePick && ((input) => nativePick(
-        input.source ?? 'files', input.accept ?? [], input.multiple ?? false
-      )),
+      saveFile: nativeSave && ((input: FileExportSaveInput) => {
+        if (disposed) throw new Error('The file export session has ended.');
+        return nativeSave(input.name, input.base64);
+      }),
+      pickFiles: nativePick && ((input) => {
+        const pick = input.cache ? nativePickCached : nativePick;
+        if (!pick) throw new Error('Cached file selection is unavailable.');
+        return pick(input.source ?? 'files', input.accept ?? [], input.multiple ?? false);
+      }),
+      openFilePreview: async (fileId) => {
+        if (disposed || !fileImport?.cachedAttachment) throw new Error('The attachment preview is unavailable.');
+        const uri = await fileImport.cachedAttachment(tab.id, tab.reloadKey ?? 0, 'preview', fileId);
+        if (typeof uri !== 'string' || !uri.startsWith('file:///')) throw new Error('Invalid native attachment preview.');
+        if (!disposed) setPreview({ fileId, uri });
+      },
+      releaseCachedFile: async (fileId) => {
+        if (disposed || !fileImport?.cachedAttachment) throw new Error('The attachment cache is unavailable.');
+        await fileImport.cachedAttachment(tab.id, tab.reloadKey ?? 0, 'release', fileId);
+        if (!disposed) setPreview((current) => current?.fileId === fileId ? null : current);
+      },
       recognizeSpeech: speechAvailable ? (input, onInterim, onState) => {
         if (disposed) throw new Error('The speech recognition session has ended.');
         return recognizeSpeech(input, onInterim, onState);
@@ -390,7 +452,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       stopSpeech: speechAvailable ? async () => {
         if (!disposed) await stopSpeech();
       } : undefined,
-      attachmentUploader,
+      tts,
     });
     // Expose exactly the verified method and component set to this Guest Engine.
     const linked = v1?.ok ? v1 : undefined;
@@ -409,7 +471,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     engine.register(
       linked
         ? Object.fromEntries(
-            Object.entries(hostComponents).filter(([name]) =>
+            Object.entries({ ...hostComponents, ...menus }).filter(([name]) =>
               linked.manifest.components.includes(name === 'Image' ? 'ImageAsset' : name)
             )
           )
@@ -513,9 +575,10 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     return () => {
       disposed = true;
       cancelSpeech();
+      void tts?.dispose().catch(reportTTSCleanupError);
       for (const cleanup of [...eventSubscriptions]) cleanup();
       eventSubscriptions.clear();
-      attachmentUploader.dispose();
+      serviceStreams?.dispose();
       stopEngine?.();
     };
   }, [
@@ -549,8 +612,8 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     );
   }
 
-  return (
-    <NativeView collapsable={false} style={{ flex: 1 }}>
+  const body = (
+    <>
       {speechActive && (
         <NativeView style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 8 }}>
           <NativeText accessibilityLiveRegion='polite'>Speech recognition in progress</NativeText>
@@ -569,6 +632,12 @@ export const StandaloneGuestApp: React.FC<Props> = ({
           <NativeActivityIndicator color='#60a5fa' />
         </NativeView>
       )}
-    </NativeView>
+      {preview ? <CachedImagePreview key={preview.uri} uri={preview.uri} close={() => setPreview(null)} /> : null}
+    </>
   );
+  return Supramark ? (
+    <DocumentSelectionSurface key={tab.id} tabId={tab.id} writeText={setClipboardText}>
+      {body}
+    </DocumentSelectionSurface>
+  ) : <NativeView collapsable={false} style={{ flex: 1 }}>{body}</NativeView>;
 };

@@ -1,5 +1,6 @@
 use actr_framework::{
-    Bytes, Context, DataChunk, Dest, MediaSample as FrameworkMediaSample, ReplyOutcome,
+    Bytes, Context, DataChunk, Dest, MaybeSendBoxFuture, MediaSample as FrameworkMediaSample,
+    ReplyOutcome,
 };
 use actr_hyper::context::RuntimeContext;
 use actr_protocol::{ActrId, PayloadType};
@@ -32,6 +33,37 @@ pub trait DataChunkCallback: Send + Sync + 'static {
         chunk: crate::types::DataChunk,
         sender: crate::types::ActrId,
     ) -> ActrResult<()>;
+}
+
+/// Host callback for an Actor-bound Service reply stream.
+#[uniffi::export(callback_interface)]
+#[async_trait]
+pub trait ServiceReplyStreamCallback: Send + Sync + 'static {
+    async fn on_stream(
+        &self,
+        chunk: crate::types::DataChunk,
+        sender: crate::types::ActrId,
+    ) -> ActrResult<()>;
+
+    /// Delivery stopped because the stream exceeded its replay-history budget.
+    async fn on_history_full(&self);
+}
+
+pub(crate) fn bridge_data_chunk_callback(
+    callback: Box<dyn DataChunkCallback>,
+) -> impl Fn(DataChunk, ActrId) -> MaybeSendBoxFuture<'static, actr_protocol::ActorResult<()>>
++ Send
++ Sync {
+    let callback: Arc<dyn DataChunkCallback> = Arc::from(callback);
+    move |chunk, sender| {
+        let callback = callback.clone();
+        Box::pin(async move {
+            callback
+                .on_stream(chunk.into(), sender.into())
+                .await
+                .map_err(actr_protocol::ActrError::from)
+        })
+    }
 }
 
 /// Callback interface for MediaTrack events.
@@ -256,19 +288,8 @@ impl ContextBridge {
         stream_id: String,
         callback: Box<dyn DataChunkCallback>,
     ) -> crate::error::ActrResult<()> {
-        let callback: Arc<dyn DataChunkCallback> = Arc::from(callback);
         self.inner
-            .register_stream(stream_id, move |chunk, sender| {
-                let callback = callback.clone();
-                Box::pin(async move {
-                    let chunk: crate::types::DataChunk = chunk.into();
-                    let sender: crate::types::ActrId = sender.into();
-                    callback
-                        .on_stream(chunk, sender)
-                        .await
-                        .map_err(actr_protocol::ActrError::from)
-                })
-            })
+            .register_stream(stream_id, bridge_data_chunk_callback(callback))
             .await?;
         Ok(())
     }

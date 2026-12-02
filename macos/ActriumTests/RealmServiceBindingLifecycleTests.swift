@@ -4,12 +4,16 @@ import Foundation
 import Testing
 @testable import Actrium
 
-private actor ControlledRealmServiceBinding: RealmServiceBindingHandle {
+private actor ControlledRealmServiceBinding: RealmServiceReplyStreaming {
     let id = UUID()
     private var subscribeContinuation: CheckedContinuation<Void, Error>?
     private var subscribeGeneration: UInt64 = 0
     private var completesSubscribeImmediately = false
     private(set) var suspendCount = 0
+    private var replyTeardown: CheckedContinuation<Void, Never>?
+    private var pendingReplyRegistration: CheckedContinuation<Void, Never>?
+    private var pausesNextReplyRegistration = false
+    private(set) var replyRegistrationCount = 0
 
     func call(_ request: RealmServiceCall) async throws -> Data {
         Data()
@@ -44,39 +48,45 @@ private actor ControlledRealmServiceBinding: RealmServiceBindingHandle {
         suspendCount += 1
     }
 
-    var attachmentUploadAvailable: Bool { false }
-
-    func prepareAttachmentUpload(
-        _ request: RealmServiceAttachmentPrepareCall,
-        deliver: @escaping @Sendable (RealmServiceAttachmentResultEvent) -> Void
-    ) async -> RealmServiceAttachmentPrepareReply {
-        RealmServiceAttachmentPrepareReply(
-            id: request.id,
-            failure: RealmServiceFailure(code: "unavailable", message: "Test binding")
-        )
-    }
-
-    func sendAttachmentChunk(
-        _ request: RealmServiceAttachmentChunkCall
-    ) async -> RealmServiceAttachmentChunkReply {
-        RealmServiceAttachmentChunkReply(
-            id: request.id,
-            failure: RealmServiceFailure(code: "unavailable", message: "Test binding")
-        )
-    }
-
-    func unregisterAttachmentStream(
-        _ request: RealmServiceAttachmentUnregisterCall
-    ) async -> RealmServiceAttachmentUnregisterReply {
-        RealmServiceAttachmentUnregisterReply(
-            id: request.id,
-            failure: RealmServiceFailure(code: "unavailable", message: "Test binding")
-        )
-    }
-
-    func cancelAttachmentUploads() async {}
-
     func stop() {}
+
+    func registerReplyStream(
+        _ streamId: String, subscriptionId: UUID,
+        deliver: @escaping @Sendable (ActrBindings.DataChunk) async -> Void,
+        fail: @escaping @Sendable (RealmServiceFailure) async -> Void
+    ) async throws {
+        replyRegistrationCount += 1
+        if pausesNextReplyRegistration {
+            pausesNextReplyRegistration = false
+            await withCheckedContinuation { pendingReplyRegistration = $0 }
+        }
+    }
+
+    func pauseNextReplyRegistration() { pausesNextReplyRegistration = true }
+
+    func waitForPendingReplyRegistration() async {
+        while pendingReplyRegistration == nil { await Task.yield() }
+    }
+
+    func finishPendingReplyRegistration() {
+        let pending = pendingReplyRegistration
+        pendingReplyRegistration = nil
+        pending?.resume()
+    }
+
+    func unregisterReplyStream(_ subscriptionId: UUID) async {
+        await withCheckedContinuation { replyTeardown = $0 }
+    }
+
+    func waitForReplyTeardown() async {
+        while replyTeardown == nil { await Task.yield() }
+    }
+
+    func finishReplyTeardown() {
+        let pending = replyTeardown
+        replyTeardown = nil
+        pending?.resume()
+    }
 }
 
 private final class ControlledEventReference: RealmServiceEventReference, @unchecked Sendable {
@@ -156,6 +166,90 @@ private final class ControlledEventReference: RealmServiceEventReference, @unche
 
 @MainActor
 struct RealmServiceBindingLifecycleTests {
+    @Test func immediateReplyResubscribeWaitsForNativeTeardown() async throws {
+        let bindings = RealmServiceBindings()
+        let binding = ControlledRealmServiceBinding()
+        let tab = UUID()
+        let first = RealmServiceEventSubscription(id: UUID(), streamId: "reply")
+        let second = RealmServiceEventSubscription(id: UUID(), streamId: "reply")
+        bindings.attach(binding, to: tab)
+        try await bindings.subscribe(first, tabId: tab)
+        bindings.unsubscribe(first.id, tabId: tab)
+        await binding.waitForReplyTeardown()
+
+        let registration = Task { try await bindings.subscribe(second, tabId: tab) }
+        await Task.yield()
+        #expect(await binding.replyRegistrationCount == 1)
+        await binding.finishReplyTeardown()
+        try await registration.value
+        #expect(await binding.replyRegistrationCount == 2)
+    }
+
+    @Test func replacingTheBindingRetiresTheOldReplyWithAnExplicitError() async throws {
+        let bindings = RealmServiceBindings()
+        let original = ControlledRealmServiceBinding()
+        let replacement = ControlledRealmServiceBinding()
+        let tab = UUID()
+        let first = RealmServiceEventSubscription(id: UUID(), streamId: "reply")
+        let (events, delivery) = AsyncStream<RealmServiceEvent>.makeStream()
+        bindings.replyStreamHandler = { tabId, event in
+            #expect(tabId == tab)
+            delivery.yield(event)
+            delivery.finish()
+        }
+        bindings.attach(original, to: tab)
+        try await bindings.subscribe(first, tabId: tab)
+        #expect(try await bindings.replaceConnection(original, with: replacement, tabId: tab) { true })
+        var iterator = events.makeAsyncIterator()
+        let event = try #require(await iterator.next())
+        #expect(event.subscriptionId == first.id)
+        #expect(event.failure?.code == "realm_service_peer_changed")
+        await original.waitForReplyTeardown()
+        await original.finishReplyTeardown()
+        try await bindings.subscribe(.init(id: UUID(), streamId: "reply"), tabId: tab)
+        #expect(await replacement.replyRegistrationCount == 1)
+    }
+
+    @Test func deliveryFailureUsesTheSequenceOfTheFrameItReplaces() async throws {
+        let bindings = RealmServiceBindings()
+        let binding = ControlledRealmServiceBinding()
+        let tab = UUID()
+        let request = RealmServiceEventSubscription(id: UUID(), streamId: "reply")
+        let failure = RealmServiceFailure(code: "realm_service_stream_delivery_failed", message: "Reply failed")
+        bindings.attach(binding, to: tab)
+        try await bindings.subscribe(request, tabId: tab)
+
+        let event = try #require(bindings.retireReplyForFailure(
+            failure, subscriptionId: request.id, expectedTab: tab, replacingSequence: 7
+        ))
+        #expect(event.sequence == 7)
+        #expect(event.failure?.code == failure.code)
+        await binding.waitForReplyTeardown()
+        await binding.finishReplyTeardown()
+    }
+
+    @Test func cancelledReplyRegistrationStillUnregistersAfterNativeCompletion() async throws {
+        let bindings = RealmServiceBindings()
+        let binding = ControlledRealmServiceBinding()
+        let tab = UUID()
+        let first = RealmServiceEventSubscription(id: UUID(), streamId: "reply")
+        await binding.pauseNextReplyRegistration()
+        bindings.attach(binding, to: tab)
+        let pending = Task { try await bindings.subscribe(first, tabId: tab) }
+        await binding.waitForPendingReplyRegistration()
+        bindings.unsubscribe(first.id, tabId: tab)
+        let replacement = Task {
+            try await bindings.subscribe(.init(id: UUID(), streamId: "reply"), tabId: tab)
+        }
+        await binding.finishPendingReplyRegistration()
+        await binding.waitForReplyTeardown()
+        #expect(await binding.replyRegistrationCount == 1)
+        await binding.finishReplyTeardown()
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        try await replacement.value
+        #expect(await binding.replyRegistrationCount == 2)
+    }
+
     @Test func connectionReplacementPreservesSubscriptionsOnlyForTheCurrentNavigation() async throws {
         let bindings = RealmServiceBindings()
         let original = ControlledRealmServiceBinding()
@@ -489,31 +583,17 @@ struct RealmServiceBindingLifecycleTests {
         #expect(suspendCount == 1)
     }
 
-    @Test func olderDiscoveryCannotReplaceANewerEventPeer() async throws {
+    @Test func olderSelectionCannotReplaceANewerEventPeer() async throws {
         let controller = RealmServiceEventPeerController()
         let oldTarget = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 1)
         let newTarget = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 2)
         let oldReference = ControlledEventReference(target: oldTarget)
         let newReference = ControlledEventReference(target: newTarget)
-        let serviceType = ActrBindings.ActrType(publisher: "pub", name: "svc", version: "1.0.0")
 
-        let oldSelection = Task {
-            try await controller.select(generation: 1, reference: oldReference, serviceType: serviceType)
-        }
-        await oldReference.waitForDiscovery()
-        let newSelection = Task {
-            try await controller.select(generation: 2, reference: newReference, serviceType: serviceType)
-        }
-        await newReference.waitForDiscovery()
-
-        // Complete the discoveries in reverse order. The late generation 1
-        // result must fail instead of replacing generation 2's peer.
-        newReference.completeDiscovery()
-        try await newSelection.value
-        oldReference.completeDiscovery()
+        try await controller.select(generation: 2, reference: newReference, target: newTarget)
         do {
-            try await oldSelection.value
-            Issue.record("An older discovery must not commit its event peer.")
+            try await controller.select(generation: 1, reference: oldReference, target: oldTarget)
+            Issue.record("An older selection must not commit its event peer.")
         } catch is CancellationError {
             // Expected.
         }
@@ -523,18 +603,13 @@ struct RealmServiceBindingLifecycleTests {
         #expect(selectedPeer == newTarget)
     }
 
-    @Test func callRediscoveryRefreshesAnActiveEventPeer() async throws {
+    @Test func failedReplacementAttachKeepsTheActiveEventPeerUntilCommit() async throws {
         let controller = RealmServiceEventPeerController()
         let originalTarget = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 1)
         let restartedTarget = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 2)
         let reference = ControlledEventReference(target: originalTarget)
         let serviceType = ActrBindings.ActrType(publisher: "pub", name: "svc", version: "1.0.0")
-        let selection = Task {
-            try await controller.select(generation: 1, reference: reference, serviceType: serviceType)
-        }
-        await reference.waitForDiscovery()
-        reference.completeDiscovery()
-        try await selection.value
+        try await controller.select(generation: 1, reference: reference, target: originalTarget)
         #expect(reference.peer == originalTarget)
 
         // This is the call(_:) path: strict rediscovery returns a restarted
@@ -547,12 +622,46 @@ struct RealmServiceBindingLifecycleTests {
                 ifGeneration: generation, reference: reference, serviceType: serviceType
             )
         }
-        await reference.waitForDiscovery(expected: 2)
+        await reference.waitForDiscovery()
         reference.completeDiscovery()
-        let resolvedTarget = try await rediscovery.value
-        #expect(resolvedTarget == restartedTarget)
+        let discovery = try await rediscovery.value
+        #expect(discovery.target == restartedTarget)
+
+        // Exercise the replacement-Attach branch itself. A failed Attach must
+        // skip commit and preserve both the controller and Rust event router.
+        do {
+            _ = try await RealmServiceBinding.recoverDiscoveredConnection(
+                currentTarget: originalTarget,
+                discoveredTarget: discovery.target,
+                retarget: { () async throws -> ActrBindings.ActrId in
+                    throw RealmServiceError(message: "replacement Attach failed")
+                },
+                resume: { originalTarget },
+                commit: { recovered in
+                    await controller.commit(discovery, reference: reference, target: recovered)
+                }
+            )
+            Issue.record("The controlled replacement Attach must fail.")
+        } catch {
+            // Expected.
+        }
+        #expect(reference.peer == originalTarget)
+        var selectedPeer = await controller.peer
+        #expect(selectedPeer == originalTarget)
+
+        // Only a successfully established RuntimeConnection publishes B.
+        let recovered = try await RealmServiceBinding.recoverDiscoveredConnection(
+            currentTarget: originalTarget,
+            discoveredTarget: discovery.target,
+            retarget: { restartedTarget },
+            resume: { originalTarget },
+            commit: { recovered in
+                await controller.commit(discovery, reference: reference, target: recovered)
+            }
+        )
+        #expect(recovered == restartedTarget)
         #expect(reference.peer == restartedTarget)
-        let selectedPeer = await controller.peer
+        selectedPeer = await controller.peer
         #expect(selectedPeer == restartedTarget)
 
         // A delayed rediscovery from before the last unsubscribe must not
@@ -563,9 +672,10 @@ struct RealmServiceBindingLifecycleTests {
                 ifGeneration: generation, reference: reference, serviceType: serviceType
             )
         }
-        await reference.waitForDiscovery(expected: 3)
+        await reference.waitForDiscovery(expected: 2)
         reference.completeDiscovery()
-        _ = try await staleRefresh.value
+        let staleDiscovery = try await staleRefresh.value
+        await controller.commit(staleDiscovery, reference: reference, target: staleDiscovery.target)
         #expect(reference.peer == nil)
     }
 
@@ -576,12 +686,7 @@ struct RealmServiceBindingLifecycleTests {
         let oldReference = ControlledEventReference(target: oldTarget)
         let newReference = ControlledEventReference(target: newTarget)
         let serviceType = ActrBindings.ActrType(publisher: "pub", name: "svc", version: "1.0.0")
-        let selection = Task {
-            try await controller.select(generation: 1, reference: oldReference, serviceType: serviceType)
-        }
-        await oldReference.waitForDiscovery()
-        oldReference.completeDiscovery()
-        try await selection.value
+        try await controller.select(generation: 1, reference: oldReference, target: oldTarget)
         let activeGeneration = await controller.activeGeneration()
         let generation = try #require(activeGeneration)
 
@@ -590,7 +695,7 @@ struct RealmServiceBindingLifecycleTests {
                 ifGeneration: generation, reference: oldReference, serviceType: serviceType
             )
         }
-        await oldReference.waitForDiscovery(expected: 2)
+        await oldReference.waitForDiscovery()
         let newResolution = Task {
             try await controller.resolve(
                 ifGeneration: generation, reference: newReference, serviceType: serviceType
@@ -601,49 +706,29 @@ struct RealmServiceBindingLifecycleTests {
         // The replacement Service is discovered first. When the older RPC
         // later returns the retired ID, it must not undo that committed peer.
         newReference.completeDiscovery()
-        let resolvedNewTarget = try await newResolution.value
-        #expect(resolvedNewTarget == newTarget)
+        let resolvedNew = try await newResolution.value
+        #expect(resolvedNew.target == newTarget)
+        await controller.commit(resolvedNew, reference: newReference, target: newTarget)
         oldReference.completeDiscovery()
-        let resolvedOldTarget = try await oldResolution.value
-        #expect(resolvedOldTarget == oldTarget)
+        let resolvedOld = try await oldResolution.value
+        #expect(resolvedOld.target == oldTarget)
+        await controller.commit(resolvedOld, reference: oldReference, target: oldTarget)
         #expect(oldReference.peer == oldTarget)
         #expect(newReference.peer == newTarget)
         let selectedPeer = await controller.peer
         #expect(selectedPeer == newTarget)
     }
 
-    @Test func ambiguousServiceDiscoveryDoesNotSelectOrReplaceAnEventPeer() async throws {
+    @Test func ambiguousServiceDiscoveryDoesNotReplaceAnEventPeer() async throws {
         let controller = RealmServiceEventPeerController()
         let originalTarget = ActrBindings.ActrId(realm: "realm@example.test", serialNumber: 1)
         let reference = ControlledEventReference(target: originalTarget)
         let serviceType = ActrBindings.ActrType(publisher: "pub", name: "svc", version: "1.0.0")
         let ambiguous = RealmServiceError(message: "Multiple Realm Services match the signed type.")
 
-        let selection = Task {
-            try await controller.select(generation: 1, reference: reference, serviceType: serviceType)
-        }
-        await reference.waitForDiscovery()
-        reference.failDiscovery(with: ambiguous)
-        reference.completeDiscovery()
-        do {
-            try await selection.value
-            Issue.record("Ambiguous Service discovery must fail.")
-        } catch {
-            // Expected.
-        }
-        #expect(reference.peer == nil)
-        var selectedPeer = await controller.peer
-        #expect(selectedPeer == nil)
-
         // Establish a valid subscription, then make the next call's discovery
         // ambiguous. The previously trusted peer must remain unchanged.
-        reference.setTarget(originalTarget)
-        let validSelection = Task {
-            try await controller.select(generation: 2, reference: reference, serviceType: serviceType)
-        }
-        await reference.waitForDiscovery(expected: 2)
-        reference.completeDiscovery()
-        try await validSelection.value
+        try await controller.select(generation: 1, reference: reference, target: originalTarget)
         #expect(reference.peer == originalTarget)
 
         let activeGeneration = await controller.activeGeneration()
@@ -653,7 +738,7 @@ struct RealmServiceBindingLifecycleTests {
                 ifGeneration: generation, reference: reference, serviceType: serviceType
             )
         }
-        await reference.waitForDiscovery(expected: 3)
+        await reference.waitForDiscovery()
         reference.failDiscovery(with: ambiguous)
         reference.completeDiscovery()
         do {
@@ -663,7 +748,7 @@ struct RealmServiceBindingLifecycleTests {
             // Expected.
         }
         #expect(reference.peer == originalTarget)
-        selectedPeer = await controller.peer
+        let selectedPeer = await controller.peer
         #expect(selectedPeer == originalTarget)
     }
 }

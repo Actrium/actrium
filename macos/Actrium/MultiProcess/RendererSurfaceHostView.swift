@@ -11,6 +11,7 @@ struct PersistentRendererProcessView: NSViewRepresentable {
     let coordinator: ViewBridgeCoordinator
     let size: CGSize
     let allowsHitTesting: Bool
+    let isFocusedTab: Bool
     let config: [String: Any]
 
     func makeNSView(context: Context) -> RendererSurfaceHostView {
@@ -18,6 +19,7 @@ struct PersistentRendererProcessView: NSViewRepresentable {
         view.tabId = tabId
         view.fingerprint = fingerprint
         view.allowsInput = allowsHitTesting
+        view.isFocusedTab = isFocusedTab
         view.coordinator = coordinator
         coordinator.rendererHostView = view
         coordinator.hasConnection = true
@@ -31,6 +33,7 @@ struct PersistentRendererProcessView: NSViewRepresentable {
         view.fingerprint = fingerprint
         view.coordinator = coordinator
         view.allowsInput = allowsHitTesting
+        view.isFocusedTab = isFocusedTab
         coordinator.rendererHostView = view
         coordinator.currentViewportSize = size
         view.apply(size: size, isOverviewMode: coordinator.isOverviewMode)
@@ -47,17 +50,38 @@ struct PersistentRendererProcessView: NSViewRepresentable {
     }
 }
 
-final class RendererSurfaceHostView: NSView {
+final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     weak var coordinator: ViewBridgeCoordinator?
-    var tabId: UUID?
+    var tabId: UUID? {
+        didSet { if tabId != oldValue { documentInteraction.reset() } }
+    }
+    private lazy var documentInteraction = RendererDocumentInteraction(surface: self)
     var fingerprint = ""
     var allowsInput = true {
         didSet {
             guard allowsInput != oldValue else { return }
+            documentInteraction.updateOutsidePressMonitor()
             if allowsInput {
                 scheduleKeyboardFocusRestore()
             } else if let window, window.firstResponder === self {
                 window.makeFirstResponder(nil)
+            }
+        }
+    }
+
+    /// Whether this tab currently owns the focus viewport. Only the focused
+    /// tab tracks the window edge frame-by-frame; background tabs coalesce
+    /// size updates so a window resize costs one guest layout per burst
+    /// instead of one per mounted tab per frame.
+    var isFocusedTab = false {
+        didSet {
+            guard isFocusedTab, !oldValue else { return }
+            // Becoming focused: flush any coalesced size immediately so the
+            // newly visible tab is already at the right size.
+            viewportDebounceTimer?.invalidate()
+            viewportDebounceTimer = nil
+            if pendingViewportSize != nil {
+                flushPendingViewport()
             }
         }
     }
@@ -70,9 +94,28 @@ final class RendererSurfaceHostView: NSView {
     private var crashObserver: NSObjectProtocol?
     private var configureTask: Task<Void, Never>?
     private(set) var lastConfig: [String: Any]?
-    private var lastConfigData: Data?
+    /// Change-detection identity of `lastConfig` with the size keys removed.
+    /// Size flows through `apply(size:)` → `updateViewport`; a pure resize
+    /// must not restart the prepareTab/loadContent sequence.
+    private var lastConfigIdentityData: Data?
     private var lastConfiguredFingerprint: String?
     private var lastSentSize: CGSize?
+
+    /// Latest size not yet handed to the renderer. Window animations deliver a
+    /// size per display frame for EVERY mounted tab; without coalescing the
+    /// renderer drowns in viewport updates and the visible tab's resize is
+    /// processed late (content visibly lags behind the window).
+    private var pendingViewportSize: CGSize?
+    private var viewportThrottleTimer: Timer?
+    private var viewportDebounceTimer: Timer?
+    /// Last time a focused-tab viewport was actually handed to the pool. The
+    /// throttle is driven by this timestamp rather than by the timer: AppKit
+    /// tracks a live window resize in event-tracking mode, where a run-loop
+    /// timer (even one registered in `.common` modes) does not fire, so a
+    /// timer-gated window would swallow every intermediate frame and only
+    /// flush on mouse-up. Checking elapsed time on each geometry callback
+    /// keeps the ~30fps cadence throughout the drag.
+    private var lastViewportSendTime: Date = .distantPast
     private var recoveryAttempt = 0
     private var accessibilityObserver: NSObjectProtocol?
     private var caretObserver: NSObjectProtocol?
@@ -117,6 +160,8 @@ final class RendererSurfaceHostView: NSView {
 
     deinit {
         configureTask?.cancel()
+        viewportThrottleTimer?.invalidate()
+        viewportDebounceTimer?.invalidate()
         if let surfaceObserver {
             NotificationCenter.default.removeObserver(surfaceObserver)
         }
@@ -161,6 +206,7 @@ final class RendererSurfaceHostView: NSView {
             else { return }
             if focused {
                 self.lastRendererTextFocus = true
+                self.documentInteraction.clearSelection()
                 // Re-activate after focus churn: SwiftUI may reclaim first
                 // responder once when the click event settles, which resigns
                 // the IME client and blurs the remote input; a later
@@ -234,25 +280,44 @@ final class RendererSurfaceHostView: NSView {
     }
 
     func apply(config: [String: Any]) {
-        guard let tabId,
-              !fingerprint.isEmpty,
-              JSONSerialization.isValidJSONObject(config),
-              let data = try? JSONSerialization.data(
-                  withJSONObject: config,
+        guard let tabId, !fingerprint.isEmpty else { return }
+
+        // Size changes travel through apply(size:) → updateViewport and are
+        // excluded from the change-detection identity. Embedding the size in
+        // the identity made every resize frame restart the
+        // prepareTab/loadContent sequence (one storm per tab per frame when
+        // many tabs are open) and opened a race: a loadContent carrying a
+        // stale size — already in flight from a configureTask that
+        // updateNSView cancelled on the next frame — could land AFTER the
+        // final viewport update and snap the surface back to the old width,
+        // leaving right-aligned guest content rendered past the visible edge.
+        //
+        // Only the identity is serialized: a size-only update must not pay a
+        // sorted serialization of the full config (inline unifiedScript
+        // included) on the main thread for every resize frame.
+        var identity = config
+        identity["containerWidth"] = nil
+        identity["containerHeight"] = nil
+        guard JSONSerialization.isValidJSONObject(identity),
+              let identityData = try? JSONSerialization.data(
+                  withJSONObject: identity,
                   options: [.sortedKeys]
               ) else {
             return
         }
 
         let requestedFingerprint = fingerprint
-        guard data != lastConfigData
-                || requestedFingerprint != lastConfiguredFingerprint else {
-            return
-        }
+        let identityUnchanged = identityData == lastConfigIdentityData
+            && requestedFingerprint == lastConfiguredFingerprint
 
+        // Keep the full config (size included) current even when the identity
+        // matches, so replay paths (left-panel toggle, crash recovery) always
+        // hand off the latest size.
         lastConfig = config
-        lastConfigData = data
+        guard !identityUnchanged else { return }
+        lastConfigIdentityData = identityData
         lastConfiguredFingerprint = requestedFingerprint
+
         configureTask?.cancel()
         configureTask = Task { @MainActor [weak self] in
             guard let self, !Task.isCancelled,
@@ -302,7 +367,7 @@ final class RendererSurfaceHostView: NSView {
                     error.localizedDescription
                 )
                 if self.fingerprint == requestedFingerprint {
-                    self.lastConfigData = nil
+                    self.lastConfigIdentityData = nil
                     self.lastConfiguredFingerprint = nil
                 }
                 self.coordinator?.xpcServiceReady = false
@@ -316,11 +381,87 @@ final class RendererSurfaceHostView: NSView {
         hostLayer?.frame = bounds
         guard size != lastSentSize, tabId != nil else { return }
         lastSentSize = size
+        if isFocusedTab {
+            // Timestamp throttle: send immediately whenever at least
+            // `viewportThrottleInterval` has elapsed since the last send, so
+            // the first change of a burst goes out at once and subsequent
+            // frames keep a ~30fps cadence. Intermediate changes inside the
+            // interval only update `pendingViewportSize` (newest wins); the
+            // throttle timer's trailing flush delivers the final size at
+            // mouse-up. The cadence must NOT be gated on the timer: during a
+            // live resize the timer does not fire, so a timer-gated window
+            // would swallow every intermediate frame.
+            if Date().timeIntervalSince(lastViewportSendTime) >= Self.viewportThrottleInterval {
+                // A size sent now supersedes anything still queued (e.g. a
+                // background debounce that has not fired yet).
+                pendingViewportSize = nil
+                lastViewportSendTime = Date()
+                sendViewport(size: size)
+            } else {
+                pendingViewportSize = size
+            }
+            scheduleThrottleTimer()
+        } else {
+            // Background tabs: coalesce the whole burst. The trailing timer
+            // fires once the size stops changing, so the tab always ends at
+            // the final size without paying a guest layout per animation frame.
+            pendingViewportSize = size
+            viewportDebounceTimer?.invalidate()
+            viewportDebounceTimer = makeViewportTimer(interval: Self.viewportDebounceInterval)
+        }
+    }
+
+    /// Time between viewport sends during a continuous resize burst.
+    /// ~30fps keeps the guest tracking the window smoothly while cutting the
+    /// per-frame message volume (one per mounted tab) several-fold.
+    private static let viewportThrottleInterval: TimeInterval = 0.033
+
+    /// How long a background tab waits for the resize burst to settle before
+    /// applying the coalesced size.
+    private static let viewportDebounceInterval: TimeInterval = 0.25
+
+    /// Arms the throttle window unless one is already open.
+    private func scheduleThrottleTimer() {
+        guard viewportThrottleTimer == nil else { return }
+        viewportThrottleTimer = makeViewportTimer(interval: Self.viewportThrottleInterval)
+    }
+
+    /// Viewport timers must run in `.common` modes: AppKit tracks a live
+    /// window resize in event-tracking mode, where a default-mode timer
+    /// never fires — the throttle window would only close at mouse-up and
+    /// the focused tab would freeze for the whole drag.
+    private func makeViewportTimer(interval: TimeInterval) -> Timer {
+        let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
+            self?.flushPendingViewport()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        return timer
+    }
+
+    private func flushPendingViewport() {
+        viewportThrottleTimer?.invalidate()
+        viewportThrottleTimer = nil
+        viewportDebounceTimer?.invalidate()
+        viewportDebounceTimer = nil
+        guard let size = pendingViewportSize, tabId != nil else { return }
+        pendingViewportSize = nil
+        lastViewportSendTime = Date()
         sendViewport(size: size)
+        // Re-arm the trailing timer so a final size queued just after this
+        // flush still gets delivered once the burst settles.
+        if isFocusedTab {
+            scheduleThrottleTimer()
+        }
     }
 
     override func prepareForReuse() {
+        documentInteraction.reset()
         allowsInput = false
+        viewportThrottleTimer?.invalidate()
+        viewportThrottleTimer = nil
+        viewportDebounceTimer?.invalidate()
+        viewportDebounceTimer = nil
+        pendingViewportSize = nil
         super.prepareForReuse()
         configureTask?.cancel()
         configureTask = nil
@@ -339,11 +480,29 @@ final class RendererSurfaceHostView: NSView {
 
     private func sendViewport(size: CGSize) {
         guard let tabId, size.width > 0, size.height > 0 else { return }
-        RendererProcessPool.shared.updateViewport(
+        let sent = RendererProcessPool.shared.updateViewport(
             tabId: tabId,
             size: size,
             isOverviewMode: coordinator?.isOverviewMode ?? false
-        )
+        ) { [weak self] in
+            // The frame was accepted but its write timed out before the first
+            // byte; the connection survived and nothing was delivered. Retry
+            // only when this size is still the newest request — a newer send
+            // or a queued pending size already supersedes it.
+            guard let self, self.tabId == tabId,
+                  self.lastSentSize == size,
+                  self.pendingViewportSize == nil else { return }
+            self.pendingViewportSize = size
+            self.scheduleThrottleTimer()
+        }
+        if !sent {
+            // The IPC queue is saturated. Keep the unsent size and retry when
+            // capacity returns: `lastSentSize` already advanced, so without
+            // this the final size of a resize would be silently lost and no
+            // later SwiftUI update would resend it.
+            pendingViewportSize = size
+            scheduleThrottleTimer()
+        }
     }
 
     func captureSnapshot() -> NSImage? {
@@ -396,6 +555,10 @@ final class RendererSurfaceHostView: NSView {
     }
 
     private func showPlaceholder() {
+        documentInteraction.reset()
+        viewportThrottleTimer?.invalidate()
+        viewportThrottleTimer = nil
+        pendingViewportSize = nil
         contextId = 0
         hostLayer?.removeFromSuperlayer()
         hostLayer = nil
@@ -425,7 +588,8 @@ final class RendererSurfaceHostView: NSView {
                     fingerprint: self.fingerprint
                 )
                 self.coordinator?.allocatedServiceId = rendererId
-                self.lastConfigData = nil
+                self.lastConfigIdentityData = nil
+                self.lastConfiguredFingerprint = nil
                 self.apply(config: config)
                 NSLog(
                     "Renderer recovery scheduled: tab=%@ attempt=%d renderer=%@",
@@ -460,6 +624,7 @@ final class RendererSurfaceHostView: NSView {
             options: [
                 .mouseEnteredAndExited,
                 .mouseMoved,
+                .cursorUpdate,
                 .activeInKeyWindow,
                 .inVisibleRect
             ],
@@ -494,6 +659,7 @@ final class RendererSurfaceHostView: NSView {
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if let window, window !== newWindow {
+            documentInteraction.removeOutsidePressMonitor()
             if window.firstResponder === self { sendKeyboardFocus(false) }
             let center = NotificationCenter.default
             center.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: window)
@@ -505,6 +671,7 @@ final class RendererSurfaceHostView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard let window else { return }
+        documentInteraction.updateOutsidePressMonitor()
         let center = NotificationCenter.default
         for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
             center.addObserver(self, selector: #selector(windowKeyStatusChanged(_:)), name: name, object: window)
@@ -666,15 +833,15 @@ final class RendererSurfaceHostView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        forwardMouse(event, type: .mouseMove)
+        forwardMouse(event, type: .mouseDragged)
     }
 
     override func rightMouseDragged(with event: NSEvent) {
-        forwardMouse(event, type: .mouseMove, button: 1)
+        forwardMouse(event, type: .mouseDragged, button: 1)
     }
 
     override func otherMouseDragged(with event: NSEvent) {
-        forwardMouse(event, type: .mouseMove, button: 2)
+        forwardMouse(event, type: .mouseDragged, button: 2)
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -682,7 +849,42 @@ final class RendererSurfaceHostView: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
+        documentInteraction.mouseExited()
         forwardMouse(event, type: .mouseExited)
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        (allowsInput ? documentInteraction.cursor.appKitCursor : NSCursor.arrow).set()
+    }
+
+    private var canCopyDocumentSelection: Bool {
+        allowsInput && window?.firstResponder === self && documentInteraction.hasSelection
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(NSText.copy(_:)) { return canCopyDocumentSelection }
+        return menuItem.action.map { responds(to: $0) } ?? false
+    }
+
+    @objc func copy(_ sender: Any?) {
+        if canCopyDocumentSelection {
+            sendIMEPayload(name: "com.actrium.documentSelectionCommand", payload: ["command": "copy"])
+        }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if window?.isKeyWindow == true, canCopyDocumentSelection, modifiers == .command,
+           event.charactersIgnoringModifiers?.lowercased() == "c" {
+            copy(nil)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    func clearDocumentSelection() {
+        guard documentInteraction.hasSelection else { return }
+        sendIMEPayload(name: "com.actrium.documentSelectionCommand", payload: ["command": "clear"])
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -720,6 +922,10 @@ final class RendererSurfaceHostView: NSView {
         input.y = point.y
         input.button = button
         input.modifiers = encodedModifiers(event.modifierFlags)
+        if type == .mouseDown || type == .mouseUp || type == .mouseDragged {
+            input.clickCount = UInt32(clamping: event.clickCount)
+            input.eventNumber = Int64(event.eventNumber)
+        }
         RendererProcessPool.shared.sendInput(input, to: tabId)
     }
 
@@ -847,8 +1053,29 @@ final class RendererSurfaceHostView: NSView {
     /// this view, so these actions arrive as selector dispatches on this
     /// (empty) text view instead of as key events; executing them against
     /// the local storage would do nothing.
+    ///
+    /// While an IME composition is active, mutating commands follow the
+    /// system text field's semantics instead of forwarding:
+    /// - undo cancels the composition first (the marked text is not an
+    ///   edit, and undoing "through" it would strand the native field and JS
+    ///   on different values). The keystroke is consumed by the cancel; the
+    ///   same command pressed again applies to the settled text — TextEdit's
+    ///   two-stage behavior.
+    /// - redo/cut/paste/select-all are swallowed with no effect, exactly as
+    ///   a system text field ignores them while the candidate window is up.
     func sendTextCommand(_ command: String) {
-        sendIMEPayload(name: "com.actrium.textCommand", payload: ["command": command])
+        guard imeCompositionView?.forwardingMarkedTextActive == true else {
+            sendIMEPayload(name: "com.actrium.textCommand", payload: ["command": command])
+            return
+        }
+        switch command {
+        case "undo":
+            imeCompositionView?.cancelCompositionForEditingCommand()
+        case "redo", "cut", "paste", "selectAll":
+            break
+        default:
+            sendIMEPayload(name: "com.actrium.textCommand", payload: ["command": command])
+        }
     }
 
     /// The IME client lost first responder (user focused another Host
@@ -896,6 +1123,11 @@ final class IMECompositionView: NSTextView {
     weak var surfaceView: RendererSurfaceHostView?
 
     private var forwardingMarkedText: String = ""
+
+    /// Set while `cancelCompositionForEditingCommand` bounces the input
+    /// context: TSM ends the abandoned session by committing its marked text
+    /// into the client, which the cancel swallows instead of forwarding.
+    private var swallowingCompositionCommit = false
     private var forwardingMarkedSelection: NSRange = NSRange(location: 0, length: 0)
     private var interpretingModifiers: NSEvent.ModifierFlags = []
 
@@ -1115,7 +1347,25 @@ final class IMECompositionView: NSTextView {
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
         let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+        if swallowingCompositionCommit {
+            // TSM commits the abandoned composition into the client while
+            // the input context bounces; the cancel path drops it instead
+            // of forwarding it as an insertion.
+            forwardingMarkedText = ""
+            forwardingMarkedSelection = NSRange(location: 0, length: 0)
+            return
+        }
+        let hadMarkedText = !forwardingMarkedText.isEmpty
         forwardingMarkedText = ""
+        // WeChat IME sometimes leaks the space that selected the candidate
+        // into the committed string (a leading U+0020 before the candidate
+        // text). A commit that ends an active composition never legitimately
+        // starts with an ASCII space — Sogou and system Pinyin consume the
+        // selection key — so drop it.
+        if hadMarkedText, text.hasPrefix(" "), text.count > 1 {
+            surfaceView?.sendInsertText(String(text.dropFirst()))
+            return
+        }
         surfaceView?.sendInsertText(text)
     }
 
@@ -1136,6 +1386,27 @@ final class IMECompositionView: NSTextView {
         surfaceView?.sendMarkedText("", selectedRange: NSRange(location: 0, length: 0))
         forwardingMarkedText = ""
         forwardingMarkedSelection = NSRange(location: 0, length: 0)
+    }
+
+    /// Whether a system IME composition is currently in flight.
+    var forwardingMarkedTextActive: Bool { !forwardingMarkedText.isEmpty }
+
+    /// Aborts the in-flight TSM composition. Discarding the local marked
+    /// state does not dismiss TSM's own session (synthetic Escape events go
+    /// through `doCommand` instead of the input context, and would forward a
+    /// spurious cancel to the Renderer), so tear the session down for real by
+    /// bouncing the input context. Deactivation COMMITS the session into the
+    /// client, which the cancel path swallows — the command's semantics are
+    /// "discard the composition", not "commit it".
+    func cancelCompositionForEditingCommand() {
+        guard !forwardingMarkedText.isEmpty else { return }
+        if let context = NSTextInputContext.current {
+            swallowingCompositionCommit = true
+            context.deactivate()
+            context.activate()
+            swallowingCompositionCommit = false
+        }
+        unmarkText()
     }
 
     override func selectedRange() -> NSRange {

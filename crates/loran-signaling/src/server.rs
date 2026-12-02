@@ -2062,10 +2062,10 @@ async fn handle_actr_relay(
         return Ok(());
     };
 
-    let can_relay = ActorAcl::can_discover(
+    let can_relay = ActorAcl::can_discover_actor(
         &source.realm,
-        &target.realm,
         &type_key(&source_type),
+        &target,
         &type_key(&target_type),
     )
     .await
@@ -2676,7 +2676,14 @@ async fn handle_discovery_request(
         let target_realm = &service.actor_id.realm;
         let target_type = type_key(&service.actor_type);
 
-        match ActorAcl::can_discover(source_realm, target_realm, &source_type, &target_type).await {
+        match ActorAcl::can_discover_actor(
+            source_realm,
+            &source_type,
+            &service.actor_id,
+            &target_type,
+        )
+        .await
+        {
             Ok(true) => acl_filtered_services.push(service),
             Ok(false) => {
                 platform::recording::debug!(
@@ -2842,7 +2849,14 @@ async fn handle_route_candidates_request(
         let target_realm = &candidate.actor_id.realm;
         let target_type = type_key(&candidate.actor_type);
 
-        match ActorAcl::can_discover(source_realm, target_realm, &source_type, &target_type).await {
+        match ActorAcl::can_discover_actor(
+            source_realm,
+            &source_type,
+            &candidate.actor_id,
+            &target_type,
+        )
+        .await
+        {
             Ok(true) => acl_filtered_candidates.push(candidate),
             Ok(false) => {
                 platform::recording::debug!(
@@ -4175,7 +4189,10 @@ mod tests {
 
     mod relay {
         use super::*;
-        use actr_protocol::IdentityClaims;
+        use actr_protocol::actor_key_proof::{
+            ActorKeyProofOperation, sign_actor_key_proof, verify_actor_key_proof,
+        };
+        use actr_protocol::{IdentityClaims, RegisterRequest};
         use ed25519_dalek::{Signer, SigningKey};
         use platform::realm::acl::ActorAcl;
         use serial_test::serial;
@@ -4295,6 +4312,18 @@ mod tests {
         }
 
         fn credential(actor: &ActrId, actor_type: ActrType) -> AIdCredential {
+            let actor_key = SigningKey::from_bytes(&[(actor.serial_number as u8) ^ 0xa5; 32]);
+            let mut registration = RegisterRequest {
+                realm: REALM.to_string(),
+                actr_type: actor_type.clone(),
+                ..Default::default()
+            };
+            sign_actor_key_proof(
+                &mut registration,
+                ActorKeyProofOperation::Register,
+                &actor_key,
+            );
+            verify_actor_key_proof(&registration, ActorKeyProofOperation::Register).unwrap();
             let claims = IdentityClaims {
                 realm: REALM.to_string(),
                 actor_id: actor.to_string_repr(),
@@ -4308,6 +4337,7 @@ mod tests {
                 client_key: "0000000000000000".to_string(),
                 role: actr_protocol::MemberRole::Owner as i32,
                 development: None,
+                actor_public_key: registration.actor_public_key.clone(),
             };
             let bytes = claims.encode_to_vec();
             AIdCredential {

@@ -15,10 +15,15 @@ use crate::lifecycle::credential_manager::{
     CredentialManager, HardRebindHandles, RegistrationContext,
 };
 use crate::lifecycle::dedup::{DEDUP_TTL, DedupKey, DedupOutcome, DedupState, DedupWaiter};
+pub use crate::lifecycle::incoming_guard::IncomingCaller;
+use crate::lifecycle::incoming_guard::{
+    IncomingDispatchRequest, IncomingGuard, IncomingMetadata, SessionRegistry,
+    actrium_session_v1_method, route_requires_incoming_guard,
+};
 use crate::lifecycle::recovery_policy::translate::LifecycleProfile;
 use crate::lifecycle::session_state::{SessionSnapshot, SessionState};
 use crate::outbound::Gate;
-use crate::transport::HostTransport;
+use crate::transport::{HostTransport, VerifiedPeerContext};
 use crate::wire::webrtc::SignalingClient;
 #[cfg(feature = "opentelemetry")]
 use crate::wire::webrtc::trace::{inject_span_context_to_rpc, set_parent_from_rpc_envelope};
@@ -68,6 +73,32 @@ fn error_response_for_wire(error: &ActrError) -> actr_protocol::ErrorResponse {
     actr_protocol::ErrorResponse {
         code: protocol_error_to_code(error),
         message: encode_delivery_uncertain_for_wire(error),
+    }
+}
+
+async fn authenticate_response(
+    guard: Option<Arc<dyn IncomingGuard>>,
+    response: &mut RpcEnvelope,
+) -> Result<(), crate::lifecycle::IncomingGuardError> {
+    if let Some(guard) = guard {
+        guard.authenticate_response(response).await?;
+    }
+    Ok(())
+}
+
+async fn guard_finish(
+    guard: Option<Arc<dyn IncomingGuard>>,
+    request_id: &str,
+    metadata: IncomingMetadata<'_>,
+) {
+    if let Some(guard) = guard {
+        if let Err(error) = guard.finish(request_id, metadata).await {
+            tracing::warn!(
+                request_id = %request_id,
+                guard_code = error.code.as_str(),
+                "incoming guard finish failed"
+            );
+        }
     }
 }
 
@@ -191,10 +222,6 @@ impl PeerTypes {
     }
 }
 
-/// The caller of an inbound message: its `ActrId` and, when known, the
-/// verified `ActrType` recorded when the message arrived.
-pub type IncomingCaller<'a> = (&'a ActrId, Option<&'a ActrType>);
-
 /// The sender type recorded with a mailbox message; an undecodable one
 /// counts as unknown.
 fn recorded_caller_type(record: &actr_runtime_mailbox::MessageRecord) -> Option<ActrType> {
@@ -293,10 +320,13 @@ pub(crate) async fn inproc_send_reply(
     request_id: String,
     traceparent: Option<String>,
     tracestate: Option<String>,
+    incoming_guard: Option<Arc<dyn IncomingGuard>>,
+    metadata: Vec<actr_protocol::MetadataEntry>,
     expects_response: bool,
     result: ActorResult<Bytes>,
     span: tracing::Span,
 ) {
+    let finish_metadata = metadata.clone();
     let _ = &span; // consumed only under the opentelemetry feature
     match result {
         Ok(response_bytes) => {
@@ -309,7 +339,24 @@ pub(crate) async fn inproc_send_reply(
                     None,
                     None,
                     None,
+                    metadata,
                 );
+                if let Err(error) =
+                    authenticate_response(incoming_guard.clone(), &mut response_envelope).await
+                {
+                    tracing::warn!(
+                        request_id = %request_id,
+                        guard_code = error.code.as_str(),
+                        "outbound response authentication failed; dropping response"
+                    );
+                    guard_finish(
+                        incoming_guard,
+                        &request_id,
+                        IncomingMetadata::new(&finish_metadata),
+                    )
+                    .await;
+                    return;
+                }
                 #[cfg(feature = "opentelemetry")]
                 inject_span_context_to_rpc(&span, &mut response_envelope);
 
@@ -349,7 +396,24 @@ pub(crate) async fn inproc_send_reply(
                     Some(error_response),
                     traceparent,
                     tracestate,
+                    metadata,
                 );
+                if let Err(error) =
+                    authenticate_response(incoming_guard.clone(), &mut error_envelope).await
+                {
+                    tracing::warn!(
+                        request_id = %request_id,
+                        guard_code = error.code.as_str(),
+                        "outbound error response authentication failed; dropping response"
+                    );
+                    guard_finish(
+                        incoming_guard,
+                        &request_id,
+                        IncomingMetadata::new(&finish_metadata),
+                    )
+                    .await;
+                    return;
+                }
                 #[cfg(feature = "opentelemetry")]
                 inject_span_context_to_rpc(&span, &mut error_envelope);
 
@@ -369,6 +433,12 @@ pub(crate) async fn inproc_send_reply(
             }
         }
     }
+    guard_finish(
+        incoming_guard,
+        &request_id,
+        IncomingMetadata::new(&finish_metadata),
+    )
+    .await;
 }
 
 /// RTC response route, populated when the node's RTC manager is initialized.
@@ -663,10 +733,13 @@ pub(crate) async fn mailbox_send_reply(
     route_key: String,
     traceparent: Option<String>,
     tracestate: Option<String>,
+    incoming_guard: Option<Arc<dyn IncomingGuard>>,
+    metadata: Vec<actr_protocol::MetadataEntry>,
     expects_response: bool,
     result: ActorResult<Bytes>,
     span: tracing::Span,
 ) {
+    let finish_metadata = metadata.clone();
     let _ = &span; // consumed only under the opentelemetry feature
     match result {
         Ok(response_bytes) => match caller {
@@ -679,7 +752,24 @@ pub(crate) async fn mailbox_send_reply(
                     None,
                     traceparent,
                     tracestate,
+                    metadata,
                 );
+                if let Err(error) =
+                    authenticate_response(incoming_guard.clone(), &mut response_envelope).await
+                {
+                    tracing::warn!(
+                        request_id = %request_id,
+                        guard_code = error.code.as_str(),
+                        "outbound response authentication failed; dropping response"
+                    );
+                    guard_finish(
+                        incoming_guard,
+                        &request_id,
+                        IncomingMetadata::new(&finish_metadata),
+                    )
+                    .await;
+                    return;
+                }
                 #[cfg(feature = "opentelemetry")]
                 inject_span_context_to_rpc(&span, &mut response_envelope);
 
@@ -739,7 +829,24 @@ pub(crate) async fn mailbox_send_reply(
                     Some(error_response),
                     traceparent,
                     tracestate,
+                    metadata,
                 );
+                if let Err(error) =
+                    authenticate_response(incoming_guard.clone(), &mut error_envelope).await
+                {
+                    tracing::warn!(
+                        request_id = %request_id,
+                        guard_code = error.code.as_str(),
+                        "outbound error response authentication failed; dropping response"
+                    );
+                    guard_finish(
+                        incoming_guard,
+                        &request_id,
+                        IncomingMetadata::new(&finish_metadata),
+                    )
+                    .await;
+                    return;
+                }
                 #[cfg(feature = "opentelemetry")]
                 inject_span_context_to_rpc(&span, &mut error_envelope);
 
@@ -755,6 +862,12 @@ pub(crate) async fn mailbox_send_reply(
             }
         }
     }
+    guard_finish(
+        incoming_guard,
+        &request_id,
+        IncomingMetadata::new(&finish_metadata),
+    )
+    .await;
 }
 
 /// ACK a durable mailbox message. Split out from `mailbox_send_reply` so the
@@ -786,6 +899,8 @@ pub(crate) async fn mailbox_reply_and_ack(
     route_key: String,
     traceparent: Option<String>,
     tracestate: Option<String>,
+    incoming_guard: Option<Arc<dyn IncomingGuard>>,
+    metadata: Vec<actr_protocol::MetadataEntry>,
     expects_response: bool,
     msg_id: uuid::Uuid,
     result: ActorResult<Bytes>,
@@ -799,6 +914,8 @@ pub(crate) async fn mailbox_reply_and_ack(
         route_key,
         traceparent,
         tracestate,
+        incoming_guard,
+        metadata,
         expects_response,
         result,
         span,
@@ -836,6 +953,7 @@ impl Drop for DataChunkRegistryCleanupGuard {
 /// returned by `Node::start`.
 pub(crate) struct Inner {
     pub(crate) realm_client_key: Option<crate::issuer_client::RealmClientKey>,
+    pub(crate) actor_key_namespace: Option<String>,
     /// Runtime configuration
     pub(crate) config: actr_config::RuntimeConfig,
 
@@ -990,6 +1108,18 @@ pub(crate) struct Inner {
     /// Verified Actor types of peers, read by the inbound ACL.
     pub(crate) peer_types: PeerTypes,
 
+    /// Optional current-policy authorization for inbound business RPC.
+    pub(crate) incoming_guard: Option<Arc<dyn IncomingGuard>>,
+
+    /// Exclusive dispatcher for exact Actrium session protocol methods. System
+    /// routes fail closed when this is absent; they never enter the workload.
+    pub(crate) session_registry: Option<Arc<dyn SessionRegistry>>,
+
+    /// Shared peer state installed when the node hosts an Actrium session
+    /// service. `start()` promotes it into the `ActrRef` runtime once the
+    /// PeerGate exists, enabling outbound Attach and response verification.
+    pub(crate) actrium_peer: Option<Arc<crate::actrium::service::Shared>>,
+
     /// Handle to the per-actor serial command runner.
     ///
     /// `handle_incoming` dispatches through this handle. The runner owns the
@@ -1008,9 +1138,11 @@ pub(crate) struct Inner {
     /// workloads report `Explicit` for the FFI delivery boundary, while
     /// Component Model packages use the same host-side mode because their
     /// generated dispatchers call the WIT `reply` import for both RETURN and
-    /// EXPLICIT routes. DynClib remains on the legacy RETURN boundary until
-    /// its ABI grows an equivalent reply operation.
+    /// EXPLICIT routes.
     pub(crate) linked_handle: Option<Arc<dyn crate::workload::LinkedWorkloadHandle>>,
+
+    #[cfg(feature = "dynclib-engine")]
+    native_reply_modes: Option<crate::dynclib::DynclibReplyModes>,
 
     /// Component packages opt into the explicit reply boundary only when the
     /// compiled component imports `actr:workload/host@0.6.0`. V2 components
@@ -1307,7 +1439,7 @@ async fn host_operation_handler(
 
         HostOperation::RegisterStream(req) => {
             let stream_id = req.stream_id;
-            let callback_ctx = ctx.clone();
+            let callback_ctx = ctx.clone().without_explicit_reply();
             let callback_workload_dispatch = workload_dispatch.clone();
             match ctx
                 .register_stream(stream_id, move |chunk: DataChunk, sender| {
@@ -1908,6 +2040,17 @@ fn validate_rtc_config(config: &actr_config::WebRtcConfig) -> ActorResult<()> {
 }
 
 impl Inner {
+    pub(crate) fn set_incoming_guard(&mut self, guard: Option<Arc<dyn IncomingGuard>>) {
+        self.data_chunk_registry.set_incoming_guard(guard.clone());
+        if let Some(transport) = &self.shell_to_workload {
+            transport.set_incoming_guard(guard.clone());
+        }
+        if let Some(transport) = &self.workload_to_shell {
+            transport.set_incoming_guard(guard.clone());
+        }
+        self.incoming_guard = guard;
+    }
+
     #[allow(dead_code)]
     pub(crate) fn package_manifest(&self) -> Option<&actr_pack::RuntimePackageManifest> {
         self.package_manifest.as_ref()
@@ -1949,6 +2092,11 @@ impl Inner {
 
     /// Build a RESPONSE envelope for a handled request.
     ///
+    /// Host authorization metadata is inherited only as the response signer's
+    /// session/routing input. Before transmission, `authenticate_response`
+    /// replaces the request proof with a proof of the actual response kind and
+    /// success payload or encoded error.
+    ///
     /// `timeout_ms` is always 0: per the `package.proto` wire contract only
     /// `DIRECTION_REQUEST` carries a positive deadline — RESPONSE (and TELL)
     /// use 0 as documented filler, and receivers MUST ignore it. Centralizing
@@ -1960,6 +2108,7 @@ impl Inner {
         error: Option<actr_protocol::ErrorResponse>,
         traceparent: Option<String>,
         tracestate: Option<String>,
+        metadata: Vec<actr_protocol::MetadataEntry>,
     ) -> RpcEnvelope {
         RpcEnvelope {
             request_id,
@@ -1969,7 +2118,7 @@ impl Inner {
             direction: Some(Direction::Response as i32),
             traceparent,
             tracestate,
-            metadata: Vec::new(),
+            metadata,
             timeout_ms: 0,
         }
     }
@@ -2039,12 +2188,24 @@ impl Inner {
         reply_sink: Option<crate::lifecycle::reply_deliver::ReplySink>,
         scope: Option<std::sync::Arc<crate::request_scope::RequestScope>>,
     ) -> IncomingOutcome {
+        self.handle_incoming_with_context(envelope, caller, None, reply_sink, scope)
+            .await
+    }
+
+    pub async fn handle_incoming_with_context(
+        &self,
+        envelope: RpcEnvelope,
+        caller: Option<IncomingCaller<'_>>,
+        peer_context: Option<Arc<VerifiedPeerContext>>,
+        reply_sink: Option<crate::lifecycle::reply_deliver::ReplySink>,
+        scope: Option<std::sync::Arc<crate::request_scope::RequestScope>>,
+    ) -> IncomingOutcome {
         // Thin wrapper preserving the original flow: run synchronous
         // admission, then await the continuation to completion inline. This is
         // bit-for-bit the pre-B2 path (ACL → dedup → ctx → dispatch → dedup
         // complete), used directly by the mailbox lane and by the in-proc lane
         // when the dispatch gate is off.
-        self.admit_incoming(envelope, caller, reply_sink, scope)
+        self.admit_incoming_with_context(envelope, caller, peer_context, reply_sink, scope)
             .await
             .await
     }
@@ -2088,13 +2249,41 @@ impl Inner {
     /// aside and release the slot first.
     pub(crate) async fn admit_incoming(
         &self,
-        mut envelope: RpcEnvelope,
+        envelope: RpcEnvelope,
         caller: Option<IncomingCaller<'_>>,
         reply_sink: Option<crate::lifecycle::reply_deliver::ReplySink>,
         scope: Option<std::sync::Arc<crate::request_scope::RequestScope>>,
     ) -> IncomingContinuation {
+        self.admit_incoming_with_context(envelope, caller, None, reply_sink, scope)
+            .await
+    }
+
+    pub(crate) async fn admit_incoming_with_context(
+        &self,
+        mut envelope: RpcEnvelope,
+        caller: Option<IncomingCaller<'_>>,
+        peer_context: Option<Arc<VerifiedPeerContext>>,
+        reply_sink: Option<crate::lifecycle::reply_deliver::ReplySink>,
+        scope: Option<std::sync::Arc<crate::request_scope::RequestScope>>,
+    ) -> IncomingContinuation {
+        let arrival_reply_deadline = if Self::envelope_is_tell(&envelope) {
+            None
+        } else {
+            crate::lifecycle::dedup::caller_reply_deadline(envelope.timeout_ms)
+        };
         let caller_id = caller.map(|(id, _)| id);
-        let caller_type = caller.and_then(|(_, actor_type)| actor_type);
+        if peer_context
+            .as_ref()
+            .is_some_and(|context| caller_id != Some(&context.peer_actor_id))
+        {
+            return ready_continuation(Err(ActrError::PermissionDenied(
+                "caller identity does not match the verified channel context".to_string(),
+            )));
+        }
+        let caller_type = peer_context
+            .as_ref()
+            .map(|context| &context.peer_actor_type)
+            .or_else(|| caller.and_then(|(_, actor_type)| actor_type));
         // Package-less routes emitted by older generators had one leading
         // dot (`.Service.Method`). Normalize it before every admission-stage
         // consumer (reply-mode lookup, scheduler, and all runner variants)
@@ -2167,6 +2356,68 @@ impl Inner {
             return ready_continuation(Err(denied));
         }
 
+        // 0.2. Exact session protocol methods have one trusted destination.
+        // They do not use business dedup or workload dispatch: the registry
+        // owns their idempotency, channel binding, and session-state checks.
+        if let Some(method) = actrium_session_v1_method(&envelope.route_key) {
+            if envelope.direction != Some(Direction::Request as i32) {
+                return ready_continuation(Err(ActrError::InvalidArgument(
+                    "session registry methods require Request direction".to_string(),
+                )));
+            }
+            let Some(registry) = self.session_registry.as_ref() else {
+                return ready_continuation(Err(ActrError::Unavailable(
+                    "Actrium SessionRegistry is not configured".to_string(),
+                )));
+            };
+            let result = registry
+                .dispatch(
+                    method,
+                    IncomingDispatchRequest::new(&envelope, caller)
+                        .with_peer_context(peer_context.clone()),
+                )
+                .await;
+            return ready_continuation(result);
+        }
+
+        // 0.3. Current-policy business authorization. This deliberately runs
+        // before dedup so a cached success cannot bypass a later revocation.
+        // Both immediate ingress and durable-mailbox dequeue arrive here, so a
+        // message queued before revocation is checked again when dispatched.
+        // Actrium session system routes belong to their registry and are not
+        // business RPC authorization decisions.
+        if route_requires_incoming_guard(&envelope.route_key)
+            && let Some(guard) = self.incoming_guard.as_ref()
+        {
+            let request = IncomingDispatchRequest::new(&envelope, caller)
+                .with_peer_context(peer_context.clone());
+            if let Err(error) = guard.check(request).await {
+                tracing::warn!(
+                    severity = 5,
+                    error_category = "incoming_guard_denied",
+                    guard_code = error.code.as_str(),
+                    request_id = %envelope.request_id,
+                    route_key = %envelope.route_key,
+                    "incoming business RPC rejected by current policy"
+                );
+                return ready_continuation(Err(error.into_actr_error()));
+            }
+        }
+
+        // Unknown methods in the reserved session namespace are protocol
+        // errors, not workload routes. They have still passed the business
+        // guard above, and can never inherit the registry's exemption.
+        if envelope
+            .route_key
+            .starts_with(crate::lifecycle::ACTRIUM_SESSION_V1_ROUTE_PREFIX)
+        {
+            return ready_continuation(Err(ActrError::NotFound(format!(
+                "unknown Actrium session method: {}",
+                envelope.route_key
+            ))));
+        }
+
+        // 0.4. Carry any scoped WASM egress deadline through admission.
         let egress_deadline = match crate::request_scope::take_egress_deadline(&mut envelope) {
             Ok(deadline) => deadline,
             Err(error) => return ready_continuation(Err(error)),
@@ -2205,21 +2456,64 @@ impl Inner {
             caller_id: caller_id.cloned(),
             request_id: envelope.request_id.clone(),
         };
-        #[cfg(feature = "wasm-engine")]
+        #[cfg(all(
+            feature = "oci-engine",
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        if let Some(oci) = self.workload_dispatch.oci_admission() {
+            if let Err(error) = oci.check(&envelope.route_key) {
+                return ready_continuation(Err(error));
+            }
+        }
+
         let authorize_inbound = {
             let invocation = dispatch_ctx.clone();
             let route = envelope.route_key.clone();
-            move || match &broker {
-                Some(broker) => broker.authorize_inbound(&invocation, &route),
-                None => Ok(()),
+            #[cfg(all(
+                feature = "oci-engine",
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            let oci = self.workload_dispatch.oci_admission().cloned();
+            move || -> ActorResult<()> {
+                let _ = (&invocation, &route);
+                #[cfg(feature = "wasm-engine")]
+                if let Some(broker) = &broker {
+                    broker.authorize_inbound(&invocation, &route)?;
+                }
+                #[cfg(all(
+                    feature = "oci-engine",
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                if let Some(oci) = &oci {
+                    oci.authorize_inbound(&invocation, &route)?;
+                }
+                Ok(())
             }
         };
-        #[cfg(feature = "wasm-engine")]
         if let Err(error) = authorize_inbound() {
             return ready_continuation(Err(error));
         }
 
-        // 0.2. Deduplication: share results only among retries of the same
+        #[cfg(all(
+            feature = "oci-engine",
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        let scope = if scope.is_none()
+            && self.workload_dispatch.oci_admission().is_some()
+            && envelope.timeout_ms > 0
+        {
+            let deadline = tokio::time::Instant::now()
+                + std::time::Duration::from_millis((envelope.timeout_ms as u64).min(30_000));
+            Some(crate::request_scope::RequestScope::root_at(deadline))
+        } else {
+            scope
+        };
+
+        // 0.5. Deduplication: share results only among retries of the same
         // operation from the same authenticated caller.
         //
         // TELL envelopes keep their dedup entry (retry protection for
@@ -2258,7 +2552,6 @@ impl Inner {
                     if scope.as_ref().is_some_and(|scope| !scope.is_active()) {
                         return IncomingOutcome::Replied(Err(ActrError::TimedOut));
                     }
-                    #[cfg(feature = "wasm-engine")]
                     if let Err(error) = authorize_inbound() {
                         return IncomingOutcome::Replied(Err(error));
                     }
@@ -2269,7 +2562,6 @@ impl Inner {
                 if scope.as_ref().is_some_and(|scope| !scope.is_active()) {
                     return ready_continuation(Err(ActrError::TimedOut));
                 }
-                #[cfg(feature = "wasm-engine")]
                 if let Err(error) = authorize_inbound() {
                     return ready_continuation(Err(error));
                 }
@@ -2305,25 +2597,50 @@ impl Inner {
             None => ctx,
         };
 
+        let expects_response = Inner::dispatch_expects_response(envelope.direction).unwrap_or(true);
+        let reply_deadline = match egress_deadline {
+            _ if !expects_response => None,
+            Some(_) => scope
+                .as_ref()
+                .map(|scope| crate::lifecycle::dedup::scoped_reply_deadline(scope.deadline())),
+            None => arrival_reply_deadline,
+        };
+
         // RFC-0323: query the route's ReplyMode. Linked Rust dispatchers carry
         // the generated route match. Foreign linked workloads and Component
         // Model packages use an explicit host delivery boundary: generated
         // RETURN routes submit their encoded return value through `reply_raw`,
         // while generated EXPLICIT routes own delivery through `Reply<T>`.
         // This keeps the runtime from maintaining a second proto route table.
-        let reply_mode = self
-            .linked_handle
-            .as_ref()
-            .map(|h| h.reply_mode_for_route(&envelope.route_key))
-            .unwrap_or_else(|| {
-                if self.package_uses_explicit_reply_boundary {
-                    actr_protocol::ReplyMode::Explicit
-                } else {
-                    actr_protocol::ReplyMode::Return
+        let reply_mode = if let Some(handle) = &self.linked_handle {
+            handle.reply_mode_for_route(&envelope.route_key)
+        } else {
+            let fallback = if self.package_uses_explicit_reply_boundary {
+                actr_protocol::ReplyMode::Explicit
+            } else {
+                actr_protocol::ReplyMode::Return
+            };
+            #[cfg(feature = "dynclib-engine")]
+            {
+                match &self.native_reply_modes {
+                    Some(modes) => match modes.for_route(&envelope.route_key).await {
+                        Ok(mode) => mode,
+                        Err(error) => {
+                            self.dedup_state
+                                .lock()
+                                .await
+                                .complete(&dedup_key, Err(error.clone()));
+                            return ready_continuation(Err(error));
+                        }
+                    },
+                    None => fallback,
                 }
-            });
-        let expects_response = Inner::dispatch_expects_response(envelope.direction).unwrap_or(true);
-
+            }
+            #[cfg(not(feature = "dynclib-engine"))]
+            {
+                fallback
+            }
+        };
         // For EXPLICIT routes, build the `ReplyDeliver`, stash it on the
         // context (the generated dispatch arm reads it via `ctx.reply_deliver()`),
         // and keep a pump-side clone so the continuation can route handler-Err
@@ -2342,74 +2659,73 @@ impl Inner {
             _ => None,
         };
         let mut explicit_attempt_id = None;
-        let explicit_deliver: Option<crate::lifecycle::reply_deliver::ReplyDeliver> = if reply_mode
-            == actr_protocol::ReplyMode::Explicit
-        {
-            match reply_sink {
-                Some(sink) => {
-                    // RFC-0323 exposes an EXPLICIT reply deadline on the
-                    // synchronous reply clock. Scoped Actor calls use the
-                    // remaining request budget. Otherwise, zero timeout means
-                    // the envelope has no reply deadline.
-                    let reply_deadline = match egress_deadline {
-                        Some(_) => scope.as_ref().map(|scope| {
-                            crate::lifecycle::dedup::scoped_reply_deadline(scope.deadline())
-                        }),
-                        None => crate::lifecycle::dedup::caller_reply_deadline(envelope.timeout_ms),
-                    };
-                    let rtc_route: RtcResponseRoute = self.rtc_manager.clone();
-                    let attempt_id = self.outstanding_replies.allocate_attempt_id();
-                    explicit_attempt_id = Some(attempt_id);
-                    let (deliver, _flag) = crate::lifecycle::reply_deliver::ReplyDeliver::new(
-                        self.websocket_gate.clone(),
-                        rtc_route,
-                        self.dedup_state.clone(),
-                        self.outstanding_replies.clone(),
-                        attempt_id,
-                        dedup_key.clone(),
-                        envelope.traceparent.clone(),
-                        envelope.tracestate.clone(),
-                        sink,
-                        expects_response,
-                        scope.clone(),
-                    );
-                    // Start every admission unclaimed. Component dispatchers
-                    // return a reserved deferred marker only after selecting
-                    // an EXPLICIT route; ordinary zero-byte return payloads
-                    // must still use the normal return-byte fallback.
-                    let reply_claimed =
-                        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                    // Register the exact deliver for this admission. The
-                    // TTL sweep uses its first-write-wins gate, and all
-                    // asynchronous completion uses the attempt ID so an
-                    // old same-ID reply cannot release or complete a retry.
-                    self.outstanding_replies
-                        .register_with_deliver(
-                            dedup_key.clone(),
+        let explicit_deliver: Option<Arc<crate::lifecycle::reply_deliver::ReplyDeliver>> =
+            if reply_mode == actr_protocol::ReplyMode::Explicit {
+                match reply_sink {
+                    Some(sink) => {
+                        let rtc_route: RtcResponseRoute = self.rtc_manager.clone();
+                        let attempt_id = self.outstanding_replies.allocate_attempt_id();
+                        explicit_attempt_id = Some(attempt_id);
+                        let (deliver, _flag) = crate::lifecycle::reply_deliver::ReplyDeliver::new(
+                            self.websocket_gate.clone(),
+                            rtc_route,
+                            self.dedup_state.clone(),
+                            self.outstanding_replies.clone(),
                             attempt_id,
-                            deliver.clone(),
+                            dedup_key.clone(),
+                            envelope.traceparent.clone(),
+                            envelope.tracestate.clone(),
+                            self.incoming_guard.clone(),
+                            envelope.metadata.clone(),
+                            sink,
+                            expects_response,
+                            scope.clone(),
+                        );
+                        let deliver = Arc::new(deliver);
+                        // Start every admission unclaimed. Component dispatchers
+                        // return a reserved deferred marker only after selecting
+                        // an EXPLICIT route; ordinary zero-byte return payloads
+                        // must still use the normal return-byte fallback.
+                        let reply_claimed =
+                            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                        // Register the exact deliver for this admission. The
+                        // TTL sweep uses its first-write-wins gate, and all
+                        // asynchronous completion uses the attempt ID so an
+                        // old same-ID reply cannot release or complete a retry.
+                        self.outstanding_replies
+                            .register_with_deliver(
+                                dedup_key.clone(),
+                                attempt_id,
+                                deliver.clone(),
+                                reply_deadline,
+                            )
+                            .await;
+                        // Pump-side clone: lets `wrap_outcome` route a
+                        // handler-Err through the same first-write-wins
+                        // `deliver` as a spawned `Reply::send` / `Drop`.
+                        let pump_deliver = deliver.clone();
+                        ctx.set_explicit_reply(
+                            deliver,
+                            expects_response,
                             reply_deadline,
-                        )
-                        .await;
-                    // Pump-side clone: lets `wrap_outcome` route a
-                    // handler-Err through the same first-write-wins
-                    // `deliver` as a spawned `Reply::send` / `Drop`.
-                    let pump_deliver = deliver.clone();
-                    ctx.set_explicit_reply(
-                        std::sync::Arc::new(deliver),
-                        expects_response,
-                        reply_deadline,
-                        reply_claimed,
-                    );
-                    Some(pump_deliver)
+                            reply_claimed,
+                        );
+                        Some(pump_deliver)
+                    }
+                    None => None,
                 }
-                None => None,
-            }
-        } else {
-            None
-        };
+            } else {
+                None
+            };
 
         // 2. Dispatch
+        #[cfg(feature = "dynclib-engine")]
+        let ctx_for_executor = if self.native_reply_modes.is_some() {
+            ctx.clone().without_explicit_reply()
+        } else {
+            ctx.clone()
+        };
+        #[cfg(not(feature = "dynclib-engine"))]
         let ctx_for_executor = ctx.clone();
         let call_executor = lifecycle_host_abi(ctx_for_executor, self.workload_dispatch.clone());
 
@@ -2753,18 +3069,27 @@ impl Inner {
         }
 
         // Retain a clone of the linked handle so the pump can query
-        // `reply_mode_for_route` before dispatch (RFC-0323). Only the `Linked`
-        // variant carries a host-callable dispatcher; Component Model guests
-        // use the explicit host boundary selected above, while DynClib keeps
-        // its legacy RETURN boundary.
+        // `reply_mode_for_route` before dispatch (RFC-0323). Native guests
+        // that expose a generated lookup also select a mode per route.
         let linked_handle = match &workload {
             crate::workload::Workload::Linked(handle) => Some(handle.clone()),
             #[cfg(feature = "wasm-engine")]
             crate::workload::Workload::Wasm(_) => None,
             #[cfg(feature = "dynclib-engine")]
             crate::workload::Workload::DynClib(_) => None,
+            #[cfg(all(
+                feature = "oci-engine",
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            crate::workload::Workload::Oci(_) => None,
         };
 
+        #[cfg(feature = "dynclib-engine")]
+        let native_reply_modes = match &workload {
+            crate::workload::Workload::DynClib(workload) => workload.reply_modes(),
+            _ => None,
+        };
         let package_uses_explicit_reply_boundary = workload.uses_explicit_reply_boundary();
 
         let runner_mode = if scheduler_on {
@@ -2838,11 +3163,17 @@ impl Inner {
             max_pending_replies: 1024,
             package_manifest,
             realm_client_key: None,
+            actor_key_namespace: None,
             preregistered_credential: None,
             preregistered_registration_context: None,
             peer_types: PeerTypes::default(),
+            incoming_guard: None,
+            session_registry: None,
+            actrium_peer: None,
             workload_dispatch: Arc::new(workload_dispatch),
             linked_handle,
+            #[cfg(feature = "dynclib-engine")]
+            native_reply_modes,
             package_uses_explicit_reply_boundary,
             dispatch_scheduler,
             conflict_keys,
@@ -3016,6 +3347,13 @@ impl Inner {
     }
 
     async fn start_inner(mut self) -> ActorResult<ActrRef> {
+        if self.actrium_peer.is_some() && !crate::ACTOR_CHANNEL_AUTHENTICATION_ENABLED {
+            return Err(ActrError::InvalidArgument(
+                "Actrium sessions require Actor channel authentication, which is disabled in this build"
+                    .to_string(),
+            ));
+        }
+
         tracing::info!("🚀 Starting ActrNode");
         tracing::info!("Actr Rust version: {}", env!("CARGO_PKG_VERSION"));
 
@@ -3033,16 +3371,33 @@ impl Inner {
         // through `Hyper::register()`.
         let service_spec = None;
 
-        let register_request = RegisterRequest {
-            actr_type: actr_type.clone(),
-            realm: self.config.realm.clone(),
-            service_spec,
-            acl: self.config.acl.clone(),
-            service: None,
-            ws_address: None,
-            auth_mode: Some(RegisterAuthMode::Linked as i32),
-            ..Default::default()
-        };
+        let actor_storage_root = self
+            .config
+            .storage_root
+            .clone()
+            .unwrap_or_else(|| self.config.config_dir.join("storage"));
+        let actor_signer = crate::issuer_client::actor_signer_for_scoped(
+            &actor_storage_root,
+            &self.config.realm,
+            &actr_type,
+            self.actor_key_namespace.as_deref(),
+        )
+        .map_err(|error| ActrError::InvalidArgument(error.to_string()))?;
+        let register_request = crate::issuer_client::sign_actor_request(
+            RegisterRequest {
+                actr_type: actr_type.clone(),
+                realm: self.config.realm.clone(),
+                service_spec,
+                acl: self.config.acl.clone(),
+                service: None,
+                ws_address: None,
+                auth_mode: Some(RegisterAuthMode::Linked as i32),
+                ..Default::default()
+            },
+            actor_signer.as_ref(),
+            actr_protocol::actor_key_proof::ActorKeyProofOperation::Register,
+        )
+        .map_err(|error| ActrError::InvalidArgument(error.to_string()))?;
 
         // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
         // 1. Obtain registration info (Hyper pre-injected or Issuer HTTP)
@@ -3257,6 +3612,7 @@ impl Inner {
                 .take()
                 .unwrap_or_else(|| RegistrationContext::Linked {
                     request: register_request.clone(),
+                    signer: actor_signer.clone(),
                 });
             credential_manager = CredentialManager::new(
                 session_state.clone(),
@@ -3362,6 +3718,7 @@ impl Inner {
             // matching).
             let pending_requests: crate::outbound::PendingRequestsMap =
                 std::sync::Arc::new(crate::transport::correlation::RpcCorrelation::new());
+            pending_requests.set_incoming_guard(self.incoming_guard.clone());
             let handover = Arc::new(crate::transport::handover::HandoverBook::default());
 
             // Construct the RTC manager, controllers, and recovery stack as
@@ -3627,6 +3984,9 @@ impl Inner {
                 session_state.clone(),
                 relay_gate.clone(),
                 self.shutdown_token.clone(),
+                crate::ACTOR_CHANNEL_AUTHENTICATION_ENABLED.then(|| actor_storage_root.clone()),
+                self.actor_key_namespace.clone(),
+                Some(credential_manager.clone()),
             );
             relay_gate.set_handover(handover.clone());
             let wire_builder = Arc::new(
@@ -4093,6 +4453,33 @@ impl Inner {
         // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
         // 4.6. Start Inproc receive loop (Shell → Guest)
         // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+        #[cfg(all(
+            feature = "oci-engine",
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        let oci = node_ref.workload_dispatch.oci_admission();
+        #[cfg(all(
+            feature = "oci-engine",
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        let drain_oci_replies = oci.is_some();
+        #[cfg(not(all(
+            feature = "oci-engine",
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        let drain_oci_replies = false;
+
+        // A dead OCI Guest stops RPC intake first. Keep the Node's transports
+        // alive until the request pumps have sent their admitted replies.
+        let rpc_intake = shutdown_token.child_token();
+        let (inproc_request_done, inproc_requests_drained) = tokio::sync::oneshot::channel::<()>();
+        let (inproc_response_done, _inproc_responses_drained) =
+            tokio::sync::oneshot::channel::<()>();
+        let (mailbox_done, _mailbox_drained) = tokio::sync::oneshot::channel::<()>();
+
         if let Some(shell_to_workload) = &node_ref.shell_to_workload {
             tracing::info!("🔄 Starting Inproc receive loop (Shell → Guest)");
             // Start Guest receive loop (Shell → Guest REQUEST)
@@ -4105,7 +4492,9 @@ impl Inner {
                         ActrError::Unavailable(format!("Failed to get guest receive lane: {e}"))
                     })?;
                 let response_tx = workload_to_shell.clone();
-                let shutdown = shutdown_token.clone();
+                let request_transport = shell_to_workload.clone();
+                let shutdown = rpc_intake.clone();
+                let lifetime = shutdown_token.clone();
                 let outstanding_replies = node_ref.outstanding_replies.clone();
                 let max_pending_replies = node_ref.max_pending_replies;
                 let hook_cb = node_hook_callback.clone();
@@ -4114,6 +4503,9 @@ impl Inner {
                 let scope_registry = shell_to_workload.scope_registry().clone();
 
                 let inproc_handle = tokio::spawn(async move {
+                    // Dropping the sender also releases the response pump on
+                    // task failure or cancellation.
+                    let _done = inproc_request_done;
                     use futures_util::StreamExt as _;
                     use futures_util::stream::FuturesUnordered;
                     use std::sync::atomic::{AtomicBool, Ordering};
@@ -4132,6 +4524,7 @@ impl Inner {
                     let pending_saturated = AtomicBool::new(false);
                     let mut inflight: FuturesUnordered<Pin<Box<dyn Future<Output = ()> + Send>>> =
                         FuturesUnordered::new();
+                    let mut draining = false;
 
                     loop {
                         // RFC-0323 §7 rising-edge backpressure signal. Fires
@@ -4170,9 +4563,16 @@ impl Inner {
                         }
                         tokio::select! {
                             biased;
-                            _ = shutdown.cancelled() => {
+                            _ = shutdown.cancelled(), if !draining => {
                                 tracing::info!("📭 Guest receive loop (Shell → Guest) received shutdown signal");
-                                break;
+                                if drain_oci_replies && !lifetime.is_cancelled() {
+                                    // Return the admission failure to requests already
+                                    // queued locally, and reject further submissions.
+                                    request_transport.close_reliable_receive().await;
+                                    draining = true;
+                                } else {
+                                    break;
+                                }
                             }
                             // Drain finished reply continuations (gate-on only;
                             // inert when `inflight` is empty).
@@ -4257,6 +4657,8 @@ impl Inner {
                                         let route_key = envelope.route_key.clone();
                                         let traceparent = envelope.traceparent.clone();
                                         let tracestate = envelope.tracestate.clone();
+                                        let metadata = envelope.metadata.clone();
+                                        let incoming_guard = node.incoming_guard.clone();
 
                                         if scheduler_on {
                                             // Synchronous admission preserves arrival
@@ -4274,7 +4676,7 @@ impl Inner {
                                                     IncomingOutcome::Replied(result) => {
                                                         inproc_send_reply(
                                                             response_tx, route_key, request_id,
-                                                            traceparent, tracestate, expects_response,
+                                                            traceparent, tracestate, incoming_guard, metadata, expects_response,
                                                             result, span,
                                                         ).await;
                                                     }
@@ -4294,7 +4696,7 @@ impl Inner {
                                                 IncomingOutcome::Replied(result) => {
                                                     inproc_send_reply(
                                                         response_tx.clone(), route_key, request_id,
-                                                        traceparent, tracestate, expects_response,
+                                                        traceparent, tracestate, incoming_guard, metadata, expects_response,
                                                         result, span,
                                                     ).await;
                                                 }
@@ -4303,6 +4705,9 @@ impl Inner {
                                         }
                                     }
                                     Err(e) => {
+                                        if draining {
+                                            break;
+                                        }
                                         tracing::error!(
                                             severity = 8,
                                             error_category = "transport_error",
@@ -4339,14 +4744,28 @@ impl Inner {
                         ActrError::Unavailable(format!("Failed to get shell receive lane: {e}"))
                     })?;
                 let request_mgr = shell_to_workload.clone();
+                let response_transport = workload_to_shell.clone();
                 let shutdown = shutdown_token.clone();
 
                 let shell_receive_handle = tokio::spawn(async move {
+                    let _done = inproc_response_done;
+                    let stop = async {
+                        if drain_oci_replies {
+                            let _ = inproc_requests_drained.await;
+                        } else {
+                            shutdown.cancelled().await;
+                        }
+                    };
+                    tokio::pin!(stop);
+                    let mut draining = false;
                     loop {
                         tokio::select! {
-                            _ = shutdown.cancelled() => {
-                                tracing::info!("📭 Shell receive loop (Guest → Shell) received shutdown signal");
-                                break;
+                            _ = &mut stop, if !draining => {
+                                if !drain_oci_replies {
+                                    break;
+                                }
+                                response_transport.close_reliable_receive().await;
+                                draining = true;
                             }
                             envelope_result = response_rx_lane.recv_envelope() => {
                                 match envelope_result {
@@ -4356,53 +4775,19 @@ impl Inner {
                                             envelope.request_id
                                         );
 
-                                        // Check if response is success or error
-                                        match (envelope.payload, envelope.error) {
-                                            (Some(payload), None) => {
-                                                // Success response
-                                                if let Err(e) = request_mgr
-                                                    .complete_response(&envelope.request_id, payload)
-                                                    .await
-                                                {
-                                                    tracing::warn!(
-                                                        severity = 4,
-                                                        error_category = "orphan_response",
-                                                        request_id = %envelope.request_id,
-                                                        "⚠️  No pending request found for response: {:?}",
-                                                        e
-                                                    );
-                                                }
-                                            }
-                                            (None, Some(error)) => {
-                                                // Error response — reconstruct the precise ActrError variant
-                                                // from the wire code so binding-visible classification
-                                                // (UnknownRoute / PermissionDenied / TimedOut / …) is preserved
-                                                // instead of collapsing every error into Unavailable.
-                                                let actr_err = wire_code_to_actr_error(error.code, error.message);
-                                                if let Err(e) = request_mgr
-                                                    .complete_error(&envelope.request_id, actr_err)
-                                                    .await
-                                                {
-                                                    tracing::warn!(
-                                                        severity = 4,
-                                                        error_category = "orphan_response",
-                                                        request_id = %envelope.request_id,
-                                                        "⚠️  No pending request found for error response: {:?}",
-                                                        e
-                                                    );
-                                                }
-                                            }
-                                            _ => {
-                                                tracing::error!(
-                                                    severity = 7,
-                                                    error_category = "protocol_error",
-                                                    request_id = %envelope.request_id,
-                                                    "❌ Invalid RpcEnvelope: both payload and error are present or both absent"
-                                                );
-                                            }
+                                        if let Err(e) = request_mgr.complete_envelope(envelope).await {
+                                            tracing::warn!(
+                                                severity = 4,
+                                                error_category = "orphan_response",
+                                                "⚠️  No pending request found for in-proc response: {:?}",
+                                                e
+                                            );
                                         }
                                     }
                                     Err(e) => {
+                                        if draining {
+                                            break;
+                                        }
                                         tracing::error!(
                                             severity = 8,
                                             error_category = "transport_error",
@@ -4598,13 +4983,14 @@ impl Inner {
             let mailbox = node_ref.mailbox.clone();
             let ws_gate = node_ref.websocket_gate.clone();
             let rtc_route: RtcResponseRoute = node_ref.rtc_manager.clone();
-            let shutdown = shutdown_token.clone();
+            let shutdown = rpc_intake.clone();
             let mailbox_enqueue_wake = mailbox_enqueue_wake.clone();
             let outstanding_replies = node_ref.outstanding_replies.clone();
             let max_pending_replies = node_ref.max_pending_replies;
             let hook_cb = node_hook_callback.clone();
 
             let mailbox_handle = tokio::spawn(async move {
+                let _done = mailbox_done;
                 use futures_util::StreamExt as _;
                 use futures_util::stream::FuturesUnordered;
                 use std::sync::atomic::{AtomicBool, Ordering};
@@ -4770,6 +5156,25 @@ impl Inner {
                                                 // Decode caller_id from MessageRecord.from (transport layer)
                                                 let caller_id_result = ActrId::decode(&msg_record.from[..]);
                                                 let caller_type = recorded_caller_type(&msg_record);
+                                                let peer_context = match msg_record
+                                                    .peer_context
+                                                    .as_deref()
+                                                    .map(serde_json::from_slice::<VerifiedPeerContext>)
+                                                    .transpose()
+                                                {
+                                                    Ok(context) => context.map(Arc::new),
+                                                    Err(error) => {
+                                                        tracing::warn!(
+                                                            request_id = %request_id,
+                                                            %error,
+                                                            "mailbox verified peer context is invalid; dropping"
+                                                        );
+                                                        if let Err(ack_error) = mailbox.ack(msg_record.id).await {
+                                                            tracing::error!(%ack_error, "failed to ACK invalid mailbox context");
+                                                        }
+                                                        continue;
+                                                    }
+                                                };
                                                 let caller_ref = caller_id_result
                                                     .as_ref()
                                                     .ok()
@@ -4785,10 +5190,12 @@ impl Inner {
                                                 let route_key = envelope.route_key.clone();
                                                 let traceparent = envelope.traceparent.clone();
                                                 let tracestate = envelope.tracestate.clone();
+                                                let metadata = envelope.metadata.clone();
                                                 let msg_id = msg_record.id;
                                                 let ws_gate = ws_gate.clone();
                                                 let rtc_route = rtc_route.clone();
                                                 let mailbox_c = mailbox.clone();
+                                                let incoming_guard = node.incoming_guard.clone();
                                                 #[cfg(not(feature = "opentelemetry"))]
                                                 let span = tracing::Span::none();
 
@@ -4806,7 +5213,7 @@ impl Inner {
                                                         span: span.clone(),
                                                     };
                                                     let cont = node
-                                                        .admit_incoming(envelope.clone(), caller_ref, Some(reply_sink), None)
+                                                        .admit_incoming_with_context(envelope.clone(), caller_ref, peer_context.clone(), Some(reply_sink), None)
                                                         .await;
                                                     inflight.push(Box::pin(async move {
                                                         match cont.await {
@@ -4814,7 +5221,7 @@ impl Inner {
                                                                 mailbox_reply_and_ack(
                                                                     ws_gate, rtc_route, mailbox_c,
                                                                     caller_owned, request_id, route_key,
-                                                                    traceparent, tracestate, expects_response,
+                                                                    traceparent, tracestate, incoming_guard, metadata, expects_response,
                                                                     msg_id, result, span,
                                                                 )
                                                                 .await;
@@ -4833,7 +5240,7 @@ impl Inner {
                                                         span: span.clone(),
                                                     };
                                                     let handle_incoming_fut =
-                                                        node.handle_incoming(envelope.clone(), caller_ref, Some(reply_sink), None);
+                                                        node.handle_incoming_with_context(envelope.clone(), caller_ref, peer_context.clone(), Some(reply_sink), None);
                                                     #[cfg(feature = "opentelemetry")]
                                                     let handle_incoming_fut =
                                                         handle_incoming_fut.instrument(span.clone());
@@ -4842,7 +5249,7 @@ impl Inner {
                                                             mailbox_reply_and_ack(
                                                                 ws_gate, rtc_route, mailbox_c,
                                                                 caller_owned, request_id, route_key,
-                                                                traceparent, tracestate, expects_response,
+                                                                traceparent, tracestate, incoming_guard, metadata, expects_response,
                                                                 msg_id, result, span,
                                                             )
                                                             .await;
@@ -4965,19 +5372,87 @@ impl Inner {
             )
             .await
             {
+                #[cfg(all(
+                    feature = "oci-engine",
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                if node_ref.workload_dispatch.oci_admission().is_some() {
+                    shutdown_token.cancel();
+                    return Err(e);
+                }
                 tracing::warn!(error = %e, "workload on_ready returned Err");
             }
         }
 
+        #[cfg(all(
+            feature = "oci-engine",
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        if let Some(oci) = oci {
+            let mut status = oci.status();
+            let lifetime = shutdown_token.clone();
+            let rtc = node_ref.rtc_manager.clone();
+            task_handles.push(tokio::spawn(async move {
+                tokio::select! {
+                    _ = lifetime.cancelled() => return,
+                    failed = status.wait_for(|phase| *phase == crate::oci::Status::Failed) => {
+                        if failed.is_err() {
+                            return;
+                        }
+                    }
+                }
+                tracing::error!("OCI Guest failed, draining its Node's RPC replies");
+                rpc_intake.cancel();
+                let drain = async {
+                    let _ = tokio::join!(_inproc_responses_drained, _mailbox_drained);
+                    // Sending on a reliable RTC lane queues data for SCTP.
+                    // Keep the connections alive until those sends drain.
+                    if let Some(rtc) = rtc {
+                        rtc.drain_rpc_sends().await;
+                    }
+                };
+                if crate::timer::timeout(
+                    crate::timer::ids::OCI_REPLY_DRAIN,
+                    Duration::from_secs(5),
+                    drain,
+                )
+                .await
+                .is_err()
+                {
+                    tracing::warn!("OCI reply drain exceeded its shutdown deadline");
+                }
+                lifetime.cancel();
+            }));
+        }
         // Create ActrRefShared
+        let peer_runtime = match (
+            node_ref.actrium_peer.clone(),
+            node_ref.peer_transport.clone(),
+            node_ref.outproc_gate.as_ref(),
+        ) {
+            (Some(peer), Some(transport), Some(Gate::Peer(gate))) => Some(Arc::new(
+                crate::actrium::peer::PeerRuntime::new(gate.clone(), transport, peer),
+            )),
+            _ => None,
+        };
         let shared = Arc::new(ActrRefShared {
             actor_id,
             bootstrap_ctx_builder,
             credential_state,
             session_state: Some(session_state),
             shutdown_token,
+            #[cfg(all(
+                feature = "oci-engine",
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            oci: node_ref.workload_dispatch.oci_admission().cloned(),
             task_handles: Mutex::new(task_handles),
             rtc_manager: rtc_manager.clone(),
+            actor_signer,
+            peer_runtime,
         });
 
         // Create ActrRef

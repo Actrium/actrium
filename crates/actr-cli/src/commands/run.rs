@@ -43,6 +43,10 @@ pub struct RunCommand {
     #[arg(short = 'd', long = "detach")]
     pub detach: bool,
 
+    /// Join an open Realm and register a Service declared by its Realm Profile.
+    #[arg(long, conflicts_with = "web")]
+    pub open_join: bool,
+
     /// Internal flag used when the detached child re-executes this command.
     #[arg(long = "internal-detached-child", hide = true)]
     pub internal_detached_child: bool,
@@ -119,45 +123,155 @@ impl RunCommand {
         };
 
         // 1. Resolve package path from the runtime config.
-        let package_path = self.resolve_package_path(&config_path).await?;
+        let mut raw_config = actr_config::RuntimeRawConfig::from_file(&config_path)?;
+        let package_path = self.resolve_package_path(&config_path, &raw_config)?;
         info!("📦 Loading package: {}", package_path.display());
 
-        // 2. Load package bytes
-        let package_bytes = tokio::fs::read(&package_path).await.map_err(|e| {
-            ActrCliError::command_error(format!("Failed to read package file: {}", e))
-        })?;
-        let package = WorkloadPackage::new(package_bytes);
+        let metadata_path = package_path.clone();
+        let probe =
+            tokio::task::spawn_blocking(move || actr_pack::oci::read_file_manifest(&metadata_path))
+                .await
+                .map_err(anyhow::Error::from)?;
+        let oci = matches!(&probe, Ok(actr_pack::RuntimePackageManifest::V2(manifest))
+            if manifest.workload.profile == actr_pack::oci::OCI_PROFILE);
+        let (mut manifest, package) = if oci {
+            if !cfg!(feature = "oci-engine") {
+                return Err(ActrCliError::command_error(
+                    "OCI requires the oci-engine feature",
+                ));
+            }
+            if !cfg!(all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )) {
+                return Err(ActrCliError::command_error(
+                    "OCI requires Linux x86_64 or aarch64",
+                ));
+            }
+            (probe.map_err(anyhow::Error::from)?, None)
+        } else {
+            use tokio::io::AsyncReadExt as _;
+            let package_file = tokio::fs::File::open(&package_path).await?;
+            let limit = actr_pack::DEFAULT_MAX_VERIFIED_ENTRY_BYTES + 8 * 1024 * 1024;
+            let mut bytes = Vec::new();
+            package_file
+                .take(limit as u64 + 1)
+                .read_to_end(&mut bytes)
+                .await?;
+            if bytes.len() > limit {
+                return Err(ActrCliError::command_error(
+                    "Non-OCI archive exceeds its size limit",
+                ));
+            }
+            let package = WorkloadPackage::new(bytes);
+            (
+                package.manifest().map_err(anyhow::Error::from)?,
+                Some(package),
+            )
+        };
 
-        // 3. Parse package manifest
-        let manifest = package.manifest().map_err(|e| {
-            ActrCliError::command_error(format!("Failed to parse package manifest: {}", e))
-        })?;
         let package_info = self.build_package_info(&manifest);
 
         // 4. Load runtime configuration
-        let config = actr_config::ConfigParser::from_runtime_file(&config_path, package_info)?;
+        let authorization = raw_config.service_authorization.take();
+        let mut config =
+            actr_config::ConfigParser::parse_runtime(raw_config, &config_path, package_info)?;
+        if authorization.is_some() && config.actrium.is_some() {
+            return Err(ActrCliError::command_error(
+                "Configure either [service_authorization] or [actrium]",
+            ));
+        }
+        if config.actrium.is_some() && !actr_hyper::ACTOR_CHANNEL_AUTHENTICATION_ENABLED {
+            return Err(ActrCliError::command_error(
+                "[actrium] requires verified Attach, which is disabled in this build",
+            ));
+        }
+        if oci && config.trust.is_empty() {
+            return Err(ActrCliError::command_error(
+                "OCI requires explicit [[trust]] anchors",
+            ));
+        }
+        let _obs_guard = init_observability(&config.observability).map_err(|e| {
+            ActrCliError::command_error(format!("Failed to initialize observability: {}", e))
+        })?;
+        let trust = self.build_trust_provider(&config, &package_path).await?;
+        let hyper = self.init_hyper(&config, &hyper_dir, trust.clone()).await?;
+        let verified_oci = if oci {
+            let settings = config.oci.as_ref().ok_or_else(|| {
+                ActrCliError::command_error("OCI requires [hyper.oci] host configuration")
+            })?;
+            let verified = hyper
+                .verify_oci_package(
+                    &package_path,
+                    actr_pack::oci::OciLimits {
+                        archive_bytes: settings.max_package_bytes,
+                        unpacked_layer_bytes: settings.max_unpack_bytes,
+                    },
+                )
+                .await
+                .map_err(anyhow::Error::from)?;
+            if hex::encode(verified.archive_digest()) != settings.package_sha256 {
+                return Err(ActrCliError::command_error(
+                    "OCI archive does not match the host grant",
+                ));
+            }
+            manifest = verified.manifest().clone();
+            Some(verified)
+        } else {
+            None
+        };
+
+        // Attach and Open Join bind to the same exact archive digest.
+        let service_package_digest: [u8; 32] = if let Some(verified) = &verified_oci {
+            verified.archive_digest()
+        } else {
+            use sha2::Digest as _;
+            sha2::Sha256::digest(package.as_ref().expect("non-OCI package bytes").bytes()).into()
+        };
+        if self.open_join {
+            let (profile, key_path) = super::realm_members::join_open_service(
+                &config.realm,
+                &manifest.actor_type(),
+                &service_package_digest,
+                &hyper_dir,
+            )
+            .await?;
+            config.issuer_endpoint = profile.issuer.url;
+            config.realm_client_key = Some(key_path);
+        }
 
         info!("📡 Signaling server: {}", config.signaling_url.as_str());
         info!("🔐 Trust anchors: {} configured", config.trust.len());
 
-        // 6. Initialize observability
-        let _obs_guard = init_observability(&config.observability).map_err(|e| {
-            ActrCliError::command_error(format!("Failed to initialize observability: {}", e))
-        })?;
-
-        // 7. Initialize Hyper
-        let hyper = self.init_hyper(&config, &package_path, &hyper_dir).await?;
-        info!("✅ Hyper initialized");
-
-        // 8. Node typestate chain: from_hyper → attach → register → start
+        let ordinary_policy = match authorization {
+            Some(authorization) => Some(
+                Self::verified_front_metadata(
+                    &resolve_against(&config.config_dir, &authorization.front_package),
+                    &manifest,
+                    &service_package_digest,
+                    &trust,
+                )
+                .await?,
+            ),
+            None => None,
+        };
         let issuer_endpoint = config.issuer_endpoint.clone();
-        let attached = actr_hyper::Node::from_hyper(hyper, config.clone())
-            .attach(&package)
-            .await
-            .map_err(|e| ActrCliError::command_error(format!("Failed to attach package: {}", e)))?;
+        let node = actr_hyper::Node::from_hyper(hyper, config.clone());
+        let attached = if let Some(verified) = verified_oci {
+            node.attach_verified_oci(verified).await
+        } else {
+            node.attach(package.as_ref().expect("non-OCI package bytes"))
+                .await
+        }
+        .map_err(|e| ActrCliError::command_error(format!("Failed to attach package: {}", e)))?;
         info!("✅ Package attached");
 
-        let registered = attached.register(&issuer_endpoint).await.map_err(|e| {
+        let registration = if self.open_join {
+            attached.register_open_service(&issuer_endpoint).await
+        } else {
+            attached.register(&issuer_endpoint).await
+        };
+        let registered = registration.map_err(|e| {
             ActrCliError::command_error(format!(
                 "Failed to register with Issuer at {}.\n\n\
                  Possible causes:\n\
@@ -169,6 +283,19 @@ impl RunCommand {
             ))
         })?;
         info!("✅ Issuer registration successful");
+
+        let registered = if let Some(policy) = ordinary_policy {
+            registered.with_ordinary_service_authorization(policy)
+        } else {
+            self.install_actrium_service(
+                registered,
+                &config,
+                &manifest,
+                &service_package_digest,
+                trust,
+            )
+            .await?
+        };
 
         let actr_ref = registered
             .start()
@@ -211,16 +338,15 @@ impl RunCommand {
         Ok(())
     }
 
-    async fn resolve_package_path(&self, config_path: &Path) -> Result<PathBuf> {
-        // Load runtime config to get the packaged workload path.
-        let config_content = tokio::fs::read_to_string(config_path).await?;
-        let raw_config: actr_config::RuntimeRawConfig = toml::from_str(&config_content)
-            .map_err(|e| ActrCliError::command_error(format!("Failed to parse config: {}", e)))?;
-
-        if let Some(package_config) = raw_config.package {
-            if let Some(path) = package_config.path {
+    fn resolve_package_path(
+        &self,
+        config_path: &Path,
+        raw_config: &actr_config::RuntimeRawConfig,
+    ) -> Result<PathBuf> {
+        if let Some(package_config) = &raw_config.package {
+            if let Some(path) = &package_config.path {
                 let base = config_path.parent().unwrap_or(Path::new("."));
-                return Ok(resolve_against(base, &path));
+                return Ok(resolve_against(base, path));
             }
         }
 
@@ -257,13 +383,10 @@ impl RunCommand {
     async fn init_hyper(
         &self,
         config: &actr_config::RuntimeConfig,
-        package_path: &Path,
         hyper_dir: &Path,
+        trust: Arc<dyn actr_hyper::TrustProvider>,
     ) -> Result<actr_hyper::Hyper> {
-        use actr_hyper::{
-            ChainTrust, Hyper, HyperConfig, RegistryTrust, StaticTrust, TrustProvider,
-        };
-        use std::sync::Arc;
+        use actr_hyper::{Hyper, HyperConfig};
 
         // Honour `[hyper].storage_root` from the runtime config (already resolved
         // to an absolute path by the parser); otherwise HyperConfig defaults to
@@ -275,20 +398,28 @@ impl RunCommand {
             cfg
         };
 
+        Hyper::new(configure_hyper(HyperConfig::new(hyper_dir, trust)))
+            .await
+            .map_err(|e| ActrCliError::command_error(format!("Failed to initialize Hyper: {}", e)))
+    }
+
+    /// Build the trust chain used for both the Service package and the Front
+    /// package configured under `[actrium]`.
+    async fn build_trust_provider(
+        &self,
+        config: &actr_config::RuntimeConfig,
+        package_path: &Path,
+    ) -> Result<Arc<dyn actr_hyper::TrustProvider>> {
+        use actr_hyper::{ChainTrust, RegistryTrust, StaticTrust, TrustProvider};
+
         if config.trust.is_empty() {
             // Fallback: when no `[[trust]]` anchors are configured, auto-load
             // the package's sidecar `public-key.json` as a StaticTrust anchor.
             // Lets `actr init` scaffolds "just work" without boilerplate.
             let public_key = self.load_public_key(package_path).await?;
-            let trust: Arc<dyn TrustProvider> =
-                Arc::new(StaticTrust::new(public_key).map_err(|e| {
-                    ActrCliError::command_error(format!("Invalid public key: {}", e))
-                })?);
-            return Hyper::new(configure_hyper(HyperConfig::new(hyper_dir, trust)))
-                .await
-                .map_err(|e| {
-                    ActrCliError::command_error(format!("Failed to initialize Hyper: {}", e))
-                });
+            return Ok(Arc::new(StaticTrust::new(public_key).map_err(|e| {
+                ActrCliError::command_error(format!("Invalid public key: {}", e))
+            })?));
         }
 
         let mut providers: Vec<Arc<dyn TrustProvider>> = Vec::with_capacity(config.trust.len());
@@ -311,15 +442,106 @@ impl RunCommand {
             providers.push(p);
         }
 
-        let trust: Arc<dyn TrustProvider> = if providers.len() == 1 {
+        Ok(if providers.len() == 1 {
             providers.into_iter().next().unwrap()
         } else {
             Arc::new(ChainTrust::new(providers))
-        };
+        })
+    }
 
-        Hyper::new(configure_hyper(HyperConfig::new(hyper_dir, trust)))
+    async fn verified_front_metadata(
+        front_package: &Path,
+        service_manifest: &actr_pack::RuntimePackageManifest,
+        service_package_digest: &[u8],
+        trust: &Arc<dyn actr_hyper::TrustProvider>,
+    ) -> Result<actr_hyper::actrium::FrontSessionMetadata> {
+        let front_bytes = tokio::fs::read(front_package).await.map_err(|e| {
+            ActrCliError::command_error(format!(
+                "Failed to read Actrium Front package {}: {}",
+                front_package.display(),
+                e
+            ))
+        })?;
+        let verified = trust
+            .verify_package_bounded(&front_bytes, actr_pack::DEFAULT_MAX_VERIFIED_ENTRY_BYTES)
             .await
-            .map_err(|e| ActrCliError::command_error(format!("Failed to initialize Hyper: {}", e)))
+            .map_err(|e| {
+                ActrCliError::command_error(format!("Failed to verify Actrium Front package: {e}"))
+            })?;
+        let actr_pack::RuntimePackageManifest::V2(front_manifest) = verified.manifest else {
+            return Err(ActrCliError::command_error(
+                "The Actrium Front package must use the v2 actor package format".to_string(),
+            ));
+        };
+        actr_hyper::actrium::front_session_metadata(
+            &front_bytes,
+            &front_manifest,
+            &service_manifest.actor_type(),
+            service_package_digest,
+        )
+        .map_err(|e| ActrCliError::command_error(format!("Failed to derive Front metadata: {e}")))
+    }
+
+    /// Install verified Attach using the configured signed Front package.
+    async fn install_actrium_service(
+        &self,
+        node: actr_hyper::Node<actr_hyper::Registered>,
+        config: &actr_config::RuntimeConfig,
+        service_manifest: &actr_pack::RuntimePackageManifest,
+        service_package_digest: &[u8],
+        trust: Arc<dyn actr_hyper::TrustProvider>,
+    ) -> Result<actr_hyper::Node<actr_hyper::Registered>> {
+        let Some(actrium) = config.actrium.as_ref() else {
+            return Ok(node);
+        };
+        let metadata = Self::verified_front_metadata(
+            &actrium.front_package,
+            service_manifest,
+            service_package_digest,
+            &trust,
+        )
+        .await?;
+        let signing_key = node.actrium_actor_signing_key().map_err(|e| {
+            ActrCliError::command_error(format!("Failed to load the node Actor key: {e}"))
+        })?;
+
+        let service_config = actrium_runtime::ServiceConfig {
+            service_actor_id: node.actor_id().to_string_repr(),
+            runtime_instance_id: actr_hyper::process_runtime_instance_id().to_owned(),
+            service_signing_key: signing_key,
+            allowed_front_actor_types: std::collections::BTreeSet::from([metadata
+                .front_actor_type
+                .to_string_repr()]),
+            program: actrium_runtime::ProgramRelease {
+                publisher: metadata.service_type.publisher.clone(),
+                name: metadata.service_type.name.clone(),
+                version: metadata.service_type.version.clone(),
+            },
+            package_digest: metadata.package_digest.clone(),
+            guest_digest: metadata.guest_digest.clone(),
+            protocol_fingerprint: metadata.protocol_fingerprint.clone(),
+            supported_runtimes: vec![metadata.runtime.clone()],
+            program_capabilities: metadata.program_capabilities.clone(),
+            routes: metadata.routes.clone(),
+            attachment_policy: actrium_runtime::AttachmentPolicy::Exclusive,
+            lease_duration: actrium.lease_duration,
+            heartbeat_interval: actrium.heartbeat_interval,
+            grace_period: actrium.grace_period,
+            replay_retention: actrium_runtime::ServiceConfig::DEFAULT_REPLAY_RETENTION,
+            max_replay_entries: actrium_runtime::ServiceConfig::DEFAULT_MAX_REPLAY_ENTRIES,
+            max_completed_sessions: actrium_runtime::ServiceConfig::DEFAULT_MAX_COMPLETED_SESSIONS,
+        };
+        let policies = actr_hyper::actrium::allow_all_service_policies(&service_config);
+        let service = actrium_runtime::InMemorySessionService::new(service_config, policies)
+            .map_err(|e| {
+                ActrCliError::command_error(format!("Invalid Actrium Service config: {e}"))
+            })?;
+        info!(
+            "🔗 Accepting Attach from {} ({})",
+            metadata.front_actor_type.to_string_repr(),
+            actrium.front_package.display()
+        );
+        Ok(node.with_actrium_service(service))
     }
 
     async fn load_static_pubkey(
@@ -488,7 +710,7 @@ impl RunCommand {
             .read_record_by_wid(&detached_runtime.wid)
             .await?;
 
-        let record = if let Some(mut r) = existing {
+        let mut record = if let Some(mut r) = existing {
             r.pid = detached_runtime.pid;
             r.started_at = Utc::now();
             r.stopped_at = None;
@@ -505,6 +727,10 @@ impl RunCommand {
                 Utc::now(),
             )
         };
+        record.open_join = self.open_join;
+        if self.open_join {
+            record.actr_id = actr_ref.actor_id().to_string_repr();
+        }
 
         detached_runtime.runtime_store.write_record(&record).await
     }
@@ -551,6 +777,9 @@ impl RunCommand {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
+            if self.open_join {
+                child.arg("--open-join");
+            }
 
             let mut child = child.spawn().map_err(|e| {
                 ActrCliError::command_error(format!(
@@ -635,6 +864,11 @@ impl RunCommand {
         let config_content = tokio::fs::read_to_string(&config_path).await?;
         let raw_config: actr_config::RuntimeRawConfig = toml::from_str(&config_content)
             .map_err(|e| ActrCliError::command_error(format!("Failed to parse config: {}", e)))?;
+        if raw_config.service_authorization.is_some() {
+            return Err(ActrCliError::command_error(
+                "[service_authorization] requires a native packaged Service",
+            ));
+        }
 
         let config_dir = config_path.parent().unwrap_or(Path::new(".")).to_path_buf();
 
@@ -855,7 +1089,14 @@ impl RunCommand {
             .unwrap_or_else(|| format!("/packages/{}", package_filename));
         let runtime_wasm_url = web
             .and_then(|w| w.runtime_wasm_url.clone())
-            .unwrap_or_else(|| "/packages/actr_sw_host_bg.wasm".to_string());
+            .unwrap_or_else(|| {
+                use sha2::{Digest as _, Sha256};
+                let mut hasher = Sha256::new();
+                hasher.update(crate::web_assets::RUNTIME_WASM);
+                hasher.update(crate::web_assets::RUNTIME_JS);
+                let digest = hasher.finalize();
+                format!("/packages/actr_sw_host_bg.wasm?v={digest:x}")
+            });
 
         // Browser verification cannot read host files. Resolve every static
         // `pubkey_file` here and send only inline base64 keys; the SW tries all

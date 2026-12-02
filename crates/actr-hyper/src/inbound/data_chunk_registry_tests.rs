@@ -21,6 +21,59 @@ fn chunk(stream_id: &str) -> DataChunk {
     chunk_seq(stream_id, 1)
 }
 
+#[cfg(all(target_os = "linux", feature = "oci-engine"))]
+#[tokio::test]
+async fn oci_chunk_limit_is_enforced_before_queueing() {
+    use actr_protocol::oci::MAX_STREAM_CHUNK_BYTES;
+
+    for lane in [RELIABLE, LATENCY] {
+        let registry = DataChunkRegistry::with_capacity(1);
+        let peer = ActrId::default();
+        let (callback, harness, mut probe) = Harness::new();
+        registry
+            .register_for_peer("oci".into(), callback, &peer)
+            .unwrap();
+
+        let release = harness.gate(1);
+        registry
+            .dispatch(chunk_seq("oci", 1), peer.clone(), lane)
+            .await;
+        assert_eq!(probe.wait_started().await, 1);
+
+        let mut oversized = chunk_seq("oci", 2);
+        oversized.payload = vec![0; MAX_STREAM_CHUNK_BYTES].into();
+        assert!(oversized.encoded_len() > MAX_STREAM_CHUNK_BYTES);
+        registry.dispatch(oversized, peer.clone(), lane).await;
+
+        let mut boundary = chunk_seq("oci", 3);
+        boundary.payload = vec![0; MAX_STREAM_CHUNK_BYTES].into();
+        let excess = boundary.encoded_len() - MAX_STREAM_CHUNK_BYTES;
+        boundary.payload = boundary.payload.slice(..MAX_STREAM_CHUNK_BYTES - excess);
+        assert_eq!(boundary.encoded_len(), MAX_STREAM_CHUNK_BYTES);
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            registry.dispatch(boundary, peer.clone(), lane),
+        )
+        .await
+        .expect("oversized chunk occupied the OCI queue");
+
+        release.send(()).unwrap();
+        assert_eq!(probe.wait_done().await, 1);
+        assert_eq!(probe.wait_started().await, 3);
+        assert_eq!(probe.wait_done().await, 3);
+        assert_eq!(probe.completions(), vec![1, 3]);
+
+        // Linked workloads do not inherit the OCI IPC size limit.
+        let (callback, _, mut native_probe) = Harness::new();
+        registry.register("native".into(), callback);
+        let mut native_chunk = chunk_seq("native", 4);
+        native_chunk.payload = vec![0; MAX_STREAM_CHUNK_BYTES].into();
+        registry.dispatch(native_chunk, peer, lane).await;
+        assert_eq!(native_probe.wait_done().await, 4);
+        registry.shutdown().await;
+    }
+}
+
 fn counting_callback() -> (DataChunkCallback, Arc<Mutex<u32>>) {
     let count = Arc::new(Mutex::new(0u32));
     let c = count.clone();
@@ -149,6 +202,180 @@ fn unregister_removes_stream() {
     assert_eq!(reg.callback_len(), 0);
 }
 
+async fn dispatch_reply(reg: &DataChunkRegistry, chunk: DataChunk, peer: ActrId) {
+    let mut context = (*stream_peer_context(1)).clone();
+    context.peer_actor_id = peer.clone();
+    reg.dispatch_with_context(chunk, peer, Some(Arc::new(context)), RELIABLE)
+        .await;
+}
+
+#[tokio::test]
+async fn peer_reply_registration_is_exclusive_and_discarded_on_unregister() {
+    let reg = DataChunkRegistry::new();
+    let first = ActrId {
+        serial_number: 1,
+        ..ActrId::default()
+    };
+    let second = ActrId {
+        serial_number: 2,
+        ..ActrId::default()
+    };
+    let (first_callback, first_harness, mut first_probe) = Harness::new();
+    let (second_callback, _, mut second_probe) = Harness::new();
+
+    reg.register("reply".into(), second_callback.clone());
+    assert!(
+        reg.register_peer_stream("reply".into(), first.clone(), first_callback.clone(), None)
+            .is_err()
+    );
+    reg.unregister("reply");
+    reg.register_peer_stream("reply".into(), first.clone(), first_callback, None)
+        .unwrap();
+    assert!(
+        reg.register_for_caller("reply".into(), second_callback.clone(), None)
+            .is_err()
+    );
+
+    assert!(reg.unregister_for_caller("reply", None).is_err());
+    let release = first_harness.gate(1);
+    dispatch_reply(&reg, chunk_seq("reply", 99), second.clone()).await;
+    dispatch_reply(&reg, chunk_seq("reply", 1), first.clone()).await;
+    assert_eq!(first_probe.wait_started().await, 1);
+    dispatch_reply(&reg, chunk_seq("reply", 2), first.clone()).await;
+    reg.unregister_reply_stream("reply").unwrap();
+    reg.register_peer_stream("reply".into(), second.clone(), second_callback, None)
+        .unwrap();
+
+    release.send(()).unwrap();
+    dispatch_reply(&reg, chunk_seq("reply", 98), first).await;
+    dispatch_reply(&reg, chunk_seq("reply", 3), second).await;
+    assert_eq!(second_probe.wait_done().await, 3);
+    assert_eq!(first_probe.completions(), vec![1]);
+}
+
+#[tokio::test]
+async fn waiting_reply_frame_cannot_enter_a_replacement_registration() {
+    let reg = DataChunkRegistry::new();
+    let peer = ActrId::default();
+    let (first, harness, mut first_probe) = Harness::new();
+    let (waiting_callback, _) = counting_callback();
+    let (latest, _, mut latest_probe) = Harness::new();
+    let release = harness.gate(1);
+    reg.register_peer_stream("reply".into(), peer.clone(), first, None)
+        .unwrap();
+    dispatch_reply(&reg, chunk_seq("reply", 1), peer.clone()).await;
+    assert_eq!(first_probe.wait_started().await, 1);
+    reg.unregister_reply_stream("reply").unwrap();
+    reg.register_peer_stream("reply".into(), peer.clone(), waiting_callback, None)
+        .unwrap();
+
+    let mut waiting = std::pin::pin!(dispatch_reply(&reg, chunk_seq("reply", 2), peer.clone()));
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(std::future::Future::poll(waiting.as_mut(), &mut context).is_pending());
+    reg.unregister_reply_stream("reply").unwrap();
+    reg.register_peer_stream("reply".into(), peer.clone(), latest, None)
+        .unwrap();
+
+    release.send(()).unwrap();
+    waiting.await;
+    dispatch_reply(&reg, chunk_seq("reply", 3), peer).await;
+    assert_eq!(latest_probe.wait_done().await, 3);
+}
+
+#[tokio::test]
+async fn peer_reply_registration_rejects_replays_and_resets_on_replacement() {
+    let reg = DataChunkRegistry::new();
+    let peer = ActrId::default();
+    let (callback, _, mut probe) = Harness::new();
+    reg.register_peer_stream("reply".into(), peer.clone(), callback.clone(), None)
+        .unwrap();
+
+    for sequence in [10, 8, 10, 8, 300, 12, 10, 12, 301] {
+        dispatch_reply(&reg, chunk_seq("reply", sequence), peer.clone()).await;
+    }
+    for expected in [10, 8, 300, 12, 301] {
+        assert_eq!(probe.wait_done().await, expected);
+    }
+
+    reg.unregister_reply_stream("reply").unwrap();
+    reg.register_peer_stream("reply".into(), peer.clone(), callback, None)
+        .unwrap();
+    dispatch_reply(&reg, chunk_seq("reply", 10), peer).await;
+    assert_eq!(probe.wait_done().await, 10);
+}
+
+#[tokio::test]
+async fn failed_reply_callback_can_accept_the_same_sequence_again() {
+    let registry = DataChunkRegistry::new();
+    let peer = ActrId::default();
+    let (attempts_tx, mut attempts_rx) = tokio_mpsc::unbounded_channel();
+    let (callback, _, mut probe) = Harness::new();
+    let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    registry
+        .register_peer_stream(
+            "reply".into(),
+            peer.clone(),
+            Arc::new(move |chunk, sender| {
+                let callback = callback.clone();
+                let attempts_tx = attempts_tx.clone();
+                let failed = failed.clone();
+                Box::pin(async move {
+                    if chunk.sequence == 1 && !failed.swap(true, Ordering::Relaxed) {
+                        attempts_tx.send(chunk.sequence).unwrap();
+                        return Err(ActrError::Unavailable("first delivery failed".into()));
+                    }
+                    callback(chunk, sender).await
+                })
+            }),
+            None,
+        )
+        .unwrap();
+
+    dispatch_reply(&registry, chunk_seq("reply", 1), peer.clone()).await;
+    assert_eq!(attempts_rx.recv().await, Some(1));
+    for sequence in [300, 1, 1, 301] {
+        dispatch_reply(&registry, chunk_seq("reply", sequence), peer.clone()).await;
+    }
+    assert_eq!(probe.wait_done().await, 300);
+    assert_eq!(probe.wait_done().await, 1);
+    assert_eq!(probe.wait_done().await, 301);
+}
+
+#[tokio::test]
+async fn fragmented_reply_history_signals_failure_and_stops_delivery() {
+    let registry = DataChunkRegistry::new();
+    let peer = ActrId::default();
+    let (callback, _, mut probe) = Harness::new();
+    let (failure_tx, mut failure_rx) = tokio_mpsc::unbounded_channel();
+    registry
+        .register_peer_stream(
+            "reply".into(),
+            peer.clone(),
+            callback,
+            Some(Arc::new(move || {
+                let failure_tx = failure_tx.clone();
+                Box::pin(async move {
+                    failure_tx.send(()).unwrap();
+                })
+            })),
+        )
+        .unwrap();
+
+    for sequence in (1..=255).step_by(2) {
+        dispatch_reply(&registry, chunk_seq("reply", sequence), peer.clone()).await;
+        assert_eq!(probe.wait_done().await, sequence);
+    }
+    dispatch_reply(&registry, chunk_seq("reply", 257), peer.clone()).await;
+    tokio::time::timeout(Duration::from_secs(2), failure_rx.recv())
+        .await
+        .expect("full history should signal failure")
+        .unwrap();
+    dispatch_reply(&registry, chunk_seq("reply", 2), peer).await;
+    registry.shutdown().await;
+    assert_eq!(probe.completions().len(), 128);
+    assert!(failure_rx.try_recv().is_err());
+}
+
 #[test]
 fn clear_removes_all_streams_and_closes_registry() {
     let reg = DataChunkRegistry::new();
@@ -164,6 +391,179 @@ fn clear_removes_all_streams_and_closes_registry() {
     let (replacement, _) = counting_callback();
     reg.register("s3".into(), replacement);
     assert_eq!(reg.callback_len(), 0);
+}
+
+struct SwitchableStreamGuard {
+    allowed: AtomicBool,
+    denied_tx: tokio_mpsc::UnboundedSender<u64>,
+}
+
+#[async_trait::async_trait]
+impl crate::lifecycle::IncomingGuard for SwitchableStreamGuard {
+    async fn check(
+        &self,
+        _request: crate::lifecycle::IncomingDispatchRequest<'_>,
+    ) -> Result<(), crate::lifecycle::IncomingGuardError> {
+        unreachable!("stream guard test does not dispatch RPC")
+    }
+
+    async fn authenticate_response(
+        &self,
+        _response: &mut actr_protocol::RpcEnvelope,
+    ) -> Result<(), crate::lifecycle::IncomingGuardError> {
+        unreachable!("stream guard test does not dispatch RPC")
+    }
+
+    async fn check_stream(
+        &self,
+        request: crate::lifecycle::IncomingStreamChunk<'_>,
+    ) -> Result<(), crate::lifecycle::IncomingGuardError> {
+        if self.allowed.load(Ordering::SeqCst) {
+            Ok(())
+        } else {
+            let _ = self.denied_tx.send(request.chunk.sequence);
+            Err(crate::lifecycle::IncomingGuardError::new(
+                crate::lifecycle::IncomingGuardErrorCode::Revoked,
+                "stream session revoked",
+            ))
+        }
+    }
+}
+
+struct VerifiedChannelStreamGuard {
+    current_generation: u64,
+    denied_tx: tokio_mpsc::UnboundedSender<u64>,
+}
+
+#[async_trait::async_trait]
+impl crate::lifecycle::IncomingGuard for VerifiedChannelStreamGuard {
+    async fn check(
+        &self,
+        _request: crate::lifecycle::IncomingDispatchRequest<'_>,
+    ) -> Result<(), crate::lifecycle::IncomingGuardError> {
+        unreachable!("stream guard test does not dispatch RPC")
+    }
+
+    async fn authenticate_response(
+        &self,
+        _response: &mut actr_protocol::RpcEnvelope,
+    ) -> Result<(), crate::lifecycle::IncomingGuardError> {
+        unreachable!("stream guard test does not dispatch RPC")
+    }
+
+    async fn check_stream(
+        &self,
+        request: crate::lifecycle::IncomingStreamChunk<'_>,
+    ) -> Result<(), crate::lifecycle::IncomingGuardError> {
+        let context = request.peer_context.as_ref().ok_or_else(|| {
+            crate::lifecycle::IncomingGuardError::new(
+                crate::lifecycle::IncomingGuardErrorCode::PermissionDenied,
+                "missing verified channel context",
+            )
+        })?;
+        let claimed = request
+            .metadata()
+            .get_u64("actrium.channel.generation")
+            .map_err(crate::lifecycle::IncomingGuardError::invalid_metadata)?
+            .unwrap_or(context.channel_generation);
+        if claimed != context.channel_generation
+            || context.channel_generation != self.current_generation
+        {
+            let _ = self.denied_tx.send(request.chunk.sequence);
+            return Err(crate::lifecycle::IncomingGuardError::new(
+                crate::lifecycle::IncomingGuardErrorCode::StaleChannelGeneration,
+                "stale verified channel generation",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn stream_peer_context(generation: u64) -> Arc<crate::transport::VerifiedPeerContext> {
+    Arc::new(crate::transport::VerifiedPeerContext {
+        local_actor_id: ActrId::default(),
+        peer_actor_id: ActrId::default(),
+        peer_actor_type: Default::default(),
+        peer_member: "member".into(),
+        peer_client_key: "client-key".into(),
+        peer_role: "owner".into(),
+        peer_actor_public_key: vec![1],
+        channel_id: format!("channel-{generation}"),
+        channel_generation: generation,
+        transcript_digest: vec![generation as u8],
+        local_runtime_instance_id: "local-runtime".into(),
+        peer_runtime_instance_id: "peer-runtime".into(),
+        peer_credential_expires_at_epoch_secs: u64::MAX,
+        current_policy_binding: vec![2],
+        current_state_binding: vec![3],
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stream_guard_uses_the_verified_context_retained_by_the_worker() {
+    let reg = DataChunkRegistry::new();
+    let (cb, _h, mut probe) = Harness::new();
+    reg.register("s1".into(), cb);
+    let (denied_tx, mut denied_rx) = tokio_mpsc::unbounded_channel();
+    reg.set_incoming_guard(Some(Arc::new(VerifiedChannelStreamGuard {
+        current_generation: 2,
+        denied_tx,
+    })));
+
+    for (sequence, generation) in [(1, 1), (2, 2)] {
+        let mut chunk = chunk_seq("s1", sequence);
+        chunk.metadata.push(actr_protocol::MetadataEntry {
+            key: "actrium.channel.generation".into(),
+            value: "2".into(),
+        });
+        reg.dispatch_with_context(
+            chunk,
+            ActrId::default(),
+            Some(stream_peer_context(generation)),
+            RELIABLE,
+        )
+        .await;
+    }
+
+    assert_eq!(denied_rx.recv().await, Some(1));
+    assert_eq!(probe.wait_done().await, 2);
+    assert_eq!(probe.completions(), vec![2]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_stream_chunks_are_rechecked_before_callback() {
+    let reg = DataChunkRegistry::new();
+    let (cb, harness, mut probe) = Harness::new();
+    reg.register("s1".into(), cb);
+    let release_first = harness.gate(1);
+    let (denied_tx, mut denied_rx) = tokio_mpsc::unbounded_channel();
+    let guard = Arc::new(SwitchableStreamGuard {
+        allowed: AtomicBool::new(true),
+        denied_tx,
+    });
+    reg.set_incoming_guard(Some(guard.clone()));
+
+    reg.dispatch(chunk_seq("s1", 1), ActrId::default(), RELIABLE)
+        .await;
+    assert_eq!(probe.wait_started().await, 1);
+    reg.dispatch(chunk_seq("s1", 2), ActrId::default(), RELIABLE)
+        .await;
+
+    guard.allowed.store(false, Ordering::SeqCst);
+    release_first.send(()).unwrap();
+    assert_eq!(probe.wait_done().await, 1);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), denied_rx.recv())
+            .await
+            .unwrap(),
+        Some(2),
+        "the queued chunk must be rejected at callback time"
+    );
+
+    reg.dispatch(chunk_seq("s1", 3), ActrId::default(), RELIABLE)
+        .await;
+    assert_eq!(denied_rx.recv().await, Some(3));
+    assert_eq!(probe.completions(), vec![1]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -71,13 +71,25 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     requiresSandbox: true,
     implemented: true,
   },
-  'service.attachmentUpload': {
-    name: 'service.attachmentUpload',
-    audience: 'third_party',
-    requiresGrant: 'none',
-    requiresBroker: false,
-    requiresSandbox: true,
-    implemented: true,
+  'host:service-stream.send': {
+    name: 'host:service-stream.send', audience: 'third_party', requiresGrant: 'none',
+    requiresBroker: false, requiresSandbox: true, implemented: true,
+  },
+  'host:service-stream.closeUpload': {
+    name: 'host:service-stream.closeUpload', audience: 'third_party', requiresGrant: 'none',
+    requiresBroker: false, requiresSandbox: true, implemented: true,
+  },
+  'host:service-stream.register': {
+    name: 'host:service-stream.register', audience: 'third_party', requiresGrant: 'none',
+    requiresBroker: false, requiresSandbox: true, implemented: true,
+  },
+  'host:service-stream.unregister': {
+    name: 'host:service-stream.unregister', audience: 'third_party', requiresGrant: 'none',
+    requiresBroker: false, requiresSandbox: true, implemented: true,
+  },
+  'host:service-stream.onChunk': {
+    name: 'host:service-stream.onChunk', audience: 'third_party', requiresGrant: 'none',
+    requiresBroker: false, requiresSandbox: true, implemented: true,
   },
   'host:assets.read': {
     name: 'host:assets.read',
@@ -91,6 +103,14 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     name: 'host:clipboard.write',
     audience: 'third_party',
     requiresGrant: 'user',
+    requiresBroker: false,
+    requiresSandbox: true,
+    implemented: true,
+  },
+  'host:tab.setTitle': {
+    name: 'host:tab.setTitle',
+    audience: 'third_party',
+    requiresGrant: 'none',
     requiresBroker: false,
     requiresSandbox: true,
     implemented: true,
@@ -113,6 +133,14 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
   },
   'host:local-storage.removeItem': {
     name: 'host:local-storage.removeItem',
+    audience: 'third_party',
+    requiresGrant: 'none',
+    requiresBroker: true,
+    requiresSandbox: true,
+    implemented: true,
+  },
+  'host:local-storage.replaceItems': {
+    name: 'host:local-storage.replaceItems',
     audience: 'third_party',
     requiresGrant: 'none',
     requiresBroker: true,
@@ -180,6 +208,22 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     requiresSandbox: true,
     implemented: true,
   },
+  'host:tts.speak': {
+    name: 'host:tts.speak',
+    audience: 'third_party',
+    requiresGrant: 'user',
+    requiresBroker: false,
+    requiresSandbox: true,
+    implemented: true,
+  },
+  'host:tts.stop': {
+    name: 'host:tts.stop',
+    audience: 'third_party',
+    requiresGrant: 'none',
+    requiresBroker: false,
+    requiresSandbox: true,
+    implemented: true,
+  },
   'host:location.getCurrentPosition': {
     name: 'host:location.getCurrentPosition',
     audience: 'third_party',
@@ -213,13 +257,21 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
     requiresSandbox: true,
     implemented: true,
   },
+  'host:file-import.openPreview': {
+    name: 'host:file-import.openPreview', audience: 'third_party', requiresGrant: 'none',
+    requiresBroker: false, requiresSandbox: true, implemented: true,
+  },
+  'host:file-import.release': {
+    name: 'host:file-import.release', audience: 'third_party', requiresGrant: 'none',
+    requiresBroker: false, requiresSandbox: true, implemented: true,
+  },
   'host:file-export.save': {
     name: 'host:file-export.save',
     audience: 'third_party',
     requiresGrant: 'user',
     requiresBroker: false,
     requiresSandbox: true,
-    implemented: false,
+    implemented: true,
   },
   'host:share.share': {
     name: 'host:share.share',

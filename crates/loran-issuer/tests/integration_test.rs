@@ -2,6 +2,7 @@
 //!
 //! Starts a temporary Signer gRPC service within the test process to verify the Issuer issuance and validation chain.
 
+use actr_protocol::actor_key_proof::{ActorKeyProofOperation, sign_actor_key_proof};
 use actr_protocol::realm_membership::{
     CLIENT_PROOF_HEADER, ClientProof, ProofOp, RealmInvite, Role, client_key_id, invite_secret_hash,
 };
@@ -334,8 +335,23 @@ fn default_issuer_config(temp_dir: &TempDir) -> IssuerConfig {
     }
 }
 
+fn test_actor_key(request: &RegisterRequest) -> ed25519_dalek::SigningKey {
+    use sha2::Digest as _;
+    let seed = sha2::Sha256::digest(format!(
+        "test-long-term-actor-key\0{}\0{}",
+        request.realm,
+        request.actr_type.to_program_identity()
+    ));
+    ed25519_dalek::SigningKey::from_bytes(&seed.into())
+}
+
+fn sign_test_actor_key(request: &mut RegisterRequest, operation: ActorKeyProofOperation) {
+    let key = test_actor_key(request);
+    sign_actor_key_proof(request, operation, &key);
+}
+
 fn linked_register_request() -> RegisterRequest {
-    RegisterRequest {
+    let mut request = RegisterRequest {
         actr_type: ActrType {
             publisher: "linked-src".to_string(),
             name: "source-workload".to_string(),
@@ -351,7 +367,11 @@ fn linked_register_request() -> RegisterRequest {
         target: None,
         auth_mode: Some(RegisterAuthMode::Linked as i32),
         signing_public_key: None,
-    }
+        actor_public_key: None,
+        actor_key_proof: None,
+    };
+    sign_test_actor_key(&mut request, ActorKeyProofOperation::Register);
+    request
 }
 
 /// Actor type signed into the credential claims of a registration.
@@ -381,7 +401,7 @@ fn package_register_request(
     manifest: Vec<u8>,
     manifest_signature: Option<Vec<u8>>,
 ) -> RegisterRequest {
-    RegisterRequest {
+    let mut request = RegisterRequest {
         actr_type: ActrType {
             publisher: publisher.to_string(),
             name: name.to_string(),
@@ -397,7 +417,11 @@ fn package_register_request(
         target: Some(target.to_string()),
         auth_mode: Some(RegisterAuthMode::Package as i32),
         signing_public_key: None,
-    }
+        actor_public_key: None,
+        actor_key_proof: None,
+    };
+    sign_test_actor_key(&mut request, ActorKeyProofOperation::Register);
+    request
 }
 
 async fn create_test_router(env: &TestEnv) -> Router {
@@ -465,7 +489,7 @@ async fn signed_package_for_publisher(
     use ed25519_dalek::SigningKey;
     use rand::rngs::OsRng;
 
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     signed_package_for_key(publisher, name, version, target, &signing_key).await
 }
 
@@ -494,7 +518,7 @@ async fn signed_package_with_generated_key(
     use ed25519_dalek::SigningKey;
     use rand::rngs::OsRng;
 
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let manifest = signed_package_for_key(publisher, name, version, target, &signing_key).await;
     (manifest, signing_key)
 }
@@ -524,10 +548,20 @@ fn signed_package_request(
     request.signing_public_key = Some(prost::bytes::Bytes::from(
         signing_key.verifying_key().to_bytes().to_vec(),
     ));
+    sign_test_actor_key(&mut request, ActorKeyProofOperation::Register);
     request
 }
 
 async fn post_register(
+    app: Router,
+    mut request: RegisterRequest,
+    key_label: Option<&str>,
+) -> RegisterResponse {
+    sign_test_actor_key(&mut request, ActorKeyProofOperation::Register);
+    post_register_raw(app, request, key_label).await
+}
+
+async fn post_register_raw(
     app: Router,
     request: RegisterRequest,
     key_label: Option<&str>,
@@ -574,9 +608,10 @@ async fn post_register(
 
 async fn post_reissue(
     app: Router,
-    request: ReissueCredentialRequest,
+    mut request: ReissueCredentialRequest,
     key_label: Option<&str>,
 ) -> RegisterResponse {
+    sign_test_actor_key(&mut request.registration, ActorKeyProofOperation::Reissue);
     let (status, response) = post_reissue_raw(app, request, key_label).await;
     assert_eq!(status, StatusCode::OK);
     response
@@ -673,6 +708,162 @@ async fn test_register_route_linked_with_client_proof_succeeds() {
             panic!("linked /register with a client proof should succeed: {err:?}")
         }
     }
+}
+
+#[tokio::test]
+#[serial]
+async fn test_actor_key_binds_registration_renew_and_reissue() {
+    let env = setup_test_environment().await;
+    let key_label = "actor-key-lifecycle-realm-key";
+    let realm = "actor-key-lifecycle@example.com";
+    let app = create_test_router(&env).await;
+    let (registration, initial) = register_linked_actor(&app, realm, key_label).await;
+
+    let actor_key = test_actor_key(&registration);
+    let expected_key = actor_key.verifying_key().to_bytes();
+    assert_ne!(
+        expected_key,
+        key_for(key_label).verifying_key().to_bytes(),
+        "the Actor key must not be the Realm client key"
+    );
+    let initial_claims = actr_protocol::IdentityClaims::decode(&initial.credential.claims[..])
+        .expect("initial claims");
+    assert_eq!(
+        initial_claims.actor_public_key.as_deref(),
+        Some(expected_key.as_slice())
+    );
+    let stored: Vec<u8> = sqlx::query_scalar(
+        "SELECT actor_public_key FROM issued_actor_identity WHERE realm = ? AND serial_number = ?",
+    )
+    .bind(realm)
+    .bind(initial.actr_id.serial_number as i64)
+    .fetch_one(platform::storage::db::get_database().get_pool())
+    .await
+    .unwrap();
+    assert_eq!(stored, expected_key);
+
+    let mut bad_proof = registration.clone();
+    sign_test_actor_key(&mut bad_proof, ActorKeyProofOperation::Register);
+    let mut signature = bad_proof.actor_key_proof.as_ref().unwrap().to_vec();
+    signature[0] ^= 1;
+    bad_proof.actor_key_proof = Some(signature.into());
+    let rejected = post_register_raw(app.clone(), bad_proof, Some(key_label)).await;
+    assert_eq!(error_code(&rejected), Some(400));
+
+    let initial_token = initial.renewal_token.clone().unwrap();
+    let renewed = post_renew(
+        app.clone(),
+        RenewCredentialRequest {
+            actr_id: initial.actr_id.clone(),
+            renewal_token: initial_token,
+            attempt_id: control_attempt_id(),
+        },
+    )
+    .await;
+    let renewed = match renewed.result.unwrap() {
+        renew_credential_response::Result::Success(ok) => ok,
+        renew_credential_response::Result::Error(error) => panic!("renew failed: {error:?}"),
+    };
+    let renewed_claims = actr_protocol::IdentityClaims::decode(&renewed.credential.claims[..])
+        .expect("renewed claims");
+    assert_eq!(
+        renewed_claims.actor_public_key.as_deref(),
+        Some(expected_key.as_slice())
+    );
+
+    // Simulate a schema-10 row on its first authenticated reissue. The
+    // credential and the persisted binding must both acquire the verified key.
+    sqlx::query(
+        "UPDATE issued_actor_identity SET actor_public_key = NULL
+         WHERE realm = ? AND serial_number = ?",
+    )
+    .bind(realm)
+    .bind(initial.actr_id.serial_number as i64)
+    .execute(platform::storage::db::get_database().get_pool())
+    .await
+    .unwrap();
+
+    let reissued = post_reissue(
+        app.clone(),
+        ReissueCredentialRequest {
+            actr_id: initial.actr_id.clone(),
+            registration: registration.clone(),
+            renewal_proof: renewed.renewal_token.clone(),
+            attempt_id: control_attempt_id(),
+        },
+        Some(key_label),
+    )
+    .await;
+    let reissued = match reissued.result.unwrap() {
+        register_response::Result::Success(ok) => ok,
+        register_response::Result::Error(error) => panic!("reissue failed: {error:?}"),
+    };
+    assert_eq!(reissued.actr_id, initial.actr_id);
+    let reissued_claims = actr_protocol::IdentityClaims::decode(&reissued.credential.claims[..])
+        .expect("reissued claims");
+    assert_eq!(
+        reissued_claims.actor_public_key.as_deref(),
+        Some(expected_key.as_slice())
+    );
+
+    let other_actor_key = ed25519_dalek::SigningKey::from_bytes(&[0xA5; 32]);
+    let mut wrong_key_registration = registration.clone();
+    sign_actor_key_proof(
+        &mut wrong_key_registration,
+        ActorKeyProofOperation::Reissue,
+        &other_actor_key,
+    );
+    let wrong_key = post_reissue_raw(
+        app.clone(),
+        ReissueCredentialRequest {
+            actr_id: initial.actr_id.clone(),
+            registration: wrong_key_registration,
+            renewal_proof: reissued.renewal_token.clone(),
+            attempt_id: control_attempt_id(),
+        },
+        Some(key_label),
+    )
+    .await
+    .1;
+    let error = match wrong_key.result.unwrap() {
+        register_response::Result::Error(error) => error,
+        register_response::Result::Success(_) => panic!("Actor key rotation must be rejected"),
+    };
+    assert_eq!(error.code, 403);
+    assert!(error.message.contains("actor_key_mismatch"), "{error:?}");
+
+    let stored_after_rejection: Vec<u8> = sqlx::query_scalar(
+        "SELECT actor_public_key FROM issued_actor_identity WHERE realm = ? AND serial_number = ?",
+    )
+    .bind(realm)
+    .bind(initial.actr_id.serial_number as i64)
+    .fetch_one(platform::storage::db::get_database().get_pool())
+    .await
+    .unwrap();
+    assert_eq!(stored_after_rejection, expected_key);
+
+    // A rejected key-change attempt does not consume the renewal token or
+    // damage the original binding.
+    let renewed_after_rejection = post_renew(
+        app,
+        RenewCredentialRequest {
+            actr_id: initial.actr_id,
+            renewal_token: reissued.renewal_token.unwrap(),
+            attempt_id: control_attempt_id(),
+        },
+    )
+    .await;
+    let ok = match renewed_after_rejection.result.unwrap() {
+        renew_credential_response::Result::Success(ok) => ok,
+        renew_credential_response::Result::Error(error) => {
+            panic!("renew after rejected key change failed: {error:?}")
+        }
+    };
+    let claims = actr_protocol::IdentityClaims::decode(&ok.credential.claims[..]).unwrap();
+    assert_eq!(
+        claims.actor_public_key.as_deref(),
+        Some(expected_key.as_slice())
+    );
 }
 
 async fn register_error(env: &TestEnv, realm: &str, secret: Option<&str>) -> ErrorResponse {
@@ -1419,6 +1610,181 @@ async fn test_register_route_package_with_publisher_identity_succeeds() {
 
 #[tokio::test]
 #[serial]
+async fn open_service_registers_and_reissues_without_a_deployment_grant() {
+    use platform::realm::acl::ActorAcl;
+
+    let mut env = setup_test_environment().await;
+    let realm = "direct-open-service@example.com";
+    seed_realm(realm, None).await;
+    let pool = platform::storage::db::get_database().get_pool();
+    sqlx::query(
+        "INSERT INTO realm_admission (realm, policy) VALUES (?, ?)
+         ON CONFLICT(realm) DO UPDATE SET policy = excluded.policy",
+    )
+    .bind(realm)
+    .bind(r#"{"membership":"open"}"#)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let publisher = "open-service.example";
+    let service_type = "open-service.example/echo@1.0.0";
+    let front_type = "acme.com/ui@1.0.0";
+    let mut profile = package_selection(service_type);
+    profile["packages"]["helper"] = serde_json::json!({
+        "href": "https://cdn.example/helper.actr", "sha256": "ef".repeat(32),
+        "type": "open-service.example/helper@1.0.0"
+    });
+    profile["packages"]["self-signed"] = serde_json::json!({
+        "href": "https://cdn.example/self-signed.actr", "sha256": "aa".repeat(32),
+        "type": "dev-service.example/echo@1.0.0"
+    });
+    profile["packages"]["front-alias"] = profile["packages"]["ui"].clone();
+    sqlx::query("INSERT INTO realm_profile (realm, sequence, digest, document, accepted_at) VALUES (?, 1, 'profile', ?, 0)")
+        .bind(realm).bind(profile.to_string()).execute(pool).await.unwrap();
+
+    let first_client = "open-service-first";
+    let second_client = "open-service-second";
+    for label in [first_client, second_client] {
+        let key = key_for(label).verifying_key().to_bytes();
+        let member = membership::join_open(realm, &key, label, limits())
+            .await
+            .unwrap();
+        assert_eq!(member["role"], "viewer");
+    }
+    let target = "wasm32-wasip1";
+    let (_, package_key) =
+        signed_package_with_generated_key(publisher, "echo", "1.0.0", target).await;
+    let mut request =
+        signed_package_request(publisher, "echo", "1.0.0", realm, target, &package_key);
+    let app = create_test_router(&env).await;
+    let normal = post_register(app.clone(), request.clone(), Some(first_client)).await;
+    assert_eq!(error_code(&normal), Some(403));
+
+    let mode = Some(RegisterAuthMode::OpenService as i32);
+    request.auth_mode = mode;
+    request.acl = Some(Acl {
+        rules: vec![AclRule {
+            permission: acl_rule::Permission::Allow as i32,
+            from_type: ActrType::from_program_identity(front_type).unwrap(),
+            source_realm: None,
+        }],
+    });
+    let register_response::Result::Success(first) =
+        post_register(app.clone(), request.clone(), Some(first_client))
+            .await
+            .result
+            .unwrap()
+    else {
+        panic!("the first Open Service should register")
+    };
+    let mut second_request = request.clone();
+    second_request.acl = Some(Acl::default());
+    let register_response::Result::Success(second) =
+        post_register(app.clone(), second_request, Some(second_client))
+            .await
+            .result
+            .unwrap()
+    else {
+        panic!("the second Open Service should register")
+    };
+    assert_ne!(first.actr_id, second.actr_id);
+    assert!(
+        ActorAcl::can_discover_actor(realm, front_type, &first.actr_id, service_type)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !ActorAcl::can_discover_actor(realm, front_type, &second.actr_id, service_type)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !ActorAcl::can_discover(realm, realm, front_type, service_type)
+            .await
+            .unwrap()
+    );
+
+    let mut helper =
+        signed_package_request(publisher, "helper", "1.0.0", realm, target, &package_key);
+    helper.auth_mode = mode;
+    assert!(matches!(
+        post_register(app.clone(), helper, Some(first_client))
+            .await
+            .result,
+        Some(register_response::Result::Success(_))
+    ));
+    for actor_type in ["open-service.example/echo@1.0.1", front_type] {
+        let mut rejected = request.clone();
+        rejected.actr_type = ActrType::from_program_identity(actor_type).unwrap();
+        let response = post_register(app.clone(), rejected, Some(first_client)).await;
+        assert!(
+            matches!(response.result, Some(register_response::Result::Error(error))
+            if error.message.starts_with("open_service_not_allowed:"))
+        );
+    }
+    let mut untrusted = signed_package_request(
+        "dev-service.example",
+        "echo",
+        "1.0.0",
+        realm,
+        target,
+        &key_for("untrusted-service-package"),
+    );
+    untrusted.auth_mode = mode;
+    assert_eq!(
+        error_code(&post_register(app.clone(), untrusted, Some(first_client)).await),
+        Some(403)
+    );
+
+    let mut reissue = ReissueCredentialRequest {
+        actr_id: first.actr_id.clone(),
+        registration: request.clone(),
+        renewal_proof: first.renewal_token,
+        attempt_id: control_attempt_id(),
+    };
+    let register_response::Result::Success(reissued) =
+        post_reissue(app.clone(), reissue.clone(), Some(first_client))
+            .await
+            .result
+            .unwrap()
+    else {
+        panic!("the Open Service should reissue its credentials")
+    };
+    assert_eq!(reissued.actr_id, first.actr_id);
+
+    sqlx::query("UPDATE realm_admission SET policy = ? WHERE realm = ?")
+        .bind(r#"{"membership":"invite-only"}"#)
+        .bind(realm)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        error_code(&post_register(app.clone(), request, Some(first_client)).await),
+        Some(403)
+    );
+
+    let renew = RenewCredentialRequest {
+        actr_id: reissued.actr_id,
+        renewal_token: reissued.renewal_token.clone().unwrap(),
+        attempt_id: control_attempt_id(),
+    }
+    .encode_to_vec();
+    let proof = proof(ProofOp::Renew, realm, &renew, &key_for(first_client));
+    let (_, denied) = post_renew_with(app.clone(), &renew, proof).await;
+    assert!(renew_message(&denied).contains("open_service_not_allowed"));
+
+    reissue.renewal_proof = reissued.renewal_token;
+    reissue.attempt_id = control_attempt_id();
+    assert_eq!(
+        error_code(&post_reissue(app, reissue, Some(first_client)).await),
+        Some(403)
+    );
+    env.shutdown_signer().await;
+}
+
+#[tokio::test]
+#[serial]
 async fn test_register_accepts_canonical_digit_and_long_publisher_domains() {
     let env = setup_test_environment().await;
     let realm = "publisher-domain-validation@example.com";
@@ -1507,6 +1873,8 @@ async fn test_register_route_package_without_manifest_raw_is_rejected() {
         target: Some("wasm32-wasip1".to_string()),
         auth_mode: Some(RegisterAuthMode::Package as i32),
         signing_public_key: None,
+        actor_public_key: None,
+        actor_key_proof: None,
     };
     let response = post_register(app, request, Some(ROUTE_KEY_LABEL)).await;
 
@@ -1551,6 +1919,8 @@ async fn test_register_route_package_without_target_is_rejected() {
         target: None,
         auth_mode: Some(RegisterAuthMode::Package as i32),
         signing_public_key: None,
+        actor_public_key: None,
+        actor_key_proof: None,
     };
     let response = post_register(app, request, Some(ROUTE_KEY_LABEL)).await;
 
@@ -1576,7 +1946,7 @@ async fn test_expired_publisher_key_still_verifies_packages() {
     seed_realm(realm, None).await;
 
     let pool = platform::storage::db::get_database().get_pool();
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     signed_package_for_key(
         "expiredruntime",
         "ExistingService",
@@ -1627,7 +1997,7 @@ async fn test_suspended_publisher_rejects_its_packages() {
     seed_realm(realm, None).await;
 
     let pool = platform::storage::db::get_database().get_pool();
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     signed_package_for_key(
         "suspendedruntime",
         "ExistingService",
@@ -1644,7 +2014,7 @@ async fn test_suspended_publisher_rejects_its_packages() {
 
     // Different package names and a development key claiming the suspended
     // Publisher name are all rejected.
-    let development_key = SigningKey::generate(&mut OsRng);
+    let development_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let cases = [
         ("ExistingService", &key),
         ("OtherService", &key),
@@ -1685,7 +2055,7 @@ async fn test_package_retired_key_survives_until_explicit_revocation() {
     seed_realm(realm, None).await;
 
     let pool = platform::storage::db::get_database().get_pool();
-    let old_key = SigningKey::generate(&mut OsRng);
+    let old_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     signed_package_for_key(
         "revokedhistory",
         "ExistingService",
@@ -1704,7 +2074,7 @@ async fn test_package_retired_key_survives_until_explicit_revocation() {
         base64::prelude::BASE64_STANDARD.encode(old_key.verifying_key().to_bytes());
     archive_key_to_history(pool, publisher_id, &old_key_id, &old_public_key, "retired").await;
 
-    let new_key = SigningKey::generate(&mut OsRng);
+    let new_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let new_key_id =
         loran_publisher_registry::crypto::compute_key_id(&new_key.verifying_key().to_bytes());
     let new_public_key =
@@ -1790,6 +2160,8 @@ async fn test_register_route_unsigned_package_is_rejected() {
         target: Some("wasm32-wasip1".to_string()),
         auth_mode: Some(RegisterAuthMode::Package as i32),
         signing_public_key: None,
+        actor_public_key: None,
+        actor_key_proof: None,
     };
     let response = post_register(app, request, Some(ROUTE_KEY_LABEL)).await;
 
@@ -1860,7 +2232,7 @@ async fn test_unsigned_package_registration_is_rejected() {
     .await
     .expect("issuer");
 
-    let request = RegisterRequest {
+    let mut request = RegisterRequest {
         actr_type: ActrType {
             publisher: "missing-publisher-for-package-auth-test".to_string(),
             name: "package-workload".to_string(),
@@ -1881,7 +2253,10 @@ async fn test_unsigned_package_registration_is_rejected() {
         target: Some("wasm32-wasip1".to_string()),
         auth_mode: Some(RegisterAuthMode::Package as i32),
         signing_public_key: None,
+        actor_public_key: None,
+        actor_key_proof: None,
     };
+    sign_test_actor_key(&mut request, ActorKeyProofOperation::Register);
 
     let response = issuer
         .issue_credential(&request, &owner(&request.realm).await)
@@ -2063,7 +2438,7 @@ async fn test_issuer_creation_fails_with_wrong_shared_key() {
     .expect("issuer creation succeeds with lazy Signer connection");
 
     // Credential issuance should return an error response due to wrong shared key
-    let request = actr_protocol::RegisterRequest {
+    let mut request = actr_protocol::RegisterRequest {
         actr_type: actr_protocol::ActrType {
             publisher: "acme".to_string(),
             name: "bad-key-test".to_string(),
@@ -2079,7 +2454,10 @@ async fn test_issuer_creation_fails_with_wrong_shared_key() {
         target: None,
         auth_mode: Some(RegisterAuthMode::Package as i32),
         signing_public_key: None,
+        actor_public_key: None,
+        actor_key_proof: None,
     };
+    sign_test_actor_key(&mut request, ActorKeyProofOperation::Register);
     let resp = issuer
         .issue_credential(&request, &owner(&request.realm).await)
         .await
@@ -2255,7 +2633,7 @@ async fn test_trusted_package_registers_without_publisher_private_key() {
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
     let pool = platform::storage::db::get_database().get_pool();
     // Machine A: the Publisher's key, known to this Loran's registry.
-    let publisher_key = SigningKey::generate(&mut OsRng);
+    let publisher_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     seed_publisher_with_key(pool, "publisher-a.example", &publisher_key).await;
     sqlx::query(
         "INSERT INTO realm_profile (realm, sequence, digest, document, accepted_at)
@@ -2347,7 +2725,7 @@ async fn test_unregistered_publisher_package_runs_as_development_identity() {
     let realm = "development-package@example.com";
     seed_realm(realm, None).await;
 
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let request = signed_package_request(
         "dev.local.example",
         "OtherService",
@@ -2372,7 +2750,7 @@ async fn test_unregistered_publisher_package_runs_as_development_identity() {
 
     // Without its signing key, or with a key that is not the one the
     // manifest names, nothing verifies the signature.
-    let other = SigningKey::generate(&mut OsRng);
+    let other = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let mut missing_key = request.clone();
     missing_key.signing_public_key = None;
     let mut wrong_key = request.clone();
@@ -2387,11 +2765,12 @@ async fn test_unregistered_publisher_package_runs_as_development_identity() {
         .to_vec();
     signature[0] ^= 0xFF;
     bad_signature.publisher_signature = Some(prost::bytes::Bytes::from(signature));
-    for (label, request) in [
+    for (label, mut request) in [
         ("missing_key", missing_key),
         ("wrong_key", wrong_key),
         ("bad_signature", bad_signature),
     ] {
+        sign_test_actor_key(&mut request, ActorKeyProofOperation::Register);
         let response = issuer
             .issue_credential(&request, &owner(realm).await)
             .await
@@ -2425,7 +2804,7 @@ async fn test_manifest_without_binary_target_is_rejected() {
     let pool = platform::storage::db::get_database().get_pool();
     seed_realm(TEST_REALM, None).await;
 
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let (_publisher_id, _key_id) = seed_publisher_with_key(pool, "notargetpublisher", &key).await;
 
     // Validly signed manifest that omits [binary].target.
@@ -2444,7 +2823,7 @@ hash = "0000000000000000000000000000000000000000000000000000000000000000"
     let manifest_bytes = manifest.into_bytes();
     let sig_bytes = key.sign(&manifest_bytes).to_bytes().to_vec();
 
-    let request = RegisterRequest {
+    let mut request = RegisterRequest {
         actr_type: ActrType {
             publisher: "notargetpublisher".to_string(),
             name: "NoTargetService".to_string(),
@@ -2460,7 +2839,10 @@ hash = "0000000000000000000000000000000000000000000000000000000000000000"
         target: Some("wasm32-wasip1".to_string()),
         auth_mode: Some(RegisterAuthMode::Package as i32),
         signing_public_key: None,
+        actor_public_key: None,
+        actor_key_proof: None,
     };
+    sign_test_actor_key(&mut request, ActorKeyProofOperation::Register);
 
     let response = issuer
         .issue_credential(&request, &owner(&request.realm).await)
@@ -2492,6 +2874,7 @@ async fn test_register_replay_is_rejected() {
 
     let mut request = linked_register_request();
     request.realm = realm.to_string();
+    sign_test_actor_key(&mut request, ActorKeyProofOperation::Register);
     let body = request.encode_to_vec();
     let header = proof(ProofOp::Register, realm, &body, &key_for(key_label));
     let send = |app: Router| {
@@ -2551,8 +2934,8 @@ async fn test_retired_publisher_key_still_verifies() {
     let pool = platform::storage::db::get_database().get_pool();
 
     // Key A (old) and Key B (current)
-    let key_a = SigningKey::generate(&mut OsRng);
-    let key_b = SigningKey::generate(&mut OsRng);
+    let key_a = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let key_b = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
 
     let key_a_pub_b64 = base64::prelude::BASE64_STANDARD.encode(key_a.verifying_key().to_bytes());
     let key_a_id =
@@ -2584,7 +2967,7 @@ async fn test_retired_publisher_key_still_verifies() {
         "wasm32-wasip1",
     );
 
-    let request = RegisterRequest {
+    let mut request = RegisterRequest {
         actr_type: ActrType {
             publisher: "histpublisher".to_string(),
             name: "HistService".to_string(),
@@ -2600,7 +2983,10 @@ async fn test_retired_publisher_key_still_verifies() {
         target: Some("wasm32-wasip1".to_string()),
         auth_mode: Some(RegisterAuthMode::Package as i32),
         signing_public_key: None,
+        actor_public_key: None,
+        actor_key_proof: None,
     };
+    sign_test_actor_key(&mut request, ActorKeyProofOperation::Register);
 
     let response = issuer
         .issue_credential(&request, &owner(&request.realm).await)
@@ -2647,8 +3033,8 @@ async fn test_revoked_publisher_key_is_rejected() {
         .await
         .expect("seed realm");
 
-    let key_revoked = SigningKey::generate(&mut OsRng);
-    let key_current = SigningKey::generate(&mut OsRng);
+    let key_revoked = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let key_current = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
 
     let revoked_pub_b64 =
         base64::prelude::BASE64_STANDARD.encode(key_revoked.verifying_key().to_bytes());
@@ -2677,7 +3063,7 @@ async fn test_revoked_publisher_key_is_rejected() {
         "wasm32-wasip1",
     );
 
-    let request = RegisterRequest {
+    let mut request = RegisterRequest {
         actr_type: ActrType {
             publisher: "revpublisher".to_string(),
             name: "RevService".to_string(),
@@ -2695,7 +3081,10 @@ async fn test_revoked_publisher_key_is_rejected() {
         signing_public_key: Some(prost::bytes::Bytes::from(
             key_revoked.verifying_key().to_bytes().to_vec(),
         )),
+        actor_public_key: None,
+        actor_key_proof: None,
     };
+    sign_test_actor_key(&mut request, ActorKeyProofOperation::Register);
 
     let response = issuer
         .issue_credential(&request, &owner(&request.realm).await)
@@ -2741,7 +3130,7 @@ async fn test_manifest_identity_mismatch_rejected() {
         .await
         .expect("seed realm");
 
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let (_publisher_id, _key_id) = seed_publisher_with_key(pool, "spoofpublisher", &key).await;
 
     // Build manifest for ServiceA
@@ -2749,7 +3138,7 @@ async fn test_manifest_identity_mismatch_rejected() {
         build_signed_manifest(&key, "spoofpublisher", "ServiceA", "1.0.0", "wasm32-wasip1");
 
     // But register as ServiceB — identity mismatch!
-    let request = RegisterRequest {
+    let mut request = RegisterRequest {
         actr_type: ActrType {
             publisher: "spoofpublisher".to_string(),
             name: "ServiceB".to_string(), // ← does not match manifest
@@ -2765,7 +3154,10 @@ async fn test_manifest_identity_mismatch_rejected() {
         target: Some("wasm32-wasip1".to_string()),
         auth_mode: Some(RegisterAuthMode::Package as i32),
         signing_public_key: None,
+        actor_public_key: None,
+        actor_key_proof: None,
     };
+    sign_test_actor_key(&mut request, ActorKeyProofOperation::Register);
 
     let response = issuer
         .issue_credential(&request, &owner(&request.realm).await)
@@ -2821,8 +3213,8 @@ async fn package_fixture(publisher: &str, name: &str, target: &str) -> PackageFi
     let pool = platform::storage::db::get_database().get_pool();
     seed_realm(TEST_REALM, None).await;
 
-    let key = SigningKey::generate(&mut OsRng);
-    let wrong_key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let wrong_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let (_publisher_id, _key_id) = seed_publisher_with_key(pool, publisher, &key).await;
     let (manifest_bytes, sig_bytes) = build_signed_manifest(&key, publisher, name, "1.0.0", target);
 
@@ -2841,7 +3233,7 @@ async fn package_fixture(publisher: &str, name: &str, target: &str) -> PackageFi
 
 /// A `RegisterRequest` for the fixture's signed manifest.
 fn base_package_request(fx: &PackageFixture, realm: &str) -> RegisterRequest {
-    RegisterRequest {
+    let mut request = RegisterRequest {
         actr_type: ActrType {
             publisher: fx.publisher.clone(),
             name: fx.name.clone(),
@@ -2859,7 +3251,11 @@ fn base_package_request(fx: &PackageFixture, realm: &str) -> RegisterRequest {
         signing_public_key: Some(prost::bytes::Bytes::from(
             fx.key.verifying_key().to_bytes().to_vec(),
         )),
-    }
+        actor_public_key: None,
+        actor_key_proof: None,
+    };
+    sign_test_actor_key(&mut request, ActorKeyProofOperation::Register);
+    request
 }
 
 async fn post_renew(app: Router, request: RenewCredentialRequest) -> RenewCredentialResponse {
@@ -3116,6 +3512,7 @@ async fn test_package_signature_matrix() {
     for (label, expect_success, mutation) in cases {
         let mut request = base_package_request(&fx, TEST_REALM);
         mutation(&mut request, &fx);
+        sign_test_actor_key(&mut request, ActorKeyProofOperation::Register);
 
         let response = fx
             .issuer
@@ -3209,7 +3606,7 @@ async fn test_impersonating_a_trusted_publisher_is_rejected() {
     use rand::rngs::OsRng;
 
     let fx = package_fixture("trusted.example", "Notes", "wasm32-wasip1").await;
-    let impostor = SigningKey::generate(&mut OsRng);
+    let impostor = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
 
     for publisher in ["trusted.example", "Trusted.Example"] {
         let request = signed_package_request(
@@ -3327,7 +3724,7 @@ async fn test_development_identity_renewal() {
     let realm = "development-renew@example.com";
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
     let app = create_test_router(&env).await;
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let request = signed_package_request(
         "later.example",
         "DevService",
@@ -3365,7 +3762,12 @@ async fn test_development_identity_renewal() {
 
     // The name gets a registry record: the development identity stops.
     let pool = platform::storage::db::get_database().get_pool();
-    seed_publisher_with_key(pool, "later.example", &SigningKey::generate(&mut OsRng)).await;
+    seed_publisher_with_key(
+        pool,
+        "later.example",
+        &SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng)),
+    )
+    .await;
     let (status, _) = post_renew_raw(
         app,
         RenewCredentialRequest {
@@ -3618,12 +4020,13 @@ async fn test_reissue_proof_is_consumed_by_one_attempt() {
     let (registration, initial_ok) =
         register_linked_actor(&app, "linked-proof-consumed@example.com", key_label).await;
 
-    let request = ReissueCredentialRequest {
+    let mut request = ReissueCredentialRequest {
         actr_id: initial_ok.actr_id.clone(),
         registration,
         renewal_proof: initial_ok.renewal_token.clone(),
         attempt_id: control_attempt_id(),
     };
+    sign_test_actor_key(&mut request.registration, ActorKeyProofOperation::Reissue);
     let first = post_reissue(app.clone(), request.clone(), Some(key_label)).await;
     assert_eq!(error_code(&first), None, "first reissue must succeed");
 
@@ -3654,12 +4057,13 @@ async fn test_reissue_replay_requires_the_original_request() {
         register_response::Result::Success(ok) => ok,
         other => panic!("initial registration failed: {other:?}"),
     };
-    let request = ReissueCredentialRequest {
+    let mut request = ReissueCredentialRequest {
         actr_id: initial.actr_id.clone(),
         registration,
         renewal_proof: initial.renewal_token,
         attempt_id: control_attempt_id(),
     };
+    sign_test_actor_key(&mut request.registration, ActorKeyProofOperation::Reissue);
     let first = post_reissue(app.clone(), request.clone(), Some(DEFAULT_KEY_LABEL)).await;
     assert!(matches!(
         &first.result,
@@ -3712,12 +4116,13 @@ async fn test_reissue_attempt_id_body_mismatch_returns_conflict() {
     let key_label = "reissue-conflict-secret";
     let (registration, initial_ok) =
         register_linked_actor(&app, "reissue-conflict@example.com", key_label).await;
-    let request = ReissueCredentialRequest {
+    let mut request = ReissueCredentialRequest {
         actr_id: initial_ok.actr_id,
         registration,
         renewal_proof: initial_ok.renewal_token,
         attempt_id: control_attempt_id(),
     };
+    sign_test_actor_key(&mut request.registration, ActorKeyProofOperation::Reissue);
     let first = post_reissue(app.clone(), request.clone(), Some(key_label)).await;
     assert_eq!(error_code(&first), None);
 
@@ -3740,12 +4145,13 @@ async fn test_reissue_replay_after_response_expiry_returns_gone() {
     let key_label = "reissue-gone-secret";
     let (registration, initial_ok) =
         register_linked_actor(&app, "reissue-gone@example.com", key_label).await;
-    let request = ReissueCredentialRequest {
+    let mut request = ReissueCredentialRequest {
         actr_id: initial_ok.actr_id.clone(),
         registration,
         renewal_proof: initial_ok.renewal_token.clone(),
         attempt_id: control_attempt_id(),
     };
+    sign_test_actor_key(&mut request.registration, ActorKeyProofOperation::Reissue);
     let first = post_reissue(app.clone(), request.clone(), Some(key_label)).await;
     assert_eq!(error_code(&first), None);
 
@@ -4668,9 +5074,9 @@ async fn test_key_removed_by_the_domain_is_rejected_at_registration() {
     let pool = platform::storage::db::get_database().get_pool().clone();
 
     let domain = "rotated-publisher.example";
-    let root = SigningKey::generate(&mut OsRng);
-    let package = SigningKey::generate(&mut OsRng);
-    let successor = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let package = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let successor = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
 
     let baseline = signed_publisher_profile(domain, 1, &root, &[(&package, "active")]);
     register_publisher_from_profile(domain, &baseline).await;
@@ -4727,8 +5133,8 @@ async fn test_unchanged_profile_registers_with_one_fetch() {
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
 
     let domain = "steady-publisher.example";
-    let root = SigningKey::generate(&mut OsRng);
-    let package = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let package = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
 
     let baseline = signed_publisher_profile(domain, 1, &root, &[(&package, "active")]);
     register_publisher_from_profile(domain, &baseline).await;
@@ -4782,8 +5188,8 @@ async fn test_unreachable_publisher_domain_fails_closed_and_throttles() {
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
 
     let domain = "unreachable-publisher.example";
-    let root = SigningKey::generate(&mut OsRng);
-    let package = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let package = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
 
     let baseline = signed_publisher_profile(domain, 1, &root, &[(&package, "active")]);
     register_publisher_from_profile(domain, &baseline).await;
@@ -4832,8 +5238,8 @@ async fn test_rolled_back_profile_is_rejected() {
     let pool = platform::storage::db::get_database().get_pool().clone();
 
     let domain = "rollback-publisher.example";
-    let root = SigningKey::generate(&mut OsRng);
-    let package = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let package = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
 
     let baseline = signed_publisher_profile(domain, 2, &root, &[(&package, "active")]);
     register_publisher_from_profile(domain, &baseline).await;
@@ -4887,9 +5293,9 @@ async fn test_key_retired_by_the_domain_still_registers() {
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
 
     let domain = "retiring-publisher.example";
-    let root = SigningKey::generate(&mut OsRng);
-    let package = SigningKey::generate(&mut OsRng);
-    let successor = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let package = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let successor = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
 
     let baseline = signed_publisher_profile(domain, 1, &root, &[(&package, "active")]);
     register_publisher_from_profile(domain, &baseline).await;
@@ -4952,7 +5358,7 @@ async fn test_development_identity_registers_without_fetching_a_profile() {
         .await
         .with_publisher_profiles(refresher);
 
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let request = signed_package_request(
         "stranger.example",
         "notes",
@@ -5001,9 +5407,9 @@ async fn test_new_domain_key_refreshes_before_registration() {
         } else {
             "new-key-publisher.example"
         };
-        let root = SigningKey::generate(&mut OsRng);
-        let old = SigningKey::generate(&mut OsRng);
-        let new = SigningKey::generate(&mut OsRng);
+        let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+        let old = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+        let new = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let baseline = signed_publisher_profile(domain, 1, &root, &[(&old, "active")]);
         register_publisher_from_profile(domain, &baseline).await;
         let fetcher = StubFetcher::serving(publisher_descriptor(domain, baseline));
@@ -5062,9 +5468,9 @@ async fn test_missing_domain_key_is_rejected_with_one_fetch_per_retry_window() {
     let realm = "missing-domain-key@example.com";
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
     let domain = "missing-key-publisher.example";
-    let root = SigningKey::generate(&mut OsRng);
-    let package = SigningKey::generate(&mut OsRng);
-    let unknown = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let package = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let unknown = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let profile = signed_publisher_profile(domain, 1, &root, &[(&package, "active")]);
     register_publisher_from_profile(domain, &profile).await;
     let fetcher = StubFetcher::serving(publisher_descriptor(domain, profile));
@@ -5093,8 +5499,8 @@ async fn test_concurrent_publisher_profile_checks_share_one_fetch() {
     use rand::rngs::OsRng;
     let _env = setup_test_environment().await;
     let domain = "concurrent-publisher.example";
-    let root = SigningKey::generate(&mut OsRng);
-    let package = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let package = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let profile = signed_publisher_profile(domain, 1, &root, &[(&package, "active")]);
     register_publisher_from_profile(domain, &profile).await;
     let fetcher = StubFetcher::serving(publisher_descriptor(domain, profile));
@@ -5203,6 +5609,16 @@ async fn relay_enrollment_requires_bound_client_and_private_renewal_proof() {
         renewal_token: ok.renewal_token.clone().unwrap().to_vec(),
         public_key: identity_key.public,
         admission_commitment: identity_key.admission_commitment(),
+        actor: Some(actr_relay_security::ActorChannelEnrollment {
+            policy_digest: [21; 32],
+            actor_state_digest: [22; 32],
+            runtime_instance_id: "runtime-integration".into(),
+            actor_credential: ok.credential.encode_to_vec(),
+            actor_credential_digest: <sha2::Sha256 as sha2::Digest>::digest(
+                ok.credential.encode_to_vec(),
+            )
+            .into(),
+        }),
     };
     async fn request(
         app: Router,
@@ -5253,6 +5669,7 @@ async fn relay_enrollment_requires_bound_client_and_private_renewal_proof() {
         renewal_token: vec![9; 32],
         public_key: enrollment.public_key,
         admission_commitment: enrollment.admission_commitment,
+        actor: None,
     };
     assert_eq!(
         request(app.clone(), &invalid, Some(DEFAULT_KEY_LABEL))
@@ -5265,6 +5682,7 @@ async fn relay_enrollment_requires_bound_client_and_private_renewal_proof() {
         renewal_token: enrollment.renewal_token.clone(),
         public_key: enrollment.public_key,
         admission_commitment: [0; 32],
+        actor: None,
     };
     assert_eq!(
         request(app.clone(), &invalid_commitment, Some(DEFAULT_KEY_LABEL))
@@ -5272,6 +5690,99 @@ async fn relay_enrollment_requires_bound_client_and_private_renewal_proof() {
             .0,
         StatusCode::BAD_REQUEST
     );
+
+    let with_actor = |actor| actr_relay_security::IdentityRequest {
+        endpoint: enrollment.endpoint.clone(),
+        renewal_token: enrollment.renewal_token.clone(),
+        public_key: enrollment.public_key,
+        admission_commitment: enrollment.admission_commitment,
+        actor: Some(actor),
+    };
+    let mut digest_mismatch = enrollment.actor.clone().unwrap();
+    digest_mismatch.actor_credential_digest[0] ^= 1;
+    assert_eq!(
+        request(
+            app.clone(),
+            &with_actor(digest_mismatch),
+            Some(DEFAULT_KEY_LABEL),
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    let mut bad_signature = enrollment.actor.clone().unwrap();
+    let mut bad_signature_credential = ok.credential.clone();
+    let mut invalid_signature = bad_signature_credential.signature.to_vec();
+    invalid_signature[0] ^= 1;
+    bad_signature_credential.signature = invalid_signature.into();
+    bad_signature.actor_credential = bad_signature_credential.encode_to_vec();
+    bad_signature.actor_credential_digest =
+        actr_relay_security::actor_credential_digest(&bad_signature.actor_credential);
+    assert_eq!(
+        request(
+            app.clone(),
+            &with_actor(bad_signature),
+            Some(DEFAULT_KEY_LABEL),
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    async fn resign(
+        signer: &issuer::signer_client_wrapper::SignerClientWrapper,
+        template: &actr_protocol::AIdCredential,
+        claims: actr_protocol::IdentityClaims,
+    ) -> actr_protocol::AIdCredential {
+        let claims = claims.encode_to_vec();
+        let signature = signer.sign(template.key_id, &claims).await.unwrap();
+        actr_protocol::AIdCredential {
+            key_id: template.key_id,
+            claims: claims.into(),
+            signature: signature.into(),
+        }
+    }
+    let signer_client = create_signer_client(&env.signer_config, &env.shared_key)
+        .await
+        .unwrap();
+    let original_claims =
+        actr_protocol::IdentityClaims::decode(ok.credential.claims.as_ref()).unwrap();
+    let mut expired_claims = original_claims.clone();
+    expired_claims.expires_at = issuer::renewal::now_secs() as u64;
+    let expired_credential = resign(&signer_client, &ok.credential, expired_claims).await;
+    let mut expired = enrollment.actor.clone().unwrap();
+    expired.actor_credential = expired_credential.encode_to_vec();
+    expired.actor_credential_digest =
+        actr_relay_security::actor_credential_digest(&expired.actor_credential);
+    assert_eq!(
+        request(app.clone(), &with_actor(expired), Some(DEFAULT_KEY_LABEL))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED,
+        "a correctly signed but expired Actor credential must not be issued a channel certificate"
+    );
+
+    let mut other_actor_claims = original_claims;
+    let mut other_actor = ok.actr_id.clone();
+    other_actor.serial_number += 1;
+    other_actor_claims.actor_id = other_actor.to_string_repr();
+    let other_actor_credential = resign(&signer_client, &ok.credential, other_actor_claims).await;
+    let mut other_actor_enrollment = enrollment.actor.clone().unwrap();
+    other_actor_enrollment.actor_credential = other_actor_credential.encode_to_vec();
+    other_actor_enrollment.actor_credential_digest =
+        actr_relay_security::actor_credential_digest(&other_actor_enrollment.actor_credential);
+    assert_eq!(
+        request(
+            app.clone(),
+            &with_actor(other_actor_enrollment),
+            Some(DEFAULT_KEY_LABEL),
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+
     let (status, body) = request(app.clone(), &enrollment, Some(DEFAULT_KEY_LABEL)).await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     let issued: actr_relay_security::IssuedIdentity = serde_json::from_slice(&body).unwrap();
@@ -5282,6 +5793,48 @@ async fn relay_enrollment_requires_bound_client_and_private_renewal_proof() {
         claims.client_key,
         client_key_id(&key_for(DEFAULT_KEY_LABEL).verifying_key().to_bytes())
     );
+    let actor_certificate = issued.actor_certificate.clone().expect("Actor certificate");
+    let actor_claims = actr_relay_security::verify_actor_channel_certificate(
+        &actor_certificate,
+        &issued.issuer,
+        TEST_REALM,
+        &ok.actr_id.to_string_repr(),
+        &identity_key.public,
+        issuer::renewal::now_secs() as u64,
+    )
+    .unwrap();
+    assert_eq!(actor_claims.actor_id, ok.actr_id.to_string_repr());
+    assert_eq!(
+        actor_claims.actor_type,
+        registered_type(&ok).to_string_repr()
+    );
+    assert_eq!(actor_claims.runtime_instance_id, "runtime-integration");
+    assert_eq!(actor_claims.policy_digest, [21; 32]);
+    assert_eq!(actor_claims.actor_state_digest, [22; 32]);
+    assert_eq!(
+        actor_claims.actor_credential_digest,
+        actr_relay_security::actor_credential_digest(&ok.credential.encode_to_vec())
+    );
+    let credential_claims =
+        actr_protocol::IdentityClaims::decode(ok.credential.claims.as_ref()).unwrap();
+    assert!(actor_claims.expires_at <= claims.expires_at);
+    assert!(actor_claims.expires_at <= credential_claims.expires_at);
+    if let Some(renewal_expiry) = ok.renewal_token_expires_at {
+        assert!(actor_claims.expires_at <= renewal_expiry.seconds as u64);
+    }
+    let actor_key = actr_relay_security::ActorIdentityKey::from_bytes(
+        test_actor_key(&linked_register_request()).to_bytes(),
+    );
+    actr_relay_security::ActorChannelIdentity::certify(
+        identity_key.clone(),
+        actor_key,
+        actor_certificate,
+        issued.issuer.clone(),
+        TEST_REALM,
+        &ok.actr_id.to_string_repr(),
+        issuer::renewal::now_secs() as u64,
+    )
+    .unwrap();
     identity_key
         .certify(
             issued,
@@ -5289,6 +5842,30 @@ async fn relay_enrollment_requires_bound_client_and_private_renewal_proof() {
             issuer::renewal::now_secs() as u64,
         )
         .unwrap();
+
+    // Use a genuine signature with a lifetime shorter than both the renewal
+    // token and the normal certificate TTL to prove which expiry wins.
+    let mut short_lived_claims =
+        actr_protocol::IdentityClaims::decode(ok.credential.claims.as_ref()).unwrap();
+    short_lived_claims.expires_at = issuer::renewal::now_secs() as u64 + 60;
+    let short_expiry = short_lived_claims.expires_at;
+    let short_credential = resign(&signer_client, &ok.credential, short_lived_claims).await;
+    let mut short_enrollment = enrollment.actor.clone().unwrap();
+    short_enrollment.actor_credential = short_credential.encode_to_vec();
+    short_enrollment.actor_credential_digest =
+        actr_relay_security::actor_credential_digest(&short_enrollment.actor_credential);
+    let (status, body) = request(
+        app.clone(),
+        &with_actor(short_enrollment),
+        Some(DEFAULT_KEY_LABEL),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let short_issued: actr_relay_security::IssuedIdentity = serde_json::from_slice(&body).unwrap();
+    let short_actor_claims: actr_relay_security::ActorChannelClaims =
+        serde_json::from_slice(&short_issued.actor_certificate.unwrap().claims).unwrap();
+    assert_eq!(short_actor_claims.expires_at, short_expiry);
+
     sqlx::query("UPDATE realm SET enabled = 0 WHERE name = ?")
         .bind(TEST_REALM)
         .execute(platform::storage::db::get_database().get_pool())

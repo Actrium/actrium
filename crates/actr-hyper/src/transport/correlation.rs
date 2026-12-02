@@ -10,13 +10,15 @@
 //! failure, timeout, cancellation) cleans up without manual bookkeeping.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use actr_framework::Bytes;
 use actr_protocol::{ActorResult, ActrError, ActrId, ErrorResponse, RpcEnvelope};
 use tokio::sync::oneshot;
 
-use super::wire_handle::WireIdentity;
+use crate::lifecycle::{IncomingCaller, IncomingDispatchRequest, IncomingGuard};
+
+use super::{VerifiedPeerContext, wire_handle::WireIdentity};
 
 type PendingMap<M> = Arc<Mutex<HashMap<String, Entry<M>>>>;
 
@@ -35,6 +37,7 @@ pub(crate) type PendingRequestsMap = Arc<RpcCorrelation<ActrId>>;
 /// so all access is funneled through this module.
 pub(crate) struct RpcCorrelation<M> {
     inner: PendingMap<M>,
+    incoming_guard: RwLock<Option<Arc<dyn IncomingGuard>>>,
 }
 
 struct Entry<M> {
@@ -74,8 +77,8 @@ pub(crate) enum CompleteOutcome {
     /// A waiting caller was found and woken (it may have gone away, in
     /// which case the oneshot send fails silently - same as before).
     Completed,
-    /// No pending entry for this request_id (late reply after timeout,
-    /// duplicate response, or an id that was never registered here).
+    /// The response has no eligible pending entry, or its sender differs
+    /// from the registered target.
     Orphan,
 }
 
@@ -89,7 +92,15 @@ impl<M> RpcCorrelation<M> {
     pub(crate) fn new() -> Self {
         Self {
             inner: Arc::new(Mutex::new(HashMap::new())),
+            incoming_guard: RwLock::new(None),
         }
+    }
+
+    pub(crate) fn set_incoming_guard(&self, guard: Option<Arc<dyn IncomingGuard>>) {
+        *self
+            .incoming_guard
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = guard;
     }
 
     /// Insert a pending entry; the returned guard removes it on Drop unless
@@ -186,26 +197,83 @@ impl<M> RpcCorrelation<M> {
     /// [`complete_from_envelope`](Self::complete_from_envelope) for the
     /// standard inbound-response policy).
     pub(crate) fn complete(&self, request_id: &str, result: ActorResult<Bytes>) -> CompleteOutcome {
-        match lock_ignore_poison(&self.inner).remove(request_id) {
-            Some(entry) => {
-                let _ = entry.tx.send(result);
-                CompleteOutcome::Completed
-            }
-            None => CompleteOutcome::Orphan,
-        }
+        self.complete_matching(request_id, result, |_| true)
     }
 
-    /// Standard inbound-response path shared by all response readers:
+    fn complete_matching(
+        &self,
+        request_id: &str,
+        result: ActorResult<Bytes>,
+        matches: impl FnOnce(&M) -> bool,
+    ) -> CompleteOutcome {
+        let mut pending = lock_ignore_poison(&self.inner);
+        if !pending
+            .get(request_id)
+            .is_some_and(|entry| matches(&entry.meta))
+        {
+            return CompleteOutcome::Orphan;
+        }
+        let entry = pending.remove(request_id).expect("matched pending request");
+        let _ = entry.tx.send(result);
+        CompleteOutcome::Completed
+    }
+
+    /// In-process inbound-response path:
     /// converts the envelope's `(payload, error)` pair via
     /// [`envelope_response_to_result`], then completes. On `Orphan` emits
     /// the crate-standard warn (`rpc.orphan_response_dropped`) with
     /// request_id / peer / route_key; `peer` is only evaluated on that
     /// drop path.
-    pub(crate) fn complete_from_envelope(
+    pub(crate) async fn complete_from_envelope(
         &self,
         envelope: RpcEnvelope,
+        caller: Option<IncomingCaller<'_>>,
         peer: impl FnOnce() -> String,
     ) -> CompleteOutcome {
+        self.complete_from_envelope_matching(envelope, caller, None, |_| true, peer)
+            .await
+    }
+
+    async fn complete_from_envelope_matching(
+        &self,
+        envelope: RpcEnvelope,
+        caller: Option<IncomingCaller<'_>>,
+        peer_context: Option<Arc<VerifiedPeerContext>>,
+        matches: impl Fn(&M) -> bool,
+        peer: impl FnOnce() -> String,
+    ) -> CompleteOutcome {
+        if lock_ignore_poison(&self.inner)
+            .get(&envelope.request_id)
+            .is_some_and(|entry| !matches(&entry.meta))
+        {
+            tracing::warn!(
+                request_id = %envelope.request_id,
+                peer = %peer(),
+                "rpc.unexpected_peer_response_dropped: response sender does not match the pending peer"
+            );
+            return CompleteOutcome::Orphan;
+        }
+        let guard = self
+            .incoming_guard
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(guard) = guard
+            && let Err(error) = guard
+                .check(
+                    IncomingDispatchRequest::new(&envelope, caller).with_peer_context(peer_context),
+                )
+                .await
+        {
+            // A rejected response must never release its payload to the guest.
+            // Wake the caller with the authorization error instead of leaving a
+            // pending request alive until its transport deadline.
+            return self.complete_matching(
+                &envelope.request_id,
+                Err(error.into_actr_error()),
+                matches,
+            );
+        }
         let RpcEnvelope {
             request_id,
             route_key,
@@ -214,7 +282,7 @@ impl<M> RpcCorrelation<M> {
             ..
         } = envelope;
         let result = envelope_response_to_result(payload, error);
-        let outcome = self.complete(&request_id, result);
+        let outcome = self.complete_matching(&request_id, result, matches);
         if outcome == CompleteOutcome::Orphan {
             tracing::warn!(
                 request_id = %request_id,
@@ -232,6 +300,25 @@ impl<M> RpcCorrelation<M> {
     #[cfg(any(test, feature = "test-utils"))]
     pub(crate) fn len(&self) -> usize {
         lock_ignore_poison(&self.inner).len()
+    }
+}
+
+impl RpcCorrelation<ActrId> {
+    pub(crate) async fn complete_from_envelope_with_context(
+        &self,
+        envelope: RpcEnvelope,
+        caller: Option<IncomingCaller<'_>>,
+        peer_context: Option<Arc<VerifiedPeerContext>>,
+        peer: impl FnOnce() -> String,
+    ) -> CompleteOutcome {
+        self.complete_from_envelope_matching(
+            envelope,
+            caller,
+            peer_context,
+            |target| caller.is_some_and(|(sender, _)| sender == target),
+            peer,
+        )
+        .await
     }
 }
 
@@ -443,12 +530,55 @@ mod tests {
             payload: Some(Bytes::from_static(b"resp")),
             ..Default::default()
         };
-        let outcome = correlation.complete_from_envelope(envelope, || {
-            panic!("peer must not be computed on the completed path")
-        });
+        let outcome = correlation
+            .complete_from_envelope(envelope, None, || {
+                panic!("peer must not be computed on the completed path")
+            })
+            .await;
         assert_eq!(outcome, CompleteOutcome::Completed);
         let result = pending.recv().await;
         assert_eq!(result.unwrap(), Bytes::from_static(b"resp"));
+    }
+
+    #[tokio::test]
+    async fn peer_response_must_match_the_registered_actor() {
+        let correlation = RpcCorrelation::<ActrId>::new();
+        let target = ActrId {
+            serial_number: 1,
+            realm: "test@example.com".into(),
+        };
+        let other = ActrId {
+            serial_number: 2,
+            ..target.clone()
+        };
+        let pending = correlation.register("req-1", target.clone());
+        let envelope = RpcEnvelope {
+            request_id: "req-1".into(),
+            route_key: "echo".into(),
+            payload: Some(Bytes::from_static(b"response")),
+            ..Default::default()
+        };
+        for caller in [None, Some((&other, None))] {
+            assert_eq!(
+                correlation
+                    .complete_from_envelope_with_context(envelope.clone(), caller, None, || {
+                        "unexpected peer".into()
+                    })
+                    .await,
+                CompleteOutcome::Orphan
+            );
+            assert_eq!(correlation.len(), 1);
+        }
+        let outcome = correlation
+            .complete_from_envelope_with_context(envelope, Some((&target, None)), None, || {
+                panic!("the expected peer completes the pending call")
+            })
+            .await;
+        assert_eq!(outcome, CompleteOutcome::Completed);
+        assert_eq!(
+            pending.recv().await.unwrap(),
+            Bytes::from_static(b"response")
+        );
     }
 
     #[tokio::test]
@@ -460,8 +590,74 @@ mod tests {
             payload: Some(Bytes::from_static(b"resp")),
             ..Default::default()
         };
-        let outcome = correlation.complete_from_envelope(envelope, || "peer-1".to_string());
+        let outcome = correlation
+            .complete_from_envelope(envelope, None, || "peer-1".to_string())
+            .await;
         assert_eq!(outcome, CompleteOutcome::Orphan);
+    }
+
+    struct RejectResponseGuard;
+
+    #[async_trait::async_trait]
+    impl crate::lifecycle::IncomingGuard for RejectResponseGuard {
+        async fn check(
+            &self,
+            request: crate::lifecycle::IncomingDispatchRequest<'_>,
+        ) -> Result<(), crate::lifecycle::IncomingGuardError> {
+            assert_eq!(
+                request.envelope.direction,
+                Some(actr_protocol::Direction::Response as i32)
+            );
+            assert_eq!(
+                request.metadata.get("actrium.request.proof"),
+                Ok(Some("host-signed-proof"))
+            );
+            Err(crate::lifecycle::IncomingGuardError::new(
+                crate::lifecycle::IncomingGuardErrorCode::Revoked,
+                "session revoked before response delivery",
+            ))
+        }
+
+        async fn authenticate_response(
+            &self,
+            _response: &mut RpcEnvelope,
+        ) -> Result<(), crate::lifecycle::IncomingGuardError> {
+            Ok(())
+        }
+
+        async fn check_stream(
+            &self,
+            _request: crate::lifecycle::IncomingStreamChunk<'_>,
+        ) -> Result<(), crate::lifecycle::IncomingGuardError> {
+            unreachable!("response guard test does not dispatch streams")
+        }
+    }
+
+    #[tokio::test]
+    async fn rejected_response_delivers_guard_error_not_payload() {
+        let correlation: RpcCorrelation<()> = RpcCorrelation::new();
+        correlation.set_incoming_guard(Some(Arc::new(RejectResponseGuard)));
+        let pending = correlation.register("req-revoked", ());
+        let envelope = RpcEnvelope {
+            request_id: "req-revoked".to_string(),
+            route_key: "echo".to_string(),
+            payload: Some(Bytes::from_static(b"must-not-be-delivered")),
+            direction: Some(actr_protocol::Direction::Response as i32),
+            metadata: vec![actr_protocol::MetadataEntry {
+                key: "actrium.request.proof".to_string(),
+                value: "host-signed-proof".to_string(),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            correlation
+                .complete_from_envelope(envelope, None, || "peer".to_string())
+                .await,
+            CompleteOutcome::Completed
+        );
+        let error = pending.recv().await.unwrap_err();
+        assert!(matches!(error, ActrError::PermissionDenied(_)));
+        assert!(error.to_string().contains("session revoked"));
     }
 
     #[cfg(feature = "test-utils")]

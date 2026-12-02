@@ -18,6 +18,7 @@ guest-storage-sqlcipher = ["dep:hex", "dep:libsqlite3-sys", "dep:zeroize"]
 actr-pack.workspace = true
 actr-config.workspace = true
 actr-protocol.workspace = true
+async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true
 ed25519-dalek.workspace = true

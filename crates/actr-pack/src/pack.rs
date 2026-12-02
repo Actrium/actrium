@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn pack_creates_valid_zip() {
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let opts = PackOptions {
             manifest: test_manifest(),
             binary_bytes: b"fake wasm binary".to_vec(),
@@ -176,7 +176,7 @@ mod tests {
 
     #[test]
     fn pack_then_verify_roundtrip() {
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let verifying_key = signing_key.verifying_key();
         let opts = PackOptions {
             manifest: test_manifest(),

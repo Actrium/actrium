@@ -190,7 +190,6 @@ impl RequestScope {
         &self.token
     }
 
-    #[cfg(feature = "wasm-engine")]
     pub(crate) async fn wait_cancelled(scope: Option<&Self>) {
         match scope {
             Some(scope) => scope.token.cancelled().await,

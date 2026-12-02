@@ -130,6 +130,10 @@ const SystemPlaceholder: React.FC<{ appType: string }> = ({ appType }) => (
 const SystemAppContent: React.FC<{ tab: NonNullable<SystemAppProps['tab']> }> = ({ tab }) => {
   const appType: string | undefined = tab.systemAppType;
   switch (appType) {
+    case 'actrDiscovery': {
+      const { ActrDiscoveryPage } = require('./src/system-apps/ActrDiscoveryPage') as typeof import('./src/system-apps/ActrDiscoveryPage');
+      return <ActrDiscoveryPage key={tab.id} tabId={tab.id} />;
+    }
     case 'loading':
       return (
         <View style={styles.loading}>
@@ -177,14 +181,29 @@ const SystemAppRouter: React.FC<SystemAppProps> = (initialProps) => {
   const [dynamicProps, setDynamicProps] = useState<Partial<SystemAppProps>>({});
 
   useEffect(() => {
+    const ownTabId = initialProps?.tab?.id;
     const subscription = DeviceEventEmitter.addListener('onPropsUpdate', (newProps: any) => {
-      nlog(`[SystemAppRouter] onPropsUpdate: isOverviewMode=${newProps?.isOverviewMode}, leftPanel=${newProps?.isLeftPanelVisible}, rightPanel=${newProps?.isRightPanelVisible}`);
-      setDynamicProps(prev => ({
-        ...prev,
-        isOverviewMode: newProps?.isOverviewMode ?? prev.isOverviewMode,
-        isLeftPanelVisible: newProps?.isLeftPanelVisible ?? prev.isLeftPanelVisible,
-        isRightPanelVisible: newProps?.isRightPanelVisible ?? prev.isRightPanelVisible,
-      }));
+      // The event is broadcast to every root in a shared renderer; only the
+      // owning tab's router may apply it.
+      if (ownTabId && newProps?.tabId && newProps.tabId !== ownTabId) {
+        return;
+      }
+      setDynamicProps(prev => {
+        const next = {
+          isOverviewMode: newProps?.isOverviewMode ?? prev.isOverviewMode,
+          isLeftPanelVisible: newProps?.isLeftPanelVisible ?? prev.isLeftPanelVisible,
+          isRightPanelVisible: newProps?.isRightPanelVisible ?? prev.isRightPanelVisible,
+        };
+        if (
+          prev.isOverviewMode === next.isOverviewMode &&
+          prev.isLeftPanelVisible === next.isLeftPanelVisible &&
+          prev.isRightPanelVisible === next.isRightPanelVisible
+        ) {
+          return prev; // avoid a re-render when nothing this router uses changed
+        }
+        nlog(`[SystemAppRouter] onPropsUpdate: isOverviewMode=${next.isOverviewMode}, leftPanel=${next.isLeftPanelVisible}, rightPanel=${next.isRightPanelVisible}`);
+        return { ...prev, ...next };
+      });
     });
     return () => subscription.remove();
   }, []);

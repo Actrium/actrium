@@ -293,33 +293,17 @@ pub struct ActrBridgeContractInfo {
     pub status_connected: String,
     pub stream_type_text: String,
     pub stream_type_voice: String,
-    pub stream_type_attachment_result: String,
     pub stream_status_ok: i32,
     pub stream_status_error: i32,
     pub stream_metadata_eos_key: String,
     pub stream_metadata_aos_key: String,
     pub stream_metadata_terminal_value: String,
-    pub attachment_result_timeout_ms: u32,
-    pub attachment_chunk_size_bytes: u32,
-    pub attachment_checksum_algorithm_md5: String,
-    pub attachment_status_code_ok: i32,
-    pub attachment_type_unknown: i32,
-    pub attachment_type_image: i32,
-    pub attachment_type_document: i32,
-    pub attachment_type_audio: i32,
-    pub attachment_type_video: i32,
-    pub attachment_type_other: i32,
-    pub attachment_upload_status_unknown: i32,
-    pub attachment_upload_status_completed: i32,
-    pub attachment_upload_status_failed: i32,
     pub ask_service_prompt_route_key: String,
     pub ask_service_attach_route_key: String,
-    pub ask_service_prepare_attachment_upload_route_key: String,
     pub ask_local_service_send_text_route_key: String,
     pub ask_local_service_start_send_voice_route_key: String,
     pub ask_local_service_send_voice_chunk_route_key: String,
     pub ios_ask_service_prompt_timeout_ms: u32,
-    pub ios_ask_service_prepare_attachment_upload_timeout_ms: u32,
     pub android_ask_service_prompt_timeout_ms: u32,
     pub android_ask_service_attach_timeout_ms: u32,
     pub android_ask_local_service_rpc_timeout_ms: u32,
@@ -1747,8 +1731,9 @@ pub fn decode_actr_invite(invite_text: String) -> Result<ActrInviteInfo, CoreErr
     })
 }
 
-/// Verify a Front archive and its dependency selections before the native shell loads it.
-/// The Profile metadata must come from `accept_realm_profile`.
+/// Verify a downloaded or user-authorized Front archive against its dependency selections.
+/// The Profile metadata must come from `accept_realm_profile`. Supply local bytes
+/// only after obtaining the user's file grant.
 pub fn verify_realm_front_package(
     archive: Vec<u8>,
     trusted_public_key: Vec<u8>,
@@ -1832,7 +1817,7 @@ fn verify_realm_front(
     };
     selection.check().map_err(invalid)?;
     let reference = &selection.packages[&selection.front_package];
-    if reference.local_path.is_some() != local_service.is_some() {
+    if local_service.is_some() && reference.local_path.is_none() {
         return Err(
             invalid("Front archive source differs from the verified Realm Profile".into()).into(),
         );
@@ -1846,17 +1831,14 @@ fn verify_realm_front(
         );
     }
     let verified = actr_pack::verify_actor_package(&archive, &public_key)?;
+    if let Some(local) = &reference.local_path
+        && verified.manifest.signature.key_id != local.signing_key_id
+    {
+        return Err(
+            invalid("Front signing key differs from the verified Realm Profile".into()).into(),
+        );
+    }
     let service_key = if let Some((service_bytes, service_public_keys)) = local_service {
-        let local = reference
-            .local_path
-            .as_ref()
-            .expect("local Front source checked");
-        if verified.manifest.signature.key_id != local.signing_key_id {
-            return Err(invalid(
-                "Front signing key differs from the verified Realm Profile".into(),
-            )
-            .into());
-        }
         let service = &selection.packages[&selection.primary_package];
         if hex_digest(&service_bytes) != service.sha256 {
             return Err(invalid(
@@ -3936,29 +3918,13 @@ pub fn actr_bridge_contract() -> ActrBridgeContractInfo {
         status_connected: contract::STATUS_CONNECTED.to_string(),
         stream_type_text: contract::STREAM_TYPE_TEXT.to_string(),
         stream_type_voice: contract::STREAM_TYPE_VOICE.to_string(),
-        stream_type_attachment_result: contract::STREAM_TYPE_ATTACHMENT_RESULT.to_string(),
         stream_status_ok: contract::STREAM_STATUS_OK,
         stream_status_error: contract::STREAM_STATUS_ERROR,
         stream_metadata_eos_key: contract::STREAM_METADATA_EOS_KEY.to_string(),
         stream_metadata_aos_key: contract::STREAM_METADATA_AOS_KEY.to_string(),
         stream_metadata_terminal_value: contract::STREAM_METADATA_TERMINAL_VALUE.to_string(),
-        attachment_result_timeout_ms: contract::ATTACHMENT_RESULT_TIMEOUT_MS,
-        attachment_chunk_size_bytes: contract::ATTACHMENT_CHUNK_SIZE_BYTES,
-        attachment_checksum_algorithm_md5: contract::ATTACHMENT_CHECKSUM_ALGORITHM_MD5.to_string(),
-        attachment_status_code_ok: contract::ATTACHMENT_STATUS_CODE_OK,
-        attachment_type_unknown: contract::ATTACHMENT_TYPE_UNKNOWN,
-        attachment_type_image: contract::ATTACHMENT_TYPE_IMAGE,
-        attachment_type_document: contract::ATTACHMENT_TYPE_DOCUMENT,
-        attachment_type_audio: contract::ATTACHMENT_TYPE_AUDIO,
-        attachment_type_video: contract::ATTACHMENT_TYPE_VIDEO,
-        attachment_type_other: contract::ATTACHMENT_TYPE_OTHER,
-        attachment_upload_status_unknown: contract::ATTACHMENT_UPLOAD_STATUS_UNKNOWN,
-        attachment_upload_status_completed: contract::ATTACHMENT_UPLOAD_STATUS_COMPLETED,
-        attachment_upload_status_failed: contract::ATTACHMENT_UPLOAD_STATUS_FAILED,
         ask_service_prompt_route_key: contract::ASK_SERVICE_PROMPT_ROUTE_KEY.to_string(),
         ask_service_attach_route_key: contract::ASK_SERVICE_ATTACH_ROUTE_KEY.to_string(),
-        ask_service_prepare_attachment_upload_route_key:
-            contract::ASK_SERVICE_PREPARE_ATTACHMENT_UPLOAD_ROUTE_KEY.to_string(),
         ask_local_service_send_text_route_key: contract::ASK_LOCAL_SERVICE_SEND_TEXT_ROUTE_KEY
             .to_string(),
         ask_local_service_start_send_voice_route_key:
@@ -3966,8 +3932,6 @@ pub fn actr_bridge_contract() -> ActrBridgeContractInfo {
         ask_local_service_send_voice_chunk_route_key:
             contract::ASK_LOCAL_SERVICE_SEND_VOICE_CHUNK_ROUTE_KEY.to_string(),
         ios_ask_service_prompt_timeout_ms: contract::IOS_ASK_SERVICE_PROMPT_TIMEOUT_MS,
-        ios_ask_service_prepare_attachment_upload_timeout_ms:
-            contract::IOS_ASK_SERVICE_PREPARE_ATTACHMENT_UPLOAD_TIMEOUT_MS,
         android_ask_service_prompt_timeout_ms: contract::ANDROID_ASK_SERVICE_PROMPT_TIMEOUT_MS,
         android_ask_service_attach_timeout_ms: contract::ANDROID_ASK_SERVICE_ATTACH_TIMEOUT_MS,
         android_ask_local_service_rpc_timeout_ms:
@@ -5607,25 +5571,11 @@ mod tests {
         assert_eq!(contract.status_connected, "connected");
         assert_eq!(contract.stream_type_text, "text");
         assert_eq!(contract.stream_type_voice, "voice");
-        assert_eq!(contract.stream_type_attachment_result, "attachmentResult");
         assert_eq!(contract.stream_status_ok, 0);
         assert_eq!(contract.stream_status_error, -1);
         assert_eq!(contract.stream_metadata_eos_key, "eos");
         assert_eq!(contract.stream_metadata_aos_key, "aos");
         assert_eq!(contract.stream_metadata_terminal_value, "true");
-        assert_eq!(contract.attachment_result_timeout_ms, 30_000);
-        assert_eq!(contract.attachment_chunk_size_bytes, 49_152);
-        assert_eq!(contract.attachment_checksum_algorithm_md5, "md5");
-        assert_eq!(contract.attachment_status_code_ok, 0);
-        assert_eq!(contract.attachment_type_unknown, 0);
-        assert_eq!(contract.attachment_type_image, 1);
-        assert_eq!(contract.attachment_type_document, 2);
-        assert_eq!(contract.attachment_type_audio, 3);
-        assert_eq!(contract.attachment_type_video, 4);
-        assert_eq!(contract.attachment_type_other, 99);
-        assert_eq!(contract.attachment_upload_status_unknown, 0);
-        assert_eq!(contract.attachment_upload_status_completed, 1);
-        assert_eq!(contract.attachment_upload_status_failed, 2);
         assert_eq!(
             contract.ask_service_prompt_route_key,
             "ask.AskService.Prompt"
@@ -5633,10 +5583,6 @@ mod tests {
         assert_eq!(
             contract.ask_service_attach_route_key,
             "ask.AskService.Attach"
-        );
-        assert_eq!(
-            contract.ask_service_prepare_attachment_upload_route_key,
-            "ask.AskService.PrepareAttachmentUpload"
         );
         assert_eq!(
             contract.ask_local_service_send_text_route_key,
@@ -5651,10 +5597,6 @@ mod tests {
             "actrium.AskLocalService.SendVoiceChunk"
         );
         assert_eq!(contract.ios_ask_service_prompt_timeout_ms, 20_000);
-        assert_eq!(
-            contract.ios_ask_service_prepare_attachment_upload_timeout_ms,
-            20_000
-        );
         assert_eq!(contract.android_ask_service_prompt_timeout_ms, 300_000);
         assert_eq!(contract.android_ask_service_attach_timeout_ms, 30_000);
         assert_eq!(contract.android_ask_local_service_rpc_timeout_ms, 30_000);
@@ -6269,7 +6211,7 @@ mod tests {
     }
 
     #[test]
-    fn ffi_local_front_verifies_the_deferred_service_contract() {
+    fn ffi_local_front_verification_and_optional_service_pairing() {
         use actr_pack::{ActorDependency, ActorPackOptions, PackageFileEntry};
         use base64::{Engine as _, engine::general_purpose::STANDARD};
         use serde_json::json;
@@ -6361,12 +6303,12 @@ mod tests {
             "keys":[{"id":"realm-test","algorithm":"Ed25519","status":"active","public_key":STANDARD.encode(public)}]
         });
         actr_protocol::realm_profile::sign_document(&mut keys, "realm-test", &key);
-        let verify = |service_bytes: Vec<u8>| {
+        let profile_for = |service_digest: String| {
             let mut document = vectors["profiles"]["active"]["document"].clone();
             document["packages"]["notes"] = json!({
                 "type":"demo.example/service@1.0.0",
                 "href":"https://demo.example/service.actr",
-                "sha256":hex_digest(&service_bytes),
+                "sha256":service_digest,
                 "dependencies":{"frontend":"ui"}
             });
             document["packages"]["ui"] = json!({
@@ -6376,16 +6318,39 @@ mod tests {
                 "dependencies":{"service":"notes"}
             });
             actr_protocol::realm_profile::sign_document(&mut document, "realm-test", &key);
-            let profile = accept_realm_profile(
+            accept_realm_profile(
                 document.to_string(),
                 document["realm"]["name"].as_str().unwrap().into(),
                 keys.to_string(),
             )
+            .unwrap()
+        };
+        let mut local_profile = profile_for("0".repeat(64));
+        let verified = verify_realm_front_package(
+            front_archive.clone(),
+            public_bytes.clone(),
+            local_profile.clone(),
+        )
+        .unwrap();
+        assert_eq!(verified.workload_bytes, b"globalThis.echo = true;");
+        let local = local_profile
+            .packages
+            .iter_mut()
+            .find_map(|package| package.local_path.as_mut())
             .unwrap();
+        local.signing_key_id = "actr-pub-0000000000000000".into();
+        assert!(
+            verify_realm_front_package(front_archive.clone(), public_bytes.clone(), local_profile)
+                .unwrap_err()
+                .to_string()
+                .contains("Front signing key differs")
+        );
+
+        let verify = |service_bytes: Vec<u8>| {
             verify_local_realm_front_package(
                 front_archive.clone(),
                 public_bytes.clone(),
-                profile,
+                profile_for(hex_digest(&service_bytes)),
                 service_bytes,
                 vec![public_bytes.clone()],
             )

@@ -23,6 +23,7 @@ use bytes::Bytes;
 use tokio::sync::Mutex;
 
 use crate::lifecycle::dedup::{DedupKey, DedupState};
+use crate::lifecycle::incoming_guard::IncomingGuard;
 use crate::lifecycle::outstanding_replies::{OutstandingReplies, ReplyAttemptId};
 use crate::request_scope::RequestScope;
 use crate::transport::HostTransport;
@@ -30,6 +31,8 @@ use crate::transport::HostTransport;
 const DELIVER_PENDING: u8 = 0;
 const DELIVERED: u8 = 1;
 const DELIVER_TIMED_OUT: u8 = 2;
+
+type RetireCallback = Box<dyn FnOnce() + Send>;
 
 /// Path-specific reply routing state, captured by the receive loop and passed
 /// to [`Inner::admit_incoming`](crate::lifecycle::Inner::admit_incoming) so the
@@ -60,6 +63,8 @@ struct ReplyShared {
     dedup_key: DedupKey,
     traceparent: Option<String>,
     tracestate: Option<String>,
+    incoming_guard: Option<Arc<dyn IncomingGuard>>,
+    metadata: Vec<actr_protocol::MetadataEntry>,
     emit_response: bool,
     scope: Option<Arc<RequestScope>>,
     /// Runtime captured at admission so a movable Reply can be completed
@@ -81,6 +86,7 @@ pub(crate) struct ReplyDeliver {
     /// and the `Reply::Drop` fallback — with the TTL sweep.
     state: Arc<AtomicU8>,
     delivered: Arc<AtomicBool>,
+    retire: Arc<std::sync::Mutex<Option<RetireCallback>>>,
 }
 
 // `ReplySink` is not `Clone` (it carries a `tracing::Span` which is Clone, but
@@ -106,6 +112,8 @@ impl ReplyDeliver {
         dedup_key: DedupKey,
         traceparent: Option<String>,
         tracestate: Option<String>,
+        incoming_guard: Option<Arc<dyn IncomingGuard>>,
+        metadata: Vec<actr_protocol::MetadataEntry>,
         sink: ReplySink,
         emit_response: bool,
         scope: Option<Arc<RequestScope>>,
@@ -142,6 +150,8 @@ impl ReplyDeliver {
                     dedup_key,
                     traceparent,
                     tracestate,
+                    incoming_guard,
+                    metadata,
                     emit_response,
                     scope,
                     runtime_handle,
@@ -149,6 +159,7 @@ impl ReplyDeliver {
                 sink: sink_clone,
                 state,
                 delivered: delivered.clone(),
+                retire: Arc::new(std::sync::Mutex::new(None)),
             },
             delivered,
         )
@@ -220,6 +231,10 @@ impl ReplyDeliver {
             .or_else(|| self.shared.runtime_handle.clone());
         match handle {
             Some(handle) => {
+                let cleanup = self.retire.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if let Some(cleanup) = cleanup {
+                    cleanup();
+                }
                 let me = self.clone();
                 handle.spawn(async move {
                     me.deliver_async(outcome, complete_dedup).await;
@@ -297,6 +312,8 @@ impl ReplyDeliver {
                 self.shared.dedup_key.route_key.clone(),
                 self.shared.traceparent.clone(),
                 self.shared.tracestate.clone(),
+                self.shared.incoming_guard.clone(),
+                self.shared.metadata.clone(),
                 emit_response,
                 result,
                 self.sink.span.clone(),
@@ -310,6 +327,8 @@ impl ReplyDeliver {
                 self.shared.dedup_key.request_id.clone(),
                 self.shared.traceparent.clone(),
                 self.shared.tracestate.clone(),
+                self.shared.incoming_guard.clone(),
+                self.shared.metadata.clone(),
                 emit_response,
                 result,
                 self.sink.span.clone(),
@@ -320,6 +339,16 @@ impl ReplyDeliver {
 }
 
 impl Deliver for ReplyDeliver {
+    fn on_retire(&self, cleanup: Box<dyn FnOnce() + Send>) {
+        let mut slot = self.retire.lock().unwrap_or_else(|e| e.into_inner());
+        if self.state.load(Ordering::Acquire) == DELIVER_PENDING {
+            *slot = Some(cleanup);
+        } else {
+            drop(slot);
+            cleanup();
+        }
+    }
+
     fn deliver(&self, outcome: ReplyOutcome) {
         // RFC-0323 §5 first-write-wins: the first caller to reach `deliver`
         // (the pump's EXPLICIT-Err path, a spawned `Reply::send`, or the

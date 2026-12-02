@@ -32,6 +32,7 @@ enum SystemTabType: String, Codable {
     case bookmarks
     case debug
     case startPage
+    case actrDiscovery
 
     var title: String {
         switch self {
@@ -39,6 +40,7 @@ enum SystemTabType: String, Codable {
         case .bookmarks: return "Bookmarks"
         case .debug: return "Debug"
         case .startPage: return "New Tab"
+        case .actrDiscovery: return "ACTR Discovery"
         }
     }
 
@@ -48,6 +50,7 @@ enum SystemTabType: String, Codable {
         case .bookmarks: return "bookmark"
         case .debug: return "ladybug"
         case .startPage: return "house"
+        case .actrDiscovery: return "point.3.connected.trianglepath.dotted"
         }
     }
 
@@ -60,6 +63,7 @@ enum SystemTabType: String, Codable {
         case .bookmarks: path = "bookmarks"
         case .debug: path = "debug"
         case .startPage: path = "blank"
+        case .actrDiscovery: path = "actr-discovery"
         }
         return URL(string: "about:\(path)")!
     }
@@ -76,6 +80,7 @@ enum SystemTabType: String, Codable {
         case "bookmarks": return .bookmarks
         case "debug": return .debug
         case "blank": return .startPage
+        case "actr-discovery": return .actrDiscovery
         default: return nil
         }
     }
@@ -162,6 +167,13 @@ struct Tab: Identifiable {
     /// Custom app icon (SF Symbol name) - can be set by RCTNApp
     var appIcon: String?
 
+    /// Application identity captured from the host-verified package manifest at
+    /// tab creation. Unlike `title` (which a guest can update at runtime), this
+    /// is immutable guest-independent identity for host prompts such as the
+    /// capability permission requester name. Only host code may replace it
+    /// (e.g. same-tab content replacement with a verified package).
+    var verifiedAppName: String?
+
     init(
         title: String,
         id: UUID = UUID(),
@@ -190,7 +202,8 @@ struct Tab: Identifiable {
         leftPanelDefaultVisible: Bool = true,
         rightPanelDefaultVisible: Bool = false,
         backgroundColor: String? = nil,
-        appIcon: String? = nil
+        appIcon: String? = nil,
+        verifiedAppName: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -218,8 +231,12 @@ struct Tab: Identifiable {
         self.reloadNonce = reloadNonce
         self.leftPanelDefaultVisible = leftPanelDefaultVisible
         self.rightPanelDefaultVisible = rightPanelDefaultVisible
-        self.backgroundColor = backgroundColor ?? "#1e1e1e"
+        // Until a page reports its own theme color, the content area is a
+        // blank page: white, like an empty document, rather than a dark
+        // placeholder that reads as a failed load.
+        self.backgroundColor = backgroundColor ?? "#ffffff"
         self.appIcon = appIcon
+        self.verifiedAppName = verifiedAppName
     }
 
     // MARK: - Content Type Detection
@@ -242,7 +259,7 @@ struct Tab: Identifiable {
             switch systemType {
             case .startPage:
                 result = .native(type: .startPage)
-            case .history, .bookmarks, .debug:
+            case .history, .bookmarks, .debug, .actrDiscovery:
                 result = .reactNative(bundleFingerprint: "system.\(systemType.rawValue)")
             }
         }

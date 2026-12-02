@@ -23,6 +23,30 @@ describe('runtime capability manifest verification', () => {
     });
   });
 
+  test('accepts the Realm Service reply-stream contract', () => {
+    const result = verifyRuntimeCapabilityManifestJSON(
+      manifestJSON({
+        imports: ['host:service-stream'],
+        hostModules: {
+          'host:service-stream': { rpc: ['register', 'unregister'], events: ['onChunk'] },
+        },
+      }),
+      ['host:service-stream.register', 'host:service-stream.unregister', 'host:service-stream.onChunk']
+    );
+    expect(result).toEqual({ ok: true, details: [] });
+  });
+
+  test('accepts the whole-file upload methods when the package declares them', () => {
+    const result = verifyRuntimeCapabilityManifestJSON(
+      manifestJSON({
+        imports: ['host:service-stream'],
+        hostModules: { 'host:service-stream': { rpc: ['send', 'closeUpload'] } },
+      }),
+      ['host:service-stream.send', 'host:service-stream.closeUpload']
+    );
+    expect(result).toEqual({ ok: true, details: [] });
+  });
+
   test('accepts an empty hostModules manifest', () => {
     const result = verifyRuntimeCapabilityManifestJSON(
       manifestJSON({ hostModules: {} }),

@@ -5,6 +5,7 @@
 use crate::inbound::{DataChunkRegistry, MediaFrameRegistry};
 use crate::lifecycle::session_state::{SessionPhase, SessionState};
 use crate::outbound::Gate;
+use crate::request_scope::RequestScope;
 use crate::service_lookup::{SERVICE_CANDIDATE_COUNT, select_service};
 use crate::wire::webrtc::SignalingClient;
 #[cfg(feature = "opentelemetry")]
@@ -199,6 +200,36 @@ impl RuntimeContext {
         }
     }
 
+    /// Register an exclusive callback for a Host-owned Service reply stream.
+    ///
+    /// A fragmented sequence history can exhaust the replay budget. The
+    /// failure callback is then called once and delivery stops for this registration.
+    pub fn register_peer_stream<F, G>(
+        &self,
+        stream_id: String,
+        peer: ActrId,
+        callback: F,
+        on_history_full: G,
+    ) -> ActorResult<()>
+    where
+        F: Fn(DataChunk, ActrId) -> MaybeSendBoxFuture<'static, ActorResult<()>>
+            + MaybeSendSync
+            + 'static,
+        G: Fn() -> MaybeSendBoxFuture<'static, ()> + MaybeSendSync + 'static,
+    {
+        self.data_chunk_registry.register_peer_stream(
+            stream_id,
+            peer,
+            Arc::new(callback),
+            Some(Arc::new(on_history_full)),
+        )
+    }
+
+    /// Release a Host-owned reply callback and invalidate its queued frames.
+    pub fn unregister_peer_stream(&self, stream_id: &str) -> ActorResult<()> {
+        self.data_chunk_registry.unregister_reply_stream(stream_id)
+    }
+
     /// Attach a claimed request scope (#390). Called by workload intake
     /// before dispatch so nested guest calls inherit root cancellation and
     /// the absolute deadline.
@@ -224,6 +255,14 @@ impl RuntimeContext {
         self.reply_claimed = Some(reply_claimed);
     }
 
+    pub(crate) fn without_explicit_reply(mut self) -> Self {
+        self.reply_deliver = None;
+        self.reply_deadline = None;
+        self.reply_claimed = None;
+        self.expects_response = true;
+        self
+    }
+
     /// Mark this inbound invocation as intentionally deferred. This is used
     /// by foreign generated EXPLICIT dispatchers before user code receives a
     /// movable reply handle.
@@ -235,7 +274,7 @@ impl RuntimeContext {
         true
     }
 
-    #[cfg(feature = "wasm-engine")]
+    #[cfg(any(feature = "wasm-engine", feature = "dynclib-engine"))]
     pub(crate) fn reply_claimed_marker(&self) -> Option<Arc<AtomicBool>> {
         self.reply_claimed.clone()
     }
@@ -416,6 +455,16 @@ impl RuntimeContext {
             .await
     }
 
+    pub(crate) async fn prepare_peer_rpc(&self, peer: &ActrId, timeout_ms: i64) -> ActorResult<()> {
+        let deadline = crate::transport::RpcDeadline::from_timeout_ms(timeout_ms)?;
+        self.ensure_session_ready_until(crate::timer::ids::RUNTIME_CALL_PREFLIGHT, deadline)
+            .await?;
+        let Gate::Peer(gate) = self.select_gate(&Dest::Peer(peer.clone()))? else {
+            return Err(ActrError::Unavailable("Peer gate is unavailable".into()));
+        };
+        gate.prepare_rpc_peer(peer, deadline).await
+    }
+
     pub(crate) async fn call_raw_with_deadline(
         &self,
         target: &Dest,
@@ -547,10 +596,22 @@ impl RuntimeContext {
         payload_type: PayloadType,
         payload: Bytes,
     ) -> ActorResult<()> {
-        crate::outbound::ensure_rpc_payload_type(payload_type)?;
-
         let deadline =
             crate::transport::RpcDeadline::from_duration(crate::transport::TELL_SEND_TIMEOUT);
+        self.tell_raw_with_deadline(target, route_key, payload_type, payload, deadline, None)
+            .await
+    }
+
+    pub(crate) async fn tell_raw_with_deadline(
+        &self,
+        target: &Dest,
+        route_key: String,
+        payload_type: PayloadType,
+        payload: Bytes,
+        deadline: crate::transport::RpcDeadline,
+        scoped_dispatch_id: Option<&OnceLock<String>>,
+    ) -> ActorResult<()> {
+        crate::outbound::ensure_rpc_payload_type(payload_type)?;
         self.ensure_session_ready_until(crate::timer::ids::RUNTIME_TELL_PREFLIGHT, deadline)
             .await?;
         deadline.ensure_remaining()?;
@@ -577,8 +638,19 @@ impl RuntimeContext {
 
         let gate = self.select_gate(target)?;
         let target_id = self.extract_target_id(target);
-        gate.send_message_with_type(target_id, payload_type, envelope, deadline)
-            .await
+        gate.send_message_with_type(
+            target_id,
+            payload_type,
+            envelope,
+            deadline,
+            scoped_dispatch_id,
+        )
+        .await
+    }
+
+    #[cfg(all(target_os = "linux", feature = "oci-engine"))]
+    pub(crate) fn stream_registry(&self) -> Arc<DataChunkRegistry> {
+        Arc::clone(&self.data_chunk_registry)
     }
 
     /// Send DataChunk with an explicit payload type (lane selection).
@@ -591,20 +663,54 @@ impl RuntimeContext {
         payload_type: actr_protocol::PayloadType,
         chunk: DataChunk,
     ) -> ActorResult<()> {
+        self.send_data_chunk_scoped(target, chunk, payload_type, None)
+            .await
+    }
+
+    pub(crate) async fn send_data_chunk_scoped(
+        &self,
+        target: &Dest,
+        mut chunk: DataChunk,
+        payload_type: PayloadType,
+        scope: Option<&RequestScope>,
+    ) -> ActorResult<()> {
         let deadline =
             crate::transport::RpcDeadline::from_duration(crate::transport::DATA_CHUNK_SEND_TIMEOUT);
-        self.ensure_session_ready_until(crate::timer::ids::RUNTIME_DATA_CHUNK_PREFLIGHT, deadline)
+        let deadline = scope.map_or(deadline, |scope| {
+            crate::transport::RpcDeadline::at(deadline.instant().min(scope.deadline()))
+        });
+        let prepare = async {
+            self.ensure_session_ready_until(
+                crate::timer::ids::RUNTIME_DATA_CHUNK_PREFLIGHT,
+                deadline,
+            )
             .await?;
-        deadline.ensure_remaining()?;
+            deadline.ensure_remaining()?;
+
+            let gate = self.select_gate(target)?;
+            let target_id = self.extract_target_id(target);
+            self.data_chunk_registry
+                .authenticate_outgoing_chunk(target_id, &mut chunk)
+                .await?;
+            Ok::<_, ActrError>((gate, target_id))
+        };
+        let (gate, target_id) = tokio::select! {
+            biased;
+            _ = RequestScope::wait_cancelled(scope) => return Err(ActrError::TimedOut),
+            result = prepare => result?,
+        };
 
         use actr_protocol::prost::Message as ProstMessage;
-
         let payload = chunk.encode_to_vec();
         let stream_id = chunk.stream_id.as_str();
         let operation_id = crate::outbound::data_chunk_operation_id(stream_id, chunk.sequence);
 
-        let gate = self.select_gate(target)?;
-        let target_id = self.extract_target_id(target);
+        tracing::debug!(
+            "📤 Sending DataChunk: stream_id={}, sequence={}, size={} bytes",
+            stream_id,
+            chunk.sequence,
+            payload.len()
+        );
 
         gate.send_data_chunk(
             target_id,
@@ -613,6 +719,7 @@ impl RuntimeContext {
             bytes::Bytes::from(payload),
             deadline,
             &operation_id,
+            scope,
         )
         .await
     }
@@ -1061,7 +1168,7 @@ impl Context for RuntimeContext {
         let target_id = self.extract_target_id(target);
 
         // 5. Dispatch through the Gate enum while preserving payload type.
-        gate.send_message_with_type(target_id, R::payload_type(), envelope, deadline)
+        gate.send_message_with_type(target_id, R::payload_type(), envelope, deadline, None)
             .await
     }
 
@@ -1077,9 +1184,11 @@ impl Context for RuntimeContext {
             "📊 Registering DataChunk callback for stream_id: {}",
             stream_id
         );
-        self.data_chunk_registry
-            .register(stream_id, Arc::new(callback));
-        Ok(())
+        self.data_chunk_registry.register_for_caller(
+            stream_id,
+            Arc::new(callback),
+            self.caller_id.as_ref(),
+        )
     }
 
     async fn unregister_stream(&self, stream_id: &str) -> ActorResult<()> {
@@ -1087,8 +1196,8 @@ impl Context for RuntimeContext {
             "🚫 Unregistering DataChunk callback for stream_id: {}",
             stream_id
         );
-        self.data_chunk_registry.unregister(stream_id);
-        Ok(())
+        self.data_chunk_registry
+            .unregister_for_caller(stream_id, self.caller_id.as_ref())
     }
 
     async fn send_data_chunk(
@@ -1097,40 +1206,8 @@ impl Context for RuntimeContext {
         chunk: DataChunk,
         payload_type: actr_protocol::PayloadType,
     ) -> ActorResult<()> {
-        let deadline =
-            crate::transport::RpcDeadline::from_duration(crate::transport::DATA_CHUNK_SEND_TIMEOUT);
-        self.ensure_session_ready_until(crate::timer::ids::RUNTIME_DATA_CHUNK_PREFLIGHT, deadline)
-            .await?;
-        deadline.ensure_remaining()?;
-
-        use actr_protocol::prost::Message as ProstMessage;
-
-        // 1. Serialize DataChunk to bytes
-        let payload = chunk.encode_to_vec();
-        let stream_id = chunk.stream_id.as_str();
-        let operation_id = crate::outbound::data_chunk_operation_id(stream_id, chunk.sequence);
-
-        tracing::debug!(
-            "📤 Sending DataChunk: stream_id={}, sequence={}, size={} bytes",
-            stream_id,
-            chunk.sequence,
-            payload.len()
-        );
-
-        // 2. Select gate based on Dest
-        let gate = self.select_gate(target)?;
-        let target_id = self.extract_target_id(target);
-
-        // 3. Send via Gate with the caller-specified PayloadType
-        gate.send_data_chunk(
-            target_id,
-            payload_type,
-            stream_id,
-            bytes::Bytes::from(payload),
-            deadline,
-            &operation_id,
-        )
-        .await
+        self.send_data_chunk_with_type(target, payload_type, chunk)
+            .await
     }
 
     #[cfg_attr(

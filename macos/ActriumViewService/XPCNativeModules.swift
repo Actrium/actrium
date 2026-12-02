@@ -24,6 +24,16 @@ private enum NativeHostTransport {
     }
 }
 
+@objc(DocumentSelection)
+final class DocumentSelection: NSObject {
+    @objc func setAvailable(_ tabId: String, active: Bool) {
+        RendererProcessController.sendHostEvent(name: "com.actrium.documentSelection",
+                                               userInfo: ["active": active], tabId: tabId)
+    }
+
+    @objc static func requiresMainQueueSetup() -> Bool { false }
+}
+
 @objc(RealmService)
 final class RealmService: RCTEventEmitter {
     private static weak var instance: RealmService?
@@ -46,6 +56,24 @@ final class RealmService: RCTEventEmitter {
         }
     }
 
+    static func emitReplyChunk(_ chunk: RealmServiceReplyChunk, tabId: String) {
+        DispatchQueue.main.async {
+            guard let instance, instance.hasListeners else { return }
+            var body = [
+                "tabId": tabId,
+                "subscriptionId": chunk.subscriptionId.uuidString,
+                "streamId": chunk.streamId,
+                "sequence": String(chunk.sequence),
+                "payloadBase64": chunk.payloadBase64,
+            ]
+            if let failure = chunk.failure {
+                body["error"] = failure.message
+                body["errorCode"] = failure.code
+            }
+            instance.sendEvent(withName: "realmServiceEvent", body: body)
+        }
+    }
+
     @objc(call:route:payloadBase64:timeoutMs:resolver:rejecter:)
     func call(
         _ tabId: String,
@@ -61,10 +89,47 @@ final class RealmService: RCTEventEmitter {
             return
         }
         let call = RealmServiceCall(id: UUID(), route: route, payload: payload, timeoutMs: timeoutMs.intValue)
+        performCall(tabId, call: call, resolve: resolve, reject: reject)
+    }
+
+    @objc(upload:request:resolver:rejecter:)
+    func upload(
+        _ tabId: String,
+        request: NSDictionary,
+        resolver resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        let base64 = request["payloadBase64"] as? String ?? ""
+        let maxBytes = 4 * ((GuestFileImportCall.maxBytes + 2) / 3)
+        guard let rawAction = request["action"] as? String,
+              let action = RealmServiceCall.Upload.Action(rawValue: rawAction),
+              let reloadKey = (request["reloadKey"] as? NSNumber)?.intValue, reloadKey >= 0,
+              let timeoutMs = (request["timeoutMs"] as? NSNumber)?.intValue,
+              (1...300_000).contains(timeoutMs), base64.utf8.count <= maxBytes,
+              let payload = Data(base64Encoded: base64) else {
+            reject("invalid_service_upload", "Invalid Service upload arguments.", nil)
+            return
+        }
+        let upload = RealmServiceCall.Upload(
+            action: action, reloadKey: reloadKey, id: (request["uploadId"] as? String).flatMap(UUID.init(uuidString:)),
+            streamId: request["streamId"] as? String, chunkSize: (request["chunkSize"] as? NSNumber)?.intValue
+        )
+        performCall(tabId, call: RealmServiceCall(
+            id: UUID(), route: request["route"] as? String ?? "", payload: payload,
+            timeoutMs: timeoutMs, upload: upload
+        ), resolve: resolve, reject: reject)
+    }
+
+    private func performCall(
+        _ tabId: String, call: RealmServiceCall,
+        resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+    ) {
         DispatchQueue.main.async {
             RendererProcessController.callRealmService(tabId: tabId, call: call) { response in
                 if let payload = response.payload {
-                    resolve(["payloadBase64": payload.base64EncodedString()])
+                    var result = ["payloadBase64": payload.base64EncodedString()]
+                    if let uploadId = response.uploadId { result["uploadId"] = uploadId.uuidString }
+                    resolve(result)
                 } else {
                     let error = response.failure.map { failure in
                         var userInfo: [String: Any] = [
@@ -80,6 +145,99 @@ final class RealmService: RCTEventEmitter {
         }
     }
 
+    @objc(listDiscoveryTabs:resolver:rejecter:)
+    func listDiscoveryTabs(
+        _ tabId: String,
+        resolver resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        requestDiscovery(tabId, operation: .listTabs, resolve: resolve, reject: reject)
+    }
+
+    @objc(discover:sourceTabId:sourceBindingId:requestId:resolver:rejecter:)
+    func discover(
+        _ tabId: String,
+        sourceTabId: String,
+        sourceBindingId: String,
+        requestId: NSNumber,
+        resolver resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        guard let source = UUID(uuidString: sourceTabId), let binding = UUID(uuidString: sourceBindingId) else {
+            reject("invalid_discovery_source", "The selected Realm tab or Front ID is invalid.", nil)
+            return
+        }
+        requestDiscovery(
+            tabId, operation: .discover(sourceTabId: source, sourceBindingId: binding),
+            progressId: requestId, resolve: resolve, reject: reject
+        )
+    }
+
+    private func requestDiscovery(
+        _ tabId: String, operation: RealmDiscoveryRequest.Operation,
+        progressId: NSNumber? = nil,
+        resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+    ) {
+        DispatchQueue.main.async {
+            guard let client = RendererProcessController.discoveryClient(for: tabId) else {
+                reject("discovery_tab_unavailable", "The ACTR Discovery tab is unavailable.", nil)
+                return
+            }
+            client.request(tabId: tabId, operation: operation) { [weak self] reply in
+                switch reply.payload {
+                case .tabs(let tabs):
+                    resolve(tabs.map {
+                        [
+                            "tabId": $0.tabId.uuidString,
+                            "bindingId": $0.bindingId.uuidString,
+                            "title": $0.title,
+                            "realm": $0.realm,
+                        ]
+                    })
+                case .snapshot(let snapshot):
+                    resolve(Self.discoveryResult(snapshot))
+                case .progress(let update):
+                    guard let self, let progressId, self.hasListeners else { return }
+                    self.sendEvent(withName: "realmDiscoveryProgress", body: [
+                        "requestId": progressId, "update": Self.discoveryProgress(update),
+                    ])
+                case .failure(let failure):
+                    reject(failure.code, failure.message, nil)
+                }
+            }
+        }
+    }
+
+    private static func discoveryResult(_ snapshot: RealmDiscoverySnapshot) -> [String: Any] {
+        var result: [String: Any] = [
+            "realm": snapshot.realm,
+            "frontType": snapshot.frontType,
+            "serviceType": snapshot.serviceType,
+            "dependencies": snapshot.dependencies.map(discoveryDependency),
+        ]
+        result["frontId"] = snapshot.frontId
+        result["serviceId"] = snapshot.serviceId
+        return result
+    }
+
+    private static func discoveryProgress(_ update: RealmDiscoveryProgress) -> [String: Any] {
+        switch update {
+        case .profile(let snapshot):
+            return ["kind": "profile", "snapshot": discoveryResult(snapshot)]
+        case .connected(let frontId, let serviceId):
+            return ["kind": "connected", "frontId": frontId, "serviceId": serviceId]
+        case .dependencies(let dependencies):
+            return ["kind": "dependencies", "dependencies": dependencies.map(discoveryDependency)]
+        }
+    }
+
+    private static func discoveryDependency(_ dependency: RealmDiscoveryDependency) -> [String: String] {
+        var fields = ["alias": dependency.alias, "actorType": dependency.actorType]
+        fields["actorId"] = dependency.actorId
+        fields["errorMessage"] = dependency.errorMessage
+        return fields
+    }
+
     @objc(subscribeServiceEvents:events:resolver:rejecter:)
     func subscribeServiceEvents(
         _ tabId: String,
@@ -92,6 +250,30 @@ final class RealmService: RCTEventEmitter {
             return
         }
         let subscription = RealmServiceEventSubscription(id: UUID(), events: events)
+        subscribe(tabId: tabId, subscription: subscription, resolve: resolve, reject: reject)
+    }
+
+    @objc(subscribeServiceStream:streamId:resolver:rejecter:)
+    func subscribeServiceStream(
+        _ tabId: String,
+        streamId: String,
+        resolver resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        guard RealmServiceEventSubscription.isValidStreamID(streamId) else {
+            reject("invalid_service_stream_id", "Invalid Service DataStream ID.", nil)
+            return
+        }
+        subscribe(tabId: tabId, subscription: RealmServiceEventSubscription(id: UUID(), streamId: streamId),
+                  resolve: resolve, reject: reject)
+    }
+
+    private func subscribe(
+        tabId: String,
+        subscription: RealmServiceEventSubscription,
+        resolve: @escaping RCTPromiseResolveBlock,
+        reject: @escaping RCTPromiseRejectBlock
+    ) {
         DispatchQueue.main.async {
             RendererProcessController.subscribeRealmServiceEvents(
                 tabId: tabId, subscription: subscription
@@ -108,97 +290,6 @@ final class RealmService: RCTEventEmitter {
         }
     }
 
-    // MARK: - Attachment upload transport (internal)
-
-    /// Prepares an attachment upload. The stream ids are generated by the
-    /// Host TS layer; this method only validates and forwards them.
-    /// Request keys: id, filename, type, sizeBytes, checksum,
-    /// checksumAlgorithm, streamId, resultStreamId.
-    @objc(prepareAttachmentUpload:request:resolver:rejecter:)
-    func prepareAttachmentUpload(
-        _ tabId: String,
-        request: [String: Any],
-        resolver resolve: @escaping RCTPromiseResolveBlock,
-        rejecter reject: @escaping RCTPromiseRejectBlock
-    ) {
-        do {
-            let call = try Self.makeAttachmentPrepareCall(tabId: tabId, request: request)
-            DispatchQueue.main.async {
-                RendererProcessController.prepareAttachmentUpload(tabId: tabId, call: call) { response in
-                    if let failure = response.failure {
-                        reject(failure.code, failure.message, nil)
-                    } else if response.statusCode != 0 {
-                        reject(
-                            "attachment_prepare_rejected",
-                            response.errorMessage ?? "The attachment upload was rejected (statusCode \(response.statusCode)).",
-                            nil
-                        )
-                    } else {
-                        resolve(["id": call.attachmentId])
-                    }
-                }
-            }
-        } catch let error as AttachmentModuleValidationError {
-            reject("invalid_input", error.message, nil)
-        } catch {
-            reject("invalid_input", error.localizedDescription, nil)
-        }
-    }
-
-    /// Sends one attachment chunk. Request keys: streamId, sequence,
-    /// fileData (strict padded base64) plus optional EOS metadata
-    /// (either a `metadata` array of `{key, value}` entries or a flattened
-    /// `eos` field).
-    @objc(sendAttachmentChunk:request:resolver:rejecter:)
-    func sendAttachmentChunk(
-        _ tabId: String,
-        request: [String: Any],
-        resolver resolve: @escaping RCTPromiseResolveBlock,
-        rejecter reject: @escaping RCTPromiseRejectBlock
-    ) {
-        do {
-            let call = try Self.makeAttachmentChunkCall(request: request)
-            DispatchQueue.main.async {
-                RendererProcessController.sendAttachmentChunk(tabId: tabId, call: call) { response in
-                    if let failure = response.failure {
-                        reject(failure.code, failure.message, nil)
-                    } else {
-                        resolve(nil)
-                    }
-                }
-            }
-        } catch let error as AttachmentModuleValidationError {
-            reject("invalid_input", error.message, nil)
-        } catch {
-            reject("invalid_input", error.localizedDescription, nil)
-        }
-    }
-
-    /// Unregisters the whole attachment session referenced by either its
-    /// chunk stream or its result stream. Idempotent.
-    @objc(unregisterStream:streamId:resolver:rejecter:)
-    func unregisterStream(
-        _ tabId: String,
-        streamId: String,
-        resolver resolve: @escaping RCTPromiseResolveBlock,
-        rejecter reject: @escaping RCTPromiseRejectBlock
-    ) {
-        guard !streamId.isEmpty else {
-            reject("invalid_input", "The streamId must not be empty.", nil)
-            return
-        }
-        let call = RealmServiceAttachmentUnregisterCall(streamId: streamId)
-        DispatchQueue.main.async {
-            RendererProcessController.unregisterAttachmentStream(tabId: tabId, call: call) { response in
-                if let failure = response.failure {
-                    reject(failure.code, failure.message, nil)
-                } else {
-                    resolve(nil)
-                }
-            }
-        }
-    }
-
     @objc(unsubscribeServiceEvents:subscriptionId:)
     func unsubscribeServiceEvents(_ tabId: String, subscriptionId: String) {
         guard let id = UUID(uuidString: subscriptionId) else { return }
@@ -209,236 +300,61 @@ final class RealmService: RCTEventEmitter {
         }
     }
 
-    override func supportedEvents() -> [String]! { ["realmServiceEvent"] }
+    override func supportedEvents() -> [String]! { ["realmServiceEvent", "realmDiscoveryProgress"] }
     override func startObserving() { hasListeners = true }
     override func stopObserving() { hasListeners = false }
 
-    /// Reports whether the owning tab has a Realm Service binding that permits
-    /// the fixed upload transport. The Guest preflight uses this instead of
-    /// assuming the browser-wide native module implies a usable tab.
-    @objc(attachmentUploadAvailable:resolver:rejecter:)
-    func attachmentUploadAvailable(
-        _ tabId: String,
-        resolver resolve: @escaping RCTPromiseResolveBlock,
-        rejecter reject: @escaping RCTPromiseRejectBlock
-    ) {
-        let call = RealmServiceAttachmentAvailabilityCall()
-        DispatchQueue.main.async {
-            RendererProcessController.attachmentUploadAvailable(tabId: tabId, call: call) { response in
-                if let failure = response.failure {
-                    reject(failure.code, failure.message, nil)
-                } else {
-                    resolve(response.available)
-                }
-            }
-        }
-    }
 
     @objc override static func requiresMainQueueSetup() -> Bool { true }
 }
 
-// MARK: - Attachment upload validation helpers
 
-/// Renderer-local copy of the Host attachment contract boundaries. The Host
-/// re-validates authoritatively; these early checks only fail fast on JS
-/// bugs. Keep in sync with `RealmServiceAttachmentUploadPolicy`.
-private enum AttachmentUploadValidation {
-    static let endOfStreamMetadata = RealmServiceAttachmentMetadata(key: "eos", value: "true")
-    static let validTypeRawValues: Set<Int32> = [1, 2, 3, 4, 99]
+@MainActor
+final class RealmDiscoveryClient {
+    private let connection: IPCHelperConnection
+    private var requests: [UUID: (RealmDiscoveryReply) -> Void] = [:]
 
-    /// Strict RFC 4648 (padded) base64; empty string decodes to empty data.
-    static func strictBase64Data(_ text: String) -> Data? {
-        if text.isEmpty { return Data() }
-        var alphabet = Set<Unicode.Scalar>("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".unicodeScalars)
-        let padding: Unicode.Scalar = "="
-        alphabet.insert(padding)
-
-        let scalars = Array(text.unicodeScalars)
-        guard scalars.count % 4 == 0, scalars.allSatisfy({ alphabet.contains($0) }) else {
-            return nil
-        }
-        guard let firstPadding = scalars.firstIndex(of: padding) else {
-            return Data(base64Encoded: text)
-        }
-        let tail = scalars[firstPadding...]
-        guard tail.allSatisfy({ $0 == padding }), tail.count <= 2 else {
-            return nil
-        }
-        return Data(base64Encoded: text)
-    }
-}
-
-private enum AttachmentModuleValidationError: LocalizedError {
-    case invalid(String)
-
-    var errorDescription: String? { message }
-
-    var message: String {
-        switch self {
-        case .invalid(let message): return message
-        }
-    }
-}
-
-extension RealmService {
-    fileprivate static func makeAttachmentPrepareCall(
-        tabId: String,
-        request: [String: Any]
-    ) throws -> RealmServiceAttachmentPrepareCall {
-        guard !tabId.isEmpty else {
-            throw AttachmentModuleValidationError.invalid("The tabId must not be empty.")
-        }
-        guard let attachmentId = request["id"] as? String,
-              (1...128).contains(attachmentId.utf8.count) else {
-            throw AttachmentModuleValidationError.invalid("The request id must be a string of 1...128 bytes.")
-        }
-        guard let filename = request["filename"] as? String,
-              (1...256).contains(filename.utf8.count) else {
-            throw AttachmentModuleValidationError.invalid("The filename must be a string of 1...256 bytes.")
-        }
-        guard let type = strictInt32(request["type"]),
-              AttachmentUploadValidation.validTypeRawValues.contains(type) else {
-            throw AttachmentModuleValidationError.invalid(
-                "The type must be one of image(1), document(2), audio(3), video(4), other(99).")
-        }
-        guard let sizeBytes = strictUInt64(request["sizeBytes"]),
-              sizeBytes <= UInt64(RealmServiceAttachmentIPC.maxBytes) else {
-            throw AttachmentModuleValidationError.invalid(
-                "The sizeBytes must be an integer between 0 and \(RealmServiceAttachmentIPC.maxBytes).")
-        }
-        guard let checksum = request["checksum"] as? String,
-              let normalizedChecksum = normalizedMD5(checksum) else {
-            throw AttachmentModuleValidationError.invalid("The checksum must be a 32 character hex MD5 digest.")
-        }
-        guard request["checksumAlgorithm"] as? String == "md5" else {
-            throw AttachmentModuleValidationError.invalid("The checksumAlgorithm must be md5.")
-        }
-        guard let streamId = request["streamId"] as? String,
-              (1...128).contains(streamId.utf8.count),
-              let resultStreamId = request["resultStreamId"] as? String,
-              (1...128).contains(resultStreamId.utf8.count) else {
-            throw AttachmentModuleValidationError.invalid(
-                "The streamId and resultStreamId must each be a string of 1...128 bytes.")
-        }
-        guard streamId != resultStreamId else {
-            throw AttachmentModuleValidationError.invalid("The streamId and resultStreamId must be different.")
-        }
-        return RealmServiceAttachmentPrepareCall(
-            attachmentId: attachmentId,
-            filename: filename,
-            type: type,
-            streamId: streamId,
-            checksum: normalizedChecksum,
-            checksumAlgorithm: "md5",
-            sizeBytes: sizeBytes,
-            resultStreamId: resultStreamId
-        )
+    init(connection: IPCHelperConnection) {
+        self.connection = connection
     }
 
-    fileprivate static func makeAttachmentChunkCall(
-        request: [String: Any]
-    ) throws -> RealmServiceAttachmentChunkCall {
-        guard let streamId = request["streamId"] as? String,
-              (1...128).contains(streamId.utf8.count) else {
-            throw AttachmentModuleValidationError.invalid("The streamId must be a string of 1...128 bytes.")
-        }
-        guard let sequence = strictUInt64(request["sequence"]), sequence >= 1 else {
-            throw AttachmentModuleValidationError.invalid("The sequence must be an integer >= 1.")
-        }
-        guard let fileData = request["fileData"] as? String,
-              let payload = AttachmentUploadValidation.strictBase64Data(fileData) else {
-            throw AttachmentModuleValidationError.invalid("The fileData must be standard padded base64.")
-        }
-        guard payload.count <= RealmServiceAttachmentIPC.chunkSizeBytes else {
-            throw AttachmentModuleValidationError.invalid(
-                "The decoded chunk must be at most \(RealmServiceAttachmentIPC.chunkSizeBytes) bytes.")
-        }
-        let metadata = try attachmentChunkMetadata(request: request)
-        let attachmentId = request["attachmentId"] as? String ?? ""
-        guard attachmentId.isEmpty || (1...128).contains(attachmentId.utf8.count) else {
-            throw AttachmentModuleValidationError.invalid("The attachmentId must be a string of 1...128 bytes.")
-        }
-        return RealmServiceAttachmentChunkCall(
-            streamId: streamId,
-            attachmentId: attachmentId,
-            sequence: sequence,
-            payload: payload,
-            metadata: metadata
-        )
-    }
-
-    /// Accepts the EOS marker either as a `metadata` array of `{key, value}`
-    /// entries (matching the IPC shape) or as a flattened `eos` field. Only
-    /// the single `eos=true` entry is legal, matching the Host contract.
-    fileprivate static func attachmentChunkMetadata(request: [String: Any]) throws -> [RealmServiceAttachmentMetadata] {
-        if let raw = request["metadata"], !(raw is NSNull) {
-            guard let entries = raw as? [[String: Any]] else {
-                throw AttachmentModuleValidationError.invalid("The metadata must be an array of {key, value} entries.")
+    func request(
+        tabId: String, operation: RealmDiscoveryRequest.Operation, reply: @escaping (RealmDiscoveryReply) -> Void
+    ) {
+        let request = RealmDiscoveryRequest(id: UUID(), operation: operation)
+        do {
+            let data = try JSONEncoder().encode(request)
+            try connection.sendHostEvent(
+                name: RealmDiscoveryRequest.requestEvent,
+                userInfoJSON: String(decoding: data, as: UTF8.self),
+                tabId: tabId
+            )
+            requests[request.id] = reply
+            let timeout = switch operation {
+            case .listTabs: RealmDiscoveryRequest.timeout
+            case .discover: RealmDiscoveryRequest.graphTimeout
             }
-            guard entries.count <= 8 else {
-                throw AttachmentModuleValidationError.invalid("The metadata must have at most 8 entries.")
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
+                let failure = RealmServiceFailure(code: "discovery_timeout", message: "The ACTR discovery request timed out.")
+                self?.requests.removeValue(forKey: request.id)?(
+                    RealmDiscoveryReply(id: request.id, payload: .failure(failure))
+                )
             }
-            return try entries.map { entry in
-                guard let key = entry["key"] as? String, (1...128).contains(key.utf8.count),
-                      let value = entry["value"] as? String, (1...256).contains(value.utf8.count) else {
-                    throw AttachmentModuleValidationError.invalid(
-                        "Each metadata entry needs a key of 1...128 bytes and a value of 1...256 bytes.")
-                }
-                return RealmServiceAttachmentMetadata(key: key, value: value)
-            }
+        } catch {
+            reply(RealmDiscoveryReply(id: request.id, payload: .failure(RealmServiceFailure(error: error))))
         }
-        if let eos = request["eos"], !(eos is NSNull) {
-            let marker: String?
-            if let text = eos as? String {
-                marker = text
-            } else if let flag = eos as? Bool {
-                marker = flag ? "true" : nil
+    }
+
+    func receive(name: String, json: String) -> Bool {
+        guard name == RealmDiscoveryRequest.responseEvent else { return false }
+        if let reply = try? JSONDecoder().decode(RealmDiscoveryReply.self, from: Data(json.utf8)) {
+            if case .progress = reply.payload {
+                requests[reply.id]?(reply)
             } else {
-                marker = nil
+                requests.removeValue(forKey: reply.id)?(reply)
             }
-            guard marker == AttachmentUploadValidation.endOfStreamMetadata.value else {
-                throw AttachmentModuleValidationError.invalid("The eos field must be the string \"true\".")
-            }
-            return [AttachmentUploadValidation.endOfStreamMetadata]
         }
-        return []
-    }
-
-    /// NSNumber that is really a number (booleans bridging into NSNumber are
-    /// rejected) and fits an Int32.
-    fileprivate static func strictInt32(_ value: Any?) -> Int32? {
-        guard let number = value as? NSNumber,
-              CFGetTypeID(number) != CFBooleanGetTypeID(),
-              number.doubleValue >= Double(Int32.min),
-              number.doubleValue <= Double(Int32.max),
-              number.doubleValue.truncatingRemainder(dividingBy: 1) == 0 else {
-            return nil
-        }
-        return number.int32Value
-    }
-
-    /// NSNumber that is really a non-negative integral number.
-    fileprivate static func strictUInt64(_ value: Any?) -> UInt64? {
-        guard let number = value as? NSNumber,
-              CFGetTypeID(number) != CFBooleanGetTypeID(),
-              number.doubleValue >= 0,
-              number.doubleValue <= Double(UInt64.max),
-              number.doubleValue.truncatingRemainder(dividingBy: 1) == 0 else {
-            return nil
-        }
-        return number.uint64Value
-    }
-
-    /// Lowercases and verifies a 32 character hex MD5 digest.
-    fileprivate static func normalizedMD5(_ text: String) -> String? {
-        let normalized = text.lowercased()
-        guard normalized.utf8.count == 32,
-              normalized.utf8.allSatisfy({ byte in
-                  (48...57).contains(byte) || (97...102).contains(byte)
-              }) else {
-            return nil
-        }
-        return normalized
+        return true
     }
 }
 
@@ -464,6 +380,33 @@ class CapabilityPermission: NSObject {
     @objc
     static func moduleName() -> String! {
         return "CapabilityPermission"
+    }
+}
+
+// MARK: - Tab Title Module
+
+/// Runtime tab title update reported by a Guest, analogous to
+/// `document.title`. The shell owns display and persistence; the renderer
+/// forwards the title with its tab id and originating content generation.
+@objc(TabTitle)
+class TabTitle: NSObject {
+    @objc
+    func setTitle(_ title: String, tabId: String, reloadKey: NSNumber) {
+        RendererProcessController.sendTitleChanged(
+            title,
+            tabId: tabId,
+            reloadKey: reloadKey.intValue
+        )
+    }
+
+    @objc
+    static func requiresMainQueueSetup() -> Bool {
+        return false
+    }
+
+    @objc
+    static func moduleName() -> String! {
+        return "TabTitle"
     }
 }
 

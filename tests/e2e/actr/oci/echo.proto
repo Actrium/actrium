@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package echo;
+
+message Payload {
+  bytes data = 1;
+}
+
+service Echo {
+  rpc Ping(Payload) returns (Payload);
+  rpc Proxy(Payload) returns (Payload);
+  rpc Fetch(Payload) returns (Payload);
+  rpc Block(Payload) returns (Payload);
+  rpc Burst(Payload) returns (Payload);
+  rpc Large(Payload) returns (Payload);
+  rpc StreamListen(Payload) returns (Payload);
+  rpc StreamEmit(Payload) returns (Payload);
+  rpc StreamSnapshot(Payload) returns (Payload);
+  rpc StreamClose(Payload) returns (Payload);
+}

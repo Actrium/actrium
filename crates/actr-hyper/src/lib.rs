@@ -70,7 +70,17 @@
 // ═══════════════════════════════════════════════════════════════════════════════
 
 pub mod config;
-#[cfg(all(feature = "wasm-engine", not(target_arch = "wasm32")))]
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(
+        feature = "wasm-engine",
+        all(
+            feature = "oci-engine",
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    )
+))]
 pub mod egress;
 pub mod error;
 
@@ -93,6 +103,8 @@ pub mod verify;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod actr_ref;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod actrium;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod issuer_client;
 #[cfg(not(target_arch = "wasm32"))]
@@ -187,6 +199,8 @@ pub(crate) use error::HyperResult;
 
 // Core protocol types
 pub use actr_protocol::{Acl, ActrId, ActrType, ServiceSpec};
+#[cfg(not(target_arch = "wasm32"))]
+pub use actr_relay_security::ACTOR_CHANNEL_AUTHENTICATION_ENABLED;
 
 // Re-export MediaSample and MediaType from framework (dependency inversion)
 pub use actr_framework::{MediaSample, MediaType};
@@ -204,7 +218,9 @@ pub use actr_platform_traits::{
 // ═══════════════════════════════════════════════════════════════════════════════
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use issuer_client::{IssuerClient, RealmClientKey, RealmKeySigner};
+pub use issuer_client::{
+    ActorKeySigner, FileActorKeySigner, IssuerClient, RealmClientKey, RealmKeySigner,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub mod realm_membership;
 // Conflict-key dispatch scheduling (B2).
@@ -218,6 +234,13 @@ pub use dispatch::{
 pub use storage::{ActorStore, SecureStorageRoot};
 #[cfg(not(target_arch = "wasm32"))]
 pub use verify::{ChainTrust, PublisherCertCache, RegistryTrust, StaticTrust, TrustProvider};
+
+#[cfg(all(
+    feature = "oci-engine",
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub mod oci;
 
 // Observability
 #[cfg(not(target_arch = "wasm32"))]
@@ -246,6 +269,16 @@ pub use wire::{
     AuthConfig, AuthType, DisconnectReason, InboundQueueConfig, ReconnectConfig, SignalingClient,
     SignalingConfig, SignalingEvent, SignalingStats, WebRtcConfig,
 };
+
+/// Process-wide relay runtime instance identifier, generated on first use.
+///
+/// Every relay connection in this process shares it. Actrium Service hosts
+/// pass it as `ServiceConfig::runtime_instance_id` so the session registry can
+/// match the channel's local runtime view.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn process_runtime_instance_id() -> &'static str {
+    wire::relay::runtime_instance_id()
+}
 
 // Mailbox (from actr-runtime-mailbox crate)
 #[cfg(not(target_arch = "wasm32"))]
@@ -426,6 +459,7 @@ struct HyperInner {
     /// Private runtime gate for on-demand membership recovery. Keeping it out
     /// of public `HyperConfig` preserves existing external struct literals.
     membership_controller_enabled: bool,
+    oci_runtime: Option<actr_config::OciRuntimeConfig>,
     /// Locally unique ID generated and persisted on first startup
     instance_id: String,
     /// Optional platform provider for cross-platform abstraction
@@ -549,8 +583,28 @@ fn resolve_linked_dependency_metadata(
 pub enum BinaryKind {
     /// Execute the package binary with the WASM runtime.
     Wasm,
+    /// Execute a verified OCI workload.
+    Oci,
     /// Execute the package binary as a C-ABI dynamic library (`cdylib`).
     DynClib,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// An OCI package verified with a specific Hyper trust policy.
+pub struct VerifiedOciPackage {
+    hyper: Arc<HyperInner>,
+    package: actr_pack::oci::VerifiedOciPackage,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl VerifiedOciPackage {
+    pub fn archive_digest(&self) -> [u8; 32] {
+        self.package.archive_digest()
+    }
+
+    pub fn manifest(&self) -> &RuntimePackageManifest {
+        &self.package.verification().manifest
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -685,6 +739,7 @@ impl Hyper {
             inner: Arc::new(HyperInner {
                 config,
                 membership_controller_enabled: false,
+                oci_runtime: None,
                 instance_id,
                 platform,
                 secure_storage_root,
@@ -714,6 +769,46 @@ impl Hyper {
         package: &WorkloadPackage,
     ) -> HyperResult<VerifiedRuntimePackage> {
         verify_package_for_hyper(&self.inner, package.bytes()).await
+    }
+
+    /// Configure the OCI execution environment for Nodes built from this Hyper.
+    pub fn with_oci_runtime(mut self, config: actr_config::OciRuntimeConfig) -> HyperResult<Self> {
+        Arc::get_mut(&mut self.inner)
+            .ok_or_else(|| HyperError::Config("configure OCI before sharing Hyper".into()))?
+            .oci_runtime = Some(config);
+        Ok(self)
+    }
+
+    /// Verify a complete OCI package using a private file snapshot.
+    pub async fn verify_oci_package(
+        &self,
+        path: impl AsRef<std::path::Path>,
+        limits: actr_pack::oci::OciLimits,
+    ) -> HyperResult<VerifiedOciPackage> {
+        let path = path.as_ref().to_path_buf();
+        let archive = tokio::task::spawn_blocking(move || {
+            actr_pack::oci::OciArchive::snapshot(std::fs::File::open(path)?, limits)
+        })
+        .await
+        .map_err(|error| HyperError::Runtime(format!("OCI package snapshot task failed: {error}")))?
+        .map_err(verify::pack_err_to_hyper)?;
+        let key = self
+            .inner
+            .config
+            .trust_provider
+            .verify_oci_metadata(archive.metadata())
+            .await?;
+        let staging = self.inner.config.data_dir.clone();
+        let package = tokio::task::spawn_blocking(move || archive.verify(&key, Some(&staging)))
+            .await
+            .map_err(|error| {
+                HyperError::Runtime(format!("OCI package validation task failed: {error}"))
+            })?
+            .map_err(verify::pack_err_to_hyper)?;
+        Ok(VerifiedOciPackage {
+            hyper: Arc::clone(&self.inner),
+            package,
+        })
     }
 
     /// Verify a package, select its execution backend, and prepare the workload.
@@ -796,7 +891,11 @@ impl Node {
     /// construction (custom trust chain, injected platform provider, etc.)
     /// and cannot drive the whole flow through
     /// [`Node::from_config_file`].
-    pub fn from_hyper(hyper: Hyper, runtime_config: actr_config::RuntimeConfig) -> Node<Init> {
+    pub fn from_hyper(hyper: Hyper, mut runtime_config: actr_config::RuntimeConfig) -> Node<Init> {
+        // HyperConfig has already resolved defaults and relative paths. Make its
+        // result authoritative everywhere so initial REGISTER, REISSUE and Relay
+        // cannot silently select different Actor keys.
+        runtime_config.storage_root = Some(hyper.inner.config.storage_root.clone());
         Node {
             hyper: hyper.inner,
             attachment: None,
@@ -833,6 +932,22 @@ impl Node {
             .start()
             .await
             .map_err(|e| HyperError::Runtime(format!("failed to start node: {e}")))
+    }
+
+    /// Verify and run a signed OCI archive from the host's runtime configuration.
+    pub async fn run_oci_from_config(
+        config: impl AsRef<std::path::Path>,
+        archive: impl AsRef<std::path::Path>,
+    ) -> HyperResult<ActrRef> {
+        let node = Self::from_config_file(config).await?;
+        let issuer_endpoint = node.runtime_config().issuer_endpoint.clone();
+        node.attach_oci(archive)
+            .await?
+            .register(&issuer_endpoint)
+            .await?
+            .start()
+            .await
+            .map_err(|error| HyperError::Runtime(format!("failed to start OCI Node: {error}")))
     }
 }
 
@@ -976,6 +1091,98 @@ impl Node<Init> {
     /// `Node<Attached>`.
     /// Attach a packaged workload (`wasm` / `dyn lib`) to this node.
     pub async fn attach(self, package: &WorkloadPackage) -> HyperResult<Node<Attached>> {
+        let runtime_config = self
+            .pending_runtime_config
+            .as_ref()
+            .expect("Node<Init> without pending runtime config");
+        let wasi_data_dir = self.hyper.config.wasi_data_dir.resolve(
+            runtime_config.wasi_data_dir.as_deref(),
+            runtime_config.wasi_data_access,
+        );
+        let loaded = load_workload_package_inner(&self.hyper, package, wasi_data_dir).await?;
+        self.finish_package_attach(loaded, package.bytes.clone())
+            .await
+    }
+
+    /// Verify a local OCI package and attach it to this Node.
+    pub async fn attach_oci(
+        self,
+        path: impl AsRef<std::path::Path>,
+    ) -> HyperResult<Node<Attached>> {
+        let config = self.oci_settings()?;
+        let hyper = Hyper {
+            inner: Arc::clone(&self.hyper),
+        };
+        let verified = hyper
+            .verify_oci_package(
+                path,
+                actr_pack::oci::OciLimits {
+                    archive_bytes: config.max_package_bytes,
+                    unpacked_layer_bytes: config.max_unpack_bytes,
+                },
+            )
+            .await?;
+        self.attach_verified_oci(verified).await
+    }
+
+    /// Attach an OCI package already verified with this Hyper instance.
+    pub async fn attach_verified_oci(
+        self,
+        verified: VerifiedOciPackage,
+    ) -> HyperResult<Node<Attached>> {
+        if !Arc::ptr_eq(&self.hyper, &verified.hyper) {
+            return Err(HyperError::Config(
+                "OCI package was verified by a different Hyper".into(),
+            ));
+        }
+        let config = self.oci_settings()?;
+        #[cfg(all(
+            feature = "oci-engine",
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        {
+            let loaded = load_oci_workload(&self.hyper, config, verified.package).await?;
+            self.finish_package_attach(loaded, bytes::Bytes::new())
+                .await
+        }
+        #[cfg(not(all(
+            feature = "oci-engine",
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        {
+            let _ = (&verified.package, config);
+            unreachable!("OCI settings gate unsupported platforms")
+        }
+    }
+
+    fn oci_settings(&self) -> HyperResult<actr_config::OciRuntimeConfig> {
+        if !cfg!(feature = "oci-engine") {
+            return Err(HyperError::Config(
+                "OCI requires the oci-engine feature".into(),
+            ));
+        }
+        if !cfg!(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )) {
+            return Err(HyperError::UnsupportedPlatform(
+                "OCI requires Linux x86_64 or aarch64",
+            ));
+        }
+        self.pending_runtime_config
+            .as_ref()
+            .and_then(|config| config.oci.clone())
+            .or_else(|| self.hyper.oci_runtime.clone())
+            .ok_or_else(|| HyperError::Config("OCI requires [hyper.oci] host configuration".into()))
+    }
+
+    async fn finish_package_attach(
+        self,
+        loaded: LoadedWorkload,
+        package_bytes: bytes::Bytes,
+    ) -> HyperResult<Node<Attached>> {
         let mut runtime_config = self
             .pending_runtime_config
             .expect("Node<Init> without pending runtime config");
@@ -983,11 +1190,6 @@ impl Node<Init> {
         #[cfg(feature = "test-utils")]
         let test_faults = self.pending_test_faults;
         let hyper_inner = self.hyper;
-        let wasi_data_dir = hyper_inner.config.wasi_data_dir.resolve(
-            runtime_config.wasi_data_dir.as_deref(),
-            runtime_config.wasi_data_access,
-        );
-        let loaded = load_workload_package_inner(&hyper_inner, package, wasi_data_dir).await?;
         if matches!(&loaded.verified.manifest, RuntimePackageManifest::V2(_)) {
             let actor_type = loaded.verified.manifest.actor_type();
             runtime_config.package.name.clone_from(&actor_type.name);
@@ -1027,7 +1229,7 @@ impl Node<Init> {
                 node: node_inner,
                 verified: Some(loaded.verified),
                 v2_service_spec: loaded.v2_service_spec,
-                package_bytes: package.bytes.clone(),
+                package_bytes,
             }),
             pending_runtime_config: None,
             pending_linked_manifest: None,
@@ -1179,6 +1381,14 @@ impl FrontEventRouter {
             .service
             .lock()
             .expect("Front Service event lock poisoned") = service;
+    }
+
+    pub(crate) fn admits(
+        &self,
+        envelope: &actr_protocol::RpcEnvelope,
+        caller: Option<&actr_protocol::ActrId>,
+    ) -> bool {
+        self.accept(envelope, caller).is_some()
     }
 
     fn accept(
@@ -1345,6 +1555,21 @@ impl Node<Attached> {
         Ok(self)
     }
 
+    /// Set the stable creation-intent namespace used to derive the independent
+    /// Actor key. Required for fixed Actrium Front instances so two Tabs never
+    /// share an Actor private key. Service instances may leave it unset.
+    pub fn with_actor_key_namespace(mut self, namespace: impl Into<String>) -> HyperResult<Self> {
+        let node = &mut self.attachment.as_mut().expect("attached node").node;
+        let namespace = namespace.into();
+        if namespace.is_empty() {
+            return Err(HyperError::Config(
+                "Actor key namespace must not be empty".into(),
+            ));
+        }
+        node.actor_key_namespace = Some(namespace);
+        Ok(self)
+    }
+
     /// Add a host-side observer to an already attached node.
     ///
     /// Package-backed nodes keep their guest hook observer installed; this
@@ -1367,6 +1592,34 @@ impl Node<Attached> {
         self
     }
 
+    /// Install current-policy authorization for inbound delivery.
+    ///
+    /// Requests and tells run after ACL and before dedup, responses run before
+    /// caller completion, and stream chunks run immediately before callback
+    /// delivery. Exact session protocol methods belong to [`Self::with_session_registry`].
+    pub fn with_incoming_guard(mut self, guard: Arc<dyn crate::lifecycle::IncomingGuard>) -> Self {
+        self.attachment
+            .as_mut()
+            .expect("Node<Attached> without attachment")
+            .node
+            .set_incoming_guard(Some(guard));
+        self
+    }
+
+    /// Install the exclusive handler for protocol-defined session methods.
+    /// Without it, exact session routes fail closed instead of entering the workload.
+    pub fn with_session_registry(
+        mut self,
+        registry: Arc<dyn crate::lifecycle::SessionRegistry>,
+    ) -> Self {
+        self.attachment
+            .as_mut()
+            .expect("Node<Attached> without attachment")
+            .node
+            .session_registry = Some(registry);
+        self
+    }
+
     /// Register with Issuer, obtain an AId credential, and inject it into this
     /// attached node. Consumes `Node<Attached>` and returns `Node<Registered>`.
     ///
@@ -1380,7 +1633,17 @@ impl Node<Attached> {
     /// identity. No Publisher private key is involved.
     pub async fn register(self, issuer_endpoint: &str) -> HyperResult<Node<Registered>> {
         let service_spec = self.derived_service_spec()?;
-        self.register_with_inner(issuer_endpoint, service_spec)
+        self.register_with_inner(issuer_endpoint, service_spec, false)
+            .await
+    }
+
+    /// Register a package-backed Service declared by the Open Realm's Profile.
+    pub async fn register_open_service(
+        self,
+        issuer_endpoint: &str,
+    ) -> HyperResult<Node<Registered>> {
+        let service_spec = self.derived_service_spec()?;
+        self.register_with_inner(issuer_endpoint, service_spec, true)
             .await
     }
 
@@ -1438,6 +1701,17 @@ impl Node<Attached> {
             .as_ref()
             .expect("Node<Attached> without attachment");
         let config = &attachment.node.config;
+        let actor_type = attachment
+            .verified
+            .as_ref()
+            .map(|verified| verified.manifest.actor_type())
+            .unwrap_or_else(|| config.actr_type().clone());
+        let signer = crate::issuer_client::actor_signer_for_scoped(
+            &self.hyper.config.storage_root,
+            &config.realm,
+            &actor_type,
+            attachment.node.actor_key_namespace.as_deref(),
+        )?;
         Ok(match attachment.verified.as_ref() {
             Some(verified) => RegistrationContext::Package {
                 request: build_package_register_request(
@@ -1445,10 +1719,13 @@ impl Node<Attached> {
                     &config.realm,
                     service_spec,
                     config.acl.clone(),
-                ),
+                    signer.as_ref(),
+                )?,
+                signer,
             },
             None => RegistrationContext::Linked {
-                request: build_linked_register_request(config, service_spec),
+                request: build_linked_register_request(config, service_spec, signer.as_ref())?,
+                signer,
             },
         })
     }
@@ -1493,7 +1770,7 @@ impl Node<Attached> {
                 "v2 ServiceSpec must come from the signed package contract".into(),
             ));
         }
-        self.register_with_inner(issuer_endpoint, service_spec)
+        self.register_with_inner(issuer_endpoint, service_spec, false)
             .await
     }
 
@@ -1501,8 +1778,18 @@ impl Node<Attached> {
         self,
         issuer_endpoint: &str,
         service_spec: Option<ServiceSpec>,
+        open_service: bool,
     ) -> HyperResult<Node<Registered>> {
-        let context = self.registration_context(service_spec.clone())?;
+        use crate::lifecycle::credential_manager::RegistrationContext;
+        let mut context = self.registration_context(service_spec.clone())?;
+        if open_service {
+            let RegistrationContext::Package { request, .. } = &mut context else {
+                return Err(HyperError::InvalidManifest(
+                    "Open Service requires a signed package".into(),
+                ));
+            };
+            request.auth_mode = Some(RegisterAuthMode::OpenService as i32);
+        }
         let attachment = self
             .attachment
             .as_ref()
@@ -1518,6 +1805,8 @@ impl Node<Attached> {
                     service_spec,
                     acl: config.acl.clone(),
                     client_key: attachment.node.resolved_realm_client_key()?,
+                    actor_key_namespace: attachment.node.actor_key_namespace.clone(),
+                    open_service,
                 },
             )
             .await?
@@ -1527,6 +1816,7 @@ impl Node<Attached> {
                 issuer_endpoint,
                 service_spec,
                 attachment.node.resolved_realm_client_key()?,
+                attachment.node.actor_key_namespace.as_deref(),
             )
             .await?
         };
@@ -1578,6 +1868,127 @@ impl Node<Attached> {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Node<Registered> {
+    /// Enforce the verified Front package's route grants on an ordinary
+    /// Service. This does not install an Attach registry or lease.
+    pub fn with_ordinary_service_authorization(
+        self,
+        metadata: crate::actrium::FrontSessionMetadata,
+    ) -> Self {
+        let attachment = self
+            .attachment
+            .as_ref()
+            .expect("Node<Registered> without attachment");
+        let guard = crate::actrium::ordinary::OrdinaryServiceGuard::new(
+            metadata,
+            attachment.node.peer_types.clone(),
+        );
+        self.with_incoming_guard(Arc::new(guard))
+    }
+
+    /// Install or replace the inbound delivery guard before startup.
+    pub fn with_incoming_guard(mut self, guard: Arc<dyn crate::lifecycle::IncomingGuard>) -> Self {
+        self.attachment
+            .as_mut()
+            .expect("Node<Registered> without attachment")
+            .node
+            .set_incoming_guard(Some(guard));
+        self
+    }
+
+    /// Install or replace the exclusive session protocol dispatcher before startup.
+    pub fn with_session_registry(
+        mut self,
+        registry: Arc<dyn crate::lifecycle::SessionRegistry>,
+    ) -> Self {
+        self.attachment
+            .as_mut()
+            .expect("Node<Registered> without attachment")
+            .node
+            .session_registry = Some(registry);
+        self
+    }
+
+    /// Actor identity assigned by the Issuer at registration.
+    pub fn actor_id(&self) -> actr_protocol::ActrId {
+        self.attachment
+            .as_ref()
+            .expect("Node<Registered> without attachment")
+            .node
+            .preregistered_credential
+            .as_ref()
+            .expect("a registered node holds its issued credential")
+            .actr_id
+            .clone()
+    }
+
+    /// Load the same long-term Actor key used for registration and channel
+    /// authentication. This is a trusted-host bridge for Actrium setup; the key
+    /// must never cross into Guest or foreign-language workload code.
+    #[doc(hidden)]
+    pub fn actrium_actor_signing_key(&self) -> HyperResult<ed25519_dalek::SigningKey> {
+        let attachment = self
+            .attachment
+            .as_ref()
+            .expect("Node<Registered> without attachment");
+        let config = &attachment.node.config;
+        let actor_type = attachment
+            .verified
+            .as_ref()
+            .map(|verified| verified.manifest.actor_type())
+            .unwrap_or_else(|| config.actr_type().clone());
+        let signer = crate::issuer_client::actor_signer_for_scoped(
+            &self.hyper.config.storage_root,
+            &config.realm,
+            &actor_type,
+            attachment.node.actor_key_namespace.as_deref(),
+        )?;
+        Ok(ed25519_dalek::SigningKey::from_bytes(
+            &signer.signing_key_bytes(),
+        ))
+    }
+
+    /// Install the complete Actrium P2P session protocol on this node: the
+    /// registry owns the exact `actrium.session.v1` system routes, the guard
+    /// authorizes inbound business requests/tells/streams and signs responses,
+    /// and the same shared state enables outbound Attach and response-proof
+    /// verification. Session traffic requires the verified Actor channel.
+    pub fn with_actrium_service(self, service: actrium_runtime::InMemorySessionService) -> Self {
+        self.with_actrium_service_and_events(service, None)
+    }
+
+    /// Install Actrium on a host-rendered Front and admit only the event routes
+    /// accepted by its authenticated Service event router.
+    #[doc(hidden)]
+    pub fn with_actrium_front(
+        self,
+        service: actrium_runtime::InMemorySessionService,
+        events: FrontEventRouter,
+    ) -> Self {
+        self.with_actrium_service_and_events(service, Some(events))
+    }
+
+    fn with_actrium_service_and_events(
+        mut self,
+        service: actrium_runtime::InMemorySessionService,
+        events: Option<FrontEventRouter>,
+    ) -> Self {
+        let shared = Arc::new(crate::actrium::service::Shared::default());
+        let (registry, guard) =
+            crate::actrium::ActriumServiceRegistry::new(service, shared.clone());
+        let guard = match events {
+            Some(events) => guard.with_front_events(events),
+            None => guard,
+        };
+        let node = &mut self
+            .attachment
+            .as_mut()
+            .expect("Node<Registered> without attachment")
+            .node;
+        node.actrium_peer = Some(shared);
+        self.with_session_registry(Arc::new(registry))
+            .with_incoming_guard(Arc::new(guard))
+    }
+
     /// Start the attached, registered node and return the live [`ActrRef`].
     pub async fn start(self) -> actr_protocol::ActorResult<crate::actr_ref::ActrRef> {
         let Attachment { node, .. } = self
@@ -1667,6 +2078,8 @@ impl Hyper {
                 service_spec,
                 acl,
                 client_key,
+                actor_key_namespace: None,
+                open_service: false,
             },
         )
         .await
@@ -1745,6 +2158,57 @@ async fn verify_package_for_hyper(
 /// Free-function counterpart of [`Hyper::load_workload_package`] —
 /// shared by both [`Hyper::attach`] and `Node<Init>::attach` without
 /// needing a `Hyper` handle to own the call.
+#[cfg(all(
+    feature = "oci-engine",
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+async fn load_oci_workload(
+    inner: &HyperInner,
+    config: actr_config::OciRuntimeConfig,
+    verified: actr_pack::oci::VerifiedOciPackage,
+) -> HyperResult<LoadedWorkload> {
+    let verified = Arc::new(verified);
+    let manifest = verified.manifest();
+    let host_platform = if cfg!(target_arch = "aarch64") {
+        actr_pack::oci::OCI_ARM64_PLATFORM
+    } else {
+        actr_pack::oci::OCI_AMD64_PLATFORM
+    };
+    if !manifest
+        .workload
+        .oci
+        .as_ref()
+        .is_some_and(|oci| oci.platform == host_platform)
+    {
+        return Err(HyperError::InvalidManifest(format!(
+            "OCI workload platform must match the native host ({host_platform})"
+        )));
+    }
+    let lock = package_runtime::read_v2_lock_with(manifest, |path| {
+        verified
+            .read_metadata(path)
+            .map_err(verify::pack_err_to_hyper)
+    })?;
+    let (v2_service_spec, routes) = service_spec::calculate_oci_service_spec(&verified)?;
+    let workload = oci::OciWorkload::prepare(
+        Arc::new(config),
+        Arc::clone(&verified),
+        lock.as_ref(),
+        routes,
+        inner.config.egress_policy.clone(),
+    )
+    .await
+    .map_err(|error| HyperError::Runtime(error.to_string()))?;
+    Ok(LoadedWorkload {
+        verified: verified.verification().clone(),
+        binary_kind: BinaryKind::Oci,
+        workload: crate::workload::Workload::Oci(workload),
+        packaged_lock: lock,
+        v2_service_spec,
+    })
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn load_workload_package_inner(
     inner: &HyperInner,
@@ -1776,6 +2240,11 @@ pub(crate) async fn load_workload_package_inner(
                     load_wasm_workload_inner(inner, bytes, manifest).await?
                 }
                 BinaryKind::DynClib => load_dynclib_workload_inner(inner, bytes, manifest)?,
+                BinaryKind::Oci => {
+                    return Err(HyperError::InvalidManifest(
+                        "OCI requires a v2 file-backed package".into(),
+                    ));
+                }
             };
             (binary_kind, workload, packaged_lock, None)
         }
@@ -2045,6 +2514,8 @@ struct CredentialBootstrapRequest<'a> {
     service_spec: Option<ServiceSpec>,
     acl: Option<Acl>,
     client_key: Option<RealmClientKey>,
+    actor_key_namespace: Option<String>,
+    open_service: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2059,6 +2530,8 @@ async fn bootstrap_credential_inner(
         service_spec,
         acl,
         client_key,
+        actor_key_namespace,
+        open_service,
     } = request;
     let manifest = &verified.manifest;
     let actr_type = manifest.actor_type().to_program_identity();
@@ -2088,7 +2561,18 @@ async fn bootstrap_credential_inner(
         "registering with Issuer using publisher manifest"
     );
 
-    let req = build_package_register_request(verified, realm, service_spec, acl);
+    let actor_type = manifest.actor_type();
+    let signer = crate::issuer_client::actor_signer_for_scoped(
+        &inner.config.storage_root,
+        realm,
+        &actor_type,
+        actor_key_namespace.as_deref(),
+    )?;
+    let mut req =
+        build_package_register_request(verified, realm, service_spec, acl, signer.as_ref())?;
+    if open_service {
+        req.auth_mode = Some(RegisterAuthMode::OpenService as i32);
+    }
     let response = issuer.register_with_manifest(req).await?;
 
     // 3. Process Issuer response
@@ -2167,13 +2651,24 @@ async fn bootstrap_linked_credential_inner(
     issuer_endpoint: &str,
     service_spec: Option<ServiceSpec>,
     client_key: Option<RealmClientKey>,
+    actor_key_namespace: Option<&str>,
 ) -> HyperResult<register_response::RegisterOk> {
     let mut issuer = IssuerClient::new(issuer_endpoint);
     if let Some(key) = client_key {
         issuer = issuer.with_client_key(key);
     }
 
-    let req = build_linked_register_request(config, service_spec);
+    let storage_root = config
+        .storage_root
+        .clone()
+        .unwrap_or_else(|| config.config_dir.join("storage"));
+    let signer = crate::issuer_client::actor_signer_for_scoped(
+        &storage_root,
+        &config.realm,
+        config.actr_type(),
+        actor_key_namespace,
+    )?;
+    let req = build_linked_register_request(config, service_spec, signer.as_ref())?;
     let response = issuer.register_linked(req).await?;
     match response.result {
         Some(register_response::Result::Success(ok)) => Ok(ok),
@@ -2195,8 +2690,9 @@ fn build_package_register_request(
     realm: &str,
     service_spec: Option<ServiceSpec>,
     acl: Option<Acl>,
-) -> RegisterRequest {
-    RegisterRequest {
+    signer: &dyn crate::issuer_client::ActorKeySigner,
+) -> HyperResult<RegisterRequest> {
+    let request = RegisterRequest {
         actr_type: verified.manifest.actor_type(),
         realm: realm.to_string(),
         service_spec,
@@ -2211,15 +2707,22 @@ fn build_package_register_request(
         },
         auth_mode: Some(RegisterAuthMode::Package as i32),
         signing_public_key: Some(verified.signing_public_key.to_vec().into()),
-    }
+        ..Default::default()
+    };
+    crate::issuer_client::sign_actor_request(
+        request,
+        signer,
+        actr_protocol::actor_key_proof::ActorKeyProofOperation::Register,
+    )
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn build_linked_register_request(
     config: &actr_config::RuntimeConfig,
     service_spec: Option<ServiceSpec>,
-) -> RegisterRequest {
-    RegisterRequest {
+    signer: &dyn crate::issuer_client::ActorKeySigner,
+) -> HyperResult<RegisterRequest> {
+    let request = RegisterRequest {
         actr_type: config.actr_type().clone(),
         realm: config.realm.clone(),
         service_spec,
@@ -2228,7 +2731,12 @@ fn build_linked_register_request(
         ws_address: None,
         auth_mode: Some(RegisterAuthMode::Linked as i32),
         ..Default::default()
-    }
+    };
+    crate::issuer_client::sign_actor_request(
+        request,
+        signer,
+        actr_protocol::actor_key_proof::ActorKeyProofOperation::Register,
+    )
 }
 
 // ─── Helper functions (native-only) ──────────────────────────────────────────
@@ -2566,6 +3074,103 @@ async fn load_or_create_instance_uid_local(data_dir: &std::path::Path) -> HyperR
 #[cfg(all(not(target_arch = "wasm32"), test))]
 #[path = "lib_tests.rs"]
 mod tests;
+
+#[cfg(all(not(target_arch = "wasm32"), test))]
+mod storage_root_resolution_tests {
+    use super::*;
+
+    struct StorageTestWorkload;
+
+    #[async_trait::async_trait]
+    impl crate::workload::LinkedWorkloadHandle for StorageTestWorkload {}
+
+    #[tokio::test]
+    async fn from_hyper_makes_resolved_storage_root_authoritative() {
+        for use_custom_root in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let data_dir = root.path().join("hyper-data");
+            let config_dir = root.path().join("config");
+            let signing_key = ed25519_dalek::SigningKey::from_bytes(&[19; 32]);
+            let trust = Arc::new(
+                crate::verify::StaticTrust::new(signing_key.verifying_key().to_bytes()).unwrap(),
+            );
+            let mut hyper_config = HyperConfig::new(&data_dir, trust);
+            if use_custom_root {
+                hyper_config = hyper_config.with_storage_root(data_dir.join("resolved-storage"));
+            }
+            let expected = hyper_config.storage_root.clone();
+            let hyper = Hyper::new(hyper_config).await.unwrap();
+            let raw: actr_config::RuntimeRawConfig = toml::from_str(
+                r#"
+[signaling]
+url = "ws://localhost:8081/signaling/ws"
+[issuer_endpoint]
+url = "http://localhost:8081/issuer"
+[deployment]
+realm = "test7@example.com"
+"#,
+            )
+            .unwrap();
+            let package = actr_config::PackageInfo {
+                name: "storage-test".into(),
+                actr_type: ActrType {
+                    publisher: "example.com".into(),
+                    name: "storage-test".into(),
+                    version: "1.0.0".into(),
+                },
+                description: None,
+                authors: Vec::new(),
+                license: None,
+            };
+            let mut runtime = actr_config::ConfigParser::parse_runtime(
+                raw,
+                config_dir.join("actr.toml"),
+                package,
+            )
+            .unwrap();
+            if use_custom_root {
+                runtime.storage_root = Some(config_dir.join("wrong-storage"));
+            }
+            assert_ne!(runtime.storage_root.as_deref(), Some(expected.as_path()));
+            let node = Node::from_hyper(hyper, runtime);
+            assert_eq!(
+                node.runtime_config().storage_root.as_deref(),
+                Some(expected.as_path())
+            );
+
+            let node = node
+                .link_handle(Arc::new(StorageTestWorkload))
+                .await
+                .unwrap();
+            let recovery = node.registration_context(None).unwrap();
+            let config = &node.attachment.as_ref().unwrap().node.config;
+            let initial_signer = crate::issuer_client::actor_signer_for_scoped(
+                config.storage_root.as_deref().unwrap(),
+                &config.realm,
+                config.actr_type(),
+                None,
+            )
+            .unwrap();
+            let initial =
+                build_linked_register_request(config, None, initial_signer.as_ref()).unwrap();
+            let crate::lifecycle::credential_manager::RegistrationContext::Linked {
+                request: recovery,
+                ..
+            } = recovery
+            else {
+                panic!("linked node recovered a package registration context");
+            };
+            assert_eq!(initial, recovery);
+            assert!(expected.join("actor-keys").is_dir());
+            let divergent_root = if use_custom_root {
+                config_dir.join("wrong-storage")
+            } else {
+                config_dir.join("storage")
+            };
+            assert!(!divergent_root.join("actor-keys").exists());
+        }
+    }
+}
 
 // The connection-governance suites exercise private production seams (for
 // example, physical-session retirement) and therefore run as in-crate tests.

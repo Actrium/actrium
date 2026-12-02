@@ -394,7 +394,7 @@ mod tests {
     }
 
     fn write_keychain(path: &Path, publisher: Option<&str>) -> SigningKey {
-        let signing_key = SigningKey::generate(&mut rand::rngs::OsRng);
+        let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut rand::rngs::OsRng));
         let json = match publisher {
             Some(publisher) => serde_json::json!({
                 "private_key": B64.encode(signing_key.to_bytes()),
