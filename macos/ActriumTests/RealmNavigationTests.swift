@@ -196,21 +196,25 @@ final class RealmNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testMovingPendingLocalInstanceRestartsRecoveryInTheDestination() async throws {
-        let fixture = try await makeLocalInstanceFixture()
-        let sourceGate = NavigationGate()
-        let destinationGate = NavigationGate()
-        defer {
-            sourceGate.release()
-            destinationGate.release()
+    func testPreopenedDestinationRecoversNewInstanceAndRecordsTheOpenOnce() async throws {
+        let store = MockActrServiceInstanceStore(storeURL: realmTrustDirectory.appendingPathComponent("transfer-instances.json"))
+        var destinationVisits: [URL] = []
+        let destination = MockActrServiceInstanceStore.$sharedOverrideForTesting.withValue(store) {
+            BrowserViewModel(
+                appRepository: AppRepository(database: DatabaseManager(path: ":memory:")),
+                historyVisitRecorder: { tab in
+                    if let url = tab.url { destinationVisits.append(url) }
+                },
+                saveBrowserSession: { _, _ in }
+            )
         }
+        let fixture = try await makeLocalInstanceFixture(instanceStore: store)
+        let sourceGate = NavigationGate()
+        defer { sourceGate.release() }
+        var sourceVisits: [Tab] = []
         let source = BrowserViewModel(
             serviceInstanceStore: GatedInstanceStore(store: fixture.store) { await sourceGate.wait() },
-            saveBrowserSession: { _, _ in }
-        )
-        let destination = BrowserViewModel(
-            appRepository: AppRepository(database: DatabaseManager(path: ":memory:")),
-            serviceInstanceStore: GatedInstanceStore(store: fixture.store) { await destinationGate.wait() },
+            historyVisitRecorder: { sourceVisits.append($0) },
             saveBrowserSession: { _, _ in }
         )
 
@@ -226,10 +230,9 @@ final class RealmNavigationTests: XCTestCase {
                 ))
                 let movedId = try XCTUnwrap(destination.currentTabId)
                 XCTAssertNotEqual(movedId, previousSelection)
-                XCTAssertFalse(source.tabs.contains { $0.id == sourceId })
                 destination.switchToTab(id: previousSelection)
-                try await waitUntil { destinationGate.waiting }
-                destinationGate.release()
+                XCTAssertTrue(destinationVisits.isEmpty)
+                sourceGate.release()
 
                 try await waitUntil {
                     destination.tabs.first { $0.id == movedId }?.unifiedScript == fixture.script
@@ -237,12 +240,14 @@ final class RealmNavigationTests: XCTestCase {
                 XCTAssertEqual(destination.tabs.first { $0.id == movedId }?.url, fixture.address)
                 XCTAssertEqual(destination.currentTabId, previousSelection)
                 XCTAssertTrue(source.tabs.isEmpty)
+                XCTAssertTrue(sourceVisits.isEmpty)
+                XCTAssertEqual(destinationVisits, [fixture.address])
             }
         }
     }
 
     @MainActor
-    private func makeLocalInstanceFixture() async throws -> (
+    private func makeLocalInstanceFixture(instanceStore: MockActrServiceInstanceStore? = nil) async throws -> (
         address: URL, script: String, cache: URL, trust: URL, store: MockActrServiceInstanceStore
     ) {
         let directory = realmTrustDirectory.appendingPathComponent("recover-local", isDirectory: true)
@@ -252,7 +257,7 @@ final class RealmNavigationTests: XCTestCase {
         let cache = directory.appendingPathComponent("cache")
         try JSONSerialization.data(withJSONObject: [["public_key": fixture.publicKey.base64EncodedString()]])
             .write(to: directory.appendingPathComponent("trusted-keys.json"))
-        let store = MockActrServiceInstanceStore(storeURL: directory.appendingPathComponent("instances.json"))
+        let store = instanceStore ?? MockActrServiceInstanceStore(storeURL: directory.appendingPathComponent("instances.json"))
         let instance = try await store.serviceCreate(
             packagePath: fixture.archive.path, packageDigest: packageDigest,
             displayName: "Recovered", idempotencyKey: UUID().uuidString

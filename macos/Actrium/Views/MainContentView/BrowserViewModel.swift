@@ -241,7 +241,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             try await RealmJoinService.hasConfirmedMembership($0, preferences: realmPreferences)
         }
         self.downloadArchive = downloadArchive ?? { try await ActrPackageDownloadService.download(from: $0) }
-        self.serviceInstanceStore = serviceInstanceStore ?? MockActrServiceInstanceStore()
+        self.serviceInstanceStore = serviceInstanceStore ?? MockActrServiceInstanceStore.shared
         self.saveBrowserSession = saveBrowserSession
         if let appRepository { self.appRepository = appRepository }
         // Initialize slot positions first
@@ -563,7 +563,9 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     }
 
     /// Insert a tab received from another window (cross-window drag)
-    func insertTabFromCrossWindow(_ tab: Tab, at index: Int, groupId: UUID?, select: Bool = true) {
+    func insertTabFromCrossWindow(
+        _ tab: Tab, at index: Int, groupId: UUID?, select: Bool = true, recordLocalInstanceVisit: Bool = false
+    ) {
         var newTab = tab
         newTab.groupId = groupId
         var localRecoveryAddress: URL?
@@ -596,7 +598,10 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
         logger.notice(" Insert across Window Tab: \(newTab.title) To Location \(targetIndex), Group: \(groupId?.uuidString ?? "None")")
         if let localRecoveryAddress {
-            restoreInstanceTab(address: localRecoveryAddress, title: newTab.title, tabIndex: targetIndex)
+            restoreInstanceTab(
+                address: localRecoveryAddress, title: newTab.title, tabIndex: targetIndex,
+                recordRealmVisit: recordLocalInstanceVisit
+            )
         } else {
             persistBrowserPageSession()
         }
@@ -3761,7 +3766,11 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     }
 }
 extension BrowserViewModel: TabWindowTransferOwner {
-    func insertTabFromCrossWindow(_ tab: Tab, at index: Int, groupId: UUID?) {
-        insertTabFromCrossWindow(tab, at: index, groupId: groupId, select: true)
+    func hasPendingLocalInstanceVisit(for id: UUID) -> Bool {
+        realmRefreshes[id]?.localInstance?.recordVisit == true
+    }
+
+    func insertTabFromCrossWindow(_ tab: Tab, at index: Int, groupId: UUID?, recordLocalInstanceVisit: Bool) {
+        insertTabFromCrossWindow(tab, at: index, groupId: groupId, select: true, recordLocalInstanceVisit: recordLocalInstanceVisit)
     }
 }
