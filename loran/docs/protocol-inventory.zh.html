@@ -88,7 +88,6 @@ tr[data-entry]:hover{background:#f7fbf4}tr[data-entry]:target{background:#e9f5dd
 .scheme{color:#305843;background:#edf5e9;border:1px solid #d3e1d0;border-radius:4px;display:inline-block;padding:1px 5px;font-size:12px}
 .state{display:inline-block;border-radius:4px;font-size:10.5px;font-weight:650;padding:2px 6px;margin-top:5px;vertical-align:top;border:1px solid transparent}
 .state.ok{background:#e7f3e8;color:#2a5740;border-color:#c9ddce}
-.state.needs-adjustment{background:#fff1db;color:#744918;border-color:#e8c894}
 .doc{display:block;width:fit-content;max-width:100%;font-size:12px;margin:0 0 4px;text-decoration:underline;text-decoration-color:#94b6a1}
 a.ext:after{content:" ↗";font-size:.85em}.doc:hover{text-decoration-color:currentColor}
 .empty{padding:22px;text-align:center;color:var(--muted)}
@@ -139,7 +138,7 @@ td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;c
         <thead><tr><th scope="col">项目</th><th scope="col">待补内容</th><th scope="col">相关工具与文档</th></tr></thead>
         <tbody>
           <tr id="issuer-protocol" data-entry data-new="1">
-            <th scope="row"><a class="rowname" href="#issuer-protocol">Actr Issuer</a><span class="state needs-adjustment">协议标识待新增</span></th>
+            <th scope="row"><a class="rowname" href="#issuer-protocol">Actr Issuer 协议</a></th>
             <td class="plan" data-label="待补内容">
               <p><strong>协议文档</strong>按现有 Issuer 实现补充注册、续期、重签及其鉴权与重试规则。</p>
               <p><strong>服务发现</strong>在 <code>/.well-known/actr</code> 的 <code>rel=identity</code> 条目中新增 <code>protocol</code> 字段，公布 <code>actr-issuer/1</code>。</p>
