@@ -1,4 +1,7 @@
 namespace actrium_core {
+    [Throws=GuestLocalStorageError]
+    boolean has_legacy_guest_storage(string path);
+
     /// Parse and validate an actr-package/2 TOML manifest.
     [Throws=CoreError]
     ActrPackageManifestInfo parse_actr_package_manifest(string source);

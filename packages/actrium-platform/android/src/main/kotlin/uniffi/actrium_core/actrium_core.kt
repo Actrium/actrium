@@ -1280,6 +1280,8 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is
 // rather `InterfaceTooLargeException`, caused by too many methods
@@ -1642,6 +1644,8 @@ fun uniffi_actrium_core_checksum_func_evaluate_contract(
 fun uniffi_actrium_core_checksum_func_extract_app_id_from_url(
 ): Short
 fun uniffi_actrium_core_checksum_func_generate_installation_id(
+): Short
+fun uniffi_actrium_core_checksum_func_has_legacy_guest_storage(
 ): Short
 fun uniffi_actrium_core_checksum_func_is_asset_path(
 ): Short
@@ -2286,6 +2290,8 @@ fun uniffi_actrium_core_fn_func_extract_app_id_from_url(`url`: RustBuffer.ByValu
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_func_generate_installation_id(uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
+fun uniffi_actrium_core_fn_func_has_legacy_guest_storage(`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): Byte
 fun uniffi_actrium_core_fn_func_is_asset_path(`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Byte
 fun uniffi_actrium_core_fn_func_normalize_browser_storage_sync_ack_batch_json(`ackJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
@@ -3126,6 +3132,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actrium_core_checksum_func_generate_installation_id() != 33456.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_actrium_core_checksum_func_has_legacy_guest_storage() != 44618.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actrium_core_checksum_func_is_asset_path() != 48112.toShort()) {
@@ -10784,6 +10793,16 @@ public object FfiConverterSequenceTypeRuntimeTabInfo: FfiConverterRustBuffer<Lis
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_generate_installation_id(
         _status)
+}
+    )
+    }
+
+
+    @Throws(GuestLocalStorageException::class) fun `hasLegacyGuestStorage`(`path`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCallWithError(GuestLocalStorageException) { _status ->
+    UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_has_legacy_guest_storage(
+        FfiConverterString.lower(`path`),_status)
 }
     )
     }

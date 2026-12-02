@@ -4,6 +4,7 @@ import importlib.util
 import re
 import sqlite3
 import subprocess
+import sys
 import tempfile
 from textwrap import dedent
 from pathlib import Path
@@ -402,6 +403,18 @@ def test_macos_release_checks_signed_delivery_and_supports_a_signed_dry_run() ->
     assert "codesign --verify --deep --strict" in verifier
     assert "xcrun stapler validate" in verifier
     assert '"com.apple.application-identifier"' in verifier
+
+
+def test_snapshot_notes_describe_the_published_signing_status() -> None:
+    result = subprocess.run(
+        [sys.executable, str(ROOT / ".github/scripts/macos_snapshot_notes.py"), "abc123"],
+        input='{"body":"Existing notes"}',
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "Existing notes" in result.stdout
+    assert "Developer ID signed and notarized." in result.stdout
 
 
 def test_release_train_verifies_ci_gate_triggered() -> None:
@@ -1129,6 +1142,7 @@ if __name__ == "__main__":
     test_pr_gate_swift_uses_macos_only_xcframework()
     test_release_train_has_valid_publish_steps()
     test_macos_release_checks_signed_delivery_and_supports_a_signed_dry_run()
+    test_snapshot_notes_describe_the_published_signing_status()
     test_release_train_verifies_ci_gate_triggered()
     test_only_release_prepare_can_write_pull_requests()
     test_pull_request_permission_scanner_handles_supported_syntax()

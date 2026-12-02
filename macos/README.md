@@ -14,26 +14,27 @@ From the repository root, compile an unsigned debug build for verification:
 npm run verify:macos
 ```
 
-For an interactive build that uses Realm credentials, keep a fixed signing
-identity across rebuilds:
+For an interactive build, use a fixed signing identity and a macOS Host
+provisioning profile for `io.actrium.actro` that authorizes the signing
+certificate. Keep the same provisioned application identifier across rebuilds
+so the Host can read the database key from its private Keychain group.
 
 ```sh
-IDENTITY_NAME="Apple Development: Your Name (TEAMID)" npm run build:macos
+IDENTITY_NAME="Apple Development: Your Name (TEAMID)" \
+APP_PROVISIONING_PROFILE=/absolute/path/to/Actrium.provisionprofile \
+  npm run build:macos
 ```
 
-The local build and DMG packager both use `scripts/sign-app.sh`: nested
-libraries and frameworks, the renderer helper, then the main app. Both process
-entitlement files are preserved, and signing must pass
-`codesign --verify --deep --strict`. `KEYCHAIN_PATH` can select the keychain
-containing the signing identity. Local builds disable secure timestamps;
-distribution builds retain them.
+The local build and DMG packager both use `scripts/sign-app.sh` to sign nested
+libraries and frameworks, the renderer helper, and the main app. The script
+checks the Host profile against the bundle identifier and signing certificate,
+and runs `codesign --verify --deep --strict`. Set `KEYCHAIN_PATH` to select the
+keychain containing the signing identity. Distribution builds use secure
+timestamps.
 
-`verify:macos` only checks compilation. Opening its unsigned build can cause
-repeated Realm Keychain prompts after recompilation: ad hoc code identities
-are tied to a single binary. The signed build command rejects missing or ad
-hoc identities rather than silently producing an interactive unsigned app.
-Changing from an old ad hoc build to a signed build can still require one-time
-authorization of the existing Realm credential.
+`verify:macos` only checks compilation. To open a Front and access local
+storage, launch the App built with `build:macos`. An existing Realm credential
+may require one-time authorization when switching from an ad hoc build.
 
 CI Gate selects the macOS Host checks for changes under `macos/` and the
 shared build entry points. `bash macos/scripts/test-host.sh` runs the native
@@ -75,11 +76,12 @@ Without signing credentials it produces an unsigned DMG:
 npm run package:macos:dmg -- --unsigned
 ```
 
-To sign and notarize, provide a Developer ID identity and notarization
-credentials (see `scripts/package-dmg.sh --help`):
+To sign and notarize, provide a Developer ID identity, its Host provisioning
+profile, and notarization credentials (see `scripts/package-dmg.sh --help`):
 
 ```sh
 IDENTITY_NAME="Developer ID Application: Example (TEAMID)" \
+APP_PROVISIONING_PROFILE=/absolute/path/to/Actrium.provisionprofile \
 USER_NAME="apple-id@example.com" \
 TEAM_ID="TEAMID" \
 ACCOUNT_PASSWORD="app-specific-password" \
@@ -90,12 +92,17 @@ Artifacts are written to `macos/dist/` (`Actrium_<tag>.dmg`).
 
 ### Publish a snapshot from a fork
 
-Sync the fork's `main`, enable Actions, then select **Release Actrium macOS →
-Run workflow** on `main`. The workflow builds the selected commit from scratch
-and uploads the unsigned Apple Silicon DMG and its SHA-256 file to **this
-repository's Releases**. It uses the workflow token, not Apple credentials.
-Downloads require macOS 26.1 or newer. The app is not notarized; macOS may
-block opening it by default.
+Sync the fork's `main` and configure Apple signing and notarization in the
+repository. Set the Actions secrets `MACOS_SIGNING_P12_BASE64`,
+`MACOS_SIGNING_P12_PASSWORD`, `MACOS_HOST_PROFILE_BASE64`,
+`MACOS_NOTARY_APPLE_ID`, and `MACOS_NOTARY_APP_PASSWORD`, and the variables
+`MACOS_SIGNING_IDENTITY` and `MACOS_NOTARY_TEAM_ID`.
+
+Select **Release Actrium macOS → Run workflow** on `main`. With `publish`
+enabled, the workflow uploads the signed and notarized Apple Silicon DMG and
+its SHA-256 file to this repository's Releases. Disable `publish` to save the
+same signed and notarized output as an Actions artifact for installation
+testing. Downloads require macOS 26.1 or newer.
 
 For workspace version `0.10.7`, the first snapshot is `0.10.7-alpha.1`.
 Each new commit gets the next numeric suffix for that version. Rebuilding a
@@ -105,7 +112,8 @@ Build metadata is updated in a marked block in the snapshot release notes.
 New snapshots stay in draft until both assets are uploaded. Rerunning a failed
 upload resumes the snapshot draft.
 
-For stable releases from `main`, Release Train automatically builds the same
-unsigned DMG from the release tag and attaches it and its SHA-256 file to the
-existing `vX.Y.Z` Release. A Release Train dry run saves the DMG and checksum
-as an Actions artifact. The release report includes the macOS result.
+For stable releases from `main`, Release Train builds the signed and notarized
+DMG from the release tag and attaches it and its SHA-256 file to the existing
+`vX.Y.Z` Release. A Release Train dry run saves an unsigned DMG and checksum as
+an Actions artifact for build verification. The release report includes the
+macOS result.

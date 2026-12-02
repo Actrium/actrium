@@ -16,6 +16,7 @@ import unittest
 MACOS = Path(__file__).resolve().parents[2]
 SIGN_APP = MACOS / "scripts/sign-app.sh"
 BUILD_APP = MACOS / "scripts/build-app.sh"
+PACKAGE_DMG = MACOS / "scripts/package-dmg.sh"
 PREPARE_HOST_PROFILE = MACOS / "scripts/prepare-host-entitlements.py"
 
 
@@ -111,6 +112,20 @@ class SigningTests(unittest.TestCase):
                 )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("interactive builds require a fixed IDENTITY_NAME", result.stderr)
+
+    def test_signed_builds_require_a_host_profile_before_building(self) -> None:
+        xcodebuild = Path(self.directory.name) / "xcodebuild"
+        xcodebuild.write_text("#!/bin/sh\nexit 99\n", encoding="utf-8")
+        xcodebuild.chmod(0o700)
+        for script in (BUILD_APP, PACKAGE_DMG):
+            with self.subTest(script=script.name):
+                result = subprocess.run(
+                    ["bash", str(script)],
+                    env={**self.environment, "IDENTITY_NAME": "Apple Development: Signing Fixture", "PATH": f"{self.directory.name}:/usr/bin:/bin"},
+                    capture_output=True, text=True,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("requires APP_PROVISIONING_PROFILE", result.stderr)
 
     def test_missing_host_profile_is_rejected_before_changing_the_app(self) -> None:
         binary = self.app / "Contents/MacOS/Actrium"

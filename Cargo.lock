@@ -529,6 +529,7 @@ dependencies = [
  "chrono",
  "ed25519-dalek",
  "hex",
+ "libc",
  "libsqlite3-sys",
  "rand 0.8.8",
  "rusqlite",

@@ -1243,6 +1243,11 @@ RustBuffer uniffi_actrium_core_fn_func_generate_installation_id(RustCallStatus *
 
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ACTRIUM_CORE_FN_FUNC_HAS_LEGACY_GUEST_STORAGE
+#define UNIFFI_FFIDEF_UNIFFI_ACTRIUM_CORE_FN_FUNC_HAS_LEGACY_GUEST_STORAGE
+int8_t uniffi_actrium_core_fn_func_has_legacy_guest_storage(RustBuffer path, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ACTRIUM_CORE_FN_FUNC_IS_ASSET_PATH
 #define UNIFFI_FFIDEF_UNIFFI_ACTRIUM_CORE_FN_FUNC_IS_ASSET_PATH
 int8_t uniffi_actrium_core_fn_func_is_asset_path(RustBuffer path, RustCallStatus *_Nonnull out_status
@@ -3100,6 +3105,12 @@ uint16_t uniffi_actrium_core_checksum_func_extract_app_id_from_url(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ACTRIUM_CORE_CHECKSUM_FUNC_GENERATE_INSTALLATION_ID
 #define UNIFFI_FFIDEF_UNIFFI_ACTRIUM_CORE_CHECKSUM_FUNC_GENERATE_INSTALLATION_ID
 uint16_t uniffi_actrium_core_checksum_func_generate_installation_id(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ACTRIUM_CORE_CHECKSUM_FUNC_HAS_LEGACY_GUEST_STORAGE
+#define UNIFFI_FFIDEF_UNIFFI_ACTRIUM_CORE_CHECKSUM_FUNC_HAS_LEGACY_GUEST_STORAGE
+uint16_t uniffi_actrium_core_checksum_func_has_legacy_guest_storage(void
 
 );
 #endif

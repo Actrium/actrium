@@ -41,6 +41,16 @@ pub enum GuestLocalStorageError {
     EncryptionUnavailable,
 }
 
+#[cfg(all(target_os = "macos", feature = "guest-storage-sqlcipher"))]
+pub fn has_legacy_guest_storage(path: String) -> Result<bool, GuestLocalStorageError> {
+    encryption::has_legacy_database(&PathBuf::from(path))
+}
+
+#[cfg(not(all(target_os = "macos", feature = "guest-storage-sqlcipher")))]
+pub fn has_legacy_guest_storage(_path: String) -> Result<bool, GuestLocalStorageError> {
+    Err(GuestLocalStorageError::EncryptionUnavailable)
+}
+
 impl From<rusqlite::Error> for GuestLocalStorageError {
     fn from(error: rusqlite::Error) -> Self {
         database_failure(error)

@@ -126,7 +126,7 @@ private nonisolated final class GuestStorageConnection: @unchecked Sendable {
         } catch let error as CocoaError where [.fileNoSuchFile, .fileReadNoSuchFile].contains(error.code) {
             databaseExists = false
         }
-        if !databaseExists {
+        if try !databaseExists || hasLegacyGuestStorage(path: url.path) {
             var key = Data(count: 32)
             let status = key.withUnsafeMutableBytes { buffer in
                 SecRandomCopyBytes(kSecRandomDefault, buffer.count, buffer.baseAddress!)

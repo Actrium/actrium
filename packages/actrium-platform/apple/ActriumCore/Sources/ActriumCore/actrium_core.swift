@@ -10856,6 +10856,13 @@ public func generateInstallationId() -> String  {
     )
 })
 }
+public func hasLegacyGuestStorage(path: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeGuestLocalStorageError_lift) {
+    uniffi_actrium_core_fn_func_has_legacy_guest_storage(
+        FfiConverterString.lower(path),$0
+    )
+})
+}
 /**
  * Return whether the path points to a known ACTR asset extension.
  */
@@ -12218,6 +12225,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_actrium_core_checksum_func_generate_installation_id() != 33456) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_actrium_core_checksum_func_has_legacy_guest_storage() != 44618) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_actrium_core_checksum_func_is_asset_path() != 48112) {

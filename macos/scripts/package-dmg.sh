@@ -137,6 +137,10 @@ else
   die "neither ${APP_SCHEME}.xcworkspace nor ${APP_SCHEME}.xcodeproj was found"
 fi
 
+if [ "${SKIP_SIGNING}" -eq 0 ] && [ ! -s "${APP_PROVISIONING_PROFILE:-}" ]; then
+  die "a signed DMG requires APP_PROVISIONING_PROFILE to point to a Host provisioning profile."
+fi
+
 need_cmd xcodebuild
 need_cmd xcrun
 need_cmd find

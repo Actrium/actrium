@@ -20,6 +20,29 @@ struct GuestStorageKeychainTests {
         #expect(keychain.addCount == 1)
     }
 
+    @Test func aLegacyDatabaseGetsAKeyAndPreservesGuestAndPublisherData() async throws {
+        let (folder, path) = try fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let identity = try seedLegacyDatabase(at: path)
+        let keychain = TestKeychain()
+        let database = GuestStorageDatabase(databaseURL: path, keychain: keychain)
+        #expect(try await database.run { try $0.getItem(origin: "a", key: "key") } == "value")
+        let publishers = try await database.acceptedPublishers(domains: ["publisher.example"])
+        #expect(publishers.first?.storageIdentity == identity)
+        #expect(keychain.addCount == 1)
+        #expect(try !hasLegacyGuestStorage(path: path.path))
+    }
+
+    private func seedLegacyDatabase(at path: URL) throws -> String {
+        let legacy = GuestLocalStorage(path: path.path)
+        try legacy.setItem(origin: "a", key: "key", value: "value")
+        let acceptance = try legacy.acceptPublisherProfile(
+            body: PublisherStorageFixture.profile(rotated: false), domain: "publisher.example",
+            previousPinsJson: nil, previousProfileBody: nil
+        )
+        return try #require(acceptance.profile.storageIdentity)
+    }
+
     @Test func unavailableOrMissingKeyPreservesTheDatabaseAndCanBeRetried() async throws {
         let (folder, path) = try fixture()
         defer { try? FileManager.default.removeItem(at: folder) }

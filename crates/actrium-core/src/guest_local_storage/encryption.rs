@@ -6,11 +6,28 @@ use zeroize::Zeroizing;
 
 use super::GuestLocalStorageError;
 
+mod migration;
+
 pub(super) fn open(path: &Path, key: Vec<u8>) -> Result<Connection, GuestLocalStorageError> {
     let key = Zeroizing::new(key);
     if key.len() != 32 {
         return Err(GuestLocalStorageError::DatabaseUnlockFailed);
     }
+    let path = database_path(path)?;
+    match open_keyed(&path, &key, OpenFlags::default()) {
+        Err(GuestLocalStorageError::DatabaseUnlockFailed) if migration::is_legacy(&path)? => {
+            migration::migrate(&path, &key)?;
+            open_keyed(&path, &key, OpenFlags::default())
+        }
+        result => result,
+    }
+}
+
+pub(super) fn has_legacy_database(path: &Path) -> Result<bool, GuestLocalStorageError> {
+    migration::is_legacy(&database_path(path)?)
+}
+
+fn database_path(path: &Path) -> Result<std::path::PathBuf, GuestLocalStorageError> {
     // Resolve directory aliases such as macOS /var, while leaving the database file itself untrusted.
     let filename = path.file_name().ok_or_else(|| {
         GuestLocalStorageError::DatabaseFailure("missing local storage filename".into())
@@ -24,10 +41,16 @@ pub(super) fn open(path: &Path, key: Vec<u8>) -> Result<Connection, GuestLocalSt
             "could not resolve local storage directory: {error}"
         ))
     })?;
-    let flags =
-        (OpenFlags::default() - OpenFlags::SQLITE_OPEN_URI) | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    let connection = Connection::open_with_flags(directory.join(filename), flags)?;
-    apply_key(&connection, &key)?;
+    Ok(directory.join(filename))
+}
+
+fn open_keyed(
+    path: &Path,
+    key: &[u8],
+    flags: OpenFlags,
+) -> Result<Connection, GuestLocalStorageError> {
+    let connection = Connection::open_with_flags(path, safe_flags(flags))?;
+    apply_key(&connection, key)?;
     let version = connection
         .pragma_query_value(None, "cipher_version", |row| row.get::<_, String>(0))
         .optional()?;
@@ -46,12 +69,21 @@ pub(super) fn open(path: &Path, key: Vec<u8>) -> Result<Connection, GuestLocalSt
     Ok(connection)
 }
 
-fn apply_key(connection: &Connection, key: &[u8]) -> Result<(), GuestLocalStorageError> {
+fn safe_flags(flags: OpenFlags) -> OpenFlags {
+    (flags - OpenFlags::SQLITE_OPEN_URI) | OpenFlags::SQLITE_OPEN_NOFOLLOW
+}
+
+fn raw_key(key: &[u8]) -> Zeroizing<[u8; 67]> {
     // SQLCipher recognizes the x'...' form as raw key bytes. Keep it out of SQL text.
     let hex = Zeroizing::new(hex::encode(key));
     let mut raw_key = Zeroizing::new([b'\''; 67]);
     raw_key[0] = b'x';
     raw_key[2..66].copy_from_slice(hex.as_bytes());
+    raw_key
+}
+
+fn apply_key(connection: &Connection, key: &[u8]) -> Result<(), GuestLocalStorageError> {
+    let raw_key = raw_key(key);
     // SAFETY: The database handle is open and the key buffer covers all 67 bytes.
     // SQLCipher copies the key before returning.
     let status = unsafe { ffi::sqlite3_key(connection.handle(), raw_key.as_ptr().cast(), 67) };
