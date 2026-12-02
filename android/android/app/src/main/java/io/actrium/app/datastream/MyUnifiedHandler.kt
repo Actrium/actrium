@@ -49,7 +49,7 @@ class MyUnifiedHandler : UnifiedHandler {
      * Handle send_text request for AskLocalService service
      *
      * @param request The TextMessage request message
-     * @param ctx Context bridge for actor operations
+     * @param ctx Context bridge for actr operations
      * @return TextMessageResponse response message
      */
     override suspend fun send_text(request: TextMessage, ctx: ContextBridge): TextMessageResponse {
@@ -127,7 +127,7 @@ class MyUnifiedHandler : UnifiedHandler {
      * Handle start_send_voice request for AskLocalService service
      *
      * @param request The StartVoiceMessage request message
-     * @param ctx Context bridge for actor operations
+     * @param ctx Context bridge for actr operations
      * @return StartVoiceMessageResponse response message
      */
     override suspend fun start_send_voice(request: StartVoiceMessage, ctx: ContextBridge): StartVoiceMessageResponse {
@@ -205,7 +205,7 @@ class MyUnifiedHandler : UnifiedHandler {
      * Handle send_voice_chunk request for AskLocalService service
      *
      * @param request The VoiceChunkMessage request message
-     * @param ctx Context bridge for actor operations
+     * @param ctx Context bridge for actr operations
      * @return VoiceChunkMessageResponse response message
      */
     override suspend fun send_voice_chunk(request: VoiceChunkMessage, ctx: ContextBridge): VoiceChunkMessageResponse {

@@ -21,7 +21,7 @@ optional-capabilities = []
 
 [extensions.actrium]
 title = "Echo"
-description = "Keel Guest demonstrating Actor RPC through Actrium"
+description = "Keel Guest demonstrating Actr RPC through Actrium"
 theme-color = "#101827"
 left-panel-default-visible = false
 right-panel-default-visible = false

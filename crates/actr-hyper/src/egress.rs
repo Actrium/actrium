@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use actr_pack::egress::{EgressPermissions, HttpsPermission, PackagePrivacyContract};
-use actr_protocol::{ActorResult, ActrError, ActrId, PayloadType};
+use actr_protocol::{ActrError, ActrId, ActrResult, PayloadType};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -32,10 +32,10 @@ pub struct EgressRequest<'a> {
 /// Operations that the embedding Host must authorize against current policy.
 #[derive(Clone, Copy)]
 pub enum EgressOperation<'a> {
-    Actor {
+    Actr {
         route: &'a str,
         target_package_sha256: &'a str,
-        target_actor_type: &'a str,
+        target_actr_type: &'a str,
         contract_fingerprint: &'a str,
     },
     Https {
@@ -57,7 +57,7 @@ pub struct EgressPermit {
 /// verified peer facts and data provenance. Returning a permit asserts those
 /// checks have passed for this operation and invocation.
 pub trait EgressPolicy: Send + Sync {
-    fn authorize(&self, request: EgressRequest<'_>) -> ActorResult<EgressPermit>;
+    fn authorize(&self, request: EgressRequest<'_>) -> ActrResult<EgressPermit>;
     /// Check authenticated inbound caller, route and current source state.
     /// OCI supplies an empty privacy digest if the package has no Privacy Contract.
     fn authorize_inbound(
@@ -66,7 +66,7 @@ pub trait EgressPolicy: Send + Sync {
         source_package_sha256: &str,
         privacy_contract_sha256: &str,
         route: &str,
-    ) -> ActorResult<()>;
+    ) -> ActrResult<()>;
 }
 
 pub(crate) struct EgressBroker {
@@ -110,14 +110,14 @@ impl EgressBroker {
         &self,
         invocation: &InvocationContext,
         route: &str,
-    ) -> ActorResult<()> {
+    ) -> ActrResult<()> {
         self.policy
             .authorize_inbound(invocation, &self.digest, &self.contract_sha256, route)
     }
 
     #[cfg_attr(not(feature = "wasm-engine"), allow(dead_code))]
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn actor_call(
+    pub(crate) async fn actr_call(
         &self,
         invocation: &InvocationContext,
         bridge: HostAbiFn,
@@ -126,7 +126,7 @@ impl EgressBroker {
         payload: Vec<u8>,
         scope: Option<&RequestScope>,
         dispatch_id: Arc<OnceLock<String>>,
-    ) -> ActorResult<Vec<u8>> {
+    ) -> ActrResult<Vec<u8>> {
         use actr_framework::guest::dynclib_abi::HostCallRawV1;
         if scope.is_some_and(|scope| !scope.is_active()) {
             return Err(ActrError::TimedOut);
@@ -137,12 +137,12 @@ impl EgressBroker {
             .map_err(|_| deny("egress concurrency limit"))?;
         let permission = self
             .permissions
-            .actor
+            .actr
             .get(alias)
             .filter(|scope| scope.rpc_routes.contains(&route))
-            .ok_or_else(|| deny("Actor route is outside the signed scope"))?;
+            .ok_or_else(|| deny("Actr route is outside the signed scope"))?;
         if payload.len() > MAX_REQUEST {
-            return Err(deny("Actor payload exceeds its limit"));
+            return Err(deny("Actr payload exceeds its limit"));
         }
         let lock = self
             .locks
@@ -158,10 +158,10 @@ impl EgressBroker {
             privacy_contract_sha256: &self.contract_sha256,
             data_classes: &permission.data_classes,
             alias,
-            operation: EgressOperation::Actor {
+            operation: EgressOperation::Actr {
                 route: &route,
                 target_package_sha256: digest,
-                target_actor_type: &lock.actr_type,
+                target_actr_type: &lock.actr_type,
                 contract_fingerprint: &lock.fingerprint,
             },
         })?;
@@ -169,7 +169,7 @@ impl EgressBroker {
             .target
             .clone()
             .filter(|target| target.realm == invocation.self_id.realm)
-            .ok_or_else(|| deny("Actor binding is absent or outside the source Realm"))?;
+            .ok_or_else(|| deny("Actr binding is absent or outside the source Realm"))?;
         let deadline = permit.expires_at.min(Instant::now() + MAX_DURATION);
         let deadline = scope.map_or(deadline, |scope| deadline.min(scope.deadline()));
         let call = async {
@@ -179,7 +179,7 @@ impl EgressBroker {
             if timeout_ms == 0 {
                 return Err(ActrError::TimedOut);
             }
-            match bridge(HostOperation::ScopedActorCall {
+            match bridge(HostOperation::ScopedActrCall {
                 request: HostCallRawV1 {
                     target,
                     route_key: route,
@@ -197,7 +197,7 @@ impl EgressBroker {
                     let _ = dispatch_id.get_or_init(|| uuid::Uuid::new_v4().to_string());
                     Err(delivery_failure(
                         &dispatch_id,
-                        "Actor response was received but exceeds its limit",
+                        "Actr response was received but exceeds its limit",
                     ))
                 }
                 HostOperationResult::Error(ActrError::DeliveryUncertain { .. }) => {
@@ -210,7 +210,7 @@ impl EgressBroker {
                     })
                 }
                 HostOperationResult::Error(error) => Err(error),
-                _ => Err(deny("Actor response failed or exceeds its limit")),
+                _ => Err(deny("Actr response failed or exceeds its limit")),
             }
         };
         run_permitted(&permit, deadline, scope, Some(dispatch_id.as_ref()), call).await
@@ -223,7 +223,7 @@ impl EgressBroker {
         body: Vec<u8>,
         scope: Option<&RequestScope>,
         dispatch_id: Arc<OnceLock<String>>,
-    ) -> ActorResult<Vec<u8>> {
+    ) -> ActrResult<Vec<u8>> {
         if scope.is_some_and(|scope| !scope.is_active()) {
             return Err(ActrError::TimedOut);
         }
@@ -286,8 +286,8 @@ pub(crate) async fn run_permitted<T>(
     deadline: Instant,
     scope: Option<&RequestScope>,
     dispatch_id: Option<&OnceLock<String>>,
-    operation: impl std::future::Future<Output = ActorResult<T>>,
-) -> ActorResult<T> {
+    operation: impl std::future::Future<Output = ActrResult<T>>,
+) -> ActrResult<T> {
     let inactive = |cause: &str| match dispatch_id.and_then(OnceLock::get) {
         Some(operation_id) => ActrError::DeliveryUncertain {
             operation_id: operation_id.clone(),
@@ -329,9 +329,9 @@ async fn fixed_https(
     rule: &HttpsPermission,
     body: Vec<u8>,
     dispatch_id: &OnceLock<String>,
-    check_before_send: impl FnOnce() -> ActorResult<()>,
+    check_before_send: impl FnOnce() -> ActrResult<()>,
     #[cfg(test)] fixture: Option<&HttpsFixture>,
-) -> ActorResult<Vec<u8>> {
+) -> ActrResult<Vec<u8>> {
     let url = url::Url::parse(&rule.url).map_err(|_| deny("invalid signed HTTPS URL"))?;
     let Some(url::Host::Domain(domain)) = url.host() else {
         return Err(deny("HTTPS requires a DNS host"));
@@ -463,9 +463,9 @@ mod tests {
     }
 
     impl EgressPolicy for TestPolicy {
-        fn authorize(&self, request: EgressRequest<'_>) -> ActorResult<EgressPermit> {
+        fn authorize(&self, request: EgressRequest<'_>) -> ActrResult<EgressPermit> {
             match request.operation {
-                EgressOperation::Actor {
+                EgressOperation::Actr {
                     target_package_sha256,
                     ..
                 } if request.invocation.request_id == "approved"
@@ -487,7 +487,7 @@ mod tests {
             _: &str,
             _: &str,
             _: &str,
-        ) -> ActorResult<()> {
+        ) -> ActrResult<()> {
             if invocation.request_id == "approved" {
                 Ok(())
             } else {
@@ -502,12 +502,12 @@ mod tests {
         let contract = PackagePrivacyContract {
             sha256: "cc".repeat(32),
             egress: EgressPermissions {
-                actor: BTreeMap::from([(
+                actr: BTreeMap::from([(
                     "index".into(),
-                    actr_pack::egress::ActorPermission {
+                    actr_pack::egress::ActrPermission {
                         rpc_routes: vec![route.into()],
                         data_classes: vec!["private".into()],
-                        target_actor_type: "notes.example/Index@1.0.0".into(),
+                        target_actr_type: "notes.example/Index@1.0.0".into(),
                     },
                 )]),
                 ..Default::default()
@@ -560,7 +560,7 @@ files = []
                 let count = count.clone();
                 let target = target.clone();
                 Box::pin(async move {
-                    let HostOperation::ScopedActorCall {
+                    let HostOperation::ScopedActrCall {
                         request, deadline, ..
                     } = operation
                     else {
@@ -576,7 +576,7 @@ files = []
         };
         assert!(
             broker
-                .actor_call(
+                .actr_call(
                     &invocation,
                     bridge.clone(),
                     "index",
@@ -591,7 +591,7 @@ files = []
         invocation.request_id = "approved".into();
         assert!(
             broker
-                .actor_call(
+                .actr_call(
                     &invocation,
                     bridge.clone(),
                     "index",
@@ -605,7 +605,7 @@ files = []
         );
         assert_eq!(
             broker
-                .actor_call(
+                .actr_call(
                     &invocation,
                     bridge.clone(),
                     "index",
@@ -620,7 +620,7 @@ files = []
         );
         let oversized_bridge: HostAbiFn = Arc::new(|operation| {
             Box::pin(async move {
-                let HostOperation::ScopedActorCall { dispatch_id, .. } = operation else {
+                let HostOperation::ScopedActrCall { dispatch_id, .. } = operation else {
                     panic!("unexpected bridge operation");
                 };
                 dispatch_id.set("oversized-response".into()).unwrap();
@@ -628,7 +628,7 @@ files = []
             })
         });
         let error = broker
-            .actor_call(
+            .actr_call(
                 &invocation,
                 oversized_bridge,
                 "index",
@@ -644,7 +644,7 @@ files = []
         );
         let nested_bridge: HostAbiFn = Arc::new(|operation| {
             Box::pin(async move {
-                let HostOperation::ScopedActorCall { dispatch_id, .. } = operation else {
+                let HostOperation::ScopedActrCall { dispatch_id, .. } = operation else {
                     panic!("unexpected bridge operation");
                 };
                 dispatch_id.set("local-request".into()).unwrap();
@@ -655,7 +655,7 @@ files = []
             })
         });
         let error = broker
-            .actor_call(
+            .actr_call(
                 &invocation,
                 nested_bridge,
                 "index",
@@ -672,7 +672,7 @@ files = []
         let dispatched_bridge: HostAbiFn = Arc::new(move |operation| {
             let revocation = revocation.clone();
             Box::pin(async move {
-                let HostOperation::ScopedActorCall { dispatch_id, .. } = operation else {
+                let HostOperation::ScopedActrCall { dispatch_id, .. } = operation else {
                     panic!("unexpected bridge operation");
                 };
                 dispatch_id.set("sent-request".into()).unwrap();
@@ -681,7 +681,7 @@ files = []
             })
         });
         let error = broker
-            .actor_call(
+            .actr_call(
                 &invocation,
                 dispatched_bridge,
                 "index",
@@ -698,7 +698,7 @@ files = []
         ));
         assert!(
             broker
-                .actor_call(
+                .actr_call(
                     &invocation,
                     bridge,
                     "index",
@@ -731,12 +731,12 @@ files = []
         let contract = PackagePrivacyContract {
             sha256: "cc".repeat(32),
             egress: EgressPermissions {
-                actor: BTreeMap::from([(
+                actr: BTreeMap::from([(
                     "index".into(),
-                    actr_pack::egress::ActorPermission {
+                    actr_pack::egress::ActrPermission {
                         rpc_routes: vec![route.into()],
                         data_classes: vec!["private".into()],
-                        target_actor_type: "notes.example/Index@1.0.0".into(),
+                        target_actr_type: "notes.example/Index@1.0.0".into(),
                     },
                 )]),
                 ..Default::default()
@@ -784,7 +784,7 @@ files = []
             .unwrap();
         let bridge: HostAbiFn = Arc::new(move |operation| {
             Box::pin(async move {
-                let HostOperation::ScopedActorCall { dispatch_id, .. } = operation else {
+                let HostOperation::ScopedActrCall { dispatch_id, .. } = operation else {
                     panic!("unexpected operation")
                 };
                 dispatch_id.set("completed-before-timeout".into()).unwrap();

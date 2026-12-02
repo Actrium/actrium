@@ -38,7 +38,7 @@ public class ActrBridge: RCTEventEmitter {
     var streamMessages: [String] = []
     var textMessages: [String] = []
     
-    private struct ActorInstance {
+    private struct ActrInstance {
         let system: ActrSystem
         let node: ActrNode
         let actr: ActrRef
@@ -46,7 +46,7 @@ public class ActrBridge: RCTEventEmitter {
         let targetType: ActrType
     }
     
-    private var actorInstances: [String: ActorInstance] = [:]
+    private var actrInstances: [String: ActrInstance] = [:]
     
     private let queue = DispatchQueue(label: "com.actr.bridge.queue")
         
@@ -72,7 +72,7 @@ public class ActrBridge: RCTEventEmitter {
     /// - Parameter tabId: The tab ID to use
     /// - Returns: The generated streamID
     func prepareClientStream(tabId: String) async throws -> (String) {
-        guard let instance = actorInstances[tabId] else {
+        guard let instance = actrInstances[tabId] else {
             throw ActrError.StateError(msg: "ActrBridge not initialized for \(tabId)")
         }
         
@@ -98,25 +98,25 @@ public class ActrBridge: RCTEventEmitter {
 // MARK: - Core Actr Operations
 
 extension ActrBridge {
-    /// Initialize the Actr system and its underlying actors
-    private func initialize(tabId: String, actorType: String, configPath: String) async throws {
+    /// Initialize the Actr system and its underlying actrs
+    private func initialize(tabId: String, actrType: String, configPath: String) async throws {
         connectionStatus = .initializing
         errorMessage = nil
-        logger.info("[ActrBridge] Initializing ActrBridge for \(actorType) (tabId: \(tabId))...")
+        logger.info("[ActrBridge] Initializing ActrBridge for \(actrType) (tabId: \(tabId))...")
         
         do {
             let result = try await Task.detached(priority: .userInitiated) { () throws
                 -> (ActrSystem, ActrNode, ActrRef, AskLocalServiceWorkload<AskLocalServiceHandlerImpl>, ActrType) in
-                let actorTypeInfo: ActrActorTypeInfo
+                let actrTypeInfo: ActrTypeInfo
                 do {
-                    actorTypeInfo = try parseActrActorType(raw: actorType)
+                    actrTypeInfo = try parseActrType(raw: actrType)
                 } catch {
-                    throw ActrError.StateError(msg: "Invalid actorType format: \(actorType)")
+                    throw ActrError.StateError(msg: "Invalid actrType format: \(actrType)")
                 }
                 let targetType = ActrType(
-                    publisher: actorTypeInfo.publisher,
-                    name: actorTypeInfo.name,
-                    version: actorTypeInfo.version
+                    publisher: actrTypeInfo.publisher,
+                    name: actrTypeInfo.name,
+                    version: actrTypeInfo.version
                 )
                 
                 let system = try await ActrSystem.from(tomlConfig: configPath)
@@ -127,31 +127,31 @@ extension ActrBridge {
                 
                 let discovered = try await actr.discover(targetType: targetType, count: 1)
                 guard let _ = discovered.first else {
-                    throw ActrError.StateError(msg: "No actor found for target type: \(actorType)")
+                    throw ActrError.StateError(msg: "No actr found for target type: \(actrType)")
                 }
                 
                 return (system, node, actr, workload, targetType)
             }.value
             
             let (system, node, actr, workload, targetType) = result
-            let instance = ActorInstance(system: system, node: node, actr: actr, workload: workload, targetType: targetType)
-            actorInstances[tabId] = instance
+            let instance = ActrInstance(system: system, node: node, actr: actr, workload: workload, targetType: targetType)
+            actrInstances[tabId] = instance
             
             // Wait a bit for the signaling client to establish connection
             logger.info("[ActrBridge] Waiting for signaling client to connect...")
             try await Task.sleep(nanoseconds: 500_000_000) // 0.5 seconds
             
             connectionStatus = .connected
-            logger.info("[ActrBridge] ActrBridge initialized successfully for \(actorType) (tabId: \(tabId))")
+            logger.info("[ActrBridge] ActrBridge initialized successfully for \(actrType) (tabId: \(tabId))")
         } catch let actrError as ActrError {
             errorMessage = "Actr Error: \(actrError.localizedDescription)"
             connectionStatus = .error
-            logger.error("[ActrBridge] Failed to initialize \(actorType): \(actrError.localizedDescription)")
+            logger.error("[ActrBridge] Failed to initialize \(actrType): \(actrError.localizedDescription)")
             throw actrError
         } catch {
             errorMessage = "Initialization Error: \(error.localizedDescription)"
             connectionStatus = .error
-            logger.error("[ActrBridge] Failed to initialize \(actorType): \(error.localizedDescription)")
+            logger.error("[ActrBridge] Failed to initialize \(actrType): \(error.localizedDescription)")
             throw error
         }
     }
@@ -160,16 +160,16 @@ extension ActrBridge {
     private func shutdown(tabId: String?) async {
         if let tabId = tabId {
             logger.info("[ActrBridge] Shutting down ActrBridge for tabId: \(tabId)...")
-            if let instance = actorInstances.removeValue(forKey: tabId) {
+            if let instance = actrInstances.removeValue(forKey: tabId) {
                 await instance.actr.stop()
             }
         } else {
             logger.info("[ActrBridge] Shutting down all ActrBridge instances...")
-            for (tid, instance) in actorInstances {
+            for (tid, instance) in actrInstances {
                 logger.info("[ActrBridge] Shutting down instance for tabId: \(tid)...")
                 await instance.actr.stop()
             }
-            actorInstances.removeAll()
+            actrInstances.removeAll()
             connectionStatus = .disconnected
         }
         
@@ -198,13 +198,13 @@ extension ActrBridge {
     ) {
         Task { @MainActor in
             guard let tabId = dict[contract.keyTabId] as? String,
-                  let actorType = dict[contract.keyActorType] as? String,
+                  let actrType = dict[contract.keyActrType] as? String,
                   let path = dict[contract.keyPath] as? String else {
-                reject(contract.errorInvalidInput, "Missing tabId, actorType or path in JSON config", nil)
+                reject(contract.errorInvalidInput, "Missing tabId, actrType or path in JSON config", nil)
                 return
             }
             do {
-                try await self.initialize(tabId: tabId, actorType: actorType, configPath: path)
+                try await self.initialize(tabId: tabId, actrType: actrType, configPath: path)
                 resolve([contract.keyStatus: contract.statusConnected])
             } catch let error as ActrError {
                 reject(contract.errorActr, self.formatActrError(error), error)
@@ -241,7 +241,7 @@ extension ActrBridge {
         Task { @MainActor in
             guard let tabId = dict[contract.keyTabId] as? String,
                   let textResponseStreamID = dict[contract.keyTextResponseStreamId] as? String,
-                  let instance = actorInstances[tabId] else {
+                  let instance = actrInstances[tabId] else {
                 reject(contract.errorNotConnected, "ActrBridge not initialized for tabId", nil)
                 return
             }
@@ -298,7 +298,7 @@ extension ActrBridge {
     ) {
         Task { @MainActor in
             guard let tabId = dict[contract.keyTabId] as? String,
-                  let instance = actorInstances[tabId] else {
+                  let instance = actrInstances[tabId] else {
                 reject(contract.errorNotConnected, "ActrBridge not initialized for tabId", nil)
                 return
             }
@@ -354,7 +354,7 @@ extension ActrBridge {
     ) {
         Task { @MainActor in
             guard let tabId = dict[contract.keyTabId] as? String,
-                  let instance = actorInstances[tabId] else {
+                  let instance = actrInstances[tabId] else {
                 reject(contract.errorNotConnected, "ActrBridge not initialized for tabId", nil)
                 return
             }
@@ -410,7 +410,7 @@ extension ActrBridge {
     ) {
         Task { @MainActor in
             guard let tabId = dict[contract.keyTabId] as? String,
-                  let instance = actorInstances[tabId] else {
+                  let instance = actrInstances[tabId] else {
                 reject(contract.errorNotConnected, "ActrBridge not initialized for tabId", nil)
                 return
             }
@@ -457,7 +457,7 @@ extension ActrBridge {
     ) {
         Task { @MainActor in
             guard let tabId = dict[contract.keyTabId] as? String,
-                  let instance = actorInstances[tabId] else {
+                  let instance = actrInstances[tabId] else {
                 reject(contract.errorNotConnected, "ActrBridge not initialized for tabId", nil)
                 return
             }
@@ -529,7 +529,7 @@ extension ActrBridge {
         Task { @MainActor in
             guard let tabId = dict[contract.keyTabId] as? String,
                   let streamId = dict[contract.keyStreamId] as? String,
-                  let instance = actorInstances[tabId] else {
+                  let instance = actrInstances[tabId] else {
                 reject(contract.errorInvalidInput, "Missing tabId, streamId or instance not found", nil)
                 return
             }

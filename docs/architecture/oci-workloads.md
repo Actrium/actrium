@@ -53,7 +53,7 @@ any index descriptor platform must agree with the signed platform.
 
 Declare the tar as the sole file with role `workload` and the signed RPC
 Proto as a separate file with role `contract`. The normal `actr-package/2`
-actor and signature tables are also required. The packer computes sizes,
+actr and signature tables are also required. The packer computes sizes,
 hashes, and the publisher key ID. The signed workload digest identifies the
 image manifest inside the tar.
 
@@ -142,7 +142,7 @@ Use the SHA-256 of the whole signed archive for the host grant. The
 `[workload.oci].digest` field holds the OCI image manifest digest. Open Join
 uses the same verified archive digest as the host grant.
 
-For a Service serving an Actrium Front with Actor channel authentication
+For a Service serving an Actrium Front with Actr channel authentication
 disabled, set `[service_authorization].front_package` to the signed Front
 archive. The runtime verifies the Front and checks its Service binding against
 the same verified OCI archive digest.
@@ -155,7 +155,7 @@ the same verified OCI archive digest.
 | `fs.data.read-write` | The same mount with explicitly granted write access and hard byte and inode limits. |
 | `net.https` | Signed terminal aliases and matching host grants for exact URLs, methods, and data classes. |
 | `actor.receive` | Signed local unary routes and existing Hyper inbound ACL checks. |
-| `actor.call` | Signed dependency aliases, routes and locks, plus host grants for exact Actor identities. |
+| `actor.call` | Signed dependency aliases, routes and locks, plus host grants for exact Actr identities. |
 | `actor.stream.receive` | Register a DataStream callback for a deployment-granted peer. |
 | `actor.stream.send` | Send DataChunks to deployment-granted peers from an active invocation. |
 
@@ -169,8 +169,8 @@ For HTTPS, add entries under `[[hyper.oci.https]]` with `alias`, `url`,
 broker policy, including TLS validation, bounded requests and responses, and
 one fixed URL per terminal.
 
-For Actor RPC, add entries under `[[hyper.oci.actors]]` with `alias`, exact
-`target` Actor ID, `actor-type`, target `package-sha256`,
+For Actr RPC, add entries under `[[hyper.oci.actrs]]` with `alias`, exact
+`target` Actr ID, `actr-type`, target `package-sha256`,
 `contract-fingerprint`, `routes`, and `data-classes`. Each tuple is asserted
 by the deploying host and must match the signed dependency lock.
 Set `allow-tell = true` to allow one-way sends on the granted routes. The OCI v1
@@ -178,7 +178,7 @@ Guest handles RETURN unary RPC and TELL on the reliable lane.
 
 To grant DataStream access, add the corresponding required capabilities to the
 signed manifest and the deployment's `allowed-capabilities`. Bind each direction
-to a concrete Actor in the same Realm:
+to a concrete Actr in the same Realm:
 
 ```toml
 [[hyper.oci.streams]]
@@ -192,8 +192,8 @@ grant, or the sole eligible receive peer otherwise. Register the stream before
 requesting data from that peer. The sender must also pass Hyper's inbound
 stream policy. With `[service_authorization]`, the policy accepts streams only
 from the selected Front type and requires its package to grant stream sending
-or attachment uploads. An OCI receive grant for a separate inference Actor
-still requires an inbound policy that accepts that Actor.
+or attachment uploads. An OCI receive grant for a separate inference Actr
+still requires an inbound policy that accepts that Actr.
 
 Hyper delivers callbacks independently of RPC replies. A subscription can
 outlive its registering invocation. Unregister stops new chunks from joining

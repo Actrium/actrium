@@ -9,7 +9,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use actr_protocol::{ActorResult, ActrError, ActrType};
+use actr_protocol::{ActrResult, ActrError, ActrType};
 use serde::Deserialize;
 
 // Keep this in sync with `actr_config::lock::LOCK_FILE_VERSION` without
@@ -140,7 +140,7 @@ pub(crate) fn fingerprint_for(actr_type: &ActrType) -> Option<String> {
     DEPENDENCY_FINGERPRINTS.with(|fingerprints| fingerprints.borrow().get(actr_type).cloned())
 }
 
-pub(crate) fn resolve(alias: &str) -> ActorResult<ActrType> {
+pub(crate) fn resolve(alias: &str) -> ActrResult<ActrType> {
     DEPENDENCY_ALIASES.with(|aliases| {
         aliases
             .borrow()

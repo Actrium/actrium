@@ -77,7 +77,8 @@ pub enum Outcome {
 #[derive(Debug, Clone, Serialize)]
 pub struct Common {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub actor: Option<String>,
+    #[serde(rename = "actor")]
+    pub actr: Option<String>,
     pub outcome: Outcome,
     pub level: RecordLevel,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -95,7 +96,7 @@ pub struct Common {
 impl Default for Common {
     fn default() -> Self {
         Self {
-            actor: None,
+            actr: None,
             outcome: Outcome::Unknown,
             level: RecordLevel::Info,
             trace_id: None,
@@ -407,7 +408,7 @@ pub struct SecurityPayload {
     /// Security category, e.g. `authn`, `authz`, `abuse`, `network`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
-    /// Subject under evaluation (actor/user/device/service).
+    /// Subject under evaluation (actr/user/device/service).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
     /// Source address when network-related.
@@ -478,7 +479,7 @@ struct Callsite {
 }
 
 fn enrich_common(mut common: Common, callsite: &Callsite) -> Common {
-    common.actor = sanitize_optional_string(common.actor);
+    common.actr = sanitize_optional_string(common.actr);
     common.request_id = sanitize_optional_string(common.request_id);
 
     let explicit_trace_id = sanitize_optional_string(common.trace_id);
@@ -1051,7 +1052,7 @@ mod tests {
     #[test]
     fn enrich_common_should_preserve_explicit_fields() {
         let common = Common {
-            actor: Some("actor:1".to_string()),
+            actr: Some("actr:1".to_string()),
             outcome: Outcome::Success,
             level: RecordLevel::Info,
             trace_id: Some("trace-explicit".to_string()),
@@ -1063,7 +1064,7 @@ mod tests {
 
         let enriched = enrich_common(common, &make_callsite("loran::service::manager"));
 
-        assert_eq!(enriched.actor.as_deref(), Some("actor:1"));
+        assert_eq!(enriched.actr.as_deref(), Some("actr:1"));
         assert_eq!(enriched.trace_id.as_deref(), Some("trace-explicit"));
         assert_eq!(enriched.span_id.as_deref(), Some("span-explicit"));
         assert_eq!(enriched.request_id.as_deref(), Some("request-1"));

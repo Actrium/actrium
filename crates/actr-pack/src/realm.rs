@@ -8,9 +8,8 @@ use actr_protocol::realm_profile::RealmPackage;
 use actr_protocol::{ActrType, PackageSigningKey};
 use semver::{Version, VersionReq};
 
-use crate::actor_package::{
-    ActorPackageManifest, InspectedActorPackage, KEEL_GUEST_PROFILE_V1,
-    inspect_actor_package_bounded,
+use crate::actr_package::{
+    ActrPackageManifest, InspectedActrPackage, KEEL_GUEST_PROFILE_V1, inspect_actr_package_bounded,
 };
 use crate::{PackError, util::sha256_hex};
 
@@ -20,7 +19,7 @@ pub fn verify_realm_archive(
     bytes: &[u8],
     keys: &[PackageSigningKey],
     limit: usize,
-) -> Result<InspectedActorPackage, PackError> {
+) -> Result<InspectedActrPackage, PackError> {
     if bytes.len() > limit {
         return Err(PackError::InvalidPackage(format!(
             "{} is too large. The limit is {limit} bytes.",
@@ -36,7 +35,7 @@ pub fn verify_realm_archive(
             reference.r#type
         )));
     }
-    let verified = inspect_actor_package_bounded(bytes, limit, limit)?;
+    let verified = inspect_actr_package_bounded(bytes, limit, limit)?;
     let untrusted_key = || {
         PackError::SignatureVerificationFailed(format!(
             "The publisher does not trust the signing key for {}.",
@@ -61,7 +60,7 @@ pub fn verify_realm_archive(
         ))
     })?;
     verified.manifest.read_privacy_contract(bytes, limit)?;
-    let actual = verified.manifest.actor_type();
+    let actual = verified.manifest.actr_type();
     if actual != reference.r#type {
         return Err(PackError::InvalidPackage(format!(
             "You selected {}, but the archive contains {actual}.",
@@ -74,8 +73,8 @@ pub fn verify_realm_archive(
 /// Check the signed manifests after both archives have passed `verify_realm_archive`.
 /// Platform capabilities and permission grants are still enforced by the loading Host.
 pub fn check_realm_pair(
-    service: &ActorPackageManifest,
-    front: &ActorPackageManifest,
+    service: &ActrPackageManifest,
+    front: &ActrPackageManifest,
 ) -> Result<(), PackError> {
     let invalid = |reason: &str| PackError::InvalidPackage(reason.into());
     if !matches!(
@@ -84,7 +83,7 @@ pub fn check_realm_pair(
     ) {
         return Err(invalid("unsupported Realm Service workload profile"));
     }
-    let service_type = ActrType::from_string_repr(&service.actor_type())
+    let service_type = ActrType::from_string_repr(&service.actr_type())
         .map_err(|error| PackError::InvalidPackage(error.to_string()))?;
     let front_contract = check_front_service_dependency(front, &service_type)?;
     let matches_export = if service.workload.profile == "actr.component/1" {
@@ -103,8 +102,8 @@ pub fn check_realm_pair(
     if !matches_export {
         return Err(invalid(&format!(
             "The RPC definitions in {} and {} do not match.",
-            front.actor_type(),
-            service.actor_type()
+            front.actr_type(),
+            service.actr_type()
         )));
     }
     Ok(())
@@ -112,7 +111,7 @@ pub fn check_realm_pair(
 
 /// Check the verified Front against the exact Service type selected by its Realm.
 pub fn check_front_service_dependency<'a>(
-    front: &'a ActorPackageManifest,
+    front: &'a ActrPackageManifest,
     service: &ActrType,
 ) -> Result<&'a crate::PackageFileEntry, PackError> {
     let invalid = |reason: &str| PackError::InvalidPackage(reason.into());
@@ -129,11 +128,11 @@ pub fn check_front_service_dependency<'a>(
         .map_err(|_| invalid("invalid Front Service version requirement"))?;
     let version =
         Version::parse(&service.version).map_err(|_| invalid("invalid Service version"))?;
-    if dep.actor != expected || !constraint.matches(&version) {
+    if dep.actr != expected || !constraint.matches(&version) {
         return Err(invalid(&format!(
             "{} needs {} {}, but {} is selected.",
-            front.actor_type(),
-            dep.actor,
+            front.actr_type(),
+            dep.actr,
             dep.version,
             service.to_string_repr()
         )));
@@ -153,7 +152,7 @@ pub fn check_front_service_dependency<'a>(
 /// Authenticate the optional contract carried by an already verified Service archive.
 /// This returns evidence for policy evaluation; it does not grant any capability.
 pub fn privacy_contract_digest(
-    manifest: &ActorPackageManifest,
+    manifest: &ActrPackageManifest,
     archive: &[u8],
     limit: usize,
 ) -> Result<Option<String>, PackError> {

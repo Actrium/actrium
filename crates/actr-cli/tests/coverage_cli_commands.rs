@@ -1511,7 +1511,7 @@ fn actr_without_subcommand_prints_help() {
     assert_success(&output, "actr no subcommand");
     let out = clean_stdout(&output);
     assert!(
-        out.contains("Actor-RTC Command Line Tool"),
+        out.contains("Actr Command Line Tool"),
         "help output:\n{out}"
     );
     assert!(

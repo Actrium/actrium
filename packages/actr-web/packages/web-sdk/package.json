@@ -10,13 +10,14 @@
       "import": "./dist/index.js",
       "types": "./dist/index.d.ts"
     },
-    "./actor.sw.js": "./dist/actor.sw.js"
+    "./actr.sw.js": "./dist/actr.sw.js",
+    "./actor.sw.js": "./dist/actr.sw.js"
   },
   "files": [
     "dist/"
   ],
   "scripts": {
-    "build": "tsc && cp src/actor.sw.js dist/actor.sw.js",
+    "build": "tsc && cp src/actr.sw.js dist/actr.sw.js",
     "dev": "tsc --watch",
     "clean": "rm -rf dist/",
     "test": "vitest",

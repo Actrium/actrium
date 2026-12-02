@@ -391,7 +391,7 @@ mod tests {
     async fn descriptor_does_not_advertise_package_hosting() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        std::fs::write(&artifact, b"actor package").unwrap();
+        std::fs::write(&artifact, b"actr package").unwrap();
         let config = test_config(&artifact);
 
         let (state, packages) = authority_composition(&config, None).await.unwrap();
@@ -417,7 +417,7 @@ mod tests {
     async fn authority_uri_names_a_domain_without_port() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        std::fs::write(&artifact, b"actor package").unwrap();
+        std::fs::write(&artifact, b"actr package").unwrap();
 
         for (uri, expected) in [
             ("actr://localhost:8081", "not a valid authority URI"),
@@ -439,7 +439,7 @@ mod tests {
     async fn package_hosting_can_run_without_local_authority_discovery() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        std::fs::write(&artifact, b"actor package").unwrap();
+        std::fs::write(&artifact, b"actr package").unwrap();
         let mut config = test_config(&artifact);
         config.authority.enabled = false;
         config.authority.uri = None;
@@ -486,7 +486,7 @@ mod tests {
     async fn public_http_routes_form_a_complete_bootstrap_chain() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        let artifact_bytes = b"complete actor package";
+        let artifact_bytes = b"complete actr package";
         std::fs::write(&artifact, artifact_bytes).unwrap();
         let config = test_config(&artifact);
         let app = build_authority_router(&config, None).await.unwrap();
@@ -550,7 +550,7 @@ mod tests {
     async fn actr_facility_provider_publishes_realm_relations_and_links() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        std::fs::write(&artifact, b"actor package").unwrap();
+        std::fs::write(&artifact, b"actr package").unwrap();
         let mut config = provider_config(&artifact);
         config.authority.links = vec!["/i/".to_string()];
 
@@ -651,7 +651,7 @@ mod tests {
     async fn descriptor_allows_any_origin_and_head() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        std::fs::write(&artifact, b"actor package").unwrap();
+        std::fs::write(&artifact, b"actr package").unwrap();
         let app = build_authority_router(&test_config(&artifact), None)
             .await
             .unwrap();
@@ -682,7 +682,7 @@ mod tests {
     async fn descriptor_is_unavailable_until_the_realm_signing_key_is() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        std::fs::write(&artifact, b"actor package").unwrap();
+        std::fs::write(&artifact, b"actr package").unwrap();
         let mut config = provider_config(&artifact);
         // Nothing listens here.
         config

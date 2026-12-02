@@ -169,7 +169,7 @@ sudo deploy install --from-local-build --install-dir /opt/loran
 
 # 部署/重建 systemd 服务（已存在默认拒绝覆盖，--force-overwrite-unit 才覆盖）
 sudo deploy service --service-name loran2 --install-dir /opt/loran \
-  --config /etc/loran/config.toml --user actor-rtc --group actor-rtc
+  --config /etc/loran/config.toml --user actr --group actr
 
 # 升级（切软链接 + 重启服务；失败自动回滚到上一版本）
 sudo deploy update --tag v0.4.4 --install-dir /opt/loran \

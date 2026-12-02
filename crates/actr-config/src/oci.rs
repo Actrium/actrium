@@ -23,7 +23,8 @@ pub struct OciRuntimeConfig {
     #[serde(default)]
     pub https: Vec<OciHttpsGrant>,
     #[serde(default)]
-    pub actors: Vec<OciActorGrant>,
+    #[serde(alias = "actors")]
+    pub actrs: Vec<OciActrGrant>,
     #[serde(default)]
     pub streams: Vec<OciStreamGrant>,
     #[serde(default = "default_package_bytes")]
@@ -40,7 +41,7 @@ pub struct OciRuntimeConfig {
     pub swap_limit_bytes: Option<u64>,
 }
 
-/// Provisioned data volume granted to one OCI Actor instance.
+/// Provisioned data volume granted to one OCI Actr instance.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct OciDataConfig {
@@ -61,10 +62,11 @@ pub struct OciHttpsGrant {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct OciActorGrant {
+pub struct OciActrGrant {
     pub alias: String,
     pub target: String,
-    pub actor_type: String,
+    #[serde(alias = "actor-type")]
+    pub actr_type: String,
     pub package_sha256: String,
     pub contract_fingerprint: String,
     pub routes: Vec<String>,
@@ -73,7 +75,7 @@ pub struct OciActorGrant {
     pub allow_tell: bool,
 }
 
-/// Grant DataStream access to one concrete peer, separately from Actor RPC.
+/// Grant DataStream access to one concrete peer, separately from Actr RPC.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct OciStreamGrant {

@@ -480,7 +480,7 @@ impl Database {
         .execute(&mut *tx)
         .await?;
 
-        // Permanent Actor instance identity ledger. Snowflake worker leases
+        // Permanent Actr instance identity ledger. Snowflake worker leases
         // provide distributed uniqueness; this table additionally makes local
         // uniqueness fail closed across process restarts and clock rollback.
         // `target` records the platform of the package verified at registration
@@ -504,10 +504,10 @@ impl Database {
         .execute(&mut *tx)
         .await?;
 
-        // Version 10 databases predate long-term Actor keys. ADD COLUMN is
+        // Version 10 databases predate long-term Actr keys. ADD COLUMN is
         // nullable so existing identities remain readable and renewable; their
-        // first successful reissue explicitly establishes the Actor-key binding.
-        let has_actor_public_key: bool = sqlx::query_scalar(
+        // first successful reissue explicitly establishes the Actr-key binding.
+        let has_actr_public_key: bool = sqlx::query_scalar(
             "SELECT EXISTS(
                  SELECT 1 FROM pragma_table_info('issued_actor_identity')
                  WHERE name = 'actor_public_key'
@@ -515,7 +515,7 @@ impl Database {
         )
         .fetch_one(&mut *tx)
         .await?;
-        if !has_actor_public_key {
+        if !has_actr_public_key {
             sqlx::query("ALTER TABLE issued_actor_identity ADD COLUMN actor_public_key BLOB")
                 .execute(&mut *tx)
                 .await?;
@@ -528,7 +528,7 @@ impl Database {
         .execute(&mut *tx)
         .await?;
 
-        // Open Services can configure connections to their own Actor instance.
+        // Open Services can configure connections to their own Actr instance.
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS actor_instance_acl (
                 realm TEXT NOT NULL,
@@ -655,7 +655,7 @@ impl Database {
         .execute(&mut *tx)
         .await?;
 
-        // Explicit actor revocation list. A revoked (realm, serial_number)
+        // Explicit actr revocation list. A revoked (realm, serial_number)
         // can never be renewed or reissued again, independent of any renewal
         // token it may still hold: /renew and /reissue consult this table before
         // signing. The composite primary key makes revocation idempotent.
@@ -958,7 +958,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn actor_key_migration_preserves_existing_rows_across_reload() {
+    async fn actr_key_migration_preserves_existing_rows_across_reload() {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::new(dir.path()).await.unwrap();
         sqlx::query("ALTER TABLE issued_actor_identity DROP COLUMN actor_public_key")

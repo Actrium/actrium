@@ -596,7 +596,7 @@ run_client_and_assert() {
 }
 
 # Removing the client's member revokes its Realm client key: the same client
-# host can no longer obtain an Actor credential.
+# host can no longer obtain an Actr credential.
 assert_removed_member_refused() {
     section "🚫 Removing the client's member"
     run_actr realm remove-member --key "$REALM_OWNER_KEY" "$REALM_CLIENT_MEMBER_ID" >/dev/null

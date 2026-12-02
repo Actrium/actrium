@@ -1052,84 +1052,6 @@ public func FfiConverterTypeActiveTabRowInfo_lower(_ value: ActiveTabRowInfo) ->
 }
 
 
-public struct ActrActorTypeInfo {
-    public var publisher: String
-    public var name: String
-    public var version: String
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(publisher: String, name: String, version: String) {
-        self.publisher = publisher
-        self.name = name
-        self.version = version
-    }
-}
-
-#if compiler(>=6)
-extension ActrActorTypeInfo: Sendable {}
-#endif
-
-
-extension ActrActorTypeInfo: Equatable, Hashable {
-    public static func ==(lhs: ActrActorTypeInfo, rhs: ActrActorTypeInfo) -> Bool {
-        if lhs.publisher != rhs.publisher {
-            return false
-        }
-        if lhs.name != rhs.name {
-            return false
-        }
-        if lhs.version != rhs.version {
-            return false
-        }
-        return true
-    }
-
-    public func hash(into hasher: inout Hasher) {
-        hasher.combine(publisher)
-        hasher.combine(name)
-        hasher.combine(version)
-    }
-}
-
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeActrActorTypeInfo: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ActrActorTypeInfo {
-        return
-            try ActrActorTypeInfo(
-                publisher: FfiConverterString.read(from: &buf),
-                name: FfiConverterString.read(from: &buf),
-                version: FfiConverterString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: ActrActorTypeInfo, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.publisher, into: &buf)
-        FfiConverterString.write(value.name, into: &buf)
-        FfiConverterString.write(value.version, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeActrActorTypeInfo_lift(_ buf: RustBuffer) throws -> ActrActorTypeInfo {
-    return try FfiConverterTypeActrActorTypeInfo.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeActrActorTypeInfo_lower(_ value: ActrActorTypeInfo) -> RustBuffer {
-    return FfiConverterTypeActrActorTypeInfo.lower(value)
-}
-
-
 public struct ActrBridgeContractInfo {
     public var moduleName: String
     public var streamEventName: String
@@ -1157,7 +1079,7 @@ public struct ActrBridgeContractInfo {
     public var errorActr: String
     public var errorGeneric: String
     public var keyTabId: String
-    public var keyActorType: String
+    public var keyActrType: String
     public var keyPath: String
     public var keyStatus: String
     public var keyMessageId: String
@@ -1195,7 +1117,7 @@ public struct ActrBridgeContractInfo {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(moduleName: String, streamEventName: String, statusConnected: String, streamTypeText: String, streamTypeVoice: String, streamStatusOk: Int32, streamStatusError: Int32, streamMetadataEosKey: String, streamMetadataAosKey: String, streamMetadataTerminalValue: String, askServicePromptRouteKey: String, askServiceAttachRouteKey: String, askLocalServiceSendTextRouteKey: String, askLocalServiceStartSendVoiceRouteKey: String, askLocalServiceSendVoiceChunkRouteKey: String, iosAskServicePromptTimeoutMs: UInt32, androidAskServicePromptTimeoutMs: UInt32, androidAskServiceAttachTimeoutMs: UInt32, androidAskLocalServiceRpcTimeoutMs: UInt32, errorInvalidInput: String, errorUnknown: String, errorPromptRequest: String, errorNotConnected: String, errorActr: String, errorGeneric: String, keyTabId: String, keyActorType: String, keyPath: String, keyStatus: String, keyMessageId: String, keySessionId: String, keyText: String, keyMessage: String, keyStreamId: String, keyStreamIdUpper: String, keyTextResponseStreamId: String, keyVoiceResponseStreamId: String, keyAttachmentIds: String, keyLocation: String, keyLatitude: String, keyLongitude: String, keyAddress: String, keyPlaceName: String, keyFileData: String, keyAttachmentId: String, keyChecksum: String, keyChecksumAlgorithm: String, keySizeBytes: String, keyResultStreamId: String, keyId: String, keyFilename: String, keyType: String, keyStatusCode: String, keyErrorMessage: String, keyQuestionId: String, keyChunkId: String, keyMetadata: String, keyMetadataKey: String, keyMetadataValue: String, keySequence: String, keyTimestampMs: String) {
+    public init(moduleName: String, streamEventName: String, statusConnected: String, streamTypeText: String, streamTypeVoice: String, streamStatusOk: Int32, streamStatusError: Int32, streamMetadataEosKey: String, streamMetadataAosKey: String, streamMetadataTerminalValue: String, askServicePromptRouteKey: String, askServiceAttachRouteKey: String, askLocalServiceSendTextRouteKey: String, askLocalServiceStartSendVoiceRouteKey: String, askLocalServiceSendVoiceChunkRouteKey: String, iosAskServicePromptTimeoutMs: UInt32, androidAskServicePromptTimeoutMs: UInt32, androidAskServiceAttachTimeoutMs: UInt32, androidAskLocalServiceRpcTimeoutMs: UInt32, errorInvalidInput: String, errorUnknown: String, errorPromptRequest: String, errorNotConnected: String, errorActr: String, errorGeneric: String, keyTabId: String, keyActrType: String, keyPath: String, keyStatus: String, keyMessageId: String, keySessionId: String, keyText: String, keyMessage: String, keyStreamId: String, keyStreamIdUpper: String, keyTextResponseStreamId: String, keyVoiceResponseStreamId: String, keyAttachmentIds: String, keyLocation: String, keyLatitude: String, keyLongitude: String, keyAddress: String, keyPlaceName: String, keyFileData: String, keyAttachmentId: String, keyChecksum: String, keyChecksumAlgorithm: String, keySizeBytes: String, keyResultStreamId: String, keyId: String, keyFilename: String, keyType: String, keyStatusCode: String, keyErrorMessage: String, keyQuestionId: String, keyChunkId: String, keyMetadata: String, keyMetadataKey: String, keyMetadataValue: String, keySequence: String, keyTimestampMs: String) {
         self.moduleName = moduleName
         self.streamEventName = streamEventName
         self.statusConnected = statusConnected
@@ -1222,7 +1144,7 @@ public struct ActrBridgeContractInfo {
         self.errorActr = errorActr
         self.errorGeneric = errorGeneric
         self.keyTabId = keyTabId
-        self.keyActorType = keyActorType
+        self.keyActrType = keyActrType
         self.keyPath = keyPath
         self.keyStatus = keyStatus
         self.keyMessageId = keyMessageId
@@ -1345,7 +1267,7 @@ extension ActrBridgeContractInfo: Equatable, Hashable {
         if lhs.keyTabId != rhs.keyTabId {
             return false
         }
-        if lhs.keyActorType != rhs.keyActorType {
+        if lhs.keyActrType != rhs.keyActrType {
             return false
         }
         if lhs.keyPath != rhs.keyPath {
@@ -1480,7 +1402,7 @@ extension ActrBridgeContractInfo: Equatable, Hashable {
         hasher.combine(errorActr)
         hasher.combine(errorGeneric)
         hasher.combine(keyTabId)
-        hasher.combine(keyActorType)
+        hasher.combine(keyActrType)
         hasher.combine(keyPath)
         hasher.combine(keyStatus)
         hasher.combine(keyMessageId)
@@ -1553,7 +1475,7 @@ public struct FfiConverterTypeActrBridgeContractInfo: FfiConverterRustBuffer {
                 errorActr: FfiConverterString.read(from: &buf),
                 errorGeneric: FfiConverterString.read(from: &buf),
                 keyTabId: FfiConverterString.read(from: &buf),
-                keyActorType: FfiConverterString.read(from: &buf),
+                keyActrType: FfiConverterString.read(from: &buf),
                 keyPath: FfiConverterString.read(from: &buf),
                 keyStatus: FfiConverterString.read(from: &buf),
                 keyMessageId: FfiConverterString.read(from: &buf),
@@ -1618,7 +1540,7 @@ public struct FfiConverterTypeActrBridgeContractInfo: FfiConverterRustBuffer {
         FfiConverterString.write(value.errorActr, into: &buf)
         FfiConverterString.write(value.errorGeneric, into: &buf)
         FfiConverterString.write(value.keyTabId, into: &buf)
-        FfiConverterString.write(value.keyActorType, into: &buf)
+        FfiConverterString.write(value.keyActrType, into: &buf)
         FfiConverterString.write(value.keyPath, into: &buf)
         FfiConverterString.write(value.keyStatus, into: &buf)
         FfiConverterString.write(value.keyMessageId, into: &buf)
@@ -1909,8 +1831,86 @@ public func FfiConverterTypeActrPackageManifestInfo_lower(_ value: ActrPackageMa
 }
 
 
+public struct ActrTypeInfo {
+    public var publisher: String
+    public var name: String
+    public var version: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(publisher: String, name: String, version: String) {
+        self.publisher = publisher
+        self.name = name
+        self.version = version
+    }
+}
+
+#if compiler(>=6)
+extension ActrTypeInfo: Sendable {}
+#endif
+
+
+extension ActrTypeInfo: Equatable, Hashable {
+    public static func ==(lhs: ActrTypeInfo, rhs: ActrTypeInfo) -> Bool {
+        if lhs.publisher != rhs.publisher {
+            return false
+        }
+        if lhs.name != rhs.name {
+            return false
+        }
+        if lhs.version != rhs.version {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(publisher)
+        hasher.combine(name)
+        hasher.combine(version)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeActrTypeInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ActrTypeInfo {
+        return
+            try ActrTypeInfo(
+                publisher: FfiConverterString.read(from: &buf),
+                name: FfiConverterString.read(from: &buf),
+                version: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ActrTypeInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.publisher, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.version, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeActrTypeInfo_lift(_ buf: RustBuffer) throws -> ActrTypeInfo {
+    return try FfiConverterTypeActrTypeInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeActrTypeInfo_lower(_ value: ActrTypeInfo) -> RustBuffer {
+    return FfiConverterTypeActrTypeInfo.lower(value)
+}
+
+
 /**
- * Parsed `actr://` Realm link or Actor address.
+ * Parsed `actr://` Realm link or Actr address.
  */
 public struct ActrUriInfo {
     /**
@@ -5801,17 +5801,17 @@ public struct RealmPackageInfo {
     public var reference: String
     public var href: String
     public var sha256: String
-    public var actorType: String
+    public var actrType: String
     public var dependencies: [RealmDependencyInfo]
     public var localPath: LocalRealmFront?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(reference: String, href: String, sha256: String, actorType: String, dependencies: [RealmDependencyInfo], localPath: LocalRealmFront?) {
+    public init(reference: String, href: String, sha256: String, actrType: String, dependencies: [RealmDependencyInfo], localPath: LocalRealmFront?) {
         self.reference = reference
         self.href = href
         self.sha256 = sha256
-        self.actorType = actorType
+        self.actrType = actrType
         self.dependencies = dependencies
         self.localPath = localPath
     }
@@ -5833,7 +5833,7 @@ extension RealmPackageInfo: Equatable, Hashable {
         if lhs.sha256 != rhs.sha256 {
             return false
         }
-        if lhs.actorType != rhs.actorType {
+        if lhs.actrType != rhs.actrType {
             return false
         }
         if lhs.dependencies != rhs.dependencies {
@@ -5849,7 +5849,7 @@ extension RealmPackageInfo: Equatable, Hashable {
         hasher.combine(reference)
         hasher.combine(href)
         hasher.combine(sha256)
-        hasher.combine(actorType)
+        hasher.combine(actrType)
         hasher.combine(dependencies)
         hasher.combine(localPath)
     }
@@ -5867,7 +5867,7 @@ public struct FfiConverterTypeRealmPackageInfo: FfiConverterRustBuffer {
                 reference: FfiConverterString.read(from: &buf),
                 href: FfiConverterString.read(from: &buf),
                 sha256: FfiConverterString.read(from: &buf),
-                actorType: FfiConverterString.read(from: &buf),
+                actrType: FfiConverterString.read(from: &buf),
                 dependencies: FfiConverterSequenceTypeRealmDependencyInfo.read(from: &buf),
                 localPath: FfiConverterOptionTypeLocalRealmFront.read(from: &buf)
         )
@@ -5877,7 +5877,7 @@ public struct FfiConverterTypeRealmPackageInfo: FfiConverterRustBuffer {
         FfiConverterString.write(value.reference, into: &buf)
         FfiConverterString.write(value.href, into: &buf)
         FfiConverterString.write(value.sha256, into: &buf)
-        FfiConverterString.write(value.actorType, into: &buf)
+        FfiConverterString.write(value.actrType, into: &buf)
         FfiConverterSequenceTypeRealmDependencyInfo.write(value.dependencies, into: &buf)
         FfiConverterOptionTypeLocalRealmFront.write(value.localPath, into: &buf)
     }
@@ -6008,7 +6008,7 @@ public struct RealmProfileInfo {
      */
     public var packageSha256: String
     /**
-     * Actor type `publisher/program@version`.
+     * Actr type `publisher/program@version`.
      */
     public var packageType: String
     /**
@@ -6018,8 +6018,8 @@ public struct RealmProfileInfo {
     public var serviceSha256: String
     public var serviceType: String
     /**
-     * Serial number of the signed Service Actor in realm_name.
-     * Issuer endpoint that serves Actor credentials.
+     * Serial number of the signed Service Actr in realm_name.
+     * Issuer endpoint that serves Actr credentials.
      */
     public var issuerUrl: String
     /**
@@ -6043,14 +6043,14 @@ public struct RealmProfileInfo {
          * Lowercase hex SHA-256 the package must match.
          */packageSha256: String,
         /**
-         * Actor type `publisher/program@version`.
+         * Actr type `publisher/program@version`.
          */packageType: String,
         /**
          * Service package: deployed and verified by the Service Host.
          */serviceHref: String, serviceSha256: String, serviceType: String,
         /**
-         * Serial number of the signed Service Actor in realm_name.
-         * Issuer endpoint that serves Actor credentials.
+         * Serial number of the signed Service Actr in realm_name.
+         * Issuer endpoint that serves Actr credentials.
          */issuerUrl: String,
         /**
          * Actr Facility Provider ID; a membership client binds to it.
@@ -8005,7 +8005,7 @@ public enum CoreError: Swift.Error {
 
     case UnknownAppSourceType(message: String)
 
-    case InvalidActrActorType(message: String)
+    case InvalidActrType(message: String)
 
     case UriSchemeInvalid(message: String)
 
@@ -8065,7 +8065,7 @@ public struct FfiConverterTypeCoreError: FfiConverterRustBuffer {
             message: try FfiConverterString.read(from: &buf)
         )
 
-        case 7: return .InvalidActrActorType(
+        case 7: return .InvalidActrType(
             message: try FfiConverterString.read(from: &buf)
         )
 
@@ -8128,7 +8128,7 @@ public struct FfiConverterTypeCoreError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(5))
         case .UnknownAppSourceType(_ /* message is ignored*/):
             writeInt(&buf, Int32(6))
-        case .InvalidActrActorType(_ /* message is ignored*/):
+        case .InvalidActrType(_ /* message is ignored*/):
             writeInt(&buf, Int32(7))
         case .UriSchemeInvalid(_ /* message is ignored*/):
             writeInt(&buf, Int32(8))
@@ -10992,16 +10992,6 @@ public func normalizeSha256Hex(hash: String) -> String?  {
 })
 }
 /**
- * Parse an Actor type in `publisher/program@version` form.
- */
-public func parseActrActorType(raw: String)throws  -> ActrActorTypeInfo  {
-    return try  FfiConverterTypeActrActorTypeInfo_lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
-    uniffi_actrium_core_fn_func_parse_actr_actor_type(
-        FfiConverterString.lower(raw),$0
-    )
-})
-}
-/**
  * Parse and validate an actr-package/2 TOML manifest.
  */
 public func parseActrPackageManifest(source: String)throws  -> ActrPackageManifestInfo  {
@@ -11012,7 +11002,17 @@ public func parseActrPackageManifest(source: String)throws  -> ActrPackageManife
 })
 }
 /**
- * Parse and validate an `actr://` Realm link or Actor address.
+ * Parse an Actr type in `publisher/program@version` form.
+ */
+public func parseActrType(raw: String)throws  -> ActrTypeInfo  {
+    return try  FfiConverterTypeActrTypeInfo_lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+    uniffi_actrium_core_fn_func_parse_actr_type(
+        FfiConverterString.lower(raw),$0
+    )
+})
+}
+/**
+ * Parse and validate an `actr://` Realm link or Actr address.
  *
  * Layer-0 verification-funnel step: zero network. Delegates to
  * `realm_link::open_realm_link`; `installation_id` is this
@@ -12240,10 +12240,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_actrium_core_checksum_func_normalize_sha256_hex() != 39300) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_actrium_core_checksum_func_parse_actr_actor_type() != 29419) {
+    if (uniffi_actrium_core_checksum_func_parse_actr_package_manifest() != 53207) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_actrium_core_checksum_func_parse_actr_package_manifest() != 53207) {
+    if (uniffi_actrium_core_checksum_func_parse_actr_type() != 53938) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_actrium_core_checksum_func_parse_actr_uri() != 57552) {

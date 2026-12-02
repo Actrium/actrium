@@ -181,7 +181,7 @@ fn read_stored_selection(document: &str) -> Result<StoredSelection, RealmError> 
     Ok(StoredSelection::Legacy(primary))
 }
 
-/// Check existing Actor ownership before changing the primary program and
+/// Check existing Actr ownership before changing the primary program and
 /// reserve the outgoing program's registration and ACLs for the owner.
 async fn record_service_switch(
     tx: &mut sqlx::SqliteConnection,
@@ -211,21 +211,21 @@ async fn record_service_switch(
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(serial) = serial {
-        let actor = ActrId {
+        let actr = ActrId {
             realm: realm.to_owned(),
             serial_number: serial as u64,
         };
         return Err(RealmError::Conflict(format!(
-            "Actor {} for {program} belongs to a non-owner. Revoke it before switching the Service.",
-            actor.to_string_repr()
+            "Actr {} for {program} belongs to a non-owner. Revoke it before switching the Service.",
+            actr.to_string_repr()
         )));
     }
-    super::acl::ActorAcl::require_owner_policy(tx, realm, &program).await?;
+    super::acl::ActrAcl::require_owner_policy(tx, realm, &program).await?;
     let previous = previous.actr_type().map_err(RealmError::Conflict)?;
     let outgoing_program = format!("{}/{}", previous.publisher, previous.name);
     if check_rollback_policy {
         // A forward release records this program as the rollback target.
-        super::acl::ActorAcl::require_owner_policy(tx, realm, &outgoing_program).await?;
+        super::acl::ActrAcl::require_owner_policy(tx, realm, &outgoing_program).await?;
     }
     sqlx::query(
         "INSERT OR IGNORE INTO realm_previous_service_program (realm, program) VALUES (?, ?)",
@@ -839,8 +839,8 @@ mod tests {
 
     #[tokio::test]
     #[serial]
-    async fn service_switch_and_rollback_check_existing_actor_owners() -> anyhow::Result<()> {
-        use super::super::acl::ActorAcl;
+    async fn service_switch_and_rollback_check_existing_actr_owners() -> anyhow::Result<()> {
+        use super::super::acl::ActrAcl;
         use actr_protocol::realm_profile::sign_document;
 
         setup_test_db().await?;
@@ -896,7 +896,7 @@ mod tests {
         .execute(pool)
         .await?;
 
-        for (expected_sequence, serial, actor_type, mut target) in [
+        for (expected_sequence, serial, actr_type, mut target) in [
             (1, 12, "acme.com/notes-next@2.0.0", candidate),
             (2, 13, "acme.com/notes@1.0.0", serde_json::from_str(&first)?),
         ] {
@@ -909,19 +909,19 @@ mod tests {
             )
             .bind(NAME)
             .bind(serial)
-            .bind(actor_type)
+            .bind(actr_type)
             .execute(pool)
             .await?;
             if expected_sequence == 1 {
-                let rules = [ActorAcl::new(
+                let rules = [ActrAcl::new(
                     NAME.into(),
                     "acme.com/ui@1.1.0".into(),
-                    actor_type.into(),
+                    actr_type.into(),
                     true,
                 )];
                 let mut tx = pool.begin().await?;
                 let viewer = check_key_on(&mut tx, NAME, "viewer-key").await?;
-                ActorAcl::replace_registration_policy(&mut tx, actor_type, &rules, &viewer).await?;
+                ActrAcl::replace_registration_policy(&mut tx, actr_type, &rules, &viewer).await?;
                 tx.commit().await?;
             }
 
@@ -960,21 +960,21 @@ mod tests {
                         &profile, &target, Some(&previous.digest), None, release,
                     ).await,
                     Err(RealmError::Conflict(message))
-                        if message.contains(actor_type) && message.contains("needs approval from the current Realm owner")
+                        if message.contains(actr_type) && message.contains("needs approval from the current Realm owner")
                 ));
                 assert_eq!(
                     RealmProfileRecord::get(NAME).await?.unwrap().digest,
                     previous.digest
                 );
-                let rules = [ActorAcl::new(
+                let rules = [ActrAcl::new(
                     NAME.into(),
                     "acme.com/ui@1.1.0".into(),
-                    actor_type.into(),
+                    actr_type.into(),
                     true,
                 )];
                 let mut tx = pool.begin().await?;
                 let owner = check_key_on(&mut tx, NAME, "owner-key").await?;
-                ActorAcl::replace_registration_policy(&mut tx, actor_type, &rules, &owner).await?;
+                ActrAcl::replace_registration_policy(&mut tx, actr_type, &rules, &owner).await?;
                 tx.commit().await?;
             }
             RealmProfileRecord::store_package_release(

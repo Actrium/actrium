@@ -1,7 +1,7 @@
 {
   "name": "@actrium/actr",
   "version": "0.10.7",
-  "description": "TypeScript/Node.js bindings for the ACTR (Actor-RTC) framework",
+  "description": "TypeScript/Node.js bindings for the ACTR (Actr) framework",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "napi": {
@@ -61,7 +61,7 @@
     "rust",
     "typescript"
   ],
-  "author": "Actor-RTC Contributors",
+  "author": "Actr Contributors",
   "license": "Apache-2.0",
   "files": [
     "index.js",

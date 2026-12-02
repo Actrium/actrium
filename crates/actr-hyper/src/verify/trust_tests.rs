@@ -12,7 +12,7 @@ fn make_package_with_binary(signing_key: &SigningKey, binary: &[u8]) -> Vec<u8> 
         name: "Test".to_string(),
         version: "1.0.0".to_string(),
         binary: actr_pack::BinaryEntry {
-            path: "bin/actor.wasm".to_string(),
+            path: "bin/actr.wasm".to_string(),
             target: "wasm32-wasip1".to_string(),
             hash: String::new(),
             size: None,
@@ -46,7 +46,7 @@ async fn static_trust_accepts_valid_package() {
 
     let trust = StaticTrust::new(vk.to_bytes()).unwrap();
     let verified = trust.verify_package(&pkg).await.unwrap();
-    assert_eq!(verified.manifest.actor_type().publisher, "test-publisher");
+    assert_eq!(verified.manifest.actr_type().publisher, "test-publisher");
 }
 
 #[tokio::test]
@@ -71,7 +71,7 @@ async fn static_trust_enforces_bounded_verification_limit() {
     let error = trust.verify_package_bounded(&pkg, 1024).await.unwrap_err();
     assert!(
         matches!(&error, HyperError::InvalidManifest(message) if
-            message.contains("bin/actor.wasm") && message.contains("exceeds limit 1024")),
+            message.contains("bin/actr.wasm") && message.contains("exceeds limit 1024")),
         "unexpected error: {error:?}"
     );
 }
@@ -89,7 +89,7 @@ async fn chain_first_match_wins() {
 
     let chain = ChainTrust::of(wrong, right);
     let verified = chain.verify_package(&pkg).await.unwrap();
-    assert_eq!(verified.manifest.actor_type().publisher, "test-publisher");
+    assert_eq!(verified.manifest.actr_type().publisher, "test-publisher");
 }
 
 #[tokio::test]

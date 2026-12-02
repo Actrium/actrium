@@ -13,10 +13,10 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use super::{OCI_PROFILE, image, invalid, layout::ImageLayout, require};
-use crate::actor_package::InspectedActorPackage;
+use crate::actr_package::InspectedActrPackage;
 use crate::util::read_zip_entry_bounded;
 use crate::{
-    ActorPackageManifest, PackError, RuntimePackageManifest, ValidatedActorIdentity,
+    ActrPackageManifest, PackError, RuntimePackageManifest, ValidatedActrIdentity,
     VerifiedRuntimePackage, runtime::parse_runtime_manifest,
 };
 
@@ -45,7 +45,7 @@ impl Default for OciLimits {
 
 pub struct OciArchive {
     archive: ZipArchive<File>,
-    metadata: InspectedActorPackage,
+    metadata: InspectedActrPackage,
     digest: [u8; 32],
     limits: OciLimits,
 }
@@ -66,7 +66,7 @@ impl OciArchive {
             "expected actr.oci/1",
         )?;
         let signature_raw = read_zip_entry_bounded(&mut archive, "manifest.sig", 64)?;
-        let metadata = InspectedActorPackage {
+        let metadata = InspectedActrPackage {
             manifest: *manifest,
             manifest_raw,
             signature_raw,
@@ -80,7 +80,7 @@ impl OciArchive {
     }
 
     /// Unverified signed metadata for the trust provider's key selection.
-    pub fn metadata(&self) -> &InspectedActorPackage {
+    pub fn metadata(&self) -> &InspectedActrPackage {
         &self.metadata
     }
 
@@ -92,7 +92,7 @@ impl OciArchive {
     ) -> Result<VerifiedOciPackage, PackError> {
         self.metadata.verify_signature(public_key)?;
         let manifest = RuntimePackageManifest::V2(Box::new(self.metadata.manifest));
-        ValidatedActorIdentity::from_actor_type(manifest.actor_type())
+        ValidatedActrIdentity::from_actr_type(manifest.actr_type())
             .map_err(|error| invalid(error.to_string()))?;
         let RuntimePackageManifest::V2(package) = &manifest else {
             unreachable!();
@@ -150,7 +150,7 @@ impl VerifiedOciPackage {
         &self.verified
     }
 
-    pub fn manifest(&self) -> &ActorPackageManifest {
+    pub fn manifest(&self) -> &ActrPackageManifest {
         let RuntimePackageManifest::V2(manifest) = &self.verified.manifest else {
             unreachable!();
         };
@@ -203,7 +203,7 @@ fn read_manifest(
 
 /// Pack an OCI image tar and its declared metadata from private snapshots.
 pub fn pack_oci_package<W: Write + Seek>(
-    mut manifest: ActorPackageManifest,
+    mut manifest: ActrPackageManifest,
     payload_root: &Path,
     signing_key: &SigningKey,
     writer: W,
@@ -275,7 +275,7 @@ pub fn pack_oci_package<W: Write + Seek>(
 
 fn verify_entries(
     archive: &mut ZipArchive<File>,
-    manifest: &ActorPackageManifest,
+    manifest: &ActrPackageManifest,
 ) -> Result<(), PackError> {
     let declared: BTreeSet<_> = manifest
         .files
@@ -332,7 +332,7 @@ fn open_zip<R: Read + Seek>(mut file: R) -> Result<ZipArchive<R>, PackError> {
 }
 
 fn preflight_directory(file: &mut (impl Read + Seek)) -> Result<(u64, u64), PackError> {
-    // Actor packages produced by the packer have no archive comment.
+    // Actr packages produced by the packer have no archive comment.
     let end = file
         .seek(SeekFrom::End(0))?
         .checked_sub(END_SIZE)
@@ -461,7 +461,7 @@ mod tests {
     use super::*;
     use crate::RegistrationManifest;
 
-    fn image_fixture(folder: &Path, diff_id: String) -> ActorPackageManifest {
+    fn image_fixture(folder: &Path, diff_id: String) -> ActrPackageManifest {
         const IMAGE_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
         const IMAGE_CONFIG: &str = "application/vnd.oci.image.config.v1+json";
         const LAYER: &str = "application/vnd.oci.image.layer.v1.tar";
@@ -498,7 +498,7 @@ mod tests {
         append(&mut tar, "oci-layout", br#"{"imageLayoutVersion":"1.0.0"}"#);
         tar.finish().unwrap();
         let digest = image["digest"].as_str().unwrap();
-        ActorPackageManifest::from_toml(&format!(
+        ActrPackageManifest::from_toml(&format!(
             r#"
 format = "actr-package/2"
 [actor]
@@ -571,8 +571,8 @@ sha256 = "{zero_hash}"
         assert_eq!(fs::read_dir(image.join("blobs/sha256")).unwrap().count(), 3);
         let registration =
             RegistrationManifest::parse(&verified.verification().manifest_raw).unwrap();
-        assert_eq!(registration.actor_type().name, "OciEcho");
-        assert!(crate::verify_actor_package(&bytes, &key.verifying_key()).is_err());
+        assert_eq!(registration.actr_type().name, "OciEcho");
+        assert!(crate::verify_actr_package(&bytes, &key.verifying_key()).is_err());
     }
 
     #[test]

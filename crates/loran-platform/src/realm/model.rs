@@ -15,7 +15,7 @@ use crate::storage::db::get_database;
 
 /// Realm lifecycle status.
 ///
-/// `pending` waits for its first Realm Profile, `active` serves Actors, and
+/// `pending` waits for its first Realm Profile, `active` serves Actrs, and
 /// `retired` is final: the row stays as the Actr Facility Provider tombstone so the
 /// name is never reused. The operator's local suspend switch is `enabled`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, Display, EnumString)]
@@ -35,7 +35,7 @@ pub struct Realm {
     /// Realm name `<realm_id>@<domain>`, the primary key; never changes
     pub name: String,
     pub status: RealmStatus,
-    /// Operator suspend switch; a suspended Realm serves no Actor
+    /// Operator suspend switch; a suspended Realm serves no Actr
     pub enabled: bool,
     #[serde(default)]
     pub policy: RealmPolicy,
@@ -489,7 +489,7 @@ pub(crate) async fn retire_in(
         .bind(name)
         .execute(&mut **tx)
         .await?;
-    // ActorId text is `<serial_hex>.<realm>`; the serial has no dot.
+    // ActrId text is `<serial_hex>.<realm>`; the serial has no dot.
     for statement in [
         "DELETE FROM issuer_renewal_token WHERE substr(actor_id, instr(actor_id, '.') + 1) = ?",
         "DELETE FROM issuer_control_attempt WHERE substr(actor_id, instr(actor_id, '.') + 1) = ?",

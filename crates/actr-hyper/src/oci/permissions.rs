@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use actr_config::{OciActorGrant, OciRuntimeConfig, lock::LockFile};
+use actr_config::{OciActrGrant, OciRuntimeConfig, lock::LockFile};
 use actr_framework::Dest;
-use actr_pack::egress::{ActorPermission, PackagePrivacyContract};
+use actr_pack::egress::{ActrPermission, PackagePrivacyContract};
 use actr_protocol::oci::{HostOperation, HostRequest};
-use actr_protocol::{ActorResult, ActrError, ActrId, ActrType, PayloadType};
+use actr_protocol::{ActrError, ActrId, ActrResult, ActrType, PayloadType};
 use bytes::Bytes;
 use prost::Message;
 use tokio::time::Instant;
@@ -32,11 +32,11 @@ pub(super) struct Permissions {
     https: EgressBroker,
     package_digest: String,
     contract_digest: String,
-    actor: BTreeMap<String, ScopedDependency>,
+    actr: BTreeMap<String, ScopedDependency>,
 }
 
 struct ScopedDependency {
-    permission: ActorPermission,
+    permission: ActrPermission,
     lock: actr_config::lock::LockedDependency,
 }
 
@@ -48,18 +48,18 @@ impl Permissions {
         contract: PackagePrivacyContract,
         lock: Option<&LockFile>,
     ) -> Self {
-        let actor = lock
+        let actr = lock
             .into_iter()
             .flat_map(|lock| &lock.dependencies)
             .filter_map(|entry| {
-                let permission = contract.egress.actor.get(&entry.alias)?;
+                let permission = contract.egress.actr.get(&entry.alias)?;
                 Some((
                     entry.alias.clone(),
                     ScopedDependency {
-                        permission: ActorPermission {
+                        permission: ActrPermission {
                             rpc_routes: permission.rpc_routes.clone(),
                             data_classes: permission.data_classes.clone(),
-                            target_actor_type: permission.target_actor_type.clone(),
+                            target_actr_type: permission.target_actr_type.clone(),
                         },
                         lock: entry.clone(),
                     },
@@ -75,7 +75,7 @@ impl Permissions {
             https,
             package_digest: digest,
             contract_digest,
-            actor,
+            actr,
         }
     }
 
@@ -85,7 +85,7 @@ impl Permissions {
         context: RuntimeContext,
         invocation: InvocationContext,
         scope: Arc<RequestScope>,
-    ) -> ActorResult<Vec<u8>> {
+    ) -> ActrResult<Vec<u8>> {
         if !scope.is_active() {
             return Err(ActrError::TimedOut);
         }
@@ -110,10 +110,10 @@ impl Permissions {
         let target = permit
             .target
             .clone()
-            .ok_or_else(|| denied("OCI Actor target is not bound"))?;
+            .ok_or_else(|| denied("OCI Actr target is not bound"))?;
         if target == invocation.self_id || target.realm != invocation.self_id.realm {
             return Err(denied(
-                "OCI Actor target is outside the permitted Realm or is the caller",
+                "OCI Actr target is outside the permitted Realm or is the caller",
             ));
         }
         let operation_deadline = if request.timeout_ms > 0 {
@@ -148,7 +148,7 @@ impl Permissions {
                                 .get()
                                 .cloned()
                                 .unwrap_or_else(|| invocation.request_id.clone()),
-                            cause: "OCI Actor response exceeds its limit".into(),
+                            cause: "OCI Actr response exceeds its limit".into(),
                         });
                     }
                     Ok(bytes.to_vec())
@@ -172,11 +172,11 @@ impl Permissions {
                         .encode_to_vec())
                 }
                 HostOperation::Discover => {
-                    let actor_type = ActrType::from_string_repr(&dependency.lock.actr_type)
+                    let actr_type = ActrType::from_string_repr(&dependency.lock.actr_type)
                         .map_err(|error| ActrError::Internal(error.to_string()))?;
-                    let discovered = context.discover_service(&actor_type).await?;
+                    let discovered = context.discover_service(&actr_type).await?;
                     if discovered != target {
-                        return Err(denied("discovery did not resolve the authorized OCI Actor"));
+                        return Err(denied("discovery did not resolve the authorized OCI Actr"));
                     }
                     Ok(target.encode_to_vec())
                 }
@@ -191,15 +191,15 @@ impl Permissions {
         request: &HostRequest,
         invocation: &InvocationContext,
         operation: HostOperation,
-    ) -> ActorResult<(&'a ScopedDependency, EgressPermit)> {
-        let mut matches = self.actor.iter().filter_map(|(alias, dependency)| {
+    ) -> ActrResult<(&'a ScopedDependency, EgressPermit)> {
+        let mut matches = self.actr.iter().filter_map(|(alias, dependency)| {
             if !request.alias.is_empty() && request.alias != *alias {
                 return None;
             }
             if request
-                .actor_type
+                .actr_type
                 .as_ref()
-                .is_some_and(|actor_type| actor_type.to_string_repr() != dependency.lock.actr_type)
+                .is_some_and(|actr_type| actr_type.to_string_repr() != dependency.lock.actr_type)
             {
                 return None;
             }
@@ -208,7 +208,7 @@ impl Permissions {
                 let allowed = match operation {
                     HostOperation::Call | HostOperation::Tell => route == &request.route,
                     HostOperation::Resolve => !request.alias.is_empty(),
-                    HostOperation::Discover => request.actor_type.is_some(),
+                    HostOperation::Discover => request.actr_type.is_some(),
                     _ => false,
                 };
                 if !allowed {
@@ -220,10 +220,10 @@ impl Permissions {
                     privacy_contract_sha256: &self.contract_digest,
                     data_classes: &dependency.permission.data_classes,
                     alias,
-                    operation: EgressOperation::Actor {
+                    operation: EgressOperation::Actr {
                         route,
                         target_package_sha256: package_sha256,
-                        target_actor_type: &dependency.lock.actr_type,
+                        target_actr_type: &dependency.lock.actr_type,
                         contract_fingerprint: &dependency.lock.fingerprint,
                     },
                 };
@@ -238,7 +238,7 @@ impl Permissions {
                 }
                 if operation == HostOperation::Tell {
                     let (grant, _) =
-                        matching_actor_grant(&self.deployment, authorization, Some(target)).ok()?;
+                        matching_actr_grant(&self.deployment, authorization, Some(target)).ok()?;
                     if !grant.allow_tell {
                         return None;
                     }
@@ -262,7 +262,7 @@ impl Permissions {
 struct FilePolicy(Arc<OciRuntimeConfig>);
 
 impl EgressPolicy for FilePolicy {
-    fn authorize(&self, request: EgressRequest<'_>) -> ActorResult<EgressPermit> {
+    fn authorize(&self, request: EgressRequest<'_>) -> ActrResult<EgressPermit> {
         if self.0.package_sha256 != request.source_package_sha256 {
             return Err(denied("OCI egress grant does not match the source package"));
         }
@@ -281,7 +281,7 @@ impl EgressPolicy for FilePolicy {
                 }
                 None
             }
-            EgressOperation::Actor { .. } => Some(matching_actor_grant(&self.0, request, None)?.1),
+            EgressOperation::Actr { .. } => Some(matching_actr_grant(&self.0, request, None)?.1),
         };
         Ok(EgressPermit {
             expires_at: Instant::now() + EGRESS_TIMEOUT,
@@ -296,30 +296,30 @@ impl EgressPolicy for FilePolicy {
         _: &str,
         _: &str,
         _: &str,
-    ) -> ActorResult<()> {
+    ) -> ActrResult<()> {
         Ok(())
     }
 }
 
-fn matching_actor_grant<'a>(
+fn matching_actr_grant<'a>(
     deployment: &'a OciRuntimeConfig,
     request: EgressRequest<'_>,
     target: Option<&ActrId>,
-) -> ActorResult<(&'a OciActorGrant, ActrId)> {
-    let EgressOperation::Actor {
+) -> ActrResult<(&'a OciActrGrant, ActrId)> {
+    let EgressOperation::Actr {
         route,
         target_package_sha256,
-        target_actor_type,
+        target_actr_type,
         contract_fingerprint,
     } = request.operation
     else {
-        return Err(denied("expected an Actor grant"));
+        return Err(denied("expected an Actr grant"));
     };
-    for grant in &deployment.actors {
+    for grant in &deployment.actrs {
         if grant.alias == request.alias
             && grant.package_sha256 == target_package_sha256
             && grant.contract_fingerprint == contract_fingerprint
-            && grant.actor_type == target_actor_type
+            && grant.actr_type == target_actr_type
             && grant.routes.iter().any(|allowed| allowed == route)
             && request
                 .data_classes
@@ -327,14 +327,14 @@ fn matching_actor_grant<'a>(
                 .all(|class| grant.data_classes.contains(class))
         {
             let granted = ActrId::from_string_repr(&grant.target)
-                .map_err(|_| denied("OCI deployment has an invalid Actor ID"))?;
+                .map_err(|_| denied("OCI deployment has an invalid Actr ID"))?;
             if target.is_none_or(|target| target == &granted) {
                 return Ok((grant, granted));
             }
         }
     }
     Err(denied(
-        "Actor route or target is outside the OCI deployment grant",
+        "Actr route or target is outside the OCI deployment grant",
     ))
 }
 
@@ -372,27 +372,27 @@ package-sha256 = "source-digest"
             serial_number: 3,
             ..peer.clone()
         };
-        let actor_type = "local/Echo@1.0.0";
+        let actr_type = "local/Echo@1.0.0";
         let talk = "echo.Echo.Talk";
         let ping = "echo.Echo.Ping";
-        let grant = OciActorGrant {
+        let grant = OciActrGrant {
             alias: "echo".into(),
             target: peer.to_string_repr(),
-            actor_type: actor_type.into(),
+            actr_type: actr_type.into(),
             package_sha256: "target-digest".into(),
             contract_fingerprint: "fingerprint".into(),
             routes: vec![talk.into()],
             data_classes: vec!["public".into()],
             allow_tell: true,
         };
-        settings.actors = vec![
+        settings.actrs = vec![
             grant.clone(),
-            OciActorGrant {
+            OciActrGrant {
                 routes: vec![ping.into()],
                 allow_tell: false,
                 ..grant.clone()
             },
-            OciActorGrant {
+            OciActrGrant {
                 routes: vec![ping.into()],
                 target: other.to_string_repr(),
                 ..grant
@@ -403,7 +403,7 @@ package-sha256 = "source-digest"
             dependencies: vec![LockedDependency {
                 name: "Echo".into(),
                 alias: "echo".into(),
-                actr_type: actor_type.into(),
+                actr_type: actr_type.into(),
                 package_sha256: Some("target-digest".into()),
                 description: None,
                 fingerprint: "fingerprint".into(),
@@ -418,12 +418,12 @@ package-sha256 = "source-digest"
             dependency_digests: BTreeMap::new(),
             egress: EgressPermissions {
                 https: BTreeMap::new(),
-                actor: BTreeMap::from([(
+                actr: BTreeMap::from([(
                     "echo".into(),
-                    ActorPermission {
+                    ActrPermission {
                         rpc_routes: vec![talk.into(), ping.into()],
                         data_classes: vec!["public".into()],
-                        target_actor_type: actor_type.into(),
+                        target_actr_type: actr_type.into(),
                     },
                 )]),
             },

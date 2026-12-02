@@ -173,7 +173,7 @@ mod tests {
     fn fixture() -> (tempfile::TempDir, PathBuf, PackageDistributor, Vec<u8>) {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        let bytes = b"complete actor package".to_vec();
+        let bytes = b"complete actr package".to_vec();
         std::fs::write(&artifact, &bytes).unwrap();
         let distributor = PackageDistributor::new(
             Url::parse("https://packages.example/actr/packages").unwrap(),
@@ -226,7 +226,7 @@ mod tests {
     async fn does_not_serve_changed_bytes_under_old_digest() {
         let (_directory, artifact, distributor, bytes) = fixture();
         let sha256 = hex::encode(Sha256::digest(&bytes));
-        std::fs::write(&artifact, b"replaced actor package").unwrap();
+        std::fs::write(&artifact, b"replaced actr package").unwrap();
 
         let response = distributor
             .router()

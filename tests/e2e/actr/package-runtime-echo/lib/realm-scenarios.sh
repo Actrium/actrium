@@ -174,12 +174,12 @@ EOF
         --key "$SERVICE_KEYCHAIN" --output "$output"
 }
 
-fixture_service_actor() {
+fixture_service_actr() {
     local serial
     serial="$(sqlite3 "$LORAN_DB" "SELECT printf('%x', serial_number)
         FROM issued_actor_identity WHERE realm = '$REALM'
           AND actor_type = '$1' AND auth_mode = 1;")"
-    [[ -n "$serial" && "$serial" != *$'\n'* ]] || fail "expected one registered Service Actor"
+    [[ -n "$serial" && "$serial" != *$'\n'* ]] || fail "expected one registered Service Actr"
     printf '%s.%s\n' "$serial" "$REALM"
 }
 
@@ -203,7 +203,7 @@ run_package_release_roundtrips() {
     local candidate="$DIST_DIR/realm-front-next.actr" selection="$RUN_DIR/front-next-selection.json"
     local request="$RUN_DIR/front-release-request.json" front_sha front_href package_key
     local original_service_type="$PUBLISHER/EchoService@$SERVICE_VERSION"
-    local target_service_type="$original_service_type" actors=null
+    local target_service_type="$original_service_type" actrs=null
     local next_service="" service_sha="" service_href=""
     local original_acl=""
     if [ "${REALM_SERVICE_SWITCH:-0}" = 1 ]; then
@@ -221,8 +221,8 @@ run_package_release_roundtrips() {
         service_sha="$(shasum -a 256 "$next_service" | cut -d' ' -f1)"
         service_href="https://packages.realm-e2e.test/${service_sha}.actr"
         start_fixture_candidate "$next_service"
-        actors="$(jq -nc --arg old "$(fixture_service_actor "$original_service_type")" \
-            --arg new "$(fixture_service_actor "$target_service_type")" '[$old,$new]')"
+        actrs="$(jq -nc --arg old "$(fixture_service_actr "$original_service_type")" \
+            --arg new "$(fixture_service_actr "$target_service_type")" '[$old,$new]')"
     else
         section "Front upgrade and rollback against one running Service"
     fi
@@ -244,10 +244,10 @@ run_package_release_roundtrips() {
         --arg public "https://$REALM_DOMAIN/realms/${REALM%@*}" \
         --arg served "${HTTP_BASE}/actr/realms/$REALM_DOMAIN/${REALM%@*}" \
         --arg ca "$RUN_DIR/loran-tls/ca.pem" --arg key "$package_key" \
-        --argjson actors "$actors" \
+        --argjson actrs "$actrs" \
         '{owner_key:$owner,front_key:$front,selection:$selection,output:$output,
           public_profile_url:$public,issuer_profile_url:$served,issuer_ca:$ca,package_key:$key,
-          service_actors:$actors}' >"$request"
+          service_actrs:$actrs}' >"$request"
     ACTR_REALM_E2E_REQUEST="$request" timeout 180 "$REALM_CLI_FIXTURE" \
         --exact commands::realm_packages::tests::front_e2e::realm_front_release_fixture \
         --ignored --nocapture >"$LOG_DIR/front-release.log" 2>&1 ||
@@ -258,10 +258,10 @@ run_package_release_roundtrips() {
         [ "$(fixture_service_acl "$original_service_type")" = "$original_acl" ] ||
             fail "Original Service ACL changed during switch or rollback"
         grep -E '^SERVICE_(SWITCH|PACKAGE_GATE) ' "$LOG_DIR/front-release.log"
-        success "Front reached the original, upgraded, and restored Actor in order"
+        success "Front reached the original, upgraded, and restored Actr in order"
     else
         grep '^FRONT_RELEASE ' "$LOG_DIR/front-release.log"
-        success "All three Fronts called the same Service Actor"
+        success "All three Fronts called the same Service Actr"
     fi
 }
 

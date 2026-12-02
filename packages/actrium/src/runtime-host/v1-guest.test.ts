@@ -57,7 +57,7 @@ test('exposes only linked Host methods and pins the route on the Host', async ()
   const hostModules = createHostModules({
     hasServiceCapability: true,
     hasServiceOnCapability: true,
-    callActor: async ({ route: sentRoute }) => {
+    callActr: async ({ route: sentRoute }) => {
       calls.push(sentRoute);
       return { success: true, payloadBase64: '' };
     },
@@ -102,7 +102,7 @@ test('verifies and binds a fixed event subscription', async () => {
   const implementations = createHostModules({
     hasServiceCapability: true,
     hasServiceOnCapability: true,
-    callActor: async () => ({ success: true, payloadBase64: '' }),
+    callActr: async () => ({ success: true, payloadBase64: '' }),
     serviceEventSource: source,
     authorizeCapability: authorize,
     writeClipboardText: async () => {},
@@ -150,7 +150,7 @@ test('verifies and binds a call and on link with the same business name', () => 
     createHostModules({
       hasServiceCapability: true,
       hasServiceOnCapability: true,
-      callActor: async () => ({ success: true, payloadBase64: '' }),
+      callActr: async () => ({ success: true, payloadBase64: '' }),
       serviceEventSource: createTestServiceEventSource([route]).source,
       authorizeCapability: authorize,
       writeClipboardText: async () => {},
@@ -230,7 +230,7 @@ test.each([false, true])('runs the built Guest through a scoped Engine (minify=%
     const implementations = createHostModules({
       hasServiceCapability: true,
       hasServiceOnCapability: true,
-      callActor: async ({ route: sentRoute }) => {
+      callActr: async ({ route: sentRoute }) => {
         calls.push(sentRoute);
         return { success: true, payloadBase64: '' };
       },

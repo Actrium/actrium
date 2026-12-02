@@ -48,7 +48,7 @@ describe('service capability grammar', () => {
     expect(classifyServiceCapability('net:https://')).toBeUndefined();
   });
 
-  test('classifies actor calls with a pinned version', () => {
+  test('classifies actr calls with a pinned version', () => {
     expect(
       classifyServiceCapability('actor:call:notes.example:index-worker:1')
     ).toBe('actor');

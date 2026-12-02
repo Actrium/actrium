@@ -184,7 +184,7 @@ timer_inventory! {
     },
     ACTR_REF_TASK_SHUTDOWN => {
         id: "actr_ref.task_shutdown", owner: "actr_ref", category: FailureDeadline,
-        duration: "recovery teardown deadline + fixed 5s margin", arm: "actor shutdown begins",
+        duration: "recovery teardown deadline + fixed 5s margin", arm: "actr shutdown begins",
         success: "task JoinHandle completes",
         interrupt: "task completion", expiry: "abort unfinished task", reset: "never", external: false
     },
@@ -233,7 +233,7 @@ timer_inventory! {
     HEARTBEAT_SCHEDULE => {
         id: "lifecycle.heartbeat.schedule", owner: "heartbeat", category: ProtocolSchedule,
         duration: "configured heartbeat_interval", arm: "heartbeat task starts",
-        success: "next protocol tick", interrupt: "shutdown or actor-id update",
+        success: "next protocol tick", interrupt: "shutdown or actr-id update",
         expiry: "send heartbeat", reset: "configured interval only", external: false
     },
     ACTRIUM_SESSION_HEARTBEAT => {
@@ -322,7 +322,7 @@ timer_inventory! {
     },
     NODE_RPC_RESPONSE => {
         id: "lifecycle.node.rpc_response", owner: "node", category: FailureDeadline,
-        duration: "request envelope deadline", arm: "node awaits actor response",
+        duration: "request envelope deadline", arm: "node awaits actr response",
         success: "response future completes", interrupt: "node shutdown or completion",
         expiry: "return unavailable timeout", reset: "new request only", external: false
     },

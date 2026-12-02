@@ -267,7 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         refreshFocusedViewModel()
 
         // Restart restore (15-B B7): rebuild the persisted session into the
-        // first window; actr:// instance addresses rebind with the same ActorId.
+        // first window; actr:// instance addresses rebind with the same ActrId.
         if groupTransfer == nil { viewModel.restoreSessionIfNeeded() }
 
         // Register with DevTools

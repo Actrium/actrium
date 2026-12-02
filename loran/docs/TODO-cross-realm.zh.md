@@ -15,7 +15,7 @@
 
 2. signaling 跨 realm 判定从硬拒绝改为 ACL 判定（已落地）
    - relay / discovery / route-candidates / presence / registry 统一走：
-     - `ActorAcl::can_discover(source_realm, target_realm, from_type, to_type)`
+     - `ActrAcl::can_discover(source_realm, target_realm, from_type, to_type)`
    - 代码：
      - `crates/signaling/src/server.rs`
      - `crates/signaling/src/service_registry.rs`

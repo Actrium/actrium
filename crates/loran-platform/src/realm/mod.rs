@@ -18,7 +18,7 @@ pub mod turn_secret;
 pub mod validation;
 
 // Public API exports
-pub use acl::ActorAcl;
+pub use acl::ActrAcl;
 pub use actr_protocol::realm_profile::{MembershipMode, RealmPolicy};
 pub use domain::RealmDomain;
 pub use error::RealmError;

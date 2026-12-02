@@ -188,15 +188,15 @@ describe('computeFrontCapabilities', () => {
     ).toEqual([]);
   });
 
-  test('maps the legacy actor.call alias to service.call', () => {
+  test('maps the legacy actr.call alias to service.call', () => {
     expect(
-      computeFrontCapabilities({ ...base, declared: ['actor.call'] })
+      computeFrontCapabilities({ ...base, declared: ['actr.call'] })
     ).toEqual(['service.call']);
   });
 
   test('deduplicates a capability declared through aliases', () => {
     expect(
-      computeFrontCapabilities({ ...base, declared: ['service.call', 'actor.call'] })
+      computeFrontCapabilities({ ...base, declared: ['service.call', 'actr.call'] })
     ).toEqual(['service.call']);
   });
 

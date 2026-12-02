@@ -3,7 +3,7 @@
  *
  * This Workload handles both local and remote service requests using the UnifiedDispatcher.
  * Local requests are routed to your UnifiedHandler implementation.
- * Remote requests are forwarded to discovered remote actors.
+ * Remote requests are forwarded to discovered remote actrs.
  */
 package io.actrium.app.datastream
 
@@ -64,7 +64,7 @@ class UnifiedWorkload(
      *
      * Uses the UnifiedDispatcher to route requests to:
      * - Local handler methods for local service routes
-     * - Remote actors for remote service routes
+     * - Remote actrs for remote service routes
      */
     override suspend fun dispatch(ctx: ContextBridge, envelope: RpcEnvelopeBridge): ByteArray {
         Log.i(TAG, "🔀 dispatch() called")

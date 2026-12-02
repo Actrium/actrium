@@ -9,7 +9,7 @@ use actr_protocol::ActrType;
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
 
-use crate::{ActorPackageManifest, PackError, compute_key_id};
+use crate::{ActrPackageManifest, PackError, compute_key_id};
 
 /// Same manifest budget used by the package readers.
 pub const MAX_REGISTRATION_MANIFEST_BYTES: usize = 1024 * 1024;
@@ -18,7 +18,7 @@ pub const MAX_REGISTRATION_MANIFEST_BYTES: usize = 1024 * 1024;
 #[derive(Debug)]
 pub struct RegistrationManifest<'a> {
     raw: &'a [u8],
-    actor_type: ActrType,
+    actr_type: ActrType,
     signing_key_id: Option<String>,
     target: Option<String>,
 }
@@ -55,13 +55,13 @@ impl<'a> RegistrationManifest<'a> {
         let versioned = ["format", "actor", "workload", "host", "signature"]
             .iter()
             .any(|field| table.contains_key(*field));
-        let (actor_type, signing_key_id, target) = if versioned {
-            let manifest = ActorPackageManifest::from_toml(source)?;
+        let (actr_type, signing_key_id, target) = if versioned {
+            let manifest = ActrPackageManifest::from_toml(source)?;
             (
                 ActrType {
-                    publisher: manifest.actor.publisher,
-                    name: manifest.actor.name,
-                    version: manifest.actor.version,
+                    publisher: manifest.actr.publisher,
+                    name: manifest.actr.name,
+                    version: manifest.actr.version,
                 },
                 Some(manifest.signature.key_id),
                 None,
@@ -89,22 +89,22 @@ impl<'a> RegistrationManifest<'a> {
             )
         };
         // Legacy Issuer callers retain their existing canonicalization/error
-        // policy; the HTTP boundary validates every requested Actor type.
+        // policy; the HTTP boundary validates every requested Actr type.
         if versioned {
-            actor_type
+            actr_type
                 .validate()
                 .map_err(|error| PackError::InvalidPackage(error.to_string()))?;
         }
         Ok(Self {
             raw,
-            actor_type,
+            actr_type,
             signing_key_id,
             target,
         })
     }
 
-    pub fn actor_type(&self) -> &ActrType {
-        &self.actor_type
+    pub fn actr_type(&self) -> &ActrType {
+        &self.actr_type
     }
 
     /// V2 always declares a key id. Legacy parsing also represents unsigned
@@ -165,14 +165,14 @@ mod tests {
         let signature = key.sign(source.as_bytes());
         let parsed = RegistrationManifest::parse(source.as_bytes()).unwrap();
         assert_eq!(parsed.raw(), source.as_bytes());
-        assert_eq!(parsed.actor_type().publisher, "v2-publisher.example");
+        assert_eq!(parsed.actr_type().publisher, "v2-publisher.example");
         assert_eq!(parsed.target(), None);
         parsed
             .verify_signature(&signature.to_bytes(), &key.verifying_key())
             .unwrap();
 
         // Re-serializing the parsed TOML changes the signed bytes.
-        let normalized = ActorPackageManifest::from_toml(&source)
+        let normalized = ActrPackageManifest::from_toml(&source)
             .unwrap()
             .to_toml()
             .unwrap();

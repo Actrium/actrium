@@ -403,7 +403,7 @@ fn audit_identity_confirmed(resource: &str, id: &str, confirmed: &Value) {
 
     let mut record =
         Record::<{ platform::recording::CHANNEL_AUDIT }>::new("admin.identity.confirm");
-    record.common.actor = Some("admin".to_string());
+    record.common.actr = Some("admin".to_string());
     record.common.level = RecordLevel::Warn;
     record.audit = Some(AuditPayload {
         action: "identity.confirm".to_string(),
@@ -1257,7 +1257,7 @@ fn log_login_attempt(source_ip: std::net::IpAddr, success: bool) {
     };
 
     let mut record = Record::<{ CHANNEL_SECURITY }>::new("admin.auth.login");
-    record.common.actor = Some("admin".to_string());
+    record.common.actr = Some("admin".to_string());
     record.common.level = if success {
         RecordLevel::Info
     } else {

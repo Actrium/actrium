@@ -22,17 +22,17 @@ fn minimal_wasm() -> Vec<u8> {
 }
 
 #[cfg(all(feature = "wasm-engine", actr_wasm_fixture_available))]
-mod wasm_actor_fixture;
+mod wasm_actr_fixture;
 
 /// Returns the Phase-1 Component Model fixture bytes embedded in
-/// `wasm_actor_fixture.rs`. Previously this was a hand-rolled core wasm
+/// `wasm_actr_fixture.rs`. Previously this was a hand-rolled core wasm
 /// module exposing `actr_alloc` / `actr_handle` — obsolete since
 /// Commit 2 switched the host to `Component::from_binary`. The fresh
 /// Component exposes the `actr:workload/workload@0.8.0` world and loads
 /// cleanly through `WasmHost::compile`.
 #[cfg(all(feature = "wasm-engine", actr_wasm_fixture_available))]
 fn echo_guest_wasm() -> Vec<u8> {
-    wasm_actor_fixture::WASM_ACTOR_FIXTURE.to_vec()
+    wasm_actr_fixture::WASM_ACTR_FIXTURE.to_vec()
 }
 
 /// Build an .actr ZIP package.
@@ -79,7 +79,7 @@ fn build_actr_package_with_target(
         name: name.to_string(),
         version: version.to_string(),
         binary: actr_pack::BinaryEntry {
-            path: "bin/actor.wasm".to_string(),
+            path: "bin/actr.wasm".to_string(),
             target: target.to_string(),
             hash: String::new(),
             size: None,
@@ -118,7 +118,7 @@ async fn actr_package_roundtrip() {
     let verifying_key = signing_key.verifying_key();
 
     let wasm = minimal_wasm();
-    let package = build_actr_package(&wasm, "test-publisher", "MyActor", "1.2.3", &signing_key);
+    let package = build_actr_package(&wasm, "test-publisher", "MyActr", "1.2.3", &signing_key);
 
     let dir = TempDir::new().unwrap();
     let hyper = Hyper::new(dev_config_with_key(&dir, &verifying_key))
@@ -129,9 +129,9 @@ async fn actr_package_roundtrip() {
         .verify_package(&WorkloadPackage::new(package))
         .await
         .unwrap();
-    assert_eq!(verified.manifest.actor_type().publisher, "test-publisher");
-    assert_eq!(verified.manifest.actor_type().name, "MyActor");
-    assert_eq!(verified.manifest.actor_type().version, "1.2.3");
+    assert_eq!(verified.manifest.actr_type().publisher, "test-publisher");
+    assert_eq!(verified.manifest.actr_type().name, "MyActr");
+    assert_eq!(verified.manifest.actr_type().version, "1.2.3");
 }
 
 #[tokio::test]
@@ -272,10 +272,10 @@ async fn load_workload_package_rejects_invalid_target() {
 
     let manifest = actr_pack::PackageManifest {
         publisher: "test-publisher".to_string(),
-        name: "BrokenActor".to_string(),
+        name: "BrokenActr".to_string(),
         version: "1.0.0".to_string(),
         binary: actr_pack::BinaryEntry {
-            path: "bin/actor.wasm".to_string(),
+            path: "bin/actr.wasm".to_string(),
             target: "invalid-target".to_string(),
             hash: String::new(),
             size: None,

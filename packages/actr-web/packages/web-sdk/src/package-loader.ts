@@ -6,15 +6,15 @@
  * returned field is attacker-controlled when the input package is untrusted.
  * Never eval the returned JavaScript or instantiate the returned WASM.
  *
- * Executable workload loading belongs to actor.sw.js, which delegates package
+ * Executable workload loading belongs to actr.sw.js, which delegates package
  * verification to the Rust Web host before extracting binary or glue content.
  *
  * .actr ZIP structure (all entries STORE / no compression):
  *   manifest.toml             - package manifest (TOML)
  *   manifest.sig              - Ed25519 signature (64 bytes)
- *   bin/actor.wasm        - WASM binary
+ *   bin/actr.wasm        - WASM binary
  *   resources/glue.js     - wasm-bindgen JS glue
- *   resources/actor.sw.js - Service Worker entry
+ *   resources/actr.sw.js - Service Worker entry
  */
 
 /**
@@ -52,7 +52,7 @@ export interface UnverifiedLoadedActrPackage {
   /** Unverified JS source text. Never evaluate this text. */
   jsGlue: string | null;
   /** Unverified Service Worker source text. Never register or evaluate it. */
-  actorSwJs: string | null;
+  actrSwJs: string | null;
   /** Unverified ZIP entries: filename → bytes. */
   files: Map<string, Uint8Array>;
 }
@@ -232,23 +232,23 @@ export function parseUnverifiedActrPackage(buffer: ArrayBuffer): UnverifiedLoade
     throw new Error('Invalid .actr package: no WASM binary found');
   }
 
-  // Find JS glue (resources/*.js, not actor.sw.js)
+  // Find JS glue (resources/*.js, not actr.sw.js)
   let jsGlue: string | null = null;
   for (const [name, data] of files) {
-    if (name.startsWith('resources/') && name.endsWith('.js') && !name.endsWith('actor.sw.js')) {
+    if (name.startsWith('resources/') && name.endsWith('.js') && !name.endsWith('actr.sw.js')) {
       jsGlue = new TextDecoder().decode(data);
       break;
     }
   }
 
-  // Find actor.sw.js
-  let actorSwJs: string | null = null;
-  const swBytes = files.get('resources/actor.sw.js');
+  // Find actr.sw.js
+  let actrSwJs: string | null = null;
+  const swBytes = files.get('resources/actr.sw.js');
   if (swBytes) {
-    actorSwJs = new TextDecoder().decode(swBytes);
+    actrSwJs = new TextDecoder().decode(swBytes);
   }
 
-  return { manifest, wasmBytes, jsGlue, actorSwJs, files };
+  return { manifest, wasmBytes, jsGlue, actrSwJs, files };
 }
 
 /**

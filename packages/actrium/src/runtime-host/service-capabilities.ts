@@ -7,7 +7,7 @@
  *   actor:call:notes.example:index-worker:1      (v1 12 §4 notation)
  *   shell:bookmarks | shell:history | shell:settings   (prototype extension)
  *
- * v1 09 §6.4 uses a dot notation (`actor.call:...@1`) while 12 §4 uses the
+ * v1 09 §6.4 uses a dot notation (`actr.call:...@1`) while 12 §4 uses the
  * colon form above; this module follows 12 §4.
  */
 
@@ -61,8 +61,8 @@ function invalidReason(name: string): string {
   if (name.startsWith('net:')) {
     return 'net capability must be net:https://... without userinfo, whitespace or fragment';
   }
-  if (name.startsWith('actor:')) {
-    return 'actor capability must be actor:call:<publisher>:<name>:<version>';
+  if (name.startsWith('actr:')) {
+    return 'actr capability must be actor:call:<publisher>:<name>:<version>';
   }
   if (name.startsWith('shell:')) {
     return 'shell capability must be shell:bookmarks, shell:history or shell:settings';

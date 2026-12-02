@@ -278,7 +278,7 @@ capture_diagnostics() {
             echo "=== signaling_cache.db ==="
             echo "--- Tables ---"
             sqlite3 "$db_path" ".tables" 2>/dev/null || true
-            echo "--- Actor registry ---"
+            echo "--- Actr registry ---"
             sqlite3 "$db_path" \
                 "SELECT actor_realm, actor_publisher, actor_device_name, service_name, status, last_heartbeat_at FROM actor_registry;" \
                 2>/dev/null || true

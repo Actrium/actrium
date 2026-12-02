@@ -1,7 +1,7 @@
 //! `.actr` package verification + extraction — the browser-side equivalent of
 //! [`actr_hyper::Hyper::attach`]'s prelude.
 //!
-//! Previously this logic was duplicated in JavaScript (`actor.sw.js`'s
+//! Previously this logic was duplicated in JavaScript (`actr.sw.js`'s
 //! `verifyActrPackage` + manual ZIP parsing). Now we delegate to the same
 //! Rust code that the native host runs, compiled to WASM and exposed to JS
 //! via `wasm-bindgen`.

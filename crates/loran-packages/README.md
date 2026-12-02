@@ -24,6 +24,6 @@ Each file is served at `/actr/packages/artifact?sha256=<digest>`. The digest is
 computed at startup; a file whose bytes change afterwards is no longer served
 under the old digest. Consumers still verify the SHA-256 given by the Realm
 Profile. Package hosting can equally move to another Loran node, an object
-store, or a CDN without changing the Actor.
+store, or a CDN without changing the Actr.
 
 See the [Actr Realm Profile specification](../../actr/protocols/realm-profile.md).

@@ -1443,8 +1443,8 @@ final class ServiceReactNativeHost {
         if let serviceEventsUrl = config["serviceEventsUrl"] as? String {
             tabDict["serviceEventsUrl"] = serviceEventsUrl
         }
-        if config["legacyActorBridge"] as? Bool == true {
-            tabDict["legacyActorBridge"] = true
+        if config["legacyActrBridge"] as? Bool == true {
+            tabDict["legacyActrBridge"] = true
         }
 
         // System app data
@@ -2016,8 +2016,8 @@ private func createRootViewWithConfig(for entry: TabViewControllerEntry, config:
     if let serviceEventsUrl = config["serviceEventsUrl"] as? String {
         tabDict["serviceEventsUrl"] = serviceEventsUrl
     }
-    if config["legacyActorBridge"] as? Bool == true {
-        tabDict["legacyActorBridge"] = true
+    if config["legacyActrBridge"] as? Bool == true {
+        tabDict["legacyActrBridge"] = true
     }
     // Copy other tab properties
     if let historyItems = config["historyItems"] { tabDict["historyItems"] = historyItems }

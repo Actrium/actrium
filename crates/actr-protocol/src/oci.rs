@@ -6,7 +6,7 @@ use prost::{Enumeration, Message, Oneof};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::{
-    ActorResult, ActrError, ActrId, ActrType, ConnectionNotReadyInfo, DataChunk, RpcEnvelope,
+    ActrError, ActrId, ActrResult, ActrType, ConnectionNotReadyInfo, DataChunk, RpcEnvelope,
 };
 
 pub const MAJOR: u32 = 1;
@@ -66,7 +66,7 @@ pub struct Hello {
     #[prost(uint32, tag = "2")]
     pub minor: u32,
     #[prost(message, optional, tag = "3")]
-    pub actor: Option<ActrId>,
+    pub actr: Option<ActrId>,
     #[prost(string, repeated, tag = "4")]
     pub capabilities: Vec<String>,
 }
@@ -172,7 +172,7 @@ pub struct HostRequest {
     #[prost(message, optional, tag = "5")]
     pub target: Option<ActrId>,
     #[prost(message, optional, tag = "6")]
-    pub actor_type: Option<ActrType>,
+    pub actr_type: Option<ActrType>,
     #[prost(bytes = "vec", tag = "7")]
     pub payload: Vec<u8>,
     #[prost(int64, tag = "8")]
@@ -265,8 +265,8 @@ pub enum ErrorCode {
     ConnectionNotReady = 11,
 }
 
-impl From<ActorResult<Vec<u8>>> for OperationResult {
-    fn from(result: ActorResult<Vec<u8>>) -> Self {
+impl From<ActrResult<Vec<u8>>> for OperationResult {
+    fn from(result: ActrResult<Vec<u8>>) -> Self {
         let outcome = match result {
             Ok(payload) => OperationOutcome::Response(payload),
             Err(error) => OperationOutcome::Failure(error.into()),
@@ -278,7 +278,7 @@ impl From<ActorResult<Vec<u8>>> for OperationResult {
 }
 
 impl OperationResult {
-    pub fn into_actor_result(self) -> ActorResult<Vec<u8>> {
+    pub fn into_actr_result(self) -> ActrResult<Vec<u8>> {
         match self.outcome {
             Some(OperationOutcome::Response(payload)) => Ok(payload),
             Some(OperationOutcome::Failure(error)) => Err(error.into()),

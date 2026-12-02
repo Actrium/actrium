@@ -9,7 +9,7 @@
 //! signed-source builder, while legacy packages use its batch builder. This
 //! module selects declared contracts and extracts their archive contents.
 
-use actr_pack::{ActorPackageManifest, PackageManifest};
+use actr_pack::{ActrPackageManifest, PackageManifest};
 use actr_protocol::ServiceSpec;
 use actr_service_compat::{
     ProtoFile, ServiceSpecInput, build_self_contained_service_spec,
@@ -25,7 +25,7 @@ use crate::error::{HyperError, HyperResult};
 /// Components retain their explicit selector and ambiguity rules.
 pub(crate) fn calculate_v2_service_spec(
     bytes: &[u8],
-    manifest: &ActorPackageManifest,
+    manifest: &ActrPackageManifest,
     max_bytes: usize,
 ) -> HyperResult<Option<ServiceSpec>> {
     let selected = manifest
@@ -39,13 +39,13 @@ pub(crate) fn calculate_v2_service_spec(
         if proto_files.is_empty() {
             return Ok(None);
         }
-        build_self_contained_service_spec_from_files(&manifest.actor.name, proto_files)
+        build_self_contained_service_spec_from_files(&manifest.actr.name, proto_files)
     } else {
         let Some(path) = selected else {
             return Ok(None);
         };
         let proto = read_v2_rpc_proto(bytes, manifest, path, max_bytes)?;
-        build_self_contained_service_spec(&manifest.actor.name, proto)
+        build_self_contained_service_spec(&manifest.actr.name, proto)
     };
     spec.map(Some)
         .map_err(|e| HyperError::InvalidManifest(format!("build v2 service spec: {e}")))
@@ -74,7 +74,7 @@ pub(crate) fn calculate_oci_service_spec(
     let routes = actr_service_compat::spec_builder::validate_oci_rpc_routes(&content)
         .map_err(|error| HyperError::InvalidManifest(format!("OCI Proto routes: {error}")))?;
     let spec = build_self_contained_service_spec(
-        &manifest.actor.name,
+        &manifest.actr.name,
         ProtoFile {
             name: path.rsplit('/').next().unwrap_or(path).to_owned(),
             content,
@@ -87,7 +87,7 @@ pub(crate) fn calculate_oci_service_spec(
 
 fn read_v2_rpc_proto(
     bytes: &[u8],
-    manifest: &ActorPackageManifest,
+    manifest: &ActrPackageManifest,
     path: &str,
     max_bytes: usize,
 ) -> HyperResult<ProtoFile> {
@@ -150,7 +150,7 @@ pub(crate) fn calculate_service_spec_from_package(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use actr_pack::{ActorDependency, ActorPackOptions, PackageFileEntry};
+    use actr_pack::{ActrDependency, ActrPackOptions, PackageFileEntry};
     use std::collections::BTreeMap;
 
     const NATIVE: &str = "actr.native/1";
@@ -169,11 +169,11 @@ message Request { uint64 value = 1; }
 service Other { rpc Call(Request) returns (Request); }
 "#;
 
-    fn add_dependency(manifest: &mut ActorPackageManifest) {
+    fn add_dependency(manifest: &mut ActrPackageManifest) {
         manifest.dependencies.insert(
             "upstream".into(),
-            ActorDependency {
-                actor: "example.com/Upstream".into(),
+            ActrDependency {
+                actr: "example.com/Upstream".into(),
                 version: "^1.0.0".into(),
                 contract: Some(DEPENDENCY_PATH.into()),
                 required: true,
@@ -184,9 +184,9 @@ service Other { rpc Call(Request) returns (Request); }
     fn signed_fixture(
         profile: &str,
         contracts: &[(&str, &[u8])],
-        configure: impl FnOnce(&mut ActorPackageManifest),
-    ) -> (Vec<u8>, ActorPackageManifest) {
-        let mut manifest = ActorPackageManifest::from_toml(include_str!(
+        configure: impl FnOnce(&mut ActrPackageManifest),
+    ) -> (Vec<u8>, ActrPackageManifest) {
+        let mut manifest = ActrPackageManifest::from_toml(include_str!(
             "../../actr-pack/tests/fixtures/registration-v2.toml"
         ))
         .unwrap();
@@ -209,13 +209,13 @@ service Other { rpc Call(Request) returns (Request); }
         }
         configure(&mut manifest);
         let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
-        let bytes = actr_pack::pack_actor_package(&ActorPackOptions {
+        let bytes = actr_pack::pack_actr_package(&ActrPackOptions {
             manifest,
             payloads,
             signing_key: key.clone(),
         })
         .unwrap();
-        let verified = actr_pack::verify_actor_package(&bytes, &key.verifying_key()).unwrap();
+        let verified = actr_pack::verify_actr_package(&bytes, &key.verifying_key()).unwrap();
         (bytes, verified.manifest)
     }
 
@@ -226,7 +226,7 @@ service Other { rpc Call(Request) returns (Request); }
             .unwrap()
             .unwrap();
         let expected = build_self_contained_service_spec(
-            &manifest.actor.name,
+            &manifest.actr.name,
             ProtoFile {
                 name: "echo.proto".into(),
                 content: CONTRACT.into(),
@@ -455,7 +455,7 @@ service Other { rpc Call(Request) returns (Request); }
                 .unwrap()
                 .unwrap();
             let expected = build_self_contained_service_spec(
-                &manifest.actor.name,
+                &manifest.actr.name,
                 ProtoFile {
                     name: "echo.proto".into(),
                     content: CONTRACT.into(),

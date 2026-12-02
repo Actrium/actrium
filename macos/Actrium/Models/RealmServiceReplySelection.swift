@@ -2,7 +2,7 @@ nonisolated enum RealmServiceReplySelection {
     /// A reply registration and any call on its tab must use the same Service.
     /// A discovery that was already in flight must also honor a newer pin.
     static func resolve<Connection: Sendable>(
-        isolation: isolated (any Actor)? = #isolation,
+        isolation: isolated (any Actr)? = #isolation,
         pinned: () -> Connection?,
         discover: () async throws -> Connection
     ) async throws -> Connection {
@@ -21,7 +21,7 @@ nonisolated enum RealmServiceReplySelection {
     }
 
     static func waitForPeerLoss(
-        isolation: isolated (any Actor)? = #isolation,
+        isolation: isolated (any Actr)? = #isolation,
         waitForCheck: () async throws -> Void,
         isPeerMissing: () async throws -> Bool,
         onDiscoveryError: (Error) -> Void

@@ -311,7 +311,7 @@ pub fn build_package(input: PackageBuildInput) -> Result<PackageBuildSummary> {
         name: config.package.actr_type.name.clone(),
         version: config.package.actr_type.version.clone(),
         binary: actr_pack::BinaryEntry {
-            path: "bin/actor.wasm".to_string(),
+            path: "bin/actr.wasm".to_string(),
             target: input.target.clone(),
             hash: String::new(),
             size: None,

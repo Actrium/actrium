@@ -9,7 +9,7 @@
 //! +-- manifest.toml       # manifest (TOML, signed payload)
 //! +-- manifest.sig        # Ed25519 signature (64 bytes raw)
 //! +-- manifest.lock.toml  # dependency lock (optional)
-//! +-- bin/actor.wasm      # binary (STORE mode, uncompressed)
+//! +-- bin/actr.wasm      # binary (STORE mode, uncompressed)
 //! +-- proto/*.proto       # exported proto files (optional)
 //! ```
 //!
@@ -21,7 +21,7 @@
 //!                          manifest.toml bytes -> Ed25519 sign -> manifest.sig
 //! ```
 
-pub mod actor_package;
+pub mod actr_package;
 pub mod egress;
 pub mod error;
 pub mod identity;
@@ -39,15 +39,15 @@ mod util;
 #[cfg(all(feature = "profile-validation", not(target_arch = "wasm32")))]
 mod profiles;
 
-pub use actor_package::{
-    ACTOR_PACKAGE_FORMAT_V2, ActorDependency, ActorDescriptor, ActorPackOptions,
-    ActorPackageManifest, ActriumExtension, HostRequirements, InspectedActorPackage,
-    KEEL_GUEST_PROFILE_V1, KeelGuestDescriptor, PackageExtensions, PackageFileEntry,
-    SignatureDescriptor, WorkloadDescriptor, inspect_actor_package, inspect_actor_package_bounded,
-    pack_actor_package, read_actor_package_file, read_actor_workload, verify_actor_package,
+pub use actr_package::{
+    ACTR_PACKAGE_FORMAT_V2, ActrDependency, ActrDescriptor, ActrPackOptions, ActrPackageManifest,
+    ActriumExtension, HostRequirements, InspectedActrPackage, KEEL_GUEST_PROFILE_V1,
+    KeelGuestDescriptor, PackageExtensions, PackageFileEntry, SignatureDescriptor,
+    WorkloadDescriptor, inspect_actr_package, inspect_actr_package_bounded, pack_actr_package,
+    read_actr_package_file, read_actr_workload, verify_actr_package,
 };
 pub use error::PackError;
-pub use identity::{StorageNamespaceId, ValidatedActorIdentity};
+pub use identity::{StorageNamespaceId, ValidatedActrIdentity};
 pub use load::{
     load_binary, load_binary_bounded, read_glue_js, read_glue_js_bounded, read_lock_file,
     read_lock_file_bounded, read_manifest, read_manifest_raw, read_proto_files,

@@ -1,7 +1,7 @@
-//! Root-secured per-actor storage location derivation.
+//! Root-secured per-actr storage location derivation.
 //!
 //! [`SecureStorageRoot`] owns a canonicalized, symlink-checked filesystem root
-//! and derives the fixed per-actor layout
+//! and derives the fixed per-actr layout
 //! `{root}/actors/v1/<sha256-hex>/store.sqlite3` in exactly one place
 //! ([`SecureStorageRoot::path_for`]). Because the only variable component is the
 //! lowercase-hex identity hash, no manifest string, template, env var, or
@@ -21,7 +21,7 @@ use tracing::debug;
 
 use crate::error::{HyperError, HyperResult};
 
-/// A canonicalized, symlink-checked filesystem root for per-actor storage.
+/// A canonicalized, symlink-checked filesystem root for per-actr storage.
 #[derive(Debug, Clone)]
 pub struct SecureStorageRoot {
     canonical: PathBuf,
@@ -88,7 +88,7 @@ impl SecureStorageRoot {
 
     /// Derive the database path AND create the namespace directory hierarchy,
     /// checking every level for symlinks/reparse points. This is the real
-    /// open-time entry used by [`crate::storage::ActorStore::open_under`].
+    /// open-time entry used by [`crate::storage::ActrStore::open_under`].
     pub async fn prepare_database_path(
         &self,
         namespace: &StorageNamespace,

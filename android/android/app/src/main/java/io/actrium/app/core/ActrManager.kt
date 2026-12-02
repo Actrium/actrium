@@ -21,7 +21,7 @@ import io.actor_rtc.actr.dsl.NetworkMonitor
 import io.actor_rtc.actr.dsl.createActrSystem
 import io.actrium.app.datastream.MyUnifiedHandler
 import io.actrium.app.datastream.UnifiedWorkload
-import io.actrium.app.rust.ActrActorTypeInfo
+import io.actrium.app.rust.ActrTypeInfo
 import io.actrium.app.rust.ActriumCore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,7 +49,7 @@ class ActrManager {
 
     private val networkEventHandles = mutableMapOf<String, io.actor_rtc.actr.dsl.NetworkEventHandle>()
 
-    suspend fun initialize(context: Context, tabId: String, actorType: ActrActorTypeInfo, path: String) {
+    suspend fun initialize(context: Context, tabId: String, actrType: ActrTypeInfo, path: String) {
         LogUtil.e("ActrManager", "RTC initialized__${path}")
         val clientSystem = createActrSystem(path)
         clientSystems[tabId] = clientSystem
@@ -63,14 +63,14 @@ class ActrManager {
             Log.e("ActrManager", "networkMonitor:${msg}")
         })
         val clientRef = clientNode.start()
-        Log.e("ActrManager", "publisher:${actorType.publisher} name:${actorType.name}")
+        Log.e("ActrManager", "publisher:${actrType.publisher} name:${actrType.name}")
         val serverType = ActrType(
-            publisher = actorType.publisher,
-            name = actorType.name,
-            version = actorType.version
+            publisher = actrType.publisher,
+            name = actrType.name,
+            version = actrType.version
         )
-        val serverActorIds = clientRef.discover(serverType, 1u)
-        handler.setServerActId(serverActorIds[0])
+        val serverActrIds = clientRef.discover(serverType, 1u)
+        handler.setServerActId(serverActrIds[0])
         clients[tabId] = clientRef
         handles[tabId] = handler
         networkMonitors[tabId] = networkMonitor

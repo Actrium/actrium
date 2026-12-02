@@ -2239,13 +2239,13 @@ async fn loran_exits_on_incompatible_existing_schema() {
 
     // Pre-create a deliberately incompatible schema:
     // `actoracl` exists but misses the required `realm` column, so
-    // `idx_actoracl_realm` index creation will fail on startup.
+    // `idx_actracl_realm` index creation will fail on startup.
     let db = Database::new(&data_dir)
         .await
         .expect("precreate db with default schema");
     db.execute("DROP TABLE IF EXISTS actoracl")
         .await
-        .expect("drop actoracl table");
+        .expect("drop actracl table");
     db.execute(
         "CREATE TABLE actoracl (
             rowid INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2253,7 +2253,7 @@ async fn loran_exits_on_incompatible_existing_schema() {
         )",
     )
     .await
-    .expect("create incompatible actoracl table");
+    .expect("create incompatible actracl table");
 
     let config_path =
         write_config_with_sqlite_path(tmp.path(), port, &data_dir.display().to_string());

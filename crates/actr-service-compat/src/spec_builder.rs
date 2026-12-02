@@ -24,7 +24,7 @@ use unicode_normalization::UnicodeNormalization;
 /// contents you want fingerprinted and embedded into the resulting spec.
 #[derive(Debug, Clone)]
 pub struct ServiceSpecInput<'a> {
-    /// Actor / service name (becomes [`ServiceSpec::name`]).
+    /// Actr / service name (becomes [`ServiceSpec::name`]).
     pub name: &'a str,
     /// Optional human description.
     pub description: Option<String>,

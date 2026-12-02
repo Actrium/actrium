@@ -94,7 +94,7 @@ pub struct PkgSignArgs {
     #[arg(long, short = 'k', value_name = "FILE")]
     pub key: Option<PathBuf>,
 
-    /// Path to actor binary (for hash computation)
+    /// Path to actr binary (for hash computation)
     #[arg(long, short = 'b', value_name = "FILE")]
     pub binary: Option<PathBuf>,
 
@@ -181,8 +181,8 @@ fn execute_pack(args: &PkgPackArgs, config_keychain: Option<&str>) -> Result<()>
     let (signing_key, keychain_publisher) = load_signing_key_with_publisher(&key_path)?;
     let manifest_source = std::fs::read_to_string(&args.manifest_path)
         .with_context(|| format!("Failed to read manifest: {}", args.manifest_path.display()))?;
-    let manifest = actr_pack::ActorPackageManifest::from_toml(&manifest_source)?;
-    ensure_publisher_matches(keychain_publisher.as_deref(), &manifest.actor.publisher)?;
+    let manifest = actr_pack::ActrPackageManifest::from_toml(&manifest_source)?;
+    ensure_publisher_matches(keychain_publisher.as_deref(), &manifest.actr.publisher)?;
     let output = output_target(&args.output)?;
     ensure!(
         !same_output(&output, &key_path)? && !same_output(&output, &args.manifest_path)?,
@@ -215,7 +215,7 @@ fn execute_pack(args: &PkgPackArgs, config_keychain: Option<&str>) -> Result<()>
         staged
             .persist(&output)
             .with_context(|| format!("Failed to write {}", output.display()))?;
-        println!("Actor package created: {}", args.output.display());
+        println!("Actr package created: {}", args.output.display());
         return Ok(());
     }
     let mut payloads = BTreeMap::new();
@@ -250,16 +250,16 @@ fn execute_pack(args: &PkgPackArgs, config_keychain: Option<&str>) -> Result<()>
     }
 
     let public_key = signing_key.verifying_key();
-    let package = actr_pack::pack_actor_package(&actr_pack::ActorPackOptions {
+    let package = actr_pack::pack_actr_package(&actr_pack::ActrPackOptions {
         manifest,
         payloads,
         signing_key,
     })?;
-    actr_pack::verify_actor_package(&package, &public_key)?
+    actr_pack::verify_actr_package(&package, &public_key)?
         .manifest
         .validate_workload_payload(&package)?;
     write_atomic(&output, &package, true, OutputPermissions::Package)?;
-    println!("Actor package created: {}", args.output.display());
+    println!("Actr package created: {}", args.output.display());
     Ok(())
 }
 
@@ -716,7 +716,7 @@ async fn execute_sign(args: &PkgSignArgs, config_keychain: Option<&str>) -> Resu
         name: name.clone(),
         version: version.clone(),
         binary: actr_pack::BinaryEntry {
-            path: "bin/actor.wasm".to_string(),
+            path: "bin/actr.wasm".to_string(),
             target: args.target.clone(),
             hash: binary_hash,
             size: binary_size,
@@ -783,11 +783,11 @@ async fn execute_sign(args: &PkgSignArgs, config_keychain: Option<&str>) -> Resu
 
 // ── verify ───────────────────────────────────────────────────────────────────
 
-fn print_verified_actor_package(manifest: &actr_pack::ActorPackageManifest) {
+fn print_verified_actr_package(manifest: &actr_pack::ActrPackageManifest) {
     println!("Package verification passed (single archive)");
     println!();
-    println!("  publisher:   {}", manifest.actor.publisher);
-    println!("  type:        {}", manifest.actor_type());
+    println!("  publisher:   {}", manifest.actr.publisher);
+    println!("  type:        {}", manifest.actr_type());
     println!("  workload_entry: {}", manifest.workload.entry);
     println!("  profile:     {}", manifest.workload.profile);
     println!("  signing_key: {}", manifest.signature.key_id);
@@ -828,7 +828,7 @@ async fn execute_verify(args: &PkgVerifyArgs, config_keychain: Option<&str>) -> 
     })
     .await??;
     if let Some(manifest) = oci_manifest {
-        print_verified_actor_package(&manifest);
+        print_verified_actr_package(&manifest);
         return Ok(());
     }
 
@@ -849,7 +849,7 @@ async fn execute_verify(args: &PkgVerifyArgs, config_keychain: Option<&str>) -> 
     let manifest = match verified.manifest {
         actr_pack::RuntimePackageManifest::V2(manifest) => {
             manifest.validate_workload_payload(&package_bytes)?;
-            print_verified_actor_package(&manifest);
+            print_verified_actr_package(&manifest);
             return Ok(());
         }
         actr_pack::RuntimePackageManifest::Legacy(manifest) => *manifest,

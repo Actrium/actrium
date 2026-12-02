@@ -171,7 +171,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     /// Package import awaiting instance-creation confirmation (confirm sheet).
     @Published var pendingInstanceCreation: PendingInstanceCreation?
 
-    /// Prototype instance store (15 §5: the mock ActorId skeleton keeps the
+    /// Prototype instance store (15 §5: the mock ActrId skeleton keeps the
     /// interface identical to the real ID; switch to the real actr-ffi
     /// backend once delivered — shell call sites unchanged).
     private let serviceInstanceStore: ActrServiceInstanceProviding = MockActrServiceInstanceStore()
@@ -1109,7 +1109,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 tabs[index].guestEntry = nil
                 tabs[index].htmlContent = nil
                 tabs[index].contractName = nil
-                tabs[index].legacyActorBridge = false
+                tabs[index].legacyActrBridge = false
                 objectWillChange.send()
                 persistBrowserPageSession()
                 return
@@ -1177,7 +1177,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             tabs[index].guestEntry = nil
             tabs[index].systemTabType = nil
             tabs[index].contractName = nil
-            tabs[index].legacyActorBridge = false
+            tabs[index].legacyActrBridge = false
             objectWillChange.send()
             persistBrowserPageSession()
         } else {
@@ -1339,7 +1339,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     /// state, not a navigation stack); history records only the final address.
     private func applyInstanceAddress(pending: PendingInstanceCreation, handle: ActrServiceHandle) {
         guard let index = tabs.firstIndex(where: { $0.id == pending.tabId }),
-              let instanceURL = ActrInstanceAddress.instanceURL(actorId: handle.actorId)
+              let instanceURL = ActrInstanceAddress.instanceURL(actrId: handle.actrId)
         else { return }
         let oldURL = tabs[index].url?.absoluteString ?? "nil"
         tabs[index].url = instanceURL
@@ -1347,7 +1347,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             tabs[index].title = displayName
         }
         logger.notice(
-            "🔁 [InstanceCreation] URI replace: \(oldURL) → \(instanceURL.absoluteString), actorId=\(handle.actorId)"
+            "🔁 [InstanceCreation] URI replace: \(oldURL) → \(instanceURL.absoluteString), actrId=\(handle.actrId)"
         )
         recordVisit(tabs[index])
         objectWillChange.send()
@@ -1472,7 +1472,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             if previousAppId != manifestInfo.appId {
                 CapabilityPermissionStore.shared.clearSessionGrants(tabId: tabs[tabIndex].id)
             }
-            tabs[tabIndex].legacyActorBridge = ActriumApp.isLegacyActorBridgePackage(resolvedURL)
+            tabs[tabIndex].legacyActrBridge = ActriumApp.isLegacyActrBridgePackage(resolvedURL)
             tabs[tabIndex].systemTabType = nil
             tabs[tabIndex].htmlContent = nil
 
@@ -1584,7 +1584,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 return
             }
             guard let address = URL(string: linkAddress) else { return }
-            if serviceInstanceStore.resolveActorId(byAddressLabel: realmId) != nil {
+            if serviceInstanceStore.resolveActrId(byAddressLabel: realmId) != nil {
                 restoreInstanceTab(address: address, title: realmDisplay, isActiveTab: true, recordRealmVisit: recordRealmVisit)
             } else {
                 logger.error("❌ [navigateCurrentTab] local instance not found for \(realmDisplay)")
@@ -1632,7 +1632,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         tab.capabilityManifestJSON = nil
         tab.permissions = []
         tab.serviceCallUrl = nil
-        tab.legacyActorBridge = false
+        tab.legacyActrBridge = false
         tab.realmProfileSigner = nil
     }
 
@@ -2169,8 +2169,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         realmRefreshes[replacingTabId] = (refreshId, task, invite?.code)
     }
 
-    private func realmPublisher(for actorType: String) async throws -> PublisherProfileInfo {
-        guard let domain = actorType.split(separator: "/").first.map(String.init),
+    private func realmPublisher(for actrType: String) async throws -> PublisherProfileInfo {
+        guard let domain = actrType.split(separator: "/").first.map(String.init),
               let url = URL(string: "https://\(domain)/.well-known/actr") else {
             throw RealmServiceError(message: "The package type does not name a Publisher domain.")
         }
@@ -2562,7 +2562,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 comment: "Actr URI domain error")
         case CoreError.UriLabelInvalid:
             message = NSLocalizedString(
-                "The RealmId or ActorId in this link is missing or invalid.",
+                "The RealmId or ActrId in this link is missing or invalid.",
                 comment: "Actr URI label error")
         case CoreError.UriLegacyForm:
             message = NSLocalizedString(
@@ -3170,7 +3170,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     // MARK: - Restart Restore (15-B B7)
     // Session tabs (http/https + actr:// instance + actro:// package) are
     // persisted by BrowserDataRepository.saveSession; on launch the session is
-    // rebuilt, actr:// addresses rebind via serviceRecover with the same ActorId.
+    // rebuilt, actr:// addresses rebind via serviceRecover with the same ActrId.
 
     private var didRestoreSession = false
 
@@ -3280,7 +3280,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         return url.path
     }
 
-    /// Recovers one actr:// instance tab: serviceRecover (same ActorId) →
+    /// Recovers one actr:// instance tab: serviceRecover (same ActrId) →
     /// re-render from the digest cache → restore the instance address.
     private func restoreInstanceTab(
         address: URL, title: String, isActiveTab: Bool, recordRealmVisit: Bool = false
@@ -3289,8 +3289,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         // address label is the last path component (04 §2).
         let label = address.lastPathComponent
         guard !label.isEmpty,
-              let actorId = serviceInstanceStore.resolveActorId(byAddressLabel: label),
-              let expectedDigest = serviceInstanceStore.knownDigest(actorId: actorId)
+              let actrId = serviceInstanceStore.resolveActrId(byAddressLabel: label),
+              let expectedDigest = serviceInstanceStore.knownDigest(actrId: actrId)
         else {
             logger.error("❌ [RestoreSession] instance record missing for \(address.absoluteString) (SERVICE_NOT_FOUND)")
             return
@@ -3299,7 +3299,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             guard let self else { return }
             do {
                 let handle = try await self.serviceInstanceStore.serviceRecover(
-                    actorId: actorId,
+                    actrId: actrId,
                     expectedPackageDigest: expectedDigest
                 )
                 let archiveURL = ActrPackageCache.archiveURL(forDigest: handle.packageDigest)
@@ -3322,7 +3322,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     self.currentTabId = tab.id
                     self.actriumMode = .focus(tabId: tab.id)
                 }
-                logger.notice("✅ [RestoreSession] recovered instance \(actorId) (sha256=\(handle.packageDigest.prefix(12))…)")
+                logger.notice("✅ [RestoreSession] recovered instance \(actrId) (sha256=\(handle.packageDigest.prefix(12))…)")
                 self.persistBrowserPageSession()
                 self.objectWillChange.send()
             } catch {
@@ -3536,7 +3536,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             tabs[index].title = title
             tabs[index].url = appURL
             tabs[index].appId = appId
-            tabs[index].legacyActorBridge = ActriumApp.isLegacyActorBridgePackage(sourceURL)
+            tabs[index].legacyActrBridge = ActriumApp.isLegacyActrBridgePackage(sourceURL)
             tabs[index].htmlContent = htmlContent
             tabs[index].systemTabType = nil
             tabs[index].guestScript = guestScript
@@ -3574,7 +3574,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             title: title,
             url: appURL,
             appId: appId,
-            legacyActorBridge: ActriumApp.isLegacyActorBridgePackage(sourceURL),
+            legacyActrBridge: ActriumApp.isLegacyActrBridgePackage(sourceURL),
             htmlContent: htmlContent,
             guestScript: guestScript,
             leftPanelScript: leftPanelScript,

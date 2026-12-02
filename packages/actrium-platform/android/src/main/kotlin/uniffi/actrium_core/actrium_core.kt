@@ -1671,9 +1671,9 @@ fun uniffi_actrium_core_checksum_func_normalize_runtime_app_status(
 ): Short
 fun uniffi_actrium_core_checksum_func_normalize_sha256_hex(
 ): Short
-fun uniffi_actrium_core_checksum_func_parse_actr_actor_type(
-): Short
 fun uniffi_actrium_core_checksum_func_parse_actr_package_manifest(
+): Short
+fun uniffi_actrium_core_checksum_func_parse_actr_type(
 ): Short
 fun uniffi_actrium_core_checksum_func_parse_actr_uri(
 ): Short
@@ -2310,9 +2310,9 @@ fun uniffi_actrium_core_fn_func_normalize_runtime_app_status(`value`: RustBuffer
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_func_normalize_sha256_hex(`hash`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
-fun uniffi_actrium_core_fn_func_parse_actr_actor_type(`raw`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
-): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_func_parse_actr_package_manifest(`source`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
+fun uniffi_actrium_core_fn_func_parse_actr_type(`raw`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_func_parse_actr_uri(`uri`: RustBuffer.ByValue,`installationId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
@@ -3167,10 +3167,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actrium_core_checksum_func_normalize_sha256_hex() != 39300.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actrium_core_checksum_func_parse_actr_actor_type() != 29419.toShort()) {
+    if (lib.uniffi_actrium_core_checksum_func_parse_actr_package_manifest() != 53207.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actrium_core_checksum_func_parse_actr_package_manifest() != 53207.toShort()) {
+    if (lib.uniffi_actrium_core_checksum_func_parse_actr_type() != 53938.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actrium_core_checksum_func_parse_actr_uri() != 57552.toShort()) {
@@ -4307,42 +4307,6 @@ public object FfiConverterTypeActiveTabRowInfo: FfiConverterRustBuffer<ActiveTab
 
 
 
-data class ActrActorTypeInfo (
-    var `publisher`: kotlin.String,
-    var `name`: kotlin.String,
-    var `version`: kotlin.String
-) {
-
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeActrActorTypeInfo: FfiConverterRustBuffer<ActrActorTypeInfo> {
-    override fun read(buf: ByteBuffer): ActrActorTypeInfo {
-        return ActrActorTypeInfo(
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: ActrActorTypeInfo) = (
-            FfiConverterString.allocationSize(value.`publisher`) +
-            FfiConverterString.allocationSize(value.`name`) +
-            FfiConverterString.allocationSize(value.`version`)
-    )
-
-    override fun write(value: ActrActorTypeInfo, buf: ByteBuffer) {
-            FfiConverterString.write(value.`publisher`, buf)
-            FfiConverterString.write(value.`name`, buf)
-            FfiConverterString.write(value.`version`, buf)
-    }
-}
-
-
-
 data class ActrBridgeContractInfo (
     var `moduleName`: kotlin.String,
     var `streamEventName`: kotlin.String,
@@ -4370,7 +4334,7 @@ data class ActrBridgeContractInfo (
     var `errorActr`: kotlin.String,
     var `errorGeneric`: kotlin.String,
     var `keyTabId`: kotlin.String,
-    var `keyActorType`: kotlin.String,
+    var `keyActrType`: kotlin.String,
     var `keyPath`: kotlin.String,
     var `keyStatus`: kotlin.String,
     var `keyMessageId`: kotlin.String,
@@ -4507,7 +4471,7 @@ public object FfiConverterTypeActrBridgeContractInfo: FfiConverterRustBuffer<Act
             FfiConverterString.allocationSize(value.`errorActr`) +
             FfiConverterString.allocationSize(value.`errorGeneric`) +
             FfiConverterString.allocationSize(value.`keyTabId`) +
-            FfiConverterString.allocationSize(value.`keyActorType`) +
+            FfiConverterString.allocationSize(value.`keyActrType`) +
             FfiConverterString.allocationSize(value.`keyPath`) +
             FfiConverterString.allocationSize(value.`keyStatus`) +
             FfiConverterString.allocationSize(value.`keyMessageId`) +
@@ -4571,7 +4535,7 @@ public object FfiConverterTypeActrBridgeContractInfo: FfiConverterRustBuffer<Act
             FfiConverterString.write(value.`errorActr`, buf)
             FfiConverterString.write(value.`errorGeneric`, buf)
             FfiConverterString.write(value.`keyTabId`, buf)
-            FfiConverterString.write(value.`keyActorType`, buf)
+            FfiConverterString.write(value.`keyActrType`, buf)
             FfiConverterString.write(value.`keyPath`, buf)
             FfiConverterString.write(value.`keyStatus`, buf)
             FfiConverterString.write(value.`keyMessageId`, buf)
@@ -4725,8 +4689,44 @@ public object FfiConverterTypeActrPackageManifestInfo: FfiConverterRustBuffer<Ac
 
 
 
+data class ActrTypeInfo (
+    var `publisher`: kotlin.String,
+    var `name`: kotlin.String,
+    var `version`: kotlin.String
+) {
+
+    companion object
+}
+
 /**
- * Parsed `actr://` Realm link or Actor address.
+ * @suppress
+ */
+public object FfiConverterTypeActrTypeInfo: FfiConverterRustBuffer<ActrTypeInfo> {
+    override fun read(buf: ByteBuffer): ActrTypeInfo {
+        return ActrTypeInfo(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ActrTypeInfo) = (
+            FfiConverterString.allocationSize(value.`publisher`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`version`)
+    )
+
+    override fun write(value: ActrTypeInfo, buf: ByteBuffer) {
+            FfiConverterString.write(value.`publisher`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`version`, buf)
+    }
+}
+
+
+
+/**
+ * Parsed `actr://` Realm link or Actr address.
  */
 data class ActrUriInfo (
     /**
@@ -6567,7 +6567,7 @@ data class RealmPackageInfo (
     var `reference`: kotlin.String,
     var `href`: kotlin.String,
     var `sha256`: kotlin.String,
-    var `actorType`: kotlin.String,
+    var `actrType`: kotlin.String,
     var `dependencies`: List<RealmDependencyInfo>,
     var `localPath`: LocalRealmFront?
 ) {
@@ -6594,7 +6594,7 @@ public object FfiConverterTypeRealmPackageInfo: FfiConverterRustBuffer<RealmPack
             FfiConverterString.allocationSize(value.`reference`) +
             FfiConverterString.allocationSize(value.`href`) +
             FfiConverterString.allocationSize(value.`sha256`) +
-            FfiConverterString.allocationSize(value.`actorType`) +
+            FfiConverterString.allocationSize(value.`actrType`) +
             FfiConverterSequenceTypeRealmDependencyInfo.allocationSize(value.`dependencies`) +
             FfiConverterOptionalTypeLocalRealmFront.allocationSize(value.`localPath`)
     )
@@ -6603,7 +6603,7 @@ public object FfiConverterTypeRealmPackageInfo: FfiConverterRustBuffer<RealmPack
             FfiConverterString.write(value.`reference`, buf)
             FfiConverterString.write(value.`href`, buf)
             FfiConverterString.write(value.`sha256`, buf)
-            FfiConverterString.write(value.`actorType`, buf)
+            FfiConverterString.write(value.`actrType`, buf)
             FfiConverterSequenceTypeRealmDependencyInfo.write(value.`dependencies`, buf)
             FfiConverterOptionalTypeLocalRealmFront.write(value.`localPath`, buf)
     }
@@ -6674,7 +6674,7 @@ data class RealmProfileInfo (
      */
     var `packageSha256`: kotlin.String,
     /**
-     * Actor type `publisher/program@version`.
+     * Actr type `publisher/program@version`.
      */
     var `packageType`: kotlin.String,
     /**
@@ -6684,8 +6684,8 @@ data class RealmProfileInfo (
     var `serviceSha256`: kotlin.String,
     var `serviceType`: kotlin.String,
     /**
-     * Serial number of the signed Service Actor in realm_name.
-     * Issuer endpoint that serves Actor credentials.
+     * Serial number of the signed Service Actr in realm_name.
+     * Issuer endpoint that serves Actr credentials.
      */
     var `issuerUrl`: kotlin.String,
     /**
@@ -7613,7 +7613,7 @@ sealed class CoreException(message: String): kotlin.Exception(message) {
 
         class UnknownAppSourceType(message: String) : CoreException(message)
 
-        class InvalidActrActorType(message: String) : CoreException(message)
+        class InvalidActrType(message: String) : CoreException(message)
 
         class UriSchemeInvalid(message: String) : CoreException(message)
 
@@ -7652,7 +7652,7 @@ public object FfiConverterTypeCoreError : FfiConverterRustBuffer<CoreException> 
             4 -> CoreException.ContractTooNew(FfiConverterString.read(buf))
             5 -> CoreException.UnknownSystemAppType(FfiConverterString.read(buf))
             6 -> CoreException.UnknownAppSourceType(FfiConverterString.read(buf))
-            7 -> CoreException.InvalidActrActorType(FfiConverterString.read(buf))
+            7 -> CoreException.InvalidActrType(FfiConverterString.read(buf))
             8 -> CoreException.UriSchemeInvalid(FfiConverterString.read(buf))
             9 -> CoreException.UriDomainInvalid(FfiConverterString.read(buf))
             10 -> CoreException.UriLabelInvalid(FfiConverterString.read(buf))
@@ -7697,7 +7697,7 @@ public object FfiConverterTypeCoreError : FfiConverterRustBuffer<CoreException> 
                 buf.putInt(6)
                 Unit
             }
-            is CoreException.InvalidActrActorType -> {
+            is CoreException.InvalidActrType -> {
                 buf.putInt(7)
                 Unit
             }
@@ -10936,19 +10936,6 @@ public object FfiConverterSequenceTypeRuntimeTabInfo: FfiConverterRustBuffer<Lis
 
 
         /**
-         * Parse an Actor type in `publisher/program@version` form.
-         */
-    @Throws(CoreException::class) fun `parseActrActorType`(`raw`: kotlin.String): ActrActorTypeInfo {
-            return FfiConverterTypeActrActorTypeInfo.lift(
-    uniffiRustCallWithError(CoreException) { _status ->
-    UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_parse_actr_actor_type(
-        FfiConverterString.lower(`raw`),_status)
-}
-    )
-    }
-
-
-        /**
          * Parse and validate an actr-package/2 TOML manifest.
          */
     @Throws(CoreException::class) fun `parseActrPackageManifest`(`source`: kotlin.String): ActrPackageManifestInfo {
@@ -10962,7 +10949,20 @@ public object FfiConverterSequenceTypeRuntimeTabInfo: FfiConverterRustBuffer<Lis
 
 
         /**
-         * Parse and validate an `actr://` Realm link or Actor address.
+         * Parse an Actr type in `publisher/program@version` form.
+         */
+    @Throws(CoreException::class) fun `parseActrType`(`raw`: kotlin.String): ActrTypeInfo {
+            return FfiConverterTypeActrTypeInfo.lift(
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_parse_actr_type(
+        FfiConverterString.lower(`raw`),_status)
+}
+    )
+    }
+
+
+        /**
+         * Parse and validate an `actr://` Realm link or Actr address.
          *
          * Layer-0 verification-funnel step: zero network. Delegates to
          * `realm_link::open_realm_link`; `installation_id` is this

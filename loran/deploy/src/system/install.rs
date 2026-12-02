@@ -1280,7 +1280,7 @@ mod tests {
         assert!(validate_version_label("v0.4.3\n").is_err());
 
         assert!(validate_account_name("user", "loran").is_ok());
-        assert!(validate_account_name("user", "actor-rtc").is_ok());
+        assert!(validate_account_name("user", "actr").is_ok());
         assert!(validate_account_name("user", "loran$").is_ok());
         assert!(validate_account_name("user", "loran$$").is_err());
         assert!(validate_account_name("user", "1loran").is_err());

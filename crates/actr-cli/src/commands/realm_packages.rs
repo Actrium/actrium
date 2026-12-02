@@ -1,6 +1,6 @@
 //! Fetch the archives named by a verified Realm Profile. No fetched code executes here.
 use actr_pack::{
-    ActorPackageManifest,
+    ActrPackageManifest,
     realm::{check_realm_dependencies, check_realm_pair, verify_realm_archive},
 };
 use actr_protocol::{
@@ -169,7 +169,7 @@ async fn archive<F, Fut>(
     keys: &PublisherKeys,
     path: &Path,
     get: &F,
-) -> Result<(ActorPackageManifest, Vec<u8>)>
+) -> Result<(ActrPackageManifest, Vec<u8>)>
 where
     F: Fn(String, usize) -> Fut,
     Fut: Future<Output = Result<Vec<u8>>>,

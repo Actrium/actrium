@@ -900,7 +900,7 @@ def test_swift_e2e_delegates_recovery_to_framework() -> None:
     assert "ACTR_E2E_RETRY:ConnectionNotReady" not in service
 
 
-def _create_actor_registry(db_path: Path) -> None:
+def _create_actr_registry(db_path: Path) -> None:
     with sqlite3.connect(db_path) as connection:
         connection.execute(
             """
@@ -936,7 +936,7 @@ def _run_service_readiness(db_path: Path, timeout: str = "0") -> subprocess.Comp
 def test_service_readiness_rejects_missing_or_unrelated_registration() -> None:
     with tempfile.TemporaryDirectory() as temp_dir:
         db_path = Path(temp_dir) / "signaling_cache.db"
-        _create_actor_registry(db_path)
+        _create_actr_registry(db_path)
 
         missing = _run_service_readiness(db_path)
         assert missing.returncode != 0
@@ -1066,7 +1066,7 @@ def test_swift_datastream_e2e_builds_custom_proto_flow_from_empty() -> None:
 def test_service_readiness_waits_for_exact_registration() -> None:
     with tempfile.TemporaryDirectory() as temp_dir:
         db_path = Path(temp_dir) / "signaling_cache.db"
-        _create_actor_registry(db_path)
+        _create_actr_registry(db_path)
 
         script = """
             source "$1"

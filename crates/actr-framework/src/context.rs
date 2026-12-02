@@ -1,6 +1,6 @@
-//! Context trait - Execution context interface for actors
+//! Context trait - Execution context interface for actrs
 
-use actr_protocol::{ActorResult, ActrError, ActrId, ActrType, DataChunk, PayloadType};
+use actr_protocol::{ActrError, ActrId, ActrResult, ActrType, DataChunk, PayloadType};
 use async_trait::async_trait;
 use futures_util::future::BoxFuture;
 
@@ -42,9 +42,9 @@ pub trait MaybeSendSync {}
 #[cfg(target_arch = "wasm32")]
 impl<T: ?Sized> MaybeSendSync for T {}
 
-/// Actor execution context interface.
+/// Actr execution context interface.
 ///
-/// Defines the complete interface for an actor to interact with the runtime:
+/// Defines the complete interface for an actr to interact with the runtime:
 /// - Context data access (`self_id`, `request_id`, …)
 /// - Communication primitives (`call`, `tell`)
 ///
@@ -79,12 +79,12 @@ impl<T: ?Sized> MaybeSendSync for T {}
 pub trait Context: Clone + MaybeSendSync + 'static {
     // ========== Data Access Methods ==========
 
-    /// Get the current Actor's ID
+    /// Get the current Actr's ID
     fn self_id(&self) -> &ActrId;
 
-    /// Get the caller's Actor ID
+    /// Get the caller's Actr ID
     ///
-    /// - `Some(caller_id)`: Called by another Actor
+    /// - `Some(caller_id)`: Called by another Actr
     /// - `None`: System internal call (e.g., lifecycle hooks)
     fn caller_id(&self) -> Option<&ActrId>;
 
@@ -99,14 +99,14 @@ pub trait Context: Clone + MaybeSendSync + 'static {
         _alias: &str,
         _route: &str,
         _payload: bytes::Bytes,
-    ) -> ActorResult<bytes::Bytes> {
+    ) -> ActrResult<bytes::Bytes> {
         Err(ActrError::PermissionDenied(
-            "scoped Actor RPC is unavailable".into(),
+            "scoped Actr RPC is unavailable".into(),
         ))
     }
 
     /// Execute the fixed HTTPS request declared for this alias.
-    async fn https_request(&self, _alias: &str, _body: bytes::Bytes) -> ActorResult<bytes::Bytes> {
+    async fn https_request(&self, _alias: &str, _body: bytes::Bytes) -> ActrResult<bytes::Bytes> {
         Err(ActrError::PermissionDenied(
             "scoped HTTPS is unavailable".into(),
         ))
@@ -164,7 +164,7 @@ pub trait Context: Clone + MaybeSendSync + 'static {
 
     /// Send a type-safe RPC request and wait for response
     ///
-    /// This is the primary way to call other Actors, providing full type safety guarantees.
+    /// This is the primary way to call other Actrs, providing full type safety guarantees.
     ///
     /// # Type Inference
     ///
@@ -181,7 +181,7 @@ pub trait Context: Clone + MaybeSendSync + 'static {
     /// - `ProtocolError::TransportError`: Network transport failure
     /// - `ProtocolError::Actr(DecodeFailure)`: Response decode failure
     /// - `ProtocolError::Actr(UnknownRoute)`: Route does not exist
-    /// - Errors returned by remote Actor's business logic
+    /// - Errors returned by remote Actr's business logic
     ///
     /// # Parameters
     ///
@@ -197,7 +197,7 @@ pub trait Context: Clone + MaybeSendSync + 'static {
         target: &crate::Dest,
         request: R,
         timeout_ms: i64,
-    ) -> ActorResult<R::Response>;
+    ) -> ActrResult<R::Response>;
 
     /// Send a type-safe one-way message (no response expected)
     ///
@@ -217,7 +217,7 @@ pub trait Context: Clone + MaybeSendSync + 'static {
         &self,
         target: &crate::Dest,
         message: R,
-    ) -> ActorResult<()>;
+    ) -> ActrResult<()>;
 
     // ========== Fast Path: DataChunk Methods ==========
 
@@ -272,9 +272,9 @@ pub trait Context: Clone + MaybeSendSync + 'static {
     ///     })
     /// }).await?;
     /// ```
-    async fn register_stream<F>(&self, stream_id: String, callback: F) -> ActorResult<()>
+    async fn register_stream<F>(&self, stream_id: String, callback: F) -> ActrResult<()>
     where
-        F: Fn(DataChunk, ActrId) -> MaybeSendBoxFuture<'static, ActorResult<()>>
+        F: Fn(DataChunk, ActrId) -> MaybeSendBoxFuture<'static, ActrResult<()>>
             + MaybeSendSync
             + 'static;
 
@@ -283,7 +283,7 @@ pub trait Context: Clone + MaybeSendSync + 'static {
     /// # Parameters
     ///
     /// - `stream_id`: Stream identifier to unregister
-    async fn unregister_stream(&self, stream_id: &str) -> ActorResult<()>;
+    async fn unregister_stream(&self, stream_id: &str) -> ActrResult<()>;
 
     /// Send a DataChunk to a destination with explicit lane selection.
     ///
@@ -300,13 +300,13 @@ pub trait Context: Clone + MaybeSendSync + 'static {
         target: &crate::Dest,
         chunk: DataChunk,
         payload_type: PayloadType,
-    ) -> ActorResult<()>;
+    ) -> ActrResult<()>;
 
-    /// Discover a remote Actor of the specified type via the signaling server.
+    /// Discover a remote Actr of the specified type via the signaling server.
     ///
     /// Returns a route candidate or an error if none are available. Concrete
     /// selection strategy is decided by the Context implementation.
-    async fn discover_route_candidate(&self, target_type: &ActrType) -> ActorResult<ActrId>;
+    async fn discover_route_candidate(&self, target_type: &ActrType) -> ActrResult<ActrId>;
 
     /// Resolve a dependency alias to its declared [`ActrType`].
     ///
@@ -317,7 +317,7 @@ pub trait Context: Clone + MaybeSendSync + 'static {
     /// uniform API before calling [`Context::discover_route_candidate`].
     ///
     /// Returns [`ActrError::DependencyNotFound`] when the alias is absent.
-    async fn resolve_dependency(&self, alias: &str) -> ActorResult<ActrType> {
+    async fn resolve_dependency(&self, alias: &str) -> ActrResult<ActrType> {
         Err(ActrError::DependencyNotFound {
             service_name: alias.to_string(),
             message: format!("dependency alias `{alias}` is not resolvable on this context"),
@@ -331,7 +331,7 @@ pub trait Context: Clone + MaybeSendSync + 'static {
     ///
     /// # Parameters
     ///
-    /// - `target`: Target Actor ID
+    /// - `target`: Target Actr ID
     /// - `route_key`: Route key (e.g., "echo.EchoService/Echo")
     /// - `payload`: Raw request payload bytes
     /// - `timeout_ms`: Positive timeout in milliseconds
@@ -357,7 +357,7 @@ pub trait Context: Clone + MaybeSendSync + 'static {
         route_key: &str,
         payload: bytes::Bytes,
         timeout_ms: i64,
-    ) -> ActorResult<bytes::Bytes>;
+    ) -> ActrResult<bytes::Bytes>;
 
     /// Send a raw RPC request on an explicitly selected RPC payload lane.
     ///
@@ -374,7 +374,7 @@ pub trait Context: Clone + MaybeSendSync + 'static {
         payload_type: PayloadType,
         payload: bytes::Bytes,
         timeout_ms: i64,
-    ) -> ActorResult<bytes::Bytes> {
+    ) -> ActrResult<bytes::Bytes> {
         if payload_type != PayloadType::RpcReliable {
             return Err(ActrError::InvalidArgument(format!(
                 "this Context implementation does not support raw RPC lane {payload_type:?}"
@@ -418,16 +418,16 @@ pub trait Context: Clone + MaybeSendSync + 'static {
     /// - Zero protobuf serialization overhead
     /// - Native RTP header information (timestamp, SSRC, etc.)
     /// - Optimal latency (~1-2ms lower than DataChannel)
-    async fn register_media_track<F>(&self, track_id: String, callback: F) -> ActorResult<()>
+    async fn register_media_track<F>(&self, track_id: String, callback: F) -> ActrResult<()>
     where
-        F: Fn(MediaSample, ActrId) -> BoxFuture<'static, ActorResult<()>> + Send + Sync + 'static;
+        F: Fn(MediaSample, ActrId) -> BoxFuture<'static, ActrResult<()>> + Send + Sync + 'static;
 
     /// Unregister a media track callback
     ///
     /// # Parameters
     ///
     /// - `track_id`: Media track identifier to unregister
-    async fn unregister_media_track(&self, track_id: &str) -> ActorResult<()>;
+    async fn unregister_media_track(&self, track_id: &str) -> ActrResult<()>;
 
     /// Send media samples via WebRTC native track
     ///
@@ -459,7 +459,7 @@ pub trait Context: Clone + MaybeSendSync + 'static {
         target: &crate::Dest,
         track_id: &str,
         sample: MediaSample,
-    ) -> ActorResult<()>;
+    ) -> ActrResult<()>;
 
     /// Add a media track to the WebRTC connection with the target
     ///
@@ -478,14 +478,14 @@ pub trait Context: Clone + MaybeSendSync + 'static {
         track_id: &str,
         codec: &str,
         media_type: &str,
-    ) -> ActorResult<()>;
+    ) -> ActrResult<()>;
 
     /// Remove a media track from the WebRTC connection with the target.
     ///
     /// If the track exists, this removes the RTP sender from the PeerConnection
     /// and triggers SDP renegotiation so repeated start/stop cycles do not keep
     /// stale tracks alive on the connection.
-    async fn remove_media_track(&self, target: &crate::Dest, track_id: &str) -> ActorResult<()>;
+    async fn remove_media_track(&self, target: &crate::Dest, track_id: &str) -> ActrResult<()>;
 
     // ========== Observation ==========
 
