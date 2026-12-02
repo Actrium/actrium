@@ -731,3 +731,4 @@ uint32_t ffi_actrium_vault_uniffi_contract_version(void
 
 );
 #endif
+
