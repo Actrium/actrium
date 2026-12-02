@@ -369,7 +369,7 @@ final class BrowserDataRepository {
     static func isSessionRestorableURL(_ url: URL) -> Bool {
         let scheme = url.scheme?.lowercased()
         return scheme == "http" || scheme == "https"
-            || scheme == "actr" || scheme == "actro"
+            || scheme == "actr" || ActriumAppURLScheme.isSupported(scheme)
     }
 
     static func sessionAddress(for tab: Tab) -> URL? {
@@ -377,7 +377,7 @@ final class BrowserDataRepository {
         guard let failure = tab.actrOpenFailure else { return url }
         // Keep recoverable app addresses without persisting their error pages.
         let scheme = url.scheme?.lowercased()
-        guard scheme == "actr" || scheme == "actro" else { return nil }
+        guard scheme == "actr" || ActriumAppURLScheme.isSupported(scheme) else { return nil }
         switch failure {
         case .invalidLink, .realmRetired, .instanceNotFound: return nil
         default: return url

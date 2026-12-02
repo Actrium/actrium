@@ -2750,7 +2750,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         // Re-read the .actr package
         let resolvedURL: URL
         if ActriumAppURLScheme.isSupported(sourceURL.scheme) {
-            guard let path = actroSourcePath(for: sourceURL) else {
+            guard let path = appSourcePath(for: sourceURL) else {
                 showActrOpenFailure(.packageNotFound, at: index, address: sourceURL)
                 return
             }
@@ -3212,7 +3212,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             return tab.id
         case "actr":
             return restoreSavedRealm(saved, address: url)
-        case "actro":
+        case let scheme where ActriumAppURLScheme.isSupported(scheme):
             return restoreSavedPackage(saved, address: url)
         default:
             return nil
@@ -3244,7 +3244,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
     private func restoreSavedPackage(_ saved: BrowserDataRepository.RestoredSessionTab, address: URL) -> UUID {
         let index = appendSavedAppTab(saved, address: address)
-        if let path = actroSourcePath(for: address) {
+        if let path = appSourcePath(for: address) {
             importACTRPackage(
                 from: URL(fileURLWithPath: path),
                 presentInstanceCreation: false,
@@ -3259,8 +3259,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         return saved.id
     }
 
-    /// actro://<bundleId> resolves via AppRepository; actro:///path is a direct path.
-    private func actroSourcePath(for url: URL) -> String? {
+    /// Resolve a registered bundle ID or use the path carried by the package URL.
+    private func appSourcePath(for url: URL) -> String? {
         if let bundleId = ActriumAppURLScheme.bundleId(from: url) {
             return appRepository.getByBundleId(bundleId)?.sourcePath
         }
