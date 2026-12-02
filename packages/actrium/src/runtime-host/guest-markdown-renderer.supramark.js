@@ -25,14 +25,22 @@ const containerRenderers = { weather: renderWeatherCard };
 // and image layout. Render plain declarations and relationships and leave the
 // full language as source until the adapter provides an isolated mode.
 const plantumlDeclaration = /^(?:participant|actor|boundary|control|entity|database|collections|queue|class|interface|component|abstract class|enum) (?:[\p{L}\p{N}_]+|"[\p{L}\p{N} _.-]+")(?: as [\p{L}\p{N}_]+)?$/u;
-const plantumlRelation = /^[\p{L}\p{N}_]+\s*(?:<?[-.]+>{0,2}|<\|[-.]+|[-.]+\|>|[o*]--|--[o*])\s*[\p{L}\p{N}_]+(?:\s*:\s*[\p{L}\p{M}\p{N} .,!?_()-]+)?$/u;
+const plantumlRelation = /^[\p{L}\p{N}_]+\s*(?:<?[-.]+>{0,2}|<\|[-.]+|[-.]+\|>|[o*]--|--[o*])\s*[\p{L}\p{N}_]+$/u;
+const plantumlLabel = /^[\p{L}\p{M}\p{N} .,!?_()-]+$/u;
+
+function isPlainPlantumlRelation(statement) {
+  const colon = statement.indexOf(':');
+  if (colon === -1) return plantumlRelation.test(statement);
+  return plantumlRelation.test(statement.slice(0, colon).trimEnd())
+    && plantumlLabel.test(statement.slice(colon + 1).trimStart());
+}
 
 function canRenderDiagram(node) {
   if (node.engine !== 'plantuml') return diagramEngines.has(node.engine);
   return node.code.split(/\r?\n/).every((line) => {
     const statement = line.trim();
     return !statement || statement === '@startuml' || statement === '@enduml'
-      || plantumlDeclaration.test(statement) || plantumlRelation.test(statement);
+      || plantumlDeclaration.test(statement) || isPlainPlantumlRelation(statement);
   });
 }
 

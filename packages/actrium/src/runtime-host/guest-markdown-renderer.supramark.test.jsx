@@ -143,7 +143,9 @@ test.each([
   '@startuml\ntitle %load_json("/tmp/private.json")\n@enduml',
   '@startuml\nAlice -> Bob: <img:/tmp/private.png>\n@enduml',
   '@startuml\nAlice -> Bob: <i\\\nmg:/tmp/private.png>\n@enduml',
-])('keeps PlantUML that could access host resources as source', async (code) => {
+  '@startuml\nAlice -> Bob:   \n@enduml',
+  '@startuml\nAlice -> Bob: Hello: Bob\n@enduml',
+])('keeps unsupported PlantUML as source', async (code) => {
   parse.mockResolvedValueOnce({
     type: 'root', children: [{ type: 'diagram', engine: 'plantuml', code, meta: {} }],
   });
@@ -155,6 +157,7 @@ test.each([
 
 test.each([
   '@startuml\nparticipant Alice\nAlice -> Bob: Hello!\n@enduml',
+  '@startuml\nAlice -> Bob \t: \t Cafe\u0301 (ready)!\n@enduml',
   '@startuml\nclass Client\nclass Service\nClient --> Service\n@enduml',
 ])('renders plain PlantUML declarations and relationships', async (code) => {
   const diagram = { type: 'diagram', engine: 'plantuml', code, meta: {} };
