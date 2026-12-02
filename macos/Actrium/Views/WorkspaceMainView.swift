@@ -1087,17 +1087,6 @@ struct WorkspaceMainView: View {
             return
         }
 
-        // Fallback: neither a fresh capture nor a cached image exists → the
-        // zoom-out would animate an empty slot over the gray base layer.
-        // Skip the image-based animation and switch directly.
-        guard focusSnapshot != nil
-            || TabSnapshotCacheManager.shared.focusSnapshot(for: currentTabId) != nil else {
-            NSLog("🎬 exitToOverview: no snapshot for tab %@, direct switch (no animation)",
-                  String(currentTabId.uuidString.prefix(8)))
-            viewModel.actriumMode = .overview
-            return
-        }
-
         // 🔑 Calculating Cards in Overview Position in the lower viewer of mode (used for Zoom Animation)
         let safeViewportSize = CGSize(
             width: max(viewportSize.width, 100),
