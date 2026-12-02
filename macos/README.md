@@ -15,9 +15,9 @@ npm run verify:macos
 ```
 
 For an interactive build, use a fixed signing identity and a macOS Host
-provisioning profile for `io.actrium.actro` that authorizes the signing
-certificate. Keep the same provisioned application identifier across rebuilds
-so the Host can read the database key from its private Keychain group.
+provisioning profile that matches the Host bundle identifier and authorizes
+the signing certificate. Keep the same provisioned application identifier
+across rebuilds so the Host can read the key from its private Keychain group.
 
 ```sh
 IDENTITY_NAME="Apple Development: Your Name (TEAMID)" \
