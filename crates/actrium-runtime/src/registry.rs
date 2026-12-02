@@ -149,11 +149,42 @@ struct NonceUse {
     timing: ReplayTiming,
 }
 
+pub(crate) struct RunningGeneration {
+    digest: Option<[u8; 32]>,
+}
+
+#[derive(Default)]
+enum Admission {
+    #[default]
+    Standalone,
+    Closed,
+    Running(Weak<RunningGeneration>),
+}
+
+impl Admission {
+    fn close_managed(&mut self) {
+        if !matches!(self, Self::Standalone) {
+            *self = Self::Closed;
+        }
+    }
+
+    fn digest(&self) -> Result<Option<[u8; 32]>, SessionError> {
+        match self {
+            Self::Standalone => Ok(None),
+            Self::Closed => Err(SessionError::expired("the managed Service is not running")),
+            Self::Running(owner) => owner
+                .upgrade()
+                .map(|run| run.digest)
+                .ok_or_else(|| SessionError::expired("the managed runtime generation has ended")),
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     runtime_instance_id: String,
-    // The lifecycle's active guard is the sole owner of a measured generation.
-    actor_state: Option<Weak<[u8; 32]>>,
+    admission: Admission,
+    lifecycle_owner: Weak<()>,
     sessions: HashMap<String, SessionEntry>,
     active: Option<String>,
     completed: HashMap<String, CompletedAttach>,
@@ -177,12 +208,14 @@ impl State {
 }
 
 /// Holds the registry lock across the durable Running transition.
-pub(crate) struct PendingActorState<'a>(MutexGuard<'a, State>);
+pub(crate) struct PendingRun<'a>(MutexGuard<'a, State>);
 
-impl PendingActorState<'_> {
-    pub(crate) fn publish(mut self, digest: &Arc<[u8; 32]>) {
+impl PendingRun<'_> {
+    pub(crate) fn publish(mut self, digest: Option<[u8; 32]>) -> Arc<RunningGeneration> {
+        let run = Arc::new(RunningGeneration { digest });
         self.0.invalidate_sessions();
-        self.0.actor_state = Some(Arc::downgrade(digest));
+        self.0.admission = Admission::Running(Arc::downgrade(&run));
+        run
     }
 }
 
@@ -228,26 +261,42 @@ impl InMemorySessionRegistry {
         &self.config.service_actor_id
     }
 
-    pub(crate) async fn prepare_actor_state(
+    pub(crate) fn bind_lifecycle(&self) -> Result<Arc<()>, SessionError> {
+        let mut state = self.state.try_lock().map_err(|_| {
+            SessionError::denied("cannot bind a session registry while it is processing a request")
+        })?;
+        if state.lifecycle_owner.strong_count() != 0 {
+            return Err(SessionError::denied(
+                "session registry already belongs to a lifecycle",
+            ));
+        }
+        let owner = Arc::new(());
+        state.lifecycle_owner = Arc::downgrade(&owner);
+        state.invalidate_sessions();
+        state.admission = Admission::Closed;
+        Ok(owner)
+    }
+
+    pub(crate) async fn prepare_run(
         &self,
         actor_id: &str,
         runtime_instance_id: &str,
-        package: &[u8; 32],
-    ) -> Result<PendingActorState<'_>, SessionError> {
+        package: Option<&[u8; 32]>,
+    ) -> Result<PendingRun<'_>, SessionError> {
         let state = self.state.lock().await;
         if self.service_actor_id() != actor_id || state.runtime_instance_id != runtime_instance_id {
             return Err(SessionError::new(
                 AttachErrorCode::ChannelTargetMismatch,
-                "measured start belongs to a different Service or runtime generation",
+                "start belongs to a different Service or runtime generation",
             ));
         }
-        if self.config.package_digest.as_slice() != package {
+        if package.is_some_and(|digest| self.config.package_digest.as_slice() != digest) {
             return Err(SessionError::new(
                 AttachErrorCode::PackageDigestMismatch,
                 "measured package differs from the session Service package",
             ));
         }
-        Ok(PendingActorState(state))
+        Ok(PendingRun(state))
     }
 
     fn new_with_validation(
@@ -329,11 +378,8 @@ impl InMemorySessionRegistry {
     }
 
     fn prune(&self, state: &mut State, now: u64) {
-        if state
-            .actor_state
-            .as_ref()
-            .is_some_and(|owner| owner.strong_count() == 0)
-        {
+        if matches!(&state.admission, Admission::Running(owner) if owner.strong_count() == 0) {
+            state.admission = Admission::Closed;
             state.invalidate_sessions();
         }
         let retention = self.retention_secs();
@@ -469,15 +515,7 @@ impl InMemorySessionRegistry {
         // Parsing is mandatory even before signature verification; arbitrary
         // credential bytes must not be treated as an authenticated public key.
         verifying_key(&channel.peer_actor_public_key)?;
-        state
-            .actor_state
-            .as_ref()
-            .map(|owner| {
-                owner.upgrade().map(|digest| *digest).ok_or_else(|| {
-                    SessionError::expired("the measured runtime generation has ended")
-                })
-            })
-            .transpose()
+        state.admission.digest()
     }
 
     fn validate_front_type(&self, channel: &VerifiedChannel) -> Result<(), SessionError> {
@@ -1410,9 +1448,7 @@ impl InMemorySessionRegistry {
         let now = self.now();
         self.prune(&mut state, now);
         state.invalidate_sessions();
-        if state.actor_state.is_some() {
-            state.actor_state = Some(Weak::new());
-        }
+        state.admission.close_managed();
     }
 
     pub async fn restart(
@@ -1443,7 +1479,7 @@ impl InMemorySessionRegistry {
             .runtime_instance_ids
             .insert(new_runtime_instance_id.clone());
         state.runtime_instance_id = new_runtime_instance_id;
-        state.actor_state = None;
+        state.admission.close_managed();
         self.prune(&mut state, now);
         Ok(())
     }

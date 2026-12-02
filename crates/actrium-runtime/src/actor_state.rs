@@ -79,7 +79,7 @@ impl ActorStateFingerprints {
     }
 }
 
-fn hex_digest(bytes: &[u8; 32]) -> String {
+pub(crate) fn hex_digest(bytes: &[u8; 32]) -> String {
     let mut encoded = String::with_capacity(64);
     for byte in bytes {
         write!(encoded, "{byte:02x}").expect("writing to a String cannot fail");

@@ -67,14 +67,24 @@ transition. Stopped runs retain the last commit for the next revision. An
 unmeasured start publishes no committed digest, and a corrupt prior commit
 prevents a measured start from silently restarting the revision history.
 
-For session publication the Host passes its session service to
-`LifecycleService::with_session_service` before calling `restart`. It serves
-requests through that same registry. A measured start checks the registry's
-ActorId, current runtime generation and configured package digest. It holds
-the registry lock across the durable Running transition, then clears any
-pre-commit leases and publishes the digest. The lifecycle owner retains the
-measurement for the live generation. Stop, restart, or loss of that owner
-invalidates the old generation even when the Host retains a registry handle.
+For session publication the Host binds its session registry with
+`LifecycleService::with_session_service` before serving requests. Binding
+closes admission. Only a successfully persisted Running transition opens it,
+including for unmeasured runs. A measured start checks that the package
+fingerprint matches both the instance's registered Service package and the
+session configuration. The registered digest is 64 hexadecimal characters,
+optionally prefixed with `sha256:`.
+
+Stop, restart, suspend and loss of the lifecycle owner close admission on
+every registry handle and retire the old leases. A lifecycle resume requires
+a suspended runtime owned by the same manager. It keeps the generation and
+revision and opens admission for a fresh Attach.
+
+The registry stays closed if the Running record was renamed but the parent
+directory could not be synced. The owning Host can retry the same operation
+for the same generation and measurements. The retry syncs and publishes the
+existing record without starting the workload again or incrementing the
+revision. An interrupted stop can likewise be retried with admission closed.
 
 Privacy policies receive the committed digest when evaluating a measured run.
 Their decision must cover that exact state before its capabilities or assurance
