@@ -1352,7 +1352,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             logger.notice("✅ [PackageDownload] \(active.pending.filename) downloaded, sha256=\(digest)")
 
             // The import verifies the package before the link can reuse this digest.
-            let cachedArchiveURL = try ActrPackageCache.installArchive(at: localURL, digest: digest)
+            let cachedArchiveURL = try ActrPackageCache.installDownloadedArchive(at: localURL, digest: digest)
             activePackageDownload = nil
             if importACTRPackage(from: cachedArchiveURL, knownDigest: digest, download: active.pending) != nil {
                 ActrPackageCache.rememberDownloadURL(active.pending.url, digest: digest)

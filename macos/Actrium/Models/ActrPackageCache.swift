@@ -116,6 +116,21 @@ nonisolated enum ActrPackageCache {
 
     // MARK: - Archive install
 
+    /// The download's digest is already computed. Reuse a cached archive only
+    /// if its contents still match, and keep its extraction when it does.
+    static func installDownloadedArchive(at sourceArchiveURL: URL, digest: String) throws -> URL {
+        try withCacheLock {
+            let cachedArchive = archiveURL(forDigest: digest)
+            guard FileManager.default.fileExists(atPath: cachedArchive.path) else {
+                return try installArchive(at: sourceArchiveURL, digest: digest)
+            }
+            let cachedDigest = try ActrPackageDownloadService.sha256FileSync(at: cachedArchive)
+            return try installArchive(
+                at: sourceArchiveURL, digest: digest, replacingRejectedArchive: cachedDigest != digest
+            )
+        }
+    }
+
     /// Copies an archive into its digest-addressed location; reuses an existing
     /// copy (same digest implies identical content). Returns the cached path.
     /// Use `replacingRejectedArchive` with verified bytes to repair a failed cache check.

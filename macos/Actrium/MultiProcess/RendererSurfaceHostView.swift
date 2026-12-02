@@ -81,7 +81,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     private var lastConfigData: Data?
     private var lastConfiguredFingerprint: String?
     private var lastSentSize: CGSize?
-    private var recoveryAttempt = 0
+    private var recoveryAttempts = RendererRecoveryAttempts()
     private var failureLabel: NSTextField?
     private var accessibilityObserver: NSObjectProtocol?
     private var caretObserver: NSObjectProtocol?
@@ -263,7 +263,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         let isNewLoad = requestedFingerprint != lastConfiguredFingerprint
             || (config["reloadKey"] as? Int) != (lastConfig?["reloadKey"] as? Int)
         if isNewLoad {
-            recoveryAttempt = 0
+            recoveryAttempts = RendererRecoveryAttempts()
             failureLabel?.isHidden = true
         } else if failureLabel?.isHidden == false {
             return
@@ -322,7 +322,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
                     error.localizedDescription
                 )
                 self.coordinator?.xpcServiceReady = false
-                if self.recoveryAttempt > 0 {
+                if self.recoveryAttempts.count > 0 {
                     self.recoverRendererAfterCrash()
                 } else {
                     self.showRendererFailure()
@@ -406,6 +406,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         layer?.addSublayer(newLayer)
         hostLayer = newLayer
         contextId = newContextId
+        recoveryAttempts.recordReady()
         failureLabel?.isHidden = true
         // The host may have gained focus before the new surface became ready.
         syncKeyboardFocus()
@@ -445,17 +446,15 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     }
 
     private func recoverRendererAfterCrash() {
-        guard recoveryAttempt < 3,
-              let tabId,
+        guard let tabId,
               !fingerprint.isEmpty,
-              let config = lastConfig else {
+              let config = lastConfig,
+              let attempt = recoveryAttempts.begin() else {
             showRendererFailure()
             return
         }
 
-        recoveryAttempt += 1
         failureLabel?.isHidden = true
-        let attempt = recoveryAttempt
         configureTask?.cancel()
         configureTask = Task { @MainActor [weak self] in
             guard let self else { return }
