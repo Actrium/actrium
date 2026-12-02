@@ -1345,7 +1345,9 @@ export class Engine implements IEngine {
     if (this.options.reportRootRenderErrors) {
       // The Guest reconciler invokes this hook only for uncaught root errors.
       this.context.inject('__keel_reportRootRenderError', (message: string) => {
-        if (typeof message === 'string') this.emit('rootRenderError', new Error(message));
+        if (typeof message !== 'string') return;
+        // A Host listener can destroy the engine. Exit the sandbox callback first.
+        queueMicrotask(() => this.emit('rootRenderError', new Error(message)));
       });
     }
 

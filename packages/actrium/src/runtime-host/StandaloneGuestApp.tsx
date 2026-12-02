@@ -425,6 +425,19 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         ([id, exportName]) => id === 'host:service' && exportName === 'uploadAttachment'
       );
     let stopEngine: (() => void) | undefined;
+    const dispose = () => {
+      if (disposed) return;
+      disposed = true;
+      try {
+        cancelSpeech();
+        void tts?.dispose().catch(reportTTSCleanupError);
+        for (const cleanup of [...eventSubscriptions]) cleanup();
+        eventSubscriptions.clear();
+        attachmentUploader.dispose();
+      } finally {
+        stopEngine?.();
+      }
+    };
     const start = async () => {
       if (attachmentsLinked) {
         // Process-wide module presence is not tab availability: a locally
@@ -432,20 +445,14 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         // Realm Service binding. Query the Host about this tab before the
         // engine starts so the Guest never links an unusable transport.
         const uploadAvailable = await attachmentUploader.checkAvailable();
-        if (disposed) {
-          attachmentUploader.dispose();
-          return;
-        }
+        if (disposed) return;
         if (!uploadAvailable) {
-          attachmentUploader.dispose();
           failMissingFeature('Attachment upload is unavailable.');
+          dispose();
           return;
         }
       }
-      if (disposed) {
-        attachmentUploader.dispose();
-        return;
-      }
+      if (disposed) return;
     const hostModules = createHostModules({
       hasServiceCapability,
       hasServiceOnCapability,
@@ -525,7 +532,9 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     };
     const unsubscribeUpdate = engine.on('update', update);
     const unsubscribeRootError = engine.on('rootRenderError', (cause) => {
-      if (!disposed) fail('GUEST_ROOT_CRASHED', cause);
+      if (disposed) return;
+      fail('GUEST_ROOT_CRASHED', cause);
+      dispose();
     });
     // The legacy bridge is confined to the host-designated demo package. The
     // designation comes from launch configuration, never from package data.
@@ -601,18 +610,12 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       setTimeout(update, 0);
     };
     void start().catch((cause) => {
-      if (!disposed) fail('GUEST_START_FAILED', cause);
+      if (disposed) return;
+      fail('GUEST_START_FAILED', cause);
+      dispose();
     });
 
-    return () => {
-      disposed = true;
-      cancelSpeech();
-      void tts?.dispose().catch(reportTTSCleanupError);
-      for (const cleanup of [...eventSubscriptions]) cleanup();
-      eventSubscriptions.clear();
-      attachmentUploader.dispose();
-      stopEngine?.();
-    };
+    return dispose;
   }, [
     // Do not recreate the engine on window resize. The first layout size is
     // enough for the guest bundle, and RN handles later size changes.

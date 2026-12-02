@@ -36,6 +36,25 @@ describe('E2E Error Handling: Guest Root', () => {
     expect(errors.map((error) => error.message)).toEqual(['Root crashed']);
   });
 
+  it('lets the Host destroy the engine after a root crash without interrupting bundle execution', async () => {
+    let destroyed = false;
+    ctx.engine.on('rootRenderError', () => {
+      ctx.engine.destroy();
+      destroyed = true;
+    });
+    await ctx.engine.loadBundle(`
+      const React = require('react');
+      const { render } = require('keel/reconciler');
+      function App() { throw new Error('Root crashed'); }
+      setInterval(() => globalThis.__keel_emitEvent('TICK_AFTER_CRASH'), 10);
+      render(React.createElement(App), globalThis.__keel_sendBatch);
+    `);
+    await waitFor(() => destroyed, 2000);
+    await wait(30);
+    expect(ctx.engine.getTimerStats().intervals).toBe(0);
+    expect(ctx.events.some(({ event }) => event === 'TICK_AFTER_CRASH')).toBe(false);
+  });
+
   it('leaves an error caught by a guest boundary inside the guest', async () => {
     const errors: Error[] = [];
     ctx.engine.on('rootRenderError', (error) => errors.push(error));

@@ -375,8 +375,9 @@ final class BrowserDataRepository {
     static func sessionAddress(for tab: Tab) -> URL? {
         guard let url = tab.url, isSessionRestorableURL(url) else { return nil }
         guard let failure = tab.actrOpenFailure else { return url }
-        // Keep recoverable Realm addresses without persisting their error pages.
-        guard url.scheme?.lowercased() == "actr" else { return nil }
+        // Keep recoverable app addresses without persisting their error pages.
+        let scheme = url.scheme?.lowercased()
+        guard scheme == "actr" || scheme == "actro" else { return nil }
         switch failure {
         case .invalidLink, .realmRetired, .instanceNotFound: return nil
         default: return url

@@ -31,6 +31,8 @@ enum ActrOpenFailure: String, Error {
         case CoreError.AuthorityDescriptorInvalid, CoreError.RealmProfileInvalid:
             self = .realmUnverified
         case CoreError.RealmRetired: self = .realmRetired
+        case ActrServiceInstanceError.instanceNotFound: self = .instanceNotFound
+        case ActrServiceInstanceError.digestMismatch: self = .digestMismatch
         case GuestLocalStorageError.IdentityChanged: self = .publisherIdentityChanged
         case GuestLocalStorageError.InvalidPublisher: self = .publisherUnverified
         case GuestLocalStorageError.DatabaseFailure, GuestStorageDatabaseError.busy: self = .storageFailed

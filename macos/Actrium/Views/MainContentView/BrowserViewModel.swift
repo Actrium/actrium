@@ -161,7 +161,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     /// Prototype instance store (15 §5: the mock ActorId skeleton keeps the
     /// interface identical to the real ID; switch to the real actr-ffi
     /// backend once delivered — shell call sites unchanged).
-    private let serviceInstanceStore: ActrServiceInstanceProviding = MockActrServiceInstanceStore()
+    private let serviceInstanceStore: ActrServiceInstanceProviding
 
     // MARK: - Grid Slot Position Management
 
@@ -202,6 +202,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         inviteMembershipExchange: RealmJoinService.InviteExchange? = nil,
         confirmRealmMembership: (@MainActor (RealmJoinService.VerifiedProfile) async throws -> Bool)? = nil,
         downloadArchive: (@MainActor (URL) async throws -> URL)? = nil,
+        serviceInstanceStore: ActrServiceInstanceProviding? = nil,
         saveBrowserSession: @escaping ([Tab], UUID?) -> Void = { tabs, currentTabId in
             BrowserDataRepository.shared.saveSession(tabs: tabs, currentTabId: currentTabId)
         }
@@ -220,6 +221,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             try await RealmJoinService.hasConfirmedMembership($0, preferences: realmPreferences)
         }
         self.downloadArchive = downloadArchive ?? { try await ActrPackageDownloadService.download(from: $0) }
+        self.serviceInstanceStore = serviceInstanceStore ?? MockActrServiceInstanceStore()
         self.saveBrowserSession = saveBrowserSession
         if let appRepository { self.appRepository = appRepository }
         // Initialize slot positions first
@@ -270,6 +272,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     nonisolated deinit {}
 
     private func persistBrowserPageSession() {
+        guard !restoringSession else { return }
         saveBrowserSession(tabs, currentTabId)
     }
 
@@ -981,9 +984,14 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     func openURLInNewTab(_ url: URL) {
         if url.scheme?.lowercased() == "actr",
            let code = ActrLinkInvite.invite(from: url.absoluteString), hasPendingInvite(code) { return }
-        // These flows manage their own tabs when they recover an instance or import a package.
+        if ActrInstanceAddress.isLocalInstanceURL(url),
+           let index = tabs.firstIndex(where: { $0.id == currentTabId }) {
+            openRealmAddress(url.absoluteString, tabIndex: index, opensInNewTab: true)
+            return
+        }
+        // The package flow creates its tab once the download has been accepted.
         let opensPackage = ActrPackageLinkPolicy.isPackageDownloadURL(url)
-        if !ActrInstanceAddress.isLocalInstanceURL(url), !opensPackage {
+        if !opensPackage {
             addNewTab(focusAddressBar: false)
         }
         navigateCurrentTab(to: url.absoluteString, packageOpensInNewTab: opensPackage)
@@ -1110,7 +1118,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
                 // Load ACTR app into current tab
                 if let path = sourcePath {
-                    loadActrPackageIntoCurrentTab(from: URL(fileURLWithPath: path), tabIndex: index)
+                    loadActrPackageIntoCurrentTab(from: URL(fileURLWithPath: path), tabIndex: index, address: url)
                 }
                 return
             }
@@ -1369,13 +1377,14 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
     /// Load ACTR app into the current tab (in-place update, not creating new tab)
     /// Used by actro:// URL navigation to update current tab content
-    private func loadActrPackageIntoCurrentTab(from fileURL: URL, tabIndex: Int) {
+    private func loadActrPackageIntoCurrentTab(from fileURL: URL, tabIndex: Int, address: URL? = nil) {
         let resolvedURL = fileURL.standardizedFileURL
+        let errorAddress = address ?? ActriumAppURLScheme.appURL(filePath: resolvedURL.path) ?? resolvedURL
 
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: resolvedURL.path, isDirectory: &isDirectory) else {
             logger.error("❌ [loadActrPackageIntoCurrentTab] Path does not exist: \(resolvedURL.path)")
-            showActrOpenFailure(.packageNotFound, at: tabIndex, address: resolvedURL)
+            showActrOpenFailure(.packageNotFound, at: tabIndex, address: errorAddress)
             return
         }
 
@@ -1392,7 +1401,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 }
             } catch {
                 logger.error("❌ [loadActrPackageIntoCurrentTab] Unpressure failed: \(error.localizedDescription)")
-                showActrOpenFailure(.init(error, fallback: .invalidPackage), at: tabIndex, address: resolvedURL)
+                showActrOpenFailure(.init(error, fallback: .invalidPackage), at: tabIndex, address: errorAddress)
                 return
             }
         }
@@ -1508,11 +1517,13 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
         } catch {
             logger.error("❌ [loadActrPackageIntoCurrentTab] Loading failed: \(error.localizedDescription)")
-            showActrOpenFailure(.init(error, fallback: .invalidPackage), at: tabIndex, address: resolvedURL)
+            showActrOpenFailure(.init(error, fallback: .invalidPackage), at: tabIndex, address: errorAddress)
         }
     }
 
-    private func openRealmAddress(_ input: String, tabIndex: Int, inviteText: String? = nil) {
+    private func openRealmAddress(
+        _ input: String, tabIndex: Int, inviteText: String? = nil, opensInNewTab: Bool = false
+    ) {
         let sanitizedAddress = ActrLinkInvite.strippingInviteArgs(from: input)
         do {
             guard let linkAddress = sanitizedAddress else {
@@ -1526,11 +1537,20 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             }
             let invite = info.isLocal ? nil : (inviteText.map(RealmJoinService.Invite.explicit)
                 ?? ActrLinkInvite.invite(from: input).map(RealmJoinService.Invite.sharedLink))
-            handleResolvedRealmLink(info, input: linkAddress, tabIndex: tabIndex, invite: invite)
+            handleResolvedRealmLink(
+                info, input: linkAddress, tabIndex: tabIndex, invite: invite, opensInNewTab: opensInNewTab
+            )
         } catch {
             logger.warning("⚠️ [navigateCurrentTab] actr:// input rejected: \(error)")
-            showActrOpenFailure(.init(error), at: tabIndex, address: sanitizedAddress.flatMap(URL.init(string:)))
+            let index = localInstanceTabIndex(tabIndex, opensInNewTab: opensInNewTab)
+            showActrOpenFailure(.init(error), at: index, address: sanitizedAddress.flatMap(URL.init(string:)))
         }
+    }
+
+    private func localInstanceTabIndex(_ index: Int, opensInNewTab: Bool) -> Int {
+        guard opensInNewTab else { return index }
+        addNewTab(focusAddressBar: false)
+        return tabs.count - 1
     }
 
     /// Handle a sanitized Realm link already resolved by `ActriumCore.parseActrUri`
@@ -1543,7 +1563,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         _ info: ActrUriInfo,
         input linkAddress: String,
         tabIndex: Int,
-        invite: RealmJoinService.Invite? = nil
+        invite: RealmJoinService.Invite? = nil,
+        opensInNewTab: Bool = false
     ) {
         // The core parser guarantees a RealmId for every resolved link.
         guard let realmId = info.realmId else { return }
@@ -1563,12 +1584,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 return
             }
             guard let address = URL(string: linkAddress) else { return }
-            if serviceInstanceStore.resolveActorId(byAddressLabel: realmId) != nil {
-                restoreInstanceTab(address: address, title: realmDisplay, isActiveTab: true)
-            } else {
-                logger.error("❌ [navigateCurrentTab] local instance not found for \(realmDisplay)")
-                showActrOpenFailure(.instanceNotFound, at: tabIndex, address: address, title: realmDisplay)
-            }
+            let index = localInstanceTabIndex(tabIndex, opensInNewTab: opensInNewTab)
+            restoreInstanceTab(address: address, title: realmDisplay, tabIndex: index)
             return
         }
 
@@ -1633,7 +1650,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                   let signer = tabs[index].realmProfileSigner else { return false }
             return signer.realmName.hasSuffix(suffix) && !trustedKeys.contains(signer.keyId)
         }
-        stopRealmRuntimes(affected, preserveRealmLoad: true)
+        stopRealmRuntimes(affected, preserveRealmLoad: true, failure: .realmUnverified)
     }
 
     private func stopRealmRuntimes(
@@ -2071,7 +2088,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                         publisherStorageIdentity: publisherIdentity,
                         preparedLocalStorage: preparedStorage,
                         replacingTabId: replacingTabId,
-                        realmAddress: address
+                        realmAddress: address,
+                        reportFailure: false
                     ) != nil else {
                         throw CoreError.RealmProfileInvalid(message: "Could not load the verified Front")
                     }
@@ -2606,7 +2624,12 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             if tabs[index].bundleFingerprint != nil {
                 tabs[index].reloadNonce &+= 1
             }
-            if info.isLocal { return }
+            if info.isLocal {
+                if tabs[index].bundleFingerprint == nil {
+                    restoreInstanceTab(address: sourceURL, title: tabs[index].title, tabIndex: index)
+                }
+                return
+            }
             if localFrontApprovals[id] != nil {
                 handleResolvedRealmLink(info, input: sourceURL.absoluteString, tabIndex: index)
             } else {
@@ -2618,10 +2641,19 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         logger.debug("🔄 [reloadCurrentTab] Local package, read again")
 
         // Re-read the .actr package
-        let resolvedURL = sourceURL.standardizedFileURL
+        let resolvedURL: URL
+        if ActriumAppURLScheme.isSupported(sourceURL.scheme) {
+            guard let path = actroSourcePath(for: sourceURL) else {
+                showActrOpenFailure(.packageNotFound, at: index, address: sourceURL)
+                return
+            }
+            resolvedURL = URL(fileURLWithPath: path).standardizedFileURL
+        } else {
+            resolvedURL = sourceURL.standardizedFileURL
+        }
         guard FileManager.default.fileExists(atPath: resolvedURL.path) else {
             logger.error(" [reloadCurrentTab] Source file does not exist:\(resolvedURL.path)")
-            if resolvedURL.pathExtension.lowercased() == "actr" {
+            if ActriumAppURLScheme.isSupported(sourceURL.scheme) || resolvedURL.pathExtension.lowercased() == "actr" {
                 showActrOpenFailure(.packageNotFound, at: index, address: sourceURL)
             }
             return
@@ -2779,18 +2811,19 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         replacingTabId: UUID? = nil,
         realmAddress: URL? = nil,
         download: PendingPackageDownload? = nil,
+        errorAddress: URL? = nil,
         reportFailure: Bool = true
     ) -> Tab? {
         let resolvedURL = fileURL.standardizedFileURL
-        let showImportFailure = reportFailure && realmAddress == nil
+        let failureAddress = errorAddress ?? realmAddress ?? resolvedURL
         let replacingTabId = replacingTabId ?? download.flatMap { request in
             guard !request.opensInNewTab else { return nil }
             return tabs.first { request.matches($0) && $0.actrOpenFailure != nil && $0.url == request.url }?.id
         }
         guard FileManager.default.fileExists(atPath: resolvedURL.path) else {
             logger.error(" Not found .actr Documents:\(resolvedURL.path)")
-            if showImportFailure {
-                showPackageImportFailure(.packageNotFound, at: resolvedURL, replacingTabId: replacingTabId, download: download)
+            if reportFailure {
+                showPackageImportFailure(.packageNotFound, at: failureAddress, replacingTabId: replacingTabId, download: download)
             }
             return nil
         }
@@ -2824,8 +2857,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 cachedArchiveURL = archiveURL
             } catch {
                 logger.error(" .actr Loading failed:\(error.localizedDescription)")
-                if showImportFailure {
-                    showPackageImportFailure(.init(error, fallback: .invalidPackage), at: resolvedURL,
+                if reportFailure {
+                    showPackageImportFailure(.init(error, fallback: .invalidPackage), at: failureAddress,
                                              replacingTabId: replacingTabId, download: download)
                 }
                 return nil
@@ -2969,7 +3002,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 schedulePackageCacheEviction()
                 return newTab
             } else {
-                if realmAddress != nil { return nil }
+                if realmAddress != nil { throw ActrOpenFailure.invalidPackage }
                 // No script, display application information page
                 let html = renderACTRInfoHTML(
                     name: manifestInfo.name ?? "Unknown App",
@@ -2991,8 +3024,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             }
         } catch {
             logger.error("ACTR package could not be loaded: \(error)")
-            if showImportFailure {
-                showPackageImportFailure(.init(error, fallback: .invalidPackage), at: resolvedURL,
+            if reportFailure {
+                showPackageImportFailure(.init(error, fallback: .invalidPackage), at: failureAddress,
                                          replacingTabId: replacingTabId, download: download)
             }
             return nil
@@ -3024,6 +3057,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     // rebuilt, actr:// addresses rebind via serviceRecover with the same ActorId.
 
     private var didRestoreSession = false
+    private var restoringSession = false
 
     /// One-shot launch restore; called from AppDelegate after startup.
     func restoreSessionIfNeeded(
@@ -3035,6 +3069,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         didRestoreSession = true
         guard let session = loadSession(), !session.tabs.isEmpty else { return }
         logger.notice("🔄 [RestoreSession] restoring \(session.tabs.count) session tab(s)")
+        restoringSession = true
 
         // The persisted session is the source of truth on launch: drop the
         // placeholder Start Page created in init() so restoring does not leave
@@ -3046,81 +3081,74 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             currentTabId = nil
         }
 
-        var restoredTabIds: [UUID] = []
-        var activeTabId: UUID?
-
-        for (index, sessionTab) in session.tabs.enumerated() {
-            guard let url = URL(string: sessionTab.address) else { continue }
-            let tabId: UUID?
-            switch url.scheme?.lowercased() {
-            case "http", "https":
-                // Web tab: plain URL restore.
-                let tab = Tab(title: sessionTab.title, url: url)
-                tabs.append(tab)
-                tabSlotPositions[tab.id] = tabs.count - 1
-                restoredTabIds.append(tab.id)
-                tabId = tab.id
-            case "actr":
-                guard let address = ActrLinkInvite.strippingInviteArgs(from: url.absoluteString),
-                      let realmURL = URL(string: address) else { continue }
-                if let info = try? ActriumCore.parseActrUri(
-                    uri: address, installationId: InstallationIdProvider.getOrCreate()
-                ), !info.isLocal, let realm = info.realmId,
-                   redeemedRealms.contains("\(realm)@\(info.domain)") {
-                    let tab = Tab(title: sessionTab.title, id: sessionTab.id, url: realmURL)
-                    tabs.append(tab)
-                    tabSlotPositions[tab.id] = tabs.count - 1
-                    restoredTabIds.append(tab.id)
-                    tabId = tab.id
-                    deferredRealmLinks[tab.id] = info
-                } else {
-                    tabId = nil
-                    restoreInstanceTab(address: realmURL, title: sessionTab.title, isActiveTab: index == session.activeTabIndex)
-                }
-            case "actro":
-                // Package address: reuse the existing package load chain.
-                let path = actroSourcePath(for: url)
-                if let path, FileManager.default.fileExists(atPath: path) {
-                    let tab = importACTRPackage(
-                        from: URL(fileURLWithPath: path),
-                        presentInstanceCreation: false
-                    )
-                    if let tab {
-                        // importACTRPackage titles the tab with the package's
-                        // default name; the persisted session title wins so a
-                        // guest-set dynamic title survives restarts. Tab is a
-                        // value type, so mutate the stored copy by id.
-                        if let storedIndex = tabs.firstIndex(where: { $0.id == tab.id }) {
-                            tabs[storedIndex].title = sessionTab.title
-                        }
-                        restoredTabIds.append(tab.id)
-                        tabId = tab.id
-                    } else {
-                        tabId = nil
-                    }
-                } else {
-                    tabId = nil
-                }
-            default:
-                tabId = nil
-            }
-            if index == session.activeTabIndex {
-                activeTabId = tabId
-            }
-        }
-
-        // Focus the persisted active tab (fall back to the last restored tab).
-        if activeTabId == nil {
-            activeTabId = restoredTabIds.last
-        }
-        if let activeTabId {
+        let restored = session.tabs.map(restoreSavedTab)
+        let activeTab = restored.indices.contains(session.activeTabIndex) ? restored[session.activeTabIndex] : nil
+        if let activeTabId = activeTab ?? restored.compactMap({ $0 }).last {
             currentTabId = activeTabId
             actriumMode = .focus(tabId: activeTabId)
         }
-        if !restoredTabIds.isEmpty {
+        restoringSession = false
+        if restored.contains(where: { $0 != nil }) {
             persistBrowserPageSession()
         }
         objectWillChange.send()
+    }
+
+    private func restoreSavedTab(_ saved: BrowserDataRepository.RestoredSessionTab) -> UUID? {
+        guard let url = URL(string: saved.address) else { return nil }
+        switch url.scheme?.lowercased() {
+        case "http", "https":
+            let tab = Tab(title: saved.title, url: url)
+            tabs.append(tab)
+            tabSlotPositions[tab.id] = tabs.count - 1
+            return tab.id
+        case "actr":
+            return restoreSavedRealm(saved, address: url)
+        case "actro":
+            return restoreSavedPackage(saved, address: url)
+        default:
+            return nil
+        }
+    }
+
+    private func appendSavedAppTab(_ saved: BrowserDataRepository.RestoredSessionTab, address: URL) -> Int {
+        tabs.append(Tab(title: saved.title, id: saved.id, url: address))
+        let index = tabs.count - 1
+        tabSlotPositions[saved.id] = index
+        return index
+    }
+
+    private func restoreSavedRealm(_ saved: BrowserDataRepository.RestoredSessionTab, address: URL) -> UUID? {
+        guard let sanitized = ActrLinkInvite.strippingInviteArgs(from: address.absoluteString),
+              let url = URL(string: sanitized),
+              let link = try? ActriumCore.parseActrUri(
+                  uri: sanitized, installationId: InstallationIdProvider.getOrCreate()
+              ), let realm = link.realmId,
+              link.isLocal || redeemedRealms.contains("\(realm)@\(link.domain)") else { return nil }
+        let index = appendSavedAppTab(saved, address: url)
+        if link.isLocal {
+            restoreInstanceTab(address: url, title: saved.title, tabIndex: index)
+        } else {
+            deferredRealmLinks[saved.id] = link
+        }
+        return saved.id
+    }
+
+    private func restoreSavedPackage(_ saved: BrowserDataRepository.RestoredSessionTab, address: URL) -> UUID {
+        let index = appendSavedAppTab(saved, address: address)
+        if let path = actroSourcePath(for: address) {
+            importACTRPackage(
+                from: URL(fileURLWithPath: path),
+                presentInstanceCreation: false,
+                replacingTabId: saved.id,
+                errorAddress: address
+            )
+            tabs[index].url = address
+            tabs[index].title = saved.title
+        } else {
+            showActrOpenFailure(.packageNotFound, at: index, address: address, title: saved.title)
+        }
+        return saved.id
     }
 
     /// actro://<bundleId> resolves via AppRepository; actro:///path is a direct path.
@@ -3133,50 +3161,54 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
     /// Recovers one actr:// instance tab: serviceRecover (same ActorId) →
     /// re-render from the digest cache → restore the instance address.
-    private func restoreInstanceTab(address: URL, title: String, isActiveTab: Bool) {
-        // `URL.pathComponents` starts with "/" for a hierarchical URL, so the
-        // address label is the last path component (04 §2).
-        let label = address.lastPathComponent
-        guard !label.isEmpty,
-              let actorId = serviceInstanceStore.resolveActorId(byAddressLabel: label),
+    private func restoreInstanceTab(address: URL, title: String, tabIndex: Int) {
+        guard let actorId = serviceInstanceStore.resolveActorId(byAddressLabel: address.lastPathComponent),
               let expectedDigest = serviceInstanceStore.knownDigest(actorId: actorId)
         else {
-            logger.error("❌ [RestoreSession] instance record missing for \(address.absoluteString) (SERVICE_NOT_FOUND)")
+            logger.error("Instance record missing for \(address.absoluteString) (SERVICE_NOT_FOUND)")
+            showActrOpenFailure(.instanceNotFound, at: tabIndex, address: address, title: title)
             return
         }
-        Task { [weak self] in
+        let tabId = tabs[tabIndex].id
+        cancelRealmRefresh(tabId)
+        unloadRealmFront(at: tabIndex)
+        tabs[tabIndex].url = address
+        tabs[tabIndex].title = title
+        let restoreId = UUID()
+        let task = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer {
+                if realmRefreshes[tabId]?.id == restoreId { realmRefreshes.removeValue(forKey: tabId) }
+            }
+            let recovery: Result<ActrServiceHandle, Error>
             do {
-                let handle = try await self.serviceInstanceStore.serviceRecover(
+                recovery = .success(try await serviceInstanceStore.serviceRecover(
                     actorId: actorId,
                     expectedPackageDigest: expectedDigest
-                )
-                let archiveURL = ActrPackageCache.archiveURL(forDigest: handle.packageDigest)
-                guard FileManager.default.fileExists(atPath: archiveURL.path) else {
-                    logger.error("❌ [RestoreSession] package cache miss (digest \(handle.packageDigest.prefix(12))…)")
-                    return
-                }
-                guard let tab = self.importACTRPackage(
-                    from: archiveURL,
-                    knownDigest: handle.packageDigest,
-                    presentInstanceCreation: false
-                ) else { return }
-                // Restore the instance address (not the actro:// package address).
-                if let index = self.tabs.firstIndex(where: { $0.id == tab.id }) {
-                    self.tabs[index].url = address
-                    self.tabs[index].title = title
-                }
-                if isActiveTab {
-                    self.currentTabId = tab.id
-                    self.actriumMode = .focus(tabId: tab.id)
-                }
-                logger.notice("✅ [RestoreSession] recovered instance \(actorId) (sha256=\(handle.packageDigest.prefix(12))…)")
-                self.persistBrowserPageSession()
-                self.objectWillChange.send()
+                ))
             } catch {
-                logger.error("❌ [RestoreSession] recover failed: \(error.localizedDescription)")
+                recovery = .failure(error)
+            }
+            guard !Task.isCancelled, realmRefreshes[tabId]?.id == restoreId,
+                  let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+            switch recovery {
+            case .success(let handle):
+                importACTRPackage(
+                    from: ActrPackageCache.archiveURL(forDigest: handle.packageDigest),
+                    knownDigest: handle.packageDigest,
+                    presentInstanceCreation: false,
+                    replacingTabId: tabId,
+                    realmAddress: address
+                )
+                tabs[index].title = title
+                persistBrowserPageSession()
+            case .failure(let error):
+                logger.error("Could not recover local instance \(actorId): \(error)")
+                showActrOpenFailure(.init(error), at: index, address: address, title: title)
             }
         }
+        realmRefreshes[tabId] = (restoreId, task, nil)
+        persistBrowserPageSession()
     }
 
     /// Load from development directory (not packaged .actr)

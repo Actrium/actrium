@@ -130,7 +130,9 @@ enum ActrPackageDownloadService {
         let bytes: URLSession.AsyncBytes
         let response: URLResponse
         do {
-            (bytes, response) = try await URLSession.shared.bytes(from: url)
+            // Package reuse is handled by the verified archive cache.
+            let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+            (bytes, response) = try await URLSession.shared.bytes(for: request)
         } catch let error as URLError where error.code == .cancelled {
             throw ActrPackageDownloadError.cancelled
         } catch is CancellationError {
