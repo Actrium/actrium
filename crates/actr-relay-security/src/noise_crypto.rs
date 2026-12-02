@@ -12,8 +12,7 @@ use snow::{
 };
 use zeroize::Zeroizing;
 
-// Snow 0.10.0's default resolver requires its Curve25519 4.x dependency even
-// when a caller supplies X25519. Adapt the primitives used by PATTERN instead.
+// Supply only the workspace cryptographic primitives used by PATTERN.
 pub(super) struct Resolver;
 
 impl CryptoResolver for Resolver {
