@@ -140,7 +140,10 @@ td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;c
         <tbody>
           <tr id="issuer-protocol" data-entry data-new="1">
             <th scope="row"><a class="rowname" href="#issuer-protocol">Actr Issuer</a><span class="state needs-adjustment">协议标识待新增</span></th>
-            <td class="plan" data-label="待补内容">在 <code>rel=identity</code> 条目的 <code>protocol</code> 字段公布 <code>actr-issuer/1</code>。</td>
+            <td class="plan" data-label="待补内容">
+              <p><strong>协议文档</strong>按现有 Issuer 实现补充注册、续期、重签及其鉴权与重试规则。</p>
+              <p><strong>服务发现</strong>在 <code>/.well-known/actr</code> 的 <code>rel=identity</code> 条目中新增 <code>protocol</code> 字段，公布 <code>actr-issuer/1</code>。</p>
+            </td>
             <td class="docs" data-label="相关工具与文档"><a class="doc" data-jump href="#issuer">已有 Issuer 接口</a><a class="doc ext" href="https://github.com/Actrium/actrium/blob/ea0956572a052865be362bf931d6e23643f39829/actr/protocols/issuer.zh.md" title="https://github.com/Actrium/actrium/blob/ea0956572a052865be362bf931d6e23643f39829/actr/protocols/issuer.zh.md">Issuer 草案（PR #566）</a></td>
           </tr>
           <tr id="application-management" data-entry data-new="0">
