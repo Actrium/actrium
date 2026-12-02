@@ -282,12 +282,14 @@ struct ActriumApp: App {
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .commands {
-            // New Window command
-            CommandGroup(before: .newItem) {
+            // New Window command. `replacing: .newItem` overrides the
+            // WindowGroup's auto-injected "New Window" item, which would
+            // otherwise open the hidden placeholder scene.
+            CommandGroup(replacing: .newItem) {
                 Button("New Window") {
                     openNewWindow()
                 }
-                .keyboardShortcut("n", modifiers: [.command, .shift])
+                .keyboardShortcut("n", modifiers: .command)
             }
 
             // History menu

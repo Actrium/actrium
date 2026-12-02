@@ -21,6 +21,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var pendingCapabilityPrompts: Set<String> = []
 
+    /// Restart restore (15-B B7) is a one-shot launch restore: only the first
+    /// window created after launch rebuilds the persisted session. Windows
+    /// opened later (File > New Window, dock reopen) must start fresh —
+    /// restoring again would clone the live session into a second window,
+    /// including tab UUIDs, which shared per-tab surfaces cannot span.
+    private var didRestoreLaunchSession = false
+
     // MARK: - NSApplicationDelegate
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -268,7 +275,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
         // Restart restore (15-B B7): rebuild the persisted session into the
         // first window; actr:// instance addresses rebind with the same ActorId.
-        if groupTransfer == nil { viewModel.restoreSessionIfNeeded() }
+        if groupTransfer == nil && !didRestoreLaunchSession {
+            didRestoreLaunchSession = true
+            viewModel.restoreSessionIfNeeded()
+        }
 
         // Register with DevTools
         DevToolsManager.shared.activeBrowserViewModel = viewModel

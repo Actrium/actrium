@@ -2298,7 +2298,9 @@ struct MainWindowTabsView: View {
     }
 
     private func toggleOverview() {
-        NotificationCenter.default.post(name: .toggleFocusOverviewRequested, object: nil)
+        // Scoped to this window's view model; every workspace subscribes to
+        // this notification and only the sender's window may toggle.
+        NotificationCenter.default.post(name: .toggleFocusOverviewRequested, object: viewModel)
     }
 
     private func toggleBookmark() {
