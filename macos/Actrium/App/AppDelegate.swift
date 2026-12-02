@@ -65,6 +65,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     // MARK: - Initialization
 
     private func initializeServices() {
+        RealmServiceBindings.shared.openTabs = { [weak self] in
+            self?.windowControllers.flatMap { $0.viewModel.tabs } ?? []
+        }
+
         // Setup crash handler
         CrashHandler.setup()
 

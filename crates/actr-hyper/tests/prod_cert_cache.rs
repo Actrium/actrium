@@ -76,7 +76,7 @@ fn verifying_key_response(verifying_key: &ed25519_dalek::VerifyingKey) -> String
 /// Scenario 1: production mode, first verification -> fetch Publisher Registry public key from Issuer -> passes
 #[tokio::test]
 async fn production_mode_fetches_publisher_key_and_verifies() {
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let verifying_key = signing_key.verifying_key();
 
     let key_id = actr_pack::compute_key_id(&verifying_key.to_bytes());
@@ -113,7 +113,7 @@ async fn production_mode_fetches_publisher_key_and_verifies() {
 /// Scenario 2: two consecutive verifications for the same publisher -> second uses cache, no HTTP
 #[tokio::test]
 async fn production_mode_caches_publisher_key_on_second_verify() {
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let verifying_key = signing_key.verifying_key();
 
     let key_id = actr_pack::compute_key_id(&verifying_key.to_bytes());
@@ -157,7 +157,7 @@ async fn production_mode_caches_publisher_key_on_second_verify() {
 /// Scenario 3: Publisher Registry not registered (Issuer returns 404) -> UntrustedPublisher
 #[tokio::test]
 async fn production_mode_returns_untrusted_for_unknown_publisher() {
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
 
     let key_id = actr_pack::compute_key_id(&signing_key.verifying_key().to_bytes());
 
@@ -191,8 +191,8 @@ async fn production_mode_returns_untrusted_for_unknown_publisher() {
 /// Scenario 4: correct Publisher Registry public key -> passes; wrong key (cached) -> signature mismatch
 #[tokio::test]
 async fn production_mode_rejects_wrong_cached_key() {
-    let real_signing_key = SigningKey::generate(&mut OsRng);
-    let wrong_key = SigningKey::generate(&mut OsRng); // different key
+    let real_signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let wrong_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng)); // different key
 
     let key_id = actr_pack::compute_key_id(&real_signing_key.verifying_key().to_bytes());
     let mut server = mockito::Server::new_async().await;
@@ -230,8 +230,8 @@ async fn production_mode_rejects_wrong_cached_key() {
 /// Scenario 5: two different publishers with independent keys -> each verifies independently
 #[tokio::test]
 async fn production_mode_independent_caches_per_publisher() {
-    let key_a = SigningKey::generate(&mut OsRng);
-    let key_b = SigningKey::generate(&mut OsRng);
+    let key_a = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let key_b = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
 
     let key_id_a = actr_pack::compute_key_id(&key_a.verifying_key().to_bytes());
     let key_id_b = actr_pack::compute_key_id(&key_b.verifying_key().to_bytes());
@@ -290,7 +290,7 @@ async fn production_mode_independent_caches_per_publisher() {
 async fn cert_cache_get_from_cache_after_prefetch() {
     use ed25519_dalek::VerifyingKey;
 
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let verifying_key = signing_key.verifying_key();
 
     let key_id = actr_pack::compute_key_id(&verifying_key.to_bytes());

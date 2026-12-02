@@ -42,6 +42,22 @@ RCT_EXTERN_METHOD(call:(NSString *)tabId
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
+RCT_EXTERN_METHOD(upload:(NSString *)tabId
+                  request:(NSDictionary *)request
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(listDiscoveryTabs:(NSString *)tabId
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(discover:(NSString *)tabId
+                  sourceTabId:(NSString *)sourceTabId
+                  sourceBindingId:(NSString *)sourceBindingId
+                  requestId:(NSNumber *)requestId
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
 RCT_EXTERN_METHOD(subscribeServiceEvents:(NSString *)tabId
                   events:(NSArray<NSString *> *)events
                   resolver:(RCTPromiseResolveBlock)resolve
@@ -49,22 +65,8 @@ RCT_EXTERN_METHOD(subscribeServiceEvents:(NSString *)tabId
 
 RCT_EXTERN_METHOD(unsubscribeServiceEvents:(NSString *)tabId
                   subscriptionId:(NSString *)subscriptionId)
-RCT_EXTERN_METHOD(prepareAttachmentUpload:(NSString *)tabId
-                  request:(NSDictionary *)request
-                  resolver:(RCTPromiseResolveBlock)resolve
-                  rejecter:(RCTPromiseRejectBlock)reject)
-
-RCT_EXTERN_METHOD(sendAttachmentChunk:(NSString *)tabId
-                  request:(NSDictionary *)request
-                  resolver:(RCTPromiseResolveBlock)resolve
-                  rejecter:(RCTPromiseRejectBlock)reject)
-
-RCT_EXTERN_METHOD(unregisterStream:(NSString *)tabId
+RCT_EXTERN_METHOD(subscribeServiceStream:(NSString *)tabId
                   streamId:(NSString *)streamId
-                  resolver:(RCTPromiseResolveBlock)resolve
-                  rejecter:(RCTPromiseRejectBlock)reject)
-
-RCT_EXTERN_METHOD(attachmentUploadAvailable:(NSString *)tabId
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 

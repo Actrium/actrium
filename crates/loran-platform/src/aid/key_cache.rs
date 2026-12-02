@@ -325,7 +325,7 @@ mod tests {
     const REALM: &str = "k7m2q9xh@example.com";
 
     fn generate_test_key() -> VerifyingKey {
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         signing_key.verifying_key()
     }
 

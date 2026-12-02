@@ -10,6 +10,7 @@ use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
 pub mod actor;
+mod noise_crypto;
 pub use actor::{
     ACTOR_CHANNEL_AUDIENCE, ACTOR_CHANNEL_CERTIFICATE_DOMAIN, ActorChannelCertificate,
     ActorChannelClaims, ActorChannelEnrollment, ActorChannelIdentity, ActorChannelSession,
@@ -182,37 +183,10 @@ pub fn verify_certificate(
     Ok(claims)
 }
 
-struct OsRandom;
-impl snow::types::Random for OsRandom {
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> std::result::Result<(), snow::Error> {
-        getrandom::getrandom(dest).map_err(|_| snow::Error::Rng)
-    }
-}
-struct Resolver;
-impl snow::resolvers::CryptoResolver for Resolver {
-    fn resolve_rng(&self) -> Option<Box<dyn snow::types::Random>> {
-        Some(Box::new(OsRandom))
-    }
-    fn resolve_dh(&self, choice: &snow::params::DHChoice) -> Option<Box<dyn snow::types::Dh>> {
-        snow::resolvers::DefaultResolver.resolve_dh(choice)
-    }
-    fn resolve_hash(
-        &self,
-        choice: &snow::params::HashChoice,
-    ) -> Option<Box<dyn snow::types::Hash>> {
-        snow::resolvers::DefaultResolver.resolve_hash(choice)
-    }
-    fn resolve_cipher(
-        &self,
-        choice: &snow::params::CipherChoice,
-    ) -> Option<Box<dyn snow::types::Cipher>> {
-        snow::resolvers::DefaultResolver.resolve_cipher(choice)
-    }
-}
 fn builder() -> snow::Builder<'static> {
     snow::Builder::with_resolver(
         PATTERN.parse().expect("fixed Noise pattern"),
-        Box::new(Resolver),
+        Box::new(noise_crypto::Resolver),
     )
 }
 fn noise<T>(result: std::result::Result<T, snow::Error>) -> Result<T> {

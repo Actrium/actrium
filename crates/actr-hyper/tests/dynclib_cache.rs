@@ -110,7 +110,7 @@ fn v2_cache_path(data_dir: &Path, binary_hash: &[u8; 32]) -> PathBuf {
 
 #[tokio::test]
 async fn dynclib_cache_is_created_on_first_load() {
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let verifying_key = signing_key.verifying_key();
     let dylib_bytes = fs::read(fixture_so_path()).unwrap();
     let package = WorkloadPackage::new(build_dynclib_package(&dylib_bytes, &signing_key));
@@ -135,7 +135,7 @@ async fn dynclib_cache_is_created_on_first_load() {
 
 #[tokio::test]
 async fn dynclib_cache_rebuilds_after_corruption() {
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let verifying_key = signing_key.verifying_key();
     let dylib_bytes = fs::read(fixture_so_path()).unwrap();
     let package = WorkloadPackage::new(build_dynclib_package(&dylib_bytes, &signing_key));
@@ -167,7 +167,7 @@ async fn v2_native_package_loads_with_default_config_and_repairs_cache() {
     use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
 
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let dylib_bytes = fs::read(fixture_so_path()).unwrap();
     let mut manifest = ActorPackageManifest::from_toml(include_str!(
         "../../actr-pack/tests/fixtures/registration-v2.toml"

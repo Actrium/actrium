@@ -116,7 +116,7 @@ fn load_actor_key(path: &Path, identity: &str) -> Result<SigningKey> {
 fn create_actor_key(path: &Path, identity: &str) -> Result<SigningKey> {
     use std::io::Write as _;
 
-    let key = SigningKey::generate(&mut rand::rngs::OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut rand::rngs::OsRng));
     let file = ActorKeyFile {
         identity: identity.to_string(),
         public_key: base64::engine::general_purpose::STANDARD

@@ -489,7 +489,7 @@ async fn signed_package_for_publisher(
     use ed25519_dalek::SigningKey;
     use rand::rngs::OsRng;
 
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     signed_package_for_key(publisher, name, version, target, &signing_key).await
 }
 
@@ -518,7 +518,7 @@ async fn signed_package_with_generated_key(
     use ed25519_dalek::SigningKey;
     use rand::rngs::OsRng;
 
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let manifest = signed_package_for_key(publisher, name, version, target, &signing_key).await;
     (manifest, signing_key)
 }
@@ -1946,7 +1946,7 @@ async fn test_expired_publisher_key_still_verifies_packages() {
     seed_realm(realm, None).await;
 
     let pool = platform::storage::db::get_database().get_pool();
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     signed_package_for_key(
         "expiredruntime",
         "ExistingService",
@@ -1997,7 +1997,7 @@ async fn test_suspended_publisher_rejects_its_packages() {
     seed_realm(realm, None).await;
 
     let pool = platform::storage::db::get_database().get_pool();
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     signed_package_for_key(
         "suspendedruntime",
         "ExistingService",
@@ -2014,7 +2014,7 @@ async fn test_suspended_publisher_rejects_its_packages() {
 
     // Different package names and a development key claiming the suspended
     // Publisher name are all rejected.
-    let development_key = SigningKey::generate(&mut OsRng);
+    let development_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let cases = [
         ("ExistingService", &key),
         ("OtherService", &key),
@@ -2055,7 +2055,7 @@ async fn test_package_retired_key_survives_until_explicit_revocation() {
     seed_realm(realm, None).await;
 
     let pool = platform::storage::db::get_database().get_pool();
-    let old_key = SigningKey::generate(&mut OsRng);
+    let old_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     signed_package_for_key(
         "revokedhistory",
         "ExistingService",
@@ -2074,7 +2074,7 @@ async fn test_package_retired_key_survives_until_explicit_revocation() {
         base64::prelude::BASE64_STANDARD.encode(old_key.verifying_key().to_bytes());
     archive_key_to_history(pool, publisher_id, &old_key_id, &old_public_key, "retired").await;
 
-    let new_key = SigningKey::generate(&mut OsRng);
+    let new_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let new_key_id =
         loran_publisher_registry::crypto::compute_key_id(&new_key.verifying_key().to_bytes());
     let new_public_key =
@@ -2633,7 +2633,7 @@ async fn test_trusted_package_registers_without_publisher_private_key() {
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
     let pool = platform::storage::db::get_database().get_pool();
     // Machine A: the Publisher's key, known to this Loran's registry.
-    let publisher_key = SigningKey::generate(&mut OsRng);
+    let publisher_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     seed_publisher_with_key(pool, "publisher-a.example", &publisher_key).await;
     sqlx::query(
         "INSERT INTO realm_profile (realm, sequence, digest, document, accepted_at)
@@ -2725,7 +2725,7 @@ async fn test_unregistered_publisher_package_runs_as_development_identity() {
     let realm = "development-package@example.com";
     seed_realm(realm, None).await;
 
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let request = signed_package_request(
         "dev.local.example",
         "OtherService",
@@ -2750,7 +2750,7 @@ async fn test_unregistered_publisher_package_runs_as_development_identity() {
 
     // Without its signing key, or with a key that is not the one the
     // manifest names, nothing verifies the signature.
-    let other = SigningKey::generate(&mut OsRng);
+    let other = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let mut missing_key = request.clone();
     missing_key.signing_public_key = None;
     let mut wrong_key = request.clone();
@@ -2804,7 +2804,7 @@ async fn test_manifest_without_binary_target_is_rejected() {
     let pool = platform::storage::db::get_database().get_pool();
     seed_realm(TEST_REALM, None).await;
 
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let (_publisher_id, _key_id) = seed_publisher_with_key(pool, "notargetpublisher", &key).await;
 
     // Validly signed manifest that omits [binary].target.
@@ -2934,8 +2934,8 @@ async fn test_retired_publisher_key_still_verifies() {
     let pool = platform::storage::db::get_database().get_pool();
 
     // Key A (old) and Key B (current)
-    let key_a = SigningKey::generate(&mut OsRng);
-    let key_b = SigningKey::generate(&mut OsRng);
+    let key_a = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let key_b = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
 
     let key_a_pub_b64 = base64::prelude::BASE64_STANDARD.encode(key_a.verifying_key().to_bytes());
     let key_a_id =
@@ -3033,8 +3033,8 @@ async fn test_revoked_publisher_key_is_rejected() {
         .await
         .expect("seed realm");
 
-    let key_revoked = SigningKey::generate(&mut OsRng);
-    let key_current = SigningKey::generate(&mut OsRng);
+    let key_revoked = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let key_current = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
 
     let revoked_pub_b64 =
         base64::prelude::BASE64_STANDARD.encode(key_revoked.verifying_key().to_bytes());
@@ -3130,7 +3130,7 @@ async fn test_manifest_identity_mismatch_rejected() {
         .await
         .expect("seed realm");
 
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let (_publisher_id, _key_id) = seed_publisher_with_key(pool, "spoofpublisher", &key).await;
 
     // Build manifest for ServiceA
@@ -3213,8 +3213,8 @@ async fn package_fixture(publisher: &str, name: &str, target: &str) -> PackageFi
     let pool = platform::storage::db::get_database().get_pool();
     seed_realm(TEST_REALM, None).await;
 
-    let key = SigningKey::generate(&mut OsRng);
-    let wrong_key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let wrong_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let (_publisher_id, _key_id) = seed_publisher_with_key(pool, publisher, &key).await;
     let (manifest_bytes, sig_bytes) = build_signed_manifest(&key, publisher, name, "1.0.0", target);
 
@@ -3606,7 +3606,7 @@ async fn test_impersonating_a_trusted_publisher_is_rejected() {
     use rand::rngs::OsRng;
 
     let fx = package_fixture("trusted.example", "Notes", "wasm32-wasip1").await;
-    let impostor = SigningKey::generate(&mut OsRng);
+    let impostor = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
 
     for publisher in ["trusted.example", "Trusted.Example"] {
         let request = signed_package_request(
@@ -3724,7 +3724,7 @@ async fn test_development_identity_renewal() {
     let realm = "development-renew@example.com";
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
     let app = create_test_router(&env).await;
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let request = signed_package_request(
         "later.example",
         "DevService",
@@ -3762,7 +3762,12 @@ async fn test_development_identity_renewal() {
 
     // The name gets a registry record: the development identity stops.
     let pool = platform::storage::db::get_database().get_pool();
-    seed_publisher_with_key(pool, "later.example", &SigningKey::generate(&mut OsRng)).await;
+    seed_publisher_with_key(
+        pool,
+        "later.example",
+        &SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng)),
+    )
+    .await;
     let (status, _) = post_renew_raw(
         app,
         RenewCredentialRequest {
@@ -5069,9 +5074,9 @@ async fn test_key_removed_by_the_domain_is_rejected_at_registration() {
     let pool = platform::storage::db::get_database().get_pool().clone();
 
     let domain = "rotated-publisher.example";
-    let root = SigningKey::generate(&mut OsRng);
-    let package = SigningKey::generate(&mut OsRng);
-    let successor = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let package = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let successor = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
 
     let baseline = signed_publisher_profile(domain, 1, &root, &[(&package, "active")]);
     register_publisher_from_profile(domain, &baseline).await;
@@ -5128,8 +5133,8 @@ async fn test_unchanged_profile_registers_with_one_fetch() {
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
 
     let domain = "steady-publisher.example";
-    let root = SigningKey::generate(&mut OsRng);
-    let package = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let package = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
 
     let baseline = signed_publisher_profile(domain, 1, &root, &[(&package, "active")]);
     register_publisher_from_profile(domain, &baseline).await;
@@ -5183,8 +5188,8 @@ async fn test_unreachable_publisher_domain_fails_closed_and_throttles() {
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
 
     let domain = "unreachable-publisher.example";
-    let root = SigningKey::generate(&mut OsRng);
-    let package = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let package = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
 
     let baseline = signed_publisher_profile(domain, 1, &root, &[(&package, "active")]);
     register_publisher_from_profile(domain, &baseline).await;
@@ -5233,8 +5238,8 @@ async fn test_rolled_back_profile_is_rejected() {
     let pool = platform::storage::db::get_database().get_pool().clone();
 
     let domain = "rollback-publisher.example";
-    let root = SigningKey::generate(&mut OsRng);
-    let package = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let package = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
 
     let baseline = signed_publisher_profile(domain, 2, &root, &[(&package, "active")]);
     register_publisher_from_profile(domain, &baseline).await;
@@ -5288,9 +5293,9 @@ async fn test_key_retired_by_the_domain_still_registers() {
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
 
     let domain = "retiring-publisher.example";
-    let root = SigningKey::generate(&mut OsRng);
-    let package = SigningKey::generate(&mut OsRng);
-    let successor = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let package = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let successor = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
 
     let baseline = signed_publisher_profile(domain, 1, &root, &[(&package, "active")]);
     register_publisher_from_profile(domain, &baseline).await;
@@ -5353,7 +5358,7 @@ async fn test_development_identity_registers_without_fetching_a_profile() {
         .await
         .with_publisher_profiles(refresher);
 
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let request = signed_package_request(
         "stranger.example",
         "notes",
@@ -5402,9 +5407,9 @@ async fn test_new_domain_key_refreshes_before_registration() {
         } else {
             "new-key-publisher.example"
         };
-        let root = SigningKey::generate(&mut OsRng);
-        let old = SigningKey::generate(&mut OsRng);
-        let new = SigningKey::generate(&mut OsRng);
+        let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+        let old = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+        let new = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let baseline = signed_publisher_profile(domain, 1, &root, &[(&old, "active")]);
         register_publisher_from_profile(domain, &baseline).await;
         let fetcher = StubFetcher::serving(publisher_descriptor(domain, baseline));
@@ -5463,9 +5468,9 @@ async fn test_missing_domain_key_is_rejected_with_one_fetch_per_retry_window() {
     let realm = "missing-domain-key@example.com";
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
     let domain = "missing-key-publisher.example";
-    let root = SigningKey::generate(&mut OsRng);
-    let package = SigningKey::generate(&mut OsRng);
-    let unknown = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let package = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let unknown = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let profile = signed_publisher_profile(domain, 1, &root, &[(&package, "active")]);
     register_publisher_from_profile(domain, &profile).await;
     let fetcher = StubFetcher::serving(publisher_descriptor(domain, profile));
@@ -5494,8 +5499,8 @@ async fn test_concurrent_publisher_profile_checks_share_one_fetch() {
     use rand::rngs::OsRng;
     let _env = setup_test_environment().await;
     let domain = "concurrent-publisher.example";
-    let root = SigningKey::generate(&mut OsRng);
-    let package = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let package = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let profile = signed_publisher_profile(domain, 1, &root, &[(&package, "active")]);
     register_publisher_from_profile(domain, &profile).await;
     let fetcher = StubFetcher::serving(publisher_descriptor(domain, profile));

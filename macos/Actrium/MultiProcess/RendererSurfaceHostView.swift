@@ -11,6 +11,7 @@ struct PersistentRendererProcessView: NSViewRepresentable {
     let coordinator: ViewBridgeCoordinator
     let size: CGSize
     let allowsHitTesting: Bool
+    let isFocusedTab: Bool
     let config: [String: Any]
 
     func makeNSView(context: Context) -> RendererSurfaceHostView {
@@ -18,6 +19,7 @@ struct PersistentRendererProcessView: NSViewRepresentable {
         view.tabId = tabId
         view.fingerprint = fingerprint
         view.allowsInput = allowsHitTesting
+        view.isFocusedTab = isFocusedTab
         view.coordinator = coordinator
         coordinator.rendererHostView = view
         coordinator.hasConnection = true
@@ -31,6 +33,7 @@ struct PersistentRendererProcessView: NSViewRepresentable {
         view.fingerprint = fingerprint
         view.coordinator = coordinator
         view.allowsInput = allowsHitTesting
+        view.isFocusedTab = isFocusedTab
         coordinator.rendererHostView = view
         coordinator.currentViewportSize = size
         view.apply(size: size, isOverviewMode: coordinator.isOverviewMode)
@@ -70,6 +73,23 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         }
     }
 
+    /// Whether this tab currently owns the focus viewport. Only the focused
+    /// tab tracks the window edge frame-by-frame; background tabs coalesce
+    /// size updates so a window resize costs one guest layout per burst
+    /// instead of one per mounted tab per frame.
+    var isFocusedTab = false {
+        didSet {
+            guard isFocusedTab, !oldValue else { return }
+            // Becoming focused: flush any coalesced size immediately so the
+            // newly visible tab is already at the right size.
+            viewportDebounceTimer?.invalidate()
+            viewportDebounceTimer = nil
+            if pendingViewportSize != nil {
+                flushPendingViewport()
+            }
+        }
+    }
+
     private var hostLayer: CALayer?
     private var restoresKeyboardFocus = false
     private var contextId: UInt32 = 0
@@ -78,11 +98,30 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     private var crashObserver: NSObjectProtocol?
     private var configureTask: Task<Void, Never>?
     private(set) var lastConfig: [String: Any]?
-    private var lastConfigData: Data?
+    /// Change-detection identity of `lastConfig` with the size keys removed.
+    /// Size flows through `apply(size:)` → `updateViewport`; a pure resize
+    /// must not restart the prepareTab/loadContent sequence.
+    private var lastConfigIdentityData: Data?
     private var lastConfiguredFingerprint: String?
     private var lastSentSize: CGSize?
     private var recoveryAttempts = RendererRecoveryAttempts()
     private var failureLabel: NSTextField?
+
+    /// Latest size not yet handed to the renderer. Window animations deliver a
+    /// size per display frame for EVERY mounted tab; without coalescing the
+    /// renderer drowns in viewport updates and the visible tab's resize is
+    /// processed late (content visibly lags behind the window).
+    private var pendingViewportSize: CGSize?
+    private var viewportThrottleTimer: Timer?
+    private var viewportDebounceTimer: Timer?
+    /// Last time a focused-tab viewport was actually handed to the pool. The
+    /// throttle is driven by this timestamp rather than by the timer: AppKit
+    /// tracks a live window resize in event-tracking mode, where a run-loop
+    /// timer (even one registered in `.common` modes) does not fire, so a
+    /// timer-gated window would swallow every intermediate frame and only
+    /// flush on mouse-up. Checking elapsed time on each geometry callback
+    /// keeps the ~30fps cadence throughout the drag.
+    private var lastViewportSendTime: Date = .distantPast
     private var accessibilityObserver: NSObjectProtocol?
     private var caretObserver: NSObjectProtocol?
     private var focusObserver: NSObjectProtocol?
@@ -126,6 +165,8 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
 
     deinit {
         configureTask?.cancel()
+        viewportThrottleTimer?.invalidate()
+        viewportDebounceTimer?.invalidate()
         if let surfaceObserver {
             NotificationCenter.default.removeObserver(surfaceObserver)
         }
@@ -244,33 +285,52 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     }
 
     func apply(config: [String: Any]) {
-        guard let tabId,
-              !fingerprint.isEmpty,
-              JSONSerialization.isValidJSONObject(config),
-              let data = try? JSONSerialization.data(
-                  withJSONObject: config,
+        guard let tabId, !fingerprint.isEmpty else { return }
+
+        // Size changes travel through apply(size:) → updateViewport and are
+        // excluded from the change-detection identity. Embedding the size in
+        // the identity made every resize frame restart the
+        // prepareTab/loadContent sequence (one storm per tab per frame when
+        // many tabs are open) and opened a race: a loadContent carrying a
+        // stale size — already in flight from a configureTask that
+        // updateNSView cancelled on the next frame — could land AFTER the
+        // final viewport update and snap the surface back to the old width,
+        // leaving right-aligned guest content rendered past the visible edge.
+        //
+        // Only the identity is serialized: a size-only update must not pay a
+        // sorted serialization of the full config (inline unifiedScript
+        // included) on the main thread for every resize frame.
+        var identity = config
+        identity["containerWidth"] = nil
+        identity["containerHeight"] = nil
+        guard JSONSerialization.isValidJSONObject(identity),
+              let identityData = try? JSONSerialization.data(
+                  withJSONObject: identity,
                   options: [.sortedKeys]
               ) else {
             return
         }
 
         let requestedFingerprint = fingerprint
-        guard data != lastConfigData
-                || requestedFingerprint != lastConfiguredFingerprint else {
-            return
-        }
+        let identityUnchanged = identityData == lastConfigIdentityData
+            && requestedFingerprint == lastConfiguredFingerprint
 
         let isNewLoad = requestedFingerprint != lastConfiguredFingerprint
             || (config["reloadKey"] as? Int) != (lastConfig?["reloadKey"] as? Int)
+        // Keep the full config (size included) current even when the identity
+        // matches, so replay paths (left-panel toggle, crash recovery) always
+        // hand off the latest size.
+        lastConfig = config
         if isNewLoad {
             recoveryAttempts = RendererRecoveryAttempts()
             failureLabel?.isHidden = true
         } else if failureLabel?.isHidden == false {
             return
         }
-        lastConfig = config
-        lastConfigData = data
+        guard !identityUnchanged else { return }
+        lastConfigIdentityData = identityData
         lastConfiguredFingerprint = requestedFingerprint
+
         configureTask?.cancel()
         configureTask = Task { @MainActor [weak self] in
             guard let self, !Task.isCancelled,
@@ -337,12 +397,87 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         hostLayer?.frame = bounds
         guard size != lastSentSize, tabId != nil else { return }
         lastSentSize = size
+        if isFocusedTab {
+            // Timestamp throttle: send immediately whenever at least
+            // `viewportThrottleInterval` has elapsed since the last send, so
+            // the first change of a burst goes out at once and subsequent
+            // frames keep a ~30fps cadence. Intermediate changes inside the
+            // interval only update `pendingViewportSize` (newest wins); the
+            // throttle timer's trailing flush delivers the final size at
+            // mouse-up. The cadence must NOT be gated on the timer: during a
+            // live resize the timer does not fire, so a timer-gated window
+            // would swallow every intermediate frame.
+            if Date().timeIntervalSince(lastViewportSendTime) >= Self.viewportThrottleInterval {
+                // A size sent now supersedes anything still queued (e.g. a
+                // background debounce that has not fired yet).
+                pendingViewportSize = nil
+                lastViewportSendTime = Date()
+                sendViewport(size: size)
+            } else {
+                pendingViewportSize = size
+            }
+            scheduleThrottleTimer()
+        } else {
+            // Background tabs: coalesce the whole burst. The trailing timer
+            // fires once the size stops changing, so the tab always ends at
+            // the final size without paying a guest layout per animation frame.
+            pendingViewportSize = size
+            viewportDebounceTimer?.invalidate()
+            viewportDebounceTimer = makeViewportTimer(interval: Self.viewportDebounceInterval)
+        }
+    }
+
+    /// Time between viewport sends during a continuous resize burst.
+    /// ~30fps keeps the guest tracking the window smoothly while cutting the
+    /// per-frame message volume (one per mounted tab) several-fold.
+    private static let viewportThrottleInterval: TimeInterval = 0.033
+
+    /// How long a background tab waits for the resize burst to settle before
+    /// applying the coalesced size.
+    private static let viewportDebounceInterval: TimeInterval = 0.25
+
+    /// Arms the throttle window unless one is already open.
+    private func scheduleThrottleTimer() {
+        guard viewportThrottleTimer == nil else { return }
+        viewportThrottleTimer = makeViewportTimer(interval: Self.viewportThrottleInterval)
+    }
+
+    /// Viewport timers must run in `.common` modes: AppKit tracks a live
+    /// window resize in event-tracking mode, where a default-mode timer
+    /// never fires — the throttle window would only close at mouse-up and
+    /// the focused tab would freeze for the whole drag.
+    private func makeViewportTimer(interval: TimeInterval) -> Timer {
+        let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
+            self?.flushPendingViewport()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        return timer
+    }
+
+    private func flushPendingViewport() {
+        viewportThrottleTimer?.invalidate()
+        viewportThrottleTimer = nil
+        viewportDebounceTimer?.invalidate()
+        viewportDebounceTimer = nil
+        guard let size = pendingViewportSize, tabId != nil else { return }
+        pendingViewportSize = nil
+        lastViewportSendTime = Date()
         sendViewport(size: size)
+        // Re-arm the trailing timer so a final size queued just after this
+        // flush still gets delivered once the burst settles.
+        if isFocusedTab {
+            scheduleThrottleTimer()
+        }
     }
 
     override func prepareForReuse() {
         documentInteraction.reset()
         allowsInput = false
+        viewportThrottleTimer?.invalidate()
+        viewportThrottleTimer = nil
+        viewportDebounceTimer?.invalidate()
+        viewportDebounceTimer = nil
+        pendingViewportSize = nil
         super.prepareForReuse()
         configureTask?.cancel()
         configureTask = nil
@@ -361,11 +496,29 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
 
     private func sendViewport(size: CGSize) {
         guard let tabId, size.width > 0, size.height > 0 else { return }
-        RendererProcessPool.shared.updateViewport(
+        let sent = RendererProcessPool.shared.updateViewport(
             tabId: tabId,
             size: size,
             isOverviewMode: coordinator?.isOverviewMode ?? false
-        )
+        ) { [weak self] in
+            // The frame was accepted but its write timed out before the first
+            // byte; the connection survived and nothing was delivered. Retry
+            // only when this size is still the newest request — a newer send
+            // or a queued pending size already supersedes it.
+            guard let self, self.tabId == tabId,
+                  self.lastSentSize == size,
+                  self.pendingViewportSize == nil else { return }
+            self.pendingViewportSize = size
+            self.scheduleThrottleTimer()
+        }
+        if !sent {
+            // The IPC queue is saturated. Keep the unsent size and retry when
+            // capacity returns: `lastSentSize` already advanced, so without
+            // this the final size of a resize would be silently lost and no
+            // later SwiftUI update would resend it.
+            pendingViewportSize = size
+            scheduleThrottleTimer()
+        }
     }
 
     func captureSnapshot() -> NSImage? {
@@ -421,6 +574,9 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
 
     private func showPlaceholder() {
         documentInteraction.reset()
+        viewportThrottleTimer?.invalidate()
+        viewportThrottleTimer = nil
+        pendingViewportSize = nil
         contextId = 0
         hostLayer?.removeFromSuperlayer()
         hostLayer = nil
@@ -448,7 +604,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
     private func recoverRendererAfterCrash() {
         guard let tabId,
               !fingerprint.isEmpty,
-              let config = lastConfig,
+              lastConfig != nil,
               let attempt = recoveryAttempts.begin() else {
             showRendererFailure()
             return
@@ -461,7 +617,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
             if attempt > 1 {
                 try? await Task.sleep(for: .milliseconds(200 * attempt))
             }
-            guard !Task.isCancelled, self.tabId == tabId else { return }
+            guard !Task.isCancelled, self.tabId == tabId, let config = self.lastConfig else { return }
 
             do {
                 let rendererId = try RendererProcessPool.shared.allocateRenderer(
@@ -469,7 +625,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
                     fingerprint: self.fingerprint
                 )
                 self.coordinator?.allocatedServiceId = rendererId
-                self.lastConfigData = nil
+                self.lastConfigIdentityData = nil
                 self.apply(config: config)
                 NSLog(
                     "Renderer recovery scheduled: tab=%@ attempt=%d renderer=%@",
@@ -1236,7 +1392,17 @@ final class IMECompositionView: NSTextView {
             forwardingMarkedSelection = NSRange(location: 0, length: 0)
             return
         }
+        let hadMarkedText = !forwardingMarkedText.isEmpty
         forwardingMarkedText = ""
+        // WeChat IME sometimes leaks the space that selected the candidate
+        // into the committed string (a leading U+0020 before the candidate
+        // text). A commit that ends an active composition never legitimately
+        // starts with an ASCII space — Sogou and system Pinyin consume the
+        // selection key — so drop it.
+        if hadMarkedText, text.hasPrefix(" "), text.count > 1 {
+            surfaceView?.sendInsertText(String(text.dropFirst()))
+            return
+        }
         surfaceView?.sendInsertText(text)
     }
 

@@ -1,0 +1,103 @@
+import Foundation
+import os
+
+nonisolated final class RealmServiceUploadScope: Sendable {
+    let reloadKey: Int
+    private let active = OSAllocatedUnfairLock(initialState: true)
+
+    init(reloadKey: Int = 0) { self.reloadKey = reloadKey }
+
+    var isCurrent: Bool { active.withLock { $0 } }
+
+    func invalidate() { active.withLock { $0 = false } }
+}
+
+/// Upload transactions are scoped to one renderer of a verified Front binding.
+nonisolated struct RealmServiceUploadPins<Peer: Sendable> {
+    struct Entry {
+        let route: String
+        let expires: ContinuousClock.Instant
+        let scope: RealmServiceUploadScope
+        var peer: Peer?
+        var busy = true
+        var submitted = false
+    }
+
+    private var entries: [UUID: Entry] = [:]
+
+    mutating func reserve(
+        _ id: UUID, route: String, scope: RealmServiceUploadScope, now: ContinuousClock.Instant = .now
+    ) throws {
+        guard scope.isCurrent else { throw unavailable() }
+        entries = entries.filter { $0.value.scope.isCurrent && ($0.value.busy || $0.value.expires > now) }
+        guard entries[id] == nil, entries.count < 8 else {
+            throw RealmServiceError(message: "Too many active Service uploads.")
+        }
+        entries[id] = Entry(route: route, expires: now + .seconds(300), scope: scope)
+    }
+
+    mutating func pin(_ id: UUID, peer: Peer) throws {
+        guard isActive(id) else { throw unavailable() }
+        entries[id]?.peer = peer
+    }
+
+    mutating func acquire(_ id: UUID, scope: RealmServiceUploadScope, sending: Bool) throws -> (peer: Peer, route: String) {
+        guard let entry = entries[id], entry.scope === scope, isActive(id), !entry.busy, let peer = entry.peer else {
+            throw unavailable()
+        }
+        guard !sending || !entry.submitted else {
+            throw RealmServiceError(message: "A file send was already attempted. Start a new upload.")
+        }
+        entries[id]?.busy = true
+        // A partial send can have delivered some chunks. Reusing the same stream
+        // would restart at sequence one. A failed send requires a new upload.
+        if sending { entries[id]?.submitted = true }
+        return (peer, entry.route)
+    }
+
+    mutating func release(_ id: UUID) {
+        entries[id]?.busy = false
+    }
+
+    func isActive(_ id: UUID) -> Bool {
+        entries[id].map { $0.scope.isCurrent && $0.expires > .now } ?? false
+    }
+
+    mutating func close(_ id: UUID, scope: RealmServiceUploadScope) {
+        guard entries[id]?.scope === scope else { return }
+        entries.removeValue(forKey: id)
+    }
+
+    mutating func invalidate(where matches: (Peer) -> Bool) {
+        entries = entries.filter { entry in
+            guard let peer = entry.value.peer else { return true }
+            return !matches(peer)
+        }
+    }
+
+    mutating func removeAll() {
+        entries.removeAll()
+    }
+
+    private func unavailable() -> RealmServiceError {
+        RealmServiceError(message: "The Service upload is no longer available or is busy.")
+    }
+}
+
+nonisolated struct RealmServiceUploadChunks: Sequence {
+    let file: Data
+    let chunkSize: Int
+
+    func makeIterator() -> AnyIterator<(sequence: UInt64, payload: Data)> {
+        var offset = file.startIndex
+        var sequence: UInt64 = 0
+        return AnyIterator {
+            guard offset < file.endIndex else { return nil }
+            let end = Swift.min(offset + chunkSize, file.endIndex)
+            let payload = file.subdata(in: offset..<end)
+            offset = end
+            sequence += 1
+            return (sequence, payload)
+        }
+    }
+}

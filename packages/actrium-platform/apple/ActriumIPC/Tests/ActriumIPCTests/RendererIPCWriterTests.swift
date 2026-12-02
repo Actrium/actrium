@@ -100,6 +100,49 @@ final class RendererIPCWriterTests: XCTestCase {
         XCTAssertEqual(received, ids)
     }
 
+    func testRequiredFramesEvictQueuedDiagnosticsBeforeSnapshots() async throws {
+        let (host, renderer) = try pausedConnection()
+        defer { renderer.disconnect(); host.stop() }
+
+        // Queue one diagnostic and one snapshot behind the blocked write.
+        try renderer.sendConsoleLog(level: "info", message: "queued log", source: "test", tabId: "one")
+        let tree = snapshot(tabId: "one", generation: 1)
+        let refresh = expectation(description: "snapshot is never evicted while a diagnostic holds capacity")
+        refresh.isInverted = true
+        let delivery = trackSnapshot(using: renderer, refresh: refresh) {
+            self.snapshot(tabId: "one", generation: 2)
+        }
+        try renderer.sendAccessibilityTree(tree, delivery: delivery)
+
+        // Fill every remaining required slot, then send one more required
+        // frame than fits: reclaiming the diagnostic alone must make room,
+        // so the snapshot survives and needs no rebuild. The blocked write,
+        // the diagnostic, and the snapshot hold three slots.
+        let ids = (1...UInt32(IPCFrameLimits.maxQueuedRendererFrames - 2)).map { $0 }
+        for id in ids {
+            try renderer.sendViewportApplied(tabId: "one", requestId: id, width: 100, height: 100)
+        }
+
+        var received: [UInt32] = []
+        let drained = expectation(description: "Host receives the last required frame")
+        let droppedLog = expectation(description: "the evicted console log is never delivered")
+        droppedLog.isInverted = true
+        let snapshotArrived = expectation(description: "Host receives the original snapshot")
+        host.onViewportApplied = { _, id, _, _ in
+            received.append(id)
+            if id == ids.last { drained.fulfill() }
+        }
+        host.onTabConsoleLog = { _, _, _, _ in droppedLog.fulfill() }
+        host.onAccessibilityTree = { tree in
+            XCTAssertEqual(tree.generation, 1)
+            snapshotArrived.fulfill()
+        }
+        try host.start()
+        await fulfillment(of: [drained, snapshotArrived], timeout: 5)
+        await fulfillment(of: [droppedLog, refresh], timeout: 1)
+        XCTAssertEqual(received, ids)
+    }
+
     func testStorageAdmissionFailsDefinitivelyWhileRequiredFramesUseReservedSpace() async throws {
         let (host, renderer) = try pausedConnection()
         defer { renderer.disconnect(); host.stop() }
@@ -119,6 +162,37 @@ final class RendererIPCWriterTests: XCTestCase {
         }
         try renderer.sendViewportApplied(tabId: "one", requestId: 42, width: 100, height: 100)
         await fulfillment(of: [rejected], timeout: 1)
+    }
+
+    func testPartialStreamFrameRetiresTheConnectionAndReportsUncertainDelivery() async throws {
+        let (host, renderer) = try pausedHost(writeTimeout: .milliseconds(200))
+        defer { renderer.disconnect(); host.stop() }
+        let disconnected = expectation(description: "Partial frame retires the connection")
+        host.onDisconnected = { disconnected.fulfill() }
+        let payload = String(repeating: "x", count: 1024 * 1024)
+        do {
+            try await host.sendHostStreamEvent(name: "stream", tabId: "one", retainedBytes: payload.utf8.count) { payload }
+            XCTFail("The paused reader cannot accept the entire frame")
+        } catch IPCError.writeDeliveryUncertain {
+            // The reader might have received the frame header and some of its body.
+        }
+        await fulfillment(of: [disconnected], timeout: 3)
+    }
+
+    private func pausedHost(writeTimeout: DispatchTimeInterval = .seconds(10)) throws
+        -> (IPCConnection, IPCHelperConnection) {
+        var descriptors: [Int32] = [-1, -1]
+        guard Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else {
+            throw IPCError.socketCreationFailed(errno)
+        }
+        let host = IPCConnection(tabId: "tab", connectedSocket: descriptors[0], writeTimeout: writeTimeout)
+        let renderer = IPCHelperConnection(tabId: "tab", connectedSocket: descriptors[1])
+        var bytes: Int32 = 32 * 1024
+        guard setsockopt(descriptors[0], SOL_SOCKET, SO_SNDBUF, &bytes, socklen_t(MemoryLayout.size(ofValue: bytes))) == 0 else {
+            throw IPCError.socketCreationFailed(errno)
+        }
+        try host.start()
+        return (host, renderer)
     }
 
     private func sendRequiredFrames(_ renderer: IPCHelperConnection, payload: String) throws {

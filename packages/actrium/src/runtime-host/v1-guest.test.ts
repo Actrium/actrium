@@ -10,7 +10,6 @@ import { contract } from './contract';
 import { GuestTTS } from './guest-tts';
 import { createHostModules } from './host-modules';
 import { createTestServiceEventSource } from './service-events.test-utils';
-import type { AttachmentUploadManager } from './attachment-upload';
 import { bindV1HostModules, verifyV1RuntimeGuest } from './v1-guest';
 
 /** The actual CLI entrypoint, exercised in a separate process. */
@@ -39,12 +38,12 @@ test('checks a signed manifest against the linkage before loading a Guest', () =
 });
 
 test('identifies the unavailable Host method in the Guest linkage', () => {
-  const linked: V1Linkage = { ...linkage, links: [['host:service-stream', 'closeUpload']] };
+  const linked: V1Linkage = { ...linkage, links: [['host:service-stream', 'missingUpload']] };
   const bundle = writeV1Bundle(linked, 'module.exports = {};');
   expect(verifyV1RuntimeGuest(bundle, JSON.stringify(manifest), declarations)).toMatchObject({
     ok: false,
     code: 'unknown_capability',
-    userDetail: '"host:service-stream.closeUpload" is absent from the contract',
+    userDetail: '"host:service-stream.missingUpload" is absent from the contract',
   });
 });
 
@@ -82,61 +81,6 @@ test('requires the package declaration for linked speech recognition', () => {
   const bundle = writeV1Bundle(linked, 'module.exports = {};');
   expect(verifyV1RuntimeGuest(bundle, profile, ['host:speech.recognize']).ok).toBe(true);
   expect(verifyV1RuntimeGuest(bundle, profile, ['host:microphone.record']).ok).toBe(false);
-});
-
-test('verifies and binds the fixed uploadAttachment transport', async () => {
-  const linked: V1Linkage = {
-    ...linkage,
-    links: [...linkage.links, ['host:service', 'uploadAttachment']],
-  };
-  const profile = JSON.stringify(createV1CapabilityManifest(linked, contract));
-  const bundle = writeV1Bundle(linked, 'module.exports = {};');
-  // The manifest records the fixed transport next to the business route.
-  expect(verifyV1RuntimeGuest(bundle, profile, [
-    'service.call',
-    'service.attachmentUpload',
-    'host:clipboard.write',
-  ]).ok).toBe(true);
-  // The transport needs its own declaration, not just service.call.
-  expect(
-    verifyV1RuntimeGuest(bundle, profile, ['service.call', 'host:clipboard.write']).ok
-  ).toBe(false);
-
-  const uploads: unknown[] = [];
-  const grants: string[] = [];
-  const authorize = async (capability: string) => {
-    grants.push(capability);
-  };
-  const uploader = {
-    available: true,
-    upload: async (input: unknown) => {
-      uploads.push(input);
-      return { attachmentId: 'a-1' };
-    },
-    dispose: () => {},
-  };
-  const implementations = createHostModules({
-    hasServiceCapability: true,
-    hasServiceOnCapability: true,
-    callActor: async () => ({ success: true, payloadBase64: '' }),
-    authorizeCapability: authorize,
-    writeClipboardText: async () => {},
-    attachmentUploader: uploader as unknown as AttachmentUploadManager,
-  });
-  const bound = bindV1HostModules(linked, implementations, authorize);
-  const dispatch = createHostModuleDispatch(bound.contract, bound.hostModules);
-  expect(Object.keys(dispatch).sort()).toEqual([
-    'host:clipboard',
-    'host:service',
-    v1ServiceDispatchId(sourceModule, 'call'),
-  ]);
-  await dispatch['host:service'].uploadAttachment({
-    filename: 'a.txt',
-    base64: 'AAEC',
-    type: 'image',
-  });
-  expect(grants).toContain('service.attachmentUpload');
-  expect(uploads).toEqual([{ filename: 'a.txt', base64: 'AAEC', type: 'image' }]);
 });
 
 test('exposes only linked Host methods and pins the route on the Host', async () => {

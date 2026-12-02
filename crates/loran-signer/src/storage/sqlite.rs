@@ -39,7 +39,7 @@ impl SqliteBackend {
     /// Generate an Ed25519 key pair, returning the Base64 verifying key and
     /// the stored (encrypted when enabled) signing key.
     fn new_key_material(&self) -> SignerResult<(String, String)> {
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
         let verifying_key_b64 = BASE64_STANDARD.encode(signing_key.verifying_key().as_bytes());
         let signing_key_b64 = BASE64_STANDARD.encode(signing_key.as_bytes());
         Ok((verifying_key_b64, self.encryptor.encrypt(&signing_key_b64)?))

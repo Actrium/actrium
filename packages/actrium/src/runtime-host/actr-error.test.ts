@@ -18,7 +18,7 @@ test('presents an unsupported Guest component as a compatibility error', () => {
 });
 
 test('presents the exact unsupported capability alongside the error code', () => {
-  const detail = '"host:service-stream.closeUpload" is absent from the contract';
+  const detail = '"host:service-stream.missingUpload" is absent from the contract';
   expect(describeActrError('unknown_capability', detail)).toMatchObject({
     code: 'unknown_capability',
     detail,

@@ -441,13 +441,14 @@ private func writeExactly(to fd: Int32, buffer: UnsafeRawPointer, count: Int) th
 
 /// Read a length-prefixed frame
 private func readFrame(from fd: Int32) throws -> Data {
-    // Read length (4 bytes, big-endian)
+    // Read length (4 bytes, big-endian). `read` may return short counts on
+    // stream sockets, so both the header and the payload must be read with a
+    // read-exactly loop; a short read here desyncs the stream and kills the
+    // read loop, after which every subsequent message is written into a
+    // socket nobody drains.
     var lengthBE: UInt32 = 0
-    let lengthRead = withUnsafeMutableBytes(of: &lengthBE) { ptr in
-        read(fd, ptr.baseAddress!, 4)
-    }
-    guard lengthRead == 4 else {
-        throw IPCError.connectionClosed
+    try withUnsafeMutableBytes(of: &lengthBE) { ptr in
+        try readExactly(fd: fd, buffer: ptr.baseAddress!, count: 4)
     }
 
     let length = Int(UInt32(bigEndian: lengthBE))
@@ -457,14 +458,30 @@ private func readFrame(from fd: Int32) throws -> Data {
 
     // Read data
     var data = Data(count: length)
-    let dataRead = data.withUnsafeMutableBytes { ptr in
-        read(fd, ptr.baseAddress!, length)
-    }
-    guard dataRead == length else {
-        throw IPCError.connectionClosed
+    try data.withUnsafeMutableBytes { ptr in
+        try readExactly(fd: fd, buffer: ptr.baseAddress!, count: length)
     }
 
     return data
+}
+
+/// Read exactly `count` bytes from `fd`, looping over short reads.
+private func readExactly(fd: Int32, buffer: UnsafeMutableRawPointer, count: Int) throws {
+    var totalRead = 0
+    while totalRead < count {
+        let n = Darwin.read(
+            fd,
+            buffer.advanced(by: totalRead),
+            count - totalRead
+        )
+        if n < 0, errno == EINTR {
+            continue
+        }
+        guard n > 0 else {
+            throw IPCError.connectionClosed
+        }
+        totalRead += n
+    }
 }
 
 // MARK: - Errors

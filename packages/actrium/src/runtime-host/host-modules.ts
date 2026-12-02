@@ -12,17 +12,16 @@ import type {
   ServiceCallInput,
   ServiceEvent,
   ServiceTellInput,
-  ServiceUploadAttachmentInput,
-  ServiceUploadAttachmentOutput,
   SpeechInterimHandler,
   SpeechRecognizeInput,
   SpeechRecognizeOutput,
   SpeechStateHandler,
 } from './contract';
+import type { ServiceUploadFile, ServiceUploadId } from './contract';
 import type { FrontCapability } from './capabilities';
 import type { LocalStorageCall } from './local-storage';
 import type { ServiceEventSource } from './service-events';
-import type { AttachmentUploadManager } from './attachment-upload';
+import type { NativeServiceStreams } from './service-streams';
 import type { GuestTTS } from './guest-tts';
 
 export type ServiceCallRequest = ServiceCallInput;
@@ -30,6 +29,7 @@ export type ServiceCallRequest = ServiceCallInput;
 export type ServiceCallResult = {
   success: boolean;
   payloadBase64?: string;
+  uploadId?: string;
   message?: string;
 };
 
@@ -38,6 +38,7 @@ export type ActorCall = (request: {
   route: string;
   payloadBase64: string;
   timeoutMs: number;
+  upload?: ServiceCallInput['upload'];
 }) => Promise<ServiceCallResult>;
 
 /**
@@ -49,7 +50,8 @@ export type HostModules = HostModulesImplementation<ActriumContract>;
 
 /** Methods with a real Host implementation, excluding throwing placeholders. */
 export const HOST_SUPPORTED_METHODS: Readonly<Record<string, ReadonlySet<string>>> = {
-  'host:service': new Set(['call', 'on', 'uploadAttachment']),
+  'host:service': new Set(['call', 'on']),
+  'host:service-stream': new Set(['register', 'unregister', 'onChunk', 'send', 'closeUpload']),
   'host:clipboard': new Set(['writeText']),
   'host:tab': new Set(['setTitle']),
   'host:local-storage': new Set(['getItem', 'setItem', 'removeItem', 'replaceItems']),
@@ -96,6 +98,9 @@ export function createHostModules(options: {
   hasServiceOnCapability: boolean;
   callActor: ActorCall;
   serviceEventSource?: ServiceEventSource;
+  serviceStreams?: NativeServiceStreams;
+  sendServiceUpload?: (input: ServiceUploadFile) => Promise<void>;
+  closeServiceUpload?: (input: ServiceUploadId) => Promise<void>;
   authorizeCapability: (capability: FrontCapability) => Promise<void>;
   onCapabilityRevoked?: (
     capability: FrontCapability,
@@ -111,17 +116,11 @@ export function createHostModules(options: {
   saveFile?: HostModules['host:file-export']['save'];
   openFilePreview?: (fileId: string) => Promise<void>;
   releaseCachedFile?: (fileId: string) => Promise<void>;
-  readCachedFile?: (fileId: string) => Promise<{ filename: string; base64: string }>;
   recognizeSpeech?: (
     input: SpeechRecognizeInput, onInterim?: SpeechInterimHandler, onState?: SpeechStateHandler
   ) => Promise<SpeechRecognizeOutput>;
   stopSpeech?: () => Promise<void>;
   tts?: GuestTTS;
-  /**
-   * Fixed transport attachment uploader. When absent, `uploadAttachment`
-   * fails closed; there is deliberately no HTTP or legacy fallback.
-   */
-  attachmentUploader?: AttachmentUploadManager;
 }): HostModules {
   let requestSequence = 0;
   const localStorage: LocalStorageCall = async (operation, input) => {
@@ -138,6 +137,73 @@ export function createHostModules(options: {
   const emitSpeechState: SpeechStateHandler = (state) => {
     for (const listener of speechStateListeners) listener(state);
   };
+  const requireServiceStreams = () => {
+    if (!options.serviceStreams) throw new Error('The native Service DataStream bridge is unavailable.');
+    return options.serviceStreams;
+  };
+
+  function subscribeWithAuthorization<Event>(
+    capability: FrontCapability,
+    subscribe: (listener: (event: Event) => void) => () => void,
+    handler: (event: Event) => void
+  ): () => void {
+    // Authorize before opening the native or HTTP transport. The cleanup
+    // handle remains synchronous and also cancels a pending authorization.
+    let disposed = false;
+    let unsubscribeTransport: (() => void) | undefined;
+    let stopWatchingRevocation: (() => void) | undefined;
+    let stopTracking: (() => void) | undefined;
+    const cleanup = () => {
+      if (disposed) return;
+      disposed = true;
+      stopWatchingRevocation?.();
+      stopWatchingRevocation = undefined;
+      stopTracking?.();
+      stopTracking = undefined;
+      unsubscribeTransport?.();
+      unsubscribeTransport = undefined;
+    };
+    const untrack = options.trackServiceEventSubscription?.(cleanup);
+    if (disposed) untrack?.();
+    else stopTracking = untrack;
+    void options.authorizeCapability(capability).then(
+      () => {
+        if (disposed) return;
+        // Attach revocation before startup. `onCapabilityRevoked` checks
+        // the latest snapshot synchronously, so a revoke that landed while
+        // authorization was resolving cannot open the transport.
+        const stopWatching = options.onCapabilityRevoked?.(capability, cleanup);
+        if (disposed) {
+          stopWatching?.();
+          return;
+        }
+        stopWatchingRevocation = stopWatching;
+        try {
+          unsubscribeTransport = subscribe((event) => {
+            if (disposed) return;
+            try {
+              handler(event);
+            } catch (error) {
+              console.warn('[Actrium] Service event handler failed:', error);
+            }
+          });
+          if (disposed) {
+            unsubscribeTransport?.();
+            unsubscribeTransport = undefined;
+          }
+        } catch (error) {
+          console.warn('[Actrium] Service event subscription failed:', error);
+          cleanup();
+        }
+      },
+      (error) => {
+        console.warn('[Actrium] Service subscription authorization rejected:', error);
+        cleanup();
+      }
+    );
+
+    return cleanup;
+  }
 
   return {
     'host:service': {
@@ -147,21 +213,25 @@ export function createHostModules(options: {
             'The application does not declare the service capability.'
           );
         }
+        if (input.upload) await options.authorizeCapability('host:service-stream.send');
         requestSequence += 1;
         const timeoutMs = input.timeoutMs ?? 30_000;
-        const result = await withTimeout(
-          options.callActor({
-            requestId: `service-${Date.now()}-${requestSequence}`,
-            route: input.route,
-            payloadBase64: input.payloadBase64,
-            timeoutMs,
-          }),
-          timeoutMs
-        );
+        const call = options.callActor({
+          requestId: `service-${Date.now()}-${requestSequence}`,
+          route: input.route,
+          payloadBase64: input.payloadBase64,
+          timeoutMs,
+          ...(input.upload === undefined ? {} : { upload: input.upload }),
+        });
+        // The native renderer owns upload timeouts and releases late upload opens.
+        const result = await (input.upload ? call : withTimeout(call, timeoutMs));
         if (!result.success || typeof result.payloadBase64 !== 'string') {
           throw new Error(result.message ?? 'Service call failed');
         }
-        return { payloadBase64: result.payloadBase64 };
+        return {
+          payloadBase64: result.payloadBase64,
+          ...(result.uploadId === undefined ? {} : { uploadId: result.uploadId }),
+        };
       },
       tell: async (_input: ServiceTellInput) => {
         throw notImplemented('host:service', 'tell');
@@ -176,76 +246,37 @@ export function createHostModules(options: {
           throw new Error('Service event source is not available.');
         }
 
-        // Authorize before opening the native or HTTP transport. The cleanup
-        // handle remains synchronous and also cancels a pending authorization.
-        let disposed = false;
-        let unsubscribeTransport: (() => void) | undefined;
-        let stopWatchingRevocation: (() => void) | undefined;
-        let stopTracking: (() => void) | undefined;
-        const cleanup = () => {
-          if (disposed) return;
-          disposed = true;
-          stopWatchingRevocation?.();
-          stopWatchingRevocation = undefined;
-          stopTracking?.();
-          stopTracking = undefined;
-          unsubscribeTransport?.();
-          unsubscribeTransport = undefined;
-        };
-        const untrack = options.trackServiceEventSubscription?.(cleanup);
-        if (disposed) untrack?.();
-        else stopTracking = untrack;
-        void options.authorizeCapability('service.on').then(
-          () => {
-            if (disposed) return;
-            // Attach revocation before startup. `onCapabilityRevoked` checks
-            // the latest snapshot synchronously, so a revoke that landed while
-            // authorization was resolving cannot open the transport.
-            const stopWatching = options.onCapabilityRevoked?.('service.on', cleanup);
-            if (disposed) {
-              stopWatching?.();
-              return;
-            }
-            stopWatchingRevocation = stopWatching;
-            try {
-              unsubscribeTransport = options.serviceEventSource!.subscribe((event) => {
-                if (disposed) return;
-                try {
-                  handler(event);
-                } catch (error) {
-                  console.warn('[Actrium] Service event handler failed:', error);
-                }
-              });
-              if (disposed) {
-                unsubscribeTransport?.();
-                unsubscribeTransport = undefined;
-              }
-            } catch (error) {
-              console.warn('[Actrium] Service event subscription failed:', error);
-              cleanup();
-            }
-          },
-          (error) => {
-            console.warn('[Actrium] service.on authorization rejected:', error);
-            cleanup();
-          }
+        return subscribeWithAuthorization(
+          'service.on', (listener) => options.serviceEventSource!.subscribe(listener), handler
         );
-
-        return cleanup;
       },
-      uploadAttachment: async (
-        input: ServiceUploadAttachmentInput
-      ): Promise<ServiceUploadAttachmentOutput> => {
-        if (!options.attachmentUploader) {
-          throw new Error('The native attachment upload bridge is unavailable.');
-        }
-        await options.authorizeCapability('service.attachmentUpload');
-        if (input.fileId !== undefined) {
-          if (!options.readCachedFile) throw new Error('The attachment cache is unavailable.');
-          const file = await options.readCachedFile(input.fileId);
-          return options.attachmentUploader.upload({ ...file, type: input.type, id: input.id });
-        }
-        return options.attachmentUploader.upload(input);
+    },
+    'host:service-stream': {
+      send: async (input) => {
+        await options.authorizeCapability('host:service-stream.send');
+        if (!options.sendServiceUpload) throw new Error('The native Service upload bridge is unavailable.');
+        await options.sendServiceUpload(input);
+      },
+      closeUpload: async (input) => {
+        await options.authorizeCapability('host:service-stream.closeUpload');
+        if (!options.closeServiceUpload) throw new Error('The native Service upload bridge is unavailable.');
+        await options.closeServiceUpload(input);
+      },
+      register: async ({ streamId }) => {
+        await options.authorizeCapability('host:service-stream.register');
+        await requireServiceStreams().register(streamId, (revoke) =>
+          options.onCapabilityRevoked?.('host:service-stream.register', revoke),
+        );
+      },
+      unregister: async ({ streamId }) => {
+        await options.authorizeCapability('host:service-stream.unregister');
+        requireServiceStreams().unregister(streamId);
+      },
+      onChunk: (handler) => {
+        const streams = requireServiceStreams();
+        return subscribeWithAuthorization(
+          'host:service-stream.onChunk', (listener) => streams.subscribe(listener), handler
+        );
       },
     },
     'host:assets': {

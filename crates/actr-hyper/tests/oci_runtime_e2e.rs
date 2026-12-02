@@ -82,6 +82,27 @@ async fn starts_from_a_verified_complete_image_and_reclaims_the_container() -> a
 
     use std::os::unix::fs::{PermissionsExt, symlink};
 
+    let image_key = "a".repeat(64);
+    let abandoned_stage = host.image_dir.join(format!("actr-stage-{image_key}-test"));
+    let assets = abandoned_stage.join("output/rootfs/assets");
+    let nested = assets.join("private");
+    let outside = dir.path().join("outside-stage");
+    fs::create_dir_all(&nested)?;
+    fs::create_dir(&outside)?;
+    fs::write(nested.join("asset"), b"image data")?;
+    symlink(&outside, assets.join("outside"))?;
+    fs::set_permissions(&nested, fs::Permissions::from_mode(0o000))?;
+    fs::set_permissions(&assets, fs::Permissions::from_mode(0o555))?;
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o555))?;
+    let build_lock = File::create_new(host.image_dir.join(format!("{image_key}.build.lock")))?;
+    build_lock.lock()?;
+    actr_hyper::oci::gc(&host).await?;
+    assert!(
+        abandoned_stage.exists(),
+        "GC reclaimed an active image stage"
+    );
+    drop(build_lock);
+
     let supervisor = dir.path().join("pause-supervisor");
     let waiting = dir.path().join("supervisor-waiting");
     let resume = dir.path().join("supervisor-resume");
@@ -129,11 +150,15 @@ exit 1
                 license: None,
             },
         )?;
-        let node = Node::from_hyper(hyper, runtime)
+        let attached = Node::from_hyper(hyper, runtime)
             .attach_verified_oci(verified)
-            .await?
-            .register(&issuer)
             .await?;
+        assert!(
+            !abandoned_stage.exists(),
+            "startup left an abandoned image stage"
+        );
+        assert_eq!(fs::metadata(&outside)?.permissions().mode() & 0o777, 0o555);
+        let node = attached.register(&issuer).await?;
         let actor = if run == 0 {
             let collect_during_startup = async {
                 wait_for_marker(&waiting).await?;
@@ -1155,5 +1180,208 @@ async fn measure_echo(label: &str, actor: &actr_hyper::ActrRef) -> anyhow::Resul
         latency[949],
         1000.0 / seconds
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires the provisioned Linux OCI test environment"]
+async fn exchanges_data_streams_with_a_granted_peer() -> anyhow::Result<()> {
+    use actr_config::OciStreamGrant;
+    use actr_framework::{Context as _, Dest, MessageDispatcher, Workload};
+    use actr_pack::oci::{STREAM_RECEIVE, STREAM_SEND};
+    use actr_protocol::{ActorResult, ActrError, ActrType, DataChunk, PayloadType, RpcEnvelope};
+    use anyhow::Context as _;
+    use bytes::Bytes;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    struct Peer;
+
+    #[async_trait::async_trait]
+    impl Workload for Peer {
+        type Dispatcher = Self;
+    }
+
+    #[async_trait::async_trait]
+    impl MessageDispatcher for Peer {
+        type Workload = Self;
+
+        async fn dispatch<C: actr_framework::Context>(
+            _: &Self,
+            request: RpcEnvelope,
+            _: &C,
+        ) -> ActorResult<Bytes> {
+            Err(ActrError::UnknownRoute(request.route_key))
+        }
+    }
+
+    let fixture =
+        PathBuf::from(std::env::var_os("ACTR_OCI_TEST_LAYOUT").context("missing OCI fixture")?);
+    let settings =
+        PathBuf::from(std::env::var_os("ACTR_OCI_TEST_SETTINGS").context("missing OCI settings")?);
+    let mut host: OciRuntimeConfig = toml::from_str(&fs::read_to_string(settings)?)?;
+    host.supervisor = PathBuf::from(env!("CARGO_BIN_EXE_actr-oci-supervisor"));
+    host.data = None;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let dir = tempfile::tempdir()?;
+    let mut signaling = TestSignalingServer::start_with_relay().await?;
+    let issuer = format!("http://127.0.0.1:{}/issuer", signaling.port());
+    let runtime = dir.path().join("actr.toml");
+    fs::write(
+        &runtime,
+        format!(
+            "[signaling]\nurl={:?}\n[issuer_endpoint]\nurl={issuer:?}\n[deployment]\nrealm='test7@example.com'\n",
+            signaling.url()
+        ),
+    )?;
+
+    let start_peer = |name: &'static str| {
+        let storage = dir.path().join(name);
+        let runtime = runtime.clone();
+        let issuer = issuer.clone();
+        let public_key = key.verifying_key().to_bytes();
+        async move {
+            let actor = ActrType::from_string_repr(&format!("local/{name}@1.0.0"))?;
+            let config = ConfigParser::from_runtime_file(
+                &runtime,
+                PackageInfo {
+                    name: actor.name.clone(),
+                    actr_type: actor,
+                    authors: vec![],
+                    license: None,
+                    description: None,
+                },
+            )?;
+            let hyper = Hyper::new(HyperConfig::new(
+                storage,
+                Arc::new(StaticTrust::new(public_key)?),
+            ))
+            .await?;
+            Ok::<_, anyhow::Error>(
+                Node::from_hyper(hyper, config)
+                    .link(Peer)
+                    .await?
+                    .register(&issuer)
+                    .await?
+                    .start()
+                    .await?,
+            )
+        }
+    };
+
+    let granted = start_peer("OciStreamPeer").await?;
+    let denied = start_peer("OciOtherPeer").await?;
+    let mut manifest =
+        ActorPackageManifest::from_toml(&fs::read_to_string(fixture.join("manifest.toml"))?)?;
+    manifest
+        .host
+        .required_capabilities
+        .extend([STREAM_RECEIVE.into(), STREAM_SEND.into()]);
+    host.allowed_capabilities
+        .clone_from(&manifest.host.required_capabilities);
+    host.streams.push(OciStreamGrant {
+        peer: granted.actor_id().to_string_repr(),
+        receive: true,
+        send: true,
+    });
+    let archive = dir.path().join("streams.actr");
+    pack_oci_package(
+        manifest,
+        &fixture,
+        &key,
+        File::create(&archive)?,
+        OciLimits::default(),
+    )?;
+    host.package_sha256 = hex::encode(Sha256::digest(fs::read(&archive)?));
+    let guest = launch(
+        &key,
+        &runtime,
+        &issuer,
+        dir.path().join("guest"),
+        host.clone(),
+        &archive,
+    )
+    .await?;
+    let target = Dest::Peer(guest.actor_id());
+    let granted_context = granted.app_context().await;
+    let denied_context = denied.app_context().await;
+    let call =
+        |context: actr_hyper::context::RuntimeContext, route: &'static str, payload: Bytes| {
+            let target = target.clone();
+            async move {
+                context
+                    .call_raw(
+                        &target,
+                        format!("echo.Echo.{route}"),
+                        PayloadType::RpcReliable,
+                        payload,
+                        10_000,
+                    )
+                    .await
+            }
+        };
+    call(granted_context.clone(), "StreamListen", Bytes::new()).await?;
+    let chunk = |data: &'static [u8]| DataChunk {
+        stream_id: "in".into(),
+        payload: Bytes::from_static(data),
+        ..Default::default()
+    };
+    granted_context
+        .send_data_chunk(&target, chunk(b"allowed"), PayloadType::StreamReliable)
+        .await?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let body = call(granted_context.clone(), "StreamSnapshot", Bytes::new()).await?;
+            if body == b"allowed"[..] {
+                return Ok::<_, ActrError>(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let tx = Mutex::new(Some(tx));
+    granted_context
+        .register_stream("out".into(), move |chunk, _| {
+            if let Some(tx) = tx.lock().unwrap().take() {
+                let _ = tx.send(chunk.payload);
+            }
+            Box::pin(async { Ok(()) })
+        })
+        .await?;
+    call(
+        granted_context.clone(),
+        "StreamEmit",
+        Bytes::from_static(b"round trip"),
+    )
+    .await?;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), rx).await??,
+        b"round trip"[..]
+    );
+    let error = call(
+        denied_context.clone(),
+        "StreamEmit",
+        Bytes::from_static(b"denied"),
+    )
+    .await
+    .expect_err("an ungranted Actor must not receive OCI DataChunks");
+    assert!(
+        error.to_string().contains("not authorized for sending"),
+        "{error}"
+    );
+    let error = call(denied_context, "StreamClose", Bytes::new())
+        .await
+        .expect_err("a different caller must not close this subscription");
+    assert!(error.to_string().contains("does not belong"), "{error}");
+
+    call(granted_context, "StreamClose", Bytes::new()).await?;
+    for actor in [guest, denied, granted] {
+        actor.shutdown();
+        actor.wait_for_shutdown().await;
+    }
+    signaling.shutdown().await;
+    assert!(fs::read_dir(host.state_dir)?.next().is_none());
     Ok(())
 }

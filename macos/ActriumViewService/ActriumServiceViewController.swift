@@ -1164,7 +1164,12 @@ final class ServiceReactNativeHost {
             }
 
             setAppProperties(properties, on: entry.rootView)
-            emitPropsUpdate(for: entry)
+            // Only an actual mode flip needs to reach JS: a pure size change
+            // flows through onLayout, and broadcasting per applied viewport
+            // woke every SystemAppRouter in the shared renderer twice.
+            if overviewChanged {
+                emitPropsUpdate(for: entry)
+            }
             ipcLog("📱 Updated RN props: tab=\(String(tabId.prefix(8))) isOverviewMode=\(isOverviewMode ?? false) size=\(Int(size.width))x\(Int(size.height))")
 
             // Update first viewController It's... preferredContentSize
@@ -1201,9 +1206,6 @@ final class ServiceReactNativeHost {
 
             // 🔑 Announcements RN Layout system size change (send) didUpdateDimensions Events)
             ServiceReactNativeHost.shared.updateDimensionsForEntry(entry)
-
-            // 🔑 Pass. DeviceEventEmitter Send props Update Event (Present)appProperties - I don't think it's reliable.
-            ServiceReactNativeHost.shared.emitPropsUpdate(for: entry)
 
             // Announcements Host Resize update complete.
             postSizeApplied(tabId: tabId, size: size, requestId: requestId)
@@ -1474,10 +1476,26 @@ final class ServiceReactNativeHost {
             "isOverviewMode": isOverviewMode
         ]
 
+        let previousProperties = entry.currentProperties
         entry.currentProperties = properties
 
         if entry.rootView != nil {
             setAppProperties(properties, on: entry.rootView)
+
+            // A config that flips the mode flags must reach JS as well: the
+            // router spreads its cached dynamicProps over these native props,
+            // so a flags change applied only here would never re-sync the JS
+            // cache — the next viewport update sees no overview change and
+            // skips the event, leaving JS stuck on the old flags (e.g. Guest
+            // speech staying disabled after returning to Focus). Emit a
+            // tab-scoped flags update only when one of them actually changed.
+            let flagsChanged =
+                (previousProperties["isOverviewMode"] as? Bool) != (properties["isOverviewMode"] as? Bool) ||
+                (previousProperties["isLeftPanelVisible"] as? Bool) != (properties["isLeftPanelVisible"] as? Bool) ||
+                (previousProperties["isRightPanelVisible"] as? Bool) != (properties["isRightPanelVisible"] as? Bool)
+            if flagsChanged {
+                emitPropsUpdate(for: entry)
+            }
 
             // RN bridge may still be loading, re-apply properties multiple times to ensure render
             for delay in [0.3, 0.8, 1.5] {
@@ -1585,23 +1603,6 @@ final class ServiceReactNativeHost {
         RCTHostCallFunction(host, "RCTDeviceEventEmitter" as NSString, "emit" as NSString, args)
     }
 
-    /// Delivers one terminal attachment upload result to the JS of the tab
-    /// that owns the session. `streamId` is the upload's resultStreamId; JS
-    /// filters the broadcast by it.
-    func emitAttachmentUploadResult(tabId: String, event: RealmServiceAttachmentResultEvent) {
-        var body: [String: Any] = [
-            "tabId": tabId,
-            "streamId": event.streamId,
-            "attachmentId": event.attachmentId,
-            "status": event.status,
-            "statusCode": event.statusCode,
-        ]
-        if let errorMessage = event.errorMessage {
-            body["errorMessage"] = errorMessage
-        }
-        emitDeviceEvent(RealmServiceAttachmentResultEvent.nativeEventName, body: body)
-    }
-
     func updateDimensionsForEntry(_ entry: TabViewControllerEntry) {
         let size = entry.containerSize
         let scale = NSScreen.main?.backingScaleFactor ?? 2.0
@@ -1620,14 +1621,31 @@ final class ServiceReactNativeHost {
         emitDeviceEvent("didUpdateDimensions", body: dimensions)
     }
 
-    /// Pass. DeviceEventEmitter Send props Update Event
+    /// Emit a tab-scoped props update over DeviceEventEmitter. Every
+    /// SystemAppRouter in a shared renderer receives every event, so the
+    /// payload carries only the fields subscribers consume (the panel and
+    /// overview flags — size flows through onLayout) plus the tab id for
+    /// filtering. Broadcasting the full props serialized the entire guest
+    /// script per listener per size change.
     func emitPropsUpdate(for entry: TabViewControllerEntry) {
         let props = entry.currentProperties
-        let tabId = props["tab"].flatMap { ($0 as? [String: Any])?["id"] as? String } ?? "unknown"
+        // Prefer the entry's assigned tab id: the props may not carry tab.id yet
+        // when an early viewport or ui-state update races the initial config. An
+        // empty id is a wildcard to the JS filter (an empty string is falsy), so
+        // every router in the shared renderer would apply it — drop the event
+        // instead of fanning a stale flags update out to unrelated tabs.
+        let tabId = entry.tabId ?? (props["tab"].flatMap { ($0 as? [String: Any])?["id"] as? String }) ?? ""
+        guard !tabId.isEmpty else { return }
         let isOverviewMode = props["isOverviewMode"] as? Bool ?? false
 
         ipcLog("📤 emitPropsUpdate: tab=\(String(tabId.prefix(8))) isOverviewMode=\(isOverviewMode)")
-        emitDeviceEvent("onPropsUpdate", body: props)
+        let body: [String: Any] = [
+            "tabId": tabId,
+            "isOverviewMode": isOverviewMode,
+            "isLeftPanelVisible": props["isLeftPanelVisible"] as? Bool ?? true,
+            "isRightPanelVisible": props["isRightPanelVisible"] as? Bool ?? false,
+        ]
+        emitDeviceEvent("onPropsUpdate", body: body)
     }
 }
 

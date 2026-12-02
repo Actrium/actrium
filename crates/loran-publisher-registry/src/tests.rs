@@ -192,7 +192,7 @@ fn test_verify_signature_valid() {
     use ed25519_dalek::{Signer, SigningKey};
     use rand::rngs::OsRng;
 
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let verifying_key = signing_key.verifying_key();
     let message = b"hello publisher";
     let sig = signing_key.sign(message);
@@ -223,8 +223,8 @@ fn test_verify_signature_wrong_key() {
     use ed25519_dalek::{Signer, SigningKey};
     use rand::rngs::OsRng;
 
-    let key1 = SigningKey::generate(&mut OsRng);
-    let key2 = SigningKey::generate(&mut OsRng);
+    let key1 = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let key2 = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let message = b"test message";
     let sig = key1.sign(message);
 
@@ -594,7 +594,7 @@ async fn test_manager_admin_approve_with_uploaded_key() {
     let (record, _) = pending(&manager, "uploadco.example").await.unwrap();
 
     // User generates their own keypair
-    let user_key = SigningKey::generate(&mut OsRng);
+    let user_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let user_pub_b64 =
         base64::engine::general_purpose::STANDARD.encode(user_key.verifying_key().to_bytes());
 
@@ -650,8 +650,8 @@ async fn register_publisher_pins_the_first_profile() {
     use rand::rngs::OsRng;
 
     let manager = PublisherRegistryManager::new(setup_test_pool().await);
-    let root = SigningKey::generate(&mut OsRng);
-    let package = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let package = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let roots = [("root-1", &root, "active")];
     let first = signed_profile("apps.example.com", 1, &roots, &[(&package, "active")]);
     let record = register(&manager, &first).await.unwrap();
@@ -677,7 +677,10 @@ async fn register_publisher_pins_the_first_profile() {
         "apps.example.com",
         1,
         &roots,
-        &[(&SigningKey::generate(&mut OsRng), "active")],
+        &[(
+            &SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng)),
+            "active",
+        )],
     );
     assert!(matches!(
         register(&manager, &replay).await,
@@ -685,7 +688,7 @@ async fn register_publisher_pins_the_first_profile() {
     ));
 
     // It must be signed by a pinned active key.
-    let stranger = SigningKey::generate(&mut OsRng);
+    let stranger = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let forged = signed_profile(
         "apps.example.com",
         2,
@@ -717,7 +720,7 @@ async fn register_publisher_pins_the_first_profile() {
     ));
 
     // At most two active package signing keys.
-    let third = SigningKey::generate(&mut OsRng);
+    let third = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let crowded = signed_profile(
         "apps.example.com",
         3,
@@ -742,9 +745,9 @@ async fn register_rotated_profile_imports_retired_package_keys() {
     use rand::rngs::OsRng;
 
     let manager = PublisherRegistryManager::new(setup_test_pool().await);
-    let root = SigningKey::generate(&mut OsRng);
-    let old = SigningKey::generate(&mut OsRng);
-    let current = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let old = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let current = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let domain = "first-rotated.example";
     let profile = signed_profile(
         domain,
@@ -780,11 +783,11 @@ async fn refresh_imports_unseen_retired_keys_without_reviving_revocations() {
     use rand::rngs::OsRng;
 
     let manager = PublisherRegistryManager::new(setup_test_pool().await);
-    let root = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let roots = [("root-1", &root, "active")];
-    let current = SigningKey::generate(&mut OsRng);
-    let old = SigningKey::generate(&mut OsRng);
-    let older = SigningKey::generate(&mut OsRng);
+    let current = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let old = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let older = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let old_id = crypto::compute_key_id(old.verifying_key().as_bytes());
     let older_id = crypto::compute_key_id(older.verifying_key().as_bytes());
     let domain = "refresh-retired.example";
@@ -840,10 +843,10 @@ async fn reregister_same_profile_backfills_retired_keys_without_reviving_revocat
     use rand::rngs::OsRng;
 
     let manager = PublisherRegistryManager::new(setup_test_pool().await);
-    let root = SigningKey::generate(&mut OsRng);
-    let current = SigningKey::generate(&mut OsRng);
-    let old = SigningKey::generate(&mut OsRng);
-    let revoked = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let current = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let old = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let revoked = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let old_id = crypto::compute_key_id(old.verifying_key().as_bytes());
     let revoked_id = crypto::compute_key_id(revoked.verifying_key().as_bytes());
     let domain = "backfill-retired.example";
@@ -896,10 +899,10 @@ async fn refresh_preserves_current_key_revocation_when_it_retires() {
     use rand::rngs::OsRng;
 
     let manager = PublisherRegistryManager::new(setup_test_pool().await);
-    let root = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let roots = [("root-1", &root, "active")];
-    let old = SigningKey::generate(&mut OsRng);
-    let current = SigningKey::generate(&mut OsRng);
+    let old = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let current = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let domain = "revoked-current.example";
     let record = register(
         &manager,
@@ -944,10 +947,10 @@ async fn two_active_package_keys_overlap_during_rotation() {
     use rand::rngs::OsRng;
 
     let manager = PublisherRegistryManager::new(setup_test_pool().await);
-    let root = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let roots = [("root-1", &root, "active")];
-    let old = SigningKey::generate(&mut OsRng);
-    let new = SigningKey::generate(&mut OsRng);
+    let old = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let new = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let old_id = crypto::compute_key_id(old.verifying_key().as_bytes());
     let new_id = crypto::compute_key_id(new.verifying_key().as_bytes());
     register(
@@ -1020,8 +1023,8 @@ async fn package_signing_key_trust_decisions() {
     use rand::rngs::OsRng;
 
     let manager = PublisherRegistryManager::new(setup_test_pool().await);
-    let root = SigningKey::generate(&mut OsRng);
-    let key = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let key_id = crypto::compute_key_id(key.verifying_key().as_bytes());
     register(
         &manager,
@@ -1073,10 +1076,10 @@ async fn register_publisher_never_reinstates_a_used_key() {
     use rand::rngs::OsRng;
 
     let manager = PublisherRegistryManager::new(setup_test_pool().await);
-    let root = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let roots = [("root-1", &root, "active")];
-    let key_a = SigningKey::generate(&mut OsRng);
-    let key_b = SigningKey::generate(&mut OsRng);
+    let key_a = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let key_b = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let domain = "rollback.example";
     register(
         &manager,
@@ -1125,8 +1128,8 @@ async fn test_key_rotation_historical_key_resolved() {
     let manager = PublisherRegistryManager::new(pool.clone());
 
     // Register key_A, then rotate to key_B
-    let root = SigningKey::generate(&mut OsRng);
-    let key_a = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let key_a = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let pub_a = base64::engine::general_purpose::STANDARD.encode(key_a.verifying_key().to_bytes());
     let roots = [("root-1", &root, "active")];
     let record = register(
@@ -1137,7 +1140,7 @@ async fn test_key_rotation_historical_key_resolved() {
     .unwrap();
     let key_id_a = record.key_id.clone();
 
-    let key_b = SigningKey::generate(&mut OsRng);
+    let key_b = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let pub_b = base64::engine::general_purpose::STANDARD.encode(key_b.verifying_key().to_bytes());
     let key_id_b = register(
         &manager,
@@ -1200,14 +1203,17 @@ async fn concurrent_register_publisher_requests_do_not_fail_internally() {
         .await
         .unwrap();
     let manager = std::sync::Arc::new(PublisherRegistryManager::new(database.get_pool().clone()));
-    let root = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let roots = [("root-1", &root, "active")];
     let domain = "race.example";
     let first = signed_profile(
         domain,
         1,
         &roots,
-        &[(&SigningKey::generate(&mut OsRng), "active")],
+        &[(
+            &SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng)),
+            "active",
+        )],
     );
     let later: Vec<_> = (2..10)
         .map(|sequence| {
@@ -1215,7 +1221,10 @@ async fn concurrent_register_publisher_requests_do_not_fail_internally() {
                 domain,
                 sequence,
                 &roots,
-                &[(&SigningKey::generate(&mut OsRng), "active")],
+                &[(
+                    &SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng)),
+                    "active",
+                )],
             )
         })
         .collect();
@@ -1258,14 +1267,17 @@ async fn register_publisher_refuses_a_package_key_outside_its_validity() {
     use rand::rngs::OsRng;
 
     let manager = PublisherRegistryManager::new(setup_test_pool().await);
-    let root = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let now = chrono::Utc::now();
     let with_window = |not_before: Option<String>, not_after: Option<String>| {
         let profile = signed_profile(
             "window.example",
             1,
             &[("root-1", &root, "active")],
-            &[(&SigningKey::generate(&mut OsRng), "active")],
+            &[(
+                &SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng)),
+                "active",
+            )],
         );
         let mut document = serde_json::to_value(&profile).unwrap();
         document["keys"][0]["not_before"] = not_before.into();
@@ -1318,12 +1330,15 @@ async fn register_publisher_refuses_a_package_key_that_is_not_a_curve_point() {
         .expect("some bytes are not a point");
 
     let manager = PublisherRegistryManager::new(setup_test_pool().await);
-    let root = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let profile = signed_profile(
         "point.example",
         1,
         &[("root-1", &root, "active")],
-        &[(&SigningKey::generate(&mut OsRng), "active")],
+        &[(
+            &SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng)),
+            "active",
+        )],
     );
     let mut document = serde_json::to_value(&profile).unwrap();
     document["keys"][0]["public_key"] = base64::engine::general_purpose::STANDARD
@@ -1350,12 +1365,12 @@ async fn admin_delete_removes_a_publisher_with_key_history_atomically() {
         .await
         .unwrap();
     let manager = PublisherRegistryManager::new(database.get_pool().clone());
-    let root = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let roots = [("root-1", &root, "active")];
     let domain = "delete.example";
     let (key_a, key_b) = (
-        SigningKey::generate(&mut OsRng),
-        SigningKey::generate(&mut OsRng),
+        SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng)),
+        SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng)),
     );
     register(
         &manager,
@@ -1386,9 +1401,9 @@ async fn register_publisher_stops_at_max_publishers() {
     use rand::rngs::OsRng;
 
     let manager = PublisherRegistryManager::new(setup_test_pool().await).with_max_publishers(1);
-    let root = SigningKey::generate(&mut OsRng);
+    let root = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let roots = [("root-1", &root, "active")];
-    let key = SigningKey::generate(&mut OsRng);
+    let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let first = signed_profile("first.example", 1, &roots, &[(&key, "active")]);
     register(&manager, &first).await.unwrap();
 
@@ -1411,8 +1426,8 @@ async fn the_operator_confirms_a_publisher_identity_change() {
     let manager = PublisherRegistryManager::new(setup_test_pool().await);
     let domain = "apps.example.com";
     let (root, package) = (
-        SigningKey::generate(&mut OsRng),
-        SigningKey::generate(&mut OsRng),
+        SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng)),
+        SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng)),
     );
     let first = signed_profile(
         domain,
@@ -1424,8 +1439,8 @@ async fn the_operator_confirms_a_publisher_identity_change() {
 
     // The domain lost its keys and starts over, reusing the id.
     let (new_root, new_package) = (
-        SigningKey::generate(&mut OsRng),
-        SigningKey::generate(&mut OsRng),
+        SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng)),
+        SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng)),
     );
     let changed = signed_profile(
         domain,

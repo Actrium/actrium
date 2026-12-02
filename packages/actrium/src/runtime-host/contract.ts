@@ -1,12 +1,6 @@
 import { defineKeelContract, rpc, subscription } from 'keel/contract';
 import { isAllowedThumbnailBase64 } from './image-asset';
-
-import {
-  ATTACHMENT_UPLOAD_MAX_BYTES,
-  type AttachmentUploadType,
-  parseAttachmentUploadInput,
-  parseAttachmentUploadType,
-} from './attachment-upload';
+import { base64DecodedLength, isValidBase64 } from './base64';
 import type { TTSSpeakInput, TTSSpeakOutput, TTSVoice } from './guest-tts';
 
 /**
@@ -24,10 +18,12 @@ export type ServiceCallInput = {
   route: string;
   payloadBase64: string;
   timeoutMs?: number;
+  upload?: { action: 'open' } | { action: 'continue'; uploadId: string };
 };
 
 export type ServiceCallOutput = {
   payloadBase64: string;
+  uploadId?: string;
 };
 
 export type ServiceTellInput = {
@@ -40,28 +36,60 @@ export type ServiceEvent = {
   payloadBase64: string;
 };
 
-/**
- * Fixed transport upload exposed on `host:service`. Unlike `call`/`tell`/
- * `on`, the Guest cannot name a route here: the Host owns the whole
- * prepare/chunk/result protocol natively.
- */
-export type ServiceUploadAttachmentInput = {
-  fileId?: undefined;
-  filename: string;
-  base64: string;
-  /** Defaults to `document`. */
-  type?: AttachmentUploadType;
-  /** Optional caller-chosen attachment id. */
-  id?: string;
-} | {
-  fileId: string;
-  type?: AttachmentUploadType;
-  id?: string;
+export type ServiceStreamInput = { streamId: string };
+export type ServiceUploadId = { uploadId: string };
+export type ServiceUploadFile = ServiceUploadId & ServiceStreamInput & {
+  chunkSize: number;
+  payloadBase64: string;
 };
 
-export type ServiceUploadAttachmentOutput = {
-  attachmentId: string;
-};
+function parseUploadId(value: unknown): string {
+  const id = requireString(value, 'Service upload ID');
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) {
+    throw new Error('Invalid Service upload ID.');
+  }
+  return id;
+}
+
+function parseUploadAction(value: unknown): ServiceCallInput['upload'] {
+  if (value === undefined) return undefined;
+  const upload = asObject(value, 'Service call upload');
+  if (upload.action === 'open') return { action: 'open' };
+  if (upload.action === 'continue') return { action: 'continue', uploadId: parseUploadId(upload.uploadId) };
+  throw new Error('Invalid Service upload action.');
+}
+
+function parseUploadFile(value: unknown): ServiceUploadFile {
+  const input = asObject(value, 'Service upload file');
+  const uploadId = parseUploadId(input.uploadId);
+  const { streamId } = parseServiceStreamInput(input);
+  const chunkSize = requireNumber(input.chunkSize, 'Service upload chunk size', { min: 1, max: 65535, integer: true });
+  const payloadBase64 = requireBase64(input.payloadBase64, 'Service upload payload');
+  if (base64DecodedLength(payloadBase64) > FILE_IMPORT_MAX_BYTES) {
+    throw new Error('Invalid Service upload payload size.');
+  }
+  return { uploadId, streamId, chunkSize, payloadBase64 };
+}
+
+type ServiceStreamPayload = ServiceStreamInput & { sequence: string; payloadBase64: string };
+/** macOS receives up to 7 MiB of data per Realm Service reply chunk. */
+export type ServiceStreamChunk = ServiceStreamPayload & { error?: string; errorCode?: string };
+const parsedStreamChunks = new WeakSet<object>();
+
+function parseServiceStreamInput(value: unknown): ServiceStreamInput {
+  const input = asObject(value, 'Service DataStream');
+  const streamId = requireString(input.streamId, 'Service DataStream ID');
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(streamId)) throw new Error('Invalid Service DataStream ID.');
+  return { streamId };
+}
+
+function parseServiceStreamSequence(value: unknown): string {
+  const sequence = requireString(value, 'Service DataStream sequence');
+  if (!/^(0|[1-9][0-9]{0,19})$/.test(sequence) || BigInt(sequence) > 18446744073709551615n) {
+    throw new Error('Invalid Service DataStream sequence.');
+  }
+  return sequence;
+}
 
 export type AssetsReadInput = { path: string };
 export type AssetsReadOutput = { base64: string };
@@ -101,6 +129,9 @@ export type LocationPositionOutput = {
 export type ExternalLinkOpenInput = { url: string };
 
 export type NavigateInput = { path: string; mode?: 'push' | 'replace' };
+
+/** Hard cap the Host file picker accepts for a single imported file. 7 MiB. */
+export const FILE_IMPORT_MAX_BYTES = 7 * 1024 * 1024;
 
 export type FileImportFile = { name: string; base64: string; thumbnailBase64?: string };
 export type CachedFileImport = {
@@ -154,7 +185,7 @@ function parsePickedFile(value: unknown, label: string): FileImportFile | Cached
     const canPreview = optionalBoolean(file.canPreview, `${label}.canPreview`);
     return {
       name, fileId: parseCachedFileId(file.fileId), ...preview,
-      size: requireNumber(file.size, `${label}.size`, { min: 0, max: ATTACHMENT_UPLOAD_MAX_BYTES, integer: true }),
+      size: requireNumber(file.size, `${label}.size`, { min: 0, max: FILE_IMPORT_MAX_BYTES, integer: true }),
       ...(canPreview === undefined ? {} : { canPreview }),
     };
   }
@@ -237,15 +268,12 @@ function parseTTSSpeakInput(value: unknown): TTSSpeakInput {
   return locale === undefined ? { text, voice } : { text, locale, voice };
 }
 
-const BASE64_PATTERN =
-  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-
 /** Upper bound so a Guest cannot overflow the host setTimeout clamp. */
 const MAX_SERVICE_TIMEOUT_MS = 300_000;
 
 function requireBase64(value: unknown, label: string): string {
   const text = requireString(value, label, true);
-  if (!BASE64_PATTERN.test(text)) {
+  if (!isValidBase64(text)) {
     throw new Error(
       `${label} must be standard base64 (RFC 4648, padded)`
     );
@@ -421,7 +449,8 @@ export const contract = defineKeelContract({
                 `service.call input.timeoutMs must be a positive number no greater than ${MAX_SERVICE_TIMEOUT_MS} when present`
               );
             }
-            return { route, payloadBase64, timeoutMs };
+            const upload = parseUploadAction(input.upload);
+            return { route, payloadBase64, timeoutMs, ...(upload === undefined ? {} : { upload }) };
           },
           parseOutput: (value) => {
             const output = asObject(value, 'service.call output');
@@ -430,6 +459,7 @@ export const contract = defineKeelContract({
                 output.payloadBase64,
                 'service.call output.payloadBase64'
               ),
+              ...(output.uploadId === undefined ? {} : { uploadId: parseUploadId(output.uploadId) }),
             };
           },
         },
@@ -462,38 +492,33 @@ export const contract = defineKeelContract({
           },
         },
       }),
-      uploadAttachment: rpc<ServiceUploadAttachmentInput, ServiceUploadAttachmentOutput>({
+    },
+    'host:service-stream': {
+      send: rpc<ServiceUploadFile, void>({ schema: { parseInput: parseUploadFile } }),
+      closeUpload: rpc<ServiceUploadId, void>({
+        schema: { parseInput: (value) => ({ uploadId: parseUploadId(asObject(value, 'Service upload').uploadId) }) },
+      }),
+      register: rpc<ServiceStreamInput, void>({ schema: { parseInput: parseServiceStreamInput } }),
+      unregister: rpc<ServiceStreamInput, void>({ schema: { parseInput: parseServiceStreamInput } }),
+      onChunk: subscription<ServiceStreamChunk>({
         schema: {
-          parseInput: (value) => {
-            const request = asObject(value, 'uploadAttachment input');
-            if (Object.hasOwn(request, 'fileId') && request.fileId !== undefined) {
-              if (Object.hasOwn(request, 'base64') || Object.hasOwn(request, 'filename')) {
-                throw new Error('A cached upload takes a fileId without filename or base64.');
-              }
-              return {
-                fileId: parseCachedFileId(request.fileId),
-                type: request.type === undefined ? 'document' : parseAttachmentUploadType(request.type),
-                id: optionalString(request.id, 'uploadAttachment input.id'),
-              };
+          parseEvent: (value) => {
+            const { streamId } = parseServiceStreamInput(value);
+            const chunk = asObject(value, 'Service DataStream chunk');
+            if (parsedStreamChunks.has(chunk)) return chunk as ServiceStreamChunk;
+            const sequence = parseServiceStreamSequence(chunk.sequence);
+            const payloadBase64 = requireBase64(chunk.payloadBase64, 'Service DataStream payload');
+            if (base64DecodedLength(payloadBase64) > FILE_IMPORT_MAX_BYTES) {
+              throw new Error('Invalid Service DataStream payload size.');
             }
-            // Shared boundary validation: strict base64, 7 MiB cap, type
-            // defaulting to `document`.
-            const input = parseAttachmentUploadInput(value);
-            return {
-              filename: input.filename,
-              base64: input.base64,
-              type: input.type,
-              id: input.id,
-            };
-          },
-          parseOutput: (value) => {
-            const output = asObject(value, 'service.uploadAttachment output');
-            return {
-              attachmentId: requireString(
-                output.attachmentId,
-                'service.uploadAttachment output.attachmentId'
-              ),
-            };
+            const error = optionalString(chunk.error, 'Service DataStream error');
+            const errorCode = error === undefined ? undefined : optionalString(chunk.errorCode, 'Service DataStream error code');
+            const payload = Object.freeze({ streamId, sequence, payloadBase64,
+              ...(error === undefined ? {} : { error }), ...(errorCode === undefined ? {} : { errorCode }),
+            });
+            // The same immutable frame passes through the native listener and the Guest dispatch boundary.
+            parsedStreamChunks.add(payload);
+            return payload;
           },
         },
       }),
