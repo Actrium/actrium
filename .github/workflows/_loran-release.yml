@@ -106,7 +106,7 @@ jobs:
           repo-token: ${{ github.token }}
           version: ${{ vars.PROTOC_VERSION || '29.3' }}
 
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.97.1
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -197,7 +197,7 @@ jobs:
           ref: ${{ inputs.source_ref }}
           path: source
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.97.1
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:

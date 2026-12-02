@@ -13,6 +13,7 @@ resolver = "2"
 [workspace.package]
 version = "0.10.7"
 edition = "2024"
+rust-version = "1.97.1"
 license = "Apache-2.0"
 authors = ["kookyleo"]
 repository = "https://github.com/Actrium/actrium"

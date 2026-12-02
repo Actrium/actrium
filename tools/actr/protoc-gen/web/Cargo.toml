@@ -2,6 +2,7 @@
 name = "actr-web-protoc-codegen"
 version = "0.10.7"
 edition = "2024"
+rust-version.workspace = true
 license = "Apache-2.0"
 authors = ["kookyleo"]
 repository = "https://github.com/Actrium/actrium"

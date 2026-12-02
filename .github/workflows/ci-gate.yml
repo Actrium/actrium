@@ -121,20 +121,20 @@ jobs:
       contents: read
       actions: read
     env:
-      RUSTUP_TOOLCHAIN: 1.99.0
+      RUSTUP_TOOLCHAIN: 1.97.1
       RUSTC_WRAPPER: sccache
       SCCACHE_GHA_ENABLED: "true"
     steps:
       - uses: actions/checkout@v5
       - name: Cache CLI web runtime assets
-        # One fixed toolchain produces assets for every consumer, including MSRV.
+        # One fixed toolchain produces assets for every consumer.
         # Keep the generated files separate from source-controlled HTML and JS.
         id: cli-web-assets
         uses: actions/cache@v4
         with:
           path: packages/actr-web/dist/sw
           key: >-
-            cli-web-runtime-v5-rust1.99.0-wp0.15.0-pc${{ vars.PROTOC_VERSION || '29.3' }}-${{ hashFiles(
+            cli-web-runtime-v5-rust1.97.1-wp0.15.0-pc${{ vars.PROTOC_VERSION || '29.3' }}-${{ hashFiles(
               'Cargo.toml', 'Cargo.lock', 'rust-toolchain*', '.cargo/config.toml',
               'packages/actr-web/Cargo.toml', 'packages/actr-web/Cargo.lock',
               'packages/actr-web/.cargo/config.toml', 'packages/actr-web/rust-toolchain*',
@@ -161,7 +161,7 @@ jobs:
         uses: ./.github/actions/prepare-linux-build-if-needed
       - name: Setup Rust
         if: steps.web-runtime.outputs.ready != 'true'
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.97.1
         with:
           targets: wasm32-unknown-unknown
       - name: Install protoc
@@ -234,7 +234,7 @@ jobs:
         with:
           minimum-free-gib: "64"
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.97.1
         with:
           targets: wasm32-wasip2,wasm32-unknown-unknown
       - name: Install protoc
@@ -311,13 +311,13 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: /tmp/actr-e2e-sccache
-          key: e2e-sccache-v1-rust1.99.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          key: e2e-sccache-v1-rust1.97.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
       - name: Run sccache-cache
         uses: mozilla-actions/sccache-action@v0.0.9
         with:
           version: v0.18.0
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.97.1
         with:
           targets: wasm32-unknown-unknown
       - name: Install Linux e2e dependencies
@@ -396,7 +396,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.97.1
       - name: Install cargo-audit
         run: cargo install cargo-audit --version 0.22.2 --locked --force
       - name: Audit Cargo.lock
@@ -415,7 +415,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: 1
-      RUSTUP_TOOLCHAIN: 1.99.0
+      RUSTUP_TOOLCHAIN: 1.97.1
       # Fail the build if crates/actr-hyper/build.rs can't compile the wasm fixture
       # (missing wasm32-wasip2 / wasm-component-ld) rather than silently
       # compiling the fixture tests out.
@@ -430,7 +430,7 @@ jobs:
         with:
           minimum-free-gib: "64"
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.97.1
         with:
           components: rustfmt,clippy
           targets: wasm32-wasip2,wasm32-unknown-unknown
@@ -496,6 +496,8 @@ jobs:
         run: |
           python3 scripts/actr/check-upstream-patches.py
           python3 scripts/actr/tests/test_apply_upstream_patches.py
+      - name: Build workspace (locked)
+        run: cargo build --workspace --all-targets --all-features --locked
       - name: Check committed Kotlin binding checksums against the native library
         # The Kotlin UniFFI bindings are committed, yet no pull-request job loads
         # a native library: the Kotlin job compiles the binding and runs
@@ -516,7 +518,7 @@ jobs:
         # Cargo rejects lint warnings without adding compiler flags.
         env:
           CARGO_BUILD_WARNINGS: deny
-        run: cargo +1.99.0 clippy --workspace --all-targets --all-features
+        run: cargo +1.97.1 clippy --workspace --all-targets --all-features
 
   test:
     name: Test (Rust, ${{ matrix.shard }})
@@ -586,7 +588,7 @@ jobs:
         with:
           minimum-free-gib: "64"
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.97.1
         with:
           # wasm32-wasip2 is required by crates/actr-hyper/build.rs to compile the
           # wasm_actor_fixture Component under --all-features (wasm-engine).
@@ -612,7 +614,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: /tmp/actr-test-sccache
-          key: test-sccache-v1-rust1.99.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          key: test-sccache-v1-rust1.97.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
       - name: Run sccache-cache
         # rustc-level compilation cache backed by the GitHub Actions cache.
         # The workspace's full test-target set exceeds what rust-cache can
@@ -736,91 +738,6 @@ jobs:
           path: /tmp/actr-test-sccache
           key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
 
-  rust_msrv:
-    name: Rust MSRV (1.95)
-    needs: [determine, cli_web_assets]
-    if: needs.determine.outputs.rust_core == 'true'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      actions: read
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_TERM_COLOR: always
-      RUST_BACKTRACE: 1
-      # Force the wasip2 guest fixture to link under the pinned MSRV toolchain
-      # instead of silently compiling the fixture tests out.
-      ACTR_REQUIRE_WASM_FIXTURE: "1"
-      # rustc-level compilation cache (MSRV entries are namespaced by the
-      # compiler version, so they never collide with the stable-toolchain
-      # shards but do accelerate subsequent MSRV runs).
-      RUSTC_WRAPPER: sccache
-      SCCACHE_GHA_ENABLED: "false"
-      SCCACHE_GHA_VERSION: ""
-      SCCACHE_DIR: /tmp/actr-msrv-sccache
-      SCCACHE_CACHE_SIZE: 1G
-    steps:
-      - uses: actions/checkout@v5
-      - name: Prepare Linux build space
-        uses: ./.github/actions/prepare-linux-build-if-needed
-        with:
-          minimum-free-gib: "64"
-      - name: Install protoc
-        uses: arduino/setup-protoc@v3
-        with:
-          repo-token: ${{ github.token }}
-          version: ${{ vars.PROTOC_VERSION || '29.3' }}
-      - name: Restore MSRV compiler cache
-        uses: actions/cache@v4
-        with:
-          path: /tmp/actr-msrv-sccache
-          key: msrv-sccache-v1-rust1.95.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
-      - name: Run sccache-cache
-        uses: mozilla-actions/sccache-action@v0.0.9
-        with:
-          version: v0.18.0
-      - name: Setup Rust (MSRV)
-        uses: dtolnay/rust-toolchain@1.95.0
-        with:
-          targets: wasm32-wasip2,wasm32-unknown-unknown
-      - name: Clear repository Rust toolchain override
-        run: rustup override unset || true
-      - name: Install native build dependencies
-        run: |
-          if ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists openssl || ! command -v cmake >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y pkg-config libssl-dev cmake
-          fi
-      - name: Cache cargo-installed tools
-        id: cargo-tools
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/bin/wasm-pack
-            ~/.cargo/bin/wasm-component-ld
-            ~/.cargo/bin/wasm-tools
-          key: cargo-tools-v2-${{ runner.os }}-wp0.15.0-wcld0.5.26-wt1.253.0
-      - name: Install prebuilt WebAssembly tools
-        uses: ./.github/actions/install-wasm-tools
-      - name: Download CLI web runtime assets
-        uses: actions/download-artifact@v4
-        with:
-          name: cli-web-runtime
-          path: crates/actr-cli/assets/web-runtime
-      - name: Sync CLI source assets
-        run: |
-          test -s crates/actr-cli/assets/web-runtime/actr_sw_host_bg.wasm
-          test -s crates/actr-cli/assets/web-runtime/actr_sw_host.js
-          bash packages/actr-web/scripts/sync-cli-assets.sh --skip-sw-host
-      - name: Build at MSRV (locked)
-        run: cargo build --workspace --all-targets --all-features --locked
-      - name: Stop MSRV compiler cache
-        if: always()
-        run: |
-          sccache --show-stats || true
-          sccache --stop-server || true
-
   typescript:
     name: TypeScript
     needs: determine
@@ -831,7 +748,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.97.1
       - name: Install protoc
         uses: arduino/setup-protoc@v3
         with:
@@ -1029,7 +946,7 @@ jobs:
         with:
           minimum-free-gib: "64"
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.97.1
         with:
           targets: wasm32-wasip2,wasm32-unknown-unknown
       - name: Install protoc
@@ -1106,7 +1023,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.97.1
         with:
           targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
@@ -1240,7 +1157,7 @@ jobs:
         with:
           minimum-free-gib: "64"
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.97.1
         with:
           components: rustfmt
           targets: wasm32-wasip2,wasm32-unknown-unknown
@@ -1307,7 +1224,7 @@ jobs:
         with:
           minimum-free-gib: "64"
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.97.1
         with:
           targets: wasm32-wasip2,wasm32-unknown-unknown
       - name: Install protoc
@@ -1413,7 +1330,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: 1
-      RUSTUP_TOOLCHAIN: 1.99.0
+      RUSTUP_TOOLCHAIN: 1.97.1
     steps:
       - uses: actions/checkout@v5
       - name: Prepare Linux build space
@@ -1421,7 +1338,7 @@ jobs:
         with:
           minimum-free-gib: "64"
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.97.1
         with:
           components: clippy
           targets: wasm32-wasip2,wasm32-unknown-unknown
@@ -1441,7 +1358,7 @@ jobs:
       - name: Clippy (WebRTC, deny warnings)
         env:
           CARGO_BUILD_WARNINGS: deny
-        run: cargo +1.99.0 clippy -p actr-hyper --all-targets
+        run: cargo +1.97.1 clippy -p actr-hyper --all-targets
       # nextest (not bare cargo test): the real-PC suites in this filter hit
       # CI-load handshake-timing flakes, and libtest would fail the whole job
       # on the first one without retries or running the rest. nextest picks up

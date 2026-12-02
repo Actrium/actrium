@@ -85,11 +85,11 @@ def test_gate_aggregates_kotlin_native_domain() -> None:
     assert "abi: arm64-v8a" in kotlin and "abi: x86_64" in kotlin
 
 
-def test_rust_gate_avoids_slow_workspace_tests_and_unused_prewarm() -> None:
+def test_rust_gate_builds_workspace_and_shards_tests() -> None:
     workflow = CI_GATE_WORKFLOW.read_text(encoding="utf-8")
     rust_job = _job(workflow, "rust", "test")
 
-    assert "dtolnay/rust-toolchain@1.99.0" in rust_job
+    assert "dtolnay/rust-toolchain@1.97.1" in rust_job
     assert "targets: wasm32-wasip2,wasm32-unknown-unknown" in rust_job
     assert 'ACTR_REQUIRE_WASM_FIXTURE: "1"' in rust_job
     assert "- name: Run tests" not in rust_job
@@ -97,7 +97,7 @@ def test_rust_gate_avoids_slow_workspace_tests_and_unused_prewarm() -> None:
     assert "- name: Prepare Rust codegen plugins" not in rust_job
     assert "cargo install protoc-gen-prost" not in rust_job
     assert "cargo build --quiet -p actr-framework-protoc-codegen" not in rust_job
-    assert "- name: Build workspace" not in rust_job
+    assert "cargo build --workspace --all-targets --all-features --locked" in rust_job
     assert "cargo build --verbose --all-features" not in rust_job
     assert "- name: Build release" not in rust_job
     assert "cargo build --release --verbose --all-features" not in rust_job
@@ -105,7 +105,7 @@ def test_rust_gate_avoids_slow_workspace_tests_and_unused_prewarm() -> None:
     # The separate job runs the same full workspace inventory in four
     # disjoint shards, including the original realtime and doctest coverage.
     assert "  test:" in workflow
-    test_job = _job(workflow, "test", "rust_msrv")
+    test_job = _job(workflow, "test", "typescript")
     assert "shard: [build-heavy, network, rest-1, rest-2]" in test_job
     assert "- name: Run tests (nextest, ${{ matrix.shard }} shard)" in test_job
     assert "cargo nextest list --workspace --all-features" in test_job
@@ -133,24 +133,12 @@ def test_test_partition_guard_rejects_missing_and_overlapping_tests() -> None:
 
 def test_rust_test_gate_restores_cache_before_installing_tools() -> None:
     workflow = CI_GATE_WORKFLOW.read_text(encoding="utf-8")
-    test_job = _job(workflow, "test", "rust_msrv")
+    test_job = _job(workflow, "test", "typescript")
 
     cache_step = "- uses: Swatinem/rust-cache@v2"
     install_step = "- name: Install prebuilt WebAssembly tools"
     assert test_job.index(cache_step) < test_job.index(install_step)
     assert "cache-targets: false" in test_job
-
-
-def test_msrv_gate_builds_full_workspace_on_pinned_toolchain() -> None:
-    workflow = CI_GATE_WORKFLOW.read_text(encoding="utf-8")
-    msrv_job = _job(workflow, "rust_msrv", "typescript")
-
-    assert "dtolnay/rust-toolchain@1.95.0" in msrv_job
-    assert "targets: wasm32-wasip2,wasm32-unknown-unknown" in msrv_job
-    assert 'ACTR_REQUIRE_WASM_FIXTURE: "1"' in msrv_job
-    assert (
-        "cargo build --workspace --all-targets --all-features --locked" in msrv_job
-    )
 
 
 def test_pr_gate_excludes_heavy_root_e2e_jobs() -> None:
@@ -167,8 +155,7 @@ def test_gha_cache_consumers_always_initialize_credentials() -> None:
     for name, next_name in [
         ("cli_web_assets", "e2e_rust"),
         ("rust", "test"),
-        ("test", "rust_msrv"),
-        ("rust_msrv", "typescript"),
+        ("test", "typescript"),
     ]:
         job = _job(workflow, name, next_name)
         setup = re.search(
@@ -226,9 +213,9 @@ def test_cli_web_assets_installs_pinned_wasm_toolchain() -> None:
     workflow = CI_GATE_WORKFLOW.read_text(encoding="utf-8")
     job = _job(workflow, "cli_web_assets", "e2e_rust")
     assert "runs-on: ubuntu-24.04" in job
-    assert "RUSTUP_TOOLCHAIN: 1.99.0" in job
+    assert "RUSTUP_TOOLCHAIN: 1.97.1" in job
     assert "targets: wasm32-unknown-unknown" in job
-    assert "dtolnay/rust-toolchain@1.99.0" in job
+    assert "dtolnay/rust-toolchain@1.97.1" in job
     assert "arduino/setup-protoc@v3" in job
 
 
@@ -244,7 +231,7 @@ def test_pr_gate_compiles_rust_e2e_workspace_with_committed_lockfile() -> None:
     assert "workspaces: tests/e2e/actr -> ../target/e2e" in e2e_job
     assert "--format-version 1" in normalized
     assert "--locked" in normalized
-    assert "dtolnay/rust-toolchain@1.99.0" in e2e_job
+    assert "dtolnay/rust-toolchain@1.97.1" in e2e_job
     assert "arduino/setup-protoc@v3" in e2e_job
     assert "libopus-dev" in e2e_job
     assert "cargo check" in e2e_job
@@ -1094,10 +1081,9 @@ if __name__ == "__main__":
     test_macos_host_checks_are_affected_only_and_gate_failures()
     test_gate_enforces_anonymous_commit_identities()
     test_gate_aggregates_kotlin_native_domain()
-    test_rust_gate_avoids_slow_workspace_tests_and_unused_prewarm()
+    test_rust_gate_builds_workspace_and_shards_tests()
     test_test_partition_guard_rejects_missing_and_overlapping_tests()
     test_rust_test_gate_restores_cache_before_installing_tools()
-    test_msrv_gate_builds_full_workspace_on_pinned_toolchain()
     test_pr_gate_excludes_heavy_root_e2e_jobs()
     test_gha_cache_consumers_always_initialize_credentials()
     test_cli_web_runtime_cache_requires_complete_build_output()

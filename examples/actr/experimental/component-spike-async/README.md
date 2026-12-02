@@ -11,7 +11,7 @@ actr's handwritten cooperative-suspend (asyncify) machinery in
 Each sub-crate declares its own `[workspace]` so the repo-root `Cargo.lock` is
 untouched.
 
-The host pins Wasmtime/WASI 48.0.10 and the guest uses wit-bindgen 0.59.0.
+The host pins Wasmtime/WASI 51.0.0 and the guest uses wit-bindgen 0.59.0.
 All suspendable imports and exports are explicit WIT `async func` declarations.
 The host uses `Accessor` for scoped state access and `Store::run_concurrent`
 to drive guest tasks. Its helper methods intentionally hold a mutable Store
@@ -38,7 +38,7 @@ examples/actr/experimental/component-spike-async/
 
 ## Prerequisites
 
-- Rust 1.95+
+- Rust 1.97.1+
 - `rustup target add wasm32-wasip2`
 - `cargo install wasm-tools --version 1.253.0` (for `wasm-tools validate/strip`)
 - `cargo install wasm-component-ld --version 0.5.26` — `build.sh` selects this

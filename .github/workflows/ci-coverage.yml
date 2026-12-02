@@ -20,7 +20,7 @@ jobs:
       - name: Prepare Linux build space
         uses: ./.github/actions/prepare-linux-build
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.97.1
         with:
           components: llvm-tools-preview
           targets: wasm32-wasip2,wasm32-unknown-unknown
@@ -83,7 +83,7 @@ jobs:
       - name: Prepare Linux build space
         uses: ./.github/actions/prepare-linux-build
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.97.1
         with:
           components: llvm-tools-preview
           targets: wasm32-unknown-unknown
@@ -208,7 +208,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.97.1
       - name: Install protoc
         uses: arduino/setup-protoc@v3
         with:

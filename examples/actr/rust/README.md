@@ -1,6 +1,6 @@
 # ACTR Examples Workspace
 
-This repository collects ready-to-run ACTR examples and is now organized as a single Rust workspace targeting edition 2024.
+This repository collects ready-to-run ACTR examples in a single workspace using Rust 1.97.1 or later and edition 2024.
 
 For the cross-language audio capture demo, use the dedicated guide at `../audio-capture/README.md`.
 
