@@ -10,7 +10,10 @@ use actr_protocol::oci::HttpsStreamBatch;
 use actr_protocol::{ActorResult, ActrError, ActrId};
 use bytes::Bytes;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
-use tokio::sync::mpsc::{self, Receiver, Sender, error::TryRecvError};
+use tokio::sync::{
+    mpsc::{self, Receiver, Sender, error::TryRecvError},
+    oneshot,
+};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -21,6 +24,7 @@ use crate::workload::InvocationContext;
 use super::denied;
 
 pub(super) const STREAM_LIFETIME: Duration = Duration::from_secs(300);
+const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(15);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_STREAMS: usize = 8;
@@ -38,6 +42,7 @@ struct Stream {
     abort: CancellationToken,
     revocation: CancellationToken,
     deadline: Instant,
+    activation: Option<(Instant, oneshot::Sender<()>)>,
     chunks: Receiver<Bytes>,
     error: Arc<Mutex<Option<ActrError>>>,
     previous: Option<HttpsStreamBatch>,
@@ -55,7 +60,7 @@ impl HttpsStreams {
         &self,
         invocation: &InvocationContext,
         rule: HttpsPermission,
-        grant: &OciHttpsGrant,
+        headers: HeaderMap,
         permit: EgressPermit,
         body: Vec<u8>,
     ) -> ActorResult<String> {
@@ -66,16 +71,12 @@ impl HttpsStreams {
         if !body.is_empty() && matches!(rule.method.as_str(), "GET" | "HEAD") {
             return Err(denied("HTTPS request body violates its scope"));
         }
-        let deadline = permit.expires_at.min(Instant::now() + STREAM_LIFETIME);
-        if permit.revocation.is_cancelled() || Instant::now() >= deadline {
+        let now = Instant::now();
+        let deadline = permit.expires_at.min(now + STREAM_LIFETIME);
+        if permit.revocation.is_cancelled() || now >= deadline {
             return Err(denied("HTTPS stream grant is inactive"));
         }
-        if rule.bearer != grant.bearer_token_env.is_some() {
-            return Err(denied(
-                "HTTPS credential binding does not match the signed terminal",
-            ));
-        }
-        let headers = headers(grant)?;
+        let activation_deadline = deadline.min(now + ACTIVATION_TIMEOUT);
         let mut entries = self.entries.lock().unwrap();
         if entries.len() >= MAX_STREAMS {
             return Err(denied("HTTPS stream concurrency limit"));
@@ -83,6 +84,7 @@ impl HttpsStreams {
         let handle = uuid::Uuid::new_v4().to_string();
         let abort = CancellationToken::new();
         let revocation = permit.revocation;
+        let (start, activated) = oneshot::channel();
         let (sender, chunks) = mpsc::channel(4);
         let error = Arc::new(Mutex::new(None));
         entries.insert(
@@ -93,6 +95,7 @@ impl HttpsStreams {
                 abort: abort.clone(),
                 revocation: revocation.clone(),
                 deadline,
+                activation: Some((activation_deadline, start)),
                 chunks,
                 error: error.clone(),
                 previous: None,
@@ -102,19 +105,29 @@ impl HttpsStreams {
         let entries = Arc::downgrade(&self.entries);
         let worker_handle = handle.clone();
         tokio::spawn(async move {
-            let result = tokio::select! {
+            // The first valid read proves that the caller received the handle.
+            let activated = tokio::select! {
                 biased;
                 _ = abort.cancelled() => return,
-                _ = revocation.cancelled() => Err(denied("HTTPS stream grant was revoked")),
-                _ = timer::sleep_until(timer::ids::OCI_HTTPS_STREAM_LIFETIME, deadline) => Err(ActrError::TimedOut),
-                result = transfer(rule, body, headers, &sender) => result,
+                _ = revocation.cancelled() => false,
+                ready = activated => ready.is_ok(),
+                _ = timer::sleep_until(timer::ids::OCI_HTTPS_STREAM_ACTIVATION, activation_deadline) => false,
             };
-            *error.lock().unwrap() = result.err();
-            drop(sender);
-            tokio::select! {
-                _ = abort.cancelled() => return,
-                _ = revocation.cancelled() => {},
-                _ = timer::sleep_until(timer::ids::OCI_HTTPS_STREAM_LIFETIME, deadline) => {},
+            if activated {
+                let result = tokio::select! {
+                    biased;
+                    _ = abort.cancelled() => return,
+                    _ = revocation.cancelled() => Err(denied("HTTPS stream grant was revoked")),
+                    _ = timer::sleep_until(timer::ids::OCI_HTTPS_STREAM_LIFETIME, deadline) => Err(ActrError::TimedOut),
+                    result = transfer(rule, body, headers, &sender) => result,
+                };
+                *error.lock().unwrap() = result.err();
+                drop(sender);
+                tokio::select! {
+                    _ = abort.cancelled() => return,
+                    _ = revocation.cancelled() => {},
+                    _ = timer::sleep_until(timer::ids::OCI_HTTPS_STREAM_LIFETIME, deadline) => {},
+                }
             }
             if let Some(entries) = entries.upgrade() {
                 entries.lock().unwrap().remove(&worker_handle);
@@ -147,6 +160,16 @@ impl HttpsStreams {
         }
         if cursor != stream.next_cursor {
             return Err(denied("HTTPS stream cursor is invalid"));
+        }
+        if let Some((deadline, _)) = &stream.activation
+            && Instant::now() >= *deadline
+        {
+            return Err(denied("HTTPS stream activation expired"));
+        }
+        if let Some((_, start)) = stream.activation.take()
+            && start.send(()).is_err()
+        {
+            return Err(denied("HTTPS stream activation expired"));
         }
         let (data, finished) = match stream.chunks.try_recv() {
             Ok(data) => (data, false),
@@ -192,7 +215,12 @@ impl Stream {
     }
 }
 
-fn headers(grant: &OciHttpsGrant) -> ActorResult<HeaderMap> {
+pub(super) fn headers(rule: &HttpsPermission, grant: &OciHttpsGrant) -> ActorResult<HeaderMap> {
+    if rule.bearer != grant.bearer_token_env.is_some() {
+        return Err(denied(
+            "HTTPS credential binding does not match the signed terminal",
+        ));
+    }
     let mut headers = HeaderMap::new();
     headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -292,9 +320,8 @@ fn stream_error(dispatch: &OnceLock<String>, message: &str) -> ActrError {
 mod tests {
     use super::*;
 
-    #[test]
-    fn partial_data_is_replayed_and_only_the_owner_can_read_or_cancel() {
-        let mut invocation = InvocationContext {
+    fn invocation() -> InvocationContext {
+        InvocationContext {
             self_id: ActrId {
                 realm: "test@example.org".into(),
                 serial_number: 1,
@@ -304,7 +331,65 @@ mod tests {
                 serial_number: 2,
             }),
             request_id: "first".into(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn first_valid_read_starts_the_request_and_unread_handles_expire() {
+        let invocation = invocation();
+        let streams = HttpsStreams::default();
+        let open = || {
+            streams
+                .open(
+                    &invocation,
+                    HttpsPermission {
+                        // Fail immediately if the transfer begins, without contacting a server.
+                        url: "invalid URL".into(),
+                        method: "POST".into(),
+                        required: false,
+                        data_classes: vec!["public".into()],
+                        streaming: true,
+                        bearer: false,
+                    },
+                    HeaderMap::new(),
+                    EgressPermit {
+                        expires_at: Instant::now() + STREAM_LIFETIME,
+                        revocation: CancellationToken::new(),
+                        target: None,
+                    },
+                    Vec::new(),
+                )
+                .unwrap()
         };
+        let read = open();
+        let unread = open();
+
+        assert!(streams.read(&invocation, &unread, 1).is_err());
+        tokio::task::yield_now().await;
+        assert!(
+            streams.entries.lock().unwrap()[&unread]
+                .error
+                .lock()
+                .unwrap()
+                .is_none()
+        );
+        let first = streams.read(&invocation, &read, 0).unwrap();
+        assert!(first.data.is_empty() && !first.finished && first.next_cursor == 0);
+        tokio::task::yield_now().await;
+        assert!(matches!(
+            streams.read(&invocation, &read, 0),
+            Err(ActrError::PermissionDenied(message)) if message.contains("invalid signed HTTPS URL")
+        ));
+
+        tokio::time::advance(ACTIVATION_TIMEOUT + Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+        assert!(!streams.entries.lock().unwrap().contains_key(&unread));
+        assert!(streams.entries.lock().unwrap().contains_key(&read));
+    }
+
+    #[test]
+    fn partial_data_is_replayed_and_only_the_owner_can_read_or_cancel() {
+        let mut invocation = invocation();
         let streams = HttpsStreams::default();
         let (send, chunks) = mpsc::channel(2);
         let abort = CancellationToken::new();
@@ -316,6 +401,7 @@ mod tests {
                 abort: abort.clone(),
                 revocation: CancellationToken::new(),
                 deadline: Instant::now() + STREAM_LIFETIME,
+                activation: None,
                 chunks,
                 error: Arc::new(Mutex::new(None)),
                 previous: None,

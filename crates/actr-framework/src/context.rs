@@ -120,7 +120,10 @@ pub trait Context: Clone + MaybeSendSync + 'static {
         ))
     }
 
-    /// Open an SSE response through a signed HTTPS alias and return its Host handle.
+    /// Reserve an SSE response through a signed HTTPS alias and return its Host handle.
+    ///
+    /// The first valid read starts the upstream request. An unused handle expires
+    /// 15 seconds after it is issued, or sooner if the grant expires.
     async fn https_stream_open(&self, _alias: &str, _body: bytes::Bytes) -> ActorResult<String> {
         Err(ActrError::PermissionDenied(
             "scoped HTTPS streaming is unavailable".into(),

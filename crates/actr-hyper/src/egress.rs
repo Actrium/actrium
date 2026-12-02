@@ -237,6 +237,9 @@ impl EgressBroker {
             .https
             .get(alias)
             .ok_or_else(|| deny("HTTPS alias is outside the signed scope"))?;
+        if rule.bearer {
+            return Err(deny("HTTPS terminal requires authenticated streaming"));
+        }
         if body.len() > MAX_REQUEST
             || (!body.is_empty() && matches!(rule.method.as_str(), "GET" | "HEAD"))
         {
@@ -539,6 +542,57 @@ mod tests {
                 Err(deny("test policy denied inbound"))
             }
         }
+    }
+
+    #[tokio::test]
+    async fn bearer_terminal_cannot_use_unary_https() {
+        let contract = PackagePrivacyContract {
+            sha256: "cc".repeat(32),
+            egress: EgressPermissions {
+                https: BTreeMap::from([(
+                    "events".into(),
+                    HttpsPermission {
+                        url: "https://example.org/events".into(),
+                        method: "POST".into(),
+                        required: false,
+                        data_classes: vec!["public".into()],
+                        streaming: true,
+                        bearer: true,
+                    },
+                )]),
+                ..Default::default()
+            },
+            dependency_digests: BTreeMap::new(),
+        };
+        let broker = EgressBroker::new(
+            Arc::new(TestPolicy {
+                target: ActrId::default(),
+                revocation: CancellationToken::new(),
+                permit_ttl: Duration::from_secs(5),
+            }),
+            "bb".repeat(32),
+            contract,
+            None,
+        );
+        let invocation = InvocationContext {
+            self_id: ActrId::default(),
+            caller_id: None,
+            request_id: "approved".into(),
+        };
+        let result = broker
+            .https_request(
+                &invocation,
+                "events",
+                vec![42],
+                None,
+                Arc::new(OnceLock::new()),
+            )
+            .await;
+        assert!(matches!(
+            result,
+            Err(ActrError::PermissionDenied(message))
+                if message == "HTTPS terminal requires authenticated streaming"
+        ));
     }
 
     #[tokio::test]

@@ -158,10 +158,17 @@ timer_inventory! {
         success: "matching callback result", interrupt: "session failure or teardown",
         expiry: "fail the OCI IPC session", reset: "next delivery only", external: false
     },
+    OCI_HTTPS_STREAM_ACTIVATION => {
+        id: "oci.https.stream_activation", owner: "oci_https_stream", category: FailureDeadline,
+        duration: "minimum of ACTIVATION_TIMEOUT and the egress grant expiry",
+        arm: "reserve an OCI HTTPS stream handle", success: "first valid read of the handle",
+        interrupt: "handle closed, Actor exit or grant revocation",
+        expiry: "release the unused handle without sending the request", reset: "next stream only", external: false
+    },
     OCI_HTTPS_STREAM_LIFETIME => {
         id: "oci.https.stream_lifetime", owner: "oci_https_stream", category: FailureDeadline,
         duration: "minimum of STREAM_LIFETIME and the egress grant expiry",
-        arm: "open an OCI HTTPS stream", success: "caller closes the handle",
+        arm: "first valid read of an OCI HTTPS stream", success: "caller closes the handle",
         interrupt: "caller cancellation, Actor exit or grant revocation",
         expiry: "abort the response and remove the handle", reset: "next stream only", external: false
     },

@@ -27,7 +27,7 @@ use crate::request_scope::{CancelReason, RequestScope};
 use crate::workload::{InvocationContext, PackageHookEvent};
 
 use super::image::{self, ImageLease};
-use super::permissions::Permissions;
+use super::permissions::{Permissions, host_request_body_limit};
 use super::runtime::{self, Container, GuestFailure};
 use super::streams::{Outbound, StreamPermissions, Streams, Writer};
 
@@ -161,24 +161,9 @@ impl OciWorkload {
         );
         let stream_permissions = StreamPermissions::new(&config, &capabilities, policy.is_some())?;
         let privacy = package.privacy_contract()?;
-        if policy.is_none() {
-            if let Some(contract) = &privacy {
-                for (alias, terminal) in &contract.egress.https {
-                    if terminal.required {
-                        ensure!(
-                            config.https.iter().any(|grant| {
-                                grant.alias == *alias
-                                    && grant.url == terminal.url
-                                    && grant.method == terminal.method
-                                    && terminal
-                                        .data_classes
-                                        .iter()
-                                        .all(|class| grant.data_classes.contains(class))
-                            }),
-                            "required HTTPS terminal {alias} has no OCI deployment grant"
-                        );
-                    }
-                }
+        if let Some(contract) = &privacy {
+            Permissions::validate_required_https(&config, contract, policy.is_some())?;
+            if policy.is_none() {
                 for alias in contract.egress.actor.keys() {
                     ensure!(
                         config.actors.iter().any(|grant| grant.alias == *alias),
@@ -511,7 +496,7 @@ impl OciWorkload {
                                     session.send(frame.sequence, wire::Body::HostResult(result.into())).await?;
                                     continue;
                                 }
-                                if request.payload.len() > 64 * 1024 {
+                                if request.payload.len() > host_request_body_limit(operation) {
                                     let result = Err::<Vec<u8>, _>(ActrError::PermissionDenied("OCI host request body exceeds its limit".into()));
                                     session.send(frame.sequence, wire::Body::HostResult(result.into())).await?;
                                     continue;
