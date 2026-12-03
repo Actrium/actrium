@@ -24,7 +24,7 @@ use crate::{
     actor_package::inspect_actor_package_archive,
     oci::{OciArchive, OciLimits, VerifiedOciPackage, hash_and_copy, open_zip},
 };
-use crate::{PackError, oci::CONTAINER_PROFILE, util::sha256_hex};
+use crate::{PackError, PackageFileEntry, oci::CONTAINER_PROFILE, util::sha256_hex};
 
 /// `keys` must come from the accepted Publisher Profile for `reference.type`.
 pub fn verify_realm_archive(
@@ -199,23 +199,9 @@ pub fn check_realm_pair(
     let service_type = ActrType::from_string_repr(&service.actor_type())
         .map_err(|error| PackError::InvalidPackage(error.to_string()))?;
     let front_contract = check_front_service_dependency(front, &service_type)?;
-    let matches_export = match service.workload.profile.as_str() {
-        "actr.component/1" | CONTAINER_PROFILE => {
-            let export = if service.workload.profile == "actr.component/1" {
-                service.component_rpc_contract()?
-            } else {
-                service.rpc_contract()?
-            }
-            .ok_or_else(|| invalid("Service has no exported RPC Proto"))?;
-            service
-                .files
-                .iter()
-                .any(|file| file.path == export && file.sha256 == front_contract.sha256)
-        }
-        _ => service
-            .local_rpc_contracts()
-            .any(|file| file.sha256 == front_contract.sha256),
-    };
+    let matches_export = matches_rpc_export(service, front_contract, || {
+        invalid("Service has no exported RPC Proto")
+    })?;
     if !matches_export {
         return Err(invalid(&format!(
             "The RPC definitions in {} and {} do not match.",
@@ -224,6 +210,27 @@ pub fn check_realm_pair(
         )));
     }
     Ok(())
+}
+
+/// Match a signed dependency contract against the target's profile-specific export.
+fn matches_rpc_export(
+    target: &ActorPackageManifest,
+    contract: &PackageFileEntry,
+    missing_export: impl FnOnce() -> PackError,
+) -> Result<bool, PackError> {
+    let matches = match target.workload.profile.as_str() {
+        "actr.component/1" | CONTAINER_PROFILE => {
+            let export = target.rpc_contract()?.ok_or_else(missing_export)?;
+            target
+                .files
+                .iter()
+                .any(|file| file.path == export && file.sha256 == contract.sha256)
+        }
+        _ => target
+            .local_rpc_contracts()
+            .any(|file| file.sha256 == contract.sha256),
+    };
+    Ok(matches)
 }
 
 /// Check the verified Front against the exact Service type selected by its Realm.
