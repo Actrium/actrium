@@ -25,6 +25,7 @@ internal sealed class BrowserTab : IDisposable
     public CancellationTokenSource? RealmNavigation { get; set; }
     public ActrTabSession? ActrContent { get; set; }
     public long ActrGeneration { get; set; }
+    public bool RetriedActrRenderer { get; set; }
 
     public string Title { get; set; } = "New Tab";
 

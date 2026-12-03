@@ -30,6 +30,37 @@ var tests = new (string Name, Func<Task> Run)[]
         }
         throw new InvalidOperationException("The renderer frame size was accepted.");
     }),
+    ("restores mixed ACTR and web tabs without storing invite arguments", () =>
+    {
+        var root = Directory.CreateTempSubdirectory("actrium-session-mixed-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "session.json");
+            var store = new BrowserSessionStore(path);
+            const string clean = "actr://realm.example/echo";
+            var ids = Enumerable.Range(0, 3).Select(_ => Guid.NewGuid().ToString("D")).ToArray();
+            store.SaveTabs([
+                new BrowserSessionTabSnapshot("Web", "https://example.com/", ids[0]),
+                new BrowserSessionTabSnapshot("Realm", clean + "?args=ri_single_use_proof", ids[1]),
+                new BrowserSessionTabSnapshot("Other web", "https://example.org/", ids[2])
+            ], 1);
+            var restored = new BrowserSessionStore(path).Load()!;
+            AssertEqual(1, restored.ActiveTabIndex);
+            AssertTrue(ids.SequenceEqual(restored.Tabs.Select(tab => tab.Id)));
+            AssertEqual(clean, restored.Tabs[1].Address);
+            AssertFalse(File.ReadAllText(Path.ChangeExtension(path, "actr.json")).Contains("ri_single_use_proof"));
+            store.SaveTabs([new BrowserSessionTabSnapshot("Only ACTR", clean, ids[1])], 0);
+            AssertEqual(clean, new BrowserSessionStore(path).Load()!.Tabs.Single().Address);
+            store.SaveTabs([new BrowserSessionTabSnapshot("Web only", "https://example.net/")], 0);
+            AssertEqual("https://example.net/", new BrowserSessionStore(path).Load()!.Tabs.Single().Address);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            root.Delete(recursive: true);
+        }
+        return Task.CompletedTask;
+    }),
     ("normalizes bare host to https", () =>
     {
         AssertTrue(NavigationPolicy.TryNormalizeAddress("example.com", out var normalized));

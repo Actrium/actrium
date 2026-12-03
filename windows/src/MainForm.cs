@@ -2614,6 +2614,7 @@ internal sealed partial class MainForm : Form
         }
 
         tab.CancelRealmNavigation();
+        tab.RetriedActrRenderer = false;
         if (ActrAddressInput.IsActrInput(address))
         {
             toolbar.SetAddress(tab.Address, replaceInput: true);
@@ -2739,9 +2740,15 @@ internal sealed partial class MainForm : Form
     private bool TryNavigateTabAddress(BrowserTab tab, string address, out string? errorMessage)
     {
         tab.CancelRealmNavigation();
-        if (tab == activeTab && TryGetActrFile(address, out var package))
+        if (ActrAddressInput.IsActrInput(address))
         {
-            _ = VerifyLocalActrPackageAsync(package);
+            _ = DiscoverRealmAsync(tab, address);
+            errorMessage = null;
+            return true;
+        }
+        if (TryGetActrFile(address, out var package))
+        {
+            _ = VerifyLocalActrPackageAsync(package, tab);
             errorMessage = null;
             return true;
         }
@@ -3327,7 +3334,7 @@ internal sealed partial class MainForm : Form
                     tab.Address,
                     tab.Id.ToString("D")))
                 .ToList();
-            sessionStore.Save(sessionStore.CreateSnapshot(tabSnapshots, activeIndex));
+            sessionStore.SaveTabs(tabSnapshots, activeIndex);
         }
         catch (IOException)
         {

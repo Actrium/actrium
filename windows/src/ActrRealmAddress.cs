@@ -14,6 +14,18 @@ internal static class ActrAddressInput
         return span.StartsWith("actr://", StringComparison.OrdinalIgnoreCase)
             || span.StartsWith("ri_", StringComparison.Ordinal);
     }
+
+    public static bool TryGetRestoreAddress(string address, out string restored)
+    {
+        restored = "";
+        if (!Uri.TryCreate(address.Trim(), UriKind.Absolute, out var uri) || uri.UserInfo.Length != 0)
+            return false;
+        if (uri.Scheme == "actr" && uri.Host.Length != 0 && uri.Port == -1 && uri.AbsolutePath.Length > 1)
+            restored = uri.GetLeftPart(UriPartial.Path);
+        else if (uri.IsFile && string.Equals(Path.GetExtension(uri.LocalPath), ".actr", StringComparison.OrdinalIgnoreCase))
+            restored = uri.GetLeftPart(UriPartial.Path);
+        return restored.Length is > 0 and <= 8192;
+    }
 }
 
 #if ACTRIUM_CORE_BINDINGS
