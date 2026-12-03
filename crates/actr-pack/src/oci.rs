@@ -9,6 +9,9 @@ use crate::{ActorPackageManifest, PackError, egress};
 #[cfg(not(target_arch = "wasm32"))]
 mod archive;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod delta;
+
+#[cfg(not(target_arch = "wasm32"))]
 mod image;
 #[cfg(not(target_arch = "wasm32"))]
 mod layout;
@@ -18,8 +21,10 @@ pub use archive::{
     OciArchive, OciLimits, VerifiedOciPackage, pack_oci_package, read_file_manifest,
     read_open_file_manifest,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use archive::{hash_and_copy, open_zip};
 
-pub const OCI_PROFILE: &str = "actr.oci/1";
+pub const CONTAINER_PROFILE: &str = "actr.container/1";
 pub const OCI_HOST_PROFILE: &str = "actr.oci-host/1";
 pub const OCI_IPC_PROFILE: &str = "actr.oci-ipc/1";
 pub const OCI_AMD64_PLATFORM: &str = "linux/amd64";
@@ -43,20 +48,20 @@ pub struct OciWorkloadDescriptor {
 
 pub(crate) fn validate_oci_manifest(manifest: &ActorPackageManifest) -> Result<(), PackError> {
     let workload = &manifest.workload;
-    if workload.profile != OCI_PROFILE {
+    if workload.profile != CONTAINER_PROFILE {
         return require(
             workload.oci.is_none(),
-            "[workload.oci] requires the actr.oci/1 profile",
+            "[workload.oci] requires the actr.container/1 profile",
         );
     }
 
     let oci = workload
         .oci
         .as_ref()
-        .ok_or_else(|| invalid("actr.oci/1 requires [workload.oci]"))?;
+        .ok_or_else(|| invalid("actr.container/1 requires [workload.oci]"))?;
     require(
         manifest.host.profile == OCI_HOST_PROFILE && manifest.host.api == "1.0.0",
-        "actr.oci/1 requires actr.oci-host/1 API 1.0.0",
+        "actr.container/1 requires actr.oci-host/1 API 1.0.0",
     )?;
     require(
         workload.entry.strip_prefix("bin/").is_some_and(|name| {
@@ -95,7 +100,7 @@ pub(crate) fn validate_oci_manifest(manifest: &ActorPackageManifest) -> Result<(
     )?;
     require(
         manifest.host.optional_capabilities.is_empty(),
-        "actr.oci/1 supports required capabilities only",
+        "actr.container/1 supports required capabilities only",
     )?;
     let mut capabilities = BTreeSet::new();
     for capability in &manifest.host.required_capabilities {

@@ -41,6 +41,12 @@ protocol's JCS and detached Ed25519 implementation, derives every package key ID
 from its public key, and checks the result with the consumer's acceptance path.
 Both commands work offline outside a project.
 
+To publish an already signed package to an operator-managed Loran store, use
+`actr pkg publish --package service.actr --to https://packages.example`
+with a Loran Admin session token in `ACTR_ADMIN_TOKEN`.
+See the [package hosting guide](../loran-packages/README.md#publish-a-package)
+for server setup and the resulting download URL.
+
 The default sequence is `1`, valid for 30 days. For an update with the same
 Profile signing key, increase `--sequence` and renew before expiry; change the
 validity with `--valid-for-days`. The command constructs a Profile with one
@@ -352,3 +358,16 @@ Commands that touch `actr.toml` use `--config` / `-c`.
 - `src/cli.rs` — top-level `Cli` struct and dispatcher.
 - `src/core/container.rs` — `Command` trait and `ServiceContainer`.
 - `src/commands/` — one file per subcommand.
+
+### Build a signed workload package
+
+`actr build` and `actr pkg sign` produce the signed `actr-package/2` manifest
+and payload inventory. Use `wasm32-wasip2` for Components and
+`wasm32-unknown-unknown` for browser workloads. Native targets use
+`actr.native/1`. Both commands use the explicit `--target` override, then
+`[binary].target`, then `[build].target`, then the local Rust host target.
+When a Component exports multiple Proto files, set `[binary].rpc_contract`
+to the filename of the exported Proto that the Component publishes.
+
+Rebuild source projects that still produce an unversioned
+package before loading or distributing their archives.

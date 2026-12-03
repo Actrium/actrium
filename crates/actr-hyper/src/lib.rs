@@ -164,7 +164,10 @@ pub mod dispatch;
 #[cfg(not(target_arch = "wasm32"))]
 mod package_runtime;
 #[cfg(not(target_arch = "wasm32"))]
-pub use package_runtime::{read_v2_lock as verified_package_lock, validate_realm_front_dependency};
+pub use package_runtime::{
+    read_v2_lock as verified_package_lock, read_v2_lock_with as verified_package_lock_with,
+    validate_realm_front_dependency,
+};
 #[cfg(not(target_arch = "wasm32"))]
 mod service_spec;
 
@@ -190,8 +193,7 @@ pub(crate) mod resource;
 // ═══════════════════════════════════════════════════════════════════════════════
 
 pub use actr_pack::{
-    PackageManifest, RuntimePackageManifest, ValidatedActorIdentity, VerifiedPackage,
-    VerifiedRuntimePackage,
+    RuntimePackageManifest, ValidatedActorIdentity, VerifiedPackage, VerifiedRuntimePackage,
 };
 pub use config::{HyperConfig, WasiDataDir};
 pub use error::HyperError;
@@ -311,7 +313,7 @@ pub mod prelude {
     #[cfg(not(target_arch = "wasm32"))]
     pub use crate::{Attached, Hyper, Init, Node, Registered, storage::ActorStore};
     pub use crate::{HyperConfig, HyperError};
-    pub use actr_pack::{PackageManifest, VerifiedPackage};
+    pub use actr_pack::{ActorPackageManifest, VerifiedRuntimePackage};
 
     // ── Core structures (native-only) ───────────────────────────────────────
     #[cfg(not(target_arch = "wasm32"))]
@@ -482,7 +484,6 @@ struct Attachment {
     /// registration inputs.
     verified: Option<VerifiedRuntimePackage>,
     v2_service_spec: Option<ServiceSpec>,
-    package_bytes: bytes::Bytes,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -976,11 +977,7 @@ impl Node<Init> {
         events: Option<FrontEventRouter>,
     ) -> HyperResult<Node<Attached>> {
         let front_identity = verify_package_for_hyper(&self.hyper, front.bytes()).await?;
-        let RuntimePackageManifest::V2(front_manifest) = &front_identity.manifest else {
-            return Err(HyperError::InvalidManifest(
-                "Realm Front must use actr-package/2".into(),
-            ));
-        };
+        let RuntimePackageManifest::V2(front_manifest) = &front_identity.manifest;
         validate_realm_front_dependency(
             front.bytes(),
             front_manifest,
@@ -993,7 +990,6 @@ impl Node<Init> {
             .await?;
         let attachment = attached.attachment.as_mut().expect("attached Front");
         attachment.verified = Some(front_identity);
-        attachment.package_bytes = front.bytes.clone();
         Ok(attached)
     }
 
@@ -1100,8 +1096,7 @@ impl Node<Init> {
             runtime_config.wasi_data_access,
         );
         let loaded = load_workload_package_inner(&self.hyper, package, wasi_data_dir).await?;
-        self.finish_package_attach(loaded, package.bytes.clone())
-            .await
+        self.finish_package_attach(loaded).await
     }
 
     /// Verify a local OCI package and attach it to this Node.
@@ -1143,8 +1138,7 @@ impl Node<Init> {
         ))]
         {
             let loaded = load_oci_workload(&self.hyper, config, verified.package).await?;
-            self.finish_package_attach(loaded, bytes::Bytes::new())
-                .await
+            self.finish_package_attach(loaded).await
         }
         #[cfg(not(all(
             feature = "oci-engine",
@@ -1178,11 +1172,7 @@ impl Node<Init> {
             .ok_or_else(|| HyperError::Config("OCI requires [hyper.oci] host configuration".into()))
     }
 
-    async fn finish_package_attach(
-        self,
-        loaded: LoadedWorkload,
-        package_bytes: bytes::Bytes,
-    ) -> HyperResult<Node<Attached>> {
+    async fn finish_package_attach(self, loaded: LoadedWorkload) -> HyperResult<Node<Attached>> {
         let mut runtime_config = self
             .pending_runtime_config
             .expect("Node<Init> without pending runtime config");
@@ -1190,11 +1180,9 @@ impl Node<Init> {
         #[cfg(feature = "test-utils")]
         let test_faults = self.pending_test_faults;
         let hyper_inner = self.hyper;
-        if matches!(&loaded.verified.manifest, RuntimePackageManifest::V2(_)) {
-            let actor_type = loaded.verified.manifest.actor_type();
-            runtime_config.package.name.clone_from(&actor_type.name);
-            runtime_config.package.actr_type = actor_type;
-        }
+        let actor_type = loaded.verified.manifest.actor_type();
+        runtime_config.package.name.clone_from(&actor_type.name);
+        runtime_config.package.actr_type = actor_type;
         let mailbox_backpressure_threshold =
             hyper_inner.config.resolved_mailbox_backpressure_threshold();
         let credential_expiry_warning = hyper_inner.config.credential_expiry_warning;
@@ -1229,7 +1217,6 @@ impl Node<Init> {
                 node: node_inner,
                 verified: Some(loaded.verified),
                 v2_service_spec: loaded.v2_service_spec,
-                package_bytes,
             }),
             pending_runtime_config: None,
             pending_linked_manifest: None,
@@ -1298,7 +1285,6 @@ impl Node<Init> {
                 node: node_inner,
                 verified: None,
                 v2_service_spec: None,
-                package_bytes: bytes::Bytes::new(),
             }),
             pending_runtime_config: None,
             pending_linked_manifest: None,
@@ -1675,20 +1661,7 @@ impl Node<Attached> {
             .attachment
             .as_ref()
             .expect("Node<Attached> without attachment");
-        match attachment
-            .verified
-            .as_ref()
-            .map(|package| &package.manifest)
-        {
-            Some(RuntimePackageManifest::V2(_)) => Ok(attachment.v2_service_spec.clone()),
-            Some(RuntimePackageManifest::Legacy(manifest)) => {
-                crate::service_spec::calculate_service_spec_from_package(
-                    &attachment.package_bytes,
-                    manifest,
-                )
-            }
-            None => Ok(None),
-        }
+        Ok(attachment.v2_service_spec.clone())
     }
 
     fn registration_context(
@@ -1762,8 +1735,10 @@ impl Node<Attached> {
         issuer_endpoint: &str,
         service_spec: Option<ServiceSpec>,
     ) -> HyperResult<Node<Registered>> {
-        if let Some(verified) = self.attachment.as_ref().and_then(|a| a.verified.as_ref())
-            && matches!(&verified.manifest, RuntimePackageManifest::V2(_))
+        if self
+            .attachment
+            .as_ref()
+            .is_some_and(|attachment| attachment.verified.is_some())
             && service_spec != self.derived_service_spec()?
         {
             return Err(HyperError::InvalidManifest(
@@ -2218,112 +2193,82 @@ pub(crate) async fn load_workload_package_inner(
     let bytes = package.bytes();
     let verified = verify_package_for_hyper(inner, bytes).await?;
     let max_bytes = inner.config.resolved_wasm_limits().max_component_bytes;
-    let (binary_kind, workload, packaged_lock, v2_service_spec) = match &verified.manifest {
-        RuntimePackageManifest::Legacy(manifest) => {
-            let binary_kind = detect_binary_kind(manifest)?;
-            let packaged_lock = if let Some(lock_file) = &manifest.lock_file {
-                actr_pack::read_lock_file_bounded(bytes, &lock_file.path, max_bytes)
-                    .map_err(|e| HyperError::InvalidManifest(e.to_string()))?
-                    .map(|bytes| package_runtime::parse_lock(&bytes))
-                    .transpose()?
-            } else {
-                None
-            };
-            let workload = match binary_kind {
-                BinaryKind::Wasm => {
-                    if configured_wasi_data.is_some() {
-                        tracing::warn!(
-                            actor_type = %manifest.actr_type_str(),
-                            "configured WASI data directory is not mounted at /data for a legacy package; repack and re-sign it as actr-package/2 with wasi.data.read-only or wasi.data.read-write"
-                        );
-                    }
-                    load_wasm_workload_inner(inner, bytes, manifest).await?
-                }
-                BinaryKind::DynClib => load_dynclib_workload_inner(inner, bytes, manifest)?,
-                BinaryKind::Oci => {
-                    return Err(HyperError::InvalidManifest(
-                        "OCI requires a v2 file-backed package".into(),
-                    ));
-                }
-            };
-            (binary_kind, workload, packaged_lock, None)
+    let RuntimePackageManifest::V2(manifest) = &verified.manifest;
+    let (binary_kind, workload, packaged_lock, v2_service_spec) = {
+        let privacy_contract = manifest
+            .read_privacy_contract(bytes, max_bytes)
+            .map_err(|error| HyperError::InvalidManifest(error.to_string()))?;
+        let inbound = manifest
+            .host
+            .required_capabilities
+            .iter()
+            .any(|capability| capability == "actor.receive");
+        let scoped_egress = privacy_contract
+            .as_ref()
+            .filter(|contract| {
+                (inbound || !contract.egress.is_empty()) && inner.config.has_egress_policy()
+            })
+            .map(|contract| &contract.egress);
+        if privacy_contract
+            .as_ref()
+            .is_some_and(|contract| !contract.egress.is_empty())
+            && scoped_egress.is_none()
+        {
+            return Err(HyperError::Config(
+                "scoped egress requires a trusted Host policy".into(),
+            ));
         }
-        RuntimePackageManifest::V2(manifest) => {
-            let privacy_contract = manifest
-                .read_privacy_contract(bytes, max_bytes)
-                .map_err(|error| HyperError::InvalidManifest(error.to_string()))?;
-            let inbound = manifest
-                .host
-                .required_capabilities
-                .iter()
-                .any(|capability| capability == "actor.receive");
-            let scoped_egress = privacy_contract
-                .as_ref()
-                .filter(|contract| {
-                    (inbound || !contract.egress.is_empty()) && inner.config.has_egress_policy()
-                })
-                .map(|contract| &contract.egress);
-            if privacy_contract
-                .as_ref()
-                .is_some_and(|contract| !contract.egress.is_empty())
-                && scoped_egress.is_none()
-            {
-                return Err(HyperError::Config(
-                    "scoped egress requires a trusted Host policy".into(),
-                ));
-            }
-            let native = manifest.workload.profile == "actr.native/1";
-            let grants = if native {
-                package_runtime::validate_native_host(manifest)?;
-                None
-            } else {
-                package_runtime::resolve_component_host_grants(
-                    manifest,
-                    configured_wasi_data,
-                    scoped_egress,
-                )?
-            };
-            let packaged_lock = package_runtime::read_v2_lock(bytes, manifest, max_bytes)?;
-            let service_spec = service_spec::calculate_v2_service_spec(bytes, manifest, max_bytes)?;
-            let binary = manifest
-                .read_declared_file(bytes, &manifest.workload.entry, max_bytes)
-                .map_err(|e| HyperError::InvalidManifest(e.to_string()))?;
-            let actor_type = manifest.actor_type();
-            let (binary_kind, workload) = if native {
-                (
-                    BinaryKind::DynClib,
-                    load_v2_dynclib(inner, &binary, actor_type)?,
+        let native = manifest.workload.profile == "actr.native/1";
+        let grants = if native {
+            package_runtime::validate_native_host(manifest)?;
+            None
+        } else {
+            package_runtime::resolve_component_host_grants(
+                manifest,
+                configured_wasi_data,
+                scoped_egress,
+            )?
+        };
+        let packaged_lock = package_runtime::read_v2_lock(bytes, manifest, max_bytes)?;
+        let service_spec = service_spec::calculate_v2_service_spec(bytes, manifest, max_bytes)?;
+        let binary = manifest
+            .read_declared_file(bytes, &manifest.workload.entry, max_bytes)
+            .map_err(|e| HyperError::InvalidManifest(e.to_string()))?;
+        let actor_type = manifest.actor_type();
+        let (binary_kind, workload) = if native {
+            (
+                BinaryKind::DynClib,
+                load_v2_dynclib(inner, &binary, actor_type)?,
+            )
+        } else {
+            #[cfg(feature = "wasm-engine")]
+            let egress = privacy_contract
+                .filter(|contract| inbound || !contract.egress.is_empty())
+                .zip(inner.config.egress_policy.clone())
+                .map(|(contract, policy)| {
+                    use sha2::{Digest, Sha256};
+                    Arc::new(egress::EgressBroker::new(
+                        policy,
+                        hex::encode(Sha256::digest(bytes)),
+                        contract,
+                        packaged_lock.as_ref(),
+                    ))
+                });
+            (
+                BinaryKind::Wasm,
+                instantiate_wasm_component(
+                    inner,
+                    binary,
+                    &manifest.workload.entry,
+                    actor_type,
+                    grants,
+                    #[cfg(feature = "wasm-engine")]
+                    egress,
                 )
-            } else {
-                #[cfg(feature = "wasm-engine")]
-                let egress = privacy_contract
-                    .filter(|contract| inbound || !contract.egress.is_empty())
-                    .zip(inner.config.egress_policy.clone())
-                    .map(|(contract, policy)| {
-                        use sha2::{Digest, Sha256};
-                        Arc::new(egress::EgressBroker::new(
-                            policy,
-                            hex::encode(Sha256::digest(bytes)),
-                            contract,
-                            packaged_lock.as_ref(),
-                        ))
-                    });
-                (
-                    BinaryKind::Wasm,
-                    instantiate_wasm_component(
-                        inner,
-                        binary,
-                        &manifest.workload.entry,
-                        actor_type,
-                        grants,
-                        #[cfg(feature = "wasm-engine")]
-                        egress,
-                    )
-                    .await?,
-                )
-            };
-            (binary_kind, workload, packaged_lock, service_spec)
-        }
+                .await?,
+            )
+        };
+        (binary_kind, workload, packaged_lock, service_spec)
     };
     Ok(LoadedWorkload {
         verified,
@@ -2380,50 +2325,6 @@ fn instantiate_dynclib_workload(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn load_wasm_workload_inner(
-    inner: &HyperInner,
-    bytes: &[u8],
-    manifest: &PackageManifest,
-) -> HyperResult<crate::workload::Workload> {
-    // Refuse legacy core-module packages before attempting to compile
-    // them — `Component::from_binary` already rejects them downstream
-    // with an opaque "unknown binary format" error, so catching the
-    // case here produces a migration-pointing message instead.
-    if matches!(
-        manifest.binary.resolved_kind(),
-        actr_pack::BinaryKind::CoreModule
-    ) {
-        return Err(HyperError::InvalidManifest(format!(
-            "package `{}` uses the legacy core wasm module format, which was retired in Phase 1. \
-                 Rebuild with actr 0.2+ (`actr build`, target wasm32-wasip2 + wasm-component-ld 0.5.22+) \
-                 to produce a Component Model binary, and set `binary.kind = \"component\"` in manifest.toml.",
-            manifest.actr_type_str()
-        )));
-    }
-
-    let wasm_bytes = actr_pack::load_binary_bounded(
-        bytes,
-        inner.config.resolved_wasm_limits().max_component_bytes,
-    )
-    .map_err(|e| {
-        HyperError::Runtime(format!(
-            "failed to extract package binary `{}` for target `{}`: {e}",
-            manifest.binary.path, manifest.binary.target
-        ))
-    })?;
-    instantiate_wasm_component(
-        inner,
-        wasm_bytes,
-        &manifest.binary.target,
-        manifest.actr_type_str(),
-        None,
-        #[cfg(feature = "wasm-engine")]
-        None,
-    )
-    .await
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 async fn instantiate_wasm_component(
     inner: &HyperInner,
     wasm_bytes: Vec<u8>,
@@ -2476,33 +2377,6 @@ async fn instantiate_wasm_component(
         let _ = (inner, wasm_bytes, entry, actr_type, wasi_data);
         Err(HyperError::Runtime(
             "package target requires the `wasm-engine` feature, but it is not enabled".to_string(),
-        ))
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn load_dynclib_workload_inner(
-    _inner: &HyperInner,
-    bytes: &[u8],
-    manifest: &PackageManifest,
-) -> HyperResult<crate::workload::Workload> {
-    #[cfg(feature = "dynclib-engine")]
-    {
-        let cache_path = ensure_dynclib_cache_path(&_inner.config.data_dir, bytes, manifest)?;
-        let host = load_dynclib_host_with_rebuild(&cache_path, bytes, manifest)?;
-        instantiate_dynclib_workload(
-            host,
-            manifest.actr_type_str(),
-            format_args!("dynclib package target `{}`", manifest.binary.target),
-        )
-    }
-
-    #[cfg(not(feature = "dynclib-engine"))]
-    {
-        let _ = (bytes, manifest);
-        Err(HyperError::Runtime(
-            "package target requires the `dynclib-engine` feature, but it is not enabled"
-                .to_string(),
         ))
     }
 }
@@ -2701,10 +2575,6 @@ fn build_package_register_request(
         ws_address: None,
         manifest_raw: Some(verified.manifest_raw.clone().into()),
         publisher_signature: Some(verified.sig_raw.clone().into()),
-        target: match &verified.manifest {
-            RuntimePackageManifest::V2(_) => None,
-            RuntimePackageManifest::Legacy(manifest) => Some(manifest.binary.target.clone()),
-        },
         auth_mode: Some(RegisterAuthMode::Package as i32),
         signing_public_key: Some(verified.signing_public_key.to_vec().into()),
         ..Default::default()
@@ -2742,58 +2612,6 @@ fn build_linked_register_request(
 // ─── Helper functions (native-only) ──────────────────────────────────────────
 
 #[cfg(not(target_arch = "wasm32"))]
-#[cfg(not(target_arch = "wasm32"))]
-fn detect_binary_kind(manifest: &PackageManifest) -> HyperResult<BinaryKind> {
-    if manifest.binary.is_wasm_target() {
-        return Ok(BinaryKind::Wasm);
-    }
-
-    if is_compatible_native_target(&manifest.binary.target) {
-        return Ok(BinaryKind::DynClib);
-    }
-
-    Err(HyperError::InvalidManifest(format!(
-        "unsupported binary target `{}` for host `{}-{}`; expected `wasm32-*` or a native target matching this host",
-        manifest.binary.target,
-        std::env::consts::ARCH,
-        std::env::consts::OS,
-    )))
-}
-
-/// Check that `target` is a valid Rust target triple compatible with the current host.
-///
-/// A target triple has at least 3 segments (arch-vendor-os or arch-vendor-os-env).
-/// We verify that the arch and OS components match the running host to reject
-/// cross-platform cdylib packages early, rather than failing at `dlopen` time.
-#[cfg(not(target_arch = "wasm32"))]
-fn is_compatible_native_target(target: &str) -> bool {
-    let segments: Vec<&str> = target.split('-').filter(|s| !s.is_empty()).collect();
-    if segments.len() < 3 {
-        return false;
-    }
-
-    let target_arch = segments[0];
-    // OS is typically the third segment (arch-vendor-os[-env]).
-    let target_os = segments[2];
-
-    // Normalize arch names: Rust target triples use different names than std::env::consts::ARCH.
-    let arch_matches = match (target_arch, std::env::consts::ARCH) {
-        (a, b) if a == b => true,
-        ("x86_64", "x86_64") => true,
-        ("aarch64", "aarch64") => true,
-        _ => false,
-    };
-
-    // Normalize OS names: Rust target triples use e.g. "darwin" while consts::OS is "macos".
-    let os_matches = match (target_os, std::env::consts::OS) {
-        (a, b) if a == b => true,
-        ("darwin", "macos") | ("macos", "darwin") => true,
-        _ => false,
-    };
-
-    arch_matches && os_matches
-}
-
 #[cfg(all(
     not(target_arch = "wasm32"),
     feature = "dynclib-engine",
@@ -2839,31 +2657,12 @@ fn dynclib_cache_dir(data_dir: &Path) -> PathBuf {
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "dynclib-engine"))]
-fn dynclib_cache_path(data_dir: &Path, binary_hash: &[u8; 32]) -> PathBuf {
-    dynclib_cache_dir(data_dir).join(format!(
-        "{}{}",
-        hex::encode(binary_hash),
-        dynclib_tempfile_suffix()
-    ))
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "dynclib-engine"))]
 fn v2_dynclib_cache_path(data_dir: &Path, binary_hash: &[u8; 32]) -> PathBuf {
     dynclib_cache_dir(data_dir).join("v2").join(format!(
         "{}{}",
         hex::encode(binary_hash),
         dynclib_tempfile_suffix()
     ))
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "dynclib-engine"))]
-fn extract_dynclib_binary(bytes: &[u8], manifest: &PackageManifest) -> HyperResult<Vec<u8>> {
-    actr_pack::load_binary(bytes).map_err(|e| {
-        HyperError::Runtime(format!(
-            "failed to extract package binary `{}` for target `{}`: {e}",
-            manifest.binary.path, manifest.binary.target
-        ))
-    })
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "dynclib-engine"))]
@@ -2904,19 +2703,6 @@ fn stage_dynclib_cache_file(
         ))
     })?;
     Ok(temp_file)
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "dynclib-engine"))]
-fn write_dynclib_cache_file(cache_path: &Path, binary_bytes: &[u8]) -> HyperResult<()> {
-    match stage_dynclib_cache_file(cache_path, binary_bytes)?.persist_noclobber(cache_path) {
-        Ok(_) => Ok(()),
-        Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(err) => Err(HyperError::Runtime(format!(
-            "failed to persist dynclib cache file `{}`: {}",
-            cache_path.display(),
-            err.error
-        ))),
-    }
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "dynclib-engine"))]
@@ -2974,74 +2760,6 @@ fn ensure_v2_dynclib_cache_file(path: &Path, binary: &[u8]) -> HyperResult<()> {
     Err(HyperError::Runtime(
         "native cache does not match the verified package".into(),
     ))
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "dynclib-engine"))]
-fn ensure_dynclib_cache_path(
-    data_dir: &Path,
-    bytes: &[u8],
-    manifest: &PackageManifest,
-) -> HyperResult<PathBuf> {
-    let binary_hash = manifest
-        .binary
-        .hash_bytes()
-        .map_err(|e| HyperError::InvalidManifest(e.to_string()))?;
-    let cache_path = dynclib_cache_path(data_dir, &binary_hash);
-    if cache_path.exists() {
-        return Ok(cache_path);
-    }
-
-    let binary_bytes = extract_dynclib_binary(bytes, manifest)?;
-    write_dynclib_cache_file(&cache_path, &binary_bytes)?;
-    Ok(cache_path)
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "dynclib-engine"))]
-fn rebuild_dynclib_cache_file(
-    cache_path: &Path,
-    bytes: &[u8],
-    manifest: &PackageManifest,
-) -> HyperResult<()> {
-    match std::fs::remove_file(cache_path) {
-        Ok(()) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => {
-            return Err(HyperError::Runtime(format!(
-                "failed to remove corrupt dynclib cache file `{}`: {err}",
-                cache_path.display()
-            )));
-        }
-    }
-
-    let binary_bytes = extract_dynclib_binary(bytes, manifest)?;
-    write_dynclib_cache_file(cache_path, &binary_bytes)
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "dynclib-engine"))]
-fn load_dynclib_host_with_rebuild(
-    cache_path: &Path,
-    bytes: &[u8],
-    manifest: &PackageManifest,
-) -> HyperResult<crate::dynclib::DynclibHost> {
-    match crate::dynclib::DynclibHost::load(cache_path) {
-        Ok(host) => Ok(host),
-        Err(first_err) => {
-            warn!(
-                path = %cache_path.display(),
-                target = %manifest.binary.target,
-                error = %first_err,
-                "cached dynclib load failed, rebuilding cache once"
-            );
-            rebuild_dynclib_cache_file(cache_path, bytes, manifest)?;
-            crate::dynclib::DynclibHost::load(cache_path).map_err(|second_err| {
-                HyperError::Runtime(format!(
-                    "failed to load dynclib package target `{}` from cache `{}` after rebuild; first load error: {first_err}; second load error: {second_err}",
-                    manifest.binary.target,
-                    cache_path.display()
-                ))
-            })
-        }
-    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

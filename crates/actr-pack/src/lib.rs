@@ -26,8 +26,10 @@ pub mod egress;
 pub mod error;
 pub mod identity;
 pub mod load;
+#[cfg(any(test, feature = "legacy-test-fixtures"))]
 pub mod manifest;
 pub mod oci;
+#[cfg(any(test, feature = "legacy-test-fixtures"))]
 pub mod pack;
 pub mod realm;
 pub mod registration;
@@ -41,29 +43,34 @@ mod profiles;
 
 pub use actor_package::{
     ACTOR_PACKAGE_FORMAT_V2, ActorDependency, ActorDescriptor, ActorPackOptions,
-    ActorPackageManifest, ActriumExtension, HostRequirements, InspectedActorPackage,
-    KEEL_GUEST_PROFILE_V1, KeelGuestDescriptor, PackageExtensions, PackageFileEntry,
-    SignatureDescriptor, WorkloadDescriptor, inspect_actor_package, inspect_actor_package_bounded,
-    pack_actor_package, read_actor_package_file, read_actor_workload, verify_actor_package,
+    ActorPackageManifest, ActriumExtension, BROWSER_PROFILE_V1, HostRequirements,
+    InspectedActorPackage, KEEL_GUEST_PROFILE_V1, KeelGuestDescriptor, PackageExtensions,
+    PackageFileEntry, SignatureDescriptor, WorkloadDescriptor, inspect_actor_package,
+    inspect_actor_package_bounded, pack_actor_package, read_actor_package_file,
+    read_actor_workload, verify_actor_package,
 };
 pub use error::PackError;
 pub use identity::{StorageNamespaceId, ValidatedActorIdentity};
+#[cfg(any(test, feature = "legacy-test-fixtures"))]
 pub use load::{
     load_binary, load_binary_bounded, read_glue_js, read_glue_js_bounded, read_lock_file,
-    read_lock_file_bounded, read_manifest, read_manifest_raw, read_proto_files,
-    read_proto_files_bounded, read_signature,
+    read_lock_file_bounded, read_manifest, read_proto_files, read_proto_files_bounded,
 };
+pub use load::{read_manifest_raw, read_signature};
+#[cfg(any(test, feature = "legacy-test-fixtures"))]
 pub use manifest::{
     BinaryEntry, BinaryKind, LockFileEntry, ManifestMetadata, PackageManifest, ProtoFileEntry,
     ResourceEntry,
 };
+#[cfg(any(test, feature = "legacy-test-fixtures"))]
 pub use pack::{PackOptions, pack};
 pub use registration::{MAX_REGISTRATION_MANIFEST_BYTES, RegistrationManifest};
-pub use verify::{
-    DEFAULT_MAX_VERIFIED_ENTRIES, DEFAULT_MAX_VERIFIED_ENTRY_BYTES, PackageVerificationLimits,
-    VerifiedPackage, verify, verify_bounded, verify_with_limits,
-};
+pub use verify::{DEFAULT_MAX_VERIFIED_ENTRIES, DEFAULT_MAX_VERIFIED_ENTRY_BYTES, VerifiedPackage};
+#[cfg(any(test, feature = "legacy-test-fixtures"))]
+pub use verify::{PackageVerificationLimits, verify, verify_bounded, verify_with_limits};
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use actor_package::{read_actor_package_file_manifest, verify_actor_package_file};
 pub use runtime::{
     RuntimePackageManifest, VerifiedRuntimePackage, read_runtime_manifest,
     verify_runtime_package_bounded,

@@ -89,6 +89,9 @@ pub struct RawBinaryConfig {
 
     #[serde(default)]
     pub target: Option<String>,
+
+    #[serde(default)]
+    pub rpc_contract: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

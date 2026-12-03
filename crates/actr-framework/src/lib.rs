@@ -144,7 +144,9 @@ pub mod web;
 pub mod test_support;
 
 // Public re-exports
-pub use context::{Context, LogLevel, MaybeSendBoxFuture, MaybeSendSync, MediaSample, MediaType};
+pub use context::{
+    Context, HttpsStreamBatch, LogLevel, MaybeSendBoxFuture, MaybeSendSync, MediaSample, MediaType,
+};
 pub use dest::Dest;
 pub use dispatcher::MessageDispatcher;
 pub use reply::{Deliver, Reply, ReplyDeadline, ReplyDispatchGuard, ReplyOutcome};

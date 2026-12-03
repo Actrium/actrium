@@ -66,15 +66,15 @@ impl LoranHarness {
     }
 
     async fn start_with_login_limits(token_ttl: u64, limits: Option<&str>) -> Self {
-        Self::start_with_options(token_ttl, limits, false, false).await
+        Self::start_with_options(token_ttl, limits, false, false, false).await
     }
 
     async fn start_with_relay(token_ttl: u64) -> Self {
-        Self::start_with_options(token_ttl, None, true, false).await
+        Self::start_with_options(token_ttl, None, true, false, false).await
     }
 
     async fn start_tls(token_ttl: u64) -> Self {
-        Self::start_with_options(token_ttl, None, false, true).await
+        Self::start_with_options(token_ttl, None, false, true, false).await
     }
 
     async fn start_with_options(
@@ -82,6 +82,7 @@ impl LoranHarness {
         limits: Option<&str>,
         relay: bool,
         tls: bool,
+        packages: bool,
     ) -> Self {
         let tmp = tempfile::tempdir().expect("temp dir");
         let port = choose_port();
@@ -120,6 +121,18 @@ impl LoranHarness {
                 .open(&config_path)
                 .unwrap();
             writeln!(file, "\n[control.admin_ui.login_limits]\n{limits}").unwrap();
+        }
+        if packages {
+            let mut file = fs::OpenOptions::new()
+                .append(true)
+                .open(&config_path)
+                .unwrap();
+            writeln!(
+                file,
+                "\n[services.packages]\nstore = {:?}",
+                tmp.path().join("packages")
+            )
+            .unwrap();
         }
         let log_path = tmp.path().join("loran_fullstack.log");
         let data_dir = tmp.path().join("data");
@@ -165,6 +178,362 @@ impl LoranHarness {
     fn shutdown(self) {
         graceful_shutdown(self.child);
     }
+}
+
+#[tokio::test]
+async fn admin_http_upload_serves_only_verified_packages_and_reuses_segments() {
+    use actr_pack::{
+        ActorPackOptions, ActorPackageManifest,
+        oci::delta::{Index, Store},
+        pack_actor_package,
+    };
+    use ed25519_dalek::SigningKey;
+    use reqwest::StatusCode;
+
+    let harness =
+        LoranHarness::start_with_options(DEFAULT_TOKEN_TTL, None, false, false, true).await;
+    let base = harness.base_url();
+    let uploads = format!("{base}/admin/api/packages");
+    let client = test_http_client();
+    let key = SigningKey::from_bytes(&[17; 32]);
+    let public_key = hex::encode(key.verifying_key().to_bytes());
+    let archive = |version: &str| {
+        let mut manifest = ActorPackageManifest::from_toml(include_str!(
+            "../../actr-pack/tests/fixtures/registration-v2.toml"
+        ))
+        .unwrap();
+        manifest.actor.version = version.into();
+        manifest.workload.profile = "actr.native/1".into();
+        manifest.workload.entry = "bin/sample.so".into();
+        manifest.files[0].path = manifest.workload.entry.clone();
+        manifest.files[0].media_type = "application/octet-stream".into();
+        pack_actor_package(&ActorPackOptions {
+            manifest,
+            signing_key: key.clone(),
+            payloads: [("bin/sample.so".to_owned(), b"native payload".to_vec())].into(),
+        })
+        .unwrap()
+    };
+
+    let response = client
+        .post(&uploads)
+        .body(archive("1.0.0"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let login: Value = client
+        .post(format!("{base}/admin/api/auth/login"))
+        .json(&json!({"password": "testpassword123"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = login["token"].as_str().unwrap();
+    let raw = archive("1.0.0");
+    let receipt: Value = client
+        .post(&uploads)
+        .bearer_auth(token)
+        .header("content-type", "application/octet-stream")
+        .header("x-actr-publisher-key", &public_key)
+        .body(raw.clone())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let href = receipt["href"].as_str().unwrap();
+    let downloaded = client
+        .get(href)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(downloaded.as_ref(), raw.as_slice());
+
+    let next = archive("1.0.1");
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(&next).unwrap();
+    let index = Index::from_package(&mut file).unwrap();
+    let prepare = || {
+        client
+            .post(format!("{uploads}/prepare"))
+            .bearer_auth(token)
+            .json(&index)
+            .send()
+    };
+    let needed: Value = prepare()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(needed["segments"], json!([0]));
+    let segment = &index.segments[0];
+    let send_segment = || {
+        client
+            .put(format!("{uploads}/blobs/{}", segment.sha256))
+            .bearer_auth(token)
+            .body(next.clone())
+            .send()
+    };
+    send_segment().await.unwrap().error_for_status().unwrap();
+    let packages = harness.tmp.path().join("packages");
+    let published = Store::new(&packages);
+    let pending = Store::new(packages.join("pending"))
+        .blob_path(&segment.sha256)
+        .unwrap();
+    assert!(pending.is_file());
+    assert!(published.open_blob(segment).is_err());
+    let needed: Value = prepare()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(needed["segments"], json!([]));
+    let artifact = format!(
+        "{base}/actr/packages/artifact?sha256={}",
+        index.archive_sha256
+    );
+    let commit = |key: &str| {
+        client
+            .post(format!("{uploads}/commit"))
+            .bearer_auth(token)
+            .header("x-actr-publisher-key", key)
+            .json(&index)
+            .send()
+    };
+    let unrelated_key = hex::encode(SigningKey::from_bytes(&[18; 32]).verifying_key().to_bytes());
+    assert_eq!(
+        commit(&unrelated_key).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        client.get(&artifact).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    assert!(published.open_blob(segment).is_err());
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&pending)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(3660))
+        .unwrap();
+    assert_eq!(
+        commit(&public_key).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    assert!(!pending.exists());
+    let needed: Value = prepare()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(needed["segments"], json!([0]));
+    send_segment().await.unwrap().error_for_status().unwrap();
+    commit(&public_key)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(!pending.exists());
+    assert!(published.open_blob(segment).is_ok());
+    let downloaded = client
+        .get(artifact)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(downloaded.as_ref(), next.as_slice());
+    harness.shutdown();
+}
+
+#[tokio::test]
+async fn package_publication_rejects_legacy_manifests_before_promoting_segments() {
+    use actr_pack::{
+        PackOptions, PackageManifest,
+        oci::delta::{Index, Segment, Store},
+    };
+    use ed25519_dalek::SigningKey;
+    use reqwest::StatusCode;
+
+    let harness =
+        LoranHarness::start_with_options(DEFAULT_TOKEN_TTL, None, false, false, true).await;
+    let base = harness.base_url();
+    let uploads = format!("{base}/admin/api/packages");
+    let client = test_http_client();
+    let login: Value = client
+        .post(format!("{base}/admin/api/auth/login"))
+        .json(&json!({"password": "testpassword123"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = login["token"].as_str().unwrap();
+
+    let key = SigningKey::from_bytes(&[17; 32]);
+    let public_key = hex::encode(key.verifying_key().to_bytes());
+    let manifest = PackageManifest::from_toml(
+        r#"
+publisher = "v2-publisher.example"
+name = "legacy-echo"
+version = "1.0.0"
+
+[binary]
+path = "bin/legacy.wasm"
+target = "wasm32-wasip1"
+hash = ""
+"#,
+    )
+    .unwrap();
+    let archive = actr_pack::pack(&PackOptions {
+        manifest,
+        binary_bytes: b"legacy workload fixture".to_vec(),
+        resources: vec![],
+        proto_files: vec![],
+        signing_key: key.clone(),
+        lock_file: None,
+    })
+    .unwrap();
+    actr_pack::verify(&archive, &key.verifying_key()).unwrap();
+
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(&archive).unwrap();
+    assert!(Index::from_package(&mut file).is_err());
+    let sha256 = actr_protocol::realm_membership::body_sha256(&archive);
+    let segment = Segment {
+        offset: 0,
+        length: archive.len() as u64,
+        sha256: sha256.clone(),
+    };
+    let index = Index {
+        version: 1,
+        archive_sha256: sha256.clone(),
+        archive_size: segment.length,
+        segments: vec![segment.clone()],
+    };
+    let store = Store::new(harness.tmp.path().join("packages"));
+    let response = client
+        .post(&uploads)
+        .bearer_auth(token)
+        .header("x-actr-publisher-key", &public_key)
+        .body(archive.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(response.text().await.unwrap().contains("actr-package/2"));
+    assert!(store.index(&sha256).is_err());
+    assert!(store.open_blob(&segment).is_err());
+
+    client
+        .put(format!("{uploads}/blobs/{sha256}"))
+        .bearer_auth(token)
+        .body(archive)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let response = client
+        .post(format!("{uploads}/commit"))
+        .bearer_auth(token)
+        .header("x-actr-publisher-key", &public_key)
+        .json(&index)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(response.text().await.unwrap().contains("actr-package/2"));
+    assert!(store.index(&sha256).is_err());
+    assert!(store.open_blob(&segment).is_err());
+    let download = client
+        .get(format!("{base}/actr/packages/artifact?sha256={sha256}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(download.status(), StatusCode::NOT_FOUND);
+    harness.shutdown();
+}
+
+#[tokio::test]
+async fn loran_reclaims_interrupted_package_publication_on_restart() {
+    use actr_pack::oci::delta::{Index, Segment, Store};
+
+    let harness =
+        LoranHarness::start_with_options(DEFAULT_TOKEN_TTL, None, false, false, true).await;
+    let base = harness.base_url();
+    let LoranHarness {
+        tmp,
+        child,
+        log_path,
+        ..
+    } = harness;
+    graceful_shutdown(child);
+
+    let store_path = tmp.path().join("packages");
+    let pending = store_path.join("pending");
+    fs::create_dir_all(&pending).unwrap();
+    let bytes = b"promotion interrupted before publishing the index";
+    let sha256 = actr_protocol::realm_membership::body_sha256(bytes);
+    let segment = Segment {
+        offset: 0,
+        length: bytes.len() as u64,
+        sha256: sha256.clone(),
+    };
+    let index = Index {
+        version: 1,
+        archive_sha256: sha256.clone(),
+        archive_size: segment.length,
+        segments: vec![segment.clone()],
+    };
+    let journal = pending.join("publication.json");
+    fs::write(
+        &journal,
+        serde_json::to_vec(&json!({ "index": index, "added": [sha256] })).unwrap(),
+    )
+    .unwrap();
+    let store = Store::new(&store_path);
+    store.cache_segment(&segment, &bytes[..]).unwrap();
+
+    let mut restarted = spawn_loran(&tmp.path().join("config.toml"), &log_path);
+    wait_for_health(&format!("{base}/issuer/health"), &mut restarted, &log_path).await;
+    let reclaimed = tokio::time::timeout(Duration::from_secs(5), async {
+        while journal.exists() {
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+    graceful_shutdown(restarted);
+    reclaimed.expect("Loran did not finish publication recovery after restarting");
+    assert!(store.open_blob(&segment).is_err());
 }
 
 // Disposable test certificates are trusted only by this integration binary.

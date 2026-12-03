@@ -46,7 +46,7 @@ final class AppearanceManager {
     func apply() { NSApplication.shared.appearance = mode.appKitAppearance }
 }
 
-/// The frame and compact header share one live AppKit material.
+/// Tints for the opaque window frame and compact header chrome.
 enum WindowChromeStyle: String, CaseIterable, Identifiable {
     case clearGlass, graphiteGlass, oceanGlass, auroraGlass, roseGlass
 
@@ -59,14 +59,6 @@ enum WindowChromeStyle: String, CaseIterable, Identifiable {
         case .oceanGlass: "Ocean"
         case .auroraGlass: "Aurora"
         case .roseGlass: "Rose"
-        }
-    }
-
-    var material: NSVisualEffectView.Material {
-        switch self {
-        case .clearGlass: .headerView
-        case .graphiteGlass: .underWindowBackground
-        case .oceanGlass, .auroraGlass, .roseGlass: .hudWindow
         }
     }
 

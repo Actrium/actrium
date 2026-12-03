@@ -1680,6 +1680,7 @@ enum GuestLocalStorageError {
     "MigrationRequired",
     "MigrationConflict",
     "Conflict",
+    "ExpiredBeforeStart",
 };
 
 dictionary GuestLocalStorageItem {
@@ -1687,9 +1688,22 @@ dictionary GuestLocalStorageItem {
     string value;
 };
 
+[Enum]
+interface GuestLocalStorageMutation {
+    Set(string key, string value);
+    Remove(string key);
+    Replace(string key, string? expected, sequence<string> remove, sequence<GuestLocalStorageItem> set);
+};
+
+callback interface GuestLocalStorageDeadline {
+    boolean expired();
+};
+
 /// A profile database. Callers supply an origin from the authorized Host document.
 interface GuestLocalStorage {
     constructor(string path);
+    [Name=new_split]
+    constructor(string path, GuestLocalStorage publisher);
     [Throws=GuestLocalStorageError]
     sequence<PublisherProfileInfo> accepted_publishers(sequence<string> domains);
     [Throws=GuestLocalStorageError]
@@ -1698,6 +1712,8 @@ interface GuestLocalStorage {
     PublisherProfileAcceptance accept_publisher_profile(string body, string domain, string? previous_pins_json, string? previous_profile_body);
     [Throws=GuestLocalStorageError]
     string resolve_signed_origin(string origin, string? publisher_identity, string? migration_approval);
+    [Throws=GuestLocalStorageError]
+    string authorized_signed_origin(string origin, string? publisher_identity);
     [Throws=GuestLocalStorageError]
     string? storage_migration_token(string origin, string publisher_identity);
     [Throws=GuestLocalStorageError]
@@ -1710,6 +1726,10 @@ interface GuestLocalStorage {
     void remove_item(string origin, string key);
     [Throws=GuestLocalStorageError]
     void replace_items(string origin, string key, string? expected, sequence<string> remove, sequence<GuestLocalStorageItem> set);
+    [Throws=GuestLocalStorageError]
+    void write_authorized(string origin, string principal, string publisher_identity, GuestLocalStorageMutation mutation, GuestLocalStorageDeadline deadline);
+    [Throws=GuestLocalStorageError]
+    string? read_authorized(string origin, string principal, string publisher_identity, string key, GuestLocalStorageDeadline deadline);
 };
 
 [Error]

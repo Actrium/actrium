@@ -398,7 +398,8 @@ final class RealmAdmissionTests: XCTestCase {
             front: Data(),
             metadata: metadata,
             trustedFrontKey: Data(),
-            capabilitiesJSON: #"{"hostModules":{"service":{"rpc":["echo.EchoService.Echo"]}}}"#
+            capabilitiesJSON: #"{"hostModules":{"service":{"rpc":["echo.EchoService.Echo"]}}}"#,
+            permissions: []
         )
         RealmServiceBindings.shared.attach(binding, to: sourceId)
         defer { RealmServiceBindings.shared.remove(sourceId) }

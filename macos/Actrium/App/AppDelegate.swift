@@ -21,6 +21,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var pendingCapabilityPrompts: Set<String> = []
 
+    /// Restart restore (15-B B7) is a one-shot launch restore: only the first
+    /// window created after launch rebuilds the persisted session. Windows
+    /// opened later (File > New Window, dock reopen) must start fresh —
+    /// restoring again would clone the live session into a second window,
+    /// including tab UUIDs, which shared per-tab surfaces cannot span.
+    private var didRestoreLaunchSession = false
+
     // MARK: - NSApplicationDelegate
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -260,22 +267,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             bookmarkVM: bookmarkVM
         )
 
+        // Ownership must be settled before a group transfer inserts tabs:
+        // insertTabFromCrossWindow persists the destination's session, and
+        // a non-owner destination must not overwrite the owner's snapshot.
+        let isLaunchRestoreWindow = groupTransfer == nil && !didRestoreLaunchSession
+        assignSessionOwnership(to: viewModel, isLaunchRestoreWindow: isLaunchRestoreWindow)
+
         if let groupTransfer, !groupTransfer.move(to: viewModel) { return }
 
-        windowControllers.append(windowController)
+        registerWindowController(windowController)
         windowController.showWindow()
         refreshFocusedViewModel()
 
         // Restart restore (15-B B7): rebuild the persisted session into the
         // first window; actr:// instance addresses rebind with the same ActorId.
-        if groupTransfer == nil { viewModel.restoreSessionIfNeeded() }
+        if isLaunchRestoreWindow {
+            didRestoreLaunchSession = true
+            viewModel.restoreSessionIfNeeded()
+        }
 
         // Register with DevTools
         DevToolsManager.shared.activeBrowserViewModel = viewModel
     }
 
+    /// Decide restart-snapshot ownership for a window about to be created.
+    /// The launch-restore window owns it (the BrowserViewModel default).
+    /// Otherwise ownership stays with the current live owner; when no live
+    /// window owns it (e.g. Dock reopen after all windows were closed) the
+    /// new window keeps it so its browsing persists again.
+    func assignSessionOwnership(to viewModel: BrowserViewModel, isLaunchRestoreWindow: Bool) {
+        guard !isLaunchRestoreWindow else { return }
+        if windowControllers.contains(where: { $0.viewModel.ownsSessionPersistence }) {
+            // A live window already owns the shared restart snapshot; this
+            // window must not overwrite it with its own tabs.
+            viewModel.ownsSessionPersistence = false
+        }
+    }
+
+    /// Track a window and wire its close callback so closing the window
+    /// releases the controller and hands off session ownership.
+    func registerWindowController(_ controller: MainWindowController) {
+        windowControllers.append(controller)
+        controller.onWindowClosed = { [weak self] closed in
+            self?.removeWindowController(closed)
+        }
+    }
+
     func removeWindowController(_ controller: MainWindowController) {
+        let wasSessionOwner = controller.viewModel.ownsSessionPersistence
         windowControllers.removeAll { $0 === controller }
+        ViewBridgeCoordinatorManager.shared.unbind(from: controller.viewModel)
+        // Revoke the closed window's write access before the handoff: an
+        // in-flight task (e.g. restoreInstanceTab awaiting serviceRecover)
+        // may retain its view model and persist after this point.
+        controller.viewModel.ownsSessionPersistence = false
+        if wasSessionOwner, let heir = windowControllers.first {
+            // Keep the restart snapshot owned by a live window.
+            heir.viewModel.adoptSessionPersistence()
+        }
         refreshFocusedViewModel()
     }
 

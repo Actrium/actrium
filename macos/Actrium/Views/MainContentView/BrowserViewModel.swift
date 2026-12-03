@@ -24,6 +24,9 @@ enum ActriumMode: Equatable {
 protocol ActriumModePublisher: AnyObject {
     var actriumMode: ActriumMode { get }
     var actriumModePublisher: AnyPublisher<ActriumMode, Never> { get }
+    /// Ids of the tabs this window currently owns; used to scope renderer
+    /// mode updates to the tabs of the window that changed mode.
+    var tabIdsPublisher: AnyPublisher<[UUID], Never> { get }
 }
 
 @MainActor
@@ -31,6 +34,9 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     // MARK: - ActriumModePublisher conformance
     var actriumModePublisher: AnyPublisher<ActriumMode, Never> {
         $actriumMode.eraseToAnyPublisher()
+    }
+    var tabIdsPublisher: AnyPublisher<[UUID], Never> {
+        $tabs.map { $0.map(\.id) }.eraseToAnyPublisher()
     }
     @Published var tabs: [Tab] = [] {
         didSet { tabsRevision &+= 1 }
@@ -291,9 +297,25 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     // Tab runtime cleanup is explicit on the main actor.
     nonisolated deinit {}
 
+    /// Whether this window owns the shared restart snapshot (15-B B7).
+    /// Exactly one window owns it at a time: the launch-restore window at
+    /// first, then a surviving window takes over when the owner closes.
+    /// Non-owner windows (⌘N, dock reopen, group transfer) must never write
+    /// the snapshot — their tab mutations would overwrite the owner's
+    /// session (a fresh window holding only a Start Page would erase it).
+    var ownsSessionPersistence = true
+
     private func persistBrowserPageSession() {
-        guard !restoringSession else { return }
+        guard ownsSessionPersistence, !restoringSession else { return }
         saveBrowserSession(tabs, currentTabId)
+    }
+
+    /// Take over restart-snapshot ownership after the owner window closed,
+    /// persisting this window's tabs so the snapshot reflects a live window.
+    func adoptSessionPersistence() {
+        guard !ownsSessionPersistence else { return }
+        ownsSessionPersistence = true
+        persistBrowserPageSession()
     }
 
     func requestAddressBarFocus(
@@ -428,7 +450,9 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         // If this is the last tab, exit application after closing
         if tabs.count == 1 {
             logger.debug("🚪 Close last tab, apply the exit is about to be completed")
-            saveBrowserSession([], nil)
+            if ownsSessionPersistence {
+                saveBrowserSession([], nil)
+            }
             NSApplication.shared.terminate(nil)
             return
         }

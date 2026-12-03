@@ -123,7 +123,7 @@ async fn sdk_registration_and_recovery(oci: bool) {
     let mut registration = v2_request(realm, &publisher_key);
     if oci {
         use actr_pack::oci::{
-            OCI_AMD64_PLATFORM, OCI_HOST_PROFILE, OCI_IPC_PROFILE, OCI_PROFILE,
+            CONTAINER_PROFILE, OCI_AMD64_PLATFORM, OCI_HOST_PROFILE, OCI_IPC_PROFILE,
             OciWorkloadDescriptor,
         };
         let source = if let Some(layout) = std::env::var_os("ACTR_OCI_ISSUER_LAYOUT") {
@@ -154,7 +154,7 @@ async fn sdk_registration_and_recovery(oci: bool) {
         } else {
             let mut manifest = ActorPackageManifest::from_toml(TEMPLATE).unwrap();
             manifest.actor.publisher = PUBLISHER.into();
-            manifest.workload.profile = OCI_PROFILE.into();
+            manifest.workload.profile = CONTAINER_PROFILE.into();
             manifest.workload.entry = "bin/echo.oci.tar".into();
             manifest.workload.oci = Some(OciWorkloadDescriptor {
                 digest: format!("sha256:{}", "0".repeat(64)),
@@ -788,8 +788,14 @@ async fn v2_reissue_clears_a_legacy_target_without_changing_actor_id() {
     let pool = platform::storage::db::get_database().get_pool();
     seed_publisher_with_key(pool, PUBLISHER, &key).await;
     let app = create_test_router(&env).await;
-    let legacy = signed_package_request(PUBLISHER, "echo", "1.0.0", realm, "wasm32-wasip2", &key);
-    let registered = success(post_register(app.clone(), legacy, Some(ROUTE_KEY_LABEL)).await);
+    let registered =
+        success(post_register(app.clone(), v2_request(realm, &key), Some(ROUTE_KEY_LABEL)).await);
+    sqlx::query("UPDATE issued_actor_identity SET target = 'wasm32-wasip2' WHERE realm = ? AND serial_number = ?")
+        .bind(realm)
+        .bind(registered.actr_id.serial_number as i64)
+        .execute(pool)
+        .await
+        .unwrap();
     let reissued = success(
         post_reissue(
             app.clone(),
