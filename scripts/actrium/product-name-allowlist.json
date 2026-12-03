@@ -38,9 +38,6 @@
     "android/android/app/src/main/java/io/actrium/app/data/sync/BrowserStorageSyncCredentialStore.kt": {
       "actro_browser_sync_credentials": 1
     },
-    "android/android/app/src/main/java/io/actrium/app/datastream/UnifiedWorkload.kt": {
-      "actro@example.com": 1
-    },
     "android/android/app/src/main/java/io/actrium/app/generated/ActriumAndroidPersistenceContract.kt": {
       "actro_database": 1
     },

@@ -5,9 +5,9 @@ use std::{
 
 use actr_config::{ConfigParser, LockFile, ManifestConfig};
 use actr_pack::{
-    ACTOR_PACKAGE_FORMAT_V2, ActorDependency, ActorDescriptor, ActorPackOptions,
-    ActorPackageManifest, ActriumExtension, BROWSER_PROFILE_V1, HostRequirements,
-    PackageExtensions, PackageFileEntry, SignatureDescriptor, WorkloadDescriptor,
+    ACTR_PACKAGE_FORMAT_V2, ActrDependency, ActrDescriptor, ActrPackOptions, ActrPackageManifest,
+    ActriumExtension, BROWSER_PROFILE_V1, HostRequirements, PackageExtensions, PackageFileEntry,
+    SignatureDescriptor, WorkloadDescriptor,
 };
 use anyhow::{Context, Result};
 use base64::Engine;
@@ -41,14 +41,14 @@ struct ValidatedLock {
 
 fn workload_for_target(target: &str) -> Result<(&str, &str, &str)> {
     match target {
-        "wasm32-wasip2" => Ok(("actr.component/1", "bin/actor.wasm", "application/wasm")),
-        "wasm32-unknown-unknown" => Ok((BROWSER_PROFILE_V1, "bin/actor.wasm", "application/wasm")),
+        "wasm32-wasip2" => Ok(("actr.component/1", "bin/actr.wasm", "application/wasm")),
+        "wasm32-unknown-unknown" => Ok((BROWSER_PROFILE_V1, "bin/actr.wasm", "application/wasm")),
         other if other.starts_with("wasm") => {
             anyhow::bail!(
                 "unsupported target {other}; build a Component with wasm32-wasip2 or a browser module with wasm32-unknown-unknown"
             )
         }
-        _ => Ok(("actr.native/1", "bin/actor", "application/octet-stream")),
+        _ => Ok(("actr.native/1", "bin/actr", "application/octet-stream")),
     }
 }
 
@@ -268,7 +268,7 @@ fn default_package_file_name(config_path: &Path, target: &str) -> Result<String>
     }
 }
 
-pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActorPackOptions> {
+pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActrPackOptions> {
     let (signing_key, keychain_publisher) = load_signing_key_with_publisher(&input.key_path)?;
     let config = ConfigParser::from_manifest_file(&input.config_path).with_context(|| {
         format!(
@@ -276,8 +276,8 @@ pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActorPackOpti
             input.config_path.display()
         )
     })?;
-    let actor = &config.package.actr_type;
-    ensure_publisher_matches(keychain_publisher.as_deref(), &actor.publisher)?;
+    let actr = &config.package.actr_type;
+    ensure_publisher_matches(keychain_publisher.as_deref(), &actr.publisher)?;
     let lock = read_validated_lock(&config.config_dir.join("manifest.lock.toml"))?;
     validate_packaged_dependencies(&config, lock.as_ref())?;
 
@@ -330,8 +330,8 @@ pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActorPackOpti
                 .map_err(|error| anyhow::anyhow!(error.to_string()))?;
             dependencies.insert(
                 locked.alias.clone(),
-                ActorDependency {
-                    actor: format!("{}/{}", target.publisher, target.name),
+                ActrDependency {
+                    actr: format!("{}/{}", target.publisher, target.name),
                     version: format!("={}", target.version),
                     contract: None,
                     required: true,
@@ -364,12 +364,12 @@ pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActorPackOpti
         }
     }
 
-    let manifest = ActorPackageManifest {
-        format: ACTOR_PACKAGE_FORMAT_V2.into(),
-        actor: ActorDescriptor {
-            publisher: actor.publisher.clone(),
-            name: actor.name.clone(),
-            version: actor.version.clone(),
+    let manifest = ActrPackageManifest {
+        format: ACTR_PACKAGE_FORMAT_V2.into(),
+        actr: ActrDescriptor {
+            publisher: actr.publisher.clone(),
+            name: actr.name.clone(),
+            version: actr.version.clone(),
         },
         workload: WorkloadDescriptor {
             profile: profile.into(),
@@ -401,16 +401,16 @@ pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActorPackOpti
         },
         files,
     };
-    Ok(ActorPackOptions {
+    Ok(ActrPackOptions {
         manifest,
         payloads,
         signing_key,
     })
 }
 
-pub(crate) fn pack_verified_package(options: &ActorPackOptions) -> Result<Vec<u8>> {
-    let package = actr_pack::pack_actor_package(options)?;
-    actr_pack::verify_actor_package(&package, &options.signing_key.verifying_key())?
+pub(crate) fn pack_verified_package(options: &ActrPackOptions) -> Result<Vec<u8>> {
+    let package = actr_pack::pack_actr_package(options)?;
+    actr_pack::verify_actr_package(&package, &options.signing_key.verifying_key())?
         .manifest
         .validate_workload_payload(&package)?;
     Ok(package)
@@ -419,7 +419,7 @@ pub(crate) fn pack_verified_package(options: &ActorPackOptions) -> Result<Vec<u8
 pub fn build_package(input: PackageBuildInput) -> Result<PackageBuildSummary> {
     let package = prepare_package(&input)?;
     let binary_hash = package.manifest.workload_file()?.sha256.clone();
-    let actr_type = package.manifest.actor_type();
+    let actr_type = package.manifest.actr_type();
     let public_key = base64::engine::general_purpose::STANDARD
         .encode(package.signing_key.verifying_key().as_bytes());
     let package_bytes = pack_verified_package(&package)?;
@@ -602,7 +602,7 @@ mod tests {
         let project = fs::read_to_string(&config_path).unwrap().replace(
             "edition = 1",
             "edition = 1\nexports = [\"echo.proto\", \"other.proto\"]",
-        ) + "\n[binary]\npath = \"actor.wasm\"\nrpc_contract = \"echo.proto\"\n";
+        ) + "\n[binary]\npath = \"actr.wasm\"\nrpc_contract = \"echo.proto\"\n";
         fs::write(&config_path, project).unwrap();
         for proto in ["echo", "other"] {
             fs::write(
@@ -611,7 +611,7 @@ mod tests {
             )
             .unwrap();
         }
-        let binary_path = dir.path().join("actor.wasm");
+        let binary_path = dir.path().join("actr.wasm");
         fs::write(&binary_path, []).unwrap();
         let key_path = dir.path().join("key.json");
         write_keychain(&key_path, Some("acme"));

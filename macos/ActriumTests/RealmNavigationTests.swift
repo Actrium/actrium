@@ -2280,7 +2280,7 @@ final class RealmNavigationTests: XCTestCase {
         ]
         var manifest = """
         format = "actr-package/2"
-        [actor]
+        [actr]
         publisher = "publisher.example"
         name = "echo-front"
         version = "1.0.0"
@@ -2296,7 +2296,7 @@ final class RealmNavigationTests: XCTestCase {
         api = "^1"
         required-capabilities = ["ui.render"]
         [dependencies.service]
-        actor = "publisher.example/echo"
+        actr = "publisher.example/echo"
         version = "=1.0.0"
         contract = "proto/echo.proto"
         required = true

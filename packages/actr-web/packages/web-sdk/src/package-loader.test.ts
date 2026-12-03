@@ -26,21 +26,21 @@ test('inspects a v2 manifest with TOML comments and an extensionless workload', 
   const manifest = `
 format = "actr-package/2"
 
-[actor] # Package identity
+[actr] # Package identity
 publisher = "acme"
 name = "echo"
 version = "1.0.0"
 
 [ workload ] # The declared path is authoritative.
 profile = "actr.browser/1"
-entry = "bin/actor"
+entry = "bin/actr"
 
 [signature]
 algorithm = "ed25519"
 "key-id" = "fixture"
 
 [[files]] # The workload file inventory
-path = "bin/actor"
+path = "bin/actr"
 role = "workload"
 media-type = "application/wasm"
 sha256 = "${'0'.repeat(64)}"
@@ -48,12 +48,12 @@ size = 0x8
 `;
   const archive = storedEntries([
     ['manifest.toml', new TextEncoder().encode(manifest)],
-    ['bin/actor', wasm],
+    ['bin/actr', wasm],
   ]);
   const parsed = parseUnverifiedActrPackage(archive);
 
-  expect(parsed.manifest.actor.name).toBe('echo');
-  expect(parsed.manifest.workload.entry).toBe('bin/actor');
+  expect(parsed.manifest.actr.name).toBe('echo');
+  expect(parsed.manifest.workload.entry).toBe('bin/actr');
   expect(parsed.manifest.files[0].size).toBe(wasm.byteLength);
   expect(parsed.wasmBytes).toEqual(wasm);
 });

@@ -64,7 +64,7 @@ impl Default for PackageVerificationLimits {
 /// Contains the parsed manifest along with the raw bytes needed for
 /// transparent forwarding to Issuer for signature verification.
 #[derive(Debug, Clone)]
-pub struct VerifiedPackage<M = crate::ActorPackageManifest> {
+pub struct VerifiedPackage<M = crate::ActrPackageManifest> {
     /// Parsed package manifest.
     pub manifest: M,
     /// Raw `manifest.toml` bytes as stored in the ZIP (the signed payload).
@@ -169,8 +169,8 @@ pub fn verify_with_limits(
     // identity strings are safe to use (CWE-22 / CWE-73). Enforce the protocol
     // identity rules before any caller can use this manifest for storage-path
     // derivation, registry lookup, or Issuer registration.
-    crate::identity::ValidatedActorIdentity::from_manifest(&manifest)
-        .map_err(|error| PackError::InvalidPackage(format!("invalid actor identity: {error}")))?;
+    crate::identity::ValidatedActrIdentity::from_manifest(&manifest)
+        .map_err(|error| PackError::InvalidPackage(format!("invalid actr identity: {error}")))?;
 
     // Reject excessive declared work before decompressing any payload. Count
     // duplicate manifest paths separately because verification would otherwise
@@ -439,10 +439,10 @@ mod tests {
     fn test_manifest() -> PackageManifest {
         PackageManifest {
             publisher: "test-publisher".to_string(),
-            name: "TestActor".to_string(),
+            name: "TestActr".to_string(),
             version: "1.0.0".to_string(),
             binary: BinaryEntry {
-                path: "bin/actor.wasm".to_string(),
+                path: "bin/actr.wasm".to_string(),
                 target: "wasm32-wasip1".to_string(),
                 hash: String::new(),
                 size: None,
@@ -523,7 +523,7 @@ mod tests {
         let pkg = make_package(&key, b"wasm bytes", vec![]);
         let result = verify(&pkg, &key.verifying_key()).unwrap();
         assert_eq!(result.manifest.publisher, "test-publisher");
-        assert_eq!(result.manifest.name, "TestActor");
+        assert_eq!(result.manifest.name, "TestActr");
         assert_eq!(result.sig_raw.len(), 64);
         assert!(!result.manifest_raw.is_empty());
     }
@@ -620,7 +620,7 @@ mod tests {
         let error = verify_bounded(&pkg, &key.verifying_key(), 1024).unwrap_err();
         assert!(
             matches!(&error, PackError::InvalidPackage(message) if
-                message.contains("bin/actor.wasm") && message.contains("exceeds limit 1024")),
+                message.contains("bin/actr.wasm") && message.contains("exceeds limit 1024")),
             "unexpected error: {error:?}"
         );
     }

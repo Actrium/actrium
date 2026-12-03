@@ -9,8 +9,8 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use actr_pack::ActorDependency;
-use actr_protocol::{ActorResult, ActrError, ActrType};
+use actr_pack::ActrDependency;
+use actr_protocol::{ActrError, ActrResult, ActrType};
 use semver::{Version, VersionReq};
 use serde::Deserialize;
 
@@ -82,25 +82,25 @@ pub(crate) fn install(lock_toml: Option<&str>) -> Result<(), String> {
 /// Check the lock against the authenticated package's dependency declarations.
 pub(crate) fn validate_declarations(
     lock_toml: Option<&str>,
-    declarations: &BTreeMap<String, ActorDependency>,
+    declarations: &BTreeMap<String, ActrDependency>,
 ) -> Result<(), String> {
     let index = lock_toml.map(parse_lock).transpose()?.unwrap_or_default();
-    for (alias, actor) in &index.aliases {
+    for (alias, actr) in &index.aliases {
         let declared = declarations
             .get(alias)
             .ok_or_else(|| format!("undeclared dependency alias `{alias}` in the signed lock"))?;
-        let version = Version::parse(&actor.version)
+        let version = Version::parse(&actr.version)
             .map_err(|error| format!("invalid locked version for dependency `{alias}`: {error}"))?;
         let requirement = VersionReq::parse(&declared.version).map_err(|error| {
             format!("invalid signed version range for dependency `{alias}`: {error}")
         })?;
-        if declared.actor != format!("{}/{}", actor.publisher, actor.name)
+        if declared.actr != format!("{}/{}", actr.publisher, actr.name)
             || !requirement.matches(&version)
         {
             return Err(format!(
-                "locked actor `{}` does not satisfy dependency `{alias}` ({} {})",
-                actor.to_string_repr(),
-                declared.actor,
+                "locked actr `{}` does not satisfy dependency `{alias}` ({} {})",
+                actr.to_string_repr(),
+                declared.actr,
                 declared.version,
             ));
         }
@@ -186,7 +186,7 @@ pub(crate) fn fingerprint_for(actr_type: &ActrType) -> Option<String> {
     DEPENDENCIES.with(|index| index.borrow().fingerprints.get(actr_type).cloned())
 }
 
-pub(crate) fn resolve(alias: &str) -> ActorResult<ActrType> {
+pub(crate) fn resolve(alias: &str) -> ActrResult<ActrType> {
     DEPENDENCIES.with(|index| {
         index
             .borrow()
