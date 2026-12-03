@@ -220,7 +220,15 @@ func toolbarAccordionStackOffsets(
 
 struct ToolbarAccordionTabLayoutInput: Equatable {
     let id: UUID
+    /// Rendered slot frame. Slots keep their laid-out width even while a Tab's
+    /// own plate narrows, so the strip's content length — and therefore the
+    /// scrollable range — never changes under the pointer.
     let frame: CGRect
+    /// Width the plate actually occupies when this Tab is pinned at an edge.
+    /// Defaults to the slot width.
+    var pinnedWidth: CGFloat?
+
+    var plateWidth: CGFloat { pinnedWidth ?? frame.width }
 }
 
 func toolbarTabRevealAlignment(
@@ -359,11 +367,11 @@ func toolbarAccordionTabPresentations(
     // the pinned edge Tab, independent of either Tab's active state.
     if let leading, leading.index + 1 < inputs.count {
         let cover = inputs[leading.index + 1]
-        let pinnedMaxX = boundedInset + leading.input.frame.width
+        let pinnedMaxX = boundedInset + leading.input.plateWidth
         let overlap = max(0, pinnedMaxX - cover.frame.minX)
         let overlapProgress = min(
             1,
-            overlap / max(1, min(leading.input.frame.width, cover.frame.width))
+            overlap / max(1, min(leading.input.plateWidth, cover.frame.width))
         )
         if overlapProgress > 0, result[cover.id]?.isFolded != true {
             result[cover.id] = ToolbarAccordionTabPresentation(
@@ -382,11 +390,11 @@ func toolbarAccordionTabPresentations(
     if let trailing, trailing.index > 0 {
         let cover = inputs[trailing.index - 1]
         let pinnedMinX = max(boundedInset, viewportWidth - boundedInset)
-            - trailing.input.frame.width
+            - trailing.input.plateWidth
         let overlap = max(0, cover.frame.maxX - pinnedMinX)
         let overlapProgress = min(
             1,
-            overlap / max(1, min(trailing.input.frame.width, cover.frame.width))
+            overlap / max(1, min(trailing.input.plateWidth, cover.frame.width))
         )
         if overlapProgress > 0, result[cover.id]?.isFolded != true {
             result[cover.id] = ToolbarAccordionTabPresentation(

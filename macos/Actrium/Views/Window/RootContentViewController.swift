@@ -20,35 +20,18 @@ import Combine
 private class MainWindowRootView: NSView {
     weak var controller: RootContentViewController?
     private var titleObservation: NSKeyValueObservation?
-    private let chromeMaterialView = NSVisualEffectView()
-    private let chromeTintView = WindowChromeTintView()
 
     func applyWindowChromeStyle(_ style: WindowChromeStyle) {
         wantsLayer = true
-        layer?.backgroundColor = NSColor.clear.cgColor
-
-        if chromeMaterialView.superview == nil {
-            chromeMaterialView.translatesAutoresizingMaskIntoConstraints = false
-            chromeMaterialView.blendingMode = .behindWindow
-            chromeMaterialView.state = .active
-            addSubview(chromeMaterialView)
-
-            chromeTintView.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(chromeTintView)
-
-            NSLayoutConstraint.activate([
-                chromeMaterialView.leadingAnchor.constraint(equalTo: leadingAnchor),
-                chromeMaterialView.trailingAnchor.constraint(equalTo: trailingAnchor),
-                chromeMaterialView.topAnchor.constraint(equalTo: topAnchor),
-                chromeMaterialView.bottomAnchor.constraint(equalTo: bottomAnchor),
-                chromeTintView.leadingAnchor.constraint(equalTo: leadingAnchor),
-                chromeTintView.trailingAnchor.constraint(equalTo: trailingAnchor),
-                chromeTintView.topAnchor.constraint(equalTo: topAnchor),
-                chromeTintView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            ])
-        }
-        chromeMaterialView.material = style.material
-        chromeTintView.tintColor = style.tintColor
+        // The chrome is deliberately opaque: the header and the window
+        // background paint the style's own colour instead of blurring the
+        // desktop behind the window. Anything that must sit flush with the
+        // chrome — tab seams, fold contours — then uses the same colour and
+        // matches it exactly, which no fixed colour could do against a live
+        // translucent material.
+        // Re-applied on appearance changes via `applyAppearanceColors`, so the
+        // light/dark value stays current.
+        layer?.backgroundColor = style.layeredTabSeparationColor.cgColor
     }
 
     override func viewDidMoveToWindow() {
@@ -70,24 +53,6 @@ private class MainWindowRootView: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         controller?.applyAppearanceColors()
-    }
-}
-
-/// A dedicated tint layer above the system blur. Applying tint directly to an
-/// NSVisualEffectView's backing layer puts it behind AppKit's material and can
-/// make a successful preference change appear to do nothing.
-private final class WindowChromeTintView: NSView {
-    var tintColor: NSColor = .clear {
-        didSet { needsDisplay = true }
-    }
-
-    override var isOpaque: Bool { false }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override var mouseDownCanMoveWindow: Bool { false }
-
-    override func draw(_ dirtyRect: NSRect) {
-        tintColor.setFill()
-        dirtyRect.fill()
     }
 }
 
@@ -770,13 +735,16 @@ struct MainWindowTabsView: View {
     private var tabStrip: some View {
         GeometryReader { geo in
             let sections = tabSections
-            let tabWidths = adaptiveTabWidths(
+            let strip = stripTabWidths(
                 for: sections,
-                viewportWidth: geo.size.width
+                viewportWidth: geo.size.width,
+                contentOffsetX: tabStripContentOffsetX
             )
+            let tabWidths = strip.slotWidths
             let accordionPresentations = accordionTabPresentations(
                 for: sections,
                 tabWidths: tabWidths,
+                plateWidths: strip.plateWidths,
                 viewportWidth: geo.size.width,
                 contentOffsetX: tabStripContentOffsetX
             )
@@ -791,6 +759,8 @@ struct MainWindowTabsView: View {
                                         group,
                                         tabs: section.tabs,
                                         tabWidths: tabWidths,
+                                        plateWidths: strip.plateWidths,
+                                        narrowingProgress: strip.narrowingProgress,
                                         accordionPresentations: accordionPresentations,
                                         onFoldedTabTap: { tabID, disposition in
                                             unfoldAccordionTab(
@@ -807,6 +777,12 @@ struct MainWindowTabsView: View {
                                                 tab,
                                                 width: tabWidths[tab.id]
                                                     ?? preferredTabWidth(for: tab),
+                                                plateWidth: strip.plateWidths[tab.id]
+                                                    ?? tabWidths[tab.id]
+                                                    ?? preferredTabWidth(for: tab),
+                                                narrowingProgress: tab.id == viewModel.currentTabId
+                                                    ? strip.narrowingProgress
+                                                    : 0,
                                                 accordionPresentation: accordionPresentations[tab.id]
                                                     ?? .identity,
                                                 onFoldedTabTap: { tabID, disposition in
@@ -1065,13 +1041,20 @@ struct MainWindowTabsView: View {
     }
 
     private func preferredTabWidth(for tab: Tab) -> CGFloat {
-        if viewModel.currentTabId == tab.id {
-            return min(
-                CompactToolbarLayout.activeTabMaxWidth,
-                max(CompactToolbarLayout.activeTabMinWidth, CompactToolbarLayout.activeTabPreferredWidth)
-            )
-        }
+        viewModel.currentTabId == tab.id
+            ? activeTabWidth
+            : inactivePreferredTabWidth(for: tab)
+    }
 
+    private var activeTabWidth: CGFloat {
+        min(
+            CompactToolbarLayout.activeTabMaxWidth,
+            max(CompactToolbarLayout.activeTabMinWidth, CompactToolbarLayout.activeTabPreferredWidth)
+        )
+    }
+
+    /// The width this Tab takes as a normal, inactive Tab.
+    private func inactivePreferredTabWidth(for tab: Tab) -> CGFloat {
         let title = tab.title.isEmpty ? "New Tab" : tab.title
         let titleWidth = ceil(
             (title as NSString).size(
@@ -1086,7 +1069,8 @@ struct MainWindowTabsView: View {
 
     private func adaptiveTabWidths(
         for sections: [ToolbarTabSection],
-        viewportWidth: CGFloat
+        viewportWidth: CGFloat,
+        treatingCurrentTabAsInactive: Bool = false
     ) -> [UUID: CGFloat] {
         let visibleTabs = sections.flatMap { section in
             section.group?.isCollapsed == true ? [] : section.tabs
@@ -1101,10 +1085,13 @@ struct MainWindowTabsView: View {
                 - CompactToolbarLayout.tabStripContentPadding * 2
         )
         let inputs = visibleTabs.map { tab in
-            ToolbarAdaptiveTabWidthInput(
+            let isCurrent = !treatingCurrentTabAsInactive && viewModel.currentTabId == tab.id
+            return ToolbarAdaptiveTabWidthInput(
                 id: tab.id,
-                preferredWidth: preferredTabWidth(for: tab),
-                minimumWidth: viewModel.currentTabId == tab.id
+                preferredWidth: isCurrent
+                    ? activeTabWidth
+                    : inactivePreferredTabWidth(for: tab),
+                minimumWidth: isCurrent
                     ? CompactToolbarLayout.activeTabCompressedMinWidth
                     : CompactToolbarLayout.inactiveTabCompressedMinWidth
             )
@@ -1119,12 +1106,17 @@ struct MainWindowTabsView: View {
     /// used by the HStacks. Scroll geometry supplies the one moving input, so
     /// presentation, opacity and hit testing cannot feed back from an already
     /// offset visual frame.
-    private func accordionTabPresentations(
+    /// Logical, pre-effect Tab frames from the same widths and gaps the HStacks
+    /// use. Kept separate from `accordionTabPresentations` so the width pass can
+    /// read a Tab's base frame before the accordion is applied.
+    ///
+    /// Order is significant: the accordion finds each edge Tab's incoming cover
+    /// at `index ± 1`.
+    private func logicalTabFrames(
         for sections: [ToolbarTabSection],
         tabWidths: [UUID: CGFloat],
-        viewportWidth: CGFloat,
         contentOffsetX: CGFloat
-    ) -> [UUID: ToolbarAccordionTabPresentation] {
+    ) -> [ToolbarAccordionTabLayoutInput] {
         var contentX = CompactToolbarLayout.tabStripContentPadding
         var inputs: [ToolbarAccordionTabLayoutInput] = []
 
@@ -1136,24 +1128,146 @@ struct MainWindowTabsView: View {
             if section.group?.isCollapsed != true {
                 for tab in section.tabs {
                     let width = tabWidths[tab.id] ?? preferredTabWidth(for: tab)
-                    let logicalFrame = CGRect(
-                        x: contentX - contentOffsetX,
-                        y: CompactToolbarLayout.tabStripContentPadding,
-                        width: width,
-                        height: 32
-                    )
                     inputs.append(
                         ToolbarAccordionTabLayoutInput(
                             id: tab.id,
-                            frame: logicalFrame
+                            frame: CGRect(
+                                x: contentX - contentOffsetX,
+                                y: CompactToolbarLayout.tabStripContentPadding,
+                                width: width,
+                                height: 32
+                            )
                         )
                     )
                     contentX += width
                 }
             }
-
         }
 
+        return inputs
+    }
+
+    /// Strip widths, plus how far the current Tab has been narrowed.
+    ///
+    /// `narrowingProgress` drives the current Tab's content as well as its width:
+    /// at 0 it keeps the active layout, at 1 it reads as a normal Tab.
+    private struct StripTabWidths {
+        /// Laid-out slot widths. These stay put while a Tab narrows, so the
+        /// strip's content length — and its scrollable range — never changes
+        /// under the pointer.
+        var slotWidths: [UUID: CGFloat]
+        /// Width each Tab's plate actually paints. Only the narrowed current
+        /// Tab differs from its slot.
+        var plateWidths: [UUID: CGFloat]
+        var narrowingProgress: CGFloat
+    }
+
+    /// Strip widths, with the folded current Tab pushed down to the width a
+    /// normal Tab would take.
+    ///
+    /// The progress is the incoming neighbour's advance, not the clipped
+    /// overflow: the neighbour starts pushing the moment it reaches the edge
+    /// Tab's far edge, and the shrink completes exactly when it reaches the
+    /// narrowed width. From there the neighbour keeps advancing and the
+    /// accordion's overlap takes over, so a plate narrows first and is covered
+    /// afterwards — on both edges.
+    ///
+    /// Every term is read from the *base* frames, never from the interpolated
+    /// ones, so this stays a pure function of (scroll offset, tabs, viewport)
+    /// and cannot oscillate with the geometry it produces. The target width
+    /// comes from the same compression run with the current Tab measured as
+    /// inactive, so a narrowed plate matches its neighbours exactly.
+    private func stripTabWidths(
+        for sections: [ToolbarTabSection],
+        viewportWidth: CGFloat,
+        contentOffsetX: CGFloat
+    ) -> StripTabWidths {
+        let baseWidths = adaptiveTabWidths(for: sections, viewportWidth: viewportWidth)
+        let unchanged = StripTabWidths(
+            slotWidths: baseWidths,
+            plateWidths: baseWidths,
+            narrowingProgress: 0
+        )
+        guard let currentTabId = viewModel.currentTabId,
+              let baseWidth = baseWidths[currentTabId] else {
+            return unchanged
+        }
+
+        let baseFrames = logicalTabFrames(
+            for: sections,
+            tabWidths: baseWidths,
+            contentOffsetX: contentOffsetX
+        )
+        // Use the accordion's own edge assignment: only the Tab that actually
+        // owns the edge (and therefore gets covered) narrows.
+        let basePresentations = toolbarAccordionTabPresentations(
+            inputs: baseFrames,
+            viewportWidth: viewportWidth
+        )
+        guard let edge = basePresentations[currentTabId]?.edge,
+              let index = baseFrames.firstIndex(where: { $0.id == currentTabId }) else {
+            return unchanged
+        }
+
+        let inactiveWidths = adaptiveTabWidths(
+            for: sections,
+            viewportWidth: viewportWidth,
+            treatingCurrentTabAsInactive: true
+        )
+        guard let targetWidth = inactiveWidths[currentTabId] else { return unchanged }
+
+        let shrinkable = baseWidth - targetWidth
+        guard shrinkable > 0 else { return unchanged }
+
+        // Matches the accordion's default `edgeInset`.
+        let edgeInset: CGFloat = 2
+        let push: CGFloat
+        switch edge {
+        case .leading:
+            guard baseFrames.indices.contains(index + 1) else { return unchanged }
+            let coverMinX = baseFrames[index + 1].frame.minX
+            push = (edgeInset + baseWidth - coverMinX) / shrinkable
+        case .trailing:
+            guard index > 0 else { return unchanged }
+            let coverMaxX = baseFrames[index - 1].frame.maxX
+            let pinnedMaxX = max(edgeInset, viewportWidth - edgeInset)
+            push = (coverMaxX - (pinnedMaxX - baseWidth)) / shrinkable
+        }
+
+        let progress = min(1, max(0, push))
+        var plateWidths = baseWidths
+        plateWidths[currentTabId] = baseWidth - shrinkable * progress
+        return StripTabWidths(
+            slotWidths: baseWidths,
+            plateWidths: plateWidths,
+            narrowingProgress: progress
+        )
+    }
+
+    private func accordionTabPresentations(
+        for sections: [ToolbarTabSection],
+        tabWidths: [UUID: CGFloat],
+        plateWidths: [UUID: CGFloat],
+        viewportWidth: CGFloat,
+        contentOffsetX: CGFloat
+    ) -> [UUID: ToolbarAccordionTabPresentation] {
+        let frames = logicalTabFrames(
+            for: sections,
+            tabWidths: tabWidths,
+            contentOffsetX: contentOffsetX
+        )
+        // Slots keep their laid-out width; only the plate a Tab actually paints
+        // rides along, so the cover starts overlapping exactly when it reaches
+        // the narrowed plate.
+        let inputs = frames.map { input -> ToolbarAccordionTabLayoutInput in
+            guard let plateWidth = plateWidths[input.id],
+                  plateWidth != input.frame.width else {
+                return input
+            }
+            var narrowed = input
+            narrowed.pinnedWidth = plateWidth
+            return narrowed
+        }
         return toolbarAccordionTabPresentations(
             inputs: inputs,
             viewportWidth: viewportWidth
@@ -1164,6 +1278,8 @@ struct MainWindowTabsView: View {
     private func renderedTab(
         _ tab: Tab,
         width: CGFloat,
+        plateWidth: CGFloat,
+        narrowingProgress: CGFloat,
         accordionPresentation: ToolbarAccordionTabPresentation,
         onFoldedTabTap: @escaping (UUID, ToolbarAccordionTabClickDisposition) -> Void
     ) -> some View {
@@ -1178,8 +1294,12 @@ struct MainWindowTabsView: View {
             if isMoving {
                 Color.clear
             } else {
-                tabLabel(tab, accordionPresentation: accordionPresentation)
-                    .frame(width: width)
+                tabLabel(
+                    tab,
+                    accordionPresentation: accordionPresentation,
+                    narrowingProgress: narrowingProgress
+                )
+                    .frame(width: plateWidth)
                     .mask {
                         accordionCoverMask(accordionPresentation)
                     }
@@ -1215,7 +1335,13 @@ struct MainWindowTabsView: View {
         .transaction { transaction in
             transaction.animation = nil
         }
-        .frame(width: width, height: 32)
+        // The slot keeps its laid-out width; the plate inside is pinned to the
+        // edge it is folding against.
+        .frame(
+            width: width,
+            height: 32,
+            alignment: accordionPresentation.edge == .trailing ? .trailing : .leading
+        )
         .background {
             GeometryReader { proxy in
                 Color.clear.preference(
@@ -1443,6 +1569,8 @@ struct MainWindowTabsView: View {
         _ group: TabGroup,
         tabs: [Tab],
         tabWidths: [UUID: CGFloat],
+        plateWidths: [UUID: CGFloat],
+        narrowingProgress: CGFloat,
         accordionPresentations: [UUID: ToolbarAccordionTabPresentation],
         onFoldedTabTap: @escaping (UUID, ToolbarAccordionTabClickDisposition) -> Void
     ) -> some View {
@@ -1468,6 +1596,12 @@ struct MainWindowTabsView: View {
                         renderedTab(
                             tab,
                             width: tabWidths[tab.id] ?? preferredTabWidth(for: tab),
+                            plateWidth: plateWidths[tab.id]
+                                ?? tabWidths[tab.id]
+                                ?? preferredTabWidth(for: tab),
+                            narrowingProgress: tab.id == viewModel.currentTabId
+                                ? narrowingProgress
+                                : 0,
                             accordionPresentation: accordionPresentations[tab.id] ?? .identity,
                             onFoldedTabTap: onFoldedTabTap
                         )
@@ -1707,11 +1841,23 @@ struct MainWindowTabsView: View {
         viewModel.updateGroup(groupId: group.id, isCollapsed: false)
     }
 
+    /// Maps the narrowing progress onto the content swap.
+    ///
+    /// The plate narrows first; its bar only starts fading into the compact
+    /// layout once the narrowing is under way, and completes at full width.
+    /// Raise `contentSwapStart` to hold the active bar longer.
+    private static func contentTransitionProgress(_ narrowing: CGFloat) -> CGFloat {
+        let contentSwapStart: CGFloat = 0.28
+        guard narrowing > contentSwapStart else { return 0 }
+        return min(1, (narrowing - contentSwapStart) / (1 - contentSwapStart))
+    }
+
     @ViewBuilder
     private func tabLabel(
         _ tab: Tab,
         accordionPresentation: ToolbarAccordionTabPresentation = .identity,
-        showsGlassReflection: Bool = true
+        showsGlassReflection: Bool = true,
+        narrowingProgress: CGFloat = 0
     ) -> some View {
         if accordionPresentation.isObscured, tab.id != viewModel.currentTabId {
             // Only the lower, actually obscured Tab loses its editing
@@ -1727,8 +1873,23 @@ struct MainWindowTabsView: View {
                 inactiveTab(tab, accordionPresentation: accordionPresentation)
                     .transition(.identity)
             case .active:
-                activeTab(tab, showsGlassReflection: showsGlassReflection)
+                if narrowingProgress > 0 {
+                    // A Tab that is being pushed at an edge narrows its own
+                    // width; its content follows by reading as a normal Tab once
+                    // it is narrow, rather than showing a sliced active bar.
+                    // The swap trails the width change a little.
+                    let contentProgress = Self.contentTransitionProgress(narrowingProgress)
+                    ZStack {
+                        activeTab(tab, showsGlassReflection: showsGlassReflection)
+                            .opacity(1 - contentProgress)
+                        inactiveTab(tab, accordionPresentation: accordionPresentation)
+                            .opacity(contentProgress)
+                    }
                     .transition(.identity)
+                } else {
+                    activeTab(tab, showsGlassReflection: showsGlassReflection)
+                        .transition(.identity)
+                }
             case .addressEditing:
                 addressEditingTab(tab)
                     .transition(.identity)
@@ -1833,9 +1994,9 @@ struct MainWindowTabsView: View {
                 shape.stroke(
                     LinearGradient(
                         stops: [
-                            .init(color: .white.opacity(0.9), location: 0),
-                            .init(color: .white.opacity(0.4), location: 0.4),
-                            .init(color: .white.opacity(0.08), location: 1),
+                            .init(color: .white.opacity(AppColors.activeTabEdgeReflectionTopOpacity), location: 0),
+                            .init(color: .white.opacity(AppColors.activeTabEdgeReflectionMidOpacity), location: 0.4),
+                            .init(color: .white.opacity(AppColors.activeTabEdgeReflectionBottomOpacity), location: 1),
                         ],
                         startPoint: .top,
                         endPoint: .bottom
@@ -1936,6 +2097,9 @@ struct MainWindowTabsView: View {
                 stackDepth: presentation.stackDepth
             )
             let shape = tabShape(for: tab)
+            // The chrome itself now paints `layeredTabSeparationColor` opaque,
+            // so the contour uses the identical colour and blends into the
+            // background exactly.
             let color = Color(nsColor: windowChrome.style.layeredTabSeparationColor)
 
             Canvas { context, size in
