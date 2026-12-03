@@ -334,7 +334,7 @@ async fn create_realm(
                 .await
             {
                 Ok(template) => body.selection.or(Some(template.selection)),
-                Err(response) => return response,
+                Err(error) => return error.into_response(),
             }
         }
         None => body.selection,
@@ -1338,6 +1338,10 @@ fn dummy_credential() -> NonceCredential {
 }
 
 fn realm_writes_disabled_response() -> Response {
+    realm_writes_disabled_error().into_response()
+}
+
+fn realm_writes_disabled_error() -> (StatusCode, Json<Value>) {
     (
         StatusCode::FORBIDDEN,
         Json(json!({
@@ -1345,7 +1349,6 @@ fn realm_writes_disabled_response() -> Response {
             "error_message": "Realm writes are disabled while NodeAdminService gRPC API is enabled",
         })),
     )
-        .into_response()
 }
 
 fn realm_info_to_json(info: &RealmInfo) -> Value {

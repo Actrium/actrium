@@ -1,17 +1,16 @@
 //! Operator-managed templates use the Realm package-selection contract.
 
-use super::{AdminApiState, realm_writes_disabled_response};
+use super::{AdminApiState, realm_writes_disabled_error};
 use actr_protocol::realm_profile::RealmPackageSelection;
 use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
-    response::{IntoResponse, Response},
     routing::{get, put},
 };
 use platform::storage::db::get_database;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::SqlitePool;
 use std::sync::Arc;
 
@@ -52,12 +51,13 @@ impl ApplicationTemplate {
 }
 
 type StoredTemplate = (String, String, String);
+type ApiError = (StatusCode, Json<Value>);
 
-fn error(status: StatusCode, message: impl Into<String>) -> Response {
-    (status, Json(json!({ "error": message.into() }))).into_response()
+fn error(status: StatusCode, message: impl Into<String>) -> ApiError {
+    (status, Json(json!({ "error": message.into() })))
 }
 
-fn database_error(cause: sqlx::Error) -> Response {
+fn database_error(cause: sqlx::Error) -> ApiError {
     tracing::error!(%cause, "Application template database operation failed");
     error(
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -65,7 +65,7 @@ fn database_error(cause: sqlx::Error) -> Response {
     )
 }
 
-fn selection_error(cause: serde_json::Error) -> Response {
+fn selection_error(cause: serde_json::Error) -> ApiError {
     tracing::error!(%cause, "Application template selection could not be decoded");
     error(
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -83,7 +83,7 @@ fn decoded(
     })
 }
 
-pub(super) async fn find(pool: &SqlitePool, id: &str) -> Result<ApplicationTemplate, Response> {
+pub(super) async fn find(pool: &SqlitePool, id: &str) -> Result<ApplicationTemplate, ApiError> {
     let record = sqlx::query_as::<_, StoredTemplate>(
         "SELECT id, name, selection FROM application_template WHERE id = ?",
     )
@@ -95,7 +95,7 @@ pub(super) async fn find(pool: &SqlitePool, id: &str) -> Result<ApplicationTempl
     decoded(record).map_err(selection_error)
 }
 
-async fn list() -> Result<Json<Vec<ApplicationTemplate>>, Response> {
+async fn list() -> Result<Json<Vec<ApplicationTemplate>>, ApiError> {
     let rows = sqlx::query_as::<_, StoredTemplate>(
         "SELECT id, name, selection FROM application_template ORDER BY name, id",
     )
@@ -113,9 +113,9 @@ async fn list() -> Result<Json<Vec<ApplicationTemplate>>, Response> {
 async fn create(
     State(state): State<Arc<AdminApiState>>,
     Json(mut template): Json<ApplicationTemplate>,
-) -> Result<(StatusCode, Json<ApplicationTemplate>), Response> {
+) -> Result<(StatusCode, Json<ApplicationTemplate>), ApiError> {
     if !state.realm_writes_enabled {
-        return Err(realm_writes_disabled_response());
+        return Err(realm_writes_disabled_error());
     }
     template
         .validate()
@@ -144,9 +144,9 @@ async fn update(
     State(state): State<Arc<AdminApiState>>,
     Path(id): Path<String>,
     Json(mut template): Json<ApplicationTemplate>,
-) -> Result<Json<ApplicationTemplate>, Response> {
+) -> Result<Json<ApplicationTemplate>, ApiError> {
     if !state.realm_writes_enabled {
-        return Err(realm_writes_disabled_response());
+        return Err(realm_writes_disabled_error());
     }
     if id != template.id {
         return Err(error(
@@ -178,9 +178,9 @@ async fn update(
 async fn remove(
     State(state): State<Arc<AdminApiState>>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, Response> {
+) -> Result<Json<Value>, ApiError> {
     if !state.realm_writes_enabled {
-        return Err(realm_writes_disabled_response());
+        return Err(realm_writes_disabled_error());
     }
     let deleted = sqlx::query("DELETE FROM application_template WHERE id = ?")
         .bind(id)
