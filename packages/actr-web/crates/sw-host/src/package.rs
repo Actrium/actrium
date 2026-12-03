@@ -1,7 +1,7 @@
 //! `.actr` package verification + extraction — the browser-side equivalent of
 //! [`actr_hyper::Hyper::attach`]'s prelude.
 //!
-//! Previously this logic was duplicated in JavaScript (`actor.sw.js`'s
+//! Previously this logic was duplicated in JavaScript (`actr.sw.js`'s
 //! `verifyActrPackage` + manual ZIP parsing). Now we delegate to the same
 //! Rust code that the native host runs, compiled to WASM and exposed to JS
 //! via `wasm-bindgen`.
@@ -18,7 +18,7 @@
 //! misconfigured trust anchor errors out and the package never loads.
 
 use actr_pack::{
-    ActorPackageManifest, BROWSER_PROFILE_V1, HostRequirements, RuntimePackageManifest,
+    ActrPackageManifest, BROWSER_PROFILE_V1, HostRequirements, RuntimePackageManifest,
 };
 use base64::Engine as _;
 use ed25519_dalek::VerifyingKey;
@@ -66,7 +66,7 @@ pub struct ExtractedPackage {
 #[wasm_bindgen]
 impl ExtractedPackage {
     /// Verified package manifest, serialized as JSON. Fields mirror
-    /// the signed Actor identity.
+    /// the signed Actr identity.
     #[wasm_bindgen(getter)]
     pub fn manifest_json(&self) -> String {
         self.manifest_json.clone()
@@ -268,7 +268,7 @@ fn parse_pubkey(b64: &str) -> Result<VerifyingKey, JsError> {
         .map_err(|e| JsError::new(&format!("invalid Ed25519 pubkey: {e}")))
 }
 
-fn manifest_to_json(manifest: &ActorPackageManifest) -> Result<String, JsError> {
-    serde_json::to_string(&manifest.actor)
+fn manifest_to_json(manifest: &ActrPackageManifest) -> Result<String, JsError> {
+    serde_json::to_string(&manifest.actr)
         .map_err(|e| JsError::new(&format!("serialize manifest: {e}")))
 }

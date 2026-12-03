@@ -176,7 +176,7 @@ export function Packages() {
   return (
     <ServicePageLayout
       title="Actr Publisher"
-      description="Review validated signing requests and download signed .actr packages."
+      description="Review signing requests, publish packages and download signed .actr archives."
       headerActions={<button className={managementButton.primary} type="button" disabled={!releases} onClick={() => setUploading(true)}>Upload signing files</button>}
     >
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
@@ -193,7 +193,7 @@ export function Packages() {
                   {item.status === "approved" && (
                     <div className="space-y-1">
                       <button className={managementButton.primary} type="button" disabled={signing.has(item.id) || !item.signing_available} onClick={() => void sign(item)}>
-                        {signing.has(item.id) ? "Signing..." : "Sign manifest"}
+                        {signing.has(item.id) ? "Publishing..." : "Sign and publish"}
                       </button>
                       {!item.signing_available && <p className="text-xs text-gray-500">Publisher signing key required.</p>}
                     </div>

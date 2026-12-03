@@ -194,7 +194,7 @@ backend = "sqlite"
 
 [services.signer.storage.sqlite]
 
-# Issuer (Actor Identity Service) Configuration (optional)
+# Issuer (Actr Identity Service) Configuration (optional)
 # Service enablement is controlled by the bitmask (enable field)
 # Set ENABLE_ISSUER bit (8) in the enable field to enable this service
 [services.issuer]

@@ -1,10 +1,10 @@
 //! Fetch the archives named by a verified Realm Profile. No fetched code executes here.
 use actr_config::lock::LockFile;
 use actr_pack::{
-    ActorPackageManifest,
+    ActrPackageManifest,
     egress::PackagePrivacyContract,
     oci::{CONTAINER_PROFILE, OciLimits, delta::MAX_ARCHIVE_BYTES},
-    read_actor_package_file_manifest,
+    read_actr_package_file_manifest,
     realm::{
         check_realm_dependencies, check_realm_pair, verify_realm_archive,
         verify_realm_archive_file, verify_realm_oci_archive,
@@ -228,12 +228,12 @@ fn publisher_keys(
 }
 
 struct ArchiveMetadata {
-    manifest: ActorPackageManifest,
+    manifest: ActrPackageManifest,
     privacy: Option<PackagePrivacyContract>,
     lock: Option<LockFile>,
 }
 
-fn declares_lock(manifest: &ActorPackageManifest) -> bool {
+fn declares_lock(manifest: &ActrPackageManifest) -> bool {
     manifest
         .files
         .iter()
@@ -273,7 +273,7 @@ fn file_metadata(
 ) -> Result<ArchiveMetadata> {
     let size = file.metadata()?.len();
     ensure!(size <= limit, "archive exceeds its size limit");
-    let is_oci = read_actor_package_file_manifest(&file)
+    let is_oci = read_actr_package_file_manifest(&file)
         .is_ok_and(|manifest| manifest.workload.profile == CONTAINER_PROFILE);
     file.rewind()?;
     if is_oci {

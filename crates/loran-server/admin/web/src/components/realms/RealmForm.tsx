@@ -89,7 +89,7 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, limit, packa
   }
 
   // The Realm is created suspended so the owner invite can be saved before
-  // it serves Actors; the second step resumes it.
+  // it serves Actrs; the second step resumes it.
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError("");

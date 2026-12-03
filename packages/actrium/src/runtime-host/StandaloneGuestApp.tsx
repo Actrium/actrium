@@ -29,7 +29,7 @@ import {
 import {
   contract, type FileExportSaveInput, type FileExportSaveOutput, type FileImportPickInput, type FileImportPickOutput,
 } from './contract';
-import { createHostModules, type ActorCall } from './host-modules';
+import { createHostModules, type ActrCall } from './host-modules';
 import { createGuestMenuComponents, guestMenuNames } from './guest-menu';
 import { GuestTTS, type GuestTTSBridge } from './guest-tts';
 import { isAllowedImageSource, pickGuestImageProps } from './image-asset';
@@ -271,7 +271,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       return;
     }
     // Only the Host-designated Echo demo may use the earlier Guest bundle format.
-    const legacyEchoTab = tab.legacyActorBridge === true;
+    const legacyEchoTab = tab.legacyActrBridge === true;
     const v1 = legacyEchoTab
       ? undefined
       : verifyV1RuntimeGuest(guestScript, capabilityManifestJSON, tab.permissions ?? []);
@@ -309,16 +309,16 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     }
 
     let disposed = false;
-    const callLegacyActor: ActorCall = (request) => {
+    const callLegacyActr: ActrCall = (request) => {
       const gatewayUrl =
         globalThis.__ACTRIUM_ACTR_GATEWAY_URL__ ??
         'http://127.0.0.1:8391/v1/call';
-      logToNative(`[StandaloneGuestApp] legacy actor call ${request.route}`);
+      logToNative(`[StandaloneGuestApp] legacy actr call ${request.route}`);
       return callHttpService(gatewayUrl, request);
     };
-    const callServiceActor: ActorCall = (request) => {
+    const callServiceActr: ActrCall = (request) => {
       // The global echo gateway is legacy-bridge only. New service calls must
-      // target the tab's attached Service actor.
+      // target the tab's attached Service actr.
       if (!tab.serviceCallUrl) {
         return callNativeService(NativeModules.RealmService, tab.id, request, tab.reloadKey ?? 0);
       }
@@ -413,7 +413,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     const hostModules = createHostModules({
       hasServiceCapability,
       hasServiceOnCapability,
-      callActor: callServiceActor,
+      callActr: callServiceActr,
       serviceEventSource,
       serviceStreams,
       sendServiceUpload: (input) => sendNativeServiceUpload(streamBridge, tab.id, tab.reloadKey ?? 0, input),
@@ -524,7 +524,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
             }
 
             logToNative(`[StandaloneGuestApp] ACTR_CALL ${payload.routeKey}`);
-            const response = await callLegacyActor({
+            const response = await callLegacyActr({
               requestId: requestId ?? `actr-${Date.now()}`,
               route: payload.routeKey,
               payloadBase64: payload.payloadBase64,
@@ -589,7 +589,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     hasServiceCapability,
     hasServiceOnCapability,
     tab.id,
-    tab.legacyActorBridge,
+    tab.legacyActrBridge,
     tab.serviceCallUrl,
     tab.serviceEventsUrl,
     tab.reloadKey,

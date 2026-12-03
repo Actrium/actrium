@@ -51,7 +51,7 @@ pub struct ManifestRawConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawPackageConfig {
-    /// Package name (also used as the actor type name)
+    /// Package name (also used as the actr type name)
     pub name: String,
 
     /// Publisher identifier (e.g., "acme")
@@ -158,7 +158,7 @@ pub enum RawDependency {
         service: Option<String>,
 
         /// Optional cross-Realm override: a Realm name `<realm_id>@<domain>`.
-        /// Defaults to the Actor's own Realm.
+        /// Defaults to the Actr's own Realm.
         #[serde(default)]
         realm: Option<String>,
     },

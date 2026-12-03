@@ -6,8 +6,8 @@ use std::{
 };
 
 use actr_pack::{
-    ACTOR_PACKAGE_FORMAT_V2, ActorPackageManifest, DEFAULT_MAX_VERIFIED_ENTRY_BYTES,
-    ValidatedActorIdentity, oci::CONTAINER_PROFILE, release::validate_signing_payloads,
+    ACTR_PACKAGE_FORMAT_V2, ActrPackageManifest, DEFAULT_MAX_VERIFIED_ENTRY_BYTES,
+    ValidatedActrIdentity, oci::CONTAINER_PROFILE, release::validate_signing_payloads,
 };
 use actr_protocol::ActrType;
 use axum::{
@@ -26,7 +26,7 @@ const MAX_UNPACKED_LAYER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub(super) const MAX_REQUEST_BYTES: usize = MAX_PAYLOAD_BYTES as usize + 4 * MAX_MANIFEST_BYTES;
 
 pub(super) struct Candidate {
-    pub(super) manifest: ActorPackageManifest,
+    pub(super) manifest: ActrPackageManifest,
     pub(super) document: Vec<u8>,
 }
 
@@ -73,12 +73,12 @@ async fn read_text_part(mut field: Field<'_>) -> Result<Vec<u8>, ApiError> {
 pub(super) fn check_manifest(document: Vec<u8>) -> Result<Candidate, ApiError> {
     let source =
         std::str::from_utf8(&document).map_err(|_| invalid("manifest.toml must use UTF-8."))?;
-    let (manifest, document) = match ActorPackageManifest::from_toml(source) {
+    let (manifest, document) = match ActrPackageManifest::from_toml(source) {
         Ok(manifest) => (manifest, document),
         Err(validation_error) => {
             const REQUIRED: [(&str, &str); 6] = [
                 ("format", "format"),
-                ("actor", "[actor]"),
+                ("actr", "[actr]"),
                 ("workload", "[workload]"),
                 ("host", "[host]"),
                 ("signature", "[signature]"),
@@ -100,7 +100,7 @@ pub(super) fn check_manifest(document: Vec<u8>) -> Result<Candidate, ApiError> {
                     ""
                 };
                 return Err(invalid(format!(
-                    "{reason}The {ACTOR_PACKAGE_FORMAT_V2} package manifest is missing: {}.",
+                    "{reason}The {ACTR_PACKAGE_FORMAT_V2} package manifest is missing: {}.",
                     missing.join(", ")
                 )));
             }
@@ -119,14 +119,14 @@ pub(super) fn check_manifest(document: Vec<u8>) -> Result<Candidate, ApiError> {
                 return Err(too_large());
             }
             let manifest =
-                ActorPackageManifest::from_toml(&package_document).map_err(bad_package)?;
+                ActrPackageManifest::from_toml(&package_document).map_err(bad_package)?;
             (manifest, package_document.into_bytes())
         }
     };
-    ValidatedActorIdentity::from_actor_type(ActrType {
-        publisher: manifest.actor.publisher.clone(),
-        name: manifest.actor.name.clone(),
-        version: manifest.actor.version.clone(),
+    ValidatedActrIdentity::from_actr_type(ActrType {
+        publisher: manifest.actr.publisher.clone(),
+        name: manifest.actr.name.clone(),
+        version: manifest.actr.version.clone(),
     })
     .map_err(|cause| invalid(cause.to_string()))?;
     let valid_key_id = manifest
@@ -271,7 +271,7 @@ mod tests {
 
     const MANIFEST: &str = r#"
 format = "actr-package/2"
-[actor]
+[actr]
 publisher = "publisher.example"
 name = "echo-front"
 version = "1.0.0"
@@ -303,7 +303,7 @@ sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         let checked = check_manifest(annotated.into_bytes()).unwrap();
         let package_document = std::str::from_utf8(&checked.document).unwrap();
         assert_eq!(
-            ActorPackageManifest::from_toml(package_document).unwrap(),
+            ActrPackageManifest::from_toml(package_document).unwrap(),
             strict.manifest
         );
         assert!(!package_document.contains("edition"));
@@ -315,7 +315,7 @@ sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         assert_eq!(status, StatusCode::BAD_REQUEST);
         let reason = error["error"].as_str().unwrap();
         assert!(reason.contains("Actr project manifest (edition = 1)"));
-        assert!(reason.contains("[actor]") && reason.contains("[[files]]"));
+        assert!(reason.contains("[actr]") && reason.contains("[[files]]"));
     }
 
     #[tokio::test(start_paused = true)]

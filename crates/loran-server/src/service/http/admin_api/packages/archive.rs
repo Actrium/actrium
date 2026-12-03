@@ -1,4 +1,4 @@
-//! File-backed snapshots and signed packages for the Admin download.
+//! File-backed signing snapshots and signed archives awaiting publication.
 
 use std::{
     fs::File,
@@ -6,6 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use actr_pack::{PackError, oci::delta::Index};
 use sha2::{Digest, Sha256};
 use tempfile::{NamedTempFile, TempDir};
 use tokio::task::spawn_blocking;
@@ -23,11 +24,6 @@ fn stored() -> SimpleFileOptions {
         .last_modified_time(DateTime::default())
 }
 
-pub(super) struct Archive {
-    pub(super) sha256: String,
-    pub(super) size: u64,
-}
-
 pub(super) fn staged_path(directory: &Path, digest: &str) -> PathBuf {
     directory.join(format!("staged-{digest}.zip"))
 }
@@ -40,17 +36,14 @@ fn invalid_data(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn hash_archive(file: &mut File) -> io::Result<Archive> {
+fn hash_archive(file: &mut File) -> io::Result<String> {
     file.rewind()?;
     let mut digest = Sha256::new();
     let size = io::copy(&mut file.take(MAX_ARCHIVE_BYTES + 1), &mut digest)?;
     if size > MAX_ARCHIVE_BYTES {
         return Err(invalid_data("The package archive exceeds its byte limit."));
     }
-    Ok(Archive {
-        sha256: hex::encode(digest.finalize()),
-        size,
-    })
+    Ok(hex::encode(digest.finalize()))
 }
 
 /// Seal the reviewed bytes and files together while the verified upload is
@@ -59,7 +52,7 @@ pub(super) async fn stage(
     directory: PathBuf,
     candidate: Candidate,
     upload: TempDir,
-) -> Result<(Candidate, Archive), ApiError> {
+) -> Result<(Candidate, String), ApiError> {
     spawn_blocking(move || {
         std::fs::create_dir_all(&directory)?;
         let mut file = NamedTempFile::new_in(&directory)?;
@@ -94,7 +87,7 @@ pub(super) async fn stage(
         }
         archive.finish()?.sync_all()?;
         let snapshot = hash_archive(file.as_file_mut())?;
-        file.persist(staged_path(&directory, &snapshot.sha256))
+        file.persist(staged_path(&directory, &snapshot))
             .map_err(|cause| cause.error)?;
         Ok((candidate, snapshot))
     })
@@ -120,7 +113,7 @@ pub(super) async fn prepare(
             &mut source.take(MAX_ARCHIVE_BYTES + 1),
             package.as_file_mut(),
         )?;
-        if hash_archive(package.as_file_mut())?.sha256 != staged_sha256 {
+        if hash_archive(package.as_file_mut())? != staged_sha256 {
             return Err(invalid_data("The reviewed package files have changed."));
         }
         Ok(Some(package))
@@ -133,14 +126,14 @@ pub(super) async fn prepare(
 pub(super) async fn finish(
     mut package: NamedTempFile,
     signature: [u8; 64],
-) -> Result<(NamedTempFile, Archive), ApiError> {
+) -> Result<(File, Index), ApiError> {
     spawn_blocking(move || {
         let mut archive = ZipWriter::new_append(package.as_file_mut())?;
         archive.start_file("manifest.sig", stored())?;
         archive.write_all(&signature)?;
         archive.finish()?.sync_all()?;
-        let complete = hash_archive(package.as_file_mut())?;
-        Ok::<_, io::Error>((package, complete))
+        let index = Index::from_package(package.as_file_mut())?;
+        Ok::<_, PackError>((package.into_file(), index))
     })
     .await
     .map_err(internal)?

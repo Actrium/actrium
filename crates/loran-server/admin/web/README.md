@@ -37,9 +37,10 @@ Extra top-level metadata is accepted in the upload and omitted from the
 package manifest shown for review.
 
 Loran checks the uploaded sizes, SHA-256 digests and Workload Profile before
-showing the request for review. After approval, choose **Sign manifest** and
-use **Download .actr** to obtain the signed archive. Publish the archive
-through your package distributor or `actr pkg publish`.
+showing the request for review. After approval, choose **Sign and publish**.
+The signed archive goes into Loran's Package Store and appears in the
+Application Templates package picker. **Download .actr** retrieves the same
+archive. Packages sent to Loran with `actr pkg publish` appear in the same picker.
 
 Configure each Publisher's dedicated Ed25519 key ID in the Signer used by the
 Issuer. The matching public key must be active in Publisher Registry.
@@ -49,11 +50,12 @@ Issuer. The matching public key must be active in Publisher Registry.
 "publisher.example" = 42
 ```
 
-The Loran database stores the reviewed manifest, signature, and download
-metadata. Validated payloads are stored privately under `publisher-downloads`
-in `sqlite_path` and replaced by the signed archive after signing. For a signed
-release created before archive downloads were available, choose **Attach signing
-files** and submit the matching release folder to prepare its download.
+Use `services.packages.store` to set the Package Store location. When Publisher
+signing is configured, the default is `package-store` under `sqlite_path`.
+Loran keeps the reviewed files privately until publication and stores the
+signature and archive digest with the signing request. If an older signing
+request lacks an archive, choose **Attach signing files** and submit the
+matching release folder to publish it.
 
 ## Updating an App's packages
 

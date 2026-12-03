@@ -54,7 +54,7 @@ pub struct RunCommand {
     /// Internal: WID passed from parent to detached child (or from start/restart for reuse).
     #[arg(long = "internal-wid", hide = true)]
     pub internal_wid: Option<String>,
-    /// Run as a web server (serves static files + runtime config for browser-based actors)
+    /// Run as a web server (serves static files + runtime config for browser-based actrs)
     #[arg(long = "web")]
     pub web: bool,
 
@@ -181,7 +181,7 @@ impl RunCommand {
                 "Configure either [service_authorization] or [actrium]",
             ));
         }
-        if config.actrium.is_some() && !actr_hyper::ACTOR_CHANNEL_AUTHENTICATION_ENABLED {
+        if config.actrium.is_some() && !actr_hyper::ACTR_CHANNEL_AUTHENTICATION_ENABLED {
             return Err(ActrCliError::command_error(
                 "[actrium] requires verified Attach, which is disabled in this build",
             ));
@@ -231,7 +231,7 @@ impl RunCommand {
         if self.open_join {
             let (profile, key_path) = super::realm_members::join_open_service(
                 &config.realm,
-                &manifest.actor_type(),
+                &manifest.actr_type(),
                 &service_package_digest,
                 &hyper_dir,
             )
@@ -363,7 +363,7 @@ impl RunCommand {
         &self,
         manifest: &actr_pack::RuntimePackageManifest,
     ) -> actr_config::PackageInfo {
-        let actr_type = manifest.actor_type();
+        let actr_type = manifest.actr_type();
         let actr_pack::RuntimePackageManifest::V2(manifest) = manifest;
         let description = manifest
             .extensions
@@ -471,7 +471,7 @@ impl RunCommand {
         actr_hyper::actrium::front_session_metadata(
             &front_bytes,
             &front_manifest,
-            &service_manifest.actor_type(),
+            &service_manifest.actr_type(),
             service_package_digest,
         )
         .map_err(|e| ActrCliError::command_error(format!("Failed to derive Front metadata: {e}")))
@@ -496,16 +496,16 @@ impl RunCommand {
             &trust,
         )
         .await?;
-        let signing_key = node.actrium_actor_signing_key().map_err(|e| {
-            ActrCliError::command_error(format!("Failed to load the node Actor key: {e}"))
+        let signing_key = node.actrium_actr_signing_key().map_err(|e| {
+            ActrCliError::command_error(format!("Failed to load the node Actr key: {e}"))
         })?;
 
         let service_config = actrium_runtime::ServiceConfig {
-            service_actor_id: node.actor_id().to_string_repr(),
+            service_actr_id: node.actr_id().to_string_repr(),
             runtime_instance_id: actr_hyper::process_runtime_instance_id().to_owned(),
             service_signing_key: signing_key,
-            allowed_front_actor_types: std::collections::BTreeSet::from([metadata
-                .front_actor_type
+            allowed_front_actr_types: std::collections::BTreeSet::from([metadata
+                .front_actr_type
                 .to_string_repr()]),
             program: actrium_runtime::ProgramRelease {
                 publisher: metadata.service_type.publisher.clone(),
@@ -533,7 +533,7 @@ impl RunCommand {
             })?;
         info!(
             "🔗 Accepting Attach from {} ({})",
-            metadata.front_actor_type.to_string_repr(),
+            metadata.front_actr_type.to_string_repr(),
             actrium.front_package.display()
         );
         Ok(node.with_actrium_service(service))
@@ -696,7 +696,7 @@ impl RunCommand {
         detached_runtime: &DetachedRuntimeContext,
         actr_ref: &actr_hyper::ActrRef,
     ) -> Result<()> {
-        let actr_id_str = actr_protocol::ActrId::to_string_repr(&actr_ref.actor_id());
+        let actr_id_str = actr_protocol::ActrId::to_string_repr(&actr_ref.actr_id());
 
         // Upsert: if a record already exists for this wid (start/restart scenario),
         // update pid/started_at and clear stopped_at while preserving wid and actr_id.
@@ -724,7 +724,7 @@ impl RunCommand {
         };
         record.open_join = self.open_join;
         if self.open_join {
-            record.actr_id = actr_ref.actor_id().to_string_repr();
+            record.actr_id = actr_ref.actr_id().to_string_repr();
         }
 
         detached_runtime.runtime_store.write_record(&record).await
@@ -930,14 +930,14 @@ impl RunCommand {
 
         // Build router:
         // 1. /actr-runtime-config.json — generated runtime config
-        // 2. /actor.sw.js — embedded Service Worker (wasm-bindgen guest bridge)
+        // 2. /actr.sw.js — embedded Service Worker (wasm-bindgen guest bridge)
         // 3. /packages/actr_sw_host_bg.wasm — embedded SW host WASM
         // 4. /packages/actr_sw_host.js — embedded SW host JS glue
         // 5. /packages/<name>.actr — the .actr package from [package].path
         // 6. / — embedded host HTML (fallback: static_dir)
         let app = Router::new()
             .route("/actr-runtime-config.json", get(serve_runtime_config))
-            .route("/actor.sw.js", get(serve_actor_sw_js))
+            .route("/actr.sw.js", get(serve_actr_sw_js))
             .route("/packages/actr_sw_host_bg.wasm", get(serve_runtime_wasm))
             .route("/packages/actr_sw_host.js", get(serve_runtime_js))
             .route("/packages/{filename}", get(serve_actr_package))
@@ -1036,10 +1036,10 @@ impl RunCommand {
                     if let Ok(actr_pack::RuntimePackageManifest::V2(manifest)) =
                         actr_pack::read_runtime_manifest(&bytes)
                     {
-                        package_name.clone_from(&manifest.actor.name);
-                        publisher.clone_from(&manifest.actor.publisher);
-                        actr_name.clone_from(&manifest.actor.name);
-                        version.clone_from(&manifest.actor.version);
+                        package_name.clone_from(&manifest.actr.name);
+                        publisher.clone_from(&manifest.actr.publisher);
+                        actr_name.clone_from(&manifest.actr.name);
+                        version.clone_from(&manifest.actr.version);
                     }
                 }
             }
@@ -1189,13 +1189,13 @@ async fn serve_host_html(
     )
 }
 
-/// Serve the embedded actor.sw.js Service Worker (wasm-bindgen guest bridge).
+/// Serve the embedded actr.sw.js Service Worker (wasm-bindgen guest bridge).
 ///
 /// Phase 8 collapsed this to a single body — the previous Component Model
 /// path and its `ACTR_WEB_GUEST_MODE` selector were deleted along with
-/// `actor.sw.js` (CM variant). See `packages/actr-web/docs/option-u-wit-compile-web.zh.md`
+/// `actr.sw.js` (CM variant). See `packages/actr-web/docs/option-u-wit-compile-web.zh.md`
 /// §11.
-async fn serve_actor_sw_js(
+async fn serve_actr_sw_js(
     axum::extract::State(_state): axum::extract::State<Arc<WebServerState>>,
 ) -> impl axum::response::IntoResponse {
     (
@@ -1203,7 +1203,7 @@ async fn serve_actor_sw_js(
             axum::http::header::CONTENT_TYPE,
             "application/javascript; charset=utf-8",
         )],
-        crate::web_assets::ACTOR_SW_JS,
+        crate::web_assets::ACTR_SW_JS,
     )
 }
 

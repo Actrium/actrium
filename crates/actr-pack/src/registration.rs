@@ -7,7 +7,7 @@
 use actr_protocol::ActrType;
 use ed25519_dalek::{Signature, VerifyingKey};
 
-use crate::{ActorPackageManifest, PackError, compute_key_id};
+use crate::{ActrPackageManifest, PackError, compute_key_id};
 
 /// Same manifest budget used by the package readers.
 pub const MAX_REGISTRATION_MANIFEST_BYTES: usize = 1024 * 1024;
@@ -16,7 +16,7 @@ pub const MAX_REGISTRATION_MANIFEST_BYTES: usize = 1024 * 1024;
 #[derive(Debug)]
 pub struct RegistrationManifest<'a> {
     raw: &'a [u8],
-    actor_type: ActrType,
+    actr_type: ActrType,
     signing_key_id: Option<String>,
 }
 
@@ -32,24 +32,24 @@ impl<'a> RegistrationManifest<'a> {
         }
         let source = std::str::from_utf8(raw)
             .map_err(|error| PackError::ManifestParseError(error.to_string()))?;
-        let manifest = ActorPackageManifest::from_toml(source)?;
-        let actor_type = ActrType {
-            publisher: manifest.actor.publisher,
-            name: manifest.actor.name,
-            version: manifest.actor.version,
+        let manifest = ActrPackageManifest::from_toml(source)?;
+        let actr_type = ActrType {
+            publisher: manifest.actr.publisher,
+            name: manifest.actr.name,
+            version: manifest.actr.version,
         };
-        actor_type
+        actr_type
             .validate()
             .map_err(|error| PackError::InvalidPackage(error.to_string()))?;
         Ok(Self {
             raw,
-            actor_type,
+            actr_type,
             signing_key_id: Some(manifest.signature.key_id),
         })
     }
 
-    pub fn actor_type(&self) -> &ActrType {
-        &self.actor_type
+    pub fn actr_type(&self) -> &ActrType {
+        &self.actr_type
     }
 
     pub fn signing_key_id(&self) -> Option<&str> {
@@ -108,14 +108,14 @@ mod tests {
         let signature = key.sign(source.as_bytes());
         let parsed = RegistrationManifest::parse(source.as_bytes()).unwrap();
         assert_eq!(parsed.raw(), source.as_bytes());
-        assert_eq!(parsed.actor_type().publisher, "v2-publisher.example");
+        assert_eq!(parsed.actr_type().publisher, "v2-publisher.example");
         assert_eq!(parsed.target(), None);
         parsed
             .verify_signature(&signature.to_bytes(), &key.verifying_key())
             .unwrap();
 
         // Re-serializing the parsed TOML changes the signed bytes.
-        let normalized = ActorPackageManifest::from_toml(&source)
+        let normalized = ActrPackageManifest::from_toml(&source)
             .unwrap()
             .to_toml()
             .unwrap();
@@ -137,7 +137,9 @@ mod tests {
             format!("format = 'actr-package/3'\n{legacy}"),
             format!("format = 'actr-package/1'\n{legacy}"),
             format!("format = 2\n{legacy}"),
+            format!("{legacy}\n[actr]\npublisher = 'acme'\n"),
             format!("{legacy}\n[actor]\npublisher = 'acme'\n"),
+            V2.replace("[actr]", "[actor]"),
             V2.replace("format = \"actr-package/2\"", ""),
             V2.replace("algorithm = \"ed25519\"", "algorithm = \"rsa\""),
         ] {

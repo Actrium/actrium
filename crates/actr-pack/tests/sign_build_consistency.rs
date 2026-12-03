@@ -56,7 +56,7 @@ fn simulate_sign(
         name: name.to_string(),
         version: version.to_string(),
         binary: BinaryEntry {
-            path: "bin/actor.wasm".to_string(),
+            path: "bin/actr.wasm".to_string(),
             target: target.to_string(),
             hash: binary_hash,
             size: Some(binary_bytes.len() as u64),
@@ -99,7 +99,7 @@ fn simulate_build(
         name: name.to_string(),
         version: version.to_string(),
         binary: BinaryEntry {
-            path: "bin/actor.wasm".to_string(),
+            path: "bin/actr.wasm".to_string(),
             target: target.to_string(),
             hash: String::new(), // pack() computes this
             size: None,          // pack() computes this
@@ -146,7 +146,7 @@ fn assemble_actr_from_sign_output(
     zip.write_all(sig_bytes).unwrap();
 
     // binary
-    zip.start_file("bin/actor.wasm", store_opts).unwrap();
+    zip.start_file("bin/actr.wasm", store_opts).unwrap();
     zip.write_all(binary_bytes).unwrap();
 
     // proto files

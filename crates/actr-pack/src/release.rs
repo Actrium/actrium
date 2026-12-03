@@ -3,14 +3,14 @@
 use std::{fs::File, io::Read, path::Path};
 
 use crate::{
-    ActorPackageManifest, DEFAULT_MAX_VERIFIED_ENTRY_BYTES, PackError, egress,
+    ActrPackageManifest, DEFAULT_MAX_VERIFIED_ENTRY_BYTES, PackError, egress,
     oci::{CONTAINER_PROFILE, validate_package_image},
 };
 
 /// Validate private, staged payloads after checking their sizes and digests
 /// against the exact manifest submitted for signing.
 pub fn validate_signing_payloads(
-    manifest: &ActorPackageManifest,
+    manifest: &ActrPackageManifest,
     directory: &Path,
     unpacked_layer_bytes: u64,
 ) -> Result<(), PackError> {

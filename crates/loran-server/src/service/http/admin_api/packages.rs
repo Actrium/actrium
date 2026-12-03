@@ -27,7 +27,10 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio_util::io::ReaderStream;
 
-use super::AdminApiState;
+use super::{
+    AdminApiState,
+    package_upload::{PackageUploads, PublishedPackage},
+};
 
 mod archive;
 mod upload;
@@ -75,8 +78,8 @@ impl PackageCatalog {
     }
 
     fn view(&self, release: Release) -> ReleaseView {
-        let signing_available =
-            self.signer.is_some() && self.release_signers.contains_key(&release.publisher);
+        let signing_available = release.has_signature
+            || (self.signer.is_some() && self.release_signers.contains_key(&release.publisher));
         let package_href = release.package_sha256.as_ref().map(|_| {
             format!(
                 "/admin/api/publisher-signing-requests/{}/package.actr",
@@ -106,6 +109,8 @@ struct Release {
     status: String,
     #[serde(skip)]
     package_sha256: Option<String>,
+    #[serde(skip)]
+    has_signature: bool,
 }
 
 #[derive(Serialize)]
@@ -128,8 +133,8 @@ struct SigningRequest {
 }
 
 const RELEASE_PROJECTION: &str = "SELECT r.id, actor_type, publisher, runtime, manifest_sha256,
-    signing_key_id, package_sha256, CASE
-        WHEN signature IS NOT NULL THEN 'signed'
+    signing_key_id, package_sha256, signature IS NOT NULL AS has_signature, CASE
+        WHEN signature IS NOT NULL AND staged_sha256 IS NULL THEN 'signed'
         WHEN approved THEN 'approved'
         ELSE 'pending_review'
     END AS status
@@ -166,6 +171,15 @@ fn catalog(state: &AdminApiState) -> Result<&PackageCatalog, ApiError> {
         error(
             StatusCode::SERVICE_UNAVAILABLE,
             "Publisher signing is unavailable.",
+        )
+    })
+}
+
+fn package_store(state: &AdminApiState) -> Result<&Arc<PackageUploads>, ApiError> {
+    state.package_uploads.as_ref().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Configure a package store before publishing.",
         )
     })
 }
@@ -216,8 +230,8 @@ async fn submit(
          ON CONFLICT(manifest_sha256) DO UPDATE SET manifest_sha256 = excluded.manifest_sha256
          RETURNING id",
     )
-    .bind(manifest.actor_type())
-    .bind(manifest.actor.publisher)
+    .bind(manifest.actr_type())
+    .bind(manifest.actr.publisher)
     .bind(manifest.workload.profile)
     .bind(digest)
     .bind(candidate.document)
@@ -231,7 +245,7 @@ async fn submit(
          WHERE publisher_signing_artifact.package_sha256 IS NULL",
     )
     .bind(id)
-    .bind(&snapshot.sha256)
+    .bind(&snapshot)
     .execute(&mut *tx)
     .await
     .map_err(internal)?;
@@ -239,10 +253,10 @@ async fn submit(
 
     let release = find(id).await?;
     let release = if release.package_sha256.is_some() {
-        remove_staged(&catalog.archive_directory(), &snapshot.sha256).await;
+        remove_staged(&catalog.archive_directory(), &snapshot).await;
         release
-    } else if release.status == "signed" {
-        complete_package(catalog, id).await?
+    } else if release.has_signature {
+        complete_package(catalog, &state, id).await?
     } else {
         release
     };
@@ -310,7 +324,8 @@ async fn sign(
     RoutePath(id): RoutePath<i64>,
 ) -> Result<Json<ReleaseView>, ApiError> {
     let catalog = catalog(&state)?;
-    Ok(Json(catalog.view(complete_package(catalog, id).await?)))
+    let release = complete_package(catalog, &state, id).await?;
+    Ok(Json(catalog.view(release)))
 }
 
 async fn ready_or_reupload(id: i64) -> Result<Release, ApiError> {
@@ -332,11 +347,16 @@ async fn remove_staged(directory: &Path, sha256: &str) {
     }
 }
 
-async fn complete_package(catalog: &PackageCatalog, id: i64) -> Result<Release, ApiError> {
+async fn complete_package(
+    catalog: &PackageCatalog,
+    state: &AdminApiState,
+    id: i64,
+) -> Result<Release, ApiError> {
     let release = find(id).await?;
     if release.package_sha256.is_some() {
         return Ok(release);
     }
+    let store = package_store(state)?;
     let pool = get_database().get_pool();
     let request: SigningRequest = sqlx::query_as(
         "SELECT publisher, manifest, manifest_sha256, signing_key_id, approved, signature, staged_sha256
@@ -372,12 +392,10 @@ async fn complete_package(catalog: &PackageCatalog, id: i64) -> Result<Release, 
         Some(bytes) => <[u8; 64]>::try_from(bytes.as_slice()).map_err(internal)?,
         None => sign_manifest(catalog, &request).await?,
     };
-    let (file, package) = archive::finish(package, signature).await?;
-    let destination = archive::package_path(&directory, &package.sha256);
+    let (file, index) = archive::finish(package, signature).await?;
 
-    let mut tx = pool.begin().await.map_err(internal)?;
-    // A package becomes downloadable together with the signature. Concurrent
-    // retries use the same reviewed snapshot and Ed25519 signature.
+    // Reserve the signed version before publishing it. Keep the snapshot
+    // until publication succeeds so a retry can reuse the same signature.
     let result = sqlx::query(
         "UPDATE publisher_signing_request SET signature = COALESCE(signature, ?)
          WHERE id = ? AND approved = 1 AND (signature IS NULL OR signature = ?)",
@@ -385,7 +403,7 @@ async fn complete_package(catalog: &PackageCatalog, id: i64) -> Result<Release, 
     .bind(signature.as_slice())
     .bind(id)
     .bind(signature.as_slice())
-    .execute(&mut *tx)
+    .execute(pool)
     .await;
     let updated = match result {
         Ok(updated) => updated,
@@ -408,21 +426,25 @@ async fn complete_package(catalog: &PackageCatalog, id: i64) -> Result<Release, 
             "The reviewed signature has changed.",
         ));
     }
+    let package_digest = index.archive_sha256.clone();
+    let package_size = index.archive_size;
+    store.publish_signed(file, index).await?;
+
     let stored = sqlx::query(
         "UPDATE publisher_signing_artifact
          SET staged_sha256 = NULL, package_sha256 = ?, package_size = ?
-         WHERE request_id = ? AND package_sha256 IS NULL",
+         WHERE request_id = ? AND staged_sha256 = ? AND package_sha256 IS NULL",
     )
-    .bind(package.sha256)
-    .bind(package.size as i64)
+    .bind(package_digest)
+    .bind(package_size as i64)
     .bind(id)
-    .execute(&mut *tx)
+    .bind(staged_sha256)
+    .execute(pool)
     .await
     .map_err(internal)?;
-    if stored.rows_affected() != 0 {
-        file.persist(destination).map_err(internal)?;
+    if stored.rows_affected() == 0 {
+        return ready_or_reupload(id).await;
     }
-    tx.commit().await.map_err(internal)?;
     remove_staged(&directory, staged_sha256).await;
     find(id).await
 }
@@ -554,12 +576,23 @@ async fn download_package(
     if !valid_digest(&digest) {
         return Err(internal("Invalid stored package digest."));
     }
-    let file = tokio::fs::File::open(archive::package_path(&catalog.archive_directory(), &digest))
-        .await
-        .map_err(internal)?;
-    if file.metadata().await.map_err(internal)?.len() != size as u64 {
-        return Err(internal("Stored package size has changed."));
-    }
+    let published = match &state.package_uploads {
+        Some(store) => store.open_archive(digest.clone(), size as u64).await?,
+        None => None,
+    };
+    let file = match published {
+        Some(file) => tokio::fs::File::from_std(file),
+        None => {
+            let file =
+                tokio::fs::File::open(archive::package_path(&catalog.archive_directory(), &digest))
+                    .await
+                    .map_err(internal)?;
+            if file.metadata().await.map_err(internal)?.len() != size as u64 {
+                return Err(internal("Stored package size has changed."));
+            }
+            file
+        }
+    };
     let mut response = attachment(
         &package_filename(&actor_type),
         "application/octet-stream",
@@ -572,39 +605,38 @@ async fn download_package(
     Ok(response)
 }
 
-#[derive(Serialize)]
-struct PublishedPackage {
-    actor_type: String,
-    runtime: String,
-    sha256: String,
-    href: String,
-}
-
 async fn list_published(
     State(state): State<Arc<AdminApiState>>,
 ) -> Result<Json<Vec<PublishedPackage>>, ApiError> {
     let catalog = catalog(&state)?;
-    let packages = sqlx::query_as::<_, (String, String, String)>(
+    let legacy = sqlx::query_as::<_, (String, String, String)>(
         "SELECT actor_type, runtime, published_sha256 FROM publisher_release
          WHERE status = 'published' AND published_sha256 IS NOT NULL ORDER BY actor_type",
     )
     .fetch_all(get_database().get_pool())
     .await
     .map_err(internal)?;
-    Ok(Json(
-        packages
-            .into_iter()
-            .map(|(actor_type, runtime, sha256)| {
-                let href = format!("{}{RELEASES_PATH}/{sha256}", catalog.origin);
-                PublishedPackage {
-                    actor_type,
-                    runtime,
-                    sha256,
-                    href,
-                }
-            })
-            .collect(),
-    ))
+    let mut packages = BTreeMap::new();
+    for (actor_type, runtime, sha256) in legacy {
+        let href = format!("{}{RELEASES_PATH}/{sha256}", catalog.origin);
+        packages.insert(
+            sha256.clone(),
+            PublishedPackage {
+                actor_type,
+                runtime,
+                sha256,
+                href,
+            },
+        );
+    }
+    if let Some(store) = &state.package_uploads {
+        for item in store.list_published().await? {
+            packages.insert(item.sha256.clone(), item);
+        }
+    }
+    let mut packages: Vec<_> = packages.into_values().collect();
+    packages.sort_by(|a, b| a.actor_type.cmp(&b.actor_type));
+    Ok(Json(packages))
 }
 
 async fn download_published(
