@@ -345,8 +345,8 @@ pub(crate) async fn run_permitted<T>(
 
 #[cfg(test)]
 pub(crate) struct HttpsFixture {
-    address: std::net::SocketAddr,
-    root: reqwest::Certificate,
+    pub(crate) address: std::net::SocketAddr,
+    pub(crate) root: reqwest::Certificate,
 }
 
 async fn fixed_https(
@@ -359,8 +359,13 @@ async fn fixed_https(
     let mut response = send_https(
         rule,
         body,
-        dispatch_id,
-        check_before_send,
+        |may_have_side_effects| {
+            check_before_send()?;
+            if may_have_side_effects {
+                dispatch_id.get_or_init(|| uuid::Uuid::new_v4().to_string());
+            }
+            Ok(dispatch_id.get().cloned())
+        },
         None,
         #[cfg(test)]
         fixture,
@@ -395,8 +400,7 @@ async fn fixed_https(
 pub(crate) async fn send_https(
     rule: &HttpsPermission,
     body: Vec<u8>,
-    dispatch_id: &OnceLock<String>,
-    check_before_send: impl FnOnce() -> ActorResult<()>,
+    prepare_dispatch: impl FnOnce(bool) -> ActorResult<Option<String>>,
     sse: Option<reqwest::header::HeaderMap>,
     #[cfg(test)] fixture: Option<&HttpsFixture>,
 ) -> ActorResult<reqwest::Response> {
@@ -465,20 +469,18 @@ pub(crate) async fn send_https(
     } else {
         request.body(body)
     };
-    check_before_send()?;
-    if !matches!(rule.method.as_str(), "GET" | "HEAD" | "OPTIONS") {
-        let _ = dispatch_id.set(uuid::Uuid::new_v4().to_string());
-    }
+    let dispatch_id =
+        prepare_dispatch(!matches!(rule.method.as_str(), "GET" | "HEAD" | "OPTIONS"))?;
     let response = request.send().await.map_err(|error| {
         if error.is_connect() || error.is_builder() {
             deny("HTTPS request failed before sending")
         } else {
-            delivery_failure(dispatch_id, "HTTPS request failed")
+            https_delivery_failure(dispatch_id.as_deref(), "HTTPS request failed")
         }
     })?;
     if !response.status().is_success() {
-        return Err(delivery_failure(
-            dispatch_id,
+        return Err(https_delivery_failure(
+            dispatch_id.as_deref(),
             "HTTPS returned a non-success response",
         ));
     }
@@ -486,9 +488,13 @@ pub(crate) async fn send_https(
 }
 
 fn delivery_failure(dispatch_id: &OnceLock<String>, cause: &str) -> ActrError {
-    match dispatch_id.get() {
+    https_delivery_failure(dispatch_id.get().map(String::as_str), cause)
+}
+
+fn https_delivery_failure(dispatch_id: Option<&str>, cause: &str) -> ActrError {
+    match dispatch_id {
         Some(operation_id) => ActrError::DeliveryUncertain {
-            operation_id: operation_id.clone(),
+            operation_id: operation_id.to_owned(),
             cause: cause.to_owned(),
         },
         None => deny(cause),

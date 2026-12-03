@@ -27,7 +27,7 @@ use crate::request_scope::{CancelReason, RequestScope};
 use crate::workload::{InvocationContext, PackageHookEvent};
 
 use super::image::{self, ImageLease};
-use super::permissions::{Permissions, host_request_body_limit};
+use super::permissions::{HttpsStreams, Permissions, host_request_body_limit, read_https_stream};
 use super::runtime::{self, Container, GuestFailure};
 use super::streams::{Outbound, StreamPermissions, Streams, Writer};
 
@@ -400,6 +400,7 @@ impl OciWorkload {
                 .map_err(|error| unavailable(error.to_string()))??;
         }
         if let Some(mut session) = self.session.take() {
+            session.disconnect.cancel();
             session.reader.abort();
             session
                 .container
@@ -525,16 +526,22 @@ impl OciWorkload {
                                 let invocation = invocation.clone();
                                 let permissions = self.permissions.as_deref();
                                 let streams = Arc::clone(&session.streams);
+                                let https_streams = Arc::clone(&session.https_streams);
                                 calls.push(async move {
                                     if !scope.is_active() {
                                         return (frame.sequence, Err(ActrError::TimedOut));
                                     }
                                     let outcome = match (operation, ctx, permissions) {
                                         (wire::HostOperation::SendStream, Some(ctx), _) => {
-                                            streams.send(&ctx, request, &scope).await.map(|()| Vec::new())
+                                            streams.send(&ctx, request, &scope).await.map(|()| (Vec::new(), None))
+                                        }
+                                        (wire::HostOperation::HttpsStreamRead, Some(_), Some(_)) => {
+                                            read_https_stream(&https_streams, &invocation, &request)
+                                                .map(|(bytes, access)| (bytes, Some(access)))
                                         }
                                         (_, Some(ctx), Some(permissions)) => {
-                                            permissions.handle(request, ctx, invocation, scope).await
+                                            permissions.handle(request, ctx, invocation, scope, &https_streams)
+                                                .await.map(|bytes| (bytes, None))
                                         }
                                         _ => Err(outside_invocation()),
                                     };
@@ -545,7 +552,15 @@ impl OciWorkload {
                         }
                     }
                     Some((id, outcome)) = calls.next(), if !calls.is_empty() => {
-                        session.send(id, wire::Body::HostResult(outcome.into())).await?;
+                        let (result, access) = match outcome {
+                            Ok((bytes, access)) => (Ok(bytes), access),
+                            Err(error) => (Err(error), None),
+                        };
+                        let frame = session.frame(id, wire::Body::HostResult(result.into()));
+                        session.writer
+                            .enqueue_checked(frame, access)?
+                            .await
+                            .map_err(|_| unavailable("OCI Guest writer disconnected"))?;
                     }
                 }
             }
@@ -588,6 +603,7 @@ impl OciWorkload {
                         self.config.memory_limit_bytes,
                     );
                     self.admission.failed(failure);
+                    session.disconnect.cancel();
                     session.reader.abort();
                     self.cleanup = Some(tokio::spawn(async move {
                         session.container.stop().await.map_err(|error| {
@@ -628,6 +644,8 @@ struct Session {
     write_task: JoinHandle<()>,
     reader: JoinHandle<()>,
     streams: Arc<Streams>,
+    https_streams: Arc<HttpsStreams>,
+    disconnect: CancellationToken,
     incoming: mpsc::Receiver<wire::Frame>,
     sequence: u64,
     last_guest_request: u64,
@@ -712,13 +730,15 @@ impl Session {
         ));
         let write_task = tokio::spawn(write_frames(write, outgoing, disconnect.clone()));
         let callback_port = Arc::clone(&streams);
+        let https_streams = Arc::new(HttpsStreams::new(disconnect.clone()));
+        let reader_disconnect = disconnect.clone();
         let (send, incoming) = mpsc::channel(8);
         let session_token = token.clone();
         let reader = tokio::spawn(async move {
             let failure = loop {
                 tokio::select! {
                     biased;
-                    _ = disconnect.cancelled() => break runtime::guest_failure(&mut exit).await,
+                    _ = reader_disconnect.cancelled() => break runtime::guest_failure(&mut exit).await,
                     frame = wire::read_frame(&mut read) => {
                         match frame {
                             Ok(mut frame) => {
@@ -734,7 +754,7 @@ impl Session {
                                 }
                                 tokio::select! {
                                     biased;
-                                    _ = disconnect.cancelled() => break runtime::guest_failure(&mut exit).await,
+                                    _ = reader_disconnect.cancelled() => break runtime::guest_failure(&mut exit).await,
                                     queued = send.send(frame) => {
                                         if queued.is_err() {
                                             break GuestFailure::Disconnected;
@@ -753,7 +773,7 @@ impl Session {
                     }
                 }
             };
-            disconnect.cancel();
+            reader_disconnect.cancel();
             callback_port.close();
             admission.failed(failure);
         });
@@ -763,6 +783,8 @@ impl Session {
             write_task,
             reader,
             streams,
+            https_streams,
+            disconnect,
             incoming,
             sequence: 0,
             last_guest_request: 0,
@@ -800,31 +822,33 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        self.disconnect.cancel();
         self.streams.close();
         self.reader.abort();
         self.write_task.abort();
     }
 }
 
-async fn write_frames(
+pub(super) async fn write_frames(
     mut writer: OwnedWriteHalf,
     mut outgoing: mpsc::Receiver<Outbound>,
     disconnect: CancellationToken,
 ) {
     let drain = async {
-        while let Some((frame, complete)) = outgoing.recv().await {
+        while let Some(mut item) = outgoing.recv().await {
+            item.check_stream_access();
             if !matches!(
                 crate::timer::timeout(
                     crate::timer::ids::OCI_IPC_WRITE,
                     START_TIMEOUT,
-                    wire::write_frame(&mut writer, &frame),
+                    wire::write_frame(&mut writer, &item.frame),
                 )
                 .await,
                 Ok(Ok(()))
             ) {
                 break;
             }
-            let _ = complete.send(());
+            let _ = item.complete.send(());
         }
     };
     tokio::select! {
@@ -1050,17 +1074,12 @@ mod tests {
         drop(guest);
         let (_read, write) = host.into_split();
         let (queue, outgoing) = mpsc::channel(1);
-        let (written, receipt) = tokio::sync::oneshot::channel();
-        queue
-            .send((
-                wire::Frame {
-                    session: vec![0; wire::SESSION_BYTES],
-                    sequence: 1,
-                    body: Some(wire::Body::Shutdown(wire::Empty {})),
-                },
-                written,
-            ))
-            .await
+        let writer = Writer {
+            token: vec![0; wire::SESSION_BYTES],
+            queue,
+        };
+        let receipt = writer
+            .enqueue(writer.frame(1, wire::Body::Shutdown(wire::Empty {})))
             .unwrap();
         let disconnect = CancellationToken::new();
 

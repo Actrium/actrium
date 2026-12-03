@@ -170,7 +170,13 @@ timer_inventory! {
         duration: "minimum of STREAM_LIFETIME and the egress grant expiry",
         arm: "first valid read of an OCI HTTPS stream", success: "caller closes the handle",
         interrupt: "caller cancellation, Actor exit or grant revocation",
-        expiry: "abort the response and remove the handle", reset: "next stream only", external: false
+        expiry: "abort the response and discard buffered bytes", reset: "next stream only", external: false
+    },
+    OCI_HTTPS_STREAM_OUTCOME_RETENTION => {
+        id: "oci.https.stream_outcome_retention", owner: "oci_https_stream", category: RetentionExpiry,
+        duration: "OUTCOME_RETENTION", arm: "retain a terminal error after grant loss",
+        success: "caller closes the handle", interrupt: "Guest session closes",
+        expiry: "remove the retained result", reset: "next stream only", external: false
     },
     OCI_HTTPS_STREAM_HEADERS => {
         id: "oci.https.stream_headers", owner: "oci_https_stream", category: FailureDeadline,

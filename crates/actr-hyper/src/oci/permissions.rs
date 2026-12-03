@@ -23,7 +23,8 @@ use crate::transport::RpcDeadline;
 use crate::workload::InvocationContext;
 
 mod https_stream;
-use https_stream::{HttpsStreams, STREAM_LIFETIME};
+use https_stream::STREAM_LIFETIME;
+pub(super) use https_stream::{HttpsStreams, StreamAccess};
 
 const BODY_LIMIT: usize = 64 * 1024;
 const STREAM_BODY_LIMIT: usize = 3 * 1024 * 1024;
@@ -37,11 +38,19 @@ pub(super) fn host_request_body_limit(operation: HostOperation) -> usize {
     }
 }
 
+pub(super) fn read_https_stream(
+    https_streams: &HttpsStreams,
+    invocation: &InvocationContext,
+    request: &HostRequest,
+) -> ActorResult<(Vec<u8>, Arc<StreamAccess>)> {
+    let (batch, access) = https_streams.read(invocation, &request.stream_id, request.cursor)?;
+    Ok((batch.encode_to_vec(), access))
+}
+
 pub(super) struct Permissions {
     deployment: Arc<OciRuntimeConfig>,
     policy: Arc<dyn EgressPolicy>,
     https: EgressBroker,
-    https_streams: HttpsStreams,
     package_digest: String,
     contract_digest: String,
     actor: BTreeMap<String, ScopedDependency>,
@@ -118,7 +127,6 @@ impl Permissions {
             deployment,
             policy,
             https,
-            https_streams: HttpsStreams::default(),
             package_digest: digest,
             contract_digest,
             actor,
@@ -131,6 +139,7 @@ impl Permissions {
         context: RuntimeContext,
         invocation: InvocationContext,
         scope: Arc<RequestScope>,
+        https_streams: &HttpsStreams,
     ) -> ActorResult<Vec<u8>> {
         if !scope.is_active() {
             return Err(ActrError::TimedOut);
@@ -158,20 +167,12 @@ impl Permissions {
                 let permit = self
                     .https
                     .authorize_https(&invocation, &request.alias, rule, true)?;
-                return self
-                    .https_streams
+                return https_streams
                     .open(&invocation, rule.clone(), headers, permit, request.payload)
                     .map(String::into_bytes);
             }
-            HostOperation::HttpsStreamRead => {
-                return self
-                    .https_streams
-                    .read(&invocation, &request.stream_id, request.cursor)
-                    .map(|batch| batch.encode_to_vec());
-            }
             HostOperation::HttpsStreamClose => {
-                return self
-                    .https_streams
+                return https_streams
                     .close(&invocation, &request.stream_id)
                     .map(|()| Vec::new());
             }
