@@ -58,6 +58,7 @@ axum-server = { version = "0.8.0", default-features = false, features = [
 # Local dependencies
 loran-sdk = { path = "../loran-sdk", version = "0.10.7" }
 actr-protocol = { workspace = true }
+actr-pack = { workspace = true, features = ["profile-validation"] }
 loran-packages = { path = "../loran-packages", version = "0.10.7" }
 platform = { path = "../loran-platform", package = "loran-platform", version = "0.10.7" }
 signaling = { path = "../loran-signaling", package = "loran-signaling", version = "0.10.7" }
@@ -79,6 +80,7 @@ url = "2.5.4"
 tokio-tungstenite = { workspace = true }
 hostname = "0.4.0"
 base64 = { workspace = true }
+ed25519-dalek = "3"
 subtle = "2"
 hex = { workspace = true }
 async-trait = "0.1.88"
@@ -98,6 +100,7 @@ argon2 = "0.5"
 mime_guess = { version = "2", optional = true }
 sqlx.workspace = true
 tempfile = { workspace = true }
+fs2 = "0.4.3"
 
 # OpenTelemetry dependencies (optional, enabled by feature)
 opentelemetry = { version = "0.32.0", features = ["trace", "logs"], optional = true }
