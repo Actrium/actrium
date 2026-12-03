@@ -556,9 +556,18 @@ async fn post_register_raw(
     request: RegisterRequest,
     key_label: Option<&str>,
 ) -> RegisterResponse {
+    post_register_at(app, request, key_label, "/register").await
+}
+
+async fn post_register_at(
+    app: Router,
+    request: RegisterRequest,
+    key_label: Option<&str>,
+    path: &str,
+) -> RegisterResponse {
     let mut builder = Request::builder()
         .method("POST")
-        .uri("/register")
+        .uri(path)
         .header("content-type", "application/protobuf")
         .header("x-real-ip", "127.0.0.1");
     if let Some(label) = key_label {
@@ -4616,6 +4625,88 @@ async fn test_only_the_owner_registers_the_service() {
         ),
         "{registered:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn managed_registration_reuses_identity_and_bounds_invite_only_authority() {
+    use sha2::Digest as _;
+
+    let fx = package_fixture("managed.example.com", "echo", "wasm32-wasip1").await;
+    let app = create_test_router(&fx._env).await;
+    let request = base_package_request(&fx, TEST_REALM);
+    let actr_type = request.actr_type.to_string_repr();
+    let mut profile = package_selection(&actr_type);
+    profile["schema"] = serde_json::json!("actr.realm/v1");
+    profile["sequence"] = serde_json::json!(1);
+    profile["realm"] =
+        serde_json::json!({"name":TEST_REALM,"display_name":"Echo","status":"active"});
+    profile["policy"] = serde_json::json!({"membership":"invite-only"});
+    profile["issuer"] = serde_json::json!({"url":"https://provider.example/issuer","keys":[]});
+    profile["provider"] = serde_json::json!({"id":PROVIDER_ID,"signaling":[],"ice":[]});
+    profile["issued_at"] = serde_json::json!("2026-12-03T00:00:00Z");
+    profile["signature"] = serde_json::json!({"key_id":"fixture","algorithm":"Ed25519","value":""});
+    let pool = platform::storage::db::get_database().get_pool();
+    sqlx::query("INSERT INTO realm_profile (realm, sequence, digest, document, accepted_at) VALUES (?,1,'profile',?,1)")
+        .bind(TEST_REALM).bind(profile.to_string()).execute(pool).await.unwrap();
+
+    let label = "managed-workload";
+    let public_key = key_for(label).verifying_key().to_bytes();
+    let manifest_digest: [u8; 32] =
+        sha2::Sha256::digest(request.manifest_raw.as_ref().unwrap()).into();
+    membership::provision_managed_service_client(
+        TEST_REALM,
+        1,
+        &actr_type,
+        &"ab".repeat(32),
+        &manifest_digest,
+        &public_key,
+        limits(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        error_code(&post_register(app.clone(), request.clone(), Some(label)).await),
+        Some(403)
+    );
+
+    let first = post_register_at(
+        app.clone(),
+        request.clone(),
+        Some(label),
+        "/register-managed",
+    )
+    .await;
+    let second = post_register_at(
+        app.clone(),
+        request.clone(),
+        Some(label),
+        "/register-managed",
+    )
+    .await;
+    let (
+        Some(register_response::Result::Success(first)),
+        Some(register_response::Result::Success(second)),
+    ) = (first.result, second.result)
+    else {
+        panic!("managed registration should succeed on both attempts");
+    };
+    assert_eq!(first.actr_id, second.actr_id);
+
+    let mut changed = request;
+    changed.ws_address = Some("ws://127.0.0.1:9999".into());
+    sign_test_actr_key(&mut changed, ActrKeyProofOperation::Register);
+    assert!(
+        error_code(&post_register_at(app, changed, Some(label), "/register-managed").await)
+            .is_some()
+    );
+    let allocated: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM issued_actr_identity WHERE realm=?")
+            .bind(TEST_REALM)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(allocated, 1);
 }
 
 /// Revoking a key stops its Actrs; another key of the same member reissues

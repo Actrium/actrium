@@ -1,0 +1,25 @@
+#!/bin/sh
+# This helper is installed root-owned and runs through the Agent's sudo rule.
+set -eu
+
+if [ "$#" -ne 2 ]; then
+    exit 64
+fi
+id=$2
+case "$id" in
+    *[!0123456789abcdef-]*) exit 64 ;;
+    ????????-????-????-????-????????????) ;;
+    *) exit 64 ;;
+esac
+digits=$(printf '%s' "$id" | /usr/bin/tr -d '-')
+[ "${#digits}" -eq 32 ] || exit 64
+
+case "$1" in
+    start | stop)
+        exec /usr/bin/env -i /usr/bin/systemctl --system --no-ask-password "$1" "asp-workload@$id.service"
+        ;;
+    clean)
+        exec /usr/bin/env -i /usr/bin/systemctl --system --no-ask-password start "asp-workload-cleanup@$id.service"
+        ;;
+    *) exit 64 ;;
+esac

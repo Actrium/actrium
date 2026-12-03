@@ -897,6 +897,122 @@ async fn insert_client(
     Ok(())
 }
 
+/// Provision a non-Owner key restricted to the signed primary selection.
+/// The authenticated AFP management API is responsible for authorizing this operation.
+pub async fn provision_managed_service_client(
+    realm: &str,
+    expected_sequence: u64,
+    expected_type: &str,
+    expected_digest: &str,
+    manifest_digest: &[u8; 32],
+    public_key: &[u8; 32],
+    limits: Limits,
+) -> Result<String, MembershipError> {
+    use actr_protocol::app_profile::{AppProfile, MembershipMode};
+    let mut tx = begin().await?;
+    let policy = check_realm_active(&mut tx, realm).await?;
+    if policy.membership != MembershipMode::InviteOnly {
+        return fail(
+            Code::InvalidRequest,
+            "managed client enrollment requires an invite-only Realm",
+        );
+    }
+    let document: String = sqlx::query_scalar("SELECT document FROM realm_profile WHERE realm = ?")
+        .bind(realm)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| {
+            MembershipError::new(Code::RealmUnavailable, "Realm has no accepted Profile")
+        })?;
+    let profile: AppProfile = serde_json::from_str(&document)
+        .map_err(|error| MembershipError::new(Code::Unavailable, error.to_string()))?;
+    let selection = profile.selection.ok_or_else(|| {
+        MembershipError::new(Code::RealmUnavailable, "Realm has no package selection")
+    })?;
+    if profile.sequence != expected_sequence
+        || selection
+            .packages
+            .get(&selection.primary_package)
+            .is_none_or(|package| {
+                package.r#type != expected_type || package.fixed_digest() != Some(expected_digest)
+            })
+    {
+        return fail(
+            Code::Conflict,
+            "managed client does not match the active primary package",
+        );
+    }
+    let key_id = actr_protocol::realm_membership::client_key_id(public_key);
+    let existing: Option<(String, u64, String, Vec<u8>)> = sqlx::query_as(
+        "SELECT client_key_id, profile_sequence, actr_type, manifest_digest
+         FROM managed_service_client WHERE realm = ?",
+    )
+    .bind(realm)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(existing) = existing {
+        if existing
+            != (
+                key_id.clone(),
+                expected_sequence,
+                expected_type.to_owned(),
+                manifest_digest.to_vec(),
+            )
+        {
+            return fail(
+                Code::Conflict,
+                "Realm already has a different managed Service client",
+            );
+        }
+        check_key_on(&mut tx, realm, &key_id).await?;
+        return Ok(key_id);
+    }
+    let now = now_secs();
+    let member_id = insert_member(
+        &mut tx,
+        realm,
+        Role::Viewer,
+        now,
+        policy.member_limit(limits.max_members),
+    )
+    .await?;
+    insert_client(
+        &mut tx,
+        realm,
+        &member_id,
+        public_key,
+        "Managed Service",
+        now,
+        limits,
+    )
+    .await?;
+    sqlx::query(
+        "INSERT INTO managed_service_client (realm, client_key_id, profile_sequence, actr_type, manifest_digest)
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(realm)
+    .bind(&key_id)
+    .bind(expected_sequence as i64)
+    .bind(expected_type)
+    .bind(manifest_digest.as_slice())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(key_id)
+}
+
+/// Managed Service keys have no member-management authority.
+pub async fn is_managed_service_client(realm: &str, key_id: &str) -> Result<bool, MembershipError> {
+    let managed = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM managed_service_client WHERE realm = ? AND client_key_id = ?)",
+    )
+    .bind(realm)
+    .bind(key_id)
+    .fetch_one(get_database().get_pool())
+    .await?;
+    Ok(managed)
+}
+
 async fn insert_member(
     tx: &mut Transaction<'_, Sqlite>,
     realm: &str,

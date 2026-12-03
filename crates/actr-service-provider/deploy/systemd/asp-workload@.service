@@ -1,0 +1,22 @@
+[Unit]
+Description=ASP workload %i
+After=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=asp-service
+Group=asp-service
+StateDirectory=asp-workloads/%i
+StateDirectoryMode=0700
+LoadCredential=deployment.json:/var/lib/asp-agent/services/%i/deployment.json
+LoadCredential=realm-client.json:/var/lib/asp-agent/services/%i/realm-client.json
+LoadCredential=oci-host.toml:/var/lib/asp-agent/services/%i/oci-host.toml
+ExecStart=/usr/local/bin/asp-agent workload --deployment %d/deployment.json --state /var/lib/asp-workloads/%i --systemd-notify
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=35min
+TimeoutStopSec=30
+NoNewPrivileges=yes
+InaccessiblePaths=/var/lib/asp-agent
+UMask=0077

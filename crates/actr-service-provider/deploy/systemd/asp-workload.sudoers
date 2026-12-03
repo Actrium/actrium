@@ -1,0 +1,1 @@
+asp-agent ALL=(root) NOPASSWD:NOSETENV: /usr/local/libexec/asp-vm-workload-control

@@ -1,4 +1,5 @@
-import type { AppInfo } from "../../lib/api";
+import type { AppInfo, AspManagedService } from "../../lib/api";
+import { aspServiceStatus } from "../../lib/asp-services";
 import { ManagementStatus, ManagementTable, managementCard, managementCell, managementRow } from "../ui/ManagementControls";
 
 export function appAccessStatus(app: AppInfo) {
@@ -7,15 +8,24 @@ export function appAccessStatus(app: AppInfo) {
   return app.enabled ? "Enabled" : "Paused";
 }
 
-export function AppTable({ apps, onOpen }: { apps: AppInfo[]; onOpen: (id: string) => void }) {
+export function AppTable({ apps, services, onOpen }: { apps: AppInfo[]; services: AspManagedService[]; onOpen: (id: string) => void }) {
   if (!apps.length)
     return <p className={managementCard + " p-6 text-sm text-gray-500"}>No applications yet.</p>;
   const tones = { Enabled: "success", Paused: "warning", Pending: "info", Retired: "neutral" } as const;
+  const managed = new Map<string, AspManagedService[]>();
+  for (const service of services) {
+    const group = managed.get(service.realm) ?? [];
+    group.push(service);
+    managed.set(service.realm, group);
+  }
+  const columns = ["Application", "App ID", "Access", "Join policy", "Members", "Created"];
+  if (managed.size) columns.push("Managed Service");
   return (
     <div className={"overflow-hidden " + managementCard}>
-      <ManagementTable label="Applications" columns={["Application", "App ID", "Access", "Join policy", "Members", "Created"]}>
+      <ManagementTable label="Applications" columns={columns}>
         {apps.map((app) => {
           const status = appAccessStatus(app);
+          const group = managed.get(app.app_id);
           return (
             <tr key={app.app_id} className={managementRow}>
               <td className={managementCell}>
@@ -28,6 +38,11 @@ export function AppTable({ apps, onOpen }: { apps: AppInfo[]; onOpen: (id: strin
               <td className={managementCell + " whitespace-nowrap"}>{app.policy.membership === "open" ? "Open" : "Invitation required"}</td>
               <td className={managementCell + " whitespace-nowrap tabular-nums"}>{app.active_members} / {app.effective_max_members}</td>
               <td className={managementCell}>{new Date(app.created_at * 1000).toLocaleDateString()}</td>
+              {managed.size > 0 && <td className={managementCell}>
+                {group ? group.map((service) => (
+                  <div key={service.id}>{service.name} · {aspServiceStatus(service)}</div>
+                )) : "—"}
+              </td>}
             </tr>
           );
         })}

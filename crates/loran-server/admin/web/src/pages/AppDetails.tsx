@@ -5,11 +5,14 @@ import {
   type ActionResult,
   type AdminCapabilities,
   type AppProfile,
+  type AspManagedService,
+  type AspInventory,
   type ManagementClient,
   type MemberAction,
   type AppInfo,
   type AppMembersResponse,
 } from "../lib/api";
+import { aspServiceStatus } from "../lib/asp-services";
 import { copyText, operationId } from "../lib/utils";
 import { appAccessStatus } from "../components/apps/AppTable";
 import { SignedAppRequest } from "../components/apps/SignedAppRequest";
@@ -60,6 +63,8 @@ export function AppDetails() {
 
 function DetailsPage({ id }: { id: string }) {
   const [data, setData] = useState<Details | null>(null);
+  const [managedServices, setManagedServices] = useState<AspManagedService[]>([]);
+  const [pendingDeployment, setPendingDeployment] = useState<AspInventory["pending_applications"][number]>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -87,6 +92,29 @@ function DetailsPage({ id }: { id: string }) {
   useEffect(() => {
     void refresh().catch((e) => setError(e.message));
   }, [refresh]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const load = () => void api.getAspInventory(controller.signal).then(
+      (inventory) => {
+        if (!controller.signal.aborted) {
+          setManagedServices(inventory.services.filter((service) => service.realm === id));
+          setPendingDeployment(inventory.pending_applications.find((application) => application.realm === id));
+        }
+      },
+      () => {
+        if (!controller.signal.aborted) {
+          setManagedServices([]);
+          setPendingDeployment(undefined);
+        }
+      },
+    );
+    load();
+    const timer = window.setInterval(load, 10_000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [id]);
   useEffect(() => {
     if (!issued?.invite) return;
     const timer = setTimeout(() => setIssued(null), 120_000);
@@ -139,6 +167,37 @@ function DetailsPage({ id }: { id: string }) {
   const manage = Boolean(writable && active && device?.connected);
   const ownDomain = data && id.split("@")[1] === data.capabilities.provider_id;
   const canManageLifecycle = Boolean(data && (ownDomain || data.profile === null));
+  const profile = data?.profile;
+  const primary = profile?.packages?.[profile.primary_package ?? ""];
+  const managedService = managedServices.find((service) => service.service_type === primary?.type)
+    ?? managedServices[0];
+  const selectedServices = Object.entries(profile?.packages ?? {}).filter(([ref]) => ref !== profile?.front_package);
+  const matchesDeployment = Boolean(profile && selectedServices.length && selectedServices.every(([, pkg]) =>
+    managedServices.some((service) => service.profile_sequence === profile.sequence
+      && service.service_type === pkg.type && service.service_digest === pkg.sha256)));
+  const canOpenManaged = active && matchesDeployment && managedServices.every((service) =>
+    service.state === "running" && service.pool_online && service.health === "ready" && service.actor_id);
+  function cancelService(service: AspManagedService) {
+    const affected = new Set([service.id]);
+    let previousSize = 0;
+    while (previousSize !== affected.size) {
+      previousSize = affected.size;
+      for (const other of managedServices) {
+        if (other.dependency_service_ids.some((id) => affected.has(id))) affected.add(other.id);
+      }
+    }
+    const dependents = managedServices.filter((other) => other.id !== service.id && affected.has(other.id));
+    const impact = dependents.length
+      ? ` Dependent Services may be blocked: ${dependents.map((item) => item.name).join(", ")}.`
+      : "";
+    const requestId = operationId();
+    ask("Cancel Service deployment", `Cancel deployment of ${service.name} and remove any Workload resources and data it created.${impact}`, async () => {
+      await api.updateAspServiceDeployment(service.id, "cancel", requestId);
+    });
+  }
+
+  const [realmId, provider] = id.split("@");
+  const actrUri = "actr://" + provider + "/" + encodeURIComponent(realmId);
   return (
     <ServicePageLayout
       title={data?.profile?.app.display_name || data?.app.display_name || id}
@@ -165,7 +224,7 @@ function DetailsPage({ id }: { id: string }) {
           <section className={section}>
             <h2 className="font-semibold">Application</h2>
             <p className="text-sm">
-              App link · <code>{"actr://" + id.split("@")[1] + "/" + id.split("@")[0]}</code>
+              App URI · <code>{actrUri}</code>
             </p>
             <p className="text-sm">Access · {appAccessStatus(data.app)}</p>
             {data.capabilities.superv_managed && <p>superv manages changes on this node.</p>}
@@ -183,6 +242,85 @@ function DetailsPage({ id }: { id: string }) {
               </button>
             )}
           </section>
+          {!managedService && pendingDeployment && (
+            <section className={section} aria-labelledby="app-managed-service">
+              <h2 id="app-managed-service" className="font-semibold">Managed Services</h2>
+              <p className="text-sm" role="status">
+                {pendingDeployment.canceled ? "Deployment canceled."
+                  : pendingDeployment.retryable ? "App created. Waiting to queue deployment."
+                  : "App created. Deployment blocked."}
+              </p>
+              {pendingDeployment.detail && <p className="text-sm text-gray-600">{pendingDeployment.detail}</p>}
+              {data.capabilities.realm_writes_enabled && !pendingDeployment.canceled && (
+                <button
+                  className={button}
+                  disabled={busy}
+                  onClick={() => ask("Cancel deployment", "Release the reserved Services and capacity. The Application stays available in Loran.", async () => {
+                    await api.cancelAspApplicationDeployment(pendingDeployment.operation_id);
+                    setPendingDeployment({ ...pendingDeployment, canceled: true, retryable: false, detail: null });
+                  })}
+                >
+                  Cancel deployment
+                </button>
+              )}
+            </section>
+          )}
+          {managedService && (
+            <section className={section} aria-labelledby="app-managed-service">
+              <h2 id="app-managed-service" className="font-semibold">Managed Services</h2>
+              <p className="text-sm">App created</p>
+              <p className="text-sm">{canOpenManaged ? "Service ready" : managedServices.some((service) => service.state === "pending") ? "Deployment queued" : "Deployment status"}</p>
+              <ul className="space-y-2 text-sm">
+                {managedServices.map((service) => (
+                  <li key={service.id}>
+                    <div>{service.name} · {aspServiceStatus(service)}</div>
+                    {service.health_reason && <div className="text-gray-600">{service.health_reason}</div>}
+                    {service.detail && service.state !== "running" && <div className="text-gray-600">{service.detail}</div>}
+                    {data.capabilities.realm_writes_enabled && service.application_managed && service.state === "failed" && (
+                      <button className={button} disabled={busy} onClick={() => void run(async () => {
+                        await api.updateAspServiceDeployment(service.id, "retry", operationId());
+                      })}>
+                        Retry Service
+                      </button>
+                    )}
+                    {data.capabilities.realm_writes_enabled && service.application_managed && !service.actor_id
+                      && ["pending", "blocked", "failed", "cancel_failed"].includes(service.state) && (
+                        <button className={button} disabled={busy} onClick={() => cancelService(service)}>
+                          Cancel Service deployment
+                        </button>
+                    )}
+                    <code>{service.actor_id ?? service.service_type}</code>
+                  </li>
+                ))}
+              </ul>
+              {canOpenManaged ? (
+                <div className="flex flex-wrap gap-2">
+                  <a href={actrUri} className={managementButton.primary}>Open in Actrium</a>
+                  {data.capabilities.realm_writes_enabled
+                    && data.app.policy.membership === "invite-only"
+                    && !data.members.members.some((member) => member.role === "owner" && member.status === "active")
+                    && (
+                      <button
+                        className={button}
+                        disabled={busy}
+                        onClick={() => void run(async () => {
+                          setOwnerCode(await api.aspOwnerInvite(managedService.id));
+                        })}
+                      >
+                        Show initial Owner invitation
+                      </button>
+                    )}
+                </div>
+              ) : (
+                <p className="text-sm text-gray-600">
+                  {!active ? "Activate the application before opening it."
+                    : !matchesDeployment ? "The current Realm Profile does not match the deployed Service."
+                    : managedServices.some((service) => !service.pool_online) ? "A Service resource pool is offline."
+                    : "Wait for the Service to start before opening the application."}
+                </p>
+              )}
+            </section>
+          )}
           <section className={section} aria-labelledby="app-join-policy">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 id="app-join-policy" className="font-semibold">Join policy</h2>

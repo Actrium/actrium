@@ -47,6 +47,14 @@ pub struct RunCommand {
     #[arg(long, conflicts_with = "web")]
     pub open_join: bool,
 
+    /// Use stable managed registration and publish the ready Actr ID to FILE.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["web", "detach"])]
+    pub managed_ready_file: Option<PathBuf>,
+
+    /// Load operator-provided egress bindings for the managed Service.
+    #[arg(long, requires = "managed_ready_file")]
+    pub managed_egress_file: Option<PathBuf>,
+
     /// Internal flag used when the detached child re-executes this command.
     #[arg(long = "internal-detached-child", hide = true)]
     pub internal_detached_child: bool,
@@ -266,7 +274,13 @@ impl RunCommand {
         .map_err(|e| ActrCliError::command_error(format!("Failed to attach package: {}", e)))?;
         info!("✅ Package attached");
 
-        let registration = if self.open_join {
+        let registration = if self.managed_ready_file.is_some() {
+            attached
+                .with_actr_key_namespace("managed-runtime")
+                .map_err(anyhow::Error::from)?
+                .register_managed(&issuer_endpoint, self.open_join)
+                .await
+        } else if self.open_join {
             attached.register_open_service(&issuer_endpoint).await
         } else {
             attached.register(&issuer_endpoint).await
@@ -283,6 +297,28 @@ impl RunCommand {
             ))
         })?;
         info!("✅ Issuer registration successful");
+        if self.managed_ready_file.is_some() {
+            let path = hyper_dir.join("managed-actr-id");
+            let id = registered.actr_id().to_string_repr();
+            match tokio::fs::read_to_string(&path).await {
+                Ok(previous) if previous.trim() != id => {
+                    return Err(ActrCliError::command_error(
+                        "Issuer returned a different managed Actr ID",
+                    ));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    use std::io::Write;
+                    let mut staged = tempfile::NamedTempFile::new_in(&hyper_dir)?;
+                    staged.write_all(id.as_bytes())?;
+                    staged.as_file().sync_all()?;
+                    staged
+                        .persist_noclobber(&path)
+                        .map_err(|error| error.error)?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
 
         let registered = if let Some(policy) = ordinary_policy {
             registered.with_ordinary_service_authorization(policy)
@@ -302,6 +338,12 @@ impl RunCommand {
             .await
             .map_err(|e| ActrCliError::command_error(format!("Failed to start ActrNode: {}", e)))?;
         info!("✅ ActrNode started");
+
+        if let Some(path) = &self.managed_ready_file {
+            let staged = path.with_extension("pending");
+            tokio::fs::write(&staged, actr_ref.actr_id().to_string_repr()).await?;
+            tokio::fs::rename(staged, path).await?;
+        }
 
         if let Some(runtime) = detached_runtime.as_ref() {
             self.write_runtime_record(runtime, &actr_ref).await?;
@@ -390,7 +432,29 @@ impl RunCommand {
         // Honour `[hyper].storage_root` from the runtime config (already resolved
         // to an absolute path by the parser); otherwise HyperConfig defaults to
         // `<hyper_dir>/storage`.
+        let egress = self
+            .managed_egress_file
+            .as_ref()
+            .map(|path| {
+                let bytes = std::fs::read(path)?;
+                serde_json::from_slice::<actr_protocol::managed_egress::ManagedActrEgress>(&bytes)
+                    .map_err(std::io::Error::other)
+            })
+            .transpose()
+            .map_err(|error| {
+                ActrCliError::command_error(format!("Invalid managed egress grants: {error}"))
+            })?;
+        #[cfg(not(feature = "wasm-engine"))]
+        if egress.is_some() {
+            return Err(ActrCliError::command_error(
+                "Managed Actr egress requires the WASM engine",
+            ));
+        }
         let configure_hyper = |mut cfg: HyperConfig| {
+            #[cfg(feature = "wasm-engine")]
+            if let Some(policy) = egress {
+                cfg.egress_policy = Some(Arc::new(policy));
+            }
             if let Some(root) = &config.storage_root {
                 cfg = cfg.with_storage_root(root);
             }

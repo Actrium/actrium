@@ -82,6 +82,7 @@ OTHER_RUST_WORKSPACE_PREFIXES = (
     "crates/actr-error-fixture/",
     "crates/actr-ffi/",
     "crates/actr-mock-loran/",
+    "crates/actr-service-provider/",
     "crates/actrium-core/",
     "crates/actrium-sync/",
     "crates/actrium-vault/",
@@ -195,7 +196,7 @@ def detect_targets(changed_files: list[str], full_run: bool) -> tuple[dict[str, 
             # Excluded from root Cargo.toml; covered by ci-loran-deploy.yml.
             continue
 
-        if path.startswith("crates/loran-") or path.startswith("loran/"):
+        if path.startswith(("crates/loran-", "crates/actr-service-provider/", "loran/")):
             targets["rust_core"] = True
             reasons.append(f"loran_workspace:{path}")
             continue

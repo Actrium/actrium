@@ -6,7 +6,7 @@ use actr_protocol::app_profile::{
 use actr_protocol::realm_management::REALM_MANAGEMENT_PROTOCOL;
 use actr_protocol::{
     AUTHORITY_DESCRIPTOR_VERSION, AuthorityDescriptor, ICE_CONFIG_PROTOCOL, IceConfiguration,
-    IceServer, ServiceLink, parse_authority_member,
+    IceServer, PublisherProfile, ServiceLink, parse_authority_member,
 };
 use axum::{
     Json, Router,
@@ -232,6 +232,13 @@ async fn authority_composition(
         anyhow::bail!("an enabled authority must advertise at least one service");
     }
 
+    let publisher = if let Some(path) = &config.authority.publisher_profile {
+        let profile: PublisherProfile = serde_json::from_slice(&tokio::fs::read(path).await?)?;
+        profile.verify(parsed_authority.domain(), chrono::Utc::now())?;
+        Some(profile)
+    } else {
+        None
+    };
     let links = &config.authority.links;
     let descriptor = AuthorityDescriptor {
         version: AUTHORITY_DESCRIPTOR_VERSION,
@@ -239,7 +246,7 @@ async fn authority_composition(
         services,
         links: (!links.is_empty()).then(|| links.clone()),
         app_signing_keys: None,
-        publisher: None,
+        publisher,
     };
     descriptor
         .validate_for(&parsed_authority)

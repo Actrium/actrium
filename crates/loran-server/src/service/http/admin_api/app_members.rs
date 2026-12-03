@@ -29,6 +29,49 @@ use issuer::{
 pub(super) use owner_device::{
     ack_owner_device, issue_owner_device, join_owner_device, owner_device_status,
 };
+
+#[derive(Deserialize)]
+pub(super) struct ManagedServiceClient {
+    profile_sequence: u64,
+    actor_type: String,
+    package_digest: String,
+    manifest_digest: String,
+    public_key: String,
+}
+
+pub(super) async fn enroll_managed_service(
+    State(state): State<Arc<AdminApiState>>,
+    Path(realm): Path<String>,
+    Json(input): Json<ManagedServiceClient>,
+) -> Result<Response> {
+    if !state.realm_writes_enabled {
+        return Ok(realm_writes_disabled_response());
+    }
+    let admin = management(&state)?;
+    if !realm.ends_with(&format!("@{}", admin.provider)) {
+        return Err(invalid(
+            "managed Service enrollment requires an AFP-owned Realm",
+        ));
+    }
+    let decode = |value: &str| -> Result<[u8; 32]> {
+        STANDARD
+            .decode(value)
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or_else(|| invalid("expected a base64-encoded 32-byte value"))
+    };
+    let key_id = membership::provision_managed_service_client(
+        &realm,
+        input.profile_sequence,
+        &input.actor_type,
+        &input.package_digest,
+        &decode(&input.manifest_digest)?,
+        &decode(&input.public_key)?,
+        admin.limits,
+    )
+    .await?;
+    Ok(reply(json!({"success": true, "key_id": key_id})))
+}
 use platform::{
     config::{LoranConfig, realm::DevJoinMode},
     realm::membership,

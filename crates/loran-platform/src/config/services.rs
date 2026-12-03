@@ -1,5 +1,6 @@
 //! Service configuration collection
 
+use super::asp::AspServiceConfig;
 use super::issuer::IssuerServiceConfig;
 use super::packages::PackagesConfig;
 use super::signaling::SignalingConfig;
@@ -9,6 +10,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct ServicesConfig {
+    /// ASP with its own HTTPS listener for Agent client certificates.
+    #[serde(default)]
+    pub asp: Option<AspServiceConfig>,
+
     /// Optional content-addressed `.actr` artifact hosting.
     #[serde(default)]
     pub packages: Option<PackagesConfig>,

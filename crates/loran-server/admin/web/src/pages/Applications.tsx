@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { api, type AdminCapabilities, type AppInfo } from "../lib/api";
+import { Link, useNavigate } from "react-router-dom";
+import { api, type AdminCapabilities, type AppInfo, type AspManagedService, type AspInventory } from "../lib/api";
 import { AppTable } from "../components/apps/AppTable";
 import { SignedAppRequest } from "../components/apps/SignedAppRequest";
 import { AppForm } from "../components/apps/AppForm";
+import { PreparedApplicationForm } from "../components/apps/PreparedApplicationForm";
 import { ApplicationPublisherLayout } from "../components/layout/ApplicationPublisherLayout";
 import { IdentityReview } from "../components/identity/IdentityReview";
 import { managementButton } from "../components/ui/ManagementControls";
@@ -11,9 +12,14 @@ import { managementButton } from "../components/ui/ManagementControls";
 export function Applications() {
   const navigate = useNavigate();
   const [apps, setApps] = useState<AppInfo[]>([]);
+  const [services, setServices] = useState<AspManagedService[]>([]);
+  const [unpublished, setUnpublished] = useState<AspInventory["pending_applications"]>([]);
+  const [canceling, setCanceling] = useState(false);
   const [caps, setCaps] = useState<AdminCapabilities | null>(null);
   const [error, setError] = useState("");
   const [showForm, setShowForm] = useState(false);
+  const [showPreparedForm, setShowPreparedForm] = useState(false);
+  const [pendingService, setPendingService] = useState("");
   const refresh = useCallback(async () => {
     const [list, capabilities] = await Promise.all([api.listApps(), api.getCapabilities()]);
     setApps(list.apps);
@@ -23,17 +29,56 @@ export function Applications() {
   useEffect(() => {
     refresh().catch((e) => setError(e.message));
   }, [refresh]);
+  const refreshInventory = useCallback(async (signal?: AbortSignal) => {
+    const inventory = await api.getAspInventory(signal);
+    if (!signal?.aborted) {
+      setServices(inventory.services);
+      setUnpublished(inventory.pending_applications.filter((item) => !item.realm_published));
+    }
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    const load = () => void refreshInventory(controller.signal).catch(() => undefined);
+    load();
+    const timer = window.setInterval(load, 10_000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [refreshInventory]);
+  useEffect(() => {
+    if (!pendingService) return;
+    const timer = window.setInterval(() => {
+      void refresh().catch((e) => setError(e.message));
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [pendingService, refresh]);
+  useEffect(() => {
+    const service = services.find((item) => item.id === pendingService);
+    if (service?.state === "failed") {
+      setError(service.detail || "Application deployment failed.");
+      setPendingService("");
+    } else if (service && apps.some((app) => app.app_id === service.realm)) {
+      setPendingService("");
+    }
+  }, [apps, services, pendingService]);
   return (
     <ApplicationPublisherLayout
       description="Applications hosted by this node. Each App ID is its full Realm name."
       headerActions={
-        <button
-          disabled={!caps?.realm_writes_enabled}
-          onClick={() => setShowForm(true)}
-          className={managementButton.primary}
-        >
-          Create app
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <Link to="/admin/services/asp" className={managementButton.secondary}>Managed Services</Link>
+          <button disabled={!caps?.realm_writes_enabled} onClick={() => setShowPreparedForm(true)} className={managementButton.secondary}>
+            Create with prepared Service
+          </button>
+          <button
+            disabled={!caps?.realm_writes_enabled}
+            onClick={() => setShowForm(true)}
+            className={managementButton.primary}
+          >
+            Create app
+          </button>
+        </div>
       }
     >
       {error && (
@@ -44,7 +89,46 @@ export function Applications() {
       {caps?.superv_managed && (
         <p className="text-sm text-gray-600">superv manages application changes on this node.</p>
       )}
-      {caps && <AppTable apps={apps} onOpen={(id) => navigate("/admin/apps/" + encodeURIComponent(id))} />}
+      {pendingService && <p role="status" className="text-sm">App created. See the application for deployment status.</p>}
+      {showPreparedForm && (
+        <PreparedApplicationForm
+          onClose={() => setShowPreparedForm(false)}
+          onFailed={() => void refreshInventory().catch(() => undefined)}
+          onQueued={(id) => {
+            setShowPreparedForm(false);
+            setPendingService(id);
+            void refresh().catch((e) => setError(e.message));
+          }}
+        />
+      )}
+      {unpublished.length > 0 && (
+        <section aria-label="Application creation attempts" className="space-y-2">
+          <h2 className="font-semibold">Application creation attempts</h2>
+          <ul className="space-y-2 text-sm">
+            {unpublished.map((attempt) => (
+              <li key={attempt.operation_id} className="rounded-lg border p-3">
+                <code>{attempt.realm}</code>
+                <p>{attempt.creation_failed
+                  ? attempt.canceled ? "Creation failed. Resources released." : "Creation failed. Releasing resources."
+                  : attempt.canceled ? "Creation canceled." : "Waiting for Realm publication."}</p>
+                {attempt.detail && <p>{attempt.detail}</p>}
+                {!attempt.canceled && !attempt.creation_failed && caps?.realm_writes_enabled && (
+                  <button className={managementButton.secondary} disabled={canceling} onClick={() => {
+                    setCanceling(true);
+                    void api.cancelAspApplicationDeployment(attempt.operation_id)
+                      .then(() => refreshInventory())
+                      .catch((cause) => setError(cause.message))
+                      .finally(() => setCanceling(false));
+                  }}>
+                    Cancel deployment
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {caps && <AppTable apps={apps} services={services} onOpen={(id) => navigate("/admin/apps/" + encodeURIComponent(id))} />}
       <SignedAppRequest
         disabled={!caps?.realm_writes_enabled}
         onAccepted={() => void refresh().catch((e) => setError(e.message))}
