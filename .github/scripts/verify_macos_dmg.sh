@@ -55,7 +55,9 @@ test -n "$(find "$app" -name system.jsbundle -size +0 -print -quit)"
 if [[ "$signed" == true ]]; then
   bundle="$mount_dir/Actrium.app"
   codesign --verify --deep --strict "$bundle"
-  codesign --verify --strict -R "=identifier \"io.actrium.actro\" and $developer_id" "$bundle"
+  # Keep the existing Host code identifier so Keychain access survives updates.
+  host_identifier='io.actrium.actro'
+  codesign --verify --strict -R "=identifier \"$host_identifier\" and $developer_id" "$bundle"
   xcrun stapler validate "$bundle"
 fi
 

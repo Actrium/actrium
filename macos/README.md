@@ -112,8 +112,8 @@ Configure the release repository's Actions secrets
 `MACOS_NOTARY_APPLE_ID`, and `MACOS_NOTARY_APP_PASSWORD`. Set the Actions
 variables `MACOS_SIGNING_IDENTITY` to the full Developer ID Application
 identity and `MACOS_NOTARY_TEAM_ID` to the corresponding Apple Team ID. Keep
-the same signing team and Host bundle identifier (`io.actrium.actro`) across
-releases so the updated Host can read the existing Guest storage key.
+the same signing team and existing Host bundle identifier across releases so
+the updated Host can read the existing Guest storage key.
 
 For workspace version `0.10.7`, the first snapshot is `0.10.7-alpha.1`.
 Each new commit gets the next numeric suffix for that version. Rebuilding a

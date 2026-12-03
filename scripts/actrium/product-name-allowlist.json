@@ -2,6 +2,9 @@
   "description": "Existing runtime identifiers and explicit historical/protocol-rejection references; remove allowances as references are retired.",
   "pending_cutover": "https://github.com/Actrium/actrium/pull/288",
   "references": {
+    ".github/scripts/verify_macos_dmg.sh": {
+      "io.actrium.actro": 1
+    },
     "android/android/app/Actr.toml": {
       "actro": 2
     },
