@@ -160,6 +160,7 @@ internal static class BrowserStrings
             ["status.actr.discoveringRealm"] = "Discovering ACTR Realm...",
             ["status.actr.realmVerified"] = "Verified ACTR Realm: {0}",
             ["status.actr.frontVerified"] = "Verified ACTR Realm package: {0}",
+            ["status.actr.restartingRenderer"] = "Restarting the ACTR tab...",
             ["status.actr.realmDiscoveryFailed"] = "ACTR Realm discovery failed: {0}",
             ["status.actr.realmDiscoveryTimedOut"] = "ACTR Realm discovery timed out",
             ["status.actr.bindingsUnavailable"] = "This build requires the ACTR bindings for Realm discovery",

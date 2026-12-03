@@ -95,5 +95,15 @@ internal sealed partial class MainForm
             return;
         ShowWebContent(tab);
         ShowNavigationError(tab, reason);
+        if (!tab.RetriedActrRenderer && ActrAddressInput.TryGetRestoreAddress(session.Address, out var address))
+        {
+            tab.RetriedActrRenderer = true;
+            if (activeTab == tab)
+                ShowTransientStatus(BrowserStrings.Get("status.actr.restartingRenderer"));
+            if (TryGetActrFile(address, out var package))
+                await VerifyLocalActrPackageAsync(package, tab);
+            else
+                await DiscoverRealmAsync(tab, address);
+        }
     }
 }

@@ -119,6 +119,8 @@ RNW 0.79.5 Fabric/Hermes 原生探针已嵌入 WinForms。两轮测试把 RNW UI
 
 ### 批次 6 · 多 Tab 分组、数据隔离和恢复
 
+签名 Guest 探针已验证 X1、X2 共用同一 Helper，Y1 使用另一个 Helper。结束 X 组后，保留原 Tab ID 并增加代次，X1 在新 Helper 中再次渲染，Y1 仍在运行。WinForms 在 Helper 退出后尝试一次自动重建。Windows 会话恢复保留原有网页快照及版本，ACTR 的顺序和干净地址保存在本机补充记录里，恢复时重新验包或重新解析 Realm。已验证混合顺序和邀请码不落盘。原生 UI 线程假死限制仍由批次 5 的探针记录。
+
 - [ ] 复用 `Tab.bundleFingerprint` 的脚本内容哈希和同组分配规则。同组共用 Helper、每 Tab 独立 Guest 和视图，处理并发打开、单页退出、最后一页关闭与空闲回收。向实机验收提供 Tab 与 Helper PID 的对应关系。
 - [ ] 区分进程退出、IPC 失联、Helper UI 假死和单 Guest 假死。用主进程保存的启动描述重建受影响 Tab，在回调、挂接、重开和回复时核对 Tab 与代次。升级快照与最近关闭记录，兼容旧网页记录，恢复时重走所需的信任与会话检查。
 - [ ] 对照 macOS Publisher 存储身份和 `GuestLocalStorage` 完成持久化。按签名应用身份保留版本更新的数据连续性，写清跨 Realm、跨账号和隐私窗口的共享边界。Service 会话、授权和未完成操作按 Tab 管理。 [macOS 进程池](../../../macos/Actrium/MultiProcess/RendererProcessPool.swift#L274) · [存储准备](../../../macos/Actrium/MultiProcess/RendererLocalStorage.swift) · [存储激活测试](../../../macos/ActriumTests/RealmStorageActivationTests.swift)
