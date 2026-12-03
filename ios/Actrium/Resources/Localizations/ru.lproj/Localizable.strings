@@ -20,7 +20,7 @@ If you do not agree, you will not be able to use the features of this applicatio
 "bookmarks" = "Закладки";
 "search" = "Поиск";
 "goback" = "Назад";
-"blackTab" = "Новая вкладка";
+"blackTab" = "New Tab";
 
 /* Меню долгого нажатия */
 "bookmark" = "Закладка";

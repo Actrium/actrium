@@ -24,6 +24,7 @@ mod app_profiles;
 mod application_templates;
 mod login_admission;
 mod package_release;
+pub(super) mod package_upload;
 pub(super) mod packages;
 mod service_access;
 pub(super) use app_members::AppManagement;
@@ -45,6 +46,7 @@ pub struct AdminApiState {
     pub(super) access: Value,
     pub(super) provider: Option<String>,
     pub(super) package_verifier: tokio::sync::OnceCell<Option<std::ffi::OsString>>,
+    pub(super) package_uploads: Option<Arc<package_upload::PackageUploads>>,
     pub(super) package_catalog: Option<Arc<packages::PackageCatalog>>,
 }
 
@@ -1131,6 +1133,7 @@ pub fn build_admin_api_router(
 ) -> Router {
     let authed_api = Router::new()
         .merge(application_templates::routes())
+        .merge(package_upload::routes())
         .merge(packages::routes())
         .route("/admin/api/capabilities", get(get_admin_capabilities))
         .route("/admin/api/node", get(get_node_info))

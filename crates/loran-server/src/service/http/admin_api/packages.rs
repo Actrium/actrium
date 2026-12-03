@@ -526,12 +526,12 @@ pub(in crate::service::http) fn distribution_router(config: &LoranConfig) -> Rou
 
 pub(super) fn routes() -> Router<Arc<AdminApiState>> {
     Router::new()
-        .route("/admin/api/packages", get(list).post(upload))
-        .route("/admin/api/packages/{id}", delete(remove))
+        .route("/admin/api/publisher-releases", get(list).post(upload))
+        .route("/admin/api/publisher-releases/{id}", delete(remove))
         .route(
-            "/admin/api/packages/{id}/candidate",
+            "/admin/api/publisher-releases/{id}/candidate",
             get(download_candidate),
         )
-        .route("/admin/api/packages/{id}/approve", post(approve))
-        .route("/admin/api/packages/{id}/publish", post(publish))
+        .route("/admin/api/publisher-releases/{id}/approve", post(approve))
+        .route("/admin/api/publisher-releases/{id}/publish", post(publish))
 }

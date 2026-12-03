@@ -61,8 +61,8 @@ final class ActriumReactNativeFactoryDelegate: RCTDefaultReactNativeFactoryDeleg
         // Forced to leave while developing Metro(Supporting heat loads);Debug The environment is not going back offline. runtime.jsbundle(avoiding to expire) bundle Result"Whitescreen Unrendered")
         // 🟢 Special attention is paid to: iPad The real thing is, when you debug it,RCTBundleURLProvider Yeah. IP:Port The Analysis of Unstable
         // Direct Construct URL It's to make sure iPad It's a very precise connection. Mac Metro (8082) The surest way to do it.
-        let packagerHost = "localhost" // Or fill it in. Mac Local area network IP Address
-        let port = 8082
+        let packagerHost = ProcessInfo.processInfo.environment["ACTR_METRO_HOST"] ?? "localhost" // Or fill it in. Mac Local area network IP Address
+        let port = ProcessInfo.processInfo.environment["ACTR_METRO_PORT"].flatMap(Int.init) ?? 8082
         let url = URL(string: "http://\(packagerHost):\(port)/index.bundle?platform=ios&dev=true&minify=false")
         
         print("🌐 [Native] Force Pointing Metro URL: \(url?.absoluteString ?? "nil")")
@@ -123,6 +123,13 @@ final class ActriumReactNativeHost {
             nlog("🗑️ [Native] Remove Tab Cache View: \(tabId)")
             // I can do extra cleaning here.
         }
+    }
+
+    /// The root view already created for a tab, if any.
+    /// Snapshotting reads through this so it can never instantiate a view as a
+    /// side effect.
+    func cachedViewForTab(tabId: UUID) -> UIView? {
+        viewCache[tabId]
     }
 
     func createRootView(initialProperties: [String: Any]) -> UIView {

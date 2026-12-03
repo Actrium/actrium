@@ -336,13 +336,13 @@ export const api = {
     ),
   deleteApplicationTemplate: (id: string) =>
     request<{ success: boolean }>(`/application-templates/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  listPublisherReleases: () => request<PublisherRelease[]>("/packages"),
+  listPublisherReleases: () => request<PublisherRelease[]>("/publisher-releases"),
   uploadPublisherRelease: (file: File) =>
-    request<PublisherRelease>("/packages", { method: "POST", body: file, headers: { "Content-Type": "application/octet-stream" } }),
-  downloadReleaseCandidate: async (id: number) => (await apiResponse(`/packages/${id}/candidate`)).blob(),
-  approvePublisherRelease: (id: number) => request<PublisherRelease>(`/packages/${id}/approve`, { method: "POST" }),
-  publishPublisherRelease: (id: number) => request<PublisherRelease>(`/packages/${id}/publish`, { method: "POST" }),
-  deletePublishedPackage: (id: number) => request<{ success: boolean }>(`/packages/${id}`, { method: "DELETE" }),
+    request<PublisherRelease>("/publisher-releases", { method: "POST", body: file, headers: { "Content-Type": "application/octet-stream" } }),
+  downloadReleaseCandidate: async (id: number) => (await apiResponse(`/publisher-releases/${id}/candidate`)).blob(),
+  approvePublisherRelease: (id: number) => request<PublisherRelease>(`/publisher-releases/${id}/approve`, { method: "POST" }),
+  publishPublisherRelease: (id: number) => request<PublisherRelease>(`/publisher-releases/${id}/publish`, { method: "POST" }),
+  deletePublishedPackage: (id: number) => request<{ success: boolean }>(`/publisher-releases/${id}`, { method: "DELETE" }),
 
   /** A Realm under the Provider domain needs the Service and Front selection of its first Realm Profile. */
   createRealm: (data: {

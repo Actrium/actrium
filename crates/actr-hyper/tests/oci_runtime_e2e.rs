@@ -272,6 +272,17 @@ impl RpcRequest for Fetch {
 }
 
 #[derive(Clone, PartialEq, Message)]
+struct OpenEventStream {}
+
+impl RpcRequest for OpenEventStream {
+    type Response = Self;
+
+    fn route_key() -> &'static str {
+        "echo.Echo.OpenEventStream"
+    }
+}
+
+#[derive(Clone, PartialEq, Message)]
 struct Block {}
 
 impl RpcRequest for Block {
@@ -437,6 +448,15 @@ data_classes = ["public"]
 capabilities = ["actor.call"]
 dependency_alias = "echo"
 rpc_routes = ["echo.Echo.Ping"]
+
+[[privacy_contract.terminal]]
+alias = "events"
+source = "source"
+url = "https://example.org/events"
+method = "POST"
+required = true
+data_classes = ["public"]
+streaming = true
 "#
     );
     let https = std::env::var("ACTR_OCI_TEST_HTTPS_URL")
@@ -464,9 +484,19 @@ data_classes = ["public"]
         size: 0,
         sha256: "0".repeat(64),
     });
+    caller.host.required_capabilities.push("net.https".into());
+    host.https.push(actr_config::OciHttpsGrant {
+        allow_stream: true,
+        bearer_token_env: None,
+        alias: "events".into(),
+        url: "https://example.org/events".into(),
+        method: "POST".into(),
+        data_classes: vec!["public".into()],
+    });
     if let Some(url) = &https {
-        caller.host.required_capabilities.push("net.https".into());
         host.https.push(actr_config::OciHttpsGrant {
+            allow_stream: false,
+            bearer_token_env: None,
             alias: "health".into(),
             url: url.clone(),
             method: "HEAD".into(),
@@ -566,6 +596,10 @@ data_classes = ["public"]
             Err(actr_protocol::ActrError::PermissionDenied(_))
         ));
     }
+    target
+        .call_remote(actor.actor_id().clone(), OpenEventStream {}, 15_000)
+        .await
+        .context("open and close an SSE handle with a 3 MiB request over OCI IPC")?;
 
     actor.shutdown();
     actor.wait_for_shutdown().await;

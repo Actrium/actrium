@@ -35,7 +35,9 @@ enum AppColors {
 
     static var windowChromeTabPlateColor: Color {
         if usesDarkAppearance {
-            return Color(nsColor: NSColor(calibratedWhite: 0.16, alpha: 1))
+            // Dark appearance swaps the two plates: an inactive Tab is the
+            // lighter of the pair, the active Tab the darker one.
+            return Color(nsColor: NSColor(calibratedWhite: 0.32, alpha: 1))
         }
         // #EBEBEC — opaque light plate so inactive Tabs stay solid over the
         // translucent Header material.
@@ -46,7 +48,7 @@ enum AppColors {
 
     static var windowChromeActiveTabPlateColor: Color {
         Color(nsColor: NSColor(
-            calibratedWhite: usesDarkAppearance ? 0.32 : 1, alpha: 1
+            calibratedWhite: usesDarkAppearance ? 0.16 : 1, alpha: 1
         ))
     }
 
@@ -63,6 +65,21 @@ enum AppColors {
 
     static var addressFocusInnerHighlightColor: Color {
         Color.white.opacity(usesDarkAppearance ? 0.12 : 0.48)
+    }
+
+    // Specular rim tracing the active Tab plate, top → bottom. The same
+    // highlight reads far stronger against the darker plate, so dark appearance
+    // keeps it at roughly a third of the light value.
+    static var activeTabEdgeReflectionTopOpacity: Double {
+        usesDarkAppearance ? 0.32 : 0.9
+    }
+
+    static var activeTabEdgeReflectionMidOpacity: Double {
+        usesDarkAppearance ? 0.14 : 0.4
+    }
+
+    static var activeTabEdgeReflectionBottomOpacity: Double {
+        usesDarkAppearance ? 0.03 : 0.08
     }
 
     static var nativeTabBackgroundHex: String {

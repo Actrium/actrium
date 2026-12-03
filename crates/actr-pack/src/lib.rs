@@ -66,6 +66,8 @@ pub use verify::{
     VerifiedPackage, verify, verify_bounded, verify_with_limits,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use actor_package::{read_actor_package_file_manifest, verify_actor_package_file};
 pub use runtime::{
     RuntimePackageManifest, VerifiedRuntimePackage, read_runtime_manifest,
     verify_runtime_package_bounded,

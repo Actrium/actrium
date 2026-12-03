@@ -158,6 +158,45 @@ timer_inventory! {
         success: "matching callback result", interrupt: "session failure or teardown",
         expiry: "fail the OCI IPC session", reset: "next delivery only", external: false
     },
+    OCI_HTTPS_STREAM_ACTIVATION => {
+        id: "oci.https.stream_activation", owner: "oci_https_stream", category: FailureDeadline,
+        duration: "minimum of ACTIVATION_TIMEOUT and the egress grant expiry",
+        arm: "reserve an OCI HTTPS stream handle", success: "first valid read of the handle",
+        interrupt: "handle closed, Actor exit or grant revocation",
+        expiry: "release the unused handle without sending the request", reset: "next stream only", external: false
+    },
+    OCI_HTTPS_STREAM_LIFETIME => {
+        id: "oci.https.stream_lifetime", owner: "oci_https_stream", category: FailureDeadline,
+        duration: "minimum of STREAM_LIFETIME and the egress grant expiry",
+        arm: "first valid read of an OCI HTTPS stream", success: "caller closes the handle",
+        interrupt: "caller cancellation, Actor exit or grant revocation",
+        expiry: "abort the response and discard buffered bytes", reset: "next stream only", external: false
+    },
+    OCI_HTTPS_STREAM_OUTCOME_RETENTION => {
+        id: "oci.https.stream_outcome_retention", owner: "oci_https_stream", category: RetentionExpiry,
+        duration: "OUTCOME_RETENTION", arm: "retain a terminal error after grant loss",
+        success: "caller closes the handle", interrupt: "Guest session closes",
+        expiry: "remove the retained result", reset: "next stream only", external: false
+    },
+    OCI_HTTPS_STREAM_HEADERS => {
+        id: "oci.https.stream_headers", owner: "oci_https_stream", category: FailureDeadline,
+        duration: "CONNECT_TIMEOUT", arm: "resolve and send the authorized HTTPS request",
+        success: "upstream response headers arrive", interrupt: "stream cancellation or expiry",
+        expiry: "discard the request and surface the timeout", reset: "next stream only", external: false
+    },
+    OCI_HTTPS_STREAM_UPSTREAM_IDLE => {
+        id: "oci.https.stream_upstream_idle", owner: "oci_https_stream", category: FailureDeadline,
+        duration: "IDLE_TIMEOUT", arm: "wait for the next response chunk",
+        success: "chunk or EOF arrives", interrupt: "stream cancellation or expiry",
+        expiry: "close the idle upstream response", reset: "next upstream read", external: false
+    },
+    OCI_HTTPS_STREAM_CONSUMER_IDLE => {
+        id: "oci.https.stream_consumer_idle", owner: "oci_https_stream", category: FailureDeadline,
+        duration: "IDLE_TIMEOUT", arm: "queue response bytes for the Guest",
+        success: "bounded queue accepts the chunk", interrupt: "stream cancellation or expiry",
+        expiry: "close the upstream response when the Guest stops consuming",
+        reset: "next queued chunk", external: false
+    },
     OCI_CALLER_SCOPE => {
         id: "oci.workload.caller_scope", owner: "oci_workload", category: FailureDeadline,
         duration: "invocation request scope deadline", arm: "send an OCI invocation",

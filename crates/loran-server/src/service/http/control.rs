@@ -186,6 +186,7 @@ async fn build_admin_ui_router(
         domain_management,
         provider,
         package_verifier: Default::default(),
+        package_uploads: super::admin_api::package_upload::PackageUploads::configured(config)?,
         package_catalog: super::admin_api::packages::PackageCatalog::configured(config)
             .await?
             .map(Arc::new),

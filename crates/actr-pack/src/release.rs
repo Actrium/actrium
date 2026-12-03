@@ -13,7 +13,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 use crate::{
     ActorPackageManifest, PackError, RuntimePackageManifest, ValidatedActorIdentity,
     compute_key_id, egress,
-    oci::{OCI_PROFILE, OciLimits, archive, validate_package_image},
+    oci::{CONTAINER_PROFILE, OciLimits, archive, validate_package_image},
     util::read_zip_entry_bounded,
 };
 
@@ -51,7 +51,7 @@ impl ReleaseCandidate {
                 "manifest.sig must contain 64 bytes".into(),
             ));
         }
-        if manifest.workload.profile == OCI_PROFILE {
+        if manifest.workload.profile == CONTAINER_PROFILE {
             let staging = tempfile::tempdir_in(staging_parent)?;
             archive::verify_payloads(
                 &mut zip,

@@ -4,7 +4,6 @@
 import Foundation
 import SwiftProtobuf
 import Actr
-import ActrBindings
 
 /// AskLocalService service handler protocol - users need to implement this protocol
 public protocol AskLocalServiceHandler: Sendable {
@@ -107,7 +106,7 @@ case "ask.AskService.Prompt",
         payload: envelope.payload
     )
         default:
-            throw ActrError.WorkloadError(msg: "Unknown route: \(envelope.routeKey)")
+            throw ActrError.UnknownRoute(msg: "Unknown route: \(envelope.routeKey)")
         }
     }
 }

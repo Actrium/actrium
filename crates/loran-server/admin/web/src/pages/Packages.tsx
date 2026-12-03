@@ -139,7 +139,7 @@ export function Packages() {
 
   return (
     <ServicePageLayout
-      title="Packages"
+      title="Actr Publisher"
       description="Manage published packages and review submissions."
       headerActions={<button className={managementButton.primary} type="button" disabled={!releases || busy} onClick={() => setUploading(true)}>Upload package</button>}
     >

@@ -32,12 +32,16 @@ impl EgressPermissions {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct HttpsPermission {
     pub url: String,
     pub method: String,
     pub required: bool,
     pub data_classes: Vec<String>,
+    #[serde(default)]
+    pub streaming: bool,
+    #[serde(default)]
+    pub bearer: bool,
 }
 
 #[derive(Debug)]
@@ -100,7 +104,7 @@ pub(crate) fn validate_privacy_contract<B: AsRef<[u8]>>(
         .find(|entry| entry.path == PRIVACY_CONTRACT_PATH);
     let scoped_profile = matches!(
         manifest.workload.profile.as_str(),
-        "actr.component/1" | crate::oci::OCI_PROFILE
+        "actr.component/1" | crate::oci::CONTAINER_PROFILE
     );
     let mut privacy = None;
     if let Some(entry) = entry {
@@ -124,7 +128,7 @@ pub(crate) fn validate_privacy_contract<B: AsRef<[u8]>>(
         let egress = contract.into_permissions()?;
         if !egress.is_empty() && !scoped_profile {
             return Err(invalid(
-                "scoped egress requires actr.component/1 or actr.oci/1",
+                "scoped egress requires actr.component/1 or actr.container/1",
             ));
         }
         let mut dependency_digests = BTreeMap::new();
@@ -293,6 +297,11 @@ fn valid_data_classes(classes: &[String]) -> bool {
 }
 
 fn validate_https(alias: &str, rule: &HttpsPermission) -> Result<(), PackError> {
+    if rule.bearer && !rule.streaming {
+        return Err(invalid(
+            "HTTPS bearer authentication requires a streaming terminal",
+        ));
+    }
     let url = url::Url::parse(&rule.url)
         .map_err(|error| invalid(format!("invalid HTTPS URL for {alias}: {error}")))?;
     let authority = rule
