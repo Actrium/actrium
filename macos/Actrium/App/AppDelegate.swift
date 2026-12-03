@@ -317,6 +317,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         let wasSessionOwner = controller.viewModel.ownsSessionPersistence
         windowControllers.removeAll { $0 === controller }
         ViewBridgeCoordinatorManager.shared.unbind(from: controller.viewModel)
+        // Revoke the closed window's write access before the handoff: an
+        // in-flight task (e.g. restoreInstanceTab awaiting serviceRecover)
+        // may retain its view model and persist after this point.
+        controller.viewModel.ownsSessionPersistence = false
         if wasSessionOwner, let heir = windowControllers.first {
             // Keep the restart snapshot owned by a live window.
             heir.viewModel.adoptSessionPersistence()

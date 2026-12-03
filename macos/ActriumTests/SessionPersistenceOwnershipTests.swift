@@ -115,6 +115,43 @@ final class SessionPersistenceOwnershipTests: XCTestCase {
         )
     }
 
+    func testClosedWindowCannotSaveAfterHandoff() throws {
+        let recorder = SessionRecorder()
+        let appDelegate = AppDelegate()
+        let pageAddress = "https://page.example/"
+
+        // Owner A with a web page; non-owner B survives.
+        let windowA = makeWindow(recorder: recorder)
+        appDelegate.registerWindowController(windowA)
+        windowA.viewModel.restoreSessionIfNeeded {
+            BrowserDataRepository.RestoredSession(
+                tabs: [.init(id: UUID(), title: "Page", address: pageAddress)],
+                activeTabIndex: 0
+            )
+        }
+        let windowB = makeWindow(recorder: recorder)
+        defer { windowB.viewModel.invalidateRealmNavigationForWindowClose() }
+        appDelegate.assignSessionOwnership(to: windowB.viewModel, isLaunchRestoreWindow: false)
+        appDelegate.registerWindowController(windowB)
+
+        close(windowA)
+        XCTAssertFalse(
+            windowA.viewModel.ownsSessionPersistence,
+            "Closing must revoke the closed window's write access"
+        )
+        XCTAssertTrue(windowB.viewModel.ownsSessionPersistence)
+        let handedOffSnapshot = recorder.snapshots.last ?? []
+
+        // A task retained by the closed window (e.g. restoreInstanceTab
+        // awaiting serviceRecover) saves after the handoff: the snapshot
+        // must stay with the surviving window.
+        _ = windowA.viewModel.openSystemTab(.history)
+        XCTAssertEqual(
+            recorder.snapshots.last ?? [], handedOffSnapshot,
+            "Closed window overwrote the surviving window's snapshot"
+        )
+    }
+
     func testDockReopenAfterAllWindowsClosedOwnsPersistence() throws {
         let recorder = SessionRecorder()
         let appDelegate = AppDelegate()
