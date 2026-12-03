@@ -10,7 +10,8 @@ using Runtime = uniffi.actr.ActrMethods;
 
 namespace Actrium.Windows;
 
-internal sealed record SavedRealmProfile(string State, string Signer, Dictionary<string, string> Documents, bool AuthorityFallback);
+internal sealed record SavedRealmProfile(string State, string Signer, Dictionary<string, string> Documents,
+    bool AuthorityFallback, string? InstalledProfile = null);
 
 internal sealed class ActrRealmTrustStore(string root)
 {
@@ -57,18 +58,32 @@ internal sealed class ActrRealmTrustStore(string root)
         var previous = Read<SavedRealmProfile>(RecordPath("profile", address.RealmName));
         if (previous is null || !previous.AuthorityFallback && authority.descriptor.signingKeys.Any(item => item.id == previous.Signer))
             return null;
-        var recovered = Core.RecoverRealmProfileBaseline(
-            address.RealmName, authority.signedKeysJson, previous.Documents.Values.ToArray());
+        var documents = previous.InstalledProfile is { } installed
+            ? previous.Documents.Values.Append(installed).Distinct(StringComparer.Ordinal).ToArray()
+            : previous.Documents.Values.ToArray();
+        var recovered = Core.RecoverRealmProfileBaseline(address.RealmName, authority.signedKeysJson, documents);
         return recovered is null ? null : AcceptProfileUnderLock(address, authority, recovered.body, previous, authorityFallback: true);
     });
 
-    public bool IsCurrent(DiscoveredRealm candidate) => UseLock(() =>
+    public bool IsCurrent(DiscoveredRealm candidate) => UseLock(() => CurrentProfile(candidate) is not null);
+
+    public void CommitProfile(DiscoveredRealm candidate, Func<bool> publisherIsCurrent, bool remember) => UseLock(() =>
+    {
+        var profile = CurrentProfile(candidate);
+        if (profile is null || !publisherIsCurrent())
+            throw new InvalidDataException("Publisher or Realm trust changed before the Front could be installed.");
+        if (remember)
+            Write(RecordPath("profile", candidate.Profile.realmName), profile with { InstalledProfile = candidate.ProfileBody });
+        return true;
+    });
+
+    private SavedRealmProfile? CurrentProfile(DiscoveredRealm candidate)
     {
         var domain = candidate.Profile.realmName[(candidate.Profile.realmName.IndexOf('@') + 1)..];
         var authority = Read<RealmAuthorityAcceptance>(RecordPath("authority", domain));
         var profile = Read<SavedRealmProfile>(RecordPath("profile", candidate.Profile.realmName));
-        return authority?.pinsJson == candidate.AuthorityPins && profile?.State == candidate.ProfileState;
-    });
+        return authority?.pinsJson == candidate.AuthorityPins && profile?.State == candidate.ProfileState ? profile : null;
+    }
 
 #if ACTRIUM_RUNTIME_BINDINGS
     public RealmDeviceSigner OpenSigner(string realm) => UseLock(() =>
@@ -124,14 +139,14 @@ internal sealed class ActrRealmTrustStore(string root)
         string body, SavedRealmProfile? previous, bool authorityFallback)
     {
         var update = Core.AcceptRealmProfileUpdate(
-            body, address.RealmName, authority.signedKeysJson, previous?.State, authority.pinsJson, null);
+            body, address.RealmName, authority.signedKeysJson, previous?.State, authority.pinsJson, previous?.InstalledProfile);
         var documents = previous?.Documents ?? new Dictionary<string, string>(StringComparer.Ordinal);
         var trusted = authority.descriptor.signingKeys.Select(key => key.id).ToHashSet(StringComparer.Ordinal);
         foreach (var removed in documents.Keys.Where(key => !trusted.Contains(key)).ToArray())
             documents.Remove(removed);
         documents[update.signingKeyId] = body;
         Write(RecordPath("profile", address.RealmName),
-            new SavedRealmProfile(update.stateJson, update.signingKeyId, documents, authorityFallback));
+            new SavedRealmProfile(update.stateJson, update.signingKeyId, documents, authorityFallback, previous?.InstalledProfile));
 
         if (update.profile is null)
             throw new CoreException.RealmRetired(address.RealmName);
@@ -150,7 +165,7 @@ internal sealed class ActrRealmTrustStore(string root)
 
     private string RecordPath(string kind, string identity) => Path.Combine(directory, $"{kind}-{Hash(identity)}.json");
 
-    private T UseLock<T>(Func<T> action)
+    internal T UseLock<T>(Func<T> action)
     {
         using var mutex = new Mutex(false, "Local\\Actrium.RealmTrust." + Hash(directory.ToUpperInvariant()));
         try
