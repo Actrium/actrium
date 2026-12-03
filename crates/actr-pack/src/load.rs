@@ -247,7 +247,7 @@ mod tests {
             name: "fixture".to_string(),
             version: "0.1.0".to_string(),
             binary: BinaryEntry {
-                path: "bin/actor.wasm".to_string(),
+                path: "bin/actr.wasm".to_string(),
                 target: "wasm32-wasip2".to_string(),
                 hash: "00".repeat(32),
                 size: Some(4),
@@ -314,14 +314,14 @@ mod tests {
             .compression_method(zip::CompressionMethod::Deflated);
         zip.start_file("manifest.toml", options).unwrap();
         zip.write_all(manifest.as_bytes()).unwrap();
-        zip.start_file("bin/actor.wasm", options).unwrap();
+        zip.start_file("bin/actr.wasm", options).unwrap();
         zip.write_all(&binary).unwrap();
         let package = zip.finish().unwrap().into_inner();
 
         let error = load_binary_bounded(&package, 1024).unwrap_err();
         assert!(
             matches!(&error, PackError::InvalidPackage(message) if
-                message.contains("bin/actor.wasm") && message.contains("exceeds limit 1024")),
+                message.contains("bin/actr.wasm") && message.contains("exceeds limit 1024")),
             "unexpected error: {error:?}"
         );
     }

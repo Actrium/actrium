@@ -1,5 +1,5 @@
 use actr_protocol::acl_rule::{Permission, SourceRealm};
-use actr_protocol::actor_key_proof::{ActorKeyProofOperation, sign_actor_key_proof};
+use actr_protocol::actr_key_proof::{ActrKeyProofOperation, sign_actr_key_proof};
 use actr_protocol::{
     Acl, AclRule, ActrRelay, ActrType, RegisterAuthMode, RegisterRequest, RegisterResponse,
     RelayDeliveryContext, RelayDeliveryStatus, RoleNegotiation, SIGNALING_ENVELOPE_VERSION,
@@ -183,9 +183,9 @@ impl LoranHarness {
 #[tokio::test]
 async fn admin_http_upload_serves_only_verified_packages_and_reuses_segments() {
     use actr_pack::{
-        ActorPackOptions, ActorPackageManifest,
+        ActrPackOptions, ActrPackageManifest,
         oci::delta::{Index, Store},
-        pack_actor_package,
+        pack_actr_package,
     };
     use ed25519_dalek::SigningKey;
     use reqwest::StatusCode;
@@ -198,16 +198,16 @@ async fn admin_http_upload_serves_only_verified_packages_and_reuses_segments() {
     let key = SigningKey::from_bytes(&[17; 32]);
     let public_key = hex::encode(key.verifying_key().to_bytes());
     let archive = |version: &str| {
-        let mut manifest = ActorPackageManifest::from_toml(include_str!(
+        let mut manifest = ActrPackageManifest::from_toml(include_str!(
             "../../actr-pack/tests/fixtures/registration-v2.toml"
         ))
         .unwrap();
-        manifest.actor.version = version.into();
+        manifest.actr.version = version.into();
         manifest.workload.profile = "actr.native/1".into();
         manifest.workload.entry = "bin/sample.so".into();
         manifest.files[0].path = manifest.workload.entry.clone();
         manifest.files[0].media_type = "application/octet-stream".into();
-        pack_actor_package(&ActorPackOptions {
+        pack_actr_package(&ActrPackOptions {
             manifest,
             signing_key: key.clone(),
             payloads: [("bin/sample.so".to_owned(), b"native payload".to_vec())].into(),
@@ -921,8 +921,8 @@ fn client_key(label: &str) -> ed25519_dalek::SigningKey {
     ed25519_dalek::SigningKey::from_bytes(&seed)
 }
 
-fn actor_key(label: &str) -> ed25519_dalek::SigningKey {
-    client_key(&format!("actor-key:{label}"))
+fn actr_key(label: &str) -> ed25519_dalek::SigningKey {
+    client_key(&format!("actr-key:{label}"))
 }
 
 /// An `x-actr-client-proof` for `body`, signed by the key `label`.
@@ -1100,13 +1100,13 @@ async fn issuer_register_result(
         target: None,
         auth_mode: Some(RegisterAuthMode::Linked as i32),
         signing_public_key: None,
-        actor_public_key: None,
-        actor_key_proof: None,
+        actr_public_key: None,
+        actr_key_proof: None,
     };
-    sign_actor_key_proof(
+    sign_actr_key_proof(
         &mut register_req,
-        ActorKeyProofOperation::Register,
-        &actor_key(&format!("{publisher}/{name}")),
+        ActrKeyProofOperation::Register,
+        &actr_key(&format!("{publisher}/{name}")),
     );
     let client = test_http_client();
     let register_url = format!("{base_url}/issuer/register");
@@ -1142,14 +1142,14 @@ fn authenticated_ws_request(
     port: u16,
     ok: &register_response::RegisterOk,
 ) -> tokio_tungstenite::tungstenite::http::Request<()> {
-    let actor_id_str = ok.actr_id.to_string_repr();
+    let actr_id_str = ok.actr_id.to_string_repr();
     let claims_b64 = base64::engine::general_purpose::STANDARD.encode(&ok.credential.claims);
     let signature_b64 = base64::engine::general_purpose::STANDARD.encode(&ok.credential.signature);
     let key_id = ok.credential.key_id;
     let ws_url = format!(
-        "ws://127.0.0.1:{}/signaling/ws?actor_id={}&key_id={}&claims={}&signature={}",
+        "ws://127.0.0.1:{}/signaling/ws?actr_id={}&key_id={}&claims={}&signature={}",
         port,
-        urlencoding::encode(&actor_id_str),
+        urlencoding::encode(&actr_id_str),
         key_id,
         urlencoding::encode(&claims_b64),
         urlencoding::encode(&signature_b64),
@@ -1309,7 +1309,7 @@ async fn relay_identity_in_realm(
         renewal_token: registration.renewal_token.expect("renewal token").to_vec(),
         public_key: identity.public,
         admission_commitment: identity.admission_commitment(),
-        actor: None,
+        actr: None,
     };
     let body = serde_json::to_vec(&request).expect("relay identity request");
     let response = reqwest::Client::new()
@@ -1376,7 +1376,7 @@ async fn relay_hello(port: u16, endpoint: &str, token: &str) -> (WsStream, WsMes
 
 async fn relay_login(port: u16, endpoint: &str, token: &str) -> WsStream {
     // Issuer registration and relay authorization use the same database;
-    // allow the relay's Actor-binding watcher to consume the registration.
+    // allow the relay's Actr-binding watcher to consume the registration.
     for _ in 0..100 {
         let (socket, response) = relay_hello(port, endpoint, token).await;
         if let WsMessage::Text(text) = response
@@ -1389,7 +1389,7 @@ async fn relay_login(port: u16, endpoint: &str, token: &str) -> WsStream {
         }
         sleep(Duration::from_millis(50)).await;
     }
-    panic!("registered actor was not admitted by the relay");
+    panic!("registered actr was not admitted by the relay");
 }
 
 async fn relay_control(socket: &mut WsStream) -> loran_relay_protocol::ServerControl {
@@ -1900,7 +1900,7 @@ async fn loran_end_to_end_register_and_health() {
         "signaling health text: {sig_text}"
     );
 
-    // Register an actor via Issuer HTTP (protobuf body)
+    // Register an actr via Issuer HTTP (protobuf body)
     let mut register_req = RegisterRequest {
         actr_type: ActrType {
             publisher: "acme".to_string(),
@@ -1917,13 +1917,13 @@ async fn loran_end_to_end_register_and_health() {
         target: None,
         auth_mode: Some(RegisterAuthMode::Linked as i32),
         signing_public_key: None,
-        actor_public_key: None,
-        actor_key_proof: None,
+        actr_public_key: None,
+        actr_key_proof: None,
     };
-    sign_actor_key_proof(
+    sign_actr_key_proof(
         &mut register_req,
-        ActorKeyProofOperation::Register,
-        &actor_key("acme/device"),
+        ActrKeyProofOperation::Register,
+        &actr_key("acme/device"),
     );
     let body = register_req.encode_to_vec();
     let register_url = format!("{base}/issuer/register");
@@ -1968,8 +1968,8 @@ async fn loran_end_to_end_register_and_health() {
     assert_eq!(claims.provider, "localhost");
     assert_eq!(claims.realm, TEST_REALM);
     assert_eq!(claims.issuer, TEST_REALM);
-    assert_eq!(claims.actor_id, ok.actr_id.to_string_repr());
-    assert_eq!(claims.actor_type, register_req.actr_type);
+    assert_eq!(claims.actr_id, ok.actr_id.to_string_repr());
+    assert_eq!(claims.actr_type, register_req.actr_type);
 
     // WebSocket signaling ping/pong with valid credential
     let (mut write, mut read) = connect_ws_authenticated(harness.port, &ok).await;
@@ -2191,13 +2191,13 @@ async fn issuer_register_rejects_non_preprovisioned_realm() {
         target: None,
         auth_mode: Some(RegisterAuthMode::Linked as i32),
         signing_public_key: None,
-        actor_public_key: None,
-        actor_key_proof: None,
+        actr_public_key: None,
+        actr_key_proof: None,
     };
-    sign_actor_key_proof(
+    sign_actr_key_proof(
         &mut register_req,
-        ActorKeyProofOperation::Register,
-        &actor_key("acme/realm-device"),
+        ActrKeyProofOperation::Register,
+        &actr_key("acme/realm-device"),
     );
 
     let body = register_req.encode_to_vec();
@@ -2656,7 +2656,7 @@ async fn issuer_register_requires_a_registered_client_key() {
     harness.shutdown();
 }
 
-/// Removing a member stops its Actors at once: the connection closes with
+/// Removing a member stops its Actrs at once: the connection closes with
 /// 1008, it does not reconnect and gets no new credential.
 #[tokio::test]
 #[serial]
@@ -2716,7 +2716,7 @@ async fn removing_a_member_closes_its_connections_and_refuses_it() {
         connect_async(authenticated_ws_request(harness.port, &editor))
             .await
             .is_err(),
-        "a removed member's Actor does not reconnect"
+        "a removed member's Actr does not reconnect"
     );
     match issuer_register_result(
         &base,
@@ -2896,13 +2896,13 @@ async fn issuer_health_and_endpoints_degrade_when_signer_dependency_is_unreachab
         target: None,
         auth_mode: Some(RegisterAuthMode::Linked as i32),
         signing_public_key: None,
-        actor_public_key: None,
-        actor_key_proof: None,
+        actr_public_key: None,
+        actr_key_proof: None,
     };
-    sign_actor_key_proof(
+    sign_actr_key_proof(
         &mut register_req,
-        ActorKeyProofOperation::Register,
-        &actor_key("acme/svc"),
+        ActrKeyProofOperation::Register,
+        &actr_key("acme/svc"),
     );
     let body = register_req.encode_to_vec();
     let register_resp = client
@@ -3187,7 +3187,7 @@ async fn signaling_connection_rate_limit_rejects_second_concurrent_connection() 
     wait_for_health(&format!("{base}/issuer/health"), &mut child, &log_path).await;
     wait_for_health(&format!("{base}/signaling/health"), &mut child, &log_path).await;
 
-    // Register two different actors for testing connection rate limiting
+    // Register two different actrs for testing connection rate limiting
     let base_url = format!("http://127.0.0.1:{port}");
     let ok1 = issuer_register_http(&base_url, TEST_REALM, "acme", "rate1", None, None).await;
     let ok2 = issuer_register_http(&base_url, TEST_REALM, "acme", "rate2", None, None).await;
@@ -3434,7 +3434,7 @@ async fn signaling_rejects_expired_credential() {
     wait_for_health(&format!("{base}/signaling/health"), &mut child, &log_path).await;
     ensure_realm(&tmp.path().join("data"), TEST_REALM).await;
 
-    // Register actor
+    // Register actr
     let (mut write, mut read, ok) = ws_register(port, "acme", "shortlived", None).await;
 
     // Wait for credential to expire
@@ -4128,7 +4128,7 @@ async fn signaling_subscribe_receives_actr_up_and_unsubscribe_stops() {
         if let Ok(env) = timeout(Duration::from_millis(500), recv_envelope(&mut sub_r)).await {
             if let Some(signaling_envelope::Flow::ServerToActr(server_msg)) = env.flow
                 && let Some(signaling_to_actr::Payload::ActrUpEvent(evt)) = server_msg.payload
-                && evt.actor_id == svc_ok.actr_id
+                && evt.actr_id == svc_ok.actr_id
             {
                 got_up = true;
                 break;
@@ -4542,8 +4542,8 @@ async fn signaling_rejects_register_request_via_ws() {
         target: None,
         auth_mode: None,
         signing_public_key: None,
-        actor_public_key: None,
-        actor_key_proof: None,
+        actr_public_key: None,
+        actr_key_proof: None,
     };
     let env = make_envelope(signaling_envelope::Flow::PeerToServer(
         actr_protocol::PeerToSignaling {
@@ -4576,7 +4576,7 @@ async fn signaling_rejects_register_request_via_ws() {
 
 #[tokio::test]
 #[serial]
-async fn signaling_unregister_removes_actor_from_route_candidates() {
+async fn signaling_unregister_removes_actr_from_route_candidates() {
     let harness = LoranHarness::start(DEFAULT_TOKEN_TTL).await;
     let port = harness.port;
 
@@ -4824,7 +4824,7 @@ async fn signaling_relay_acl_denied_in_same_realm() {
 
 #[tokio::test]
 #[serial]
-async fn signaling_relay_rejects_role_negotiation_to_another_actor() {
+async fn signaling_relay_rejects_role_negotiation_to_another_actr() {
     let harness = LoranHarness::start(DEFAULT_TOKEN_TTL).await;
     let port = harness.port;
 
@@ -4845,7 +4845,7 @@ async fn signaling_relay_rejects_role_negotiation_to_another_actor() {
     let (_other_w, _other_r, other_ok) = ws_register(port, "acme", "relay-other-pair", None).await;
     let (mut src_w, mut src_r, src_ok) = ws_register(port, "acme", "relay-src-pair", None).await;
 
-    // The ACL allows source -> target, but the negotiation names another Actor.
+    // The ACL allows source -> target, but the negotiation names another Actr.
     let relay = ActrRelay {
         source: src_ok.actr_id.clone(),
         credential: src_ok.credential.clone(),
@@ -5045,7 +5045,7 @@ async fn signaling_relay_to_missing_target_reports_failure_and_source_stays_usab
 
 #[tokio::test]
 #[serial]
-async fn signaling_disconnect_removes_actor_from_route_candidates() {
+async fn signaling_disconnect_removes_actr_from_route_candidates() {
     let harness = LoranHarness::start(DEFAULT_TOKEN_TTL).await;
     let port = harness.port;
 
@@ -5098,7 +5098,7 @@ async fn signaling_disconnect_removes_actor_from_route_candidates() {
 
 #[tokio::test]
 #[serial]
-async fn retiring_a_realm_closes_its_connections_and_forgets_its_actors() {
+async fn retiring_a_realm_closes_its_connections_and_forgets_its_actrs() {
     const GONE: &str = "gone@acme.com";
     let harness = LoranHarness::start(DEFAULT_TOKEN_TTL).await;
     let port = harness.port;
@@ -5116,7 +5116,7 @@ async fn retiring_a_realm_closes_its_connections_and_forgets_its_actors() {
             .await
             .expect("open signaling cache");
         let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM actor_registry WHERE actor_realm = ?")
+            sqlx::query_scalar("SELECT COUNT(*) FROM actr_registry WHERE actr_realm = ?")
                 .bind(GONE)
                 .fetch_one(&pool)
                 .await
@@ -5184,7 +5184,7 @@ async fn retiring_a_realm_closes_its_connections_and_forgets_its_actors() {
 
 #[tokio::test]
 #[serial]
-async fn signaling_malformed_binary_removes_actor_from_route_candidates() {
+async fn signaling_malformed_binary_removes_actr_from_route_candidates() {
     let harness = LoranHarness::start(DEFAULT_TOKEN_TTL).await;
     let port = harness.port;
 
@@ -5241,7 +5241,7 @@ async fn signaling_malformed_binary_removes_actor_from_route_candidates() {
 #[tokio::test]
 #[serial]
 #[ignore = "Flaky test after loran restart, maybe due to ACL rules persistence"]
-async fn actor_registry_persists_across_restart() {
+async fn actr_registry_persists_across_restart() {
     let tmp = tempfile::tempdir().expect("temp dir");
     let data_dir = tmp.path().join("data");
     let port = choose_port();
@@ -5301,7 +5301,7 @@ async fn actor_registry_persists_across_restart() {
     graceful_shutdown(child);
 
     // Second run: the cache restores identity and ServiceSpec metadata, but a
-    // disconnected Actor must stay out of network discovery and routing.
+    // disconnected Actr must stay out of network discovery and routing.
     let log_path2 = tmp.path().join("loran_persist2.log");
     let mut child2 = spawn_loran(&config_path, &log_path2);
     wait_for_signer_ready(
@@ -5333,7 +5333,7 @@ async fn actor_registry_persists_across_restart() {
     let restored_spec = query_service_spec(&mut cli_w, &mut cli_r, &cli_ok, &spec.name).await;
     assert_eq!(restored_spec.fingerprint, spec.fingerprint);
 
-    // Reconnect with the original Actor identity and credential. A Pong proves
+    // Reconnect with the original Actr identity and credential. A Pong proves
     // the authenticated connection completed registry activation.
     let (mut svc_w2, mut svc_r2) = connect_ws_authenticated(port, &svc_ok).await;
     ping_and_wait_for_pong(&mut svc_w2, &mut svc_r2, &svc_ok).await;
@@ -5352,7 +5352,7 @@ async fn actor_registry_persists_across_restart() {
         routes_after_reconnect
             .iter()
             .any(|candidate| candidate == &svc_ok.actr_id),
-        "the reconnected service should retain and route to its original Actor ID"
+        "the reconnected service should retain and route to its original Actr ID"
     );
 
     let _ = svc_w2.send(WsMessage::Close(None)).await;
@@ -5854,7 +5854,7 @@ async fn admin_api_manages_many_realms_by_name() {
     assert_eq!(suspended["realm"]["enabled"], false);
     match register("second-suspended").await {
         register_response::Result::Error(err) => assert_eq!(err.code, 403),
-        other => panic!("suspended Realm must not register Actors: {other:?}"),
+        other => panic!("suspended Realm must not register Actrs: {other:?}"),
     }
 
     let resumed = client
@@ -5882,7 +5882,7 @@ async fn admin_api_manages_many_realms_by_name() {
     assert_eq!(retired["realm"]["status"], "retired");
     match register("second-retired").await {
         register_response::Result::Error(err) => assert_eq!(err.code, 403),
-        other => panic!("retired Realm must not register Actors: {other:?}"),
+        other => panic!("retired Realm must not register Actrs: {other:?}"),
     }
 
     // A retired Realm is final and its name is never reused.
@@ -6007,7 +6007,7 @@ async fn signaling_route_candidates_cross_realm_isolated() {
     .await;
     assert!(
         candidates.is_empty(),
-        "route candidates must not include another Realm's Actors: {candidates:?}"
+        "route candidates must not include another Realm's Actrs: {candidates:?}"
     );
 
     let (_own_w, _own_r, own_ok) = ws_register(
@@ -6184,12 +6184,12 @@ fn turn_password(key: &[u8], username: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes())
 }
 
-/// REALM_V1_ARCHITECTURE §6: two Realms with the same Actor type and the
-/// same serial number share nothing: Actor credentials, discovery, presence,
+/// REALM_V1_ARCHITECTURE §6: two Realms with the same Actr type and the
+/// same serial number share nothing: Actr credentials, discovery, presence,
 /// TURN credentials, connection ACLs and admin APIs stay within each Realm.
 #[tokio::test]
 #[serial]
-async fn realms_with_the_same_actor_type_and_serial_are_isolated() {
+async fn realms_with_the_same_actr_type_and_serial_are_isolated() {
     const ALPHA: &str = "alpha@localhost";
     const BETA: &str = "beta@localhost";
     let harness = LoranHarness::start_tls(DEFAULT_TOKEN_TTL).await;
@@ -6323,7 +6323,7 @@ async fn realms_with_the_same_actor_type_and_serial_are_isolated() {
                 recv_envelope(&mut alpha_r).await.flow
                 && let Some(signaling_to_actr::Payload::ActrUpEvent(event)) = server_msg.payload
             {
-                return event.actor_id;
+                return event.actr_id;
             }
         }
     })
@@ -6415,7 +6415,7 @@ async fn realms_with_the_same_actor_type_and_serial_are_isolated() {
 
 #[tokio::test]
 #[serial]
-async fn relay_rejects_a_same_realm_peer_denied_by_actor_acl() {
+async fn relay_rejects_a_same_realm_peer_denied_by_actr_acl() {
     use loran_relay_protocol::{ClientControl, ServerControl};
 
     with_fullstack_relay(|base, port| async move {
@@ -6447,11 +6447,11 @@ async fn relay_rejects_a_same_realm_peer_denied_by_actor_acl() {
             response = relay_control(&mut source_socket) => {
                 assert!(
                     matches!(response, ServerControl::Error { request: Some(1), .. }),
-                    "relay should reject the denied actor: {response:?}"
+                    "relay should reject the denied actr: {response:?}"
                 );
             }
             response = relay_control(&mut target_socket) => {
-                panic!("ACL-denied actor reached the target relay socket: {response:?}");
+                panic!("ACL-denied actr reached the target relay socket: {response:?}");
             }
         }
         assert!(
@@ -6465,7 +6465,7 @@ async fn relay_rejects_a_same_realm_peer_denied_by_actor_acl() {
 
 #[tokio::test]
 #[serial]
-async fn relay_rechecks_actor_acl_before_accepting_a_pending_channel() {
+async fn relay_rechecks_actr_acl_before_accepting_a_pending_channel() {
     use loran_relay_protocol::{ClientControl, CloseReason, ServerControl};
 
     with_fullstack_relay(|base, port| async move {

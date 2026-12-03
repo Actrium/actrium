@@ -8,9 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{CONTAINER_PROFILE, archive, invalid, layout, require};
-use crate::{
-    PackError, actor_package::read_actor_package_manifest, read_actor_package_file_manifest,
-};
+use crate::{PackError, actr_package::read_actr_package_manifest, read_actr_package_file_manifest};
 
 pub const MAX_INDEX_BYTES: u64 = 1024 * 1024;
 pub const MAX_SEGMENTS: usize = 4096;
@@ -133,7 +131,7 @@ impl Index {
             (1..=MAX_ARCHIVE_BYTES).contains(&size),
             "package size must be between 1 byte and 1 GiB",
         )?;
-        let manifest = read_actor_package_file_manifest(file)?;
+        let manifest = read_actr_package_file_manifest(file)?;
         if manifest.workload.profile == CONTAINER_PROFILE {
             return Self::from_oci(file);
         }
@@ -157,7 +155,7 @@ pub fn layers(file: &mut File) -> Result<Vec<Segment>, PackError> {
     )?;
     let (start, length) = {
         let mut zip = archive::open_zip(&mut *file)?;
-        let (manifest, _) = read_actor_package_manifest(&mut zip)?;
+        let (manifest, _) = read_actr_package_manifest(&mut zip)?;
         require(
             manifest.workload.profile == CONTAINER_PROFILE,
             "delta indexes require an OCI package",

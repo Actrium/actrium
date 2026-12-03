@@ -162,14 +162,14 @@ timer_inventory! {
         id: "oci.https.stream_activation", owner: "oci_https_stream", category: FailureDeadline,
         duration: "minimum of ACTIVATION_TIMEOUT and the egress grant expiry",
         arm: "reserve an OCI HTTPS stream handle", success: "first valid read of the handle",
-        interrupt: "handle closed, Actor exit or grant revocation",
+        interrupt: "handle closed, Actr exit or grant revocation",
         expiry: "release the unused handle without sending the request", reset: "next stream only", external: false
     },
     OCI_HTTPS_STREAM_LIFETIME => {
         id: "oci.https.stream_lifetime", owner: "oci_https_stream", category: FailureDeadline,
         duration: "minimum of STREAM_LIFETIME and the egress grant expiry",
         arm: "first valid read of an OCI HTTPS stream", success: "caller closes the handle",
-        interrupt: "caller cancellation, Actor exit or grant revocation",
+        interrupt: "caller cancellation, Actr exit or grant revocation",
         expiry: "abort the response and discard buffered bytes", reset: "next stream only", external: false
     },
     OCI_HTTPS_STREAM_OUTCOME_RETENTION => {
@@ -223,7 +223,7 @@ timer_inventory! {
     },
     ACTR_REF_TASK_SHUTDOWN => {
         id: "actr_ref.task_shutdown", owner: "actr_ref", category: FailureDeadline,
-        duration: "recovery teardown deadline + fixed 5s margin", arm: "actor shutdown begins",
+        duration: "recovery teardown deadline + fixed 5s margin", arm: "actr shutdown begins",
         success: "task JoinHandle completes",
         interrupt: "task completion", expiry: "abort unfinished task", reset: "never", external: false
     },
@@ -272,7 +272,7 @@ timer_inventory! {
     HEARTBEAT_SCHEDULE => {
         id: "lifecycle.heartbeat.schedule", owner: "heartbeat", category: ProtocolSchedule,
         duration: "configured heartbeat_interval", arm: "heartbeat task starts",
-        success: "next protocol tick", interrupt: "shutdown or actor-id update",
+        success: "next protocol tick", interrupt: "shutdown or actr-id update",
         expiry: "send heartbeat", reset: "configured interval only", external: false
     },
     ACTRIUM_SESSION_HEARTBEAT => {
@@ -361,7 +361,7 @@ timer_inventory! {
     },
     NODE_RPC_RESPONSE => {
         id: "lifecycle.node.rpc_response", owner: "node", category: FailureDeadline,
-        duration: "request envelope deadline", arm: "node awaits actor response",
+        duration: "request envelope deadline", arm: "node awaits actr response",
         success: "response future completes", interrupt: "node shutdown or completion",
         expiry: "return unavailable timeout", reset: "new request only", external: false
     },

@@ -13,10 +13,10 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use super::{CONTAINER_PROFILE, image, invalid, layout::ImageLayout, require};
-use crate::actor_package::{InspectedActorPackage, read_actor_package_manifest};
+use crate::actr_package::{InspectedActrPackage, read_actr_package_manifest};
 use crate::util::read_zip_entry_bounded;
 use crate::{
-    ActorPackageManifest, PackError, RuntimePackageManifest, ValidatedActorIdentity,
+    ActrPackageManifest, PackError, RuntimePackageManifest, ValidatedActrIdentity,
     VerifiedRuntimePackage, runtime::parse_runtime_manifest,
 };
 
@@ -45,7 +45,7 @@ impl Default for OciLimits {
 
 pub struct OciArchive {
     archive: ZipArchive<File>,
-    metadata: InspectedActorPackage,
+    metadata: InspectedActrPackage,
     digest: [u8; 32],
     limits: OciLimits,
 }
@@ -72,13 +72,13 @@ impl OciArchive {
         let (digest, _) = hash_and_copy(source, &mut file, limits.archive_bytes)?;
         file.rewind()?;
         let mut archive = open_zip(file)?;
-        let (manifest, manifest_raw) = read_actor_package_manifest(&mut archive)?;
+        let (manifest, manifest_raw) = read_actr_package_manifest(&mut archive)?;
         require(
             manifest.workload.profile == CONTAINER_PROFILE,
             "expected actr.container/1",
         )?;
         let signature_raw = read_zip_entry_bounded(&mut archive, "manifest.sig", 64)?;
-        let metadata = InspectedActorPackage {
+        let metadata = InspectedActrPackage {
             manifest,
             manifest_raw,
             signature_raw,
@@ -96,7 +96,7 @@ impl OciArchive {
     }
 
     /// Unverified signed metadata for the trust provider's key selection.
-    pub fn metadata(&self) -> &InspectedActorPackage {
+    pub fn metadata(&self) -> &InspectedActrPackage {
         &self.metadata
     }
 
@@ -108,7 +108,7 @@ impl OciArchive {
     ) -> Result<VerifiedOciPackage, PackError> {
         self.metadata.verify_signature(public_key)?;
         let manifest = RuntimePackageManifest::V2(Box::new(self.metadata.manifest));
-        ValidatedActorIdentity::from_actor_type(manifest.actor_type())
+        ValidatedActrIdentity::from_actr_type(manifest.actr_type())
             .map_err(|error| invalid(error.to_string()))?;
         let RuntimePackageManifest::V2(package) = &manifest;
         verify_entries(&mut self.archive, package)?;
@@ -164,7 +164,7 @@ impl VerifiedOciPackage {
         &self.verified
     }
 
-    pub fn manifest(&self) -> &ActorPackageManifest {
+    pub fn manifest(&self) -> &ActrPackageManifest {
         let RuntimePackageManifest::V2(manifest) = &self.verified.manifest;
         manifest
     }
@@ -215,7 +215,7 @@ fn read_manifest(
 
 /// Pack an OCI image tar and its declared metadata from private snapshots.
 pub fn pack_oci_package<W: Write + Seek>(
-    mut manifest: ActorPackageManifest,
+    mut manifest: ActrPackageManifest,
     payload_root: &Path,
     signing_key: &SigningKey,
     writer: W,
@@ -287,7 +287,7 @@ pub fn pack_oci_package<W: Write + Seek>(
 
 fn verify_entries(
     archive: &mut ZipArchive<File>,
-    manifest: &ActorPackageManifest,
+    manifest: &ActrPackageManifest,
 ) -> Result<(), PackError> {
     let declared: BTreeSet<_> = manifest
         .files
@@ -344,7 +344,7 @@ pub(crate) fn open_zip<R: Read + Seek>(mut file: R) -> Result<ZipArchive<R>, Pac
 }
 
 fn preflight_directory(file: &mut (impl Read + Seek)) -> Result<(u64, u64), PackError> {
-    // Actor packages produced by the packer have no archive comment.
+    // Actr packages produced by the packer have no archive comment.
     let end = file
         .seek(SeekFrom::End(0))?
         .checked_sub(END_SIZE)
@@ -473,15 +473,11 @@ mod tests {
     use super::*;
     use crate::RegistrationManifest;
 
-    fn image_fixture(folder: &Path, diff_id: String) -> ActorPackageManifest {
+    fn image_fixture(folder: &Path, diff_id: String) -> ActrPackageManifest {
         image_with_layer(folder, diff_id, &[0; 1024])
     }
 
-    fn image_with_layer(
-        folder: &Path,
-        diff_id: String,
-        layer_bytes: &[u8],
-    ) -> ActorPackageManifest {
+    fn image_with_layer(folder: &Path, diff_id: String, layer_bytes: &[u8]) -> ActrPackageManifest {
         const IMAGE_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
         const IMAGE_CONFIG: &str = "application/vnd.oci.image.config.v1+json";
         const LAYER: &str = "application/vnd.oci.image.layer.v1.tar";
@@ -518,10 +514,10 @@ mod tests {
         append(&mut tar, "oci-layout", br#"{"imageLayoutVersion":"1.0.0"}"#);
         tar.finish().unwrap();
         let digest = image["digest"].as_str().unwrap();
-        ActorPackageManifest::from_toml(&format!(
+        ActrPackageManifest::from_toml(&format!(
             r#"
 format = "actr-package/2"
-[actor]
+[actr]
 publisher = "example.com"
 name = "OciEcho"
 version = "1.0.0"
@@ -573,7 +569,7 @@ sha256 = "{zero_hash}"
         let mut indexes = Vec::new();
 
         for version in ["1.0.0", "1.0.1"] {
-            manifest.actor.version = version.into();
+            manifest.actr.version = version.into();
             let mut package = tempfile::tempfile().unwrap();
             pack_oci_package(
                 manifest.clone(),
@@ -607,7 +603,7 @@ sha256 = "{zero_hash}"
                 .unwrap()
                 .verify(&key.verifying_key(), None)
                 .unwrap();
-            assert_eq!(verified.manifest().actor.version, version);
+            assert_eq!(verified.manifest().actr.version, version);
             indexes.push(index);
         }
         assert_ne!(indexes[0].archive_sha256, indexes[1].archive_sha256);
@@ -650,7 +646,7 @@ sha256 = "{zero_hash}"
         };
         let diff_id = format!("sha256:{}", hex::encode(Sha256::digest(&layer)));
         let manifest = image_with_layer(folder.path(), diff_id, &layer);
-        let actor_type = manifest.actor_type();
+        let actr_type = manifest.actr_type();
         let mut file = tempfile::tempfile().unwrap();
         let limits = OciLimits {
             archive_bytes: 2 * limit,
@@ -661,7 +657,7 @@ sha256 = "{zero_hash}"
         file.rewind().unwrap();
         let (digest, _) = hash_and_copy(&mut file, std::io::sink(), limits.archive_bytes).unwrap();
         let reference: RealmPackage = serde_json::from_value(json!({
-            "type": actor_type,
+            "type": actr_type,
             "href": "https://cdn.example/echo.actr",
             "sha256": hex::encode(digest),
         }))
@@ -683,7 +679,7 @@ sha256 = "{zero_hash}"
         )
         .unwrap();
         assert_eq!(verified.archive_digest(), digest);
-        assert_eq!(verified.manifest().actor_type(), actor_type);
+        assert_eq!(verified.manifest().actr_type(), actr_type);
     }
 
     #[test]
@@ -718,8 +714,8 @@ sha256 = "{zero_hash}"
         assert_eq!(fs::read_dir(image.join("blobs/sha256")).unwrap().count(), 3);
         let registration =
             RegistrationManifest::parse(&verified.verification().manifest_raw).unwrap();
-        assert_eq!(registration.actor_type().name, "OciEcho");
-        assert!(crate::verify_actor_package(&bytes, &key.verifying_key()).is_err());
+        assert_eq!(registration.actr_type().name, "OciEcho");
+        assert!(crate::verify_actr_package(&bytes, &key.verifying_key()).is_err());
     }
 
     #[test]

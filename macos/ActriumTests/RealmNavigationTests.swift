@@ -390,7 +390,7 @@ final class RealmNavigationTests: XCTestCase {
             packagePath: fixture.archive.path, packageDigest: packageDigest,
             displayName: "Recovered", idempotencyKey: UUID().uuidString
         )
-        let address = try XCTUnwrap(ActrInstanceAddress.instanceURL(actorId: instance.actorId))
+        let address = try XCTUnwrap(ActrInstanceAddress.instanceURL(actrId: instance.actrId))
         try ActrPackageCache.$rootOverrideForTesting.withValue(cache) {
             _ = try ActrPackageCache.installArchive(at: fixture.archive, digest: packageDigest)
         }
@@ -2681,7 +2681,7 @@ final class RealmNavigationTests: XCTestCase {
         ]
         var manifest = """
         format = "actr-package/2"
-        [actor]
+        [actr]
         publisher = "publisher.example"
         name = "echo-front"
         version = "1.0.0"
@@ -2697,7 +2697,7 @@ final class RealmNavigationTests: XCTestCase {
         api = "^1"
         required-capabilities = ["ui.render"]
         [dependencies.service]
-        actor = "publisher.example/echo"
+        actr = "publisher.example/echo"
         version = "=1.0.0"
         contract = "proto/echo.proto"
         required = true
@@ -2772,17 +2772,17 @@ private struct GatedInstanceStore: ActrServiceInstanceProviding {
         )
     }
 
-    func serviceRecover(actorId: String, expectedPackageDigest: String) async throws -> ActrServiceHandle {
+    func serviceRecover(actrId: String, expectedPackageDigest: String) async throws -> ActrServiceHandle {
         await beforeRecovery()
-        return try await store.serviceRecover(actorId: actorId, expectedPackageDigest: expectedPackageDigest)
+        return try await store.serviceRecover(actrId: actrId, expectedPackageDigest: expectedPackageDigest)
     }
 
-    func resolveActorId(byAddressLabel label: String) -> String? {
-        store.resolveActorId(byAddressLabel: label)
+    func resolveActrId(byAddressLabel label: String) -> String? {
+        store.resolveActrId(byAddressLabel: label)
     }
 
-    func knownDigest(actorId: String) -> String? {
-        store.knownDigest(actorId: actorId)
+    func knownDigest(actrId: String) -> String? {
+        store.knownDigest(actrId: actrId)
     }
 }
 

@@ -21,7 +21,7 @@ final class BrowserDataRepository {
     // Session-scoped provider state, mirroring the Windows coordinator: at
     // cold start no round has run, so the planner snapshot carries no error
     // kind; within a session it reflects the last round's provider error
-    // classification. Serialized through an actor-free serial queue because
+    // classification. Serialized through an actr-free serial queue because
     // the local-folder cycle can be invoked from concurrent UI actions.
     private let providerStateQueue = DispatchQueue(label: "io.actrium.actro.browserSync.localFolderProvider")
     private var lastProviderErrorKindStorage: String?
@@ -365,7 +365,7 @@ final class BrowserDataRepository {
 
     /// Restorable session tabs: web pages plus actr:// instance addresses and
     /// actro:// package addresses (15-B B7 — previously only http/https were
-    /// persisted, so ActorIds never survived restarts).
+    /// persisted, so ActrIds never survived restarts).
     static func isSessionRestorableURL(_ url: URL) -> Bool {
         let scheme = url.scheme?.lowercased()
         return scheme == "http" || scheme == "https"

@@ -363,14 +363,14 @@ mod tests {
     fn test_config(artifact: &std::path::Path) -> LoranConfig {
         use base64::Engine as _;
         let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
-        let manifest = actr_pack::ActorPackageManifest::from_toml(include_str!(
+        let manifest = actr_pack::ActrPackageManifest::from_toml(include_str!(
             "../../../../actr-pack/tests/fixtures/registration-v2.toml"
         ))
         .unwrap();
         let entry = manifest.workload.entry.clone();
         let publisher_public_key =
             base64::engine::general_purpose::STANDARD.encode(key.verifying_key().to_bytes());
-        let bytes = actr_pack::pack_actor_package(&actr_pack::ActorPackOptions {
+        let bytes = actr_pack::pack_actr_package(&actr_pack::ActrPackOptions {
             manifest,
             payloads: [(entry, b"test workload".to_vec())].into(),
             signing_key: key,

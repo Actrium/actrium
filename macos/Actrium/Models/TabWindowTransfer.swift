@@ -54,7 +54,7 @@ enum TabWindowTransfer {
     private static func copy(_ tab: Tab) -> Tab {
         var result = Tab(
             title: tab.title, url: tab.url, appId: tab.appId, serviceCallUrl: tab.serviceCallUrl,
-            legacyActorBridge: tab.legacyActorBridge, htmlContent: tab.htmlContent,
+            legacyActrBridge: tab.legacyActrBridge, htmlContent: tab.htmlContent,
             systemTabType: tab.systemTabType, guestScript: tab.guestScript,
             leftPanelScript: tab.leftPanelScript, rightPanelScript: tab.rightPanelScript,
             unifiedScript: tab.unifiedScript, guestExtractedPath: tab.guestExtractedPath,

@@ -9,7 +9,7 @@ final class ActrOpenRecoveryTests: XCTestCase {
         let store = MockActrServiceInstanceStore(storeURL: root.appendingPathComponent("instances.json"))
         let view = BrowserViewModel(serviceInstanceStore: store, saveBrowserSession: { _, _ in })
         let history = view.openSystemTab(.history)
-        let address = try XCTUnwrap(ActrInstanceAddress.instanceURL(actorId: "abcdef012345"))
+        let address = try XCTUnwrap(ActrInstanceAddress.instanceURL(actrId: "abcdef012345"))
 
         view.openURLInNewTab(address)
 
@@ -29,7 +29,7 @@ final class ActrOpenRecoveryTests: XCTestCase {
             displayName: "Preview",
             idempotencyKey: UUID().uuidString
         )
-        let address = try XCTUnwrap(ActrInstanceAddress.instanceURL(actorId: instance.actorId))
+        let address = try XCTUnwrap(ActrInstanceAddress.instanceURL(actrId: instance.actrId))
         let view = BrowserViewModel(serviceInstanceStore: store, saveBrowserSession: { _, _ in })
         let source = view.openSystemTab(.bookmarks)
 

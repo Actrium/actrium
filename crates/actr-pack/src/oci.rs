@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ActorPackageManifest, PackError, egress};
+use crate::{ActrPackageManifest, PackError, egress};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod archive;
@@ -31,9 +31,9 @@ pub const OCI_AMD64_PLATFORM: &str = "linux/amd64";
 pub const OCI_ARM64_PLATFORM: &str = "linux/arm64";
 pub const DATA_READ_ONLY: &str = "fs.data.read-only";
 pub const DATA_READ_WRITE: &str = "fs.data.read-write";
-pub const ACTOR_RECEIVE: &str = "actor.receive";
-pub const STREAM_RECEIVE: &str = "actor.stream.receive";
-pub const STREAM_SEND: &str = "actor.stream.send";
+pub const ACTR_RECEIVE: &str = "actr.receive";
+pub const STREAM_RECEIVE: &str = "actr.stream.receive";
+pub const STREAM_SEND: &str = "actr.stream.send";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -46,7 +46,7 @@ pub struct OciWorkloadDescriptor {
     pub env: BTreeMap<String, String>,
 }
 
-pub(crate) fn validate_oci_manifest(manifest: &ActorPackageManifest) -> Result<(), PackError> {
+pub(crate) fn validate_oci_manifest(manifest: &ActrPackageManifest) -> Result<(), PackError> {
     let workload = &manifest.workload;
     if workload.profile != CONTAINER_PROFILE {
         return require(
@@ -108,10 +108,10 @@ pub(crate) fn validate_oci_manifest(manifest: &ActorPackageManifest) -> Result<(
             capability.as_str(),
             DATA_READ_ONLY
                 | DATA_READ_WRITE
-                | ACTOR_RECEIVE
+                | ACTR_RECEIVE
                 | STREAM_RECEIVE
                 | STREAM_SEND
-                | egress::ACTOR_CALL_CAPABILITY
+                | egress::ACTR_CALL_CAPABILITY
                 | egress::HTTPS_CAPABILITY
         ) || !capabilities.insert(capability.as_str())
         {
@@ -125,8 +125,8 @@ pub(crate) fn validate_oci_manifest(manifest: &ActorPackageManifest) -> Result<(
         "OCI data directory access modes are mutually exclusive",
     )?;
     require(
-        capabilities.contains(ACTOR_RECEIVE) == workload.rpc_contract.is_some(),
-        "OCI actor.receive and workload.rpc-contract must be declared together",
+        capabilities.contains(ACTR_RECEIVE) == workload.rpc_contract.is_some(),
+        "OCI actr.receive and workload.rpc-contract must be declared together",
     )?;
     let mut entries = manifest.files.iter().filter(|file| file.role == "workload");
     require(

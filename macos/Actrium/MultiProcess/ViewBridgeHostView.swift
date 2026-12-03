@@ -948,7 +948,7 @@ final class ViewBridgeCoordinator {
             if let serviceCallUrl = tabConfig.serviceCallUrl { config["serviceCallUrl"] = serviceCallUrl }
             if let serviceEventsUrl = tabConfig.serviceEventsUrl { config["serviceEventsUrl"] = serviceEventsUrl }
             if let appId = tabConfig.appId { config["appId"] = appId }
-            if tabConfig.legacyActorBridge { config["legacyActorBridge"] = true }
+            if tabConfig.legacyActrBridge { config["legacyActrBridge"] = true }
             config["leftPanelVisible"] = tabConfig.leftPanelVisible
             config["rightPanelVisible"] = tabConfig.rightPanelVisible
             config["permissions"] = tabConfig.permissions
@@ -2378,7 +2378,7 @@ struct UnifiedReactNativeLayer: View {
             coordinator.tabConfig = XPCTabConfig(
                 tabId: tab.id,
                 appId: tab.appId,
-                legacyActorBridge: tab.legacyActorBridge,
+                legacyActrBridge: tab.legacyActrBridge,
                 title: tab.title,
                 backgroundColor: tab.backgroundColor,
                 containerSize: isFocused ? viewportSize : cardSize,
@@ -2431,7 +2431,7 @@ struct UnifiedReactNativeLayer: View {
             coordinator.tabConfig = XPCTabConfig(
                 tabId: tab.id,
                 appId: tab.appId,
-                legacyActorBridge: tab.legacyActorBridge,
+                legacyActrBridge: tab.legacyActrBridge,
                 title: tab.title,
                 backgroundColor: tab.backgroundColor,
                 containerSize: isFocused ? viewportSize : cardSize,
@@ -2547,8 +2547,8 @@ struct UnifiedReactNativeLayer: View {
         if let appId = tab.appId {
             config["appId"] = appId
         }
-        if tab.legacyActorBridge {
-            config["legacyActorBridge"] = true
+        if tab.legacyActrBridge {
+            config["legacyActrBridge"] = true
         }
         return config
     }
