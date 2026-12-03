@@ -23,6 +23,14 @@ class GuestSurfaceController(
 
     init {
         surfaceView.holder.addCallback(this)
+        // SurfaceView documents that an embedded SurfacePackage receives input
+        // only when its surface is above the host surface.
+        surfaceView.setZOrderOnTop(true)
+        // The embedded renderer owns the InputConnection, but Android still
+        // requires the host SurfaceView to participate in focus handling before
+        // it can route IME focus to the child SurfacePackage.
+        surfaceView.isFocusable = true
+        surfaceView.isFocusableInTouchMode = true
     }
 
     /** Shows the tab's renderer in the content area, attaching once the
@@ -36,6 +44,7 @@ class GuestSurfaceController(
     ) {
         currentTabId = tabId
         surfaceView.visibility = View.VISIBLE
+        surfaceView.requestFocus()
         val attach = { pool.attach(tabId, fingerprint, surfaceView, packageBytes, profileJson) }
         if (surfaceReady) {
             attach()
