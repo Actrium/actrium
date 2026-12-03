@@ -159,7 +159,7 @@ internal static class BrowserStrings
             ["status.actr.loadFailed"] = "ACTR package verification failed: {0}",
             ["status.actr.discoveringRealm"] = "Discovering ACTR Realm...",
             ["status.actr.realmVerified"] = "Verified ACTR Realm: {0}",
-            ["status.actr.realmAdmitted"] = "ACTR Realm access confirmed: {0}",
+            ["status.actr.frontVerified"] = "Verified ACTR Realm package: {0}",
             ["status.actr.realmDiscoveryFailed"] = "ACTR Realm discovery failed: {0}",
             ["status.actr.realmDiscoveryTimedOut"] = "ACTR Realm discovery timed out",
             ["status.actr.bindingsUnavailable"] = "This build requires the ACTR bindings for Realm discovery",
@@ -274,6 +274,8 @@ internal static class BrowserStrings
             // File dialogs
             ["dialog.openFile.title"] = "Open File",
             ["dialog.openFile.filter"] = "Web and text files|*.html;*.htm;*.xhtml;*.svg;*.txt;*.md;*.pdf|ACTR packages|*.actr|All files|*.*",
+            ["dialog.actr.localFrontTitle"] = "Choose the local ACTR Front",
+            ["dialog.actr.localFrontFilter"] = "ACTR packages|*.actr",
             ["dialog.savePdf.title"] = "Save as PDF",
             ["dialog.savePdf.filter"] = "PDF files|*.pdf|All files|*.*",
 

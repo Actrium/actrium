@@ -2610,12 +2610,12 @@ internal sealed class MainForm : Form
                 return candidate;
             }, navigation.Token);
 #if ACTRIUM_RUNTIME_BINDINGS
-            const string success = "status.actr.realmAdmitted";
-#else
-            const string success = "status.actr.realmVerified";
-#endif
             if (IsCurrent() && discovery.IsCurrent(realm))
-                ShowTransientStatus(BrowserStrings.Format(success, realm.Profile.displayName));
+                await VerifyRealmFrontForTabAsync(root, realm, IsCurrent, navigation.Token);
+#else
+            if (IsCurrent() && discovery.IsCurrent(realm))
+                ShowTransientStatus(BrowserStrings.Format("status.actr.realmVerified", realm.Profile.displayName));
+#endif
         }
         catch (OperationCanceledException)
         {
@@ -2634,6 +2634,33 @@ internal sealed class MainForm : Form
                 tab.RealmNavigation = null;
         }
     }
+
+#if ACTRIUM_RUNTIME_BINDINGS
+    private async Task VerifyRealmFrontForTabAsync(
+        string root, DiscoveredRealm realm, Func<bool> isCurrent, CancellationToken cancellation)
+    {
+        string? localFile = null;
+        if (ActrRealmFrontLoader.LocalPolicy(realm) is not null)
+        {
+            using var dialog = new OpenFileDialog
+            {
+                CheckFileExists = true,
+                CheckPathExists = true,
+                RestoreDirectory = true,
+                Filter = BrowserStrings.Get("dialog.actr.localFrontFilter"),
+                Title = BrowserStrings.Get("dialog.actr.localFrontTitle"),
+            };
+            if (dialog.ShowDialog(this) != DialogResult.OK || !isCurrent())
+                return;
+            localFile = dialog.FileName;
+        }
+
+        var loader = new ActrRealmFrontLoader(root, isPrivateWindow ? userDataFolder : null);
+        using var front = await Task.Run(() => loader.OpenAsync(realm, localFile, cancellation), cancellation);
+        if (isCurrent() && loader.IsCurrent(realm, front))
+            ShowTransientStatus(BrowserStrings.Format("status.actr.frontVerified", front.Launch.Title));
+    }
+#endif
 #else
     private Task DiscoverRealmAsync(BrowserTab tab, string input)
     {

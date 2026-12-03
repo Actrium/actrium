@@ -1,4 +1,6 @@
 using System.IO.Compression;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -43,7 +45,7 @@ internal sealed class ActrPackageLoader
     }
 
 #if ACTRIUM_CORE_BINDINGS
-    private const int MaximumArchiveBytes = 128 * 1024 * 1024;
+    internal const int MaximumArchiveBytes = 128 * 1024 * 1024;
     private static readonly UTF8Encoding GuestEncoding = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     private async Task<VerifiedActrLaunch> OpenSignedPackageAsync(string source, CancellationToken cancellation)
@@ -55,10 +57,12 @@ internal sealed class ActrPackageLoader
         return await Task.Run(() => VerifyAndStage(bytes, cancellation), cancellation).ConfigureAwait(false);
     }
 
-    private static async Task<byte[]> ReadArchiveAsync(string path, CancellationToken cancellation)
+    internal static async Task<byte[]> ReadArchiveAsync(string path, CancellationToken cancellation, bool requireLocalFile = false)
     {
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
             FileShare.Read | FileShare.Delete, bufferSize: 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        if (requireLocalFile)
+            CheckLocalFile(stream, path);
         var size = stream.Length;
         if (size <= 0 || size > MaximumArchiveBytes)
             throw new InvalidDataException("The ACTR archive is empty or exceeds the Windows Guest size limit.");
@@ -66,6 +70,26 @@ internal sealed class ActrPackageLoader
         await stream.ReadExactlyAsync(bytes, cancellation).ConfigureAwait(false);
         return bytes;
     }
+
+    private static void CheckLocalFile(FileStream stream, string path)
+    {
+        var fullPath = Path.GetFullPath(path);
+        var volume = Path.GetPathRoot(fullPath)!;
+        if (!string.Equals(Path.GetExtension(fullPath), ".actr", StringComparison.OrdinalIgnoreCase)
+            || volume.StartsWith("\\\\", StringComparison.Ordinal) || new DriveInfo(volume).DriveType == DriveType.Network)
+            throw new InvalidDataException("Choose an .actr file on a local volume.");
+
+        var actual = new StringBuilder(32768);
+        var length = GetFinalPathNameByHandle(stream.SafeFileHandle, actual, (uint)actual.Capacity, 0);
+        if (length == 0)
+            throw new IOException("The local Front file path could not be verified.", new Win32Exception(Marshal.GetLastWin32Error()));
+        if (length >= actual.Capacity || !string.Equals(actual.ToString(), "\\\\?\\" + fullPath, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Choose the local Front file directly, without file system links.");
+    }
+
+    [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetFinalPathNameByHandle(
+        Microsoft.Win32.SafeHandles.SafeFileHandle file, StringBuilder path, uint capacity, uint flags);
 
     private VerifiedActrLaunch VerifyAndStage(byte[] archive, CancellationToken cancellation)
     {
@@ -113,7 +137,7 @@ internal sealed class ActrPackageLoader
         }
     }
 
-    private VerifiedActrLaunch PrepareLaunch(byte[] archive, VerifiedActrPackageInfo verified, byte[] trustedKey,
+    internal VerifiedActrLaunch PrepareLaunch(byte[] archive, VerifiedActrPackageInfo verified, byte[] trustedKey,
         CancellationToken cancellation)
     {
         if (verified.workloadProfile != "keel.guest/1" || verified.manifest.appId is not { } actorType)
@@ -121,9 +145,9 @@ internal sealed class ActrPackageLoader
 
         var guest = GuestEncoding.GetString(verified.workloadBytes);
         var fingerprint = Core.StableContentFingerprint(guest);
-        var digest = Convert.ToHexString(SHA256.HashData(archive)).ToLowerInvariant();
+        var digest = ArchiveDigest(archive);
         var signerKeyId = "actr-pub-" + Convert.ToHexString(SHA256.HashData(trustedKey)[..8]).ToLowerInvariant();
-        var packageRoot = Path.Combine(packageDataRoot, "actr", "packages");
+        var packageRoot = PackageRoot;
         var stage = Path.Combine(packageRoot, "content", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stage);
         try
@@ -141,6 +165,12 @@ internal sealed class ActrPackageLoader
             throw;
         }
     }
+
+    internal string CachedArchivePath(string digest) => Path.Combine(PackageRoot, digest + ".actr");
+
+    internal static string ArchiveDigest(byte[] archive) => Convert.ToHexString(SHA256.HashData(archive)).ToLowerInvariant();
+
+    private string PackageRoot => Path.Combine(packageDataRoot, "actr", "packages");
 
     private static void ExtractVerifiedFiles(byte[] archive, string stage, CancellationToken cancellation)
     {

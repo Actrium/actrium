@@ -18,6 +18,7 @@ try
     await RealmProbe.RunAsync(args[0]);
 #if ACTR_RUNTIME_BINDINGS
     await RuntimeProbe.RunAsync(archive, key, profile, args[0]);
+    await RealmFrontProbe.RunAsync(args[0]);
 #endif
     return 0;
 }

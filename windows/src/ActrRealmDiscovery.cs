@@ -56,7 +56,10 @@ internal sealed class ActrRealmDiscovery(string root, HttpClient? client = null)
         }
     }
 
-    private async Task<string> FetchAsync(Uri uri, CancellationToken cancellation)
+    internal async Task<string> FetchAsync(Uri uri, CancellationToken cancellation) =>
+        DocumentEncoding.GetString(await FetchBytesAsync(uri, MaximumDocumentBytes, cancellation).ConfigureAwait(false));
+
+    internal async Task<byte[]> FetchBytesAsync(Uri uri, int maximumBytes, CancellationToken cancellation)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
@@ -74,7 +77,7 @@ internal sealed class ActrRealmDiscovery(string root, HttpClient? client = null)
                 continue;
             }
             reply.EnsureSuccessStatusCode();
-            return await ReadDocumentAsync(reply.Content, timeout.Token).ConfigureAwait(false);
+            return await ReadBytesAsync(reply.Content, maximumBytes, timeout.Token).ConfigureAwait(false);
         }
         throw new InvalidDataException("Realm discovery received too many redirects.");
     }
@@ -86,21 +89,21 @@ internal sealed class ActrRealmDiscovery(string root, HttpClient? client = null)
             throw new InvalidDataException("Realm discovery requires HTTPS without embedded credentials.");
     }
 
-    private static async Task<string> ReadDocumentAsync(HttpContent content, CancellationToken cancellation)
+    private static async Task<byte[]> ReadBytesAsync(HttpContent content, int maximumBytes, CancellationToken cancellation)
     {
-        if (content.Headers.ContentLength > MaximumDocumentBytes)
-            throw new InvalidDataException("The Realm discovery document exceeds the size limit.");
+        if (content.Headers.ContentLength > maximumBytes)
+            throw new InvalidDataException("The ACTR response exceeds the size limit.");
         await using var input = await content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
         using var output = new MemoryStream();
         var buffer = new byte[8192];
         int read;
         while ((read = await input.ReadAsync(buffer, cancellation).ConfigureAwait(false)) != 0)
         {
-            if (output.Length + read > MaximumDocumentBytes)
-                throw new InvalidDataException("The Realm discovery document exceeds the size limit.");
+            if (output.Length + read > maximumBytes)
+                throw new InvalidDataException("The ACTR response exceeds the size limit.");
             output.Write(buffer, 0, read);
         }
-        return DocumentEncoding.GetString(output.GetBuffer(), 0, (int)output.Length);
+        return output.ToArray();
     }
 }
 #endif
