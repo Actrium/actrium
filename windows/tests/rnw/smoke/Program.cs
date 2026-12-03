@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using Actrium.Windows;
 
 internal static class Program
@@ -51,6 +53,7 @@ internal static class Program
         if (x1.RendererPid != x2.RendererPid || x1.RendererPid == y.RendererPid)
             throw new InvalidOperationException("Unexpected Helper process grouping.");
         Console.WriteLine($"X1 and X2 share Helper PID {x1.RendererPid}. Y1 uses {y.RendererPid}.");
+        await VerifySurfaceRecreationAsync(y);
 
         var oldPid = x1.RendererPid!.Value;
         using (var helper = Process.GetProcessById(oldPid))
@@ -66,6 +69,37 @@ internal static class Program
             throw new InvalidOperationException("The ACTR tab did not start a new Helper for its generation.");
         Console.WriteLine($"X1 rendered at generation 2 in Helper PID {recovered.RendererPid}. Y1 remained running.");
     }
+
+    private static async Task VerifySurfaceRecreationAsync(ActrTabSession session)
+    {
+        var anchor = session.Presentation.Content;
+        var original = anchor.Handle;
+        var recreate = typeof(Control).GetMethod("RecreateHandle", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("WinForms does not expose handle recreation to the probe.");
+        recreate.Invoke(anchor, null);
+        var replacement = anchor.Handle;
+        if (replacement == original)
+            throw new InvalidOperationException("WinForms retained the original parent HWND.");
+        for (var attempt = 0; attempt < 60; attempt++)
+        {
+            if (session.RendererStopped is { IsCompleted: true } stopped)
+                throw new InvalidOperationException(await stopped);
+            var child = FindWindowExW(replacement, IntPtr.Zero, "Actrium.Rnw.View", null);
+            if (child != IntPtr.Zero && GetWindowThreadProcessId(child, out var owner) != 0 && owner == session.RendererPid)
+            {
+                Console.WriteLine("Y1 received a new child HWND after WinForms recreated its parent.");
+                return;
+            }
+            await Task.Delay(100);
+        }
+        throw new InvalidOperationException("The RNW Helper did not reattach to the replacement parent HWND.");
+    }
+
+    [DllImport("user32", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern IntPtr FindWindowExW(IntPtr parent, IntPtr previous, string? className, string? window);
+
+    [DllImport("user32")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
 
     private static async Task<ActrTabSession> OpenAsync(string root, string source, TableLayoutPanel layout,
         int column, Guid id, long generation, List<ActrTabSession> opened)

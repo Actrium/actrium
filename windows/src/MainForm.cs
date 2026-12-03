@@ -2236,7 +2236,8 @@ internal sealed partial class MainForm : Form
         }
     }
 
-    private async Task VerifyLocalActrPackageAsync(string path, BrowserTab? destination = null)
+    private async Task VerifyLocalActrPackageAsync(string path, BrowserTab? destination = null,
+        string? displayAddress = null, string? expectedDigest = null)
     {
         if ((destination ?? activeTab) is not { } tab)
             return;
@@ -2253,12 +2254,17 @@ internal sealed partial class MainForm : Form
             var loader = new ActrPackageLoader(
                 WindowsAppPaths.GetLocalAppDataRoot(), isPrivateWindow ? userDataFolder : null);
             var launch = await loader.OpenLocalAsync(path, cancellation.Token);
+            if (expectedDigest is not null && launch.Digest != expectedDigest)
+            {
+                launch.Dispose();
+                throw new InvalidDataException("The cached ACTR package differs from the tab's verified launch.");
+            }
             if (!IsCurrent())
             {
                 launch.Dispose();
                 return;
             }
-            var address = new Uri(Path.GetFullPath(path)).AbsoluteUri;
+            var address = displayAddress ?? new Uri(Path.GetFullPath(path)).AbsoluteUri;
             await PresentActrAsync(tab, address, launch, IsCurrent, cancellation.Token);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)

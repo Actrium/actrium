@@ -32,7 +32,7 @@ internal sealed class ActrTabSession : IDisposable
     public string Address { get; }
     public string Title => title;
     public int? RendererPid => renderer?.ProcessId;
-    public Task<string>? RendererStopped => renderer?.Stopped;
+    public Task<string>? RendererStopped { get; private set; }
 
     public async Task StartAsync(Guid tabId, long generation, string profile, CancellationToken cancellation)
     {
@@ -40,6 +40,7 @@ internal sealed class ActrTabSession : IDisposable
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
         var view = ActrRendererPool.Shared.Rent(Package.Fingerprint, profile, tabId, generation, ReceiveAsync);
         renderer = view;
+        RendererStopped = ObservePresentationAsync(view.Stopped);
         var props = BuildProps(view.Id, tabId, generation);
         await view.SendAsync("open", new { props }, deadline.Token);
         await Presentation.AttachAsync(view, deadline.Token);
@@ -48,6 +49,19 @@ internal sealed class ActrTabSession : IDisposable
         if (completed == view.Stopped)
             throw new IOException(await view.Stopped);
         await firstFrame.Task;
+    }
+
+    private async Task<string> ObservePresentationAsync(Task<string> stopped)
+    {
+        try
+        {
+            var ended = await Task.WhenAny(stopped, Presentation.Failed).WaitAsync(lifetime.Token).ConfigureAwait(false);
+            return await ended.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+        {
+            return "The ACTR tab closed.";
+        }
     }
 
     private object BuildProps(string view, Guid tabId, long generation)
