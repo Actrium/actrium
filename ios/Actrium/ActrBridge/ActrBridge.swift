@@ -2,7 +2,6 @@ import Foundation
 import ActriumCore
 import Actr
 import SwiftProtobuf
-import ActrBindings
 import OSLog
 import React
 
@@ -39,7 +38,6 @@ public class ActrBridge: RCTEventEmitter {
     var textMessages: [String] = []
     
     private struct ActrInstance {
-        let system: ActrSystem
         let node: ActrNode
         let actr: ActrRef
         let workload: AskLocalServiceWorkload<AskLocalServiceHandlerImpl>
@@ -73,7 +71,7 @@ public class ActrBridge: RCTEventEmitter {
     /// - Returns: The generated streamID
     func prepareClientStream(tabId: String) async throws -> (String) {
         guard let instance = actrInstances[tabId] else {
-            throw ActrError.StateError(msg: "ActrBridge not initialized for \(tabId)")
+            throw ActrError.Internal(msg: "ActrBridge not initialized for \(tabId)")
         }
         
         var request = Actrium_VoiceChunkMessage()
@@ -106,12 +104,12 @@ extension ActrBridge {
         
         do {
             let result = try await Task.detached(priority: .userInitiated) { () throws
-                -> (ActrSystem, ActrNode, ActrRef, AskLocalServiceWorkload<AskLocalServiceHandlerImpl>, ActrType) in
+                -> (ActrNode, ActrRef, AskLocalServiceWorkload<AskLocalServiceHandlerImpl>, ActrType) in
                 let actrTypeInfo: ActrTypeInfo
                 do {
                     actrTypeInfo = try parseActrType(raw: actrType)
                 } catch {
-                    throw ActrError.StateError(msg: "Invalid actrType format: \(actrType)")
+                    throw ActrError.Internal(msg: "Invalid actrType format: \(actrType)")
                 }
                 let targetType = ActrType(
                     publisher: actrTypeInfo.publisher,
@@ -119,22 +117,25 @@ extension ActrBridge {
                     version: actrTypeInfo.version
                 )
                 
-                let system = try await ActrSystem.from(tomlConfig: configPath)
                 let handler = AskLocalServiceHandlerImpl(targetType)
                 let workload = AskLocalServiceWorkload(handler: handler)
-                let node = try system.spawn(workload: workload)
+                let node = try await ActrNode.linked(
+                    config: configPath,
+                    type: targetType,
+                    workload: DynamicWorkload(lifecycle: workload)
+                )
                 let actr = try await node.start()
                 
                 let discovered = try await actr.discover(targetType: targetType, count: 1)
                 guard let _ = discovered.first else {
-                    throw ActrError.StateError(msg: "No actr found for target type: \(actrType)")
+                    throw ActrError.Internal(msg: "No Actr found for target type: \(actrType)")
                 }
                 
-                return (system, node, actr, workload, targetType)
+                return (node, actr, workload, targetType)
             }.value
             
-            let (system, node, actr, workload, targetType) = result
-            let instance = ActrInstance(system: system, node: node, actr: actr, workload: workload, targetType: targetType)
+            let (node, actr, workload, targetType) = result
+            let instance = ActrInstance(node: node, actr: actr, workload: workload, targetType: targetType)
             actrInstances[tabId] = instance
             
             // Wait a bit for the signaling client to establish connection
@@ -559,7 +560,7 @@ enum StreamType {
     }
 }
 
-private actor StreamPrintCallback: Actr.DataStreamCallback {
+private actor StreamPrintCallback: Actr.DataChunkCallback {
     private let streamId: String
     private let streamType: StreamType
     private let onMessage: (@Sendable (String) -> Void)?
@@ -570,7 +571,7 @@ private actor StreamPrintCallback: Actr.DataStreamCallback {
         self.onMessage = onMessage
     }
     
-    func onStream(chunk: Actr.DataStream, sender: ActrId) async throws {
+    func onStream(chunk: Actr.DataChunk, sender: ActrId) async throws {
         let contract = actrBridgeContract()
         // Convert metadata to dictionary array
         let metadataArray = chunk.metadata.map { entry in
@@ -580,7 +581,7 @@ private actor StreamPrintCallback: Actr.DataStreamCallback {
         // Push it to the top. RN
         guard let bridge = ActrBridge.shared() else {
             let errorMsg = "[StreamPrintCallback] Failed to get ActrBridge instance to send event"
-            throw ActrError.StateError(msg: errorMsg)
+            throw ActrError.Internal(msg: errorMsg)
         }
 
         if streamType == .attachmentResult {
@@ -678,7 +679,7 @@ public actor AskLocalServiceHandlerImpl: AskLocalServiceHandler {
         
         serverActId = try await ctx.discover(targetType: targetType)
         guard let targetId = serverActId else {
-            throw ActrError.StateError(msg: "Server ActId not initialized")
+            throw ActrError.Internal(msg: "Server ActId not initialized")
         }
         
         // Registered text response stream
@@ -745,7 +746,7 @@ public actor AskLocalServiceHandlerImpl: AskLocalServiceHandler {
         
         serverActId = try await ctx.discover(targetType: targetType)
         guard let targetId = serverActId else {
-            throw ActrError.StateError(msg: "Server ActId not initialized")
+            throw ActrError.Internal(msg: "Server ActId not initialized")
         }
 
         // Registered text response stream
@@ -800,15 +801,15 @@ public actor AskLocalServiceHandlerImpl: AskLocalServiceHandler {
         logger.info("[AskLocalServiceHandlerImpl] Received sendVoiceChunk: streamId=\(req.streamID), chunkId=\(req.chunkID)")
         
         guard let targetId = self.serverActId else {
-            throw ActrError.StateError(msg: "Server ActId not initialized")
+            throw ActrError.Internal(msg: "Server ActId not initialized")
         }
         
         let seq = UInt64(req.chunkID) ?? 0
         
         // Convert metadata dictionary to MetadataEntry array
-        let metadataEntries = req.metadata.map { MetadataEntry(key: $0.key, value: $0.value) }
+        let metadataEntries = req.metadata.map { Actr.MetadataEntry(key: $0.key, value: $0.value) }
         
-        let chunk = DataStream(
+        let chunk = DataChunk(
             streamId: req.streamID,
             sequence: seq,
             payload: req.chunkData,
@@ -816,7 +817,11 @@ public actor AskLocalServiceHandlerImpl: AskLocalServiceHandler {
             timestampMs: Int64(Date().timeIntervalSince1970 * 1000)
         )
         
-        try await ctx.sendDataStream(target: targetId, chunk: chunk)
+        try await ctx.sendDataChunk(
+            target: targetId,
+            chunk: chunk,
+            payloadType: .streamLatencyFirst
+        )
         
         var resp = Actrium_VoiceChunkMessageResponse()
         resp.streamID = req.streamID
@@ -844,7 +849,7 @@ public actor AskLocalServiceHandlerImpl: AskLocalServiceHandler {
 
         serverActId = try await ctx.discover(targetType: targetType)
         guard let targetId = serverActId else {
-            throw ActrError.StateError(msg: "Server ActId not initialized")
+            throw ActrError.Internal(msg: "Server ActId not initialized")
         }
 
         // Register result stream for receiving AttachmentUploadResult
@@ -884,14 +889,14 @@ public actor AskLocalServiceHandlerImpl: AskLocalServiceHandler {
         logger.info("[AskLocalServiceHandlerImpl] Received sendAttachmentChunk: streamId=\(req.streamID), attachmentId=\(req.attachmentID), chunkId=\(req.chunkID)")
 
         guard let targetId = self.serverActId else {
-            throw ActrError.StateError(msg: "Server ActId not initialized")
+            throw ActrError.Internal(msg: "Server ActId not initialized")
         }
 
         let seq = UInt64(req.chunkID) ?? 0
 
-        let metadataEntries = req.metadata.map { MetadataEntry(key: $0.key, value: $0.value) }
+        let metadataEntries = req.metadata.map { Actr.MetadataEntry(key: $0.key, value: $0.value) }
 
-        let chunk = DataStream(
+        let chunk = DataChunk(
             streamId: req.streamID,
             sequence: seq,
             payload: req.chunkData,
@@ -899,7 +904,11 @@ public actor AskLocalServiceHandlerImpl: AskLocalServiceHandler {
             timestampMs: Int64(Date().timeIntervalSince1970 * 1000)
         )
 
-        try await ctx.sendDataStream(target: targetId, chunk: chunk)
+        try await ctx.sendDataChunk(
+            target: targetId,
+            chunk: chunk,
+            payloadType: .streamReliable
+        )
 
         var resp = Actrium_AttachmentChunkMessageResponse()
         resp.streamID = req.streamID
@@ -912,7 +921,9 @@ public actor AskLocalServiceHandlerImpl: AskLocalServiceHandler {
 
 extension AskLocalServiceWorkload: Workload where T == AskLocalServiceHandlerImpl {
     public func onStart(ctx _: Context) async throws {}
+    public func onReady(ctx _: Context) async throws {}
     public func onStop(ctx _: Context) async throws {}
+    public func onError(ctx _: Context, event _: ErrorEvent) async throws {}
     
     public func dispatch(ctx: Context, envelope: RpcEnvelope) async throws -> Data {
         return try await __dispatch(ctx: ctx, envelope: envelope)

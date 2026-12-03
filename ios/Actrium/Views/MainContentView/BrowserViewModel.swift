@@ -52,6 +52,12 @@ class BrowserViewModel: ObservableObject {
     /// Mark next time. onDisappear Whether to skip the screenshot (if any)RN Pre-screened when exiting)
     var skipNextDisappearSnapshot = false
 
+    // MARK: - Address / Navigation
+    // The macOS shell owns a per-tab notion of back/forward; the iOS shell
+    // mirrors it here so the Safari-style bottom bar can drive the same model.
+    @Published var tabNavigationURLs: [UUID: [URL]] = [:]
+    @Published var tabNavigationIndex: [UUID: Int] = [:]
+
     // MARK: - System Tabs (It's a separate management, not a blend. tabs Array)
     @Published var systemTabs: [SystemTabType: Tab] = [:]
 
@@ -1107,6 +1113,9 @@ class BrowserViewModel: ObservableObject {
         }
         if let appUrl = appUrl {
             tabs[index].url = appUrl
+            // RN reported a settled address: keep the shell's back/forward stack
+            // in step with what the page actually loaded.
+            recordVisitedURL(appUrl, for: currentTabId)
         }
 
         // Send Notification To RN
@@ -1232,7 +1241,7 @@ class BrowserViewModel: ObservableObject {
             objectWillChange.send()
 
         } catch {
-            logger.error(" [reloadCurrentTab] Synchronising "%s"\(error.localizedDescription)")
+            logger.error(" [reloadCurrentTab] Synchronising: \(error.localizedDescription)")
         }
     }
 
@@ -1764,5 +1773,180 @@ class BrowserViewModel: ObservableObject {
         </body>
         </html>
         """
+    }
+}
+
+// MARK: - Address / Navigation (Safari-style bottom bar)
+
+extension BrowserViewModel {
+    /// Addresses visited by a tab, oldest first.
+    func navigationURLs(for tabId: UUID) -> [URL] {
+        tabNavigationURLs[tabId] ?? []
+    }
+
+    func canGoBack(for tabId: UUID?) -> Bool {
+        guard let tabId else { return false }
+        return (tabNavigationIndex[tabId] ?? 0) > 0
+    }
+
+    func canGoForward(for tabId: UUID?) -> Bool {
+        guard let tabId, let urls = tabNavigationURLs[tabId] else { return false }
+        return (tabNavigationIndex[tabId] ?? 0) < urls.count - 1
+    }
+
+    /// Records the address a tab settled on. Consecutive duplicates are folded
+    /// so reloading a page does not grow the back stack, and walking back then
+    /// loading a new address truncates the forward stack — the same model the
+    /// macOS shell uses.
+    func recordVisitedURL(_ url: URL, for tabId: UUID) {
+        var urls = tabNavigationURLs[tabId] ?? []
+        let index = tabNavigationIndex[tabId] ?? -1
+        if index >= 0, index < urls.count, urls[index] == url { return }
+        if index < urls.count - 1 {
+            urls.removeSubrange((index + 1)...)
+        }
+        urls.append(url)
+        tabNavigationURLs[tabId] = urls
+        tabNavigationIndex[tabId] = urls.count - 1
+    }
+
+    func goBack() {
+        guard let tabId = currentTabId, canGoBack(for: tabId) else { return }
+        let index = (tabNavigationIndex[tabId] ?? 0) - 1
+        tabNavigationIndex[tabId] = index
+        applyNavigationEntry(at: index, for: tabId)
+    }
+
+    func goForward() {
+        guard let tabId = currentTabId, canGoForward(for: tabId) else { return }
+        let index = (tabNavigationIndex[tabId] ?? 0) + 1
+        tabNavigationIndex[tabId] = index
+        applyNavigationEntry(at: index, for: tabId)
+    }
+
+    /// Resolves address-bar input the way the macOS shell does: a URL or a bare
+    /// host loads in the current tab, anything else becomes a search.
+    func submitAddress(_ input: String) {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        guard let url = Self.resolveAddress(trimmed), let tabId = currentTabId else {
+            // Not an address: hand the text to the built-in search surface, the
+            // same route the existing search field uses.
+            let _ = openSystemTab(.globalSearch)
+            NotificationCenter.default.post(
+                name: .searchInputChangedFromNative,
+                object: nil,
+                userInfo: ["inputText": trimmed]
+            )
+            return
+        }
+
+        recordVisitedURL(url, for: tabId)
+        applyNavigationEntry(at: tabNavigationIndex[tabId] ?? 0, for: tabId)
+    }
+
+    /// What the address pill shows: the settled address, else the page title.
+    func addressDisplayText(for tab: Tab) -> String {
+        if let url = tab.url, !url.absoluteString.isEmpty {
+            return url.absoluteString
+        }
+        return tab.title
+    }
+
+    static func resolveAddress(_ input: String) -> URL? {
+        // Only a scheme that actually carries a host loads directly.
+        // URL(string:) parses "localhost:8080" with host-as-scheme, so a bare
+        // scheme match must not return that input unchanged; it falls through
+        // to the host branch below.
+        if let url = URL(string: input), let scheme = url.scheme?.lowercased() {
+            if scheme == "http" || scheme == "https" {
+                return url
+            }
+            // A custom scheme is still an address when it carries a real host
+            // (an app link, for instance); scheme-only parses have none.
+            if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let host = components.host, !host.isEmpty {
+                return url
+            }
+        }
+
+        // A bare host, host:port or host/path. Probing the input under
+        // "https://" through URLComponents validates the whole shape and
+        // exposes the port, which the dot-only heuristic cannot see. A bare
+        // host needs a dot ("example.com") or an explicit port
+        // ("localhost:8080"); a single word is search text, not a host.
+        guard !input.contains(" "), !input.contains("@"),
+              let probe = URLComponents(string: "https://\(input)"),
+              let host = probe.host, !host.isEmpty,
+              host.contains(".") || probe.port != nil
+        else { return nil }
+        return probe.url
+    }
+
+    private func applyNavigationEntry(at index: Int, for tabId: UUID) {
+        guard let urls = tabNavigationURLs[tabId],
+              index >= 0, index < urls.count,
+              let tabIndex = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+
+        let url = urls[index]
+        tabs[tabIndex].url = url
+
+        // RN consumes the same `onTabUpdated` event it already handles for
+        // title/icon, so no new bridge event is required.
+        NotificationCenter.default.post(
+            name: .tabUpdatedFromNative,
+            object: nil,
+            userInfo: tabUpdatedUserInfo(tabId: tabId, title: nil, icon: nil, appUrl: url)
+        )
+        scheduleSaveTabs()
+    }
+}
+
+// MARK: - Tab snapshots
+
+extension BrowserViewModel {
+    /// Captures the tab's own content view, mirroring the macOS shell: the
+    /// renderer surface is captured at its own bounds with no cropping, and the
+    /// card scales the image to fit. Returns false when the tab has no live
+    /// view yet, in which case the previous snapshot is left in place.
+    @discardableResult
+    func captureTabSnapshot(for tabId: UUID) -> Bool {
+        guard let view = ActriumReactNativeHost.shared.cachedViewForTab(tabId: tabId),
+              view.bounds.width > 0,
+              view.bounds.height > 0 else {
+            return false
+        }
+
+        let renderer = UIGraphicsImageRenderer(bounds: view.bounds)
+        let image = renderer.image { _ in
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: false)
+        }
+        setTabSnapshot(image, for: tabId)
+        return true
+    }
+}
+
+// MARK: - Display names
+
+extension BrowserViewModel {
+    /// Titles a blank tab may carry. The label used to be localized, so tabs
+    /// saved by earlier builds still hold the retired localized wording; the
+    /// shell now names them in English, matching the macOS shell, which does
+    /// not translate it. The literals below are match data for those persisted
+    /// titles, not UI copy, so they cannot live in a locale resource.
+    private static let blankTabTitles: Set<String> = [
+        "New Tab",
+        // language-allow: retired Simplified/Traditional Chinese titles persisted tabs may still carry
+        "新页签", "新分頁",
+        // language-allow: retired Japanese/Korean titles persisted tabs may still carry
+        "新規タブ", "새 탭",
+        // language-allow: retired Spanish/Russian/French titles persisted tabs may still carry
+        "Nueva pestaña", "Новая вкладка", "Nouvel onglet"
+    ]
+
+    /// Name to show for a tab: never the retired localized "new tab" wording.
+    func displayTitle(for tab: Tab) -> String {
+        Self.blankTabTitles.contains(tab.title) ? TM.active.blackTab() : tab.title
     }
 }

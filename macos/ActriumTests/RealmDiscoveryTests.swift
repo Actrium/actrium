@@ -156,7 +156,7 @@ struct RealmDiscoveryTests {
                 runtime: ActriumRuntime(actriumVersion: "1.0.0", frontHostApi: "1.0", keelApi: "1.0"),
                 programCapabilities: [], routes: []
             ),
-            trustedFrontKey: Data(), capabilitiesJSON: #"{"hostModules":{}}"#
+            trustedFrontKey: Data(), capabilitiesJSON: #"{"hostModules":{}}"#, permissions: []
         )
     }
 
