@@ -12,17 +12,24 @@ export function PreparedApplicationForm({ onClose, onQueued }: {
   const [templates, setTemplates] = useState<ApplicationTemplate[]>([]);
   const [inventory, setInventory] = useState<AspInventory>();
   const [templateId, setTemplateId] = useState("");
-  const [serviceId, setServiceId] = useState("");
+  const [serviceIds, setServiceIds] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const attempt = useRef<{ payload: string; id: string } | undefined>(undefined);
   const selected = templates.find((template) => template.id === templateId);
-  const primary = selected?.selection.packages[selected.selection.primary_package];
-  const prepared = inventory?.prepared_services.filter((service) =>
-    service.service_digest === primary?.sha256 && service.service_type === primary?.type) ?? [];
-  const service = prepared.find((item) => item.id === serviceId);
-  const pools = inventory?.pools.filter((pool) => service && pool.profiles.includes(service.profile)) ?? [];
-  const unsupported = selected && Object.keys(selected.selection.packages).length !== 2;
+  const selection = selected?.selection;
+  const slots = selection ? Object.entries(selection.packages).filter(([ref]) =>
+    ref !== selection.front_package).map(([ref, pkg]) => ({
+    ref,
+    pkg,
+    prepared: inventory?.prepared_services.filter((service) =>
+      service.service_digest === pkg.sha256 && service.service_type === pkg.type) ?? [],
+  })) : [];
+  const chosen = slots.map((slot) => slot.prepared.find((item) => item.id === serviceIds[slot.ref]));
+  const complete = slots.length > 0 && chosen.every(Boolean);
+  const pools = complete ? inventory?.pools.filter((pool) =>
+    chosen.every((service) => service && pool.profiles.includes(service.profile))) ?? [] : [];
+  const multiService = slots.length > 1;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -41,14 +48,16 @@ export function PreparedApplicationForm({ onClose, onQueued }: {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !service || unsupported) return;
+    if (busy || !selection || !complete) return;
     const fields = new FormData(event.currentTarget);
     const options: Omit<AspApplicationRequest, "request_id"> = {
       name: String(fields.get("name")).trim(),
       template_id: templateId,
-      service_id: service.id,
+      service_id: serviceIds[selection.primary_package],
+      dependency_services: Object.fromEntries(slots.filter(({ ref }) => ref !== selection.primary_package)
+        .map(({ ref }) => [ref, serviceIds[ref]])),
       pool_id: String(fields.get("pool")),
-      open: fields.get("membership") === "open",
+      open: multiService || fields.get("membership") === "open",
     };
     const payload = JSON.stringify(options);
     const id = attempt.current?.payload === payload ? attempt.current.id : crypto.randomUUID();
@@ -73,34 +82,36 @@ export function PreparedApplicationForm({ onClose, onQueued }: {
           <label className="block">Application template
             <select className={field} value={templateId} required onChange={(event) => {
               setTemplateId(event.currentTarget.value);
-              setServiceId("");
+              setServiceIds({});
             }}>
               <option value="">Select a template</option>
               {templates.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
             </select>
           </label>
-          {unsupported && <p className="text-gray-600">This template requires additional managed Services with a trusted Host policy.</p>}
-          <label className="block">Prepared Service
-            <select className={field} value={serviceId} required onChange={(event) => setServiceId(event.currentTarget.value)}>
-              <option value="">{selected && !prepared.length ? "No matching prepared Service" : "Select a prepared Service"}</option>
-              {prepared.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.service_type}</option>)}
-            </select>
-          </label>
+          {slots.map(({ ref, pkg, prepared }) => (
+            <label key={ref} className="block">Prepared Service · {pkg.type}
+              <select className={field} value={serviceIds[ref] ?? ""} required onChange={(event) =>
+                setServiceIds({ ...serviceIds, [ref]: event.currentTarget.value })}>
+                <option value="">{prepared.length ? "Select a prepared Service" : "No matching prepared Service"}</option>
+                {prepared.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select>
+            </label>
+          ))}
           <label className="block">Resource pool
-            <select className={field} name="pool" key={serviceId} defaultValue="" required>
+            <select className={field} name="pool" key={Object.values(serviceIds).join(",")} defaultValue="" required>
               <option value="">Select an online pool</option>
               {pools.map((pool) => <option key={pool.id} value={pool.id}>{pool.name}</option>)}
             </select>
           </label>
           <label className="block">Realm membership
-            <select className={field} name="membership" defaultValue="invite-only">
-              <option value="invite-only">Invitation required</option>
+            <select className={field} name="membership" key={String(multiService)} defaultValue={multiService ? "open" : "invite-only"}>
+              {!multiService && <option value="invite-only">Invitation required</option>}
               <option value="open">Open</option>
             </select>
           </label>
         </fieldset>
         {error && <p role="alert" className="text-red-700">{error}</p>}
-        <button type="submit" className={managementButton.primary} disabled={busy || !service || !pools.length || !!unsupported}>
+        <button type="submit" className={managementButton.primary} disabled={busy || !complete || !pools.length}>
           {busy ? "Creating application…" : "Create application"}
         </button>
       </form>

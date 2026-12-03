@@ -63,6 +63,7 @@ impl Command for RestartCommand {
             detach: true,
             open_join: entry.record.open_join,
             managed_ready_file: None,
+            managed_egress_file: None,
             internal_detached_child: false,
             internal_wid: Some(full_wid),
             web: false,

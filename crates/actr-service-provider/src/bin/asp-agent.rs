@@ -21,6 +21,10 @@ use serde_json::{Value, json};
 use tokio::{io::AsyncWriteExt, process::Command};
 use uuid::Uuid;
 
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(180);
+// Allow for scheduling and pulling the image before the runtime starts.
+const ROLLOUT_TIMEOUT: Duration = Duration::from_secs(240);
+
 #[derive(Parser)]
 struct Cli {
     #[command(subcommand)]
@@ -485,6 +489,15 @@ async fn execute(config: &Config, task: &Task) -> Result<Report> {
 }
 
 async fn command(path: &Path, args: &[&str], input: Option<Vec<u8>>) -> Result<Vec<u8>> {
+    command_with_timeout(path, args, input, COMMAND_TIMEOUT).await
+}
+
+async fn command_with_timeout(
+    path: &Path,
+    args: &[&str],
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+) -> Result<Vec<u8>> {
     let mut child = Command::new(path)
         .args(args)
         .stdout(Stdio::piped())
@@ -504,7 +517,7 @@ async fn command(path: &Path, args: &[&str], input: Option<Vec<u8>>) -> Result<V
             .write_all(&bytes)
             .await?;
     }
-    let output = tokio::time::timeout(Duration::from_secs(180), child.wait_with_output()).await??;
+    let output = tokio::time::timeout(timeout, child.wait_with_output()).await??;
     ensure!(
         output.status.success(),
         "{} {} failed ({})",
@@ -607,9 +620,15 @@ async fn kube(config: &Config, args: &[&str], input: Option<Vec<u8>>) -> Result<
         .as_deref()
         .unwrap_or_else(|| Path::new("/usr/local/bin/kubectl"));
     let namespace = config.namespace.as_deref().context("missing Namespace")?;
-    let mut command_args = vec!["--namespace", namespace, "--request-timeout=160s"];
+    let timeout = if args.first() == Some(&"rollout") {
+        ROLLOUT_TIMEOUT + Duration::from_secs(30)
+    } else {
+        COMMAND_TIMEOUT
+    };
+    let request_timeout = format!("--request-timeout={}s", timeout.as_secs() - 20);
+    let mut command_args = vec!["--namespace", namespace, &request_timeout];
     command_args.extend_from_slice(args);
-    command(path, &command_args, input).await
+    command_with_timeout(path, &command_args, input, timeout).await
 }
 
 async fn kube_get(config: &Config, kind: &str, name: &str) -> Result<Option<Value>> {
@@ -803,7 +822,7 @@ async fn kubernetes(config: &Config, task: &Task) -> Result<Option<String>> {
             "rollout",
             "status",
             &format!("statefulset/{name}"),
-            "--timeout=120s",
+            &format!("--timeout={}s", ROLLOUT_TIMEOUT.as_secs()),
         ],
         None,
     )
@@ -887,20 +906,29 @@ async fn workload(
             .selection
             .as_ref()
             .context("signed Realm Profile has no packages")?;
-        let (primary, front) = selection.selected().map_err(anyhow::Error::msg)?;
         let service = &deployment.package.service;
+        let package = selection
+            .packages
+            .iter()
+            .filter(|(reference, _)| **reference != selection.front_package)
+            .map(|(_, package)| package)
+            .find(|package| {
+                package.fixed_digest() == Some(service.sha256.as_str())
+                    && package.r#type == service.actor_type
+            })
+            .context("signed Realm Profile does not select this Service")?;
         ensure!(
-            primary.fixed_digest() == Some(service.sha256.as_str())
-                && primary.r#type == service.actor_type
-                && deployment
-                    .package
-                    .front
-                    .as_ref()
-                    .is_some_and(
-                        |artifact| front.fixed_digest() == Some(artifact.sha256.as_str())
-                            && front.r#type == artifact.actor_type
-                    ),
-            "deployment packages do not match the signed Realm Profile"
+            package.dependencies.len() == deployment.dependencies.len()
+                && package.dependencies.iter().all(|(alias, reference)| {
+                    let target = &selection.packages[reference];
+                    deployment.dependencies.get(alias).is_some_and(|binding| {
+                        target.fixed_digest() == Some(binding.package_sha256.as_str())
+                            && target.r#type == binding.actr_type
+                            && actr_protocol::ActrId::from_string_repr(&binding.target)
+                                .is_ok_and(|id| id.realm == deployment.realm)
+                    })
+                }),
+            "managed dependency bindings do not match the signed Profile"
         );
         deployment.issuer = profile.issuer.url;
         deployment.signaling = profile
@@ -908,7 +936,7 @@ async fn workload(
             .signaling
             .into_iter()
             .min_by_key(|endpoint| endpoint.priority)
-            .context("signed Realm Profile has no signaling endpoint")?
+            .context("Realm Profile has no signaling endpoint")?
             .url;
         deployment.ice_urls = profile
             .provider
@@ -916,15 +944,9 @@ async fn workload(
             .into_iter()
             .flat_map(|endpoint| endpoint.urls)
             .collect();
-        deployment.service_href = primary.href.clone();
-        deployment.front_href = front.href.clone();
+        deployment.service_href = package.href.clone();
         deployment.open_join = profile.policy.membership == MembershipMode::Open;
     }
-    let front = deployment
-        .package
-        .front
-        .as_ref()
-        .context("deployment has no Front package")?;
     fs::create_dir_all(state)?;
     let lock = fs::OpenOptions::new()
         .create(true)
@@ -940,7 +962,6 @@ async fn workload(
     }
     let client = https(None, None)?;
     let package_path = state.join("echo.actr");
-    let front_path = state.join("front.actr");
     let limit = actr_pack::DEFAULT_MAX_VERIFIED_ENTRY_BYTES as u64;
     let service_limit = if deployment.package.profile == "actr.container/1" {
         deployment.storage_bytes
@@ -956,15 +977,11 @@ async fn workload(
         )
         .await?;
     }
-    if !front_path.exists() {
-        download(&client, &deployment.front_href, &front_path, limit).await?;
-    }
     verify_artifact(
         &package_path,
         &deployment.package.service,
         Some(&deployment.package.profile),
     )?;
-    verify_artifact(&front_path, front, None)?;
     let (stun, turn): (Vec<_>, Vec<_>) = deployment
         .ice_urls
         .iter()
@@ -974,12 +991,14 @@ async fn workload(
         "deployment":{"realm":deployment.realm},
         "issuer_endpoint":{"url":deployment.issuer}, "signaling":{"url":deployment.signaling},
         "webrtc":{"stun_urls":stun,"turn_urls":turn},
-        "service_authorization":{"front_package":"front.actr"},
         "discovery":{"visible":true},
-        "trust":[{"kind":"static","pubkey_b64":deployment.package.service.public_key},
-                 {"kind":"static","pubkey_b64":front.public_key}],
-        "acl":{"rules":[{"permission":"allow","type":front.actor_type,"realm":"self"}]}
+        "trust":[{"kind":"static","pubkey_b64":deployment.package.service.public_key}]
     });
+    if deployment.package.profile == "actr.component/1" {
+        let data = state.join("workload-data");
+        fs::create_dir_all(&data)?;
+        config["hyper"] = json!({"wasi_data_dir": data});
+    }
     if !deployment.open_join {
         let configured_key = source.join("realm-client.json");
         let key_path = state.join("realm-client.json");
@@ -1002,7 +1021,7 @@ async fn workload(
         let mut oci: toml::Table = toml::from_str(&fs::read_to_string(source)?)?;
         oci.insert(
             "package-sha256".into(),
-            deployment.package.service.sha256.into(),
+            deployment.package.service.sha256.clone().into(),
         );
         oci.insert("state-dir".into(), "oci-state".into());
         oci.insert("image-dir".into(), "oci-images".into());
@@ -1028,6 +1047,16 @@ async fn workload(
         .arg("--managed-ready-file")
         .arg(&ready)
         .kill_on_drop(true);
+    if deployment.package.profile == "actr.component/1" {
+        let egress = actr_protocol::managed_egress::ManagedActrEgress {
+            realm: deployment.realm,
+            source_sha256: deployment.package.service.sha256,
+            dependencies: deployment.dependencies,
+        };
+        let path = state.join("managed-egress.json");
+        private_write(&path, &serde_json::to_vec(&egress)?)?;
+        runtime.arg("--managed-egress-file").arg(path);
+    }
     if deployment.open_join {
         runtime.arg("--open-join");
     }

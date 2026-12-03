@@ -97,6 +97,6 @@ Loran hosts the ASP listener and serves the **Services → ASP** page. Use
 
 From **Services → ASP**, select a signed release from the published catalog
 and click **Prepare Service**. In **Applications**, choose **Create with
-prepared Service**, select a template and a matching prepared Service, then
-choose a resource pool. Open the resulting Application to see the managed
-Service binding and launch Actrium.
+prepared Service**, select a template and a prepared release for each Service,
+then choose a resource pool. Open the resulting Application to see the Service
+bindings and launch Actrium.

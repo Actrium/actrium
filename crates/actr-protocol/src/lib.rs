@@ -33,6 +33,7 @@ pub mod actr_ext;
 pub mod actr_key_proof;
 pub mod authority;
 pub mod error;
+pub mod managed_egress;
 pub mod message;
 pub mod name;
 #[cfg(feature = "oci-ipc")]

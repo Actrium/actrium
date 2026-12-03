@@ -70,6 +70,56 @@ pub trait EgressPolicy: Send + Sync {
     ) -> ActrResult<()>;
 }
 
+impl EgressPolicy for actr_protocol::managed_egress::ManagedActrEgress {
+    fn authorize(&self, request: EgressRequest<'_>) -> ActrResult<EgressPermit> {
+        if request.invocation.self_id.realm != self.realm
+            || request.source_package_sha256 != self.source_sha256
+        {
+            return Err(deny("managed egress does not match the deployed Service"));
+        }
+        let EgressOperation::Actr {
+            target_package_sha256,
+            target_actr_type,
+            ..
+        } = request.operation
+        else {
+            return Err(deny(
+                "managed egress grants only deployed Actr dependencies",
+            ));
+        };
+        let binding = self
+            .dependencies
+            .get(request.alias)
+            .filter(|binding| {
+                binding.package_sha256 == target_package_sha256
+                    && binding.actr_type == target_actr_type
+            })
+            .ok_or_else(|| deny("dependency does not match the managed deployment grant"))?;
+        let target = ActrId::from_string_repr(&binding.target)
+            .map_err(|_| deny("invalid managed dependency Actr ID"))?;
+        if target.realm != self.realm || target == request.invocation.self_id {
+            return Err(deny(
+                "managed dependency must be another Actr in this Realm",
+            ));
+        }
+        Ok(EgressPermit {
+            expires_at: Instant::now() + MAX_DURATION,
+            revocation: CancellationToken::new(),
+            target: Some(target),
+        })
+    }
+
+    fn authorize_inbound(
+        &self,
+        _: &InvocationContext,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> ActrResult<()> {
+        Ok(())
+    }
+}
+
 pub(crate) struct EgressBroker {
     policy: Arc<dyn EgressPolicy>,
     digest: String,

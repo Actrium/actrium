@@ -61,7 +61,7 @@ export function AppDetails() {
 
 function DetailsPage({ id }: { id: string }) {
   const [data, setData] = useState<Details | null>(null);
-  const [managedService, setManagedService] = useState<AspManagedService>();
+  const [managedServices, setManagedServices] = useState<AspManagedService[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -94,11 +94,11 @@ function DetailsPage({ id }: { id: string }) {
     const load = () => void api.getAspInventory(controller.signal).then(
       (inventory) => {
         if (!controller.signal.aborted) {
-          setManagedService(inventory.services.find((service) => service.realm === id));
+          setManagedServices(inventory.services.filter((service) => service.realm === id));
         }
       },
       () => {
-        if (!controller.signal.aborted) setManagedService(undefined);
+        if (!controller.signal.aborted) setManagedServices([]);
       },
     );
     load();
@@ -162,14 +162,14 @@ function DetailsPage({ id }: { id: string }) {
   const canManageLifecycle = Boolean(data && (ownDomain || data.profile === null));
   const profile = data?.profile;
   const primary = profile?.packages?.[profile.primary_package ?? ""];
-  const front = profile?.packages?.[profile.front_package ?? ""];
-  const matchesDeployment = managedService && profile
-    && profile.sequence === managedService.profile_sequence
-    && primary?.type === managedService.service_type
-    && primary?.sha256 === managedService.service_digest
-    && front?.sha256 === managedService.front_digest;
-  const canOpenManaged = active && matchesDeployment && managedService
-    && managedService.state === "running" && managedService.pool_online && managedService.actor_id;
+  const managedService = managedServices.find((service) => service.service_type === primary?.type)
+    ?? managedServices[0];
+  const selectedServices = Object.entries(profile?.packages ?? {}).filter(([ref]) => ref !== profile?.front_package);
+  const matchesDeployment = Boolean(profile && selectedServices.length && selectedServices.every(([, pkg]) =>
+    managedServices.some((service) => service.profile_sequence === profile.sequence
+      && service.service_type === pkg.type && service.service_digest === pkg.sha256)));
+  const canOpenManaged = active && matchesDeployment && managedServices.every((service) =>
+    service.state === "running" && service.pool_online && service.actor_id);
   const [realmId, provider] = id.split("@");
   const actrUri = "actr://" + provider + "/" + encodeURIComponent(realmId);
   return (
@@ -218,12 +218,17 @@ function DetailsPage({ id }: { id: string }) {
           </section>
           {managedService && (
             <section className={section} aria-labelledby="app-managed-service">
-              <h2 id="app-managed-service" className="font-semibold">Managed Service</h2>
+              <h2 id="app-managed-service" className="font-semibold">Managed Services</h2>
               <p className="text-sm">App created</p>
-              <p className="text-sm">{canOpenManaged ? "Service ready" : managedService.state === "pending" ? "Deployment queued" : "Deployment status"}</p>
-              <p className="text-sm">{managedService.name} · {managedService.state}</p>
-              <p className="text-sm"><code>{managedService.service_type}</code></p>
-              {managedService.actor_id && <p className="text-sm">Actr ID · <code>{managedService.actor_id}</code></p>}
+              <p className="text-sm">{canOpenManaged ? "Service ready" : managedServices.some((service) => service.state === "pending") ? "Deployment queued" : "Deployment status"}</p>
+              <ul className="space-y-2 text-sm">
+                {managedServices.map((service) => (
+                  <li key={service.id}>
+                    <div>{service.name} · {service.state}</div>
+                    <code>{service.actor_id ?? service.service_type}</code>
+                  </li>
+                ))}
+              </ul>
               {canOpenManaged ? (
                 <div className="flex flex-wrap gap-2">
                   <a href={actrUri} className={managementButton.primary}>Open in Actrium</a>
@@ -246,7 +251,7 @@ function DetailsPage({ id }: { id: string }) {
                 <p className="text-sm text-gray-600">
                   {!active ? "Activate the application before opening it."
                     : !matchesDeployment ? "The current Realm Profile does not match the deployed Service."
-                    : !managedService.pool_online ? "The Service resource pool is offline."
+                    : managedServices.some((service) => !service.pool_online) ? "A Service resource pool is offline."
                     : "Wait for the Service to start before opening the application."}
                 </p>
               )}

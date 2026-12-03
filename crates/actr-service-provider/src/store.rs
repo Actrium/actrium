@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs::OpenOptions,
     path::Path,
     sync::Mutex,
@@ -57,6 +58,14 @@ pub struct Service {
 pub struct Application {
     #[serde(default)]
     pub signed_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dependencies: BTreeMap<String, Uuid>,
+}
+
+pub struct ApplicationService {
+    pub id: Uuid,
+    pub artifact: Artifact,
+    pub dependencies: BTreeMap<String, Uuid>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -433,8 +442,7 @@ impl Store {
     pub fn launch_application(
         &self,
         input: &crate::protocol::DispatchApplication,
-        application: Application,
-        package: Package,
+        services: Vec<ApplicationService>,
         fingerprint: &str,
         realm: &str,
         open: bool,
@@ -444,25 +452,69 @@ impl Store {
             if let Some(id) = request(tx, &key, fingerprint)? {
                 return load_operation(tx, id.parse()?);
             }
-            let mut service = load_service(tx, input.service_id)?;
-            ensure!(
-                service.state == "available" && service.deployment.is_none(),
-                "select an available prepared Service"
-            );
-            ensure!(
-                service.package.service.sha256 == package.service.sha256
-                    && service.package.service.actor_type == package.service.actor_type
-                    && service.package.profile == package.profile,
-                "prepared Service does not match the current template"
-            );
-            service.package = package;
-            service.pool_id = Some(input.pool_id);
-            service.application = Some(application);
-            check_pool(tx, input.pool_id, &service)?;
-            service.realm = Some(realm.to_owned());
-            let operation = schedule_initialization(tx, &mut service, input.operation_id, open)?;
-            remember(tx, &key, fingerprint, operation.id)?;
-            Ok(operation)
+            let mut primary = None;
+            for placement in services {
+                let mut service = load_service(tx, placement.id)?;
+                ensure!(
+                    service.state == "available" && service.deployment.is_none(),
+                    "select an available prepared Service"
+                );
+                ensure!(
+                    service.package.service.sha256 == placement.artifact.sha256
+                        && service.package.service.actor_type == placement.artifact.actor_type,
+                    "prepared Service does not match the current template"
+                );
+                service.package.front = None;
+                service.pool_id = Some(input.pool_id);
+                service.application = Some(Application {
+                    signed_profile: Some(input.realm_profile.clone()),
+                    dependencies: placement.dependencies,
+                });
+                check_pool(tx, input.pool_id, &service)?;
+                service.realm = Some(realm.to_owned());
+                let operation_id = if service.id == input.service_id {
+                    input.operation_id
+                } else {
+                    Uuid::new_v4()
+                };
+                let operation = schedule_initialization(tx, &mut service, operation_id, open)?;
+                if service.id == input.service_id {
+                    primary = Some(operation);
+                }
+            }
+            let primary = primary.context("application has no primary prepared Service")?;
+            remember(tx, &key, fingerprint, primary.id)?;
+            Ok(primary)
+        })
+    }
+
+    pub fn dependency_bindings(
+        &self,
+        service: &Service,
+    ) -> Result<Option<BTreeMap<String, actr_protocol::managed_egress::ManagedActrBinding>>> {
+        self.tx(|tx| {
+            let mut bindings = BTreeMap::new();
+            if let Some(app) = &service.application {
+                for (alias, id) in &app.dependencies {
+                    let target = load_service(tx, *id)?;
+                    ensure!(
+                        target.realm == service.realm,
+                        "dependency is in another Realm"
+                    );
+                    let Some(actor) = target.actor_id.filter(|_| target.state == "running") else {
+                        return Ok(None);
+                    };
+                    bindings.insert(
+                        alias.clone(),
+                        actr_protocol::managed_egress::ManagedActrBinding {
+                            target: actor,
+                            package_sha256: target.package.service.sha256,
+                            actr_type: target.package.service.actor_type,
+                        },
+                    );
+                }
+            }
+            Ok(Some(bindings))
         })
     }
 
@@ -1015,6 +1067,14 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
         service.state = match operation.action {
             Action::Start | Action::Restart => "running",
             Action::Stop => "stopped",
+            Action::Delete if realm_has_other_services(tx, &service)? => {
+                tx.execute(
+                    "DELETE FROM service_credentials WHERE service_id=?1",
+                    [service.id.to_string()],
+                )?;
+                operation.detail = "Service resources cleared".into();
+                "deleted"
+            }
             Action::Delete => {
                 operation.phase = Phase::Running;
                 operation.detail = "Service resources cleared; retiring Realm".into();
@@ -1025,6 +1085,18 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
     }
     save_service(tx, &service)?;
     save_operation(tx, &operation)
+}
+
+fn realm_has_other_services(tx: &Transaction<'_>, service: &Service) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM services WHERE id != ?1
+                AND json_extract(document, '$.realm') = ?2
+                AND json_extract(document, '$.state') != 'deleted'
+        )",
+        params![service.id.to_string(), service.realm],
+        |row| row.get(0),
+    )?)
 }
 
 #[cfg(test)]

@@ -362,9 +362,8 @@ impl ActrAcl {
     ///
     /// # Returns
     ///
-    /// Returns true if discovery is allowed, false otherwise.
-    /// Actrs in different Realms never see each other, whatever the rules
-    /// say. Within a Realm the default is deny when no rule exists.
+    /// Only peers in the same Realm can see each other. Without an explicit
+    /// rule, a signed outbound dependency authorizes managed App discovery.
     pub async fn can_discover(
         source_realm: &str,
         target_realm: &str,
@@ -391,18 +390,58 @@ impl ActrAcl {
                 );
                 Ok(acl.access())
             }
-            None => {
-                // Default policy: deny if no rule exists
-                crate::recording::debug!(
-                    "No ACL rule found, denying discovery (default policy): source_realm={}, target_realm={}, from_type={}, to_type={}",
-                    source_realm,
-                    target_realm,
-                    from_type,
-                    to_type
-                );
-                Ok(false)
-            }
+            None => Self::managed_dependency(source_realm, from_type, to_type).await,
         }
+    }
+
+    /// Signed outbound dependencies supply the discovery default for managed Apps.
+    /// An explicit Realm or instance policy still takes precedence.
+    async fn managed_dependency(
+        realm: &str,
+        from_type: &str,
+        to_type: &str,
+    ) -> Result<bool, RealmError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1 FROM realm_profile p
+                JOIN realm r ON r.name = p.realm
+                JOIN asp_application_dispatch d ON d.realm = p.realm AND d.queued = 1
+                JOIN json_each(p.document, '$.packages') caller
+                JOIN json_each(caller.value, '$.dependencies') dependency
+                JOIN json_each(p.document, '$.packages') target ON target.key = dependency.value
+                WHERE p.realm = ?1 AND r.enabled = 1 AND r.status = 'active'
+                    AND json_extract(p.document, '$.realm.status') = 'active'
+                    AND json_extract(caller.value, '$.type') = ?2
+                    AND json_extract(target.value, '$.type') = ?3
+            )",
+        )
+        .bind(realm)
+        .bind(from_type)
+        .bind(to_type)
+        .fetch_one(get_database().get_pool())
+        .await?)
+    }
+
+    /// Reciprocal WebRTC control for an authorized managed dependency.
+    /// Discovery and role negotiation still follow only the outbound edge.
+    pub async fn can_reply_to_managed_dependency(
+        source: &ActrId,
+        from_type: &str,
+        target: &ActrId,
+        to_type: &str,
+    ) -> Result<bool, RealmError> {
+        if source.realm != target.realm
+            || Self::instance_policy(target).await?.is_some()
+            || Self::get_by_types(&target.realm, &source.realm, from_type, to_type)
+                .await?
+                .is_some_and(|acl| !acl.access())
+        {
+            return Ok(false);
+        }
+        Ok(
+            Self::managed_dependency(&source.realm, to_type, from_type).await?
+                && Self::can_discover_actr(&target.realm, to_type, source, from_type).await?,
+        )
     }
 
     /// Store Open Service rules under the issued instance's identity.
@@ -431,13 +470,7 @@ impl ActrAcl {
         if source_realm != target.realm {
             return Ok(false);
         }
-        let instance_acl: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT acl FROM actr_instance_acl WHERE realm = ? AND serial_number = ?",
-        )
-        .bind(&target.realm)
-        .bind(target.serial_number as i64)
-        .fetch_optional(get_database().get_pool())
-        .await?;
+        let instance_acl = Self::instance_policy(target).await?;
         let Some(instance_acl) = instance_acl else {
             return Self::can_discover(source_realm, &target.realm, from_type, to_type).await;
         };
@@ -462,6 +495,16 @@ impl ActrAcl {
                 .await?
                 .is_none_or(|acl| acl.access()),
         )
+    }
+
+    async fn instance_policy(target: &ActrId) -> Result<Option<Vec<u8>>, RealmError> {
+        Ok(sqlx::query_scalar(
+            "SELECT acl FROM actr_instance_acl WHERE realm = ? AND serial_number = ?",
+        )
+        .bind(&target.realm)
+        .bind(target.serial_number as i64)
+        .fetch_optional(get_database().get_pool())
+        .await?)
     }
 }
 

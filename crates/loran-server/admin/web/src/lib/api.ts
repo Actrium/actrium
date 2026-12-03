@@ -206,7 +206,6 @@ export interface AspManagedService {
   pool_online: boolean;
   service_type: string;
   service_digest: string;
-  front_digest: string;
   profile_sequence: number | null;
   detail: string | null;
 }
@@ -221,6 +220,7 @@ export interface AspApplicationRequest {
   name: string;
   template_id: string;
   service_id: string;
+  dependency_services?: Record<string, string>;
   pool_id: string;
   open: boolean;
 }

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap, HashSet},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -14,7 +14,7 @@ use crate::{
         ManagedPool, ManagedService, Poll, PreparePublished, PreparedService, StartPublished, Task,
     },
     publishers::{ConsolePublishers, PublisherSummary, RegisterPublisher, Release},
-    store::{Application, Operation, Pool, Service, Store, now},
+    store::{ApplicationService, Operation, Pool, Service, Store, now},
     tls::{Listener, PeerCertificate, digest, new_client_certificate},
 };
 use anyhow::{Context, Result, ensure};
@@ -293,6 +293,14 @@ async fn reconcile(state: Shared) {
         match state.store.provisioning() {
             Ok(jobs) => {
                 for (service, operation) in jobs {
+                    let bindings = match state.store.dependency_bindings(&service) {
+                        Ok(Some(bindings)) => bindings,
+                        Ok(None) => continue,
+                        Err(error) => {
+                            tracing::warn!(%error, service_id = %service.id, "could not resolve Service dependencies");
+                            continue;
+                        }
+                    };
                     let result = state
                         .loran
                         .provision(
@@ -300,6 +308,7 @@ async fn reconcile(state: Shared) {
                             operation.detail == "open",
                             &state.store,
                             &state.catalog,
+                            bindings,
                         )
                         .await;
                     let saved = match result {
@@ -512,7 +521,6 @@ impl Server {
                         .any(|pool| Some(pool.id) == service.pool_id && pool.online),
                     service_type: service.package.service.actor_type,
                     service_digest: service.package.service.sha256,
-                    front_digest: service.package.front?.sha256,
                     profile_sequence: service
                         .deployment
                         .map(|deployment| deployment.profile_sequence),
@@ -600,37 +608,17 @@ impl Server {
 
     pub fn validate_application_target(
         &self,
-        service_id: Uuid,
-        pool_id: Uuid,
+        input: &crate::protocol::CreatePublishedApplication,
         selection: &actr_protocol::realm_profile::RealmPackageSelection,
     ) -> Result<()> {
-        let (primary, front) = selection.selected().map_err(anyhow::Error::msg)?;
-        ensure!(
-            selection.packages.len() == 2,
-            "templates with additional Service dependencies need a managed Host policy"
-        );
-        ensure!(
-            front.fixed_digest().is_some(),
-            "template must pin a published Front digest"
-        );
-        let prepared = self.state.store.service(service_id)?;
-        ensure!(
-            prepared.state == "available"
-                && primary.fixed_digest() == Some(prepared.package.service.sha256.as_str())
-                && prepared.package.service.actor_type == primary.r#type,
-            "prepared Service does not match the application template"
-        );
-        ensure!(
-            self.state
-                .store
-                .pools()?
-                .iter()
-                .any(|pool| pool.id == pool_id
-                    && pool.online
-                    && pool.enabled
-                    && pool.capacity.profiles.contains(&prepared.package.profile)),
-            "selected resource pool is unavailable for this Service"
-        );
+        application_services(
+            &self.state.store,
+            selection,
+            input.service_id,
+            &input.dependency_services,
+            input.pool_id,
+            input.open,
+        )?;
         Ok(())
     }
 
@@ -697,41 +685,24 @@ async fn accept_dispatch(
             .selection
             .as_ref()
             .context("signed Profile has no package selection")?;
-        let (primary, front) = selection.selected().map_err(anyhow::Error::msg)?;
-        let service_digest = primary
-            .fixed_digest()
-            .context("signed Profile has no Service digest")?;
-        let front_digest = front
-            .fixed_digest()
-            .context("signed Profile has no Front digest")?;
-        let package = state
-            .loran
-            .prepare_package(service_digest, Some(front_digest), &state.catalog)
-            .await?;
-        if selection.packages.len() != 2
-            || package.service.actor_type != primary.r#type
-            || !package
-                .front
-                .as_ref()
-                .is_some_and(|item| item.actor_type == front.r#type)
-            || profile.realm.status != actr_protocol::realm_profile::RealmStatus::Active
-        {
+        if profile.realm.status != actr_protocol::realm_profile::RealmStatus::Active {
             return Err(ApiError(
                 StatusCode::CONFLICT,
-                "The signed Realm Profile does not describe a supported active Application.".into(),
+                "Application Realm is not active".into(),
             ));
         }
-        let app = Application {
-            signed_profile: Some(input.realm_profile.clone()),
-        };
-        state.store.launch_application(
-            &input,
-            app,
-            package,
-            &fingerprint,
-            realm,
-            profile.policy.membership == actr_protocol::realm_profile::MembershipMode::Open,
-        )?
+        let open = profile.policy.membership == actr_protocol::realm_profile::MembershipMode::Open;
+        let services = application_services(
+            &state.store,
+            selection,
+            input.service_id,
+            &input.dependency_services,
+            input.pool_id,
+            open,
+        )?;
+        state
+            .store
+            .launch_application(&input, services, &fingerprint, realm, open)?
     };
     Ok((
         StatusCode::ACCEPTED,
@@ -740,6 +711,94 @@ async fn accept_dispatch(
             service_id: operation.service_id,
         }),
     ))
+}
+
+fn application_services(
+    store: &Store,
+    selection: &actr_protocol::realm_profile::RealmPackageSelection,
+    primary: Uuid,
+    dependencies: &BTreeMap<String, Uuid>,
+    pool_id: Uuid,
+    open: bool,
+) -> Result<Vec<ApplicationService>> {
+    anyhow::ensure!(
+        open || dependencies.is_empty(),
+        "applications with multiple managed Services require an Open Realm"
+    );
+    let mut ids = dependencies.clone();
+    anyhow::ensure!(
+        ids.insert(selection.primary_package.clone(), primary)
+            .is_none()
+            && !ids.contains_key(&selection.front_package)
+            && ids.len() + 1 == selection.packages.len(),
+        "select one prepared Service for each Service package in the template"
+    );
+    let pool = store
+        .pools()?
+        .into_iter()
+        .find(|pool| pool.id == pool_id && pool.online && pool.enabled)
+        .context("selected resource pool is unavailable")?;
+    let mut types = HashSet::new();
+    let mut used_ids = HashSet::new();
+    let mut resolved = HashSet::new();
+    let mut services = Vec::with_capacity(ids.len());
+    while resolved.len() < ids.len() {
+        let prior = resolved.len();
+        for (name, id) in &ids {
+            if resolved.contains(name) {
+                continue;
+            }
+            let package = selection
+                .packages
+                .get(name)
+                .context("unknown Service reference")?;
+            anyhow::ensure!(
+                package
+                    .dependencies
+                    .values()
+                    .all(|name| ids.contains_key(name)),
+                "managed Services must depend on other managed Services"
+            );
+            if !package
+                .dependencies
+                .values()
+                .all(|name| resolved.contains(name))
+            {
+                continue;
+            }
+            let prepared = store.service(*id)?;
+            anyhow::ensure!(
+                used_ids.insert(*id) && types.insert(package.r#type.clone()),
+                "managed Services require distinct prepared instances and Actr types"
+            );
+            anyhow::ensure!(
+                prepared.state == "available"
+                    && package.fixed_digest() == Some(prepared.package.service.sha256.as_str())
+                    && package.r#type == prepared.package.service.actor_type
+                    && pool.capacity.profiles.contains(&prepared.package.profile),
+                "prepared Service does not match the application template or resource pool"
+            );
+            anyhow::ensure!(
+                package.dependencies.is_empty() || prepared.package.profile == "actr.component/1",
+                "managed dependency egress requires a WASM component Service"
+            );
+            services.push(ApplicationService {
+                id: *id,
+                artifact: prepared.package.service,
+                dependencies: package
+                    .dependencies
+                    .iter()
+                    .map(|(alias, reference)| (alias.clone(), ids[reference]))
+                    .collect(),
+            });
+            resolved.insert(name.clone());
+        }
+        anyhow::ensure!(
+            resolved.len() > prior,
+            "managed Service dependencies contain a cycle"
+        );
+    }
+    Ok(services)
 }
 
 fn prepared_service(service: &Service) -> PreparedService {

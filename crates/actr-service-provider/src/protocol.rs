@@ -81,6 +81,8 @@ pub struct CreatePublishedApplication {
     pub name: String,
     pub template_id: String,
     pub service_id: Uuid,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dependency_services: BTreeMap<String, Uuid>,
     pub pool_id: Uuid,
     pub open: bool,
 }
@@ -89,6 +91,8 @@ pub struct CreatePublishedApplication {
 pub struct DispatchApplication {
     pub operation_id: Uuid,
     pub service_id: Uuid,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dependency_services: BTreeMap<String, Uuid>,
     pub pool_id: Uuid,
     pub realm_profile: String,
 }
@@ -135,7 +139,6 @@ pub struct ManagedService {
     pub pool_online: bool,
     pub service_type: String,
     pub service_digest: String,
-    pub front_digest: String,
     pub profile_sequence: Option<u64>,
     pub detail: Option<String>,
 }
@@ -178,7 +181,8 @@ pub struct Deployment {
     pub signaling: String,
     pub ice_urls: Vec<String>,
     pub service_href: String,
-    pub front_href: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dependencies: BTreeMap<String, actr_protocol::managed_egress::ManagedActrBinding>,
     pub open_join: bool,
     pub profile_sequence: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

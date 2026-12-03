@@ -163,7 +163,7 @@ pub(super) async fn create_application(
         }
         None => {
             let template = super::application_templates::find(db, &input.template_id).await?;
-            asp.validate_application_target(input.service_id, input.pool_id, &template.selection)
+            asp.validate_application_target(&input, &template.selection)
                 .map_err(|cause| error(StatusCode::CONFLICT, cause.to_string()))?;
             if state
                 .service
@@ -242,6 +242,7 @@ pub(super) async fn create_application(
             let dispatch = DispatchApplication {
                 operation_id: input.request_id,
                 service_id: input.service_id,
+                dependency_services: input.dependency_services,
                 pool_id: input.pool_id,
                 realm_profile: profile,
             };

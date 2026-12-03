@@ -51,6 +51,10 @@ pub struct RunCommand {
     #[arg(long, value_name = "FILE", conflicts_with_all = ["web", "detach"])]
     pub managed_ready_file: Option<PathBuf>,
 
+    /// Load operator-provided egress bindings for the managed Service.
+    #[arg(long, requires = "managed_ready_file")]
+    pub managed_egress_file: Option<PathBuf>,
+
     /// Internal flag used when the detached child re-executes this command.
     #[arg(long = "internal-detached-child", hide = true)]
     pub internal_detached_child: bool,
@@ -428,7 +432,29 @@ impl RunCommand {
         // Honour `[hyper].storage_root` from the runtime config (already resolved
         // to an absolute path by the parser); otherwise HyperConfig defaults to
         // `<hyper_dir>/storage`.
+        let egress = self
+            .managed_egress_file
+            .as_ref()
+            .map(|path| {
+                let bytes = std::fs::read(path)?;
+                serde_json::from_slice::<actr_protocol::managed_egress::ManagedActrEgress>(&bytes)
+                    .map_err(std::io::Error::other)
+            })
+            .transpose()
+            .map_err(|error| {
+                ActrCliError::command_error(format!("Invalid managed egress grants: {error}"))
+            })?;
+        #[cfg(not(feature = "wasm-engine"))]
+        if egress.is_some() {
+            return Err(ActrCliError::command_error(
+                "Managed Actr egress requires the WASM engine",
+            ));
+        }
         let configure_hyper = |mut cfg: HyperConfig| {
+            #[cfg(feature = "wasm-engine")]
+            if let Some(policy) = egress {
+                cfg.egress_policy = Some(Arc::new(policy));
+            }
             if let Some(root) = &config.storage_root {
                 cfg = cfg.with_storage_root(root);
             }

@@ -177,13 +177,12 @@ impl Loran {
         open: bool,
         store: &Store,
         catalog: &Catalog,
+        dependencies: std::collections::BTreeMap<
+            String,
+            actr_protocol::managed_egress::ManagedActrBinding,
+        >,
     ) -> Result<(Deployment, Option<RealmClientKeyFile>)> {
         let realm = service.realm.as_deref().context("missing intended Realm")?;
-        let front_artifact = service
-            .package
-            .front
-            .as_ref()
-            .context("Realm creation requires a matching Front")?;
         let token = self.token().await?;
         let membership = if open {
             MembershipMode::Open
@@ -197,6 +196,11 @@ impl Loran {
         let (profile, signed_profile) = if let Some(document) = signed {
             (self.verify_profile(document, realm)?, document.clone())
         } else {
+            let front_artifact = service
+                .package
+                .front
+                .as_ref()
+                .context("standalone Realm creation requires a matching Front")?;
             let service_package = self.package(&service.package.service)?;
             let mut front = self.package(front_artifact)?;
             front["dependencies"] = json!({"service":"echo"});
@@ -233,32 +237,25 @@ impl Loran {
             .selection
             .as_ref()
             .context("Realm Profile has no package selection")?;
-        let (primary, selected_front) = selection.selected().map_err(anyhow::Error::msg)?;
+        let package = selection
+            .packages
+            .iter()
+            .filter(|(reference, _)| **reference != selection.front_package)
+            .map(|(_, package)| package)
+            .find(|package| {
+                package.fixed_digest() == Some(service.package.service.sha256.as_str())
+                    && package.r#type == service.package.service.actor_type
+            })
+            .context("Realm does not select the deployed Service package")?;
         if signed.is_none() {
             ensure!(
-                primary.href
+                package.href
                     == self.package(&service.package.service)?["href"]
                         .as_str()
-                        .context("missing Service URL")?
-                    && selected_front.href
-                        == self.package(front_artifact)?["href"]
-                            .as_str()
-                            .context("missing Front URL")?,
+                        .context("missing Service URL")?,
                 "Realm selected a different package origin"
             );
         }
-        let service_href = &primary.href;
-        let front_href = &selected_front.href;
-        ensure!(
-            primary.fixed_digest() == Some(service.package.service.sha256.as_str())
-                && primary.r#type == service.package.service.actor_type,
-            "Realm selected a different Service package"
-        );
-        ensure!(
-            selected_front.fixed_digest() == Some(front_artifact.sha256.as_str())
-                && selected_front.r#type == front_artifact.actor_type,
-            "Realm selected a different Front package"
-        );
         let realm_client = if open {
             None
         } else {
@@ -301,7 +298,7 @@ impl Loran {
                 .bearer_auth(&token)
                 .json(&json!({
                     "profile_sequence": profile.sequence,
-                    "actor_type": primary.r#type, "package_digest": primary.sha256,
+                    "actor_type": package.r#type, "package_digest": package.sha256,
                     "manifest_digest": STANDARD.encode(manifest_digest),
                     "public_key": STANDARD.encode(key.verifying_key().to_bytes()),
                 }))
@@ -333,8 +330,8 @@ impl Loran {
                     .into_iter()
                     .flat_map(|endpoint| endpoint.urls)
                     .collect(),
-                service_href: service_href.into(),
-                front_href: front_href.into(),
+                service_href: package.href.clone(),
+                dependencies,
                 open_join: open,
                 profile_sequence: profile.sequence,
                 realm_profile: Some(signed_profile),

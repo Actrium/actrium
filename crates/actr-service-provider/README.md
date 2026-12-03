@@ -125,21 +125,27 @@ Service's details before reserving a resource pool for initialization.
 
 ## Deploy and verify
 
-Loran Admin can deploy a signed Service and Front from its Published Packages
-catalog using the embedded ASP state and the existing Loran Admin session.
+In Loran Admin, open **Services → ASP** and click **Prepare Service** for
+each Service in the application template. Preparation verifies and caches
+the selected Service release. In **Applications**, choose **Create with
+prepared Service**, select the template, match each Service package to a
+prepared release, and choose an online pool. Applications with multiple
+managed Services require an Open Realm.
 
-In Loran Admin, open **Services → ASP**, select a published Service, and
-click **Prepare Service** to verify and cache its release. In **Applications**,
-choose **Create with prepared Service**. Select a template with one Service
-and one Front, select the prepared release matching the template's primary
-package digest, and choose an online pool. ASP verifies the Front against the
-prepared Service. Loran creates the Realm from the selected template and
-persists its signed Realm Profile before dispatching the Application to ASP
-over HTTPS with a stable operation ID. ASP verifies the Profile and pins the
-release digests before enqueuing the deployment. The Agent receives the signed
-Profile through its mTLS poll response and reads the Realm, Issuer, and
-signaling endpoint from it. Invite-only Service credentials travel in a
-separate field.
+Loran creates the Realm and persists its signed Realm Profile before sending
+the deployment to ASP over HTTPS with a stable operation ID. ASP verifies
+the Profile and reserves the selected Services together. It starts each
+Service after its declared dependencies report their Actr IDs. The Agent
+receives the signed Profile through its mTLS poll response and reads the
+Realm, Issuer, and signaling endpoint from it. Invite-only Service
+credentials travel in a separate field.
+
+The Agent starts the selected Service package. Actrium loads the Front
+identified by the Profile. Managed WASM Services use their signed egress
+contracts and the deployed dependency Actr IDs to authorize outbound calls
+within the Realm. Loran uses the signed outbound dependencies for discovery
+and WebRTC signaling, subject to explicit Realm policies. Managed dependency
+grants cover Actr calls. They do not grant external HTTPS terminals.
 
 Once the Service is running and its deployment matches the current Realm
 Profile, use **Open in Actrium** on the application page. For an invite-only
