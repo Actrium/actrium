@@ -121,6 +121,8 @@ RNW 0.79.5 Fabric/Hermes 原生探针已嵌入 WinForms。两轮测试把 RNW UI
 
 签名 Guest 探针已验证 X1、X2 共用同一 Helper，Y1 使用另一个 Helper。结束 X 组后，保留原 Tab ID 并增加代次，X1 在新 Helper 中再次渲染，Y1 仍在运行。WinForms 在 Helper 退出后尝试一次自动重建。Windows 会话恢复保留原有网页快照及版本，ACTR 的顺序和干净地址保存在本机补充记录里，恢复时重新验包或重新解析 Realm。已验证混合顺序和邀请码不落盘。原生 UI 线程假死限制仍由批次 5 的探针记录。
 
+WinForms 重建父 HWND 后，探针已验证 Y1 在原 Helper 中重新挂接到新父窗口。已挂接的本地 ACTR Tab 发生 Helper 故障时，从原来验过的摘要缓存重建，并用原摘要约束此次重新验包。
+
 - [ ] 复用 `Tab.bundleFingerprint` 的脚本内容哈希和同组分配规则。同组共用 Helper、每 Tab 独立 Guest 和视图，处理并发打开、单页退出、最后一页关闭与空闲回收。向实机验收提供 Tab 与 Helper PID 的对应关系。
 - [ ] 区分进程退出、IPC 失联、Helper UI 假死和单 Guest 假死。用主进程保存的启动描述重建受影响 Tab，在回调、挂接、重开和回复时核对 Tab 与代次。升级快照与最近关闭记录，兼容旧网页记录，恢复时重走所需的信任与会话检查。
 - [ ] 对照 macOS Publisher 存储身份和 `GuestLocalStorage` 完成持久化。按签名应用身份保留版本更新的数据连续性，写清跨 Realm、跨账号和隐私窗口的共享边界。Service 会话、授权和未完成操作按 Tab 管理。 [macOS 进程池](../../../macos/Actrium/MultiProcess/RendererProcessPool.swift#L274) · [存储准备](../../../macos/Actrium/MultiProcess/RendererLocalStorage.swift) · [存储激活测试](../../../macos/ActriumTests/RealmStorageActivationTests.swift)
@@ -128,6 +130,8 @@ RNW 0.79.5 Fabric/Hermes 原生探针已嵌入 WinForms。两轮测试把 RNW UI
 **验收要点**为 X1 和 X2 同 PID、Y1 独立 PID；同一个 Front 在不同 Realm 的请求分别到各自 Service。结束 X 组 Helper 后 Y1 继续使用，X 组可挂回原 Tab；重建后旧回调无效，数据按约定隔离或共享。
 
 ### 批次 7 · 本地打包脚本
+
+`windows/packaging/package-rnw.ps1` 已产出本地便携目录，包含 WinForms、自包含 .NET、两套 ACTR DLL、RNW Helper 和离线 Host bundle。从目录直接启动 `Actrium.exe` 已验证签名 Guest 首屏，也验证了正常退出后重开能恢复该 ACTR 标签页。打包与手工验收见 [Windows RNW 构建说明](../../../windows/rnw/README.md)。DeepSeek Chat 在 Windows 的完整界面仍依赖尚未接齐的 Supramark、SVG、原生菜单、文件选择及语音能力。
 
 - [ ] 在 `windows/packaging/` 提供一个 PowerShell 脚本，输出供本地验收的可运行目录。脚本把 WinForms 主程序、RNW Helper、离线 Host bundle 及所选运行方式需要的原生 DLL 和运行依赖放到约定位置，并输出产物和启动方式。
 - [ ] 检查产物齐全并可直接启动，打包说明给出脚本参数及运行前置条件。验收用真实 `.actr` 包及操作步骤随交付说明提供。

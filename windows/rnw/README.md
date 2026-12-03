@@ -23,3 +23,25 @@ The existing HWND responsiveness probe documents the input queue limitation
 when the Helper's UI thread is suspended. A signed Keel V1 fixture has
 rendered a first frame through the WinForms startup file route.
 [Child-window test](../tests/rnw/hwnd/README.md)
+
+## Portable Windows build
+
+Run `windows/packaging/package-rnw.ps1` from an x64 developer PowerShell
+with Rust, protoc, .NET 8, Node.js and CMake. Supply the patched C#
+generators described in the [FFI probe instructions](../tests/ffi/README.md).
+
+```powershell
+$packageOptions = @{
+    CoreBindgen = 'target/windows-bindgen/core/bin/uniffi-bindgen-cs.exe'
+    RuntimeBindgen = 'target/windows-bindgen/runtime/bin/uniffi-bindgen-cs.exe'
+    OutputDirectory = 'target/actrium-portable'
+}
+& windows/packaging/package-rnw.ps1 @packageOptions
+```
+
+Run `Actrium.exe` from the output directory. It includes the .NET desktop
+runtime and the local RNW dependencies. Web pages require the system
+WebView2 Runtime. The folder includes no signing keys or preset Realm
+credentials. For manual acceptance, add a trusted public key and open a
+signed Guest package. Use its input field to test Chinese IME. Verify
+history and bookmarks from the WinForms menu.

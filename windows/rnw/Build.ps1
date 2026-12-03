@@ -22,7 +22,11 @@ function Invoke-Checked([string] $command, [string[]] $arguments) {
 Push-Location -LiteralPath $work
 try {
     if (-not (Test-Path 'node_modules/react-native-windows')) {
-        Invoke-Checked npm @('install', '--ignore-scripts', '--no-audit', '--no-fund', '--save-exact',
+        if (-not (Test-Path 'package.json')) {
+            @{ name = 'actrium-rnw-helper'; private = $true; version = '1.0.0' } |
+                ConvertTo-Json | Set-Content -LiteralPath 'package.json'
+        }
+        Invoke-Checked npm @('--prefix', $work, 'install', '--ignore-scripts', '--no-audit', '--no-fund', '--save-exact',
             'react@19.0.0', 'react-native@0.79.6', 'react-native-windows@0.79.5',
             '@react-native/metro-config@0.79.6', '@react-native/babel-preset@0.79.6',
             '@babel/core', '@react-native-community/cli@15.1.3')
