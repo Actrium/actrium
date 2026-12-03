@@ -43,6 +43,8 @@ jobs:
         run: |
           RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --target x86_64-unknown-linux-gnu -p actr-framework --features oci-guest --example oci_echo
           python3 tests/e2e/actr/oci/make-layout.py target/x86_64-unknown-linux-gnu/debug/examples/oci_echo "$RUNNER_TEMP/actr-oci-layout"
+      - name: Verify OCI Host HTTPS stream lifecycle
+        run: cargo test --locked -p actr-hyper --features oci-engine,test-utils --lib oci::permissions::https_stream
       - name: Build the native OCI integration test
         run: |
           set -o pipefail

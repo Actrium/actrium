@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use actr_config::{OciActrGrant, OciRuntimeConfig, lock::LockFile};
+use actr_config::{OciActrGrant, OciHttpsGrant, OciRuntimeConfig, lock::LockFile};
 use actr_framework::Dest;
-use actr_pack::egress::{ActrPermission, PackagePrivacyContract};
+use actr_pack::egress::{ActrPermission, HttpsPermission, PackagePrivacyContract};
 use actr_protocol::oci::{HostOperation, HostRequest};
 use actr_protocol::{ActrError, ActrId, ActrResult, ActrType, PayloadType};
 use bytes::Bytes;
@@ -22,9 +22,30 @@ use crate::request_scope::RequestScope;
 use crate::transport::RpcDeadline;
 use crate::workload::InvocationContext;
 
+mod https_stream;
+use https_stream::STREAM_LIFETIME;
+pub(super) use https_stream::{HttpsStreams, StreamAccess};
+
 const BODY_LIMIT: usize = 64 * 1024;
+const STREAM_BODY_LIMIT: usize = 3 * 1024 * 1024;
 const RESPONSE_LIMIT: usize = 256 * 1024;
 const EGRESS_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(super) fn host_request_body_limit(operation: HostOperation) -> usize {
+    match operation {
+        HostOperation::HttpsStreamOpen => STREAM_BODY_LIMIT,
+        _ => BODY_LIMIT,
+    }
+}
+
+pub(super) fn read_https_stream(
+    https_streams: &HttpsStreams,
+    invocation: &InvocationContext,
+    request: &HostRequest,
+) -> ActrResult<(Vec<u8>, Arc<StreamAccess>)> {
+    let (batch, access) = https_streams.read(invocation, &request.stream_id, request.cursor)?;
+    Ok((batch.encode_to_vec(), access))
+}
 
 pub(super) struct Permissions {
     deployment: Arc<OciRuntimeConfig>,
@@ -41,6 +62,39 @@ struct ScopedDependency {
 }
 
 impl Permissions {
+    pub(super) fn validate_required_https(
+        deployment: &OciRuntimeConfig,
+        contract: &PackagePrivacyContract,
+        has_custom_policy: bool,
+    ) -> anyhow::Result<()> {
+        use anyhow::Context as _;
+
+        for (alias, rule) in &contract.egress.https {
+            if !rule.required {
+                continue;
+            }
+            let grant = if rule.streaming {
+                stream_headers(deployment, alias, rule).map(|_| ())
+            } else if !has_custom_policy {
+                matching_https_grant(
+                    deployment,
+                    alias,
+                    &rule.url,
+                    &rule.method,
+                    &rule.data_classes,
+                    false,
+                )
+                .map(|_| ())
+            } else {
+                continue;
+            };
+            grant.with_context(|| {
+                format!("invalid deployment grant for required HTTPS terminal {alias}")
+            })?;
+        }
+        Ok(())
+    }
+
     pub fn new(
         deployment: Arc<OciRuntimeConfig>,
         custom: Option<Arc<dyn EgressPolicy>>,
@@ -85,25 +139,39 @@ impl Permissions {
         context: RuntimeContext,
         invocation: InvocationContext,
         scope: Arc<RequestScope>,
+        https_streams: &HttpsStreams,
     ) -> ActrResult<Vec<u8>> {
         if !scope.is_active() {
             return Err(ActrError::TimedOut);
         }
-        if request.payload.len() > BODY_LIMIT {
+        let operation = request.operation();
+        if request.payload.len() > host_request_body_limit(operation) {
             return Err(denied("OCI request exceeds the egress payload limit"));
         }
-        let operation = request.operation();
-        if operation == HostOperation::Https {
-            return self
-                .https
-                .https_request(
-                    &invocation,
-                    &request.alias,
-                    request.payload,
-                    Some(&scope),
-                    Arc::new(OnceLock::new()),
-                )
-                .await;
+        match operation {
+            HostOperation::Https => {
+                return self
+                    .https
+                    .https_request(
+                        &invocation,
+                        &request.alias,
+                        request.payload,
+                        Some(&scope),
+                        Arc::new(OnceLock::new()),
+                    )
+                    .await;
+            }
+            HostOperation::HttpsStreamOpen => {
+                let rule = self.https.streaming_rule(&request.alias)?;
+                let headers = stream_headers(&self.deployment, &request.alias, rule)?;
+                let permit = self
+                    .https
+                    .authorize_https(&invocation, &request.alias, rule, true)?;
+                return https_streams
+                    .open(&invocation, rule.clone(), headers, permit, request.payload)
+                    .map(String::into_bytes);
+            }
+            _ => {}
         }
 
         let (dependency, permit) = self.bind(&request, &invocation, operation)?;
@@ -266,25 +334,37 @@ impl EgressPolicy for FilePolicy {
         if self.0.package_sha256 != request.source_package_sha256 {
             return Err(denied("OCI egress grant does not match the source package"));
         }
-        let target = match request.operation {
-            EgressOperation::Https { url, method, .. } => {
-                if !self.0.https.iter().any(|grant| {
-                    grant.alias == request.alias
-                        && grant.url == url
-                        && grant.method == method
-                        && request
-                            .data_classes
-                            .iter()
-                            .all(|class| grant.data_classes.contains(class))
-                }) {
-                    return Err(denied("HTTPS terminal is outside the OCI deployment grant"));
-                }
-                None
+        let (target, duration) = match request.operation {
+            EgressOperation::Https {
+                url,
+                method,
+                streaming,
+                ..
+            } => {
+                matching_https_grant(
+                    &self.0,
+                    request.alias,
+                    url,
+                    method,
+                    request.data_classes,
+                    streaming,
+                )?;
+                (
+                    None,
+                    if streaming {
+                        STREAM_LIFETIME
+                    } else {
+                        EGRESS_TIMEOUT
+                    },
+                )
             }
-            EgressOperation::Actr { .. } => Some(matching_actr_grant(&self.0, request, None)?.1),
+            EgressOperation::Actr { .. } => (
+                Some(matching_actr_grant(&self.0, request, None)?.1),
+                EGRESS_TIMEOUT,
+            ),
         };
         Ok(EgressPermit {
-            expires_at: Instant::now() + EGRESS_TIMEOUT,
+            expires_at: Instant::now() + duration,
             revocation: CancellationToken::new(),
             target,
         })
@@ -299,6 +379,50 @@ impl EgressPolicy for FilePolicy {
     ) -> ActrResult<()> {
         Ok(())
     }
+}
+
+fn stream_headers(
+    deployment: &OciRuntimeConfig,
+    alias: &str,
+    rule: &HttpsPermission,
+) -> ActrResult<reqwest::header::HeaderMap> {
+    let grant = matching_https_grant(
+        deployment,
+        alias,
+        &rule.url,
+        &rule.method,
+        &rule.data_classes,
+        true,
+    )?;
+    https_stream::headers(rule, grant)
+}
+
+fn matching_https_grant<'a>(
+    deployment: &'a OciRuntimeConfig,
+    alias: &str,
+    url: &str,
+    method: &str,
+    data_classes: &[String],
+    streaming: bool,
+) -> ActrResult<&'a OciHttpsGrant> {
+    let mut grants = deployment.https.iter().filter(|grant| {
+        grant.alias == alias
+            && grant.url == url
+            && grant.method == method
+            && (!streaming || grant.allow_stream)
+            && data_classes
+                .iter()
+                .all(|class| grant.data_classes.contains(class))
+    });
+    let grant = grants
+        .next()
+        .ok_or_else(|| denied("HTTPS terminal is outside the OCI deployment grant"))?;
+    if streaming && grants.next().is_some() {
+        return Err(denied(
+            "HTTPS stream matches more than one deployment grant",
+        ));
+    }
+    Ok(grant)
 }
 
 fn matching_actr_grant<'a>(
@@ -348,9 +472,8 @@ mod tests {
     use actr_config::lock::LockedDependency;
     use actr_pack::egress::EgressPermissions;
 
-    #[test]
-    fn tell_requires_the_grant_for_the_requested_route_and_target() {
-        let mut settings: OciRuntimeConfig = toml::from_str(
+    fn settings() -> OciRuntimeConfig {
+        toml::from_str(
             r#"
 syd-oci = "/unused"
 umoci = "/unused"
@@ -363,7 +486,51 @@ cgroup-parent = "/unused"
 package-sha256 = "source-digest"
 "#,
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn required_sse_terminal_uses_the_same_deployment_grant_as_open() {
+        let mut settings = settings();
+        let rule = HttpsPermission {
+            url: "https://example.org/events".into(),
+            method: "POST".into(),
+            required: true,
+            data_classes: vec!["public".into()],
+            streaming: true,
+            bearer: true,
+        };
+        let mut contract = PackagePrivacyContract {
+            sha256: "privacy-digest".into(),
+            dependency_digests: BTreeMap::new(),
+            egress: EgressPermissions {
+                https: BTreeMap::from([("events".into(), rule.clone())]),
+                ..Default::default()
+            },
+        };
+        settings.https.push(OciHttpsGrant {
+            alias: "events".into(),
+            url: rule.url.clone(),
+            method: rule.method.clone(),
+            data_classes: rule.data_classes.clone(),
+            allow_stream: false,
+            bearer_token_env: None,
+        });
+
+        assert!(Permissions::validate_required_https(&settings, &contract, false).is_err());
+        settings.https[0].allow_stream = true;
+        assert!(Permissions::validate_required_https(&settings, &contract, false).is_err());
+        assert!(Permissions::validate_required_https(&settings, &contract, true).is_err());
+
+        contract.egress.https.get_mut("events").unwrap().bearer = false;
+        assert!(Permissions::validate_required_https(&settings, &contract, false).is_ok());
+        settings.https.push(settings.https[0].clone());
+        assert!(Permissions::validate_required_https(&settings, &contract, false).is_err());
+    }
+
+    #[test]
+    fn tell_requires_the_grant_for_the_requested_route_and_target() {
+        let mut settings = settings();
         let peer = ActrId {
             realm: "test@example.com".into(),
             serial_number: 2,

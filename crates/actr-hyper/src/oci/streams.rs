@@ -17,8 +17,25 @@ use crate::context::RuntimeContext;
 use crate::inbound::DataChunkRegistry;
 use crate::request_scope::RequestScope;
 
-pub(super) type Outbound = (wire::Frame, oneshot::Sender<()>);
+use super::permissions::StreamAccess;
+
 const CALLBACK_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(super) struct Outbound {
+    pub(super) frame: wire::Frame,
+    pub(super) complete: oneshot::Sender<()>,
+    pub(super) stream_access: Option<Arc<StreamAccess>>,
+}
+
+impl Outbound {
+    pub(super) fn check_stream_access(&mut self) {
+        if let Some(access) = &self.stream_access
+            && let Err(error) = access.check()
+        {
+            self.frame.body = Some(wire::Body::HostResult(Err::<Vec<u8>, _>(error).into()));
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Writer {
@@ -28,9 +45,21 @@ pub(super) struct Writer {
 
 impl Writer {
     pub(super) fn enqueue(&self, frame: wire::Frame) -> ActrResult<oneshot::Receiver<()>> {
+        self.enqueue_checked(frame, None)
+    }
+
+    pub(super) fn enqueue_checked(
+        &self,
+        frame: wire::Frame,
+        stream_access: Option<Arc<StreamAccess>>,
+    ) -> ActrResult<oneshot::Receiver<()>> {
         let (complete, receipt) = oneshot::channel();
         self.queue
-            .try_send((frame, complete))
+            .try_send(Outbound {
+                frame,
+                complete,
+                stream_access,
+            })
             .map_err(|_| disconnected())?;
         Ok(receipt)
     }
@@ -274,7 +303,12 @@ impl Streams {
                 drained.await;
                 let frame = writer.frame(id, wire::Body::StreamClosed(closed));
                 let (written, receipt) = oneshot::channel();
-                if writer.queue.send((frame, written)).await.is_ok() {
+                let outbound = Outbound {
+                    frame,
+                    complete: written,
+                    stream_access: None,
+                };
+                if writer.queue.send(outbound).await.is_ok() {
                     let _ = receipt.await;
                 }
             };
@@ -458,14 +492,22 @@ mod tests {
                 .await;
         }
 
-        let (first, written) = frames.recv().await.unwrap();
+        let Outbound {
+            frame: first,
+            complete: written,
+            ..
+        } = frames.recv().await.unwrap();
         written.send(()).unwrap();
         streams
             .retire(&mut streams.state.lock().unwrap(), "reply")
             .unwrap();
         streams.complete(first.sequence, Ok(Vec::new()).into());
 
-        let (second, written) = frames.recv().await.unwrap();
+        let Outbound {
+            frame: second,
+            complete: written,
+            ..
+        } = frames.recv().await.unwrap();
         let Some(wire::Body::StreamDelivery(delivery)) = second.body else {
             panic!("stream closed before its second delivery");
         };
@@ -473,7 +515,11 @@ mod tests {
         written.send(()).unwrap();
         streams.complete(second.sequence, Ok(Vec::new()).into());
 
-        let (closed, written) = frames.recv().await.unwrap();
+        let Outbound {
+            frame: closed,
+            complete: written,
+            ..
+        } = frames.recv().await.unwrap();
         let Some(wire::Body::StreamClosed(closed)) = closed.body else {
             panic!("missing stream close notification");
         };
@@ -500,7 +546,11 @@ mod tests {
             ..Default::default()
         };
         let (result, ()) = tokio::join!(streams.deliver(1, chunk, peer), async {
-            let (frame, written) = frames.recv().await.unwrap();
+            let Outbound {
+                frame,
+                complete: written,
+                ..
+            } = frames.recv().await.unwrap();
             assert!(matches!(frame.body, Some(wire::Body::StreamDelivery(_))));
             written.send(()).unwrap();
         });

@@ -11,7 +11,7 @@ use futures_util::future::BoxFuture;
 use prost::Message;
 use tokio::sync::oneshot;
 
-use crate::{Context, Dest, MaybeSendBoxFuture, MaybeSendSync, MediaSample};
+use crate::{Context, Dest, HttpsStreamBatch, MaybeSendBoxFuture, MaybeSendSync, MediaSample};
 
 use super::{Port, Reply, disconnected};
 
@@ -198,6 +198,52 @@ impl Context for GuestContext {
             },
         )
         .await
+    }
+
+    async fn https_stream_open(&self, alias: &str, body: Bytes) -> ActrResult<String> {
+        let handle = self
+            .request(
+                HostOperation::HttpsStreamOpen,
+                HostRequest {
+                    alias: alias.into(),
+                    payload: body.to_vec(),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        String::from_utf8(handle.to_vec())
+            .map_err(|error| ActrError::DecodeFailure(error.to_string()))
+    }
+
+    async fn https_stream_read(&self, handle: &str, cursor: u64) -> ActrResult<HttpsStreamBatch> {
+        let batch = self
+            .request(
+                HostOperation::HttpsStreamRead,
+                HostRequest {
+                    stream_id: handle.into(),
+                    cursor,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let batch = wire::HttpsStreamBatch::decode(batch).map_err(decode_error)?;
+        Ok(HttpsStreamBatch {
+            data: batch.data,
+            next_cursor: batch.next_cursor,
+            finished: batch.finished,
+        })
+    }
+
+    async fn https_stream_close(&self, handle: &str) -> ActrResult<()> {
+        self.request(
+            HostOperation::HttpsStreamClose,
+            HostRequest {
+                stream_id: handle.into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+        Ok(())
     }
 
     async fn call<R: RpcRequest>(

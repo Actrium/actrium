@@ -94,6 +94,12 @@ mod guest {
                     Ok(Bytes::new())
                 }
                 "echo.Echo.Fetch" => context.https_request("health", Bytes::new()).await,
+                "echo.Echo.OpenEventStream" => {
+                    let body = Bytes::from(vec![b' '; 3 * 1024 * 1024]);
+                    let handle = context.https_stream_open("events", body).await?;
+                    context.https_stream_close(&handle).await?;
+                    Ok(Bytes::new())
+                }
                 "echo.Echo.StreamListen" => {
                     let snapshot = Arc::clone(&workload.stream_snapshot);
                     context
