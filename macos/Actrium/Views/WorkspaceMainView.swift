@@ -189,7 +189,9 @@ struct WorkspaceMainView: View {
 
             ZStack(alignment: .topTrailing) {
                 // Safari Style: Deep Grey Content Regional Background (not extended to toolbar)
-                AppColors.workspaceBackgroundColor
+                // Overview canvas: a touch lighter than the chrome plate so the
+                // white cards and search capsule read raised above it.
+                AppColors.overviewPageBackgroundColor
 
                 // Actrium View - Include All Tab Card
                 // ViewBridge Always. Actrium Inside, smooth animation through snapshots
@@ -471,8 +473,14 @@ struct WorkspaceMainView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(Color(nsColor: NSColor.controlBackgroundColor).opacity(0.9))
-                    .cornerRadius(8)
+                    .background(AppColors.overviewSearchCapsuleBackgroundColor)
+                    .clipShape(Capsule())
+                    .overlay {
+                        Capsule()
+                            .strokeBorder(Color.blue.opacity(0.75), lineWidth: 3)
+                            .opacity(isSearchTabsFocused ? 1 : 0)
+                            .animation(.easeOut(duration: 0.12), value: isSearchTabsFocused)
+                    }
                     .padding(.top, 10)
                     .padding(.trailing, 10)
                 }
@@ -527,15 +535,6 @@ struct WorkspaceMainView: View {
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                // Toolbar Bottom segment line (top layer, crossbar)
-                VStack {
-                    Rectangle()
-                        .fill(Color(nsColor: NSColor.separatorColor))
-                        .frame(height: 1)
-                    Spacer()
-                }
-                .allowsHitTesting(false)
             }
             .toolbar {
                 // Use original NSToolbar Hide SwiftUI toolbar Contents
@@ -1603,8 +1602,8 @@ struct WorkspaceMainView: View {
                 width: plusImage.size.width,
                 height: plusImage.size.height
             )
-            // Set White 0.5 Transparency
-            NSColor.secondaryLabelColor.set()
+            // #242424, matching the live NewTabPanel plus on the white plate
+            AppColors.overviewAddTabIcon.set()
             plusImage.draw(in: plusRect, from: .zero, operation: .sourceOver, fraction: 1)
         }
 
@@ -2735,7 +2734,7 @@ private struct NewTabPanel: View {
 
             Image(systemName: "plus")
                 .font(.system(size: 48))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(AppColors.overviewAddTabIconColor)
         }
         .frame(width: cardWidth, height: cardHeight)
         .cornerRadius(CardStyle.cornerRadius)

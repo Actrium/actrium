@@ -12,11 +12,47 @@ enum AppColors {
         NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     }
 
-    static var contentBackground: NSColor { .windowBackgroundColor }
+    // Toolbar chrome plate. Light keeps the standard window background; dark
+    // uses the #242424 plate the overview canvas shares, per design decision.
+    static var contentBackground: NSColor {
+        if usesDarkAppearance {
+            return NSColor(srgbRed: 36 / 255, green: 36 / 255, blue: 36 / 255, alpha: 1)
+        }
+        return .windowBackgroundColor
+    }
     static var contentBackgroundColor: Color { Color(nsColor: contentBackground) }
     static var workspaceBackground: NSColor { .textBackgroundColor }
     static var workspaceBackgroundColor: Color { Color(nsColor: workspaceBackground) }
-    static var overviewCardBackground: NSColor { .controlBackgroundColor }
+
+    // Overview (card view) canvas: a touch deeper than white so the white
+    // cards and the white search capsule read raised above it. Dark appearance
+    // shares the chrome plate colour instead.
+    static var overviewPageBackground: NSColor {
+        if usesDarkAppearance {
+            // #242424 — matches the dark chrome plate, per design decision.
+            return NSColor(srgbRed: 36 / 255, green: 36 / 255, blue: 36 / 255, alpha: 1)
+        }
+        // #F4F4F5 — light gray one step below pure white.
+        return NSColor(srgbRed: 244 / 255, green: 244 / 255, blue: 245 / 255, alpha: 1)
+    }
+    static var overviewPageBackgroundColor: Color { Color(nsColor: overviewPageBackground) }
+
+    // Search capsule on the overview canvas: white in light appearance; dark
+    // appearance lifts a brighter plate instead of glare-y pure white.
+    static var overviewSearchCapsuleBackgroundColor: Color {
+        usesDarkAppearance ? Color.white.opacity(0.16) : Color.white
+    }
+
+    static var overviewCardBackground: NSColor {
+        // White card plates in both appearances, per design decision.
+        .white
+    }
+
+    // "+" glyph on the add-tab card: #242424 in both appearances, per design.
+    static var overviewAddTabIcon: NSColor {
+        NSColor(srgbRed: 36 / 255, green: 36 / 255, blue: 36 / 255, alpha: 1)
+    }
+    static var overviewAddTabIconColor: Color { Color(nsColor: overviewAddTabIcon) }
     static var overviewCardBackgroundColor: Color { Color(nsColor: overviewCardBackground) }
     static var separator: NSColor { .separatorColor }
     static var separatorColor: Color { Color(nsColor: separator) }
@@ -35,9 +71,9 @@ enum AppColors {
 
     static var windowChromeTabPlateColor: Color {
         if usesDarkAppearance {
-            // Dark appearance swaps the two plates: an inactive Tab is the
-            // lighter of the pair, the active Tab the darker one.
-            return Color(nsColor: NSColor(calibratedWhite: 0.32, alpha: 1))
+            // Dark: the inactive Tab recedes into the #242424 chrome; the
+            // active Tab is the lighter of the pair.
+            return Color(nsColor: NSColor(calibratedWhite: 0.16, alpha: 1))
         }
         // #EBEBEC — opaque light plate so inactive Tabs stay solid over the
         // translucent Header material.
@@ -48,7 +84,7 @@ enum AppColors {
 
     static var windowChromeActiveTabPlateColor: Color {
         Color(nsColor: NSColor(
-            calibratedWhite: usesDarkAppearance ? 0.16 : 1, alpha: 1
+            calibratedWhite: usesDarkAppearance ? 0.32 : 1, alpha: 1
         ))
     }
 
