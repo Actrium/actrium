@@ -110,9 +110,7 @@ impl OciArchive {
         let manifest = RuntimePackageManifest::V2(Box::new(self.metadata.manifest));
         ValidatedActorIdentity::from_actor_type(manifest.actor_type())
             .map_err(|error| invalid(error.to_string()))?;
-        let RuntimePackageManifest::V2(package) = &manifest else {
-            unreachable!();
-        };
+        let RuntimePackageManifest::V2(package) = &manifest;
         verify_entries(&mut self.archive, package)?;
         let staging = match staging_parent {
             Some(parent) => tempfile::tempdir_in(parent)?,
@@ -167,9 +165,7 @@ impl VerifiedOciPackage {
     }
 
     pub fn manifest(&self) -> &ActorPackageManifest {
-        let RuntimePackageManifest::V2(manifest) = &self.verified.manifest else {
-            unreachable!();
-        };
+        let RuntimePackageManifest::V2(manifest) = &self.verified.manifest;
         manifest
     }
 

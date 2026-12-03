@@ -16,11 +16,14 @@ The default Loran daemon mounts the component at `/actr/packages`. Local files
 are listed under `[services.packages]` as absolute `.actr` paths:
 
 ```toml
-[services.packages]
-artifacts = ["/srv/actr/packages/echo-ui-1.0.0.actr"]
+[[services.packages.artifacts]]
+path = "/srv/actr/packages/echo-ui-1.0.0.actr"
+publisher_public_key = "<base64 Ed25519 public key>"
 ```
 
-Each file is served at `/actr/packages/artifact?sha256=<digest>`. The digest is
+Use the `public_key` value from the Publisher's public key file. Loran verifies
+the signed `actr-package/2` archive with that key before indexing it. Each file
+is served at `/actr/packages/artifact?sha256=<digest>`. The digest is
 computed at startup; a file whose bytes change afterwards is no longer served
 under the old digest. Each download streams a temporary file verified against
 the requested digest. Consumers still verify the SHA-256 given by the Realm

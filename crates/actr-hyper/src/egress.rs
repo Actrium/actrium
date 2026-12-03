@@ -273,7 +273,11 @@ impl EgressBroker {
         .await
     }
 
-    #[cfg(feature = "oci-engine")]
+    #[cfg(all(
+        feature = "oci-engine",
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     pub(crate) fn streaming_rule(&self, alias: &str) -> ActorResult<&HttpsPermission> {
         self.permissions
             .https

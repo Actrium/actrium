@@ -80,35 +80,29 @@ fn build_package(
     name: &str,
     target: &str,
     path: String,
-    kind: Option<actr_pack::BinaryKind>,
     signing_key: &SigningKey,
 ) -> WorkloadPackage {
-    let manifest = actr_pack::PackageManifest {
-        publisher: "test-publisher".to_string(),
-        name: name.to_string(),
-        version: "1.0.0".to_string(),
-        binary: actr_pack::BinaryEntry {
-            path,
-            target: target.to_string(),
-            hash: String::new(),
-            size: None,
-            kind,
-        },
-        signature_algorithm: "ed25519".to_string(),
-        signing_key_id: None,
-        resources: vec![],
-        proto_files: vec![],
-        lock_file: None,
-        metadata: actr_pack::ManifestMetadata::default(),
-    };
-
+    let mut manifest = actr_pack::ActorPackageManifest::from_toml(include_str!(
+        "../../actr-pack/tests/fixtures/registration-v2.toml"
+    ))
+    .unwrap();
+    manifest.actor.publisher = "test-publisher".into();
+    manifest.actor.name = name.into();
+    manifest.workload.profile = if target.starts_with("wasm") {
+        "actr.component/1"
+    } else {
+        "actr.native/1"
+    }
+    .into();
+    manifest.workload.entry = path.clone();
+    manifest.files[0].path = path.clone();
+    if !target.starts_with("wasm") {
+        manifest.files[0].media_type = "application/octet-stream".into();
+    }
     WorkloadPackage::new(
-        actr_pack::pack(&actr_pack::PackOptions {
+        actr_pack::pack_actor_package(&actr_pack::ActorPackOptions {
             manifest,
-            binary_bytes: binary.to_vec(),
-            resources: vec![],
-            proto_files: vec![],
-            lock_file: None,
+            payloads: [(path, binary.to_vec())].into(),
             signing_key: signing_key.clone(),
         })
         .unwrap(),
@@ -165,7 +159,6 @@ async fn attach_wasm_package_invokes_on_start_and_aborts_on_error() {
         "LifecycleWasm",
         "wasm32-wasip2",
         "bin/actor.wasm".to_string(),
-        Some(actr_pack::BinaryKind::Component),
         &signing_key,
     );
 
@@ -230,7 +223,6 @@ async fn attach_dynclib_package_invokes_on_start_and_aborts_on_error() {
         "LifecycleDynClib",
         &current_native_target(),
         format!("bin/actor{}", dynclib_suffix()),
-        None,
         &signing_key,
     );
 

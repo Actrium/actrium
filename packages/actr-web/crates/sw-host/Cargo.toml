@@ -66,6 +66,7 @@ web-time = "1.1"
 serde.workspace = true
 serde_json.workspace = true
 toml = "1.0.6"
+semver = "1"
 
 # Utilities
 log.workspace = true

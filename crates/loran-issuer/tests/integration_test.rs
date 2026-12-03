@@ -397,7 +397,7 @@ fn package_register_request(
     name: &str,
     version: &str,
     realm: &str,
-    target: &str,
+    _target: &str,
     manifest: Vec<u8>,
     manifest_signature: Option<Vec<u8>>,
 ) -> RegisterRequest {
@@ -414,7 +414,7 @@ fn package_register_request(
         ws_address: None,
         manifest_raw: Some(prost::bytes::Bytes::from(manifest)),
         publisher_signature: manifest_signature.map(prost::bytes::Bytes::from),
-        target: Some(target.to_string()),
+        target: None,
         auth_mode: Some(RegisterAuthMode::Package as i32),
         signing_public_key: None,
         actor_public_key: None,
@@ -465,19 +465,9 @@ async fn seed_realm(realm: &str, key_label: Option<&str>) {
     add_client(realm, key_label.unwrap_or(DEFAULT_KEY_LABEL), Role::Owner).await;
 }
 
-fn test_package_manifest(publisher: &str, name: &str, version: &str, target: &str) -> Vec<u8> {
-    format!(
-        r#"publisher = "{publisher}"
-name = "{name}"
-version = "{version}"
-
-[binary]
-path = "bin/actor.wasm"
-target = "{target}"
-hash = "0000000000000000000000000000000000000000000000000000000000000000"
-"#,
-    )
-    .into_bytes()
+fn unsigned_v2_manifest(publisher: &str, name: &str, version: &str) -> Vec<u8> {
+    let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    build_signed_manifest(&key, publisher, name, version, "wasm32-wasip2").0
 }
 
 async fn signed_package_for_publisher(
@@ -1870,7 +1860,7 @@ async fn test_register_route_package_without_manifest_raw_is_rejected() {
         ws_address: None,
         manifest_raw: None,
         publisher_signature: None,
-        target: Some("wasm32-wasip1".to_string()),
+        target: None,
         auth_mode: Some(RegisterAuthMode::Package as i32),
         signing_public_key: None,
         actor_public_key: None,
@@ -1890,48 +1880,21 @@ async fn test_register_route_package_without_manifest_raw_is_rejected() {
 
 #[tokio::test]
 #[serial]
-async fn test_register_route_package_without_target_is_rejected() {
+async fn test_register_route_v2_package_with_target_is_rejected() {
     let env = setup_test_environment().await;
-    let realm = "package-missing-target@example.com";
+    let realm = "package-unexpected-target@example.com";
+    let publisher = "unexpectedtarget";
+    let target = "wasm32-wasip2";
     seed_realm(realm, Some(ROUTE_KEY_LABEL)).await;
-    let manifest_raw = signed_package_for_publisher(
-        "missingtarget",
-        "PublishedService",
-        "1.0.0",
-        "wasm32-wasip1",
-    )
-    .await;
+    let (_, key) =
+        signed_package_with_generated_key(publisher, "PublishedService", "1.0.0", target).await;
     let app = create_test_router(&env).await;
-
-    let request = RegisterRequest {
-        actr_type: ActrType {
-            publisher: "missingtarget".to_string(),
-            name: "PublishedService".to_string(),
-            version: "1.0.0".to_string(),
-        },
-        realm: realm.to_string(),
-        service_spec: None,
-        acl: None,
-        service: None,
-        ws_address: None,
-        manifest_raw: Some(prost::bytes::Bytes::from(manifest_raw)),
-        publisher_signature: None,
-        target: None,
-        auth_mode: Some(RegisterAuthMode::Package as i32),
-        signing_public_key: None,
-        actor_public_key: None,
-        actor_key_proof: None,
-    };
+    let mut request =
+        signed_package_request(publisher, "PublishedService", "1.0.0", realm, target, &key);
+    request.target = Some(target.to_owned());
     let response = post_register(app, request, Some(ROUTE_KEY_LABEL)).await;
 
-    match response.result.expect("result") {
-        register_response::Result::Error(err) => {
-            assert_eq!(err.code, 400);
-        }
-        register_response::Result::Success(_) => {
-            panic!("package registration without target should be rejected")
-        }
-    }
+    assert_eq!(error_code(&response), Some(400));
 }
 
 #[tokio::test]
@@ -2150,14 +2113,13 @@ async fn test_register_route_unsigned_package_is_rejected() {
         acl: None,
         service: None,
         ws_address: None,
-        manifest_raw: Some(prost::bytes::Bytes::from(test_package_manifest(
+        manifest_raw: Some(prost::bytes::Bytes::from(unsigned_v2_manifest(
             "missing-http-publisher",
             "PackagedService",
             "1.0.0",
-            "wasm32-wasip1",
         ))),
         publisher_signature: None,
-        target: Some("wasm32-wasip1".to_string()),
+        target: None,
         auth_mode: Some(RegisterAuthMode::Package as i32),
         signing_public_key: None,
         actor_public_key: None,
@@ -2232,9 +2194,10 @@ async fn test_unsigned_package_registration_is_rejected() {
     .await
     .expect("issuer");
 
+    let publisher = "missing-package-publisher";
     let mut request = RegisterRequest {
         actr_type: ActrType {
-            publisher: "missing-publisher-for-package-auth-test".to_string(),
+            publisher: publisher.to_owned(),
             name: "package-workload".to_string(),
             version: "1.0.0".to_string(),
         },
@@ -2243,14 +2206,13 @@ async fn test_unsigned_package_registration_is_rejected() {
         acl: None,
         service: None,
         ws_address: None,
-        manifest_raw: Some(prost::bytes::Bytes::from(test_package_manifest(
-            "missing-publisher-for-package-auth-test",
+        manifest_raw: Some(prost::bytes::Bytes::from(unsigned_v2_manifest(
+            publisher,
             "package-workload",
             "1.0.0",
-            "wasm32-wasip1",
         ))),
         publisher_signature: None,
-        target: Some("wasm32-wasip1".to_string()),
+        target: None,
         auth_mode: Some(RegisterAuthMode::Package as i32),
         signing_public_key: None,
         actor_public_key: None,
@@ -2521,27 +2483,22 @@ fn build_signed_manifest(
     publisher: &str,
     name: &str,
     version: &str,
-    target: &str,
+    _target: &str,
 ) -> (Vec<u8>, Vec<u8>) {
     use ed25519_dalek::Signer;
 
-    let key_id =
-        loran_publisher_registry::crypto::compute_key_id(&signing_key.verifying_key().to_bytes());
-    let manifest = format!(
-        r#"publisher = "{publisher}"
-name = "{name}"
-version = "{version}"
-signing_key_id = "{key_id}"
-
-[binary]
-path = "bin/actor.wasm"
-target = "{target}"
-hash = "0000000000000000000000000000000000000000000000000000000000000000"
-"#,
-    );
-    let manifest_bytes = manifest.into_bytes();
-    let signature = signing_key.sign(&manifest_bytes);
-    (manifest_bytes, signature.to_bytes().to_vec())
+    let mut manifest = actr_pack::ActorPackageManifest::from_toml(include_str!(
+        "../../actr-pack/tests/fixtures/registration-v2.toml"
+    ))
+    .unwrap();
+    manifest.actor.publisher = publisher.into();
+    manifest.actor.name = name.into();
+    manifest.actor.version = version.into();
+    manifest.signature.key_id =
+        loran_publisher_registry::crypto::compute_key_id(signing_key.verifying_key().as_bytes());
+    let manifest = manifest.to_toml().unwrap().into_bytes();
+    let signature = signing_key.sign(&manifest);
+    (manifest, signature.to_bytes().to_vec())
 }
 
 fn test_unix_now_secs() -> u64 {
@@ -2836,7 +2793,7 @@ hash = "0000000000000000000000000000000000000000000000000000000000000000"
         ws_address: None,
         manifest_raw: Some(prost::bytes::Bytes::from(manifest_bytes.clone())),
         publisher_signature: Some(prost::bytes::Bytes::from(sig_bytes)),
-        target: Some("wasm32-wasip1".to_string()),
+        target: None,
         auth_mode: Some(RegisterAuthMode::Package as i32),
         signing_public_key: None,
         actor_public_key: None,
@@ -2980,7 +2937,7 @@ async fn test_retired_publisher_key_still_verifies() {
         ws_address: None,
         manifest_raw: Some(prost::bytes::Bytes::from(manifest_bytes.clone())),
         publisher_signature: Some(prost::bytes::Bytes::from(sig_bytes)),
-        target: Some("wasm32-wasip1".to_string()),
+        target: None,
         auth_mode: Some(RegisterAuthMode::Package as i32),
         signing_public_key: None,
         actor_public_key: None,
@@ -3076,7 +3033,7 @@ async fn test_revoked_publisher_key_is_rejected() {
         ws_address: None,
         manifest_raw: Some(prost::bytes::Bytes::from(manifest_bytes.clone())),
         publisher_signature: Some(prost::bytes::Bytes::from(sig_bytes)),
-        target: Some("wasm32-wasip1".to_string()),
+        target: None,
         auth_mode: Some(RegisterAuthMode::Package as i32),
         signing_public_key: Some(prost::bytes::Bytes::from(
             key_revoked.verifying_key().to_bytes().to_vec(),
@@ -3151,7 +3108,7 @@ async fn test_manifest_identity_mismatch_rejected() {
         ws_address: None,
         manifest_raw: Some(prost::bytes::Bytes::from(manifest_bytes.clone())),
         publisher_signature: Some(prost::bytes::Bytes::from(sig_bytes)),
-        target: Some("wasm32-wasip1".to_string()),
+        target: None,
         auth_mode: Some(RegisterAuthMode::Package as i32),
         signing_public_key: None,
         actor_public_key: None,
@@ -3191,7 +3148,6 @@ struct PackageFixture {
     sig_bytes: Vec<u8>,
     publisher: String,
     name: String,
-    target: String,
 }
 
 async fn package_fixture(publisher: &str, name: &str, target: &str) -> PackageFixture {
@@ -3227,7 +3183,6 @@ async fn package_fixture(publisher: &str, name: &str, target: &str) -> PackageFi
         sig_bytes,
         publisher: publisher.to_string(),
         name: name.to_string(),
-        target: target.to_string(),
     }
 }
 
@@ -3246,7 +3201,7 @@ fn base_package_request(fx: &PackageFixture, realm: &str) -> RegisterRequest {
         ws_address: None,
         manifest_raw: Some(prost::bytes::Bytes::from(fx.manifest_bytes.clone())),
         publisher_signature: Some(prost::bytes::Bytes::from(fx.sig_bytes.clone())),
-        target: Some(fx.target.clone()),
+        target: None,
         auth_mode: Some(RegisterAuthMode::Package as i32),
         signing_public_key: Some(prost::bytes::Bytes::from(
             fx.key.verifying_key().to_bytes().to_vec(),
@@ -3459,7 +3414,8 @@ async fn test_renew_attempt_id_body_mismatch_returns_conflict() {
 }
 
 /// Package provenance matrix for a publisher in the registry: the control row
-/// verifies with the Publisher's key; every tampered row is rejected (403).
+/// verifies with the Publisher's key; tampered provenance is rejected (403).
+/// A target on a v2 request is a format error (400).
 /// A different key never falls back to a development identity, because the
 /// registry holds the publisher name.
 #[tokio::test]
@@ -3471,8 +3427,13 @@ async fn test_package_signature_matrix() {
         ("control", true, &|_r, _f| {}),
         ("other_key_for_trusted_name", false, &|r, f| {
             // A validly self-signed manifest under the trusted publisher name.
-            let (manifest, signature) =
-                build_signed_manifest(&f.wrong_key, &f.publisher, &f.name, "1.0.0", &f.target);
+            let (manifest, signature) = build_signed_manifest(
+                &f.wrong_key,
+                &f.publisher,
+                &f.name,
+                "1.0.0",
+                "wasm32-wasip2",
+            );
             r.manifest_raw = Some(prost::bytes::Bytes::from(manifest));
             r.publisher_signature = Some(prost::bytes::Bytes::from(signature));
             r.signing_public_key = Some(prost::bytes::Bytes::from(
@@ -3523,11 +3484,10 @@ async fn test_package_signature_matrix() {
             (register_response::Result::Success(ok), true) => {
                 assert_eq!(development(&ok), None, "case {label}: Publisher identity");
             }
-            (register_response::Result::Error(err), false) => assert_eq!(
-                err.code, 403,
-                "case {label}: expected PublisherNotVerified (403), got {}",
-                err.code
-            ),
+            (register_response::Result::Error(err), false) => {
+                let expected = if *label == "tamper_target" { 400 } else { 403 };
+                assert_eq!(err.code, expected, "case {label}");
+            }
             (register_response::Result::Success(_), false) => {
                 panic!("case {label}: tamper should be rejected, got success")
             }
@@ -3608,7 +3568,7 @@ async fn test_impersonating_a_trusted_publisher_is_rejected() {
     let fx = package_fixture("trusted.example", "Notes", "wasm32-wasip1").await;
     let impostor = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
 
-    for publisher in ["trusted.example", "Trusted.Example"] {
+    for (publisher, expected) in [("trusted.example", 403), ("Trusted.Example", 400)] {
         let request = signed_package_request(
             publisher,
             "Notes",
@@ -3624,7 +3584,7 @@ async fn test_impersonating_a_trusted_publisher_is_rejected() {
             .expect("issue");
         assert_eq!(
             error_code(&response),
-            Some(403),
+            Some(expected),
             "{publisher}: impersonation must be rejected: {response:?}"
         );
     }

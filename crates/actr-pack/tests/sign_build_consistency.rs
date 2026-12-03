@@ -1,3 +1,5 @@
+#![cfg(feature = "legacy-test-fixtures")]
+
 //! Integration test: `actr pkg sign` and `actr build` signature consistency.
 //!
 //! Verifies that the offline `sign` workflow produces output that is
