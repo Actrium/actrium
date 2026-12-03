@@ -108,6 +108,7 @@ struct Tab: Identifiable {
     var legacyActorBridge: Bool = false
     var htmlContent: String?
     var actrOpenFailure: ActrOpenFailure?
+    var actrOpenRetryId: UUID?
 
     /// System tab type (nil for regular tabs, set for built-in pages like History/Bookmarks)
     var systemTabType: SystemTabType?

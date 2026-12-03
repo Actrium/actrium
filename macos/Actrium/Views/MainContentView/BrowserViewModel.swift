@@ -179,7 +179,12 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     // final instance address; on failure the package URL stays unchanged).
 
     /// Package import awaiting instance-creation confirmation (confirm sheet).
-    @Published var pendingInstanceCreation: PendingInstanceCreation?
+    @Published private var pendingInstanceCreations: [UUID: PendingInstanceCreation] = [:]
+
+    var pendingInstanceCreation: PendingInstanceCreation? {
+        guard actriumMode.isInFocusMode else { return nil }
+        return currentTabId.flatMap { pendingInstanceCreations[$0] }
+    }
 
     /// Prototype instance store (15 §5: the mock ActorId skeleton keeps the
     /// interface identical to the real ID; switch to the real actr-ffi
@@ -326,7 +331,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     }
 
     @discardableResult
-    func addNewTab(focusAddressBar: Bool = true) -> Tab {
+    func addNewTab(focusAddressBar: Bool = true, select: Bool = true) -> Tab {
         logger.debug("🆕 Start New Tab...")
         let newTab = Tab(
             title: "New Tab",
@@ -334,18 +339,17 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             backgroundColor: AppColors.nativeTabBackgroundHex
         )
         tabs.append(newTab)
-        currentTabId = newTab.id
-
         // Simplification: Add directly to the end
         tabSlotPositions[newTab.id] = tabs.count - 1
 
-        // New Tab Direct access. Focus Mode
-        actriumMode = .focus(tabId: newTab.id)
-        // Only a pure new blank Tab , and not focus when opening links
-        if focusAddressBar {
-            requestAddressBarFocus(presentation: .afterTabStripSettles)
-        } else {
-            shouldAutoFocusAddressBar = false
+        if select {
+            currentTabId = newTab.id
+            actriumMode = .focus(tabId: newTab.id)
+            if focusAddressBar {
+                requestAddressBarFocus(presentation: .afterTabStripSettles)
+            } else {
+                shouldAutoFocusAddressBar = false
+            }
         }
 
         logger.notice(" New Tab Created: \(newTab.title), Location: \(self.tabs.count - 1)")
@@ -419,6 +423,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
     private func releaseTabRuntime(_ id: UUID, preserveRealmLoad: Bool = false) {
         cancelPackageDownload(for: id)
+        pendingInstanceCreations.removeValue(forKey: id)
         localFrontApprovals.removeValue(forKey: id)
         if !preserveRealmLoad {
             cancelRealmRefresh(id)
@@ -592,8 +597,12 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     ) {
         var newTab = tab
         newTab.groupId = groupId
+        let wasRetrying = newTab.actrOpenRetryId != nil
+        // The destination starts its own request for a transferred Realm retry.
+        newTab.actrOpenRetryId = nil
         var localRecoveryAddress: URL?
-        if newTab.actrOpenFailure == nil, let address = newTab.url, address.scheme?.lowercased() == "actr" {
+        if newTab.actrOpenFailure == nil || wasRetrying,
+           let address = newTab.url, address.scheme?.lowercased() == "actr" {
             let linkAddress = ActrLinkInvite.strippingInviteArgs(from: address.absoluteString)
             newTab.url = linkAddress.flatMap { URL(string: $0) }
             let link = newTab.url.flatMap {
@@ -602,12 +611,12 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 )
             }
             if link?.isLocal == true {
-                if case .empty = newTab.contentType {
+                if wasRetrying || newTab.contentType == .empty {
                     localRecoveryAddress = newTab.url
                 }
             } else {
                 // Reopen remote Realm addresses through signed discovery in the destination.
-                Self.clearRealmContent(&newTab)
+                if !wasRetrying { Self.clearRealmContent(&newTab) }
                 deferredRealmLinks[newTab.id] = link
             }
         }
@@ -1112,6 +1121,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
         cancelRealmRefresh(currentTabId)
         cancelPackageDownload(for: currentTabId)
+        pendingInstanceCreations.removeValue(forKey: currentTabId)
         localFrontApprovals.removeValue(forKey: currentTabId)
         deferredRealmLinks.removeValue(forKey: currentTabId)
         pendingInviteRedeems.removeValue(forKey: currentTabId)
@@ -1285,6 +1295,9 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     }
 
     func cancelActivePackageDownload() {
+        if let activePackageDownload {
+            finishActrOpenRetry(activePackageDownload.id, tabId: activePackageDownload.pending.tabId)
+        }
         packageDownloadTask?.cancel()
         packageDownloadTask = nil
         activePackageDownload = nil
@@ -1296,11 +1309,21 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     }
 
     private func beginPackageDownload(_ pending: PendingPackageDownload) {
+        if activePackageDownload != nil { cancelActivePackageDownload() }
         let active = ActivePackageDownload(pending: pending)
         activePackageDownload = active
+        if !pending.opensInNewTab {
+            startActrOpenRetry(active.id, tabId: pending.tabId, address: pending.url)
+        }
         packageDownloadTask = Task { [weak self] in
             await self?.performPackageDownload(active)
         }
+    }
+
+    private func packageDownloadTarget(_ request: PendingPackageDownload) -> (replacement: UUID?, select: Bool)? {
+        guard let source = tabs.first(where: request.matches) else { return nil }
+        let isRetry = !request.opensInNewTab && source.url == request.url && source.actrOpenFailure != nil
+        return (isRetry ? source.id : nil, currentTabId == source.id && actriumMode.isInFocusMode)
     }
 
     // MARK: - Instance Creation (15-B B6)
@@ -1313,8 +1336,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         displayName: String?,
         permissions: [String]
     ) {
-        guard pendingInstanceCreation == nil else { return }
-        pendingInstanceCreation = PendingInstanceCreation(
+        guard pendingInstanceCreations[tab.id] == nil else { return }
+        pendingInstanceCreations[tab.id] = PendingInstanceCreation(
             tabId: tab.id,
             packageTitle: packageTitle,
             packagePath: packagePath,
@@ -1324,8 +1347,9 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         )
     }
 
-    func cancelInstanceCreation() {
-        pendingInstanceCreation = nil
+    func cancelInstanceCreation(_ pending: PendingInstanceCreation) {
+        guard pendingInstanceCreations[pending.tabId]?.id == pending.id else { return }
+        pendingInstanceCreations.removeValue(forKey: pending.tabId)
     }
 
     // MARK: - Invite Code Redemption
@@ -1387,9 +1411,9 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         return try await task.value
     }
 
-    func confirmInstanceCreation() {
-        guard let pending = pendingInstanceCreation else { return }
-        pendingInstanceCreation = nil
+    func confirmInstanceCreation(_ pending: PendingInstanceCreation) {
+        guard pendingInstanceCreations[pending.tabId]?.id == pending.id else { return }
+        pendingInstanceCreations.removeValue(forKey: pending.tabId)
         // The idempotency key covers retries within this single create; pressing
         // Creating again later means a new instance = a new key (15 §5).
         let idempotencyKey = UUID().uuidString
@@ -1432,6 +1456,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     }
 
     private func performPackageDownload(_ active: ActivePackageDownload) async {
+        defer { finishActrOpenRetry(active.id, tabId: active.pending.tabId) }
         do {
             let localURL = try await downloadArchive(active.pending.url)
             defer { try? FileManager.default.removeItem(at: localURL) }
@@ -1672,8 +1697,10 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         if info.isLocal {
             guard let address = URL(string: linkAddress) else { return }
             if let existing = tabs.first(where: { tab in
-                tab.url == address && tab.actrOpenFailure == nil
-                    && (tab.bundleFingerprint != nil || realmRefreshes[tab.id]?.localInstance?.address == address)
+                tab.url == address && (
+                    (tab.actrOpenFailure == nil && tab.bundleFingerprint != nil)
+                        || realmRefreshes[tab.id]?.localInstance?.address == address
+                )
             }) {
                 switchToTab(id: existing.id)
                 if recordRealmVisit {
@@ -1715,6 +1742,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         tab.verifiedAppName = nil
         tab.systemTabType = nil
         tab.actrOpenFailure = nil
+        tab.actrOpenRetryId = nil
         tab.htmlContent = nil
         tab.unifiedScript = nil
         tab.leftPanelScript = nil
@@ -1770,6 +1798,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
 
     private func cancelRealmRefresh(_ id: UUID) {
         guard let refresh = realmRefreshes.removeValue(forKey: id) else { return }
+        finishActrOpenRetry(refresh.id, tabId: id)
         pendingRealmInvites.cancelBeforeExchange(refresh.id)
         refresh.task.cancel()
     }
@@ -1805,6 +1834,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         // subsequent runtime title updates remain unrestricted.
         let deferredTitle = deferredRealmLinks[replacingTabId] == nil ? nil : tab.title
         let refreshId = UUID()
+        startActrOpenRetry(refreshId, tabId: replacingTabId, address: address)
         let realmName = "\(realmId)@\(domain)"
         let reservations = pendingRealmInvites
         if let invite { reservations.register(refreshId, code: invite.code, for: realmName) }
@@ -1812,6 +1842,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             defer { reservations.cancelBeforeExchange(refreshId) }
             guard let self else { return }
             defer {
+                finishActrOpenRetry(refreshId, tabId: replacingTabId)
                 if realmRefreshes[replacingTabId]?.id == refreshId {
                     realmRefreshes.removeValue(forKey: replacingTabId)
                     if pendingInviteRedeems[replacingTabId] == nil {
@@ -2023,7 +2054,9 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 let instanceTitle = profile.displayName.isEmpty ? title : profile.displayName
                 let isLoadingTab = !hasRunningRealmFront(tabs[index], address: address)
                 if isLoadingTab, localFrontApprovals[replacingTabId] == nil {
-                    unloadRealmFront(at: index)
+                    if tabs[index].actrOpenRetryId != refreshId {
+                        unloadRealmFront(at: index)
+                    }
                     tabs[index].title = deferredTitle ?? instanceTitle
                     tabs[index].url = address
                     navigationNonce = tabs[index].reloadNonce
@@ -2632,6 +2665,19 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         persistBrowserPageSession()
     }
 
+    @discardableResult
+    private func startActrOpenRetry(_ id: UUID, tabId: UUID, address: URL) -> Bool {
+        guard let index = tabs.firstIndex(where: { $0.id == tabId }),
+              tabs[index].url == address, tabs[index].actrOpenFailure != nil else { return false }
+        tabs[index].actrOpenRetryId = id
+        return true
+    }
+
+    private func finishActrOpenRetry(_ id: UUID, tabId: UUID) {
+        guard let index = tabs.firstIndex(where: { $0.id == tabId && $0.actrOpenRetryId == id }) else { return }
+        tabs[index].actrOpenRetryId = nil
+    }
+
     /// Checks whether input is a local file path
     func isLocalFilePath(_ input: String) -> Bool {
         // actro://... may itself point at an .actr archive. It must be parsed as
@@ -2960,10 +3006,14 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     ) -> Tab? {
         let resolvedURL = fileURL.standardizedFileURL
         let failureAddress = errorAddress ?? realmAddress ?? resolvedURL
-        let replacingTabId = replacingTabId ?? download.flatMap { request in
-            guard !request.opensInNewTab else { return nil }
-            return tabs.first { request.matches($0) && $0.actrOpenFailure != nil && $0.url == request.url }?.id
+        let target: (replacement: UUID?, select: Bool)
+        if let download {
+            guard let downloadTarget = packageDownloadTarget(download) else { return nil }
+            target = downloadTarget
+        } else {
+            target = (replacingTabId, true)
         }
+        let replacingTabId = target.replacement
         guard FileManager.default.fileExists(atPath: resolvedURL.path) else {
             logger.error(" Not found .actr Documents:\(resolvedURL.path)")
             if reportFailure {
@@ -3082,6 +3132,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     // Realm navigation and instance creation record the final address.
                     recordHistoryVisit: realmAddress == nil && isDirectory.boolValue,
                     replacingTabId: replacingTabId,
+                    selectTab: target.select,
                     realmAddress: realmAddress,
                     verifiedAppName: manifestInfo.name
                 )
@@ -3120,6 +3171,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     themeColor: manifestInfo.themeColor,
                     recordHistoryVisit: realmAddress == nil,
                     replacingTabId: replacingTabId,
+                    selectTab: target.select,
                     realmAddress: realmAddress,
                     verifiedAppName: manifestInfo.name
                 )
@@ -3141,6 +3193,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     themeColor: manifestInfo.themeColor,
                     recordHistoryVisit: realmAddress == nil,
                     replacingTabId: replacingTabId,
+                    selectTab: target.select,
                     realmAddress: realmAddress,
                     verifiedAppName: manifestInfo.name
                 )
@@ -3162,6 +3215,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     htmlContent: html,
                     guestExtractedPath: isDirectory.boolValue ? nil : rootDir.path,
                     replacingTabId: replacingTabId,
+                    selectTab: target.select,
                     verifiedAppName: manifestInfo.name
                 )
                 schedulePackageCacheEviction()
@@ -3185,8 +3239,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     ) {
         let tabId: UUID
         if let download {
-            guard tabs.contains(where: download.matches) else { return }
-            tabId = download.opensInNewTab ? addNewTab(focusAddressBar: false).id : download.tabId
+            guard let target = packageDownloadTarget(download) else { return }
+            tabId = target.replacement ?? addNewTab(focusAddressBar: false, select: target.select).id
         } else if let replacingTabId {
             tabId = replacingTabId
         } else {
@@ -3318,13 +3372,16 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         }
         let tabId = tabs[tabIndex].id
         cancelRealmRefresh(tabId)
-        unloadRealmFront(at: tabIndex)
-        tabs[tabIndex].url = address
-        tabs[tabIndex].title = title
         let restoreId = UUID()
+        if !startActrOpenRetry(restoreId, tabId: tabId, address: address) {
+            unloadRealmFront(at: tabIndex)
+            tabs[tabIndex].url = address
+            tabs[tabIndex].title = title
+        }
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
+                finishActrOpenRetry(restoreId, tabId: tabId)
                 if realmRefreshes[tabId]?.id == restoreId { realmRefreshes.removeValue(forKey: tabId) }
             }
             let recovery: Result<ActrServiceHandle, Error>
@@ -3550,6 +3607,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         themeColor: String? = nil,
         recordHistoryVisit: Bool = true,
         replacingTabId: UUID? = nil,
+        selectTab: Bool = true,
         realmAddress: URL? = nil,
         verifiedAppName: String? = nil
     ) -> Tab {
@@ -3568,6 +3626,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             tabs[index].htmlContent = htmlContent
             tabs[index].systemTabType = nil
             tabs[index].actrOpenFailure = nil
+            tabs[index].actrOpenRetryId = nil
             tabs[index].guestScript = guestScript
             tabs[index].leftPanelScript = leftPanelScript
             tabs[index].rightPanelScript = rightPanelScript
@@ -3588,7 +3647,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             leftPanelVisibility[tabs[index].id] = leftPanelDefaultVisible
             // Force the renderer to pick up the replaced content.
             tabs[index].reloadNonce &+= 1
-            if realmAddress == nil { currentTabId = tabs[index].id }
+            if realmAddress == nil, selectTab { currentTabId = tabs[index].id }
 
             logger.notice(" Loaded .actr (replaced tab): \(title)")
             if recordHistoryVisit {
@@ -3625,7 +3684,10 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         )
         logger.debug("📝 [appendRuntimeTab] Create New Tab: \(title), ID=\(newTab.id.uuidString.prefix(8)), bg=\(newTab.backgroundColor)")
         tabs.append(newTab)
-        currentTabId = newTab.id
+        if selectTab {
+            currentTabId = newTab.id
+            if actriumMode.isInFocusMode { actriumMode = .focus(tabId: newTab.id) }
+        }
         tabSlotPositions[newTab.id] = tabs.count - 1
         leftPanelVisibility[newTab.id] = leftPanelDefaultVisible
 

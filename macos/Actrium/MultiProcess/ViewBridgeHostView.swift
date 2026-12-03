@@ -2346,6 +2346,7 @@ struct UnifiedReactNativeLayer: View {
             }
         }
         .frame(width: currentSize.width, height: currentSize.height, alignment: .topLeading)
+        .overlay(alignment: .bottom) { actrRetryProgress }
         // 🔑 Overview Mode to add round and shadows, and TabPanel/NewTabPanel Harmonization
         .cornerRadius(isFocused ? 0 : CardStyle.cornerRadius)
         .shadow(color: isFocused ? .clear : Color.black.opacity(0.3), radius: 5, x: 0, y: 2)
@@ -2460,6 +2461,20 @@ struct UnifiedReactNativeLayer: View {
         }
         // Size changes by PersistentRendererProcessView.updateNSView Uniform
         // No more. onChange Listen, avoid multi-source competition leading to a twitch.
+    }
+
+    @ViewBuilder
+    private var actrRetryProgress: some View {
+        if tab.actrOpenFailure != nil, tab.actrOpenRetryId != nil {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Retrying…")
+            }
+            .padding(10)
+            .background(.regularMaterial, in: Capsule())
+            .padding(.bottom, 16)
+            .allowsHitTesting(false)
+        }
     }
 
     @MainActor

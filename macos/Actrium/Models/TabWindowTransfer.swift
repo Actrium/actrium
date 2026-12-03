@@ -71,6 +71,7 @@ enum TabWindowTransfer {
         )
         result.realmProfileSigner = tab.realmProfileSigner
         result.actrOpenFailure = tab.actrOpenFailure
+        result.actrOpenRetryId = tab.actrOpenRetryId
         result.historyPageIndex = tab.historyPageIndex
         return result
     }

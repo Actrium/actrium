@@ -895,12 +895,13 @@ struct WorkspaceMainView: View {
             )
         }
         // ━━━━ Instance creation confirm sheet (15-B B6) ━━━━
-        .sheet(item: $viewModel.pendingInstanceCreation) { pending in
+        .sheet(item: Binding(get: { viewModel.pendingInstanceCreation }, set: { _ in })) { pending in
             PackageInstanceConfirmSheet(
                 pending: pending,
-                onConfirm: { viewModel.confirmInstanceCreation() },
-                onCancel: { viewModel.cancelInstanceCreation() }
+                onConfirm: { viewModel.confirmInstanceCreation(pending) },
+                onCancel: { viewModel.cancelInstanceCreation(pending) }
             )
+            .interactiveDismissDisabled()
         }
         .sheet(item: $viewModel.activePackageDownload) { active in
             ActivePackageDownloadSheet(

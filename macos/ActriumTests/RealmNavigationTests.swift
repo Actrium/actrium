@@ -143,6 +143,7 @@ final class RealmNavigationTests: XCTestCase {
                 view.confirmPendingPackageDownload()
                 try await waitUntil { view.currentTab?.actrOpenFailure != nil }
                 XCTAssertNil(ActrPackageCache.cachedDigest(forDownloadURL: link))
+                let failedId = try XCTUnwrap(view.currentTabId)
 
                 ActrPackageCache.rememberDownloadURL(link, digest: digest(badBytes))
                 view.reloadCurrentTab()
@@ -152,10 +153,135 @@ final class RealmNavigationTests: XCTestCase {
 
                 view.confirmPendingPackageDownload()
                 try await waitUntil { view.currentTab?.unifiedScript == fixture.script }
+                XCTAssertEqual(view.currentTabId, failedId)
                 XCTAssertEqual(ActrPackageCache.cachedDigest(forDownloadURL: link), goodDigest)
                 XCTAssertEqual(downloads, 2)
             }
         }
+    }
+
+    @MainActor
+    func testBackgroundDownloadFailurePreservesTheSourceAndReusesItsErrorTabOnRetry() async throws {
+        let gate = NavigationGate()
+        defer { gate.release() }
+        let source = try XCTUnwrap(URL(string: "https://example.org/source"))
+        let package = try XCTUnwrap(URL(string: "https://example.org/\(UUID().uuidString).actr"))
+        var attempts = 0
+        let view = BrowserViewModel(
+            downloadArchive: { _ in
+                attempts += 1
+                if attempts == 1 { await gate.wait() }
+                throw URLError(.notConnectedToInternet)
+            },
+            saveBrowserSession: { _, _ in }
+        )
+        view.navigateCurrentTab(to: source.absoluteString)
+        let origin = try XCTUnwrap(view.currentTabId)
+        let foreground = view.addNewTab(focusAddressBar: false).id
+        view.switchToTab(id: origin)
+        view.navigateCurrentTab(to: package.absoluteString)
+        view.confirmPendingPackageDownload()
+        try await waitUntil { gate.waiting }
+        view.switchToTab(id: foreground)
+        gate.release()
+
+        try await waitUntil { view.tabs.contains { $0.url == package && $0.actrOpenFailure == .downloadFailed } }
+        let errorTab = try XCTUnwrap(view.tabs.first { $0.url == package })
+        XCTAssertNotEqual(errorTab.id, origin)
+        XCTAssertEqual(view.tabs.first { $0.id == origin }?.url, source)
+        XCTAssertEqual(view.currentTabId, foreground)
+        let tabIds = view.tabs.map(\.id)
+
+        view.switchToTab(id: errorTab.id)
+        view.reloadCurrentTab()
+        view.confirmPendingPackageDownload()
+        XCTAssertNotNil(view.currentTab?.actrOpenRetryId)
+        view.switchToTab(id: foreground)
+        try await waitUntil { view.tabs.first { $0.id == errorTab.id }?.actrOpenRetryId == nil }
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(view.tabs.map(\.id), tabIds)
+        XCTAssertEqual(view.currentTabId, foreground)
+        XCTAssertEqual(view.tabs.first { $0.id == errorTab.id }?.actrOpenFailure, .downloadFailed)
+    }
+
+    @MainActor
+    func testFirstPackageDownloadCanFinishWithoutTakingFocus() async throws {
+        let directory = realmTrustDirectory.appendingPathComponent("background-package", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fixture = try makeFrontArchive(in: directory)
+        let link = try XCTUnwrap(URL(string: "https://publisher.example/background.actr"))
+        try JSONSerialization.data(withJSONObject: [["public_key": fixture.publicKey.base64EncodedString()]])
+            .write(to: directory.appendingPathComponent("trusted-keys.json"))
+        let gate = NavigationGate()
+        defer { gate.release() }
+        let view = BrowserViewModel(
+            appRepository: AppRepository(database: DatabaseManager(path: ":memory:")),
+            downloadArchive: { _ in
+                await gate.wait()
+                return fixture.archive
+            },
+            saveBrowserSession: { _, _ in }
+        )
+        let origin = try XCTUnwrap(view.currentTabId)
+        let foreground = view.addNewTab(focusAddressBar: false).id
+        view.switchToTab(id: origin)
+
+        try await ActrPackageCache.$rootOverrideForTesting.withValue(directory.appendingPathComponent("cache")) {
+            try await ActrPackageTrustStore.$supportDirectoryOverrideForTesting.withValue(directory) {
+                view.navigateCurrentTab(to: link.absoluteString)
+                view.confirmPendingPackageDownload()
+                try await waitUntil { gate.waiting }
+                view.switchToTab(id: foreground)
+                gate.release()
+                try await waitUntil { view.tabs.contains { $0.unifiedScript == fixture.script } }
+                let package = try XCTUnwrap(view.tabs.first { $0.unifiedScript == fixture.script })
+                XCTAssertNotEqual(package.id, origin)
+                XCTAssertEqual(view.currentTabId, foreground)
+                XCTAssertNil(view.pendingInstanceCreation)
+                view.switchToTab(id: package.id)
+                XCTAssertEqual(view.pendingInstanceCreation?.tabId, package.id)
+                view.actriumMode = .overview
+                XCTAssertNil(view.pendingInstanceCreation)
+            }
+        }
+    }
+
+    @MainActor
+    func testRealmRetryClearsOnlyItsOwnProgressWhenSuperseded() async throws {
+        let firstGate = NavigationGate()
+        let secondGate = NavigationGate()
+        defer {
+            firstGate.release()
+            secondGate.release()
+        }
+        let address = try XCTUnwrap(URL(string: realmURI))
+        var requests = 0
+        let view = BrowserViewModel(
+            realmPreferences: try makePreferences(),
+            realmTrustDirectory: realmTrustDirectory,
+            fetchRealmDocument: { _, _ in
+                requests += 1
+                if requests == 2 { await firstGate.wait() }
+                if requests == 3 { await secondGate.wait() }
+                throw URLError(.notConnectedToInternet)
+            },
+            saveBrowserSession: { _, _ in }
+        )
+        view.navigateCurrentTab(to: address.absoluteString)
+        try await waitUntil { view.currentTab?.actrOpenFailure == .downloadFailed }
+
+        view.reloadCurrentTab()
+        try await waitUntil { firstGate.waiting }
+        let firstRetry = try XCTUnwrap(view.currentTab?.actrOpenRetryId)
+        XCTAssertEqual(view.currentTab?.actrOpenFailure, .downloadFailed)
+        view.reloadCurrentTab()
+        let secondRetry = try XCTUnwrap(view.currentTab?.actrOpenRetryId)
+        XCTAssertNotEqual(firstRetry, secondRetry)
+        try await waitUntil { secondGate.waiting }
+        XCTAssertEqual(view.currentTab?.actrOpenRetryId, secondRetry)
+        secondGate.release()
+        try await waitUntil { view.currentTab?.actrOpenRetryId == nil }
+        XCTAssertEqual(view.currentTab?.actrOpenFailure, .downloadFailed)
     }
 
     @MainActor
@@ -217,6 +343,8 @@ final class RealmNavigationTests: XCTestCase {
             historyVisitRecorder: { sourceVisits.append($0) },
             saveBrowserSession: { _, _ in }
         )
+        source.tabs[0].url = fixture.address
+        source.tabs[0].actrOpenFailure = .packageNotFound
 
         try await ActrPackageCache.$rootOverrideForTesting.withValue(fixture.cache) {
             try await ActrPackageTrustStore.$supportDirectoryOverrideForTesting.withValue(fixture.trust) {
@@ -229,7 +357,7 @@ final class RealmNavigationTests: XCTestCase {
                     sourceId, from: source, to: destination, at: destination.tabs.count, groupId: nil
                 ))
                 let movedId = try XCTUnwrap(destination.currentTabId)
-                XCTAssertNotEqual(movedId, previousSelection)
+                XCTAssertNotNil(destination.currentTab?.actrOpenRetryId)
                 destination.switchToTab(id: previousSelection)
                 XCTAssertTrue(destinationVisits.isEmpty)
                 sourceGate.release()
