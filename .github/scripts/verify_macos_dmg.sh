@@ -54,10 +54,15 @@ test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$build_number
 test -n "$(find "$app" -name system.jsbundle -size +0 -print -quit)"
 if [[ "$signed" == true ]]; then
   bundle="$mount_dir/Actrium.app"
+  renderer="$app/Helpers/ActriumRenderer.app"
+  profile_tool="$(dirname "${BASH_SOURCE[0]}")/../../macos/scripts/macos_distribution_profile.py"
   codesign --verify --deep --strict "$bundle"
   # Keep the existing Host code identifier so Keychain access survives updates.
   host_identifier='io.actrium.actro'
   codesign --verify --strict -R "=identifier \"$host_identifier\" and $developer_id" "$bundle"
+  codesign --verify --strict -R "=$developer_id" "$renderer"
+  /usr/bin/python3 "$profile_tool" "$bundle" "$team_id"
+  /usr/bin/python3 "$profile_tool" "$renderer" "$team_id"
   xcrun stapler validate "$bundle"
 fi
 

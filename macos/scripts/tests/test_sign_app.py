@@ -11,12 +11,72 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 
 
 MACOS = Path(__file__).resolve().parents[2]
 SIGN_APP = MACOS / "scripts/sign-app.sh"
 BUILD_APP = MACOS / "scripts/build-app.sh"
+PACKAGE_DMG = MACOS / "scripts/package-dmg.sh"
 VERIFY_DMG = MACOS.parent / ".github/scripts/verify_macos_dmg.sh"
+sys.path.insert(0, str(MACOS / "scripts"))
+from macos_distribution_profile import APP_GROUP, APP_GROUPS, APP_ID, TEAM_ID, provisioned_entitlements
+
+
+class DistributionProfileTests(unittest.TestCase):
+    team = "0123456789"
+    bundle = "io.actrium.signing-fixture"
+
+    def setUp(self) -> None:
+        self.claims = {APP_GROUPS: [APP_GROUP], "com.apple.security.app-sandbox": True}
+        self.profile = {
+            "Platform": ["OSX"],
+            "TeamIdentifier": [self.team],
+            "ApplicationIdentifierPrefix": [self.team],
+            "ProvisionsAllDevices": True,
+            "ExpirationDate": datetime.utcnow() + timedelta(days=1),
+            "Entitlements": {APP_ID: f"{self.team}.{self.bundle}", APP_GROUPS: [APP_GROUP]},
+        }
+
+    def prepare(self) -> dict:
+        return provisioned_entitlements(self.profile, self.bundle, self.claims, self.team)
+
+    def test_prepares_the_existing_entitlements_and_profile_identity(self) -> None:
+        self.assertEqual(self.prepare(), {
+            **self.claims,
+            APP_ID: f"{self.team}.{self.bundle}",
+            TEAM_ID: self.team,
+        })
+
+    def test_rejects_a_profile_for_the_other_bundle(self) -> None:
+        self.profile["Entitlements"][APP_ID] += ".renderer"
+        with self.assertRaisesRegex(ValueError, "bundle identifier"):
+            self.prepare()
+
+    def test_rejects_a_profile_missing_the_shared_group(self) -> None:
+        self.profile["Entitlements"][APP_GROUPS] = ["group.io.actrium.other"]
+        with self.assertRaisesRegex(ValueError, "App Groups"):
+            self.prepare()
+
+    def test_rejects_a_bundle_missing_the_shared_group(self) -> None:
+        self.claims.pop(APP_GROUPS)
+        with self.assertRaisesRegex(ValueError, "shared App Group"):
+            self.prepare()
+
+    def test_rejects_an_expired_profile(self) -> None:
+        self.profile["ExpirationDate"] = datetime.utcnow() - timedelta(days=1)
+        with self.assertRaisesRegex(ValueError, "expired"):
+            self.prepare()
+
+    def test_rejects_a_profile_for_another_team(self) -> None:
+        self.profile["TeamIdentifier"] = ["9876543210"]
+        with self.assertRaisesRegex(ValueError, "signing team"):
+            self.prepare()
+
+    def test_rejects_a_profile_limited_to_registered_devices(self) -> None:
+        self.profile.pop("ProvisionsAllDevices")
+        with self.assertRaisesRegex(ValueError, "Developer ID distribution profile"):
+            self.prepare()
 
 
 @unittest.skipUnless(sys.platform == "darwin", "requires macOS codesign")
@@ -76,7 +136,8 @@ class SigningTests(unittest.TestCase):
         self.app = Path(self.directory.name) / "Actrium.app"
         shutil.copytree(self.template, self.app, symlinks=True)
         self.environment = dict(os.environ)
-        for name in ("IDENTITY_NAME", "KEYCHAIN_PATH", "CODESIGN_TIMESTAMP", "APP_ENTITLEMENTS", "RENDERER_ENTITLEMENTS"):
+        for name in ("IDENTITY_NAME", "KEYCHAIN_PATH", "CODESIGN_TIMESTAMP", "APP_ENTITLEMENTS", "RENDERER_ENTITLEMENTS",
+                     "APP_PROVISIONING_PROFILE", "RENDERER_PROVISIONING_PROFILE", "TEAM_ID"):
             self.environment.pop(name, None)
 
     def run_signer(self, **environment: str) -> subprocess.CompletedProcess:
@@ -139,6 +200,21 @@ class SigningTests(unittest.TestCase):
         helper.unlink()
         result = self.run_signer(IDENTITY_NAME="-", CODESIGN_TIMESTAMP="none")
         self.assertNotEqual(result.returncode, 0)
+
+    def test_profile_pair_is_required_before_signing(self) -> None:
+        binary = self.app / "Contents/MacOS/Actrium"
+        original = binary.read_bytes()
+        result = self.run_signer(IDENTITY_NAME="-", APP_PROVISIONING_PROFILE="host.provisionprofile")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("provide both", result.stderr)
+        self.assertEqual(binary.read_bytes(), original)
+
+    def test_signed_dmg_requires_both_profiles_before_building(self) -> None:
+        result = subprocess.run(
+            ["bash", str(PACKAGE_DMG)], env=self.environment, capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("a signed DMG requires both", result.stderr)
 
     def test_missing_renderer_directory_is_rejected_before_signing(self) -> None:
         binary = self.app / "Contents/MacOS/Actrium"

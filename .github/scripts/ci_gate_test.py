@@ -525,12 +525,19 @@ def test_macos_delivery_requires_stable_signing() -> None:
     assert "if: inputs.publish || inputs.signed_dry_run" in workflow
     assert "if: '!inputs.publish && !inputs.signed_dry_run'" in workflow
     assert '"$SIGN_DMG" "$SIGNING_TEAM_ID"' in workflow
+    assert 'base64 --decode > "$APP_PROVISIONING_PROFILE"' in workflow
+    assert 'base64 --decode > "$RENDERER_PROVISIONING_PROFILE"' in workflow
+    verifier = (ROOT / ".github/scripts/verify_macos_dmg.sh").read_text(encoding="utf-8")
+    assert '"$profile_tool" "$bundle" "$team_id"' in verifier
+    assert '"$profile_tool" "$renderer" "$team_id"' in verifier
     assert workflow.count('asset="macos/dist/$MACOS_DMG_ASSET"') == 2
     assert "signed_dry_run: ${{ !inputs.publish }}" in snapshot
     for caller in (snapshot, _job(release, "publish-actrium-macos", "publish-loran")):
         for secret in (
             "MACOS_SIGNING_P12_BASE64",
             "MACOS_SIGNING_P12_PASSWORD",
+            "MACOS_HOST_PROFILE_BASE64",
+            "MACOS_RENDERER_PROFILE_BASE64",
             "MACOS_NOTARY_APPLE_ID",
             "MACOS_NOTARY_APP_PASSWORD",
         ):

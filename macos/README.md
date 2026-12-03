@@ -85,11 +85,15 @@ Without signing credentials it produces an unsigned DMG:
 npm run package:macos:dmg -- --unsigned
 ```
 
-To sign and notarize, provide a Developer ID identity and notarization
-credentials (see `scripts/package-dmg.sh --help`):
+To sign and notarize, provide a Developer ID identity, notarization credentials,
+and separate Developer ID provisioning profiles for the Host and Renderer. Give
+each App ID access to the shared App Group declared in both targets' entitlement
+files. Use profiles for the same Developer ID signing team as the certificate.
 
 ```sh
 IDENTITY_NAME="Developer ID Application: Example (TEAMID)" \
+APP_PROVISIONING_PROFILE="/path/to/Actrium.provisionprofile" \
+RENDERER_PROVISIONING_PROFILE="/path/to/ActriumRenderer.provisionprofile" \
 USER_NAME="apple-id@example.com" \
 TEAM_ID="TEAMID" \
 ACCOUNT_PASSWORD="app-specific-password" \
@@ -107,10 +111,16 @@ SHA-256 file to **this repository's Releases**. Downloads require macOS 26.1
 or newer. For an artifact-only validation run of the signed DMG, set
 `publish` to `false`.
 
-Configure the release repository's Actions secrets
-`MACOS_SIGNING_P12_BASE64`, `MACOS_SIGNING_P12_PASSWORD`,
-`MACOS_NOTARY_APPLE_ID`, and `MACOS_NOTARY_APP_PASSWORD`. Set the Actions
-variables `MACOS_SIGNING_IDENTITY` to the full Developer ID Application
+Configure these Actions secrets in the release repository.
+
+- Signing certificate and password in `MACOS_SIGNING_P12_BASE64` and
+  `MACOS_SIGNING_P12_PASSWORD`.
+- Base64-encoded Developer ID profiles in `MACOS_HOST_PROFILE_BASE64` and
+  `MACOS_RENDERER_PROFILE_BASE64`.
+- Notarization credentials in `MACOS_NOTARY_APPLE_ID` and
+  `MACOS_NOTARY_APP_PASSWORD`.
+
+Set the Actions variables `MACOS_SIGNING_IDENTITY` to the full Developer ID Application
 identity and `MACOS_NOTARY_TEAM_ID` to the corresponding Apple Team ID. Keep
 the same signing team and existing Host bundle identifier across releases so
 the updated Host can read the existing Guest storage key.
@@ -143,3 +153,6 @@ verification steps, so it can supply both test images before publication.
 3. Replace the App with the newer signed App. Open the same Front under the
    same macOS account and read the saved value. Confirm it matches without a
    Keychain authorization prompt.
+4. In the newer App, open a Front that supports file import. Import a small
+   image and open its preview. Confirm the image renders without an App Group
+   access prompt, then reopen the preview to exercise the shared cache.
