@@ -139,9 +139,7 @@ impl Scheduler {
         // Enqueue the message.
         let should_process = {
             let mut queues = self.inner.actr_queues.borrow_mut();
-            let queue = queues
-                .entry(actr_id.clone())
-                .or_insert_with(ActrQueue::new);
+            let queue = queues.entry(actr_id.clone()).or_insert_with(ActrQueue::new);
             queue.pending.push_back(ScheduleItem {
                 message,
                 on_complete,
@@ -191,9 +189,7 @@ impl Scheduler {
                 // Pop the next message from the queue.
                 let item = {
                     let mut queues = inner.actr_queues.borrow_mut();
-                    queues
-                        .get_mut(&actr_id)
-                        .and_then(|q| q.pending.pop_front())
+                    queues.get_mut(&actr_id).and_then(|q| q.pending.pop_front())
                 };
 
                 let Some(item) = item else {

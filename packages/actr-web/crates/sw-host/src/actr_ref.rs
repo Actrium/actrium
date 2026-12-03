@@ -33,7 +33,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use actr_protocol::prost::Message as ProstMessage;
-use actr_protocol::{ActrResult, ActrError, ActrId, Direction, RpcEnvelope};
+use actr_protocol::{ActrError, ActrId, ActrResult, Direction, RpcEnvelope};
 use bytes::Bytes;
 
 use crate::outbound::HostGate;

@@ -23,7 +23,7 @@ mod peer_gate;
 pub use host_gate::HostGate;
 pub use peer_gate::PeerGate;
 
-use actr_protocol::{ActrResult, ActrError, ActrId, PayloadType, RpcEnvelope};
+use actr_protocol::{ActrError, ActrId, ActrResult, PayloadType, RpcEnvelope};
 use bytes::Bytes;
 use std::sync::Arc;
 

@@ -9,7 +9,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use actr_protocol::{ActrResult, ActrError, ActrType};
+use actr_protocol::{ActrError, ActrResult, ActrType};
 use serde::Deserialize;
 
 // Keep this in sync with `actr_config::lock::LOCK_FILE_VERSION` without

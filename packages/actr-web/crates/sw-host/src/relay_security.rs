@@ -2,9 +2,8 @@
 //! cross the DOM bridge and are never given to the relay.
 use super::*;
 use actr_relay_security::{
-    ActrChannelEnrollment, ActrChannelIdentity, ActrChannelSession, ActrIdentityKey,
-    IdentityKey, IdentityRequest, IssuedIdentity, IssuerKey, LocalIdentity, SecureSession,
-    signing_key_id,
+    ActrChannelEnrollment, ActrChannelIdentity, ActrChannelSession, ActrIdentityKey, IdentityKey,
+    IdentityRequest, IssuedIdentity, IssuerKey, LocalIdentity, SecureSession, signing_key_id,
 };
 use js_sys::{Function, Uint8Array};
 use wasm_bindgen::closure::Closure;
@@ -391,11 +390,9 @@ pub async fn prepare_relay_connection(
                     .map_err(error)?
                     .into_inner()
             }
-            Some(actr) => {
-                ActrChannelSession::new_service(actr, &peer, &number.to_string(), now())
-                    .map_err(error)?
-                    .into_inner()
-            }
+            Some(actr) => ActrChannelSession::new_service(actr, &peer, &number.to_string(), now())
+                .map_err(error)?
+                .into_inner(),
             None => {
                 let identity = ctx.relay_security.identity.borrow();
                 SecureSession::new(

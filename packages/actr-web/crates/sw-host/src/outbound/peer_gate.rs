@@ -4,7 +4,7 @@
 
 use crate::transport::PeerTransport;
 use actr_protocol::prost::Message as ProstMessage;
-use actr_protocol::{ActrResult, ActrError, ActrId, Direction, PayloadType, RpcEnvelope};
+use actr_protocol::{ActrError, ActrId, ActrResult, Direction, PayloadType, RpcEnvelope};
 use actr_web_common::Dest;
 use bytes::Bytes;
 use futures::future::{Either, select};

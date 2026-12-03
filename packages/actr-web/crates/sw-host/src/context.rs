@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use actr_protocol::prost::Message as ProstMessage;
 use actr_protocol::{
-    ActrResult, ActrError, ActrId, ActrType, Direction, MetadataEntry, PayloadType, RpcEnvelope,
+    ActrError, ActrId, ActrResult, ActrType, Direction, MetadataEntry, PayloadType, RpcEnvelope,
     RpcRequest,
 };
 use bytes::Bytes;
@@ -264,12 +264,7 @@ impl WebContext for RuntimeContext {
             .await
     }
 
-    async fn tell_raw(
-        &self,
-        target: &ActrId,
-        route_key: &str,
-        payload: Vec<u8>,
-    ) -> ActrResult<()> {
+    async fn tell_raw(&self, target: &ActrId, route_key: &str, payload: Vec<u8>) -> ActrResult<()> {
         self.tell_raw_with_type(target, route_key, PayloadType::RpcSignal, payload)
             .await
     }

@@ -1205,9 +1205,10 @@ impl SwRuntime {
             .get("renewal_attempt_id")
             .await
             .map_err(|e| JsValue::from_str(&format!("Failed to read renewal attempt: {e}")))?;
-        let stored_attempt_actr = kv.get("renewal_attempt_actr_id").await.map_err(|e| {
-            JsValue::from_str(&format!("Failed to read renewal attempt actr: {e}"))
-        })?;
+        let stored_attempt_actr = kv
+            .get("renewal_attempt_actr_id")
+            .await
+            .map_err(|e| JsValue::from_str(&format!("Failed to read renewal attempt actr: {e}")))?;
         let stored_attempt_token_hash =
             kv.get("renewal_attempt_token_hash").await.map_err(|e| {
                 JsValue::from_str(&format!("Failed to read renewal attempt token: {e}"))

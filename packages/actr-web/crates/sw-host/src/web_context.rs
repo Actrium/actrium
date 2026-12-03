@@ -11,7 +11,7 @@
 //! - `WebContext`: full actr context trait covering RPC, discovery, streams, and more
 //! - `RuntimeContext` in `context.rs`: the only implementation, used directly by `ServiceHandlerFn`
 
-use actr_protocol::{ActrResult, ActrId, ActrType, RpcRequest};
+use actr_protocol::{ActrId, ActrResult, ActrType, RpcRequest};
 use bytes::Bytes;
 
 /// RuntimeBridge abstracts the runtime infrastructure.
@@ -95,8 +95,7 @@ pub trait WebContext {
     /// The envelope is stamped `Direction::Tell`; the receiver runs the
     /// handler but never replies, and no pending entry is registered here.
     /// `payload` is moved into the envelope with no extra copy.
-    async fn tell_raw(&self, target: &ActrId, route_key: &str, payload: Vec<u8>)
-    -> ActrResult<()>;
+    async fn tell_raw(&self, target: &ActrId, route_key: &str, payload: Vec<u8>) -> ActrResult<()>;
 
     /// Discover the target actr through signaling service discovery.
     async fn discover(&self, target_type: &ActrType) -> ActrResult<ActrId>;

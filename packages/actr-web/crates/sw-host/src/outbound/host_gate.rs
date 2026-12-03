@@ -2,7 +2,7 @@
 //!
 //! Web-specific HostGate for communication between actrs inside the Service Worker.
 
-use actr_protocol::{ActrResult, ActrError, ActrId, Direction, PayloadType, RpcEnvelope};
+use actr_protocol::{ActrError, ActrId, ActrResult, Direction, PayloadType, RpcEnvelope};
 use bytes::Bytes;
 use futures::channel::oneshot;
 use futures::future::{Either, select};
