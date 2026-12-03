@@ -87,6 +87,8 @@ Windows 地址栏已接入 `actr://` 和 `ri_`，会先清掉输入框里的邀�
 
 ### 批次 3 · Publisher 与 Realm Front 验证
 
+已接入 Rust `GuestLocalStorage` 的 Publisher 信任和签名身份，缓存命中也会按当前 Realm Profile 与 Publisher 键验包。签名 Echo Guest 探针已验证下载摘要、两套 FFI 的 Front 校验、热缓存、密钥撤销和本地文件授权，也验证了已退休的键不能用于本地重建。真实 Service 会话以及激活标签页时保存的安装选择在后续阶段接入。
+
 - [ ] 准入后按 Profile 中的 Front 类型找到 Publisher，沿用信任连续性、密钥状态和 `GuestLocalStorage` 的 Publisher 身份历史。同一 Publisher 的更新和 Front 提交按 macOS 的顺序协调，提交前再次核对当前批准键。
 - [ ] 按 Profile 选中目标归档。缓存与下载走同一套校验，先核对摘要与 Publisher，再调用 `verifyRealmFrontPackage` 和 `verifyRealmFront`，使用批次 1 的归档缓存与启动描述。Profile 授权的本地 Front 沿 macOS 的实际分支，先处理文件授权、签名键及重建策略，再调用这两个校验入口并绑定选中的 Service。另有 `verifyLocalRealmFrontPackage` 用于同时提供 Front 和 Service 归档的用例。 [本地 Front 验证](../../../macos/Actrium/Views/MainContentView/BrowserViewModel.swift#L2274) · [双归档接口](../../../crates/actrium-core/src/ffi.rs#L1752) · [Publisher 并发验收](../../../macos/ActriumTests/PublisherTrustOrderingTests.swift) · [本地 Front 验收](../../../macos/ActriumTests/LocalRealmFrontEchoTests.swift)
 - [ ] 在激活前确认 Authority、当前 Profile、Publisher 键和 Tab 加载代次仍有效。保留已安装选择供刷新和恢复使用，失败时回收候选资源并保持原页面一致。

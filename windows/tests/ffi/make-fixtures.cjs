@@ -154,6 +154,7 @@ write('publisher-next.json', publisherDescriptor(2, [
   { ...packageKey.info, status: 'retired' },
   nextPackageKey.info,
 ]));
+write('publisher-revoked.json', publisherDescriptor(3, [nextPackageKey.info]));
 
 function target(name, digest) {
   return {
@@ -191,6 +192,18 @@ const profile = {
   issued_at: new Date(Date.now() - 60_000).toISOString(),
 };
 write('profile.json', signed(profile, realmKey));
+write('profile-local.json', signed({
+  ...profile,
+  packages: {
+    ...profile.packages,
+    front: {
+      href: 'front.actr',
+      type: profile.packages.front.type,
+      dependencies: { service: 'service' },
+      local_path: { signing_key_id: packageKey.info.id, allow_rebuild: true },
+    },
+  },
+}, realmKey));
 write('profile-fallback.json', signed(profile, remainingRealmKey));
 write('profile-new.json', signed({ ...profile, sequence: 2 }, realmKey));
 write('profile-retired.json', signed({
