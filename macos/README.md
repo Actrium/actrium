@@ -35,6 +35,16 @@ hoc identities rather than silently producing an interactive unsigned app.
 Changing from an old ad hoc build to a signed build can still require one-time
 authorization of the existing Realm credential.
 
+Guest local storage uses SQLCipher and a per-profile key in the macOS login
+Keychain. Keep the Host's signing identity stable so macOS grants the rebuilt
+app access to the existing key. A different signing identity may require
+Keychain authorization. The first run with encryption creates a new
+`guest-storage-encrypted.sqlite`. The previous Guest data files are retained
+on disk. Publisher trust continues to use `guest-local-storage.sqlite`.
+If the key is missing or Keychain is unavailable, Guest storage reports an
+error and preserves the encrypted database. Restoring access to the original
+key lets the Host reopen it.
+
 CI Gate selects the macOS Host checks for changes under `macos/` and the
 shared build entry points. `bash macos/scripts/test-host.sh` runs the native
 focus/blur/resize regression and signs disposable nested bundle fixtures.

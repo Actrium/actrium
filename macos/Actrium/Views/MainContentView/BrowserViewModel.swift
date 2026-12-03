@@ -2557,6 +2557,11 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             message = NSLocalizedString(
                 "The Publisher information could not be verified. The application was not opened.",
                 comment: "Publisher verification error")
+        case GuestLocalStorageError.EncryptionUnavailable(let storageMessage),
+             GuestLocalStorageError.DatabaseUnlockFailed(let storageMessage):
+            message = storageMessage
+        case let error as GuestStorageKeyError:
+            message = error.localizedDescription
         case GuestLocalStorageError.DatabaseFailure:
             message = NSLocalizedString(
                 "Saved Publisher verification information could not be read or updated. Existing app data has been preserved.",
