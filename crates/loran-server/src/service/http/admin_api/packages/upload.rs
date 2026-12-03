@@ -1,13 +1,13 @@
 //! Receive a manifest and its declared files into a private, temporary directory.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Component, Path},
 };
 
 use actr_pack::{
-    ActorPackageManifest, DEFAULT_MAX_VERIFIED_ENTRY_BYTES, ValidatedActorIdentity,
-    oci::CONTAINER_PROFILE, release::validate_signing_payloads,
+    ACTOR_PACKAGE_FORMAT_V2, ActorPackageManifest, DEFAULT_MAX_VERIFIED_ENTRY_BYTES,
+    ValidatedActorIdentity, oci::CONTAINER_PROFILE, release::validate_signing_payloads,
 };
 use actr_protocol::ActrType;
 use axum::{
@@ -20,7 +20,7 @@ use tokio::{io::AsyncWriteExt, task::spawn_blocking, time::timeout};
 
 use super::{ApiError, bad_package, error, internal};
 
-const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 const MAX_PAYLOAD_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_UNPACKED_LAYER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub(super) const MAX_REQUEST_BYTES: usize = MAX_PAYLOAD_BYTES as usize + 4 * MAX_MANIFEST_BYTES;
@@ -70,6 +70,83 @@ async fn read_text_part(mut field: Field<'_>) -> Result<Vec<u8>, ApiError> {
     Ok(document)
 }
 
+pub(super) fn check_manifest(document: Vec<u8>) -> Result<Candidate, ApiError> {
+    let source =
+        std::str::from_utf8(&document).map_err(|_| invalid("manifest.toml must use UTF-8."))?;
+    let (manifest, document) = match ActorPackageManifest::from_toml(source) {
+        Ok(manifest) => (manifest, document),
+        Err(validation_error) => {
+            const REQUIRED: [(&str, &str); 6] = [
+                ("format", "format"),
+                ("actor", "[actor]"),
+                ("workload", "[workload]"),
+                ("host", "[host]"),
+                ("signature", "[signature]"),
+                ("files", "[[files]]"),
+            ];
+            let Ok(mut fields) = source.parse::<toml::Table>() else {
+                return Err(bad_package(validation_error));
+            };
+            let missing = REQUIRED
+                .iter()
+                .filter_map(|(key, label)| (!fields.contains_key(*key)).then_some(*label))
+                .collect::<Vec<_>>();
+            if !missing.is_empty() {
+                let reason = if !fields.contains_key("format")
+                    && fields.get("edition").and_then(toml::Value::as_integer) == Some(1)
+                {
+                    "This is an Actr project manifest (edition = 1). "
+                } else {
+                    ""
+                };
+                return Err(invalid(format!(
+                    "{reason}The {ACTOR_PACKAGE_FORMAT_V2} package manifest is missing: {}.",
+                    missing.join(", ")
+                )));
+            }
+            let field_count = fields.len();
+            fields.retain(|key, _| {
+                matches!(key, "dependencies" | "extensions")
+                    || REQUIRED.iter().any(|(required, _)| key == *required)
+            });
+            if fields.len() == field_count {
+                return Err(bad_package(validation_error));
+            }
+            // The signing request may contain project metadata. Give the reviewer
+            // a standard package manifest that existing verifiers can read.
+            let package_document = toml::to_string(&fields).map_err(internal)?;
+            if package_document.len() > MAX_MANIFEST_BYTES {
+                return Err(too_large());
+            }
+            let manifest =
+                ActorPackageManifest::from_toml(&package_document).map_err(bad_package)?;
+            (manifest, package_document.into_bytes())
+        }
+    };
+    ValidatedActorIdentity::from_actor_type(ActrType {
+        publisher: manifest.actor.publisher.clone(),
+        name: manifest.actor.name.clone(),
+        version: manifest.actor.version.clone(),
+    })
+    .map_err(|cause| invalid(cause.to_string()))?;
+    let valid_key_id = manifest
+        .signature
+        .key_id
+        .strip_prefix("actr-pub-")
+        .is_some_and(|digest| {
+            digest.len() == 16
+                && digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        });
+    if !valid_key_id {
+        return Err(invalid(
+            "manifest.toml must identify a Publisher package-signing key.",
+        ));
+    }
+    Ok(Candidate { manifest, document })
+}
+
 pub(super) async fn read_upload(
     multipart: Multipart,
     staging_parent: &Path,
@@ -99,33 +176,9 @@ async fn receive(
         .await?
         .filter(|field| field.name() == Some("manifest.toml"))
         .ok_or_else(|| invalid("The first upload part must be manifest.toml."))?;
-    let document = read_text_part(manifest_field).await?;
-    let source =
-        std::str::from_utf8(&document).map_err(|_| invalid("manifest.toml must use UTF-8."))?;
-    let manifest = ActorPackageManifest::from_toml(source).map_err(bad_package)?;
-    ValidatedActorIdentity::from_actor_type(ActrType {
-        publisher: manifest.actor.publisher.clone(),
-        name: manifest.actor.name.clone(),
-        version: manifest.actor.version.clone(),
-    })
-    .map_err(|cause| invalid(cause.to_string()))?;
-    let valid_key_id = manifest
-        .signature
-        .key_id
-        .strip_prefix("actr-pub-")
-        .is_some_and(|digest| {
-            digest.len() == 16
-                && digest
-                    .bytes()
-                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-        });
-    if !valid_key_id {
-        return Err(invalid(
-            "manifest.toml must identify a Publisher package-signing key.",
-        ));
-    }
-
-    let mut remaining = BTreeMap::new();
+    let candidate = check_manifest(read_text_part(manifest_field).await?)?;
+    let manifest = &candidate.manifest;
+    let mut declared = BTreeMap::new();
     let mut size = 0u64;
     let limit = if manifest.workload.profile == CONTAINER_PROFILE {
         MAX_PAYLOAD_BYTES
@@ -143,8 +196,9 @@ async fn receive(
             .checked_add(entry.size)
             .filter(|size| *size <= limit)
             .ok_or_else(too_large)?;
-        remaining.insert(entry.path.as_str(), entry);
+        declared.insert(entry.path.as_str(), entry);
     }
+    let mut remaining: BTreeSet<_> = declared.keys().copied().collect();
 
     let staging = tempfile::Builder::new()
         .prefix(".publisher-upload-")
@@ -159,13 +213,17 @@ async fn receive(
         let path = read_text_part(path_field).await?;
         let name =
             std::str::from_utf8(&path).map_err(|_| invalid("Payload paths must use UTF-8."))?;
-        let entry = remaining
-            .remove(name)
-            .ok_or_else(|| invalid(format!("Unexpected or duplicate payload: {name}.")))?;
         let mut field = next_field(&mut multipart)
             .await?
             .filter(|field| field.name() == Some("file"))
             .ok_or_else(|| invalid(format!("Missing file part for {name}.")))?;
+        let Some(entry) = declared.get(name) else {
+            while next_chunk(&mut field).await?.is_some() {}
+            continue;
+        };
+        if !remaining.remove(name) {
+            return Err(invalid(format!("Duplicate payload: {name}.")));
+        }
         let target = staging.path().join(&entry.path);
         tokio::fs::create_dir_all(target.parent().expect("staging path has a parent"))
             .await
@@ -196,24 +254,22 @@ async fn receive(
             )));
         }
     }
-    if let Some(path) = remaining.keys().next() {
+    if let Some(path) = remaining.iter().next() {
         return Err(invalid(format!("Missing payload: {path}.")));
     }
-    Ok((Candidate { manifest, document }, staging))
+    Ok((candidate, staging))
 }
 
 #[cfg(test)]
 mod tests {
     use std::{fs, io};
 
-    use axum::{body::Body, extract::FromRequest, http::Request};
+    use axum::{Json, body::Body, extract::FromRequest, http::Request};
     use futures::StreamExt;
 
     use super::*;
 
-    #[tokio::test(start_paused = true)]
-    async fn idle_upload_returns_408_and_removes_staging_directory() {
-        let manifest = r#"
+    const MANIFEST: &str = r#"
 format = "actr-package/2"
 [actor]
 publisher = "publisher.example"
@@ -238,8 +294,34 @@ media-type = "text/javascript"
 size = 3
 sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 "#;
+
+    #[test]
+    fn extra_manifest_metadata_is_accepted_and_package_fields_remain_required() {
+        let strict = check_manifest(MANIFEST.as_bytes().to_vec()).unwrap();
+        assert_eq!(strict.document, MANIFEST.as_bytes());
+        let annotated = format!("edition = 1\nrelease-note = \"Ready for review\"\n{MANIFEST}");
+        let checked = check_manifest(annotated.into_bytes()).unwrap();
+        let package_document = std::str::from_utf8(&checked.document).unwrap();
+        assert_eq!(
+            ActorPackageManifest::from_toml(package_document).unwrap(),
+            strict.manifest
+        );
+        assert!(!package_document.contains("edition"));
+
+        let project = b"edition = 1\n[package]\nname = \"demo\"\n".to_vec();
+        let Err((status, Json(error))) = check_manifest(project) else {
+            panic!("a project-only manifest lacks the required package fields");
+        };
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let reason = error["error"].as_str().unwrap();
+        assert!(reason.contains("Actr project manifest (edition = 1)"));
+        assert!(reason.contains("[actor]") && reason.contains("[[files]]"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_upload_returns_408_and_removes_staging_directory() {
         let prefix = format!(
-            "--signing\r\nContent-Disposition: form-data; name=\"manifest.toml\"\r\n\r\n{manifest}\r\n\
+            "--signing\r\nContent-Disposition: form-data; name=\"manifest.toml\"\r\n\r\n{MANIFEST}\r\n\
              --signing\r\nContent-Disposition: form-data; name=\"path\"\r\n\r\nguest.js\r\n\
              --signing\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\na"
         );

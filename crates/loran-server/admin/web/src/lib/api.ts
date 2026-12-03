@@ -340,6 +340,10 @@ export const api = {
     request<{ success: boolean }>(`/application-templates/${encodeURIComponent(id)}`, { method: "DELETE" }),
   listPublishedPackages: () => request<PublishedPackage[]>("/published-packages"),
   listPublisherReleases: () => request<PublisherRelease[]>("/publisher-signing-requests"),
+  checkPublisherManifest: (manifest: File) =>
+    request<string[]>("/publisher-signing-requests/check-manifest", {
+      method: "POST", body: manifest, headers: { "Content-Type": "application/toml" },
+    }),
   uploadPublisherRelease: (files: FormData) =>
     request<PublisherRelease>("/publisher-signing-requests", { method: "POST", body: files }),
   downloadReleaseManifest: async (id: number) => (await apiResponse(`/publisher-signing-requests/${id}/manifest`)).blob(),

@@ -6265,6 +6265,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         "# Preserve the reviewed manifest bytes.\n{}",
         manifest.to_toml().unwrap()
     );
+    let annotated = format!("edition = 1\n{document}");
     let form = |document: &str, path: &str, payload: &[u8]| {
         Form::new()
             .part("manifest.toml", Part::text(document.to_owned()))
@@ -6286,6 +6287,35 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         client.get(&templates).send().await.unwrap().status(),
         StatusCode::UNAUTHORIZED
     );
+    let required_paths: Vec<String> = client
+        .post(format!("{requests}/check-manifest"))
+        .bearer_auth(token)
+        .body(annotated.clone())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(required_paths, [manifest.workload.entry.clone()]);
+
+    let missing_payload = client
+        .post(&requests)
+        .bearer_auth(token)
+        .multipart(
+            Form::new()
+                .part("manifest.toml", Part::text(annotated.clone()))
+                .text("path", "README.md")
+                .text("file", "Build notes"),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_payload.status(), StatusCode::BAD_REQUEST);
+    let reason: Value = missing_payload.json().await.unwrap();
+    assert_eq!(reason["error"], "Missing payload: workload/guest.js.");
 
     let mut incompatible = manifest.clone();
     let wasm = b"\0asm\x0d\0\x01\0";
@@ -6385,7 +6415,11 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     let submitted: Value = client
         .post(&requests)
         .bearer_auth(token)
-        .multipart(form(&document, &manifest.workload.entry, payload))
+        .multipart(
+            form(&annotated, &manifest.workload.entry, payload)
+                .text("path", "README.md")
+                .text("file", "Build notes"),
+        )
         .send()
         .await
         .unwrap()
@@ -6395,8 +6429,6 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         .await
         .unwrap();
     assert_eq!(submitted["status"], "pending_review");
-    let digest = hex::encode(Sha256::digest(document.as_bytes()));
-    assert_eq!(submitted["manifest_sha256"], digest);
     let id = submitted["id"].as_i64().unwrap();
     let release = format!("{requests}/{id}");
     let sign = format!("{release}/sign");
@@ -6433,7 +6465,16 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         .bytes()
         .await
         .unwrap();
-    assert_eq!(reviewed.as_ref(), document.as_bytes());
+    let package_document = std::str::from_utf8(&reviewed).unwrap();
+    assert_eq!(
+        ActorPackageManifest::from_toml(package_document).unwrap(),
+        manifest
+    );
+    assert!(!package_document.contains("edition"));
+    assert_eq!(
+        submitted["manifest_sha256"],
+        hex::encode(Sha256::digest(&reviewed))
+    );
     let approved: Value = client
         .post(format!("{release}/approve"))
         .bearer_auth(token)
@@ -6488,11 +6529,8 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         "attachment; filename=\"manifest.sig\""
     );
     let detached = response.bytes().await.unwrap();
-    key.verify_strict(
-        document.as_bytes(),
-        &Signature::from_slice(&detached).unwrap(),
-    )
-    .unwrap();
+    key.verify_strict(&reviewed, &Signature::from_slice(&detached).unwrap())
+        .unwrap();
 
     let selection = package_selection("acme.com/notes@1.0.0");
     let template = json!({ "id": "echo-chat", "name": "Echo Chat", "selection": selection });

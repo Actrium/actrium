@@ -39,11 +39,14 @@ function UploadDialog({ onClose, onUploaded }: {
     setBusy(true);
     setError("");
     try {
+      const required = await api.checkPublisherManifest(manifest);
+      const available = new Map(files.map((file) => [relativePath(file), file]));
       const form = new FormData();
       form.append("manifest.toml", manifest);
-      for (const file of files) {
-        if (file === manifest) continue;
-        form.append("path", relativePath(file));
+      for (const path of required) {
+        const file = available.get(path);
+        if (!file) throw Error(`Missing required file: ${path}`);
+        form.append("path", path);
         form.append("file", file);
       }
       onUploaded(await api.uploadPublisherRelease(form));
@@ -71,7 +74,7 @@ function UploadDialog({ onClose, onUploaded }: {
           />
         </label>
         <p id="signing-upload-help" className="text-sm text-gray-500">
-          Choose the folder containing manifest.toml and its declared files.
+          Choose a folder with an actr-package/2 manifest.toml and its declared files.
         </p>
         {files.length > 0 && !manifest && <p role="alert" className="text-sm text-red-700">The selected folder needs manifest.toml at its root.</p>}
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}

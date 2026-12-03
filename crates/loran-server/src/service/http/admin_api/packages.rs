@@ -9,7 +9,7 @@ use std::{
 use actr_pack::{PackError, compute_key_id, oci::delta::valid_digest};
 use axum::{
     Json, Router,
-    body::Body,
+    body::{Body, Bytes},
     extract::{DefaultBodyLimit, Multipart, Path as RoutePath, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
@@ -206,6 +206,18 @@ async fn submit(
     .await
     .map_err(internal)?;
     Ok(Json(catalog.view(find(id).await?)))
+}
+
+async fn check_manifest(document: Bytes) -> Result<Json<Vec<String>>, ApiError> {
+    let candidate = upload::check_manifest(document.to_vec())?;
+    Ok(Json(
+        candidate
+            .manifest
+            .files
+            .into_iter()
+            .map(|file| file.path)
+            .collect(),
+    ))
 }
 
 async fn approve(
@@ -462,6 +474,10 @@ pub(super) fn routes() -> Router<Arc<AdminApiState>> {
             get(list)
                 .post(submit)
                 .layer(DefaultBodyLimit::max(upload::MAX_REQUEST_BYTES)),
+        )
+        .route(
+            "/admin/api/publisher-signing-requests/check-manifest",
+            post(check_manifest).layer(DefaultBodyLimit::max(upload::MAX_MANIFEST_BYTES)),
         )
         .route(
             "/admin/api/publisher-signing-requests/{id}/manifest",

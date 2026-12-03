@@ -32,14 +32,16 @@ Sign in as an administrator and choose **Upload signing files** in **Actr
 Publisher**. Select a folder with `manifest.toml` at its root and every file
 declared in `[[files]]` at its listed relative path. The manifest uses
 `actr-package/2` and identifies the Publisher's signing key in
-`signature.key-id`.
+`signature.key-id`. The browser submits the files declared by the manifest.
+Extra top-level metadata is accepted in the upload and omitted from the
+package manifest shown for review.
 
 Loran checks the uploaded sizes, SHA-256 digests and Workload Profile before
 showing the request for review. After approval, choose **Sign manifest** and
-download `manifest.sig`. Assemble the `.actr` using the exact submitted
-manifest, the detached signature, and the declared files in a ZIP archive with
-STORE compression. Publish the finished archive through your package distributor
-or `actr pkg publish`.
+download `manifest.sig`. Assemble the `.actr` using the manifest downloaded
+from the review, the detached signature, and the declared files in a ZIP
+archive with STORE compression. Publish the finished archive through your
+package distributor or `actr pkg publish`.
 
 Configure each Publisher's dedicated Ed25519 key ID in the Signer used by the
 Issuer. The matching public key must be active in Publisher Registry.
