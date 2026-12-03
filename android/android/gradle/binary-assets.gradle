@@ -1,4 +1,4 @@
-def assetHelper = rootProject.file("../../../../scripts/PrepareAndroidBinaryAssets.java")
+def assetHelper = rootProject.file("../../scripts/actrium/PrepareAndroidBinaryAssets.java")
 def assetLock = rootProject.file("binary-assets.lock.properties")
 def assetCache = new File(gradle.gradleUserHomeDir, "caches/actrium-binary-assets")
 def isWindows = System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("windows")

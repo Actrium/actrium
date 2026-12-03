@@ -169,7 +169,9 @@ dependencies {
     } else {
         implementation jscFlavor
     }
-    implementation(project(":actr-kotlin"))
+    // Temporarily removed: app code was written against the old io.actor_rtc SDK;
+    // re-enable when the communication layer is rebuilt on io.actrium.actr.
+    // implementation(project(":actr-kotlin"))
     implementation(project(":actrium-native-kotlin"))
     implementation(project(":keel"))
     implementation(project(":react-native-safe-area-context"))

@@ -1025,7 +1025,7 @@ object ActriumCore {
 
     @Throws(CoreException::class)
     fun createPackageIntegrityPlan(manifestJson: String): PackageIntegrityPlanInfo? =
-        uniffi.actrium_core.createPackageIntegrityPlan(manifestJson)
+        uniffi.actrium_core.createActrIntegrityPlan(manifestJson)
 
     fun normalizeIntegrityAlgorithm(raw: String): String? =
         uniffi.actrium_core.normalizeIntegrityAlgorithm(raw)

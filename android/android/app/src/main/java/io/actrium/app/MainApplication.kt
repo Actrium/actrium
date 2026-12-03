@@ -3,7 +3,6 @@ package io.actrium.app
 import android.app.Application
 import io.actrium.app.core.ActriumPackage
 import com.th3rdwave.safeareacontext.SafeAreaContextPackage
-import com.keel.sandbox.KeelSandboxNativePackage
 import com.facebook.react.PackageList
 import com.facebook.react.ReactApplication
 import com.facebook.react.ReactHost
@@ -25,7 +24,7 @@ class MainApplication : Application(), ReactApplication {
                     // add(MyReactNativePackage())
                     add(ActriumPackage())
                     add(SafeAreaContextPackage())
-                    add(KeelSandboxNativePackage())
+                    // KeelSandboxNativePackage is autolinked; do not add it manually.
                 }
 
             override fun getJSMainModuleName(): String = "index"

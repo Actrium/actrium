@@ -35,11 +35,12 @@ rootProject.name = 'actrium'
 include ':app'
 includeBuild('../node_modules/@react-native/gradle-plugin')
 
-include ':actr-kotlin'
-project(':actr-kotlin').projectDir = file('../../../../packages/actr-kotlin')
+// Temporarily removed together with app-level actr usage (old io.actor_rtc SDK).
+// include ':actr-kotlin'
+// project(':actr-kotlin').projectDir = file('../../packages/actr-kotlin/actr-kotlin')
 
 include ':actrium-native-kotlin'
-project(':actrium-native-kotlin').projectDir = file('../../../../packages/actrium-platform/android')
+project(':actrium-native-kotlin').projectDir = file('../../packages/actrium-platform/android')
 
 include ':react-native-safe-area-context'
 project(':react-native-safe-area-context').projectDir = file('../node_modules/react-native-safe-area-context/android')
