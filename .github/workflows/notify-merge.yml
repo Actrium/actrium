@@ -80,7 +80,7 @@ jobs:
             payload=$(jq -cen --arg repo "$GITHUB_REPOSITORY" --argjson details "$details" \
               --argjson reviews "$reviews" --argjson authors "$authors" '
                 def plain: gsub("[\r\n]+"; " ") | gsub("<[^>]*>"; "")
-                  | gsub("\\["; "［") | gsub("\\]"; "］");
+                  | gsub("\\["; "\uFF3B") | gsub("\\]"; "\uFF3D");
                 def names($owner): map(select(. != null and . != "" and . != $owner))
                   | unique | if length > 0 then map(plain) | join(", ") else "-" end;
 
@@ -98,7 +98,7 @@ jobs:
                 | ([$authors[].data.repository.object.authors.nodes[]][1:]
                     | map(.user.login // .name) | names($owner)) as $coauthors
                 | {msgtype: "markdown", markdown: {content: ([
-                    "[PR #\($pr.number)](\($pr.url)) merged into main · \($pr.title | plain)",
+                    "[PR #\($pr.number)](\($pr.url)) · \($pr.title | plain)",
                     "> Repository: \($repo)",
                     "> Author: \($owner | plain)",
                     "> Linked Issues: \(if ($issues | length) > 0 then $issues | join(", ") else "-" end)",
