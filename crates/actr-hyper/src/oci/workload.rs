@@ -487,23 +487,19 @@ impl OciWorkload {
                                     return Err(unavailable("invalid OCI host request sequence"));
                                 }
                                 session.last_guest_request = frame.sequence;
-                                if request.token != token {
-                                    let result = Err::<Vec<u8>, _>(ActrError::PermissionDenied("OCI invocation has ended".into()));
-                                    session.send(frame.sequence, wire::Body::HostResult(result.into())).await?;
-                                    continue;
-                                }
-                                let operation = request.operation();
                                 let scope_active = scope.is_active();
-                                if !scope_active && operation != wire::HostOperation::UnregisterStream {
-                                    let result = Err::<Vec<u8>, _>(ActrError::TimedOut);
-                                    session.send(frame.sequence, wire::Body::HostResult(result.into())).await?;
-                                    continue;
-                                }
-                                if request.payload.len() > host_request_body_limit(operation) {
-                                    let result = Err::<Vec<u8>, _>(ActrError::PermissionDenied("OCI host request body exceeds its limit".into()));
-                                    session.send(frame.sequence, wire::Body::HostResult(result.into())).await?;
-                                    continue;
-                                }
+                                let https_streams = context.as_ref().zip(self.permissions.as_ref())
+                                    .map(|_| session.https_streams.as_ref());
+                                let operation = match prepare_host_request(
+                                    &request, &token, scope_active, https_streams, &invocation,
+                                ) {
+                                    Ok(Some(operation)) => operation,
+                                    result => {
+                                        let result = result.map(|_| Vec::new());
+                                        session.send(frame.sequence, wire::Body::HostResult(result.into())).await?;
+                                        continue;
+                                    }
+                                };
                                 // Stream changes are synchronous and must follow IPC
                                 // order. Allow owned cleanup while this invocation settles,
                                 // even if the caller deadline already elapsed.
@@ -618,6 +614,46 @@ impl OciWorkload {
             }
         }
     }
+}
+
+// A successful None means the close has already been handled synchronously.
+pub(super) fn prepare_host_request(
+    request: &wire::HostRequest,
+    token: &[u8],
+    scope_active: bool,
+    https_streams: Option<&HttpsStreams>,
+    invocation: &InvocationContext,
+) -> ActorResult<Option<wire::HostOperation>> {
+    use wire::HostOperation;
+
+    if request.token != token {
+        return Err(ActrError::PermissionDenied(
+            "OCI invocation has ended".into(),
+        ));
+    }
+    let operation = request.operation();
+    if !scope_active
+        && !matches!(
+            operation,
+            HostOperation::UnregisterStream | HostOperation::HttpsStreamClose
+        )
+    {
+        return Err(ActrError::TimedOut);
+    }
+    if request.payload.len() > host_request_body_limit(operation) {
+        return Err(ActrError::PermissionDenied(
+            "OCI host request body exceeds its limit".into(),
+        ));
+    }
+    if operation == HostOperation::HttpsStreamClose {
+        // The authenticated owner may clean up while the cancelled invocation
+        // is settling. The stream registry still checks Actor and caller IDs.
+        https_streams
+            .ok_or_else(outside_invocation)?
+            .close(invocation, &request.stream_id)?;
+        return Ok(None);
+    }
+    Ok(Some(operation))
 }
 
 fn interrupted_invocation_error(

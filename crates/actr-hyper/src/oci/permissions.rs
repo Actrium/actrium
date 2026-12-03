@@ -171,11 +171,6 @@ impl Permissions {
                     .open(&invocation, rule.clone(), headers, permit, request.payload)
                     .map(String::into_bytes);
             }
-            HostOperation::HttpsStreamClose => {
-                return https_streams
-                    .close(&invocation, &request.stream_id)
-                    .map(|()| Vec::new());
-            }
             _ => {}
         }
 

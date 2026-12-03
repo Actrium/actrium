@@ -283,7 +283,11 @@ impl HttpsStreams {
         Ok((batch, Arc::clone(&stream.access)))
     }
 
-    pub(super) fn close(&self, invocation: &InvocationContext, handle: &str) -> ActorResult<()> {
+    pub(in crate::oci) fn close(
+        &self,
+        invocation: &InvocationContext,
+        handle: &str,
+    ) -> ActorResult<()> {
         let mut entries = self.entries.lock().unwrap();
         if let Some(stream) = entries.get(handle) {
             if !stream.owned_by(invocation) {

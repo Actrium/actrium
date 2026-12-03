@@ -134,8 +134,16 @@ fn access(permit: EgressPermit) -> Arc<StreamAccess> {
     })
 }
 
-#[tokio::test]
-async fn revoking_a_post_acknowledged_by_the_upstream_preserves_its_id() {
+struct UpstreamPost {
+    streams: HttpsStreams,
+    caller: InvocationContext,
+    handle: String,
+    queued: Arc<StreamAccess>,
+    revocation: CancellationToken,
+    server: tokio::task::JoinHandle<()>,
+}
+
+async fn start_post() -> UpstreamPost {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -187,7 +195,27 @@ async fn revoking_a_post_acknowledged_by_the_upstream_preserves_its_id() {
         .await
         .unwrap()
         .unwrap();
-    revoke.cancel();
+    UpstreamPost {
+        streams,
+        caller,
+        handle,
+        queued,
+        revocation: revoke,
+        server,
+    }
+}
+
+#[tokio::test]
+async fn revoking_a_post_acknowledged_by_the_upstream_preserves_its_id() {
+    let UpstreamPost {
+        streams,
+        caller,
+        handle,
+        queued,
+        revocation,
+        server,
+    } = start_post().await;
+    revocation.cancel();
     let Err(ActrError::DeliveryUncertain { operation_id, .. }) = queued.check() else {
         panic!("queued read lost the upstream POST's operation ID");
     };
@@ -200,6 +228,141 @@ async fn revoking_a_post_acknowledged_by_the_upstream_preserves_its_id() {
             Err(ActrError::DeliveryUncertain { operation_id: id, .. }) if id == operation_id));
     }
     streams.close(&caller, &handle).unwrap();
+}
+
+#[tokio::test]
+async fn cancelled_rpc_can_close_an_active_upstream_and_release_its_slot() {
+    use crate::oci::workload::prepare_host_request;
+    use crate::request_scope::{CancelReason, RequestScope};
+    use actr_protocol::oci::{HostOperation, HostRequest, SESSION_BYTES};
+
+    let UpstreamPost {
+        streams,
+        caller,
+        handle,
+        server,
+        ..
+    } = start_post().await;
+    let token = vec![1; SESSION_BYTES];
+    let scope = RequestScope::root(10_000);
+    scope.cancel(CancelReason::CallerDropped);
+    let close = HostRequest {
+        token: token.clone(),
+        operation: HostOperation::HttpsStreamClose as i32,
+        stream_id: handle,
+        ..Default::default()
+    };
+    assert_eq!(streams.slots.available_permits(), MAX_STREAMS - 1);
+    assert_eq!(
+        prepare_host_request(&close, &token, scope.is_active(), Some(&streams), &caller).unwrap(),
+        None,
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("SSE transport must close promptly")
+        .unwrap();
+    // The transport and the worker may finish in either order.
+    let all_slots = tokio::time::timeout(
+        Duration::from_secs(5),
+        streams.slots.acquire_many(MAX_STREAMS as u32),
+    )
+    .await
+    .expect("SSE worker must release its slot")
+    .unwrap();
+    drop(all_slots);
+
+    let next_scope = RequestScope::root(10_000);
+    let next_token = vec![2; SESSION_BYTES];
+    let open = HostRequest {
+        token: next_token.clone(),
+        operation: HostOperation::HttpsStreamOpen as i32,
+        ..Default::default()
+    };
+    assert_eq!(
+        prepare_host_request(
+            &open,
+            &next_token,
+            next_scope.is_active(),
+            Some(&streams),
+            &caller
+        )
+        .unwrap(),
+        Some(HostOperation::HttpsStreamOpen),
+    );
+}
+
+#[test]
+fn cancelled_rpc_only_allows_owned_close_with_the_current_token() {
+    use crate::oci::workload::prepare_host_request;
+    use crate::request_scope::{CancelReason, RequestScope};
+    use actr_protocol::oci::{HostOperation, HostRequest, SESSION_BYTES};
+
+    let caller = invocation();
+    let streams = HttpsStreams::new(CancellationToken::new());
+    let scope = RequestScope::root(10_000);
+    scope.cancel(CancelReason::CallerDropped);
+    let token = vec![1; SESSION_BYTES];
+    let access = access(permit());
+    streams.entries.lock().unwrap().insert(
+        "stream".into(),
+        Stream {
+            caller: caller.caller_id.clone().unwrap(),
+            owner: caller.self_id.clone(),
+            access: Arc::clone(&access),
+            reader: None,
+            retained_until: None,
+        },
+    );
+    let mut request = HostRequest {
+        token: token.clone(),
+        operation: HostOperation::HttpsStreamClose as i32,
+        stream_id: "stream".into(),
+        ..Default::default()
+    };
+    let dispatch = |request: &HostRequest, token: &[u8], invocation: &InvocationContext| {
+        prepare_host_request(
+            request,
+            token,
+            scope.is_active(),
+            Some(&streams),
+            invocation,
+        )
+    };
+    assert!(matches!(
+        dispatch(&request, &[2; SESSION_BYTES], &caller),
+        Err(ActrError::PermissionDenied(_))
+    ));
+    let mut stranger = caller.clone();
+    stranger.caller_id.as_mut().unwrap().serial_number += 1;
+    assert!(matches!(
+        dispatch(&request, &token, &stranger),
+        Err(ActrError::PermissionDenied(_))
+    ));
+    stranger = caller.clone();
+    stranger.self_id.serial_number += 1;
+    assert!(matches!(
+        dispatch(&request, &token, &stranger),
+        Err(ActrError::PermissionDenied(_))
+    ));
+
+    for operation in [
+        HostOperation::HttpsStreamOpen,
+        HostOperation::HttpsStreamRead,
+    ] {
+        request.operation = operation as i32;
+        assert!(matches!(
+            dispatch(&request, &token, &caller),
+            Err(ActrError::TimedOut)
+        ));
+    }
+    assert!(!access.abort.is_cancelled());
+
+    request.operation = HostOperation::HttpsStreamClose as i32;
+    for _ in 0..2 {
+        assert_eq!(dispatch(&request, &token, &caller).unwrap(), None);
+    }
+    assert!(access.abort.is_cancelled());
 }
 
 #[test]
