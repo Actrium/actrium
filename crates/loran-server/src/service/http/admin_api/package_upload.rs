@@ -525,7 +525,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn upload_progress_refreshes_the_idle_deadline() {
         let (_directory, uploads) = fixture();
-        let body = Body::from_stream(stream::iter([b'a', b'b', b'c']).then(|byte| async move {
+        let body = Body::from_stream(stream::iter(*b"abc").then(|byte| async move {
             tokio::time::sleep(PACKAGE_TRANSFER_IDLE_TIMEOUT / 2).await;
             Ok::<_, io::Error>(Bytes::copy_from_slice(&[byte]))
         }));
