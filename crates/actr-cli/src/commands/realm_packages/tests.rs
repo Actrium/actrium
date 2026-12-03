@@ -455,7 +455,7 @@ fn oci_service_matches_only_its_selected_export() {
     let mut service = verify_actor_package(&service, &signer.verifying_key())
         .unwrap()
         .manifest;
-    service.workload.profile = OCI_PROFILE.into();
+    service.workload.profile = CONTAINER_PROFILE.into();
     service.workload.rpc_contract = Some(SERVICE_EXPORT.into());
 
     let (_, front) = package(KEEL_GUEST_PROFILE_V1, PROTO, &signer, None);

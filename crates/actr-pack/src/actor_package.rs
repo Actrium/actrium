@@ -15,7 +15,7 @@ use zip::write::SimpleFileOptions;
 
 use crate::egress::PackagePrivacyContract;
 use crate::error::PackError;
-use crate::oci::{OCI_PROFILE, OciWorkloadDescriptor, validate_oci_manifest};
+use crate::oci::{CONTAINER_PROFILE, OciWorkloadDescriptor, validate_oci_manifest};
 use crate::util::{read_zip_entry_bounded, sha256_hex, sha256_zip_entry_bounded};
 use crate::verify::{DEFAULT_MAX_VERIFIED_ENTRIES, DEFAULT_MAX_VERIFIED_ENTRY_BYTES};
 
@@ -237,7 +237,7 @@ impl ActorPackageManifest {
 
     /// Select the signed RPC Proto for a single-contract workload profile.
     pub fn rpc_contract(&self) -> Result<Option<&str>, PackError> {
-        if self.workload.profile != OCI_PROFILE {
+        if self.workload.profile != CONTAINER_PROFILE {
             return self.component_rpc_contract();
         }
         let Some(path) = self.workload.rpc_contract.as_deref() else {
@@ -544,7 +544,7 @@ pub struct ActorPackOptions {
 
 pub fn pack_actor_package(options: &ActorPackOptions) -> Result<Vec<u8>, PackError> {
     let mut manifest = options.manifest.clone();
-    if manifest.workload.profile == OCI_PROFILE {
+    if manifest.workload.profile == CONTAINER_PROFILE {
         return Err(PackError::InvalidPackage(
             "OCI requires the file-backed packer".into(),
         ));
@@ -690,7 +690,7 @@ pub(crate) fn inspect_actor_package_archive(
             signature_raw.len()
         )));
     }
-    if manifest.workload.profile == OCI_PROFILE {
+    if manifest.workload.profile == CONTAINER_PROFILE {
         return Err(PackError::InvalidPackage(
             "OCI requires file-backed verification".into(),
         ));

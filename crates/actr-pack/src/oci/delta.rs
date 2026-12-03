@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{OCI_PROFILE, archive, invalid, layout, require};
+use super::{CONTAINER_PROFILE, archive, invalid, layout, require};
 use crate::{
     PackError, actor_package::read_actor_package_manifest, read_actor_package_file_manifest,
 };
@@ -134,7 +134,7 @@ impl Index {
             "package size must be between 1 byte and 1 GiB",
         )?;
         let manifest = read_actor_package_file_manifest(file)?;
-        if manifest.workload.profile == OCI_PROFILE {
+        if manifest.workload.profile == CONTAINER_PROFILE {
             return Self::from_oci(file);
         }
         let mut hash = Sha256::new();
@@ -159,7 +159,7 @@ pub fn layers(file: &mut File) -> Result<Vec<Segment>, PackError> {
         let mut zip = archive::open_zip(&mut *file)?;
         let (manifest, _) = read_actor_package_manifest(&mut zip)?;
         require(
-            manifest.workload.profile == OCI_PROFILE,
+            manifest.workload.profile == CONTAINER_PROFILE,
             "delta indexes require an OCI package",
         )?;
         let entry = zip.by_name(&manifest.workload.entry)?;

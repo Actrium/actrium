@@ -12,7 +12,7 @@ use zip::read::{ArchiveOffset, Config};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use super::{OCI_PROFILE, image, invalid, layout::ImageLayout, require};
+use super::{CONTAINER_PROFILE, image, invalid, layout::ImageLayout, require};
 use crate::actor_package::{InspectedActorPackage, read_actor_package_manifest};
 use crate::util::read_zip_entry_bounded;
 use crate::{
@@ -74,8 +74,8 @@ impl OciArchive {
         let mut archive = open_zip(file)?;
         let (manifest, manifest_raw) = read_actor_package_manifest(&mut archive)?;
         require(
-            manifest.workload.profile == OCI_PROFILE,
-            "expected actr.oci/1",
+            manifest.workload.profile == CONTAINER_PROFILE,
+            "expected actr.container/1",
         )?;
         let signature_raw = read_zip_entry_bounded(&mut archive, "manifest.sig", 64)?;
         let metadata = InspectedActorPackage {
@@ -226,8 +226,8 @@ pub fn pack_oci_package<W: Write + Seek>(
     limits: OciLimits,
 ) -> Result<W, PackError> {
     require(
-        manifest.workload.profile == OCI_PROFILE,
-        "expected actr.oci/1",
+        manifest.workload.profile == CONTAINER_PROFILE,
+        "expected actr.container/1",
     )?;
     manifest.signature.algorithm = "ed25519".into();
     manifest.signature.key_id = crate::compute_key_id(&signing_key.verifying_key().to_bytes());
@@ -530,7 +530,7 @@ publisher = "example.com"
 name = "OciEcho"
 version = "1.0.0"
 [workload]
-profile = "actr.oci/1"
+profile = "actr.container/1"
 entry = "bin/echo.oci.tar"
 [workload.oci]
 digest = "{digest}"

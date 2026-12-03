@@ -204,7 +204,7 @@ fn execute_pack(args: &PkgPackArgs, config_keychain: Option<&str>) -> Result<()>
             args.payload_root.display()
         )
     })?;
-    if manifest.workload.profile == actr_pack::oci::OCI_PROFILE {
+    if manifest.workload.profile == actr_pack::oci::CONTAINER_PROFILE {
         for entry in &manifest.files {
             ensure!(
                 !same_output(&output, &canonical_root.join(&entry.path))?,
@@ -824,7 +824,7 @@ async fn execute_verify(args: &PkgVerifyArgs, config_keychain: Option<&str>) -> 
         if matches!(
             probe,
             Ok(actr_pack::RuntimePackageManifest::V2(manifest))
-                if manifest.workload.profile == actr_pack::oci::OCI_PROFILE
+                if manifest.workload.profile == actr_pack::oci::CONTAINER_PROFILE
         ) {
             let archive = actr_pack::oci::OciArchive::snapshot(
                 &mut package,

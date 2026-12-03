@@ -3,7 +3,7 @@ use actr_config::lock::LockFile;
 use actr_pack::{
     ActorPackageManifest,
     egress::PackagePrivacyContract,
-    oci::{OCI_PROFILE, OciLimits, delta::MAX_ARCHIVE_BYTES},
+    oci::{CONTAINER_PROFILE, OciLimits, delta::MAX_ARCHIVE_BYTES},
     read_actor_package_file_manifest,
     realm::{
         check_realm_dependencies, check_realm_pair, verify_realm_archive,
@@ -248,7 +248,7 @@ fn buffered_metadata(
     let manifest =
         verify_realm_archive(reference, bytes, &keys.keys, LOCAL_FRONT_ARCHIVE_LIMIT)?.manifest;
     ensure!(
-        manifest.workload.profile != OCI_PROFILE,
+        manifest.workload.profile != CONTAINER_PROFILE,
         "OCI packages require file-backed verification"
     );
     let privacy = manifest.read_privacy_contract(bytes, LOCAL_FRONT_ARCHIVE_LIMIT)?;
@@ -274,7 +274,7 @@ fn file_metadata(
     let size = file.metadata()?.len();
     ensure!(size <= limit, "archive exceeds its size limit");
     let is_oci = read_actor_package_file_manifest(&file)
-        .is_ok_and(|manifest| manifest.workload.profile == OCI_PROFILE);
+        .is_ok_and(|manifest| manifest.workload.profile == CONTAINER_PROFILE);
     file.rewind()?;
     if is_oci {
         let limits = OciLimits {

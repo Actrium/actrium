@@ -24,7 +24,7 @@ use crate::{
     actor_package::inspect_actor_package_archive,
     oci::{OciArchive, OciLimits, VerifiedOciPackage, hash_and_copy, open_zip},
 };
-use crate::{PackError, oci::OCI_PROFILE, util::sha256_hex};
+use crate::{PackError, oci::CONTAINER_PROFILE, util::sha256_hex};
 
 /// `keys` must come from the accepted Publisher Profile for `reference.type`.
 pub fn verify_realm_archive(
@@ -192,7 +192,7 @@ pub fn check_realm_pair(
     let invalid = |reason: &str| PackError::InvalidPackage(reason.into());
     if !matches!(
         service.workload.profile.as_str(),
-        "actr.component/1" | "actr.native/1" | "actr.linked/1" | OCI_PROFILE
+        "actr.component/1" | "actr.native/1" | "actr.linked/1" | CONTAINER_PROFILE
     ) {
         return Err(invalid("unsupported Realm Service workload profile"));
     }
@@ -200,7 +200,7 @@ pub fn check_realm_pair(
         .map_err(|error| PackError::InvalidPackage(error.to_string()))?;
     let front_contract = check_front_service_dependency(front, &service_type)?;
     let matches_export = match service.workload.profile.as_str() {
-        "actr.component/1" | OCI_PROFILE => {
+        "actr.component/1" | CONTAINER_PROFILE => {
             let export = if service.workload.profile == "actr.component/1" {
                 service.component_rpc_contract()?
             } else {

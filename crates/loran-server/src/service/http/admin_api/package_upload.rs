@@ -11,7 +11,7 @@ use std::{
 use actr_pack::{
     ActorPackageManifest, PackError,
     oci::{
-        OCI_PROFILE, OciArchive, OciLimits,
+        CONTAINER_PROFILE, OciArchive, OciLimits,
         delta::{
             Index, MAX_ARCHIVE_BYTES, MAX_INDEX_BYTES, Segment, Store, copy_verified, valid_digest,
         },
@@ -364,7 +364,7 @@ fn verify(
     directory: &std::path::Path,
 ) -> Result<(), PackError> {
     file.rewind()?;
-    if manifest.workload.profile == OCI_PROFILE {
+    if manifest.workload.profile == CONTAINER_PROFILE {
         let limits = OciLimits {
             archive_bytes: MAX_ARCHIVE_BYTES,
             ..OciLimits::default()

@@ -100,7 +100,7 @@ pub(crate) fn validate_privacy_contract<B: AsRef<[u8]>>(
         .find(|entry| entry.path == PRIVACY_CONTRACT_PATH);
     let scoped_profile = matches!(
         manifest.workload.profile.as_str(),
-        "actr.component/1" | crate::oci::OCI_PROFILE
+        "actr.component/1" | crate::oci::CONTAINER_PROFILE
     );
     let mut privacy = None;
     if let Some(entry) = entry {
@@ -124,7 +124,7 @@ pub(crate) fn validate_privacy_contract<B: AsRef<[u8]>>(
         let egress = contract.into_permissions()?;
         if !egress.is_empty() && !scoped_profile {
             return Err(invalid(
-                "scoped egress requires actr.component/1 or actr.oci/1",
+                "scoped egress requires actr.component/1 or actr.container/1",
             ));
         }
         let mut dependency_digests = BTreeMap::new();
