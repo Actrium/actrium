@@ -15,8 +15,9 @@ try
     var profile = probe.VerifyDiscovery();
     var (archive, key) = probe.VerifyDownloads(profile);
     await LocalPackageProbe.RunAsync(args[0]);
+    await RealmProbe.RunAsync(args[0]);
 #if ACTR_RUNTIME_BINDINGS
-    await RuntimeProbe.RunAsync(archive, key, profile);
+    await RuntimeProbe.RunAsync(archive, key, profile, args[0]);
 #endif
     return 0;
 }

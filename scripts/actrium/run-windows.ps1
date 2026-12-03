@@ -7,6 +7,7 @@
   Release mode. Arguments are forwarded to Actrium.
   ACTRIUM_WINDOWS_CORE_BINDGEN can point to the patched Core C# generator
   described in windows/tests/ffi/README.md to include ACTR package loading.
+  ACTRIUM_WINDOWS_RUNTIME_BINDGEN includes Realm admission using libactr.
 
 .EXAMPLE
   .\scripts\actrium\run-windows.ps1 --url https://example.com
@@ -21,10 +22,18 @@ $nativeLibrary = Join-Path $targetDirectory 'release\actrium_core.dll'
 $stagedLibrary = Join-Path $repoRoot 'windows\native\actrium_core.dll'
 $cargo = (Get-Command cargo.exe -CommandType Application).Source
 $dotnet = (Get-Command dotnet.exe -CommandType Application).Source
+$runtimeBindgen = $env:ACTRIUM_WINDOWS_RUNTIME_BINDGEN
+if ($runtimeBindgen -and -not $env:ACTRIUM_WINDOWS_CORE_BINDGEN) {
+    throw 'Realm admission requires both Core and runtime binding generators.'
+}
 
 Push-Location -LiteralPath $repoRoot
 try {
-    & $cargo build --locked --release --package actrium-core --lib --target-dir $targetDirectory
+    $cargoArgs = @('build', '--locked', '--release', '--package', 'actrium-core', '--lib', '--target-dir', $targetDirectory)
+    if ($runtimeBindgen) {
+        $cargoArgs += '--package', 'libactr'
+    }
+    & $cargo @cargoArgs
     if ($LASTEXITCODE -ne 0) {
         throw "Actrium core build failed with exit code $LASTEXITCODE."
     }
@@ -42,6 +51,19 @@ try {
             throw "ACTR binding generation failed with exit code $LASTEXITCODE."
         }
         $dotnetArgs += "-p:CoreBindingsFile=$bindings/actrium_core.cs"
+    }
+
+    if ($runtimeBindgen) {
+        $runtimeLibrary = Join-Path $targetDirectory 'release/actr.dll'
+        $bindings = Join-Path $targetDirectory 'windows-bindgen/client-runtime'
+        $bindingArgs = @('--library', '--crate', 'actr', '--no-format', '--out-dir', $bindings,
+            '--config', (Join-Path $repoRoot 'windows/tests/ffi/runtime-bindings.toml'), $runtimeLibrary)
+        & $runtimeBindgen @bindingArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "ACTR runtime binding generation failed with exit code $LASTEXITCODE."
+        }
+        Copy-Item -LiteralPath $runtimeLibrary -Destination (Join-Path $repoRoot 'windows/native/actr.dll') -Force
+        $dotnetArgs += "-p:RuntimeBindingsFile=$bindings/actr.cs"
     }
 
     & $dotnet @dotnetArgs -- @args

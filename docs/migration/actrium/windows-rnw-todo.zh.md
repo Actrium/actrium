@@ -77,6 +77,8 @@ macOS 主进程还持有 Service 绑定与 Renderer 的对应关系。Service �
 
 ### 批次 2 · actr 地址、Realm Profile 和邀请码
 
+Windows 地址栏已接入 `actr://` 和 `ri_`，会先清掉输入框里的邀请码再开始发现。Authority 和 Profile 使用共享 Rust 校验与持久化 pins。已验证 HTTPS 跳转约束、Realm 不匹配、签名键撤销后的可信回退、退役与取消。启用 libactr 绑定后，设备密钥用 DPAPI 按安装和 Realm 保存，回环 Issuer 验证了成员查询、开放加入和邀请码兑换。公开 Realm 的端到端准入仍需可用的测试 Profile 和 Issuer。
+
 - [ ] 先做 `actr://`、地址栏 `ri_` 和链接内邀请码的入口分流。保存干净地址，邀请码仅用于准入操作。用已有 Rust 解析、HTTPS 有界获取、Authority pins 和 Profile 更新规则实现发现，保留 macOS 的取消、吊销、退役、回退和加载代次检查。
 - [ ] 实现 Windows 的每安装、每 Realm 设备身份存储，复用 `libactr` 的 Ed25519 机制及 `RealmMembership`。Windows 用受保护存储接替 Keychain，兑换前持久化身份，重启或结果不确定时沿用同一把钥匙。身份损坏走明确错误或恢复流程。
 - [ ] 按已验证 Profile 执行开放加入、已有成员检查或邀请码兑换。沿用显式邀请码、随链接携带的邀请码、跨 Tab 排队与去重的语义。处理缺码提示、已用、到期、撤销、Realm 不匹配和结果不确定。导航取消只阻止旧页面提交，保留 Issuer 已确认的入会结果。 [邀请码导航回归](../../../macos/ActriumTests/RealmNavigationTests.swift#L1393) · [设备身份测试](../../../packages/actr-swift/Tests/ActrTests/RealmIdentityStoreTests.swift)

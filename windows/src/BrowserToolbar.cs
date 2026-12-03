@@ -140,9 +140,9 @@ internal sealed class BrowserToolbar : UserControl
         PerformSegmentLayout();
     }
 
-    public void SetAddress(string address)
+    public void SetAddress(string address, bool replaceInput = false)
     {
-        if (!addressBox.Focused)
+        if (replaceInput || !addressBox.Focused)
         {
             addressBox.Text = address;
         }

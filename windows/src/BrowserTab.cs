@@ -22,6 +22,7 @@ internal sealed class BrowserTab : IDisposable
     public WebView2 WebView { get; }
 
     public HostMessageBridge? HostMessageBridge { get; set; }
+    public CancellationTokenSource? RealmNavigation { get; set; }
 
     public string Title { get; set; } = "New Tab";
 
@@ -83,8 +84,16 @@ internal sealed class BrowserTab : IDisposable
 
     public string DisplayTitle => string.IsNullOrWhiteSpace(Title) ? "New Tab" : Title;
 
+    public void CancelRealmNavigation()
+    {
+        var navigation = RealmNavigation;
+        RealmNavigation = null;
+        navigation?.Cancel();
+    }
+
     public void Dispose()
     {
+        CancelRealmNavigation();
         WebView.Dispose();
         Favicon = null;
         Snapshot = null;
