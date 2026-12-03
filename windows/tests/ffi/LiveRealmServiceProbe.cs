@@ -33,6 +33,13 @@ internal static class LiveRealmServiceProbe
 
         await using var service = await ActrRealmService.StartAsync(root, plan, deadline.Token);
         Console.WriteLine($"[ok] live Service peer ready: {realm.Profile.serviceType}");
+        if (plan.ReplyStreamsAllowed)
+        {
+            var streamId = $"actrium-windows-probe-{Guid.NewGuid():N}";
+            _ = await service.RegisterReplyStreamAsync(streamId, deadline.Token);
+            await service.UnregisterReplyStreamAsync(streamId, deadline.Token);
+            Console.WriteLine("[ok] live Service reply stream registration and teardown");
+        }
         if (plan.Routes.Contains(EchoRoute))
         {
             byte[] request = [0x0a, 5, .. "hello"u8];

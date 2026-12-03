@@ -54,6 +54,13 @@ internal static class RealmFrontProbe
         RejectServiceCall(() => plan.ValidateCall("echo.Echo.Unknown", 10, 1));
         RejectServiceCall(() => plan.ValidateCall("echo.Echo.Ping", 0, 1));
         RejectServiceCall(() => plan.ValidateCall("echo.Echo.Ping", 10, 1048577));
+        RejectServiceCall(() => plan.ValidateReplyStream("ungranted"));
+        RejectServiceCall(() => plan.ValidateUpload("ungranted", 1, 1, 10));
+        var withStreams = plan with { ReplyStreamsAllowed = true, UploadsAllowed = true };
+        withStreams.ValidateReplyStream("probe_stream-1");
+        withStreams.ValidateUpload("probe_stream-1", 7 * 1024 * 1024, 65_535, 10);
+        RejectServiceCall(() => withStreams.ValidateReplyStream("outside/path"));
+        RejectServiceCall(() => withStreams.ValidateUpload("probe_stream-1", 7 * 1024 * 1024 + 1, 1, 10));
         var path = Path.Combine(root, "probe-service.toml");
         await File.WriteAllTextAsync(path, plan.BuildConfiguration(root));
         var parsed = uniffi.actr.ActrMethods.ReadRealmRuntimeConfiguration(path);
