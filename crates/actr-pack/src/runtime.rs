@@ -4,23 +4,23 @@ use actr_protocol::ActrType;
 use ed25519_dalek::VerifyingKey;
 
 use crate::{
-    ActorPackageManifest, PackError, ValidatedActorIdentity, VerifiedPackage,
-    actor_package::verify_actor_package_bounded, read_manifest_raw,
+    ActrPackageManifest, PackError, ValidatedActrIdentity, VerifiedPackage,
+    actr_package::verify_actr_package_bounded, read_manifest_raw,
 };
 
-/// The authenticated Actor Package manifest understood by the runtime.
+/// The authenticated Actr Package manifest understood by the runtime.
 #[derive(Debug, Clone)]
 pub enum RuntimePackageManifest {
-    V2(Box<ActorPackageManifest>),
+    V2(Box<ActrPackageManifest>),
 }
 
 impl RuntimePackageManifest {
-    pub fn actor_type(&self) -> ActrType {
+    pub fn actr_type(&self) -> ActrType {
         let Self::V2(manifest) = self;
         ActrType {
-            publisher: manifest.actor.publisher.clone(),
-            name: manifest.actor.name.clone(),
-            version: manifest.actor.version.clone(),
+            publisher: manifest.actr.publisher.clone(),
+            name: manifest.actr.name.clone(),
+            version: manifest.actr.version.clone(),
         }
     }
 
@@ -38,7 +38,7 @@ pub fn read_runtime_manifest(bytes: &[u8]) -> Result<RuntimePackageManifest, Pac
 }
 
 pub(crate) fn parse_runtime_manifest(source: &str) -> Result<RuntimePackageManifest, PackError> {
-    ActorPackageManifest::from_toml(source)
+    ActrPackageManifest::from_toml(source)
         .map(|manifest| RuntimePackageManifest::V2(Box::new(manifest)))
 }
 
@@ -48,9 +48,9 @@ pub fn verify_runtime_package_bounded(
     key: &VerifyingKey,
     max_payload_bytes: usize,
 ) -> Result<VerifiedRuntimePackage, PackError> {
-    let verified = verify_actor_package_bounded(bytes, key, max_payload_bytes)?;
+    let verified = verify_actr_package_bounded(bytes, key, max_payload_bytes)?;
     let manifest = RuntimePackageManifest::V2(Box::new(verified.manifest));
-    ValidatedActorIdentity::from_actor_type(manifest.actor_type())
+    ValidatedActrIdentity::from_actr_type(manifest.actr_type())
         .map_err(|error| PackError::InvalidPackage(error.to_string()))?;
     Ok(VerifiedRuntimePackage {
         manifest,

@@ -18,7 +18,46 @@ signed again with the same key, select **Allow rebuilds signed by this key**.
 The signed Profile carries the selection, including the path. The client
 requests permission and checks the archive before opening it.
 
-## Package releases
+## Application Templates
+
+Create a template from the form or paste a JSON object with `id`, `name` and
+`selection`. The selection has the same `primary_package`, `front_package` and
+`packages` fields used in Create app. Choose a template in Create app to fill
+in its package references. Search published Service or Front packages by their
+type, including the publisher, name and version.
+
+## Publisher Releases
+
+Sign in as an administrator and choose **Upload signing files** in **Actr
+Publisher**. Select a folder with `manifest.toml` at its root and every file
+declared in `[[files]]` at its listed relative path. The manifest uses
+`actr-package/2` and identifies the Publisher's signing key in
+`signature.key-id`. The browser submits the files declared by the manifest.
+Extra top-level metadata is accepted in the upload and omitted from the
+package manifest shown for review.
+
+Loran checks the uploaded sizes, SHA-256 digests and Workload Profile before
+showing the request for review. After approval, choose **Sign and publish**.
+The signed archive goes into Loran's Package Store and appears in the
+Application Templates package picker. **Download .actr** retrieves the same
+archive. Packages sent to Loran with `actr pkg publish` appear in the same picker.
+
+Configure each Publisher's dedicated Ed25519 key ID in the Signer used by the
+Issuer. The matching public key must be active in Publisher Registry.
+
+```toml
+[services.packages.release_signers]
+"publisher.example" = 42
+```
+
+Use `services.packages.store` to set the Package Store location. When Publisher
+signing is configured, the default is `package-store` under `sqlite_path`.
+Loran keeps the reviewed files privately until publication and stores the
+signature and archive digest with the signing request. If an older signing
+request lacks an archive, choose **Attach signing files** and submit the
+matching release folder to publish it.
+
+## Updating an App's packages
 
 After the Owner connects an Admin device, use **Release packages** from the
 App detail page. Set `LORAN_PACKAGE_VERIFIER` in the AFP service environment

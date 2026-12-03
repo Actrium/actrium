@@ -550,7 +550,7 @@ jobs:
       SCCACHE_GHA_VERSION: ""
       SCCACHE_DIR: /tmp/actr-test-sccache
       SCCACHE_CACHE_SIZE: 2G
-      BUILD_HEAVY_BINARIES: binary(rust_echo) | binary(dynclib_actor_e2e)
+      BUILD_HEAVY_BINARIES: binary(rust_echo) | binary(dynclib_actr_e2e)
       # nextest filterset selecting the realtime shard's binaries and the
       # in-crate connection-governance suites; the rest shard runs `not(...)`.
       # Keep in sync with the shard rationale above.
@@ -571,7 +571,7 @@ jobs:
         | binary(webrtc_large_data_transfer)
         | binary(webrtc_initial_connection_timeout)
         | binary(media_loopback)
-        | binary(dynclib_actor_e2e)
+        | binary(dynclib_actr_e2e)
         | binary(rust_echo)
         | binary(outproc_disconnect_reconnect)
         | binary(outproc_connection_rebuild)
@@ -587,7 +587,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1.99.0
         with:
           # wasm32-wasip2 is required by crates/actr-hyper/build.rs to compile the
-          # wasm_actor_fixture Component under --all-features (wasm-engine).
+          # wasm_actr_fixture Component under --all-features (wasm-engine).
           components: rust-src
           targets: wasm32-wasip2,wasm32-unknown-unknown
       - name: Install protoc

@@ -6,15 +6,15 @@
  * returned field is attacker-controlled when the input package is untrusted.
  * Never eval the returned JavaScript or instantiate the returned WASM.
  *
- * Executable workload loading belongs to actor.sw.js, which delegates package
+ * Executable workload loading belongs to actr.sw.js, which delegates package
  * verification to the Rust Web host before extracting binary or glue content.
  *
  * .actr ZIP structure (all entries STORE / no compression):
  *   manifest.toml             - package manifest (TOML)
  *   manifest.sig              - Ed25519 signature (64 bytes)
- *   bin/actor.wasm        - WASM binary
+ *   bin/actr.wasm        - WASM binary
  *   resources/glue.js     - wasm-bindgen JS glue
- *   resources/actor.sw.js - Service Worker entry
+ *   resources/actr.sw.js - Service Worker entry
  */
 
 import { parse } from 'smol-toml';
@@ -24,7 +24,7 @@ import { parse } from 'smol-toml';
  */
 export interface UnverifiedActrManifest {
   format: 'actr-package/2';
-  actor: { publisher: string; name: string; version: string };
+  actr: { publisher: string; name: string; version: string };
   workload: { profile: string; entry: string };
   signature: { algorithm: string; 'key-id': string };
   files: Array<{ path: string; role: string; 'media-type': string; sha256: string; size: number }>;
@@ -41,7 +41,7 @@ export interface UnverifiedLoadedActrPackage {
   /** Unverified JS source text. Never evaluate this text. */
   jsGlue: string | null;
   /** Unverified Service Worker source text. Never register or evaluate it. */
-  actorSwJs: string | null;
+  actrSwJs: string | null;
   /** Unverified ZIP entries: filename → bytes. */
   files: Map<string, Uint8Array>;
 }
@@ -106,20 +106,20 @@ function manifestString(table: Record<string, unknown>, field: string): string {
 }
 
 function parseActrToml(text: string): UnverifiedActrManifest {
-  const { format, actor, workload, signature, files } = parse(text);
+  const { format, actr, workload, signature, files } = parse(text);
   if (format !== 'actr-package/2') throw new Error('Invalid .actr package: expected actr-package/2');
   if (!Array.isArray(files)) throw new Error('Invalid .actr package: expected a files array');
 
-  const actorTable = manifestTable(actor, 'actor');
+  const actrTable = manifestTable(actr, 'actr');
   const workloadTable = manifestTable(workload, 'workload');
   const signatureTable = manifestTable(signature, 'signature');
 
   return {
     format,
-    actor: {
-      publisher: manifestString(actorTable, 'publisher'),
-      name: manifestString(actorTable, 'name'),
-      version: manifestString(actorTable, 'version'),
+    actr: {
+      publisher: manifestString(actrTable, 'publisher'),
+      name: manifestString(actrTable, 'name'),
+      version: manifestString(actrTable, 'version'),
     },
     workload: {
       profile: manifestString(workloadTable, 'profile'),
@@ -201,9 +201,9 @@ export function parseUnverifiedActrPackage(buffer: ArrayBuffer): UnverifiedLoade
     return bytes ? new TextDecoder().decode(bytes) : null;
   };
   const jsGlue = resource('resources/glue.js');
-  const actorSwJs = resource('resources/actor.sw.js');
+  const actrSwJs = resource('resources/actr.sw.js');
 
-  return { manifest, wasmBytes, jsGlue, actorSwJs, files };
+  return { manifest, wasmBytes, jsGlue, actrSwJs, files };
 }
 
 /**

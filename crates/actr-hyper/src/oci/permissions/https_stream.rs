@@ -1,4 +1,4 @@
-//! Host-owned SSE connections, scoped to an OCI Actor and its authenticated caller.
+//! Host-owned SSE connections, scoped to an OCI Actr and its authenticated caller.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -7,7 +7,7 @@ use std::time::Duration;
 use actr_config::OciHttpsGrant;
 use actr_pack::egress::HttpsPermission;
 use actr_protocol::oci::HttpsStreamBatch;
-use actr_protocol::{ActorResult, ActrError, ActrId};
+use actr_protocol::{ActrError, ActrId, ActrResult};
 use bytes::Bytes;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use tokio::sync::{
@@ -69,12 +69,12 @@ pub(in crate::oci) struct StreamAccess {
 #[derive(Default)]
 struct TransferProgress {
     dispatch_id: Option<String>,
-    outcome: Option<ActorResult<()>>,
+    outcome: Option<ActrResult<()>>,
     access_lost: Option<ActrError>,
 }
 
 impl StreamAccess {
-    fn prepare_dispatch(&self, may_have_side_effects: bool) -> ActorResult<Option<String>> {
+    fn prepare_dispatch(&self, may_have_side_effects: bool) -> ActrResult<Option<String>> {
         let operation_id = may_have_side_effects.then(|| uuid::Uuid::new_v4().to_string());
         let mut progress = self.progress.lock().unwrap();
         self.check_locked(&mut progress)?;
@@ -82,11 +82,11 @@ impl StreamAccess {
         Ok(operation_id)
     }
 
-    pub(in crate::oci) fn check(&self) -> ActorResult<()> {
+    pub(in crate::oci) fn check(&self) -> ActrResult<()> {
         self.check_locked(&mut self.progress.lock().unwrap())
     }
 
-    fn check_locked(&self, progress: &mut TransferProgress) -> ActorResult<()> {
+    fn check_locked(&self, progress: &mut TransferProgress) -> ActrResult<()> {
         if self.disconnect.is_cancelled() || self.abort.is_cancelled() {
             return Err(denied("HTTPS stream handle is unavailable"));
         }
@@ -124,7 +124,7 @@ impl StreamAccess {
         Err(error)
     }
 
-    fn finish(&self, outcome: ActorResult<()>) {
+    fn finish(&self, outcome: ActrResult<()>) {
         self.progress.lock().unwrap().outcome.get_or_insert(outcome);
     }
 }
@@ -153,7 +153,7 @@ impl HttpsStreams {
         headers: HeaderMap,
         permit: EgressPermit,
         body: Vec<u8>,
-    ) -> ActorResult<String> {
+    ) -> ActrResult<String> {
         let caller = invocation
             .caller_id
             .clone()
@@ -263,7 +263,7 @@ impl HttpsStreams {
         invocation: &InvocationContext,
         handle: &str,
         cursor: u64,
-    ) -> ActorResult<(HttpsStreamBatch, Arc<StreamAccess>)> {
+    ) -> ActrResult<(HttpsStreamBatch, Arc<StreamAccess>)> {
         let mut entries = self.entries.lock().unwrap();
         let stream = entries
             .get_mut(handle)
@@ -287,7 +287,7 @@ impl HttpsStreams {
         &self,
         invocation: &InvocationContext,
         handle: &str,
-    ) -> ActorResult<()> {
+    ) -> ActrResult<()> {
         let mut entries = self.entries.lock().unwrap();
         if let Some(stream) = entries.get(handle) {
             if !stream.owned_by(invocation) {
@@ -331,7 +331,7 @@ impl Stream {
 }
 
 impl StreamReader {
-    fn read(&mut self, access: &StreamAccess, cursor: u64) -> ActorResult<HttpsStreamBatch> {
+    fn read(&mut self, access: &StreamAccess, cursor: u64) -> ActrResult<HttpsStreamBatch> {
         if let Some(previous) = &self.previous {
             if previous.next_cursor - 1 == cursor {
                 return Ok(previous.clone());
@@ -380,7 +380,7 @@ impl StreamReader {
     }
 }
 
-pub(super) fn headers(rule: &HttpsPermission, grant: &OciHttpsGrant) -> ActorResult<HeaderMap> {
+pub(super) fn headers(rule: &HttpsPermission, grant: &OciHttpsGrant) -> ActrResult<HeaderMap> {
     if rule.bearer != grant.bearer_token_env.is_some() {
         return Err(denied(
             "HTTPS credential binding does not match the signed terminal",
@@ -410,7 +410,7 @@ async fn transfer(
     headers: HeaderMap,
     sender: &Sender<Bytes>,
     #[cfg(test)] fixture: Option<&crate::egress::HttpsFixture>,
-) -> ActorResult<()> {
+) -> ActrResult<()> {
     let mut response = timer::timeout(
         timer::ids::OCI_HTTPS_STREAM_HEADERS,
         CONNECT_TIMEOUT,

@@ -1,7 +1,7 @@
 #![cfg(target_arch = "wasm32")]
 
 use actr_pack::{
-    ActorDependency, ActorPackOptions, ActorPackageManifest, BROWSER_PROFILE_V1, PackageFileEntry,
+    ActrDependency, ActrPackOptions, ActrPackageManifest, BROWSER_PROFILE_V1, PackageFileEntry,
 };
 use actr_sw_host::install_dependency_lock;
 use actr_sw_host::package::{ExtractedPackage, verify_and_extract_actr_package};
@@ -28,8 +28,8 @@ path = "echo.proto"
 fingerprint = "semantic:echo"
 "#;
 
-fn browser_manifest() -> ActorPackageManifest {
-    let mut manifest = ActorPackageManifest::from_toml(include_str!(
+fn browser_manifest() -> ActrPackageManifest {
+    let mut manifest = ActrPackageManifest::from_toml(include_str!(
         "../../../../../crates/actr-pack/tests/fixtures/registration-v2.toml"
     ))
     .unwrap();
@@ -38,7 +38,7 @@ fn browser_manifest() -> ActorPackageManifest {
 }
 
 fn verify_signed(
-    mut manifest: ActorPackageManifest,
+    mut manifest: ActrPackageManifest,
     lock: Option<&str>,
 ) -> Result<ExtractedPackage, String> {
     let mut payloads =
@@ -59,7 +59,7 @@ fn verify_signed(
         "pubkey_b64": base64::engine::general_purpose::STANDARD
             .encode(key.verifying_key().to_bytes()),
     }]);
-    let package = actr_pack::pack_actor_package(&ActorPackOptions {
+    let package = actr_pack::pack_actr_package(&ActrPackOptions {
         manifest,
         payloads,
         signing_key: key,
@@ -103,8 +103,8 @@ fn browser_package_checks_signed_lock_against_declarations() {
     let mut manifest = browser_manifest();
     manifest.dependencies.insert(
         "echo".into(),
-        ActorDependency {
-            actor: "acme.example/Echo".into(),
+        ActrDependency {
+            actr: "acme.example/Echo".into(),
             version: "^1.0.0".into(),
             contract: None,
             required: true,
