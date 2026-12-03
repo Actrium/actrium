@@ -133,7 +133,7 @@ impl RunCommand {
                 .await
                 .map_err(anyhow::Error::from)?;
         let oci = matches!(&probe, Ok(actr_pack::RuntimePackageManifest::V2(manifest))
-            if manifest.workload.profile == actr_pack::oci::OCI_PROFILE);
+            if manifest.workload.profile == actr_pack::oci::CONTAINER_PROFILE);
         let (mut manifest, package) = if oci {
             if !cfg!(feature = "oci-engine") {
                 return Err(ActrCliError::command_error(

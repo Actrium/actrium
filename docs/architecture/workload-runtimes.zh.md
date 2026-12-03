@@ -80,7 +80,7 @@ Host
         │   └── Wasmtime Engine
         ├── Actr Native Runtime                 actr.native/1
         │   └── Dynamic Library Engine
-        ├── Actr OCI Runtime                    actr.oci/1
+        ├── Actr OCI Runtime                    actr.container/1
         │   └── Syd OCI Engine
         ├── Actr Linked Runtime                 actr.linked/1
         │   └── In-Process Engine
@@ -121,7 +121,7 @@ Keel Guest Runtime 与其他 Profile Runtime 在 Hyper 层平级。Keel 内部�
 | --- | --- | --- | --- |
 | `actr.component/1` | Actr Component Runtime | Wasmtime Component Runtime | `actr-hyper-component-wasmtime` |
 | `actr.native/1` | Actr Native Runtime | Dylib Native Runtime | `actr-hyper-native-dylib` |
-| `actr.oci/1` | Actr OCI Runtime | Syd OCI Runtime | `actr-hyper` 的 `oci-engine` feature |
+| `actr.container/1` | Actr OCI Runtime | Syd OCI Runtime | `actr-hyper` 的 `oci-engine` feature |
 | `actr.linked/1` | Actr Linked Runtime | In-Process Linked Runtime | `actr-hyper-linked-inproc` |
 | `keel.guest/1` | Keel Guest Runtime | Keel Guest Runtime for Hyper | `actr-hyper-keel` |
 
@@ -212,7 +212,7 @@ QuickJS、Keel WASM 等属于 Keel Sandbox Engine，是 Keel Guest Runtime 的�
 
 ### 7.5 Actr OCI Runtime
 
-`actr.oci/1` 定义内含完整单平台 OCI 镜像的包执行契约。包内
+`actr.container/1` 定义内含完整单平台 OCI 镜像的包执行契约。包内
 `workload.entry` 指向 `bin/<name>.oci.tar`，其中包含 OCI Image Layout。
 签名的 `[workload.oci]` 固定镜像
 digest、平台、IPC 版本及 Guest 参数。rootless Syd OCI 支持 Linux x86_64

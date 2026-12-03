@@ -69,7 +69,7 @@ name = "OciEcho"
 version = "1.0.0"
 
 [workload]
-profile = "actr.oci/1"
+profile = "actr.container/1"
 entry = "bin/echo.oci.tar"
 rpc-contract = "contracts/echo.proto"
 

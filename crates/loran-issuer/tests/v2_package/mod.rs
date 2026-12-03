@@ -123,7 +123,7 @@ async fn sdk_registration_and_recovery(oci: bool) {
     let mut registration = v2_request(realm, &publisher_key);
     if oci {
         use actr_pack::oci::{
-            OCI_AMD64_PLATFORM, OCI_HOST_PROFILE, OCI_IPC_PROFILE, OCI_PROFILE,
+            CONTAINER_PROFILE, OCI_AMD64_PLATFORM, OCI_HOST_PROFILE, OCI_IPC_PROFILE,
             OciWorkloadDescriptor,
         };
         let source = if let Some(layout) = std::env::var_os("ACTR_OCI_ISSUER_LAYOUT") {
@@ -154,7 +154,7 @@ async fn sdk_registration_and_recovery(oci: bool) {
         } else {
             let mut manifest = ActrPackageManifest::from_toml(TEMPLATE).unwrap();
             manifest.actr.publisher = PUBLISHER.into();
-            manifest.workload.profile = OCI_PROFILE.into();
+            manifest.workload.profile = CONTAINER_PROFILE.into();
             manifest.workload.entry = "bin/echo.oci.tar".into();
             manifest.workload.oci = Some(OciWorkloadDescriptor {
                 digest: format!("sha256:{}", "0".repeat(64)),

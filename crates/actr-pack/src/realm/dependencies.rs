@@ -182,21 +182,12 @@ fn check_verified_target(
             "target manifest type differs from its Realm selection",
         ));
     }
-    if let Some(contract) = contract {
-        let matches_export = if manifest.workload.profile == "actr.component/1" {
-            let exported = manifest.component_rpc_contract()?;
-            manifest
-                .files
-                .iter()
-                .any(|file| Some(file.path.as_str()) == exported && file.sha256 == contract.sha256)
-        } else {
-            manifest
-                .local_rpc_contracts()
-                .any(|file| file.sha256 == contract.sha256)
-        };
-        if !matches_export {
-            return Err(invalid("The RPC definitions do not match."));
-        }
+    if let Some(contract) = contract
+        && !super::matches_rpc_export(manifest, contract, || {
+            invalid("Target has no exported RPC Proto.")
+        })?
+    {
+        return Err(invalid("The RPC definitions do not match."));
     }
     Ok(())
 }
@@ -397,6 +388,85 @@ mod tests {
                 check_realm_dependencies(&selection, &manifests, &locks, &BTreeMap::new()).is_err(),
                 "{failure}"
             );
+        }
+    }
+
+    #[test]
+    fn checks_the_selected_container_export_on_transitive_and_self_dependencies() {
+        use crate::oci;
+
+        let (mut selection, mut manifests) = fixture();
+        let mut inventory = manifests["front"].clone();
+        inventory.actr.name = "inventory".into();
+        inventory.workload.profile = oci::CONTAINER_PROFILE.into();
+        inventory.workload.entry = "bin/inventory.oci.tar".into();
+        inventory.workload.oci = Some(oci::OciWorkloadDescriptor {
+            digest: format!("sha256:{}", "a".repeat(64)),
+            platform: oci::OCI_AMD64_PLATFORM.into(),
+            ipc: oci::OCI_IPC_PROFILE.into(),
+            args: vec!["/app/inventory".into()],
+            env: BTreeMap::new(),
+        });
+        inventory.host.profile = oci::OCI_HOST_PROFILE.into();
+        inventory.host.api = "1.0.0".into();
+        inventory.host.required_capabilities = vec![oci::ACTR_RECEIVE.into()];
+        inventory.files[0].path = inventory.workload.entry.clone();
+        inventory.files[0].media_type = "application/x-tar".into();
+        let reserve = PackageFileEntry {
+            path: "contracts/reserve.proto".into(),
+            role: "contract".into(),
+            media_type: "text/plain".into(),
+            size: 1,
+            sha256: "b".repeat(64),
+        };
+        inventory.files.push(reserve.clone());
+        inventory.validate().unwrap();
+        let mut reference = selection.packages["front"].clone();
+        reference.href = "https://publisher.example/inventory.actr".into();
+        reference.r#type = inventory.actr_type();
+        selection.packages.insert("inventory".into(), reference);
+        manifests.insert("inventory".into(), inventory);
+
+        for source in ["target", "inventory"] {
+            let mut selection = selection.clone();
+            let mut manifests = manifests.clone();
+            selection
+                .packages
+                .get_mut(source)
+                .unwrap()
+                .dependencies
+                .insert("stock".into(), "inventory".into());
+            let dependent = manifests.get_mut(source).unwrap();
+            let mut imported = reserve.clone();
+            imported.path = "contracts/stock-import.proto".into();
+            dependent.dependencies.insert(
+                "stock".into(),
+                ActrDependency {
+                    actr: "v2-publisher.example/inventory".into(),
+                    version: "^1.0".into(),
+                    contract: Some(imported.path.clone()),
+                    required: true,
+                },
+            );
+            dependent.files.push(imported);
+
+            let check = |manifests: &BTreeMap<String, ActrPackageManifest>| {
+                check_realm_dependencies(&selection, manifests, &BTreeMap::new(), &BTreeMap::new())
+            };
+            let error = check(&manifests).unwrap_err().to_string();
+            assert_eq!(
+                error,
+                format!(
+                    "invalid package: {source}.stock -> inventory: The RPC definitions do not match."
+                )
+            );
+
+            manifests
+                .get_mut("inventory")
+                .unwrap()
+                .workload
+                .rpc_contract = Some(reserve.path.clone());
+            check(&manifests).unwrap();
         }
     }
 

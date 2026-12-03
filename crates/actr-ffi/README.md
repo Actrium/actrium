@@ -1,6 +1,6 @@
 # libactr - Rust FFI Layer for ACTR Bindings
 
-This is the Rust FFI layer for the actr project, providing bindings for the Actr (actr) framework using Mozilla UniFFI.
+The Rust FFI layer provides Actr bindings using Mozilla UniFFI.
 
 ## Overview
 

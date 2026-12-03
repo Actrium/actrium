@@ -1,6 +1,6 @@
-# OCI workloads
+# Container workloads
 
-An `actr.oci/1` package carries one self-contained OCI Image Layout tar for
+An `actr.container/1` package carries one self-contained OCI Image Layout tar for
 `linux/amd64` or `linux/arm64` in `bin/<name>.oci.tar`. Hyper executes a native
 Guest that matches the Linux host architecture in a rootless Syd OCI container.
 The executable is a static PIE binary built with the `actr-framework`
@@ -25,7 +25,7 @@ and its execution settings.
 
 ```toml
 [workload]
-profile = "actr.oci/1"
+profile = "actr.container/1"
 entry = "bin/echo.oci.tar"
 rpc-contract = "contracts/echo.proto"
 
@@ -70,7 +70,7 @@ prepared filesystem after verifying the package.
 
 ## Deploy
 
-Use an Issuer that understands the OCI workload profile. Provision a non-root
+Use an Issuer that supports the `actr.container/1` workload profile. Provision a non-root
 service user with a writable delegated cgroup v2 subtree containing the
 `cpu`, `memory`, and `pids` controllers. On AppArmor-restricted systems, grant
 the selected Syd and extraction tools user namespace access through their
