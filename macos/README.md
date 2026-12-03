@@ -102,10 +102,18 @@ Artifacts are written to `macos/dist/` (`Actrium_<tag>.dmg`).
 
 Sync the fork's `main`, enable Actions, then select **Release Actrium macOS →
 Run workflow** on `main`. The workflow builds the selected commit from scratch
-and uploads the unsigned Apple Silicon DMG and its SHA-256 file to **this
-repository's Releases**. It uses the workflow token, not Apple credentials.
-Downloads require macOS 26.1 or newer. The app is not notarized; macOS may
-block opening it by default.
+and uploads the Developer ID-signed, notarized Apple Silicon DMG and its
+SHA-256 file to **this repository's Releases**. Downloads require macOS 26.1
+or newer. For an artifact-only validation run of the signed DMG, set
+`publish` to `false`.
+
+Configure the release repository's Actions secrets
+`MACOS_SIGNING_P12_BASE64`, `MACOS_SIGNING_P12_PASSWORD`,
+`MACOS_NOTARY_APPLE_ID`, and `MACOS_NOTARY_APP_PASSWORD`. Set the Actions
+variables `MACOS_SIGNING_IDENTITY` to the full Developer ID Application
+identity and `MACOS_NOTARY_TEAM_ID` to the corresponding Apple Team ID. Keep
+the same signing team and Host bundle identifier (`io.actrium.actro`) across
+releases so the updated Host can read the existing Guest storage key.
 
 For workspace version `0.10.7`, the first snapshot is `0.10.7-alpha.1`.
 Each new commit gets the next numeric suffix for that version. Rebuilding a
@@ -116,6 +124,22 @@ New snapshots stay in draft until both assets are uploaded. Rerunning a failed
 upload resumes the snapshot draft.
 
 For stable releases from `main`, Release Train automatically builds the same
-unsigned DMG from the release tag and attaches it and its SHA-256 file to the
-existing `vX.Y.Z` Release. A Release Train dry run saves the DMG and checksum
-as an Actions artifact. The release report includes the macOS result.
+signed and notarized DMG from the release tag and attaches it and its SHA-256
+file to the existing `vX.Y.Z` Release. A Release Train dry run saves an unsigned
+validation DMG and checksum as an Actions artifact. The release report includes
+the macOS result.
+
+### Verify a Guest storage upgrade
+
+Use two distinct signed DMGs containing encrypted Guest storage and a test
+macOS account. The signed snapshot dry run uses the release packaging and
+verification steps, so it can supply both test images before publication.
+
+1. Mount both images and compare the Host requirements with
+   `codesign --display --requirements - /path/to/Actrium.app`. The designated
+   requirements should match.
+2. Install the older App, open a signed Front with `host:local-storage`
+   permission, and save a test value. Quit Actrium.
+3. Replace the App with the newer signed App. Open the same Front under the
+   same macOS account and read the saved value. Confirm it matches without a
+   Keychain authorization prompt.

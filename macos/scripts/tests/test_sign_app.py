@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import platform
 from pathlib import Path
 import plistlib
 import shutil
@@ -15,6 +16,7 @@ import unittest
 MACOS = Path(__file__).resolve().parents[2]
 SIGN_APP = MACOS / "scripts/sign-app.sh"
 BUILD_APP = MACOS / "scripts/build-app.sh"
+VERIFY_DMG = MACOS.parent / ".github/scripts/verify_macos_dmg.sh"
 
 
 @unittest.skipUnless(sys.platform == "darwin", "requires macOS codesign")
@@ -36,6 +38,7 @@ class SigningTests(unittest.TestCase):
                 "CFBundleIdentifier": identifier,
                 "CFBundleExecutable": executable,
                 "CFBundlePackageType": "APPL",
+                "CFBundleShortVersionString": "1.0.0",
                 "CFBundleVersion": "1",
             }))
             subprocess.run(["xcrun", "clang", str(source), "-o", str(path / "Contents/MacOS" / executable)], check=True)
@@ -145,6 +148,37 @@ class SigningTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("missing renderer helper", result.stderr)
         self.assertEqual(binary.read_bytes(), original)
+
+    @unittest.skipUnless(platform.machine() == "arm64", "requires an Apple Silicon fixture")
+    def test_validation_image_cannot_pass_release_signature_checks(self) -> None:
+        root = self.app.parent
+        image_content = root / "image-content"
+        image_content.mkdir()
+        shutil.move(self.app, image_content / self.app.name)
+        self.app = image_content / self.app.name
+        (image_content / "Applications").symlink_to("/Applications")
+        (self.app / "Contents/Resources/system.jsbundle").write_text("fixture\n", encoding="utf-8")
+        self.sign_fixture()
+        image = root / "Actrium.dmg"
+        subprocess.run(
+            ["hdiutil", "create", "-volname", "Actrium Signing Fixture", "-srcfolder", str(image_content),
+             "-format", "UDZO", str(image)],
+            capture_output=True, check=True,
+        )
+        verify = ["bash", str(VERIFY_DMG), str(image), "1.0.0", "1"]
+        validation = subprocess.run([*verify, "false"], capture_output=True, text=True)
+        self.assertEqual(validation.returncode, 0, validation.stdout + validation.stderr)
+        checksum = image.with_suffix(".dmg.sha256")
+        checksum.unlink()
+        subprocess.run(
+            ["codesign", "--sign", "-", "--timestamp=none", str(image)],
+            capture_output=True, check=True,
+        )
+        subprocess.run(["codesign", "--verify", "--strict", str(image)], capture_output=True, check=True)
+        release = subprocess.run([*verify, "true", "0123456789"], capture_output=True, text=True)
+        self.assertNotEqual(release.returncode, 0, release.stdout + release.stderr)
+        self.assertIn("code failed to satisfy specified code requirement", release.stderr)
+        self.assertFalse(checksum.exists())
 
 
 if __name__ == "__main__":

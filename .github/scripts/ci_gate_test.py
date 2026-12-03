@@ -516,6 +516,27 @@ def test_release_train_reuses_actrsharp_workflow() -> None:
     assert release_script.count("packages/actr-cabi/csharp/ActrSharp/ActrSharp.csproj") >= 2
 
 
+def test_macos_delivery_requires_stable_signing() -> None:
+    workflows = ROOT / ".github/workflows"
+    workflow = (workflows / "_actrium-macos-release.yml").read_text(encoding="utf-8")
+    snapshot = (workflows / "release-actrium-macos.yml").read_text(encoding="utf-8")
+    release = RELEASE_TRAIN_WORKFLOW.read_text(encoding="utf-8")
+    assert "SIGN_DMG: ${{ inputs.publish || inputs.signed_dry_run }}" in workflow
+    assert "if: inputs.publish || inputs.signed_dry_run" in workflow
+    assert "if: '!inputs.publish && !inputs.signed_dry_run'" in workflow
+    assert '"$SIGN_DMG" "$SIGNING_TEAM_ID"' in workflow
+    assert workflow.count('asset="macos/dist/$MACOS_DMG_ASSET"') == 2
+    assert "signed_dry_run: ${{ !inputs.publish }}" in snapshot
+    for caller in (snapshot, _job(release, "publish-actrium-macos", "publish-loran")):
+        for secret in (
+            "MACOS_SIGNING_P12_BASE64",
+            "MACOS_SIGNING_P12_PASSWORD",
+            "MACOS_NOTARY_APPLE_ID",
+            "MACOS_NOTARY_APP_PASSWORD",
+        ):
+            assert f"{secret}: ${{{{ secrets.{secret} }}}}" in caller
+
+
 def test_csharp_pr_gate_uses_light_fixture_and_nightly_keeps_full_matrix() -> None:
     gate_workflow = CI_GATE_WORKFLOW.read_text(encoding="utf-8")
     csharp_job = _job(gate_workflow, "csharp", "gate")
@@ -1116,6 +1137,7 @@ if __name__ == "__main__":
     test_only_release_prepare_can_write_pull_requests()
     test_pull_request_permission_scanner_handles_supported_syntax()
     test_release_train_reuses_actrsharp_workflow()
+    test_macos_delivery_requires_stable_signing()
     test_csharp_pr_gate_uses_light_fixture_and_nightly_keeps_full_matrix()
     test_release_train_forwards_release_context()
     test_release_train_supports_generic_maintenance_branches()
