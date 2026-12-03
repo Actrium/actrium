@@ -29,7 +29,7 @@ struct AuthorityState {
 }
 
 /// Advertised HTTP origin and signaling URL of this instance.
-fn advertised(config: &LoranConfig) -> anyhow::Result<(String, String)> {
+pub(super) fn advertised(config: &LoranConfig) -> anyhow::Result<(String, String)> {
     let http = config
         .bind
         .http
@@ -156,7 +156,16 @@ async fn authority_composition(
         .map(|packages| {
             let endpoint = Url::parse(&format!("{origin}/actr/packages"))?;
             let artifacts = packages.artifacts.iter().map(PathBuf::from);
-            PackageDistributor::new(endpoint, artifacts).map_err(anyhow::Error::from)
+            let distributor = PackageDistributor::new(endpoint, artifacts)?;
+            if let Some(path) = &packages.store {
+                anyhow::ensure!(
+                    path.is_absolute(),
+                    "packages.store must be an absolute path"
+                );
+                Ok::<_, anyhow::Error>(distributor.with_store(path.clone()))
+            } else {
+                Ok(distributor)
+            }
         })
         .transpose()?;
 
@@ -363,6 +372,7 @@ mod tests {
         };
         config.services.packages = Some(PackagesConfig {
             artifacts: vec![artifact.display().to_string()],
+            store: None,
         });
         config
     }

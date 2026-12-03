@@ -23,6 +23,7 @@ mod app_members;
 mod app_profiles;
 mod login_admission;
 mod package_release;
+pub(super) mod package_upload;
 mod service_access;
 pub(super) use app_members::AppManagement;
 pub(super) use service_access::service_access;
@@ -43,6 +44,7 @@ pub struct AdminApiState {
     pub(super) access: Value,
     pub(super) provider: Option<String>,
     pub(super) package_verifier: tokio::sync::OnceCell<Option<std::ffi::OsString>>,
+    pub(super) package_uploads: Option<Arc<package_upload::PackageUploads>>,
 }
 
 // ── JWT ────────────────────────────────────────────────────────
@@ -1115,6 +1117,7 @@ pub fn build_admin_api_router(
     publisher_registry_router: Option<Router>,
 ) -> Router {
     let authed_api = Router::new()
+        .merge(package_upload::routes())
         .route("/admin/api/capabilities", get(get_admin_capabilities))
         .route("/admin/api/node", get(get_node_info))
         .route("/admin/api/node/services", get(get_node_services))
