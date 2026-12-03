@@ -11,7 +11,8 @@ using Runtime = uniffi.actr.ActrMethods;
 namespace Actrium.Windows;
 
 internal sealed record ActrRealmServicePlan(
-    DiscoveredRealm Realm, VerifiedRealmFront Front, byte[] Archive, FrozenSet<string> Routes, string[] Events)
+    DiscoveredRealm Realm, VerifiedRealmFront Front, byte[] Archive, FrozenSet<string> Routes, string[] Events,
+    bool ReplyStreamsAllowed, bool UploadsAllowed)
 {
     private static readonly JsonSerializerOptions LiteralOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -20,6 +21,22 @@ internal sealed record ActrRealmServicePlan(
         if (!Routes.Contains(route) || timeoutMs is < 1 or > 300_000 || payloadBytes > 1_048_576)
             throw new InvalidDataException("The Service call is outside the verified Front's declared capabilities or limits.");
     }
+
+    public void ValidateReplyStream(string streamId)
+    {
+        if (!ReplyStreamsAllowed || !IsValidStreamId(streamId))
+            throw new InvalidDataException("The Front cannot register this Service reply stream.");
+    }
+
+    public void ValidateUpload(string streamId, int payloadBytes, int chunkBytes, long timeoutMs)
+    {
+        if (!UploadsAllowed || !IsValidStreamId(streamId) || payloadBytes > 7 * 1024 * 1024
+            || chunkBytes is < 1 or > 65_535 || timeoutMs is < 1 or > 300_000)
+            throw new InvalidDataException("The Service upload is outside the verified Front's declared capabilities or limits.");
+    }
+
+    private static bool IsValidStreamId(string streamId) => streamId.Length is >= 1 and <= 128
+        && streamId.All(character => char.IsAsciiLetterOrDigit(character) || character is '_' or '-');
 
     public string BuildConfiguration(string directory)
     {
@@ -61,7 +78,7 @@ internal sealed record ActrRealmServicePlan(
     }
 }
 
-internal sealed class ActrRealmService(
+internal sealed partial class ActrRealmService(
     ActrRealmServicePlan plan, ActrRefWrapper reference, ActrId target, RealmMembership membership,
     RealmDeviceSigner signer, string directory, Channel<ServiceEventBridge> events) : IAsyncDisposable
 {
@@ -91,8 +108,16 @@ internal sealed class ActrRealmService(
             return null;
         var key = Convert.FromBase64String(front.SigningKey.publicKeyBase64);
         var metadata = Runtime.ActriumSessionMetadataForFront(archive, key, front.ServiceType, realm.Profile.serviceSha256);
+        var streamMethods = new[] { "service-stream", "host:service-stream" }
+            .SelectMany(module => modules.GetValueOrDefault(module)?.Rpc ?? []).ToHashSet(StringComparer.Ordinal);
+        var permissions = front.Launch.RequiredCapabilities;
+        var replyStreams = streamMethods.Contains("register")
+            && (permissions.Contains("host:service-stream") || permissions.Contains("host:service-stream.register"));
+        var uploads = streamMethods.IsSupersetOf(["send", "closeUpload"])
+            && permissions.Contains("host:service-stream.send") && permissions.Contains("host:service-stream.closeUpload")
+            && metadata.ProgramCapabilities.Contains("host:service-stream.send");
         return new ActrRealmServicePlan(realm, front, archive, metadata.Routes.Select(route => route.Route).ToFrozenSet(StringComparer.Ordinal),
-            service.Events?.Distinct(StringComparer.Ordinal).ToArray() ?? []);
+            service.Events?.Distinct(StringComparer.Ordinal).ToArray() ?? [], replyStreams, uploads);
     }
 
     public static async Task<ActrRealmService> StartAsync(
@@ -168,18 +193,19 @@ internal sealed class ActrRealmService(
     public async Task<byte[]> CallAsync(string route, byte[] payload, long timeoutMs, CancellationToken cancellation = default)
     {
         plan.ValidateCall(route, timeoutMs, payload.Length);
-        CancellationTokenSource linked;
+        using var linked = LinkOperation(cancellation);
+        linked.Token.ThrowIfCancellationRequested();
+        var reply = await reference.CallPeer(target, route, payload, timeoutMs).WaitAsync(linked.Token).ConfigureAwait(false);
+        linked.Token.ThrowIfCancellationRequested();
+        return reply;
+    }
+
+    private CancellationTokenSource LinkOperation(CancellationToken cancellation)
+    {
         lock (stopGate)
         {
             ObjectDisposedException.ThrowIf(stopTask is not null, this);
-            linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, lifetime.Token);
-        }
-        using (linked)
-        {
-            linked.Token.ThrowIfCancellationRequested();
-            var reply = await reference.CallPeer(target, route, payload, timeoutMs).WaitAsync(linked.Token).ConfigureAwait(false);
-            linked.Token.ThrowIfCancellationRequested();
-            return reply;
+            return CancellationTokenSource.CreateLinkedTokenSource(cancellation, lifetime.Token);
         }
     }
 
@@ -201,6 +227,7 @@ internal sealed class ActrRealmService(
         }
         finally
         {
+            await CompleteReplyStreamsAsync().ConfigureAwait(false);
             lifetime.Dispose();
         }
     }

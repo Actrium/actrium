@@ -63,6 +63,8 @@ The live probe admits the device, verifies the published Front, and tests
 the direct peer RPC path. It runs the Echo route when the signed Front
 declares it. For Responses Service it sends a cancellation for a fresh,
 nonexistent stream ID and expects a response indicating no cancellation.
+When the signed Front permits reply streams, the probe also registers and
+releases an unused stream ID on the real Service session.
 
 ## RNW JavaScript bundle
 
