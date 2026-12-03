@@ -5,6 +5,7 @@ import {
   type ActionResult,
   type AdminCapabilities,
   type AppProfile,
+  type AspManagedService,
   type ManagementClient,
   type MemberAction,
   type RealmInfo,
@@ -60,6 +61,7 @@ export function AppDetails() {
 
 function DetailsPage({ id }: { id: string }) {
   const [data, setData] = useState<Details | null>(null);
+  const [managedService, setManagedService] = useState<AspManagedService>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -87,6 +89,25 @@ function DetailsPage({ id }: { id: string }) {
   useEffect(() => {
     void refresh().catch((e) => setError(e.message));
   }, [refresh]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const load = () => void api.getAspInventory(controller.signal).then(
+      (inventory) => {
+        if (!controller.signal.aborted) {
+          setManagedService(inventory.services.find((service) => service.realm === id));
+        }
+      },
+      () => {
+        if (!controller.signal.aborted) setManagedService(undefined);
+      },
+    );
+    load();
+    const timer = window.setInterval(load, 10_000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [id]);
   useEffect(() => {
     if (!issued?.invite) return;
     const timer = setTimeout(() => setIssued(null), 120_000);
@@ -139,6 +160,18 @@ function DetailsPage({ id }: { id: string }) {
   const manage = Boolean(writable && active && device?.connected);
   const ownDomain = data && id.split("@")[1] === data.capabilities.provider_id;
   const canManageLifecycle = Boolean(data && (ownDomain || data.profile === null));
+  const profile = data?.profile;
+  const primary = profile?.packages?.[profile.primary_package ?? ""];
+  const front = profile?.packages?.[profile.front_package ?? ""];
+  const matchesDeployment = managedService && profile
+    && profile.sequence === managedService.profile_sequence
+    && primary?.type === managedService.service_type
+    && primary?.sha256 === managedService.service_digest
+    && front?.sha256 === managedService.front_digest;
+  const canOpenManaged = active && matchesDeployment && managedService
+    && managedService.state === "running" && managedService.pool_online && managedService.actor_id;
+  const [realmId, provider] = id.split("@");
+  const actrUri = "actr://" + provider + "/" + encodeURIComponent(realmId);
   return (
     <ServicePageLayout
       title={data?.profile?.realm.display_name || id}
@@ -165,7 +198,7 @@ function DetailsPage({ id }: { id: string }) {
           <section className={section}>
             <h2 className="font-semibold">Application</h2>
             <p className="text-sm">
-              App URI · <code>{"actr://" + id.split("@")[1] + "/" + id.split("@")[0]}</code>
+              App URI · <code>{actrUri}</code>
             </p>
             <p className="text-sm">Status · {appStatus(data.app)}</p>
             {data.capabilities.superv_managed && <p>superv manages changes on this node.</p>}
@@ -183,6 +216,42 @@ function DetailsPage({ id }: { id: string }) {
               </button>
             )}
           </section>
+          {managedService && (
+            <section className={section} aria-labelledby="app-managed-service">
+              <h2 id="app-managed-service" className="font-semibold">Managed Service</h2>
+              <p className="text-sm">App created</p>
+              <p className="text-sm">{canOpenManaged ? "Service ready" : managedService.state === "pending" ? "Deployment queued" : "Deployment status"}</p>
+              <p className="text-sm">{managedService.name} · {managedService.state}</p>
+              <p className="text-sm"><code>{managedService.service_type}</code></p>
+              {managedService.actor_id && <p className="text-sm">Actr ID · <code>{managedService.actor_id}</code></p>}
+              {canOpenManaged ? (
+                <div className="flex flex-wrap gap-2">
+                  <a href={actrUri} className={managementButton.primary}>Open in Actrium</a>
+                  {data.capabilities.realm_writes_enabled
+                    && data.app.policy.membership === "invite-only"
+                    && !data.members.members.some((member) => member.role === "owner" && member.status === "active")
+                    && (
+                      <button
+                        className={button}
+                        disabled={busy}
+                        onClick={() => void run(async () => {
+                          setOwnerCode(await api.aspOwnerInvite(managedService.id));
+                        })}
+                      >
+                        Show initial Owner invitation
+                      </button>
+                    )}
+                </div>
+              ) : (
+                <p className="text-sm text-gray-600">
+                  {!active ? "Activate the application before opening it."
+                    : !matchesDeployment ? "The current Realm Profile does not match the deployed Service."
+                    : !managedService.pool_online ? "The Service resource pool is offline."
+                    : "Wait for the Service to start before opening the application."}
+                </p>
+              )}
+            </section>
+          )}
           <section className={section} aria-labelledby="app-admission">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 id="app-admission" className="font-semibold">Admission</h2>

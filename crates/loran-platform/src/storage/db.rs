@@ -170,6 +170,19 @@ impl Database {
         .await?;
 
         sqlx::query(
+            "CREATE TABLE IF NOT EXISTS asp_application_dispatch (
+                operation_id TEXT PRIMARY KEY,
+                fingerprint TEXT NOT NULL,
+                realm TEXT NOT NULL UNIQUE,
+                dispatch TEXT,
+                queued INTEGER NOT NULL DEFAULT 0,
+                retryable INTEGER NOT NULL DEFAULT 1
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
             "CREATE TABLE IF NOT EXISTS publisher_release (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 actor_type TEXT NOT NULL,
@@ -632,6 +645,38 @@ impl Database {
                 .execute(&mut *tx)
                 .await?;
         }
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS managed_actr_registration (
+                realm TEXT NOT NULL,
+                client_key_id TEXT NOT NULL,
+                actr_public_key BLOB NOT NULL,
+                request_digest BLOB NOT NULL,
+                serial_number INTEGER NOT NULL,
+                PRIMARY KEY(realm, client_key_id, actr_public_key),
+                FOREIGN KEY(realm, serial_number)
+                    REFERENCES issued_actr_identity(realm, serial_number) ON DELETE CASCADE
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS managed_service_client (
+                realm TEXT NOT NULL,
+                client_key_id TEXT NOT NULL,
+                profile_sequence INTEGER NOT NULL,
+                actr_type TEXT NOT NULL,
+                manifest_digest BLOB NOT NULL,
+                actr_public_key BLOB,
+                PRIMARY KEY(realm, client_key_id),
+                UNIQUE(realm),
+                FOREIGN KEY(realm, client_key_id)
+                    REFERENCES realm_client_key(realm, key_id) ON DELETE CASCADE
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
 
         sqlx::query(
             "CREATE INDEX IF NOT EXISTS idx_issued_actr_identity_client_key

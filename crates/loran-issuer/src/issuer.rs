@@ -150,6 +150,7 @@ type IssuedActrRow = (String, Option<i32>, bool, Option<Vec<u8>>);
 struct ActrRegistrationIdentity<'a> {
     signer: &'a Signer,
     actr_public_key: &'a [u8; 32],
+    managed_digest: Option<[u8; 32]>,
 }
 
 /// What Issuer recorded when it issued an Actr identity.
@@ -327,7 +328,21 @@ impl AIdIssuer {
         request: &RegisterRequest,
         signer: &Signer,
     ) -> Result<RegisterResponse, AidError> {
-        match self.issue_credential_inner(request, signer).await {
+        self.issue_credential_with_receipt(request, signer, None)
+            .await
+    }
+
+    /// Resume managed registration for the same signed request and client key.
+    pub(crate) async fn issue_credential_with_receipt(
+        &self,
+        request: &RegisterRequest,
+        signer: &Signer,
+        managed_digest: Option<[u8; 32]>,
+    ) -> Result<RegisterResponse, AidError> {
+        match self
+            .issue_credential_inner(request, signer, managed_digest)
+            .await
+        {
             Ok(register_ok) => Ok(RegisterResponse {
                 result: Some(register_response::Result::Success(register_ok)),
             }),
@@ -591,6 +606,7 @@ impl AIdIssuer {
         &self,
         request: &RegisterRequest,
         signer: &Signer,
+        managed_digest: Option<[u8; 32]>,
     ) -> Result<register_response::RegisterOk, AidError> {
         // The handler's Realm client proof (single-use nonce) authorized the
         // request; this proves possession of the independent long-term Actr
@@ -619,6 +635,7 @@ impl AIdIssuer {
                 ActrRegistrationIdentity {
                     signer,
                     actr_public_key: &actr_public_key,
+                    managed_digest,
                 },
             )
             .await?;
@@ -946,6 +963,65 @@ impl AIdIssuer {
             .unwrap_or_default()
             .as_secs() as i64;
         let actr_type_repr = actr_type.to_program_identity();
+        let database_error = |error: sqlx::Error| AidError::GenerationFailed(error.to_string());
+        let mut tx = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(database_error)?;
+        if let Some(expected) = identity.managed_digest {
+            let scoped_key: Option<Option<Vec<u8>>> = sqlx::query_scalar(
+                "SELECT actr_public_key FROM managed_service_client WHERE realm=? AND client_key_id=?",
+            )
+            .bind(realm)
+            .bind(&identity.signer.key_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(database_error)?;
+            if let Some(bound) = scoped_key {
+                if bound
+                    .as_deref()
+                    .is_some_and(|key| key != identity.actr_public_key)
+                {
+                    return Err(AidError::Membership(
+                        "managed Service key is bound to another Actr key".into(),
+                    ));
+                }
+                if bound.is_none() {
+                    sqlx::query("UPDATE managed_service_client SET actr_public_key=? WHERE realm=? AND client_key_id=?")
+                        .bind(identity.actr_public_key.as_slice())
+                        .bind(realm)
+                        .bind(&identity.signer.key_id)
+                        .execute(&mut *tx).await.map_err(database_error)?;
+                }
+            }
+            let previous: Option<(i64, Vec<u8>)> = sqlx::query_as(
+                "SELECT serial_number, request_digest FROM managed_actr_registration
+                 WHERE realm = ? AND client_key_id = ? AND actr_public_key = ?",
+            )
+            .bind(realm)
+            .bind(&identity.signer.key_id)
+            .bind(identity.actr_public_key.as_slice())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(database_error)?;
+            if let Some((serial, digest)) = previous {
+                if digest != expected {
+                    return Err(AidError::InvalidFormat);
+                }
+                let id = ActrId {
+                    realm: realm.to_string(),
+                    serial_number: serial as u64,
+                };
+                if crate::renewal::is_actr_revoked(&mut tx, &id)
+                    .await
+                    .map_err(database_error)?
+                {
+                    return Err(AidError::Membership("Actr has been revoked".into()));
+                }
+                tx.commit().await.map_err(database_error)?;
+                return Ok(id);
+            }
+        }
 
         // A collision can only occur after a worker lease error, process
         // restart in the same millisecond, or clock rollback. Never overwrite
@@ -968,7 +1044,7 @@ impl AIdIssuer {
             .bind(&identity.signer.member_id)
             .bind(&identity.signer.key_id)
             .bind(identity.actr_public_key.as_slice())
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|error| {
                 AidError::GenerationFailed(format!(
@@ -977,6 +1053,22 @@ impl AIdIssuer {
             })?
             .rows_affected();
             if reserved == 1 {
+                if let Some(digest) = identity.managed_digest {
+                    sqlx::query(
+                        "INSERT INTO managed_actr_registration
+                         (realm, client_key_id, actr_public_key, request_digest, serial_number)
+                         VALUES (?, ?, ?, ?, ?)",
+                    )
+                    .bind(realm)
+                    .bind(&identity.signer.key_id)
+                    .bind(identity.actr_public_key.as_slice())
+                    .bind(digest.as_slice())
+                    .bind(serial_number as i64)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(database_error)?;
+                }
+                tx.commit().await.map_err(database_error)?;
                 return Ok(ActrId {
                     realm: realm.to_string(),
                     serial_number,
@@ -1210,6 +1302,32 @@ impl AIdIssuer {
         // The Actr type is the one recorded when the identity was issued.
         let issued = Self::issued_actr(&mut *conn, actr_id).await?;
         let (actr_type, auth_mode) = (&issued.actr_type, issued.auth_mode);
+        let managed: Option<(String, i64, Option<String>)> = sqlx::query_as(
+            "SELECT c.client_key_id,c.profile_sequence,p.document
+             FROM managed_actr_registration r
+             JOIN managed_service_client c ON c.realm=r.realm AND c.client_key_id=r.client_key_id
+             LEFT JOIN realm_profile p ON p.realm=c.realm
+             WHERE r.realm=? AND r.serial_number=?",
+        )
+        .bind(&actr_id.realm)
+        .bind(actr_id.serial_number as i64)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|error| AidError::GenerationFailed(error.to_string()))?;
+        if let Some((key_id, sequence, document)) = managed {
+            let current = document
+                .and_then(|document| actr_protocol::signed_json::parse(document.as_bytes()).ok());
+            if signer.key_id != key_id
+                || !current.is_some_and(|profile| {
+                    profile["sequence"].as_i64() == Some(sequence)
+                        && profile["policy"]["membership"] == "invite-only"
+                })
+            {
+                return Err(AidError::Membership(
+                    "managed Service authorization no longer applies".into(),
+                ));
+            }
+        }
         let type_str = actr_type.to_program_identity();
         if auth_mode == Some(actr_protocol::RegisterAuthMode::OpenService as i32) {
             if issued.development {

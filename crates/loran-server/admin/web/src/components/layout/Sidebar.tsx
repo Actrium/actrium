@@ -22,6 +22,7 @@ import {
   LifeBuoy,
   Info,
   Building2,
+  Server,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
@@ -52,6 +53,7 @@ const serviceItems: NavItem[] = [
   { to: "/admin/services/relay", icon: Network, label: "WSS Relay" },
   { to: "/admin/services/signaling", icon: Radio, label: "Signaling" },
   { to: "/admin/publishers", icon: Building2, label: "Publisher Registry" },
+  { to: "/admin/services/asp", icon: Server, label: "ASP" },
   { to: "/admin/services/issuer", icon: Fingerprint, label: "Issuer" },
   { to: "/admin/services/signer", icon: Key, label: "Signer" },
 ];

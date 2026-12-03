@@ -44,6 +44,10 @@ export interface PublicNodeNameResponse {
   name: string;
 }
 
+export type AspStatus =
+  | { status: "unconfigured" }
+  | { status: "configured"; url: string };
+
 export interface AdminCapabilities {
   max_members_per_realm: number;
   realm_writes_enabled: boolean;
@@ -192,6 +196,41 @@ export interface PublishedPackage {
   runtime: string;
   sha256: string;
   href: string;
+}
+export interface AspManagedService {
+  id: string;
+  name: string;
+  state: string;
+  realm: string;
+  actor_id: string | null;
+  pool_online: boolean;
+  service_type: string;
+  service_digest: string;
+  front_digest: string;
+  profile_sequence: number | null;
+  detail: string | null;
+}
+export interface AspInventory {
+  provider: string;
+  pools: { id: string; name: string; profiles: string[] }[];
+  services: AspManagedService[];
+  prepared_services: { id: string; name: string; profile: string; service_type: string; service_digest: string }[];
+}
+export interface AspApplicationRequest {
+  request_id: string;
+  name: string;
+  template_id: string;
+  service_id: string;
+  pool_id: string;
+  open: boolean;
+}
+export interface AspDeployment {
+  request_id: string;
+  name: string;
+  pool_id: string;
+  service_digest: string;
+  front_digest: string;
+  open: boolean;
 }
 export interface RealmPackageState {
   sequence: number;
@@ -465,6 +504,36 @@ export const api = {
 
   getServiceDetail: (name: string) =>
     request<ServiceDetail>(`/services/${name}`),
+
+  getAspStatus: (signal: AbortSignal) =>
+    request<AspStatus>("/services/asp", { signal, cache: "no-store" }),
+
+  getAspInventory: (signal?: AbortSignal) =>
+    request<AspInventory>("/services/asp/inventory", { signal, cache: "no-store" }),
+
+  listAspReleases: (signal?: AbortSignal) =>
+    request<PublishedPackage[]>("/services/asp/published", { signal, cache: "no-store" }),
+
+  deployAspService: (deployment: AspDeployment) =>
+    request<{ id: string; service_id: string }>("/services/asp/deployments", {
+      method: "POST",
+      body: JSON.stringify(deployment),
+    }),
+
+  prepareAspService: (service: { request_id: string; name: string; service_digest: string }) =>
+    request<AspInventory["prepared_services"][number]>("/services/asp/prepared", {
+      method: "POST",
+      body: JSON.stringify(service),
+    }),
+
+  createAspApplication: (application: AspApplicationRequest) =>
+    request<{ id: string; service_id: string }>("/services/asp/applications", {
+      method: "POST",
+      body: JSON.stringify(application),
+    }),
+
+  aspOwnerInvite: (id: string) =>
+    request<{ invite: string }>(`/services/asp/deployments/${encodeURIComponent(id)}/owner-invite`, { cache: "no-store" }),
 
   getSignerKeys: () =>
     request<{ keys: KeyEntry[]; total_count: number }>("/services/signer/keys"),
