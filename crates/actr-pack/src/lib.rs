@@ -33,6 +33,8 @@ pub mod oci;
 pub mod pack;
 pub mod realm;
 pub mod registration;
+#[cfg(all(feature = "profile-validation", not(target_arch = "wasm32")))]
+pub mod release;
 pub mod verify;
 
 mod runtime;
