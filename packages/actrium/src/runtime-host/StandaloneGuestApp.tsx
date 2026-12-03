@@ -126,6 +126,8 @@ const hostComponents: ComponentMap = {
 };
 
 type Props = {
+  onLoadState?: (error?: string) => void;
+  nativeModules?: typeof NativeModules;
   tab: TabConfig;
   isOverviewMode?: boolean;
   containerWidth?: number;
@@ -208,10 +210,17 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   isOverviewMode,
   containerWidth,
   containerHeight,
+  onLoadState,
+  nativeModules,
 }) => {
   const [content, setContent] = React.useState<React.ReactElement | null>(null);
   const [error, setError] = React.useState<{ code: string; detail?: string } | null>(null);
   const [preview, setPreview] = React.useState<{ fileId: string; uri: string } | null>(null);
+  const didRender = content !== null;
+  React.useEffect(() => {
+    if (error) onLoadState?.(error);
+    else if (didRender) onLoadState?.();
+  }, [didRender, error, onLoadState]);
   const guestScript = tab.unifiedScript || tab.guestScript;
   const hasServiceCapability = hasDeclaredCapability(
     tab.permissions ?? [],
@@ -222,6 +231,8 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     'service.on'
   );
   const permissionsKey = [...(tab.permissions ?? [])].sort().join(',');
+  const serviceBridge = nativeModules?.RealmService ?? NativeModules.RealmService;
+  const storageBridge = nativeModules?.GuestLocalStorage ?? NativeModules.GuestLocalStorage;
   const capabilitySnapshot = React.useMemo(
     () =>
       tab.capabilitySnapshotJSON
@@ -322,13 +333,13 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       // The global echo gateway is legacy-bridge only. New service calls must
       // target the tab's attached Service actr.
       if (!tab.serviceCallUrl) {
-        return callNativeService(NativeModules.RealmService, tab.id, request, tab.reloadKey ?? 0);
+        return callNativeService(serviceBridge, tab.id, request, tab.reloadKey ?? 0);
       }
       logToNative(`[StandaloneGuestApp] service call ${request.route}`);
       return callHttpService(tab.serviceCallUrl, request);
     };
     const localStorage = bindNativeLocalStorage(
-      NativeModules.GuestLocalStorage, tab.id, tab.localStorageDocumentId
+      storageBridge, tab.id, tab.localStorageDocumentId
     );
     if (v1?.ok && v1.linkage.links.some(([id]) => id === 'host:local-storage') && !localStorage) {
       failMissingFeature('Local storage is unavailable.');
@@ -344,7 +355,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
           serviceEventSource = tab.serviceEventsUrl
             ? createHttpServiceEventSource(tab.serviceEventsUrl, events)
             : createNativeServiceEventSource(
-                NativeModules.RealmService,
+                serviceBridge,
                 tab.id,
                 events
               );
@@ -369,8 +380,8 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       };
     };
 
-    const fileImport = NativeModules.GuestFileImport as FileImportBridge | undefined;
-    const fileExport = NativeModules.GuestFileExport as FileExportBridge | undefined;
+    const fileImport = (nativeModules?.GuestFileImport ?? NativeModules.GuestFileImport) as FileImportBridge | undefined;
+    const fileExport = (nativeModules?.GuestFileExport ?? NativeModules.GuestFileExport) as FileExportBridge | undefined;
     const nativeSave = fileExport?.save?.bind(fileExport, tab.id, tab.reloadKey ?? 0);
     const nativePick = fileImport?.pick?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
     const nativePickCached = fileImport?.pickCached?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
@@ -383,7 +394,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       failMissingFeature('Speech recognition is unavailable.');
       return;
     }
-    const ttsBridge = NativeModules.GuestTTS as GuestTTSBridge | undefined;
+    const ttsBridge = (nativeModules?.GuestTTS ?? NativeModules.GuestTTS) as GuestTTSBridge | undefined;
     const ttsLinked = v1?.ok && v1.linkage.links.some(([id]) => id === 'host:tts');
     const reportTTSCleanupError = () => {
       logToNative('[StandaloneGuestApp] Could not stop text-to-speech playback.');
@@ -400,7 +411,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       failMissingFeature('Text-to-speech is unavailable.');
       return;
     }
-    const streamBridge = !tab.serviceCallUrl && !legacyEchoTab ? NativeModules.RealmService : undefined;
+    const streamBridge = !tab.serviceCallUrl && !legacyEchoTab ? serviceBridge : undefined;
     const serviceStreams = streamBridge?.subscribeServiceStream && streamBridge?.unsubscribeServiceEvents
       ? new NativeServiceStreams(tab.id, streamBridge, (handler) => {
           const listener = new NativeEventEmitter(streamBridge).addListener('realmServiceEvent', handler);

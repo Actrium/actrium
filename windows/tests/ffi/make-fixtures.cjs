@@ -5,6 +5,7 @@ const { join } = require('node:path');
 
 const directory = process.argv[2];
 const guestPath = process.argv[3];
+const capabilityPath = process.argv[4];
 mkdirSync(directory, { recursive: true });
 const realm = 'echo@realm.example';
 const publisher = 'publisher.example';
@@ -57,13 +58,13 @@ function write(name, value) {
 }
 
 const guest = guestPath ? readFileSync(guestPath) : Buffer.from('globalThis.echo = "你好";\n');
-const capabilities = guestPath ? '["actor.call", "ui.render"]' : '["ui.render"]';
+const capabilities = guestPath && !capabilityPath ? '["actor.call", "ui.render"]' : '["ui.render"]';
 const contract = Buffer.from(`syntax = "proto3";
 package echo;
 message Message { string text = 1; }
 service Echo { rpc Ping(Message) returns (Message); }
 `);
-const capabilityManifest = Buffer.from(JSON.stringify({
+const capabilityManifest = capabilityPath ? readFileSync(capabilityPath) : Buffer.from(JSON.stringify({
   schemaVersion: 1,
   guestEntry: 'workload/guest.js',
   keelApi: '1.0',

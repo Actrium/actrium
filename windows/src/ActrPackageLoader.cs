@@ -14,7 +14,8 @@ namespace Actrium.Windows;
 internal sealed record VerifiedActrLaunch(
     string ActorType, string Title, string Entry, string Fingerprint,
     string SignerKeyId, string Digest, string ArchivePath, string ContentRoot,
-    IReadOnlyList<string> RequiredCapabilities, string? CapabilityManifest) : IDisposable
+    IReadOnlyList<string> RequiredCapabilities, string? CapabilityManifest, string GuestScript,
+    string? CapabilityManifestJson, string SigningPublicKey) : IDisposable
 {
     public void Dispose()
     {
@@ -157,13 +158,27 @@ internal sealed class ActrPackageLoader
             var archivePath = StoreArchive(packageRoot, digest, archive);
             cancellation.ThrowIfCancellationRequested();
             return new VerifiedActrLaunch(actorType, verified.manifest.name, verified.manifest.entry, fingerprint,
-                signerKeyId, digest, archivePath, stage, Array.AsReadOnly(verified.manifest.permissions), verified.manifest.capabilities);
+                signerKeyId, digest, archivePath, stage, Array.AsReadOnly(verified.manifest.permissions),
+                verified.manifest.capabilities, guest, ReadCapabilityManifest(archive, verified.manifest.capabilities),
+                Convert.ToBase64String(trustedKey));
         }
         catch
         {
             Directory.Delete(stage, recursive: true);
             throw;
         }
+    }
+
+    private static string? ReadCapabilityManifest(byte[] archive, string? entry)
+    {
+        if (entry is null)
+            return null;
+        using var zip = new ZipArchive(new MemoryStream(archive), ZipArchiveMode.Read);
+        var manifest = zip.GetEntry(entry) ?? throw new InvalidDataException("The signed Guest capability manifest is missing.");
+        if (manifest.Length > 1024 * 1024)
+            throw new InvalidDataException("The signed Guest capability manifest exceeds the size limit.");
+        using var reader = new StreamReader(manifest.Open(), GuestEncoding);
+        return reader.ReadToEnd();
     }
 
     internal string CachedArchivePath(string digest) => Path.Combine(PackageRoot, digest + ".actr");

@@ -7,6 +7,29 @@ using Actrium.Windows;
 
 var tests = new (string Name, Func<Task> Run)[]
 {
+    ("round trips a bounded renderer message and detects EOF", async () =>
+    {
+        using var stream = new MemoryStream();
+        await ActrRendererProtocol.WriteAsync(stream, new { type = "open", text = "你好\nACTR" });
+        stream.Position = 0;
+        using var message = await ActrRendererProtocol.ReadAsync(stream);
+        AssertEqual("open", message!.RootElement.GetProperty("type").GetString());
+        AssertEqual("你好\nACTR", message.RootElement.GetProperty("text").GetString());
+        AssertTrue(await ActrRendererProtocol.ReadAsync(stream) is null);
+    }),
+    ("rejects an invalid renderer frame size before reading its body", async () =>
+    {
+        using var stream = new MemoryStream([0xff, 0xff, 0xff, 0x7f]);
+        try
+        {
+            using var message = await ActrRendererProtocol.ReadAsync(stream);
+        }
+        catch (InvalidDataException)
+        {
+            return;
+        }
+        throw new InvalidOperationException("The renderer frame size was accepted.");
+    }),
     ("normalizes bare host to https", () =>
     {
         AssertTrue(NavigationPolicy.TryNormalizeAddress("example.com", out var normalized));

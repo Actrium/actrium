@@ -10,7 +10,7 @@ const defaults = getDefaultConfig(shared.projectRoot);
 
 module.exports = mergeConfig(defaults, {
   projectRoot: shared.projectRoot,
-  watchFolders: [...shared.watchFolders, modules],
+  watchFolders: [...shared.watchFolders, modules, path.join(root, 'windows', 'rnw')],
   resolver: {
     ...shared.resolver,
     platforms: [...defaults.resolver.platforms, 'windows'],
