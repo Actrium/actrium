@@ -19,7 +19,11 @@ export function ManagementDialog({ title, busy, onClose, children }: {
     <dialog
       ref={dialog}
       aria-labelledby={titleId}
-      onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}
+      onCancel={(event) => {
+        if (event.target !== event.currentTarget) return;
+        event.preventDefault();
+        if (!busy) onClose();
+      }}
       className="m-auto max-h-[90vh] w-[calc(100%-2rem)] max-w-xl overflow-y-auto rounded-xl bg-white p-6 shadow-xl backdrop:bg-black/40"
     >
       <div className="mb-4 flex items-center justify-between">
