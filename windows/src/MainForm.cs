@@ -9,7 +9,7 @@ using Microsoft.Web.WebView2.WinForms;
 
 namespace Actrium.Windows;
 
-internal sealed class MainForm : Form
+internal sealed partial class MainForm : Form
 {
     private readonly WindowsStartupOptions startupOptions;
     private readonly BrowserSessionStore sessionStore;
@@ -520,6 +520,19 @@ internal sealed class MainForm : Form
     /// </summary>
     private void ExecuteCommand(BrowserMenuCommand command, string? argument = null)
     {
+        if (activeTab?.ActrContent is { } actr)
+        {
+            if (command == BrowserMenuCommand.Reload)
+            {
+                NavigateAddress(actr.Address);
+                return;
+            }
+            if (command is BrowserMenuCommand.Back or BrowserMenuCommand.Forward or BrowserMenuCommand.Find
+                or BrowserMenuCommand.FindNext or BrowserMenuCommand.FindPrevious or BrowserMenuCommand.Print
+                or BrowserMenuCommand.SavePdf or BrowserMenuCommand.DevTools or BrowserMenuCommand.ZoomIn
+                or BrowserMenuCommand.ZoomOut or BrowserMenuCommand.ZoomReset)
+                return;
+        }
         switch (command)
         {
             case BrowserMenuCommand.NewTab:
@@ -846,6 +859,8 @@ internal sealed class MainForm : Form
 
         coreWebView.NavigationCompleted += (_, args) =>
         {
+            if (tab.ActrContent is not null)
+                return;
             tab.IsLoading = false;
             if (!args.IsSuccess)
             {
@@ -894,6 +909,8 @@ internal sealed class MainForm : Form
 
         coreWebView.SourceChanged += (_, _) =>
         {
+            if (tab.ActrContent is not null)
+                return;
             if (!string.IsNullOrWhiteSpace(coreWebView.Source)
                 && coreWebView.Source != "about:blank")
             {
@@ -911,6 +928,8 @@ internal sealed class MainForm : Form
 
         coreWebView.DocumentTitleChanged += (_, _) =>
         {
+            if (tab.ActrContent is not null)
+                return;
             tab.Title = string.IsNullOrWhiteSpace(coreWebView.DocumentTitle)
                 ? BrowserStrings.Get("tab.defaultTitle")
                 : coreWebView.DocumentTitle;
@@ -1534,11 +1553,25 @@ internal sealed class MainForm : Form
         // real last-seen content, not placeholders.
         if (activeTab is BrowserTab outgoingTab)
         {
-            _ = CaptureTabSnapshotAsync(outgoingTab);
+            if (outgoingTab.ActrContent is { } actr)
+                actr.Presentation.SetActive(false);
+            else
+            {
+                _ = CaptureTabSnapshotAsync(outgoingTab);
+                webViewHost.Controls.Remove(outgoingTab.WebView);
+            }
         }
 
-        webViewHost.Controls.Clear();
-        webViewHost.Controls.Add(tab.WebView);
+        if (tab.ActrContent is { } incomingActr)
+        {
+            incomingActr.Presentation.Content.BringToFront();
+            incomingActr.Presentation.SetActive(true);
+        }
+        else
+        {
+            webViewHost.Controls.Add(tab.WebView);
+            tab.WebView.BringToFront();
+        }
         activeTab = tab;
         SyncActiveTabUi();
         SyncFullScreenState(tab);
@@ -1547,6 +1580,16 @@ internal sealed class MainForm : Form
 
     private void NavigateInitialDocument(BrowserTab tab, string? initialAddress)
     {
+        if (initialAddress is not null && ActrAddressInput.IsActrInput(initialAddress))
+        {
+            _ = DiscoverRealmAsync(tab, initialAddress);
+            return;
+        }
+        if (TryGetActrFile(initialAddress, out var package))
+        {
+            _ = VerifyLocalActrPackageAsync(package, tab);
+            return;
+        }
         if (!string.IsNullOrWhiteSpace(initialAddress)
             && NavigationPolicy.IsHistoryAddress(initialAddress))
         {
@@ -1587,8 +1630,9 @@ internal sealed class MainForm : Form
     /// HandleNavigationStarting consumes, then hands the HTML to
     /// WebView2. Never call NavigateToString directly.
     /// </summary>
-    private static void NavigateGeneratedDocument(BrowserTab tab, string html)
+    private void NavigateGeneratedDocument(BrowserTab tab, string html)
     {
+        ShowWebContent(tab);
         tab.HasPendingGeneratedDocument = true;
         tab.WebView.NavigateToString(html);
     }
@@ -2192,19 +2236,30 @@ internal sealed class MainForm : Form
         }
     }
 
-    private async Task VerifyLocalActrPackageAsync(string path)
+    private async Task VerifyLocalActrPackageAsync(string path, BrowserTab? destination = null)
     {
+        if ((destination ?? activeTab) is not { } tab)
+            return;
+        tab.CancelRealmNavigation();
         using var cancellation = new CancellationTokenSource();
+        tab.RealmNavigation = cancellation;
         FormClosedEventHandler onClosed = (_, _) => cancellation.Cancel();
         FormClosed += onClosed;
+        bool IsCurrent() => !IsDisposed && !Disposing && tabs.Contains(tab) && tab.RealmNavigation == cancellation;
         try
         {
-            ShowTransientStatus(BrowserStrings.Get("status.actr.verifying"));
+            if (activeTab == tab)
+                ShowTransientStatus(BrowserStrings.Get("status.actr.verifying"));
             var loader = new ActrPackageLoader(
                 WindowsAppPaths.GetLocalAppDataRoot(), isPrivateWindow ? userDataFolder : null);
-            using var launch = await loader.OpenLocalAsync(path, cancellation.Token);
-            if (!cancellation.IsCancellationRequested)
-                ShowTransientStatus(BrowserStrings.Format("status.actr.verified", launch.Title));
+            var launch = await loader.OpenLocalAsync(path, cancellation.Token);
+            if (!IsCurrent())
+            {
+                launch.Dispose();
+                return;
+            }
+            var address = new Uri(Path.GetFullPath(path)).AbsoluteUri;
+            await PresentActrAsync(tab, address, launch, IsCurrent, cancellation.Token);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -2213,12 +2268,14 @@ internal sealed class MainForm : Form
             or InvalidOperationException or PlatformNotSupportedException or System.Text.DecoderFallbackException
             or TypeInitializationException)
         {
-            if (!cancellation.IsCancellationRequested)
+            if (!cancellation.IsCancellationRequested && activeTab == tab)
                 ShowTransientStatus(BrowserStrings.Format("status.actr.loadFailed", error.Message));
         }
         finally
         {
             FormClosed -= onClosed;
+            if (tab.RealmNavigation == cancellation)
+                tab.RealmNavigation = null;
         }
     }
 
@@ -2593,11 +2650,12 @@ internal sealed class MainForm : Form
         using var navigation = new CancellationTokenSource();
         tab.RealmNavigation = navigation;
         string priorAddress = tab.Address;
-        bool IsCurrent() => !IsDisposed && !Disposing && activeTab == tab
+        bool IsCurrent() => !IsDisposed && !Disposing && tabs.Contains(tab)
             && tab.RealmNavigation == navigation && tab.Address == priorAddress;
         try
         {
-            ShowTransientStatus(BrowserStrings.Get("status.actr.discoveringRealm"));
+            if (activeTab == tab)
+                ShowTransientStatus(BrowserStrings.Get("status.actr.discoveringRealm"));
             var root = WindowsAppPaths.GetLocalAppDataRoot();
             var discovery = new ActrRealmDiscovery(root);
             var realm = await Task.Run(async () =>
@@ -2611,21 +2669,21 @@ internal sealed class MainForm : Form
             }, navigation.Token);
 #if ACTRIUM_RUNTIME_BINDINGS
             if (IsCurrent() && discovery.IsCurrent(realm))
-                await VerifyRealmFrontForTabAsync(root, realm, IsCurrent, navigation.Token);
+                await VerifyRealmFrontForTabAsync(tab, root, realm, IsCurrent, navigation.Token);
 #else
-            if (IsCurrent() && discovery.IsCurrent(realm))
+            if (IsCurrent() && activeTab == tab && discovery.IsCurrent(realm))
                 ShowTransientStatus(BrowserStrings.Format("status.actr.realmVerified", realm.Profile.displayName));
 #endif
         }
         catch (OperationCanceledException)
         {
-            if (IsCurrent())
+            if (IsCurrent() && activeTab == tab)
                 ShowTransientStatus(BrowserStrings.Get("status.actr.realmDiscoveryTimedOut"));
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
             or InvalidOperationException or TypeInitializationException or System.Text.Json.JsonException)
         {
-            if (IsCurrent())
+            if (IsCurrent() && activeTab == tab)
                 ShowTransientStatus(BrowserStrings.Format("status.actr.realmDiscoveryFailed", error.Message));
         }
         finally
@@ -2637,11 +2695,13 @@ internal sealed class MainForm : Form
 
 #if ACTRIUM_RUNTIME_BINDINGS
     private async Task VerifyRealmFrontForTabAsync(
-        string root, DiscoveredRealm realm, Func<bool> isCurrent, CancellationToken cancellation)
+        BrowserTab tab, string root, DiscoveredRealm realm, Func<bool> isCurrent, CancellationToken cancellation)
     {
         string? localFile = null;
         if (ActrRealmFrontLoader.LocalPolicy(realm) is not null)
         {
+            if (activeTab != tab)
+                return;
             using var dialog = new OpenFileDialog
             {
                 CheckFileExists = true,
@@ -2656,9 +2716,16 @@ internal sealed class MainForm : Form
         }
 
         var loader = new ActrRealmFrontLoader(root, isPrivateWindow ? userDataFolder : null);
-        using var front = await Task.Run(() => loader.OpenAsync(realm, localFile, cancellation), cancellation);
-        if (isCurrent() && loader.IsCurrent(realm, front))
-            ShowTransientStatus(BrowserStrings.Format("status.actr.frontVerified", front.Launch.Title));
+        var front = await Task.Run(() => loader.OpenAsync(realm, localFile, cancellation), cancellation);
+        if (!isCurrent())
+        {
+            front.Dispose();
+            return;
+        }
+        var service = new ActrTabService(root, realm, front);
+        await PresentActrAsync(tab, realm.Address, front.Launch,
+            () => isCurrent() && loader.IsCurrent(realm, front), cancellation, service.ReceiveAsync, service.DisposeAsync,
+            service.BindPublisher, front.PublisherIdentity);
     }
 #endif
 #else
@@ -2672,6 +2739,12 @@ internal sealed class MainForm : Form
     private bool TryNavigateTabAddress(BrowserTab tab, string address, out string? errorMessage)
     {
         tab.CancelRealmNavigation();
+        if (tab == activeTab && TryGetActrFile(address, out var package))
+        {
+            _ = VerifyLocalActrPackageAsync(package);
+            errorMessage = null;
+            return true;
+        }
         if (tab.WebView.CoreWebView2 is null)
         {
             errorMessage = BrowserStrings.Get("status.tabNotReady");
@@ -2705,6 +2778,7 @@ internal sealed class MainForm : Form
             return false;
         }
 
+        ShowWebContent(tab);
         tab.Address = normalizedAddress;
         tab.IsShowingErrorPage = false;
         if (activeTab == tab)
@@ -2717,6 +2791,18 @@ internal sealed class MainForm : Form
         SyncSidebar();
         errorMessage = null;
         return true;
+    }
+
+    private static bool TryGetActrFile(string? address, out string path)
+    {
+        if (Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.IsFile
+            && string.Equals(Path.GetExtension(uri.LocalPath), ".actr", StringComparison.OrdinalIgnoreCase))
+        {
+            path = uri.LocalPath;
+            return true;
+        }
+        path = string.Empty;
+        return false;
     }
 
     private void ShowNavigationError(BrowserTab tab, string errorStatus)
@@ -2769,8 +2855,9 @@ internal sealed class MainForm : Form
             return;
         }
 
-        var canGoBack = activeTab.WebView.CoreWebView2?.CanGoBack == true;
-        var canGoForward = activeTab.WebView.CoreWebView2?.CanGoForward == true;
+        var webTab = activeTab.ActrContent is null;
+        var canGoBack = webTab && activeTab.WebView.CoreWebView2?.CanGoBack == true;
+        var canGoForward = webTab && activeTab.WebView.CoreWebView2?.CanGoForward == true;
         var zoomFactor = GetActiveTabZoomFactor();
         var canCopyPageAddress = BrowserPageActionPolicy.TryGetCopyableAddress(activeTab.Address, out _);
         var canOpenInDefaultBrowser = BrowserPageActionPolicy.TryGetExternalAddress(activeTab.Address, out _);
@@ -2793,9 +2880,9 @@ internal sealed class MainForm : Form
             canBookmarkPage,
             isActivePageBookmarked,
             canOpenLastDownload: HasCompletedDownload(),
-            canZoomIn: BrowserZoomPolicy.CanZoomIn(zoomFactor),
-            canZoomOut: BrowserZoomPolicy.CanZoomOut(zoomFactor),
-            canResetZoom: BrowserZoomPolicy.CanReset(zoomFactor));
+            canZoomIn: webTab && BrowserZoomPolicy.CanZoomIn(zoomFactor),
+            canZoomOut: webTab && BrowserZoomPolicy.CanZoomOut(zoomFactor),
+            canResetZoom: webTab && BrowserZoomPolicy.CanReset(zoomFactor));
         UpdateWindowTitle(activeTab.DisplayTitle);
     }
 

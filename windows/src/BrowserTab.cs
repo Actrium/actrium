@@ -23,6 +23,8 @@ internal sealed class BrowserTab : IDisposable
 
     public HostMessageBridge? HostMessageBridge { get; set; }
     public CancellationTokenSource? RealmNavigation { get; set; }
+    public ActrTabSession? ActrContent { get; set; }
+    public long ActrGeneration { get; set; }
 
     public string Title { get; set; } = "New Tab";
 
@@ -94,6 +96,7 @@ internal sealed class BrowserTab : IDisposable
     public void Dispose()
     {
         CancelRealmNavigation();
+        ActrContent?.Dispose();
         WebView.Dispose();
         Favicon = null;
         Snapshot = null;
