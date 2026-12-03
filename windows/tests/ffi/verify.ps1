@@ -26,6 +26,7 @@ $coreSources = Join-Path $target 'core'
 $dotnetArgs = @(
     'build', (Join-Path $PSScriptRoot 'Actrium.Windows.FfiProbe.csproj'),
     '--configuration', 'Release', '--output', (Join-Path $target 'bin'),
+    '-p:NuGetAudit=false',
     "-p:CoreBindingsFile=$coreSources/actrium_core.cs",
     "-p:CoreLibraryPath=$coreLibraryPath"
 )

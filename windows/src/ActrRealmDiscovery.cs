@@ -1,0 +1,106 @@
+#if ACTRIUM_CORE_BINDINGS
+using System.Net;
+using System.Text;
+using uniffi.actrium_core;
+
+namespace Actrium.Windows;
+
+internal sealed record DiscoveredRealm(
+    string Address, RealmProfileInfo Profile, bool IsOpen, string AuthorityPins, string ProfileState);
+
+internal sealed class ActrRealmDiscovery(string root, HttpClient? client = null)
+{
+    private static readonly HttpClient DiscoveryClient = new(new HttpClientHandler { AllowAutoRedirect = false });
+    private static readonly UTF8Encoding DocumentEncoding = new(false, true);
+    private const int MaximumDocumentBytes = 1024 * 1024;
+    private readonly ActrRealmTrustStore trust = new(root);
+    private readonly HttpClient http = client ?? DiscoveryClient;
+
+    public ActrRealmAddress ParseAddress(string input) => ActrRealmAddress.Parse(input, trust.InstallationId());
+
+    public bool IsCurrent(DiscoveredRealm realm) => trust.IsCurrent(realm);
+
+    public async Task<DiscoveredRealm> LoadProfileAsync(ActrRealmAddress address, CancellationToken cancellation = default)
+    {
+        try
+        {
+            var body = await FetchAsync(address.DiscoveryUri, cancellation).ConfigureAwait(false);
+            var authority = trust.AcceptAuthority(address, body, cancellation);
+            var endpoint = new UriBuilder(authority.descriptor.realmsHref);
+            endpoint.Path = endpoint.Path.TrimEnd('/') + "/" + Uri.EscapeDataString(address.RealmId);
+            return await LoadTrustedProfileAsync(address, authority, endpoint.Uri, cancellation).ConfigureAwait(false);
+        }
+        catch (CoreException.RealmRetired error)
+        {
+            throw new InvalidDataException("This Realm has been retired.", error);
+        }
+        catch (Exception error) when (error is CoreException or HttpRequestException or DecoderFallbackException)
+        {
+            throw new InvalidDataException("Could not verify the Realm Authority or Profile.", error);
+        }
+    }
+
+    private async Task<DiscoveredRealm> LoadTrustedProfileAsync(ActrRealmAddress address, RealmAuthorityAcceptance authority,
+        Uri endpoint, CancellationToken cancellation)
+    {
+        try
+        {
+            var body = await FetchAsync(endpoint, cancellation).ConfigureAwait(false);
+            return trust.AcceptProfile(address, authority, body, cancellation);
+        }
+        catch (Exception error) when (error is CoreException.RealmProfileInvalid or HttpRequestException or DecoderFallbackException)
+        {
+            if (trust.RecoverProfile(address, authority, cancellation) is { } recovered)
+                return recovered;
+            throw;
+        }
+    }
+
+    private async Task<string> FetchAsync(Uri uri, CancellationToken cancellation)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        for (var redirects = 0; redirects <= 4; redirects++)
+        {
+            timeout.Token.ThrowIfCancellationRequested();
+            RequireHttps(uri);
+            using var reply = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
+                .ConfigureAwait(false);
+            if (reply.StatusCode is HttpStatusCode.Moved or HttpStatusCode.Redirect or HttpStatusCode.RedirectMethod
+                or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect)
+            {
+                var location = reply.Headers.Location ?? throw new InvalidDataException("The Realm redirect has no destination.");
+                uri = new Uri(uri, location);
+                continue;
+            }
+            reply.EnsureSuccessStatusCode();
+            return await ReadDocumentAsync(reply.Content, timeout.Token).ConfigureAwait(false);
+        }
+        throw new InvalidDataException("Realm discovery received too many redirects.");
+    }
+
+    private static void RequireHttps(Uri address)
+    {
+        if (!address.IsAbsoluteUri || address.Scheme != Uri.UriSchemeHttps || address.UserInfo.Length != 0
+            || address.Host.Length == 0)
+            throw new InvalidDataException("Realm discovery requires HTTPS without embedded credentials.");
+    }
+
+    private static async Task<string> ReadDocumentAsync(HttpContent content, CancellationToken cancellation)
+    {
+        if (content.Headers.ContentLength > MaximumDocumentBytes)
+            throw new InvalidDataException("The Realm discovery document exceeds the size limit.");
+        await using var input = await content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
+        using var output = new MemoryStream();
+        var buffer = new byte[8192];
+        int read;
+        while ((read = await input.ReadAsync(buffer, cancellation).ConfigureAwait(false)) != 0)
+        {
+            if (output.Length + read > MaximumDocumentBytes)
+                throw new InvalidDataException("The Realm discovery document exceeds the size limit.");
+            output.Write(buffer, 0, read);
+        }
+        return DocumentEncoding.GetString(output.GetBuffer(), 0, (int)output.Length);
+    }
+}
+#endif

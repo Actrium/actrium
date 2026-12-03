@@ -9,6 +9,7 @@ mkdirSync(directory, { recursive: true });
 const realm = 'echo@realm.example';
 const publisher = 'publisher.example';
 const realmKey = createKey('realm-key');
+const remainingRealmKey = createKey('remaining-realm-key');
 const publisherKey = createKey('publisher-key');
 const packageKey = createKey();
 const nextPackageKey = createKey();
@@ -118,12 +119,18 @@ write('invite.txt', 'ri_' + Buffer.from(JSON.stringify({
   secret: Buffer.alloc(32, 1).toString('base64url'),
 })).toString('base64url'));
 
-write('authority.json', {
-  version: 1,
-  authority: 'actr://realm.example',
-  services: [{ rel: 'realms', href: 'https://realm.example/realm', protocol: 'actr-realm-profile/1' }],
-  realm_signing_keys: signed({ sequence: 1, keys: [realmKey.info] }, realmKey),
-});
+function authorityDescriptor(sequence, keys, key) {
+  return {
+    version: 1,
+    authority: 'actr://realm.example',
+    services: [{ rel: 'realms', href: 'https://realm.example/realm', protocol: 'actr-realm-profile/1' }],
+    realm_signing_keys: signed({ sequence, keys }, key),
+  };
+}
+
+write('authority.json', authorityDescriptor(1, [realmKey.info], realmKey));
+write('authority-with-fallback.json', authorityDescriptor(1, [realmKey.info, remainingRealmKey.info], realmKey));
+write('authority-revoked.json', authorityDescriptor(2, [remainingRealmKey.info], remainingRealmKey));
 
 function publisherDescriptor(sequence, keys) {
   return {
@@ -156,7 +163,7 @@ function target(name, digest) {
   };
 }
 
-write('profile.json', signed({
+const profile = {
   schema: 'actr.realm/v1',
   sequence: 1,
   realm: { name: realm, display_name: 'Echo', status: 'active' },
@@ -182,4 +189,12 @@ write('profile.json', signed({
   },
   policy: { membership: 'invite-only' },
   issued_at: new Date(Date.now() - 60_000).toISOString(),
-}, realmKey));
+};
+write('profile.json', signed(profile, realmKey));
+write('profile-fallback.json', signed(profile, remainingRealmKey));
+write('profile-new.json', signed({ ...profile, sequence: 2 }, realmKey));
+write('profile-retired.json', signed({
+  ...profile,
+  sequence: 3,
+  realm: { ...profile.realm, status: 'retired' },
+}, remainingRealmKey));

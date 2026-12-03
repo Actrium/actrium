@@ -2551,8 +2551,16 @@ internal sealed class MainForm : Form
 
     private void NavigateAddress(string address)
     {
-        if (activeTab is null)
+        if (activeTab is not { } tab)
         {
+            return;
+        }
+
+        tab.CancelRealmNavigation();
+        if (ActrAddressInput.IsActrInput(address))
+        {
+            toolbar.SetAddress(tab.Address, replaceInput: true);
+            _ = DiscoverRealmAsync(tab, address);
             return;
         }
 
@@ -2579,8 +2587,64 @@ internal sealed class MainForm : Form
         activeTab.WebView.Focus();
     }
 
+#if ACTRIUM_CORE_BINDINGS
+    private async Task DiscoverRealmAsync(BrowserTab tab, string input)
+    {
+        using var navigation = new CancellationTokenSource();
+        tab.RealmNavigation = navigation;
+        string priorAddress = tab.Address;
+        bool IsCurrent() => !IsDisposed && !Disposing && activeTab == tab
+            && tab.RealmNavigation == navigation && tab.Address == priorAddress;
+        try
+        {
+            ShowTransientStatus(BrowserStrings.Get("status.actr.discoveringRealm"));
+            var root = WindowsAppPaths.GetLocalAppDataRoot();
+            var discovery = new ActrRealmDiscovery(root);
+            var realm = await Task.Run(async () =>
+            {
+                var address = discovery.ParseAddress(input);
+                var candidate = await discovery.LoadProfileAsync(address, navigation.Token).ConfigureAwait(false);
+#if ACTRIUM_RUNTIME_BINDINGS
+                await new ActrRealmAdmission(root).AdmitAsync(address, candidate, navigation.Token).ConfigureAwait(false);
+#endif
+                return candidate;
+            }, navigation.Token);
+#if ACTRIUM_RUNTIME_BINDINGS
+            const string success = "status.actr.realmAdmitted";
+#else
+            const string success = "status.actr.realmVerified";
+#endif
+            if (IsCurrent() && discovery.IsCurrent(realm))
+                ShowTransientStatus(BrowserStrings.Format(success, realm.Profile.displayName));
+        }
+        catch (OperationCanceledException)
+        {
+            if (IsCurrent())
+                ShowTransientStatus(BrowserStrings.Get("status.actr.realmDiscoveryTimedOut"));
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+            or InvalidOperationException or TypeInitializationException or System.Text.Json.JsonException)
+        {
+            if (IsCurrent())
+                ShowTransientStatus(BrowserStrings.Format("status.actr.realmDiscoveryFailed", error.Message));
+        }
+        finally
+        {
+            if (tab.RealmNavigation == navigation)
+                tab.RealmNavigation = null;
+        }
+    }
+#else
+    private Task DiscoverRealmAsync(BrowserTab tab, string input)
+    {
+        ShowTransientStatus(BrowserStrings.Get("status.actr.bindingsUnavailable"));
+        return Task.CompletedTask;
+    }
+#endif
+
     private bool TryNavigateTabAddress(BrowserTab tab, string address, out string? errorMessage)
     {
+        tab.CancelRealmNavigation();
         if (tab.WebView.CoreWebView2 is null)
         {
             errorMessage = BrowserStrings.Get("status.tabNotReady");

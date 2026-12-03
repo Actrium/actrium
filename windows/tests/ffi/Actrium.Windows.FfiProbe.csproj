@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net8.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -9,14 +9,16 @@
     <DefineConstants>$(DefineConstants);ACTRIUM_CORE_BINDINGS</DefineConstants>
   </PropertyGroup>
   <PropertyGroup Condition="'$(ActrBindingsFile)' != ''">
-    <DefineConstants>$(DefineConstants);ACTR_RUNTIME_BINDINGS</DefineConstants>
+    <DefineConstants>$(DefineConstants);ACTR_RUNTIME_BINDINGS;ACTRIUM_RUNTIME_BINDINGS</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="$(CoreBindingsFile)" />
     <Compile Include="..\..\src\ActrPackageLoader.cs" />
+    <Compile Include="..\..\src\ActrRealm*.cs" />
     <Compile Include="..\local-actr\LocalPackageProbe.cs" />
     <Compile Include="$(ActrBindingsFile)" Condition="'$(ActrBindingsFile)' != ''" />
     <None Include="$(CoreLibraryPath)" CopyToOutputDirectory="Always" Link="actrium_core.dll" />
     <None Include="$(ActrLibraryPath)" CopyToOutputDirectory="Always" Link="actr.dll" Condition="'$(ActrLibraryPath)' != ''" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.*" Condition="'$(ActrBindingsFile)' != ''" />
   </ItemGroup>
 </Project>

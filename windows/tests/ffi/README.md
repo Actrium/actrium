@@ -47,6 +47,10 @@ with a base64 `public_key` property. Use **Open File** and choose an `.actr`
 archive. This stage displays the verification result in the browser status.
 The probe also verifies the prepared Guest, extracted assets and cache.
 
+Set `ACTRIUM_WINDOWS_RUNTIME_BINDGEN` to the absolute path of the patched
+0.31 generator to include `actr.dll` and enable Realm admission. A build
+with Core alone can verify signed Realm discovery documents.
+
 ## RNW JavaScript bundle
 
 Install the repository workspace dependencies before running the following

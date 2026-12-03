@@ -157,6 +157,12 @@ internal static class BrowserStrings
             ["status.actr.verifying"] = "Verifying ACTR package...",
             ["status.actr.verified"] = "Verified ACTR package: {0}",
             ["status.actr.loadFailed"] = "ACTR package verification failed: {0}",
+            ["status.actr.discoveringRealm"] = "Discovering ACTR Realm...",
+            ["status.actr.realmVerified"] = "Verified ACTR Realm: {0}",
+            ["status.actr.realmAdmitted"] = "ACTR Realm access confirmed: {0}",
+            ["status.actr.realmDiscoveryFailed"] = "ACTR Realm discovery failed: {0}",
+            ["status.actr.realmDiscoveryTimedOut"] = "ACTR Realm discovery timed out",
+            ["status.actr.bindingsUnavailable"] = "This build requires the ACTR bindings for Realm discovery",
 
             // Browser data sync settings dialog (the product sync surface;
             // the endpoint-token dialog below is the development-only
