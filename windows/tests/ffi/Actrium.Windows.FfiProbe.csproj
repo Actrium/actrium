@@ -6,12 +6,15 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <UseAppHost>false</UseAppHost>
+    <DefineConstants>$(DefineConstants);ACTRIUM_CORE_BINDINGS</DefineConstants>
   </PropertyGroup>
   <PropertyGroup Condition="'$(ActrBindingsFile)' != ''">
     <DefineConstants>$(DefineConstants);ACTR_RUNTIME_BINDINGS</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="$(CoreBindingsFile)" />
+    <Compile Include="..\..\src\ActrPackageLoader.cs" />
+    <Compile Include="..\local-actr\LocalPackageProbe.cs" />
     <Compile Include="$(ActrBindingsFile)" Condition="'$(ActrBindingsFile)' != ''" />
     <None Include="$(CoreLibraryPath)" CopyToOutputDirectory="Always" Link="actrium_core.dll" />
     <None Include="$(ActrLibraryPath)" CopyToOutputDirectory="Always" Link="actr.dll" Condition="'$(ActrLibraryPath)' != ''" />

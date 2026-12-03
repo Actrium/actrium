@@ -37,6 +37,16 @@ Pass `-GuestBundle` with the Windows-built Echo Guest script to verify an
 archive containing the example workload. The generated Realm documents
 still select test endpoints and a fixture Service digest.
 
+## Local signed package loading
+
+Set `ACTRIUM_WINDOWS_CORE_BINDGEN` to the absolute path of the patched 0.29
+generator and launch with `scripts/actrium/run-windows.ps1`. Add each trusted
+Ed25519 public key to `trusted-keys.json` in the Windows user data root
+(`%LOCALAPPDATA%\Actrium\Actro\Windows` by default) as an array of objects
+with a base64 `public_key` property. Use **Open File** and choose an `.actr`
+archive. This stage displays the verification result in the browser status.
+The probe also verifies the prepared Guest, extracted assets and cache.
+
 ## RNW JavaScript bundle
 
 Install the repository workspace dependencies before running the following
