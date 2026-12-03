@@ -9,7 +9,7 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
-const LORAN_SCHEMA_VERSION: i64 = 19;
+const LORAN_SCHEMA_VERSION: i64 = 22;
 const LORAN_SCHEMA_VERSION_WITH_REALM_CLIENT_KEYS: i64 = 10;
 
 /// Database manager
@@ -82,6 +82,9 @@ impl Database {
                 | 16
                 | 17
                 | 18
+                | 19
+                | 20
+                | 21
                 | LORAN_SCHEMA_VERSION
         ) {
             // Version 19 was also used before these tables and columns were renamed.
@@ -151,6 +154,76 @@ impl Database {
                 requester TEXT NOT NULL DEFAULT '',
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS application_template (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                selection TEXT NOT NULL
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS publisher_release (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                actor_type TEXT NOT NULL,
+                publisher TEXT NOT NULL,
+                runtime TEXT NOT NULL,
+                candidate_sha256 TEXT NOT NULL UNIQUE,
+                candidate_size INTEGER NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('pending_review', 'approved', 'published', 'withdrawn')),
+                published_sha256 TEXT UNIQUE,
+                published_size INTEGER,
+                signing_key_id TEXT
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "CREATE UNIQUE INDEX IF NOT EXISTS publisher_release_version
+             ON publisher_release(actor_type) WHERE published_sha256 IS NOT NULL",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS publisher_signing_request (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                actor_type TEXT NOT NULL,
+                publisher TEXT NOT NULL,
+                runtime TEXT NOT NULL,
+                manifest_sha256 TEXT NOT NULL UNIQUE,
+                manifest BLOB NOT NULL,
+                signing_key_id TEXT NOT NULL,
+                approved INTEGER NOT NULL DEFAULT 0 CHECK (approved IN (0, 1)),
+                signature BLOB CHECK (signature IS NULL OR (approved = 1 AND length(signature) = 64))
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "CREATE UNIQUE INDEX IF NOT EXISTS publisher_signed_version
+             ON publisher_signing_request(actor_type) WHERE signature IS NOT NULL",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS publisher_signing_artifact (
+                request_id INTEGER PRIMARY KEY REFERENCES publisher_signing_request(id) ON DELETE CASCADE,
+                staged_sha256 TEXT,
+                package_sha256 TEXT,
+                package_size INTEGER,
+                CHECK (
+                    (staged_sha256 IS NOT NULL AND package_sha256 IS NULL AND package_size IS NULL)
+                    OR (staged_sha256 IS NULL AND package_sha256 IS NOT NULL AND package_size IS NOT NULL AND package_size > 0)
+                )
             )",
         )
         .execute(&mut *tx)

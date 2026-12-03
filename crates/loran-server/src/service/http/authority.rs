@@ -160,12 +160,10 @@ async fn authority_composition(
                 .iter()
                 .map(|entry| (entry.path.clone(), entry.publisher_public_key.as_str()));
             let distributor = PackageDistributor::new(endpoint, artifacts)?;
-            if let Some(path) = &packages.store {
-                anyhow::ensure!(
-                    path.is_absolute(),
-                    "packages.store must be an absolute path"
-                );
-                Ok::<_, anyhow::Error>(distributor.with_store(path.clone()))
+            if let Some(path) =
+                super::admin_api::package_upload::PackageUploads::store_directory(config)?
+            {
+                Ok::<_, anyhow::Error>(distributor.with_store(path))
             } else {
                 Ok(distributor)
             }
@@ -320,7 +318,7 @@ pub async fn build_authority_router(
     profiles: Option<Arc<RealmProfiles>>,
 ) -> anyhow::Result<Router> {
     let (state, packages) = authority_composition(config, profiles).await?;
-    let mut router = Router::new();
+    let mut router = super::admin_api::packages::distribution_router(config);
     if let Some(packages) = packages {
         platform::recording::info!("Adding Actr package hosting routes");
         for href in packages.artifact_hrefs() {
@@ -396,7 +394,7 @@ mod tests {
                 path: artifact.to_owned(),
                 publisher_public_key,
             }],
-            store: None,
+            ..Default::default()
         });
         config
     }

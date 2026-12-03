@@ -35,6 +35,15 @@ pub const ACTR_RECEIVE: &str = "actr.receive";
 pub const STREAM_RECEIVE: &str = "actr.stream.receive";
 pub const STREAM_SEND: &str = "actr.stream.send";
 
+#[cfg(all(feature = "profile-validation", not(target_arch = "wasm32")))]
+pub(crate) fn validate_package_image(
+    manifest: &ActrPackageManifest,
+    directory: &std::path::Path,
+    unpacked_layer_bytes: u64,
+) -> Result<(), PackError> {
+    image::verify(manifest, directory, unpacked_layer_bytes).map(drop)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OciWorkloadDescriptor {

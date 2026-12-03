@@ -1,6 +1,7 @@
 //! Actr package hosting service configuration.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -11,6 +12,9 @@ pub struct PackagesConfig {
     /// Private store populated by the operator with verified package indexes and blobs.
     #[serde(default, alias = "delta_store")]
     pub store: Option<std::path::PathBuf>,
+    /// Publisher domain to dedicated package-signing key ID in the configured Signer.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub release_signers: BTreeMap<String, u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]

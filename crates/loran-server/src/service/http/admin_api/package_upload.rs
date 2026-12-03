@@ -31,6 +31,7 @@ use futures::StreamExt;
 use loran_packages::{PACKAGE_TRANSFER_IDLE_TIMEOUT, PACKAGE_TRANSFER_TIMEOUT};
 use loran_publisher_registry::{PublisherRegistryManager, manager::PackageSigningKey};
 use platform::{config::LoranConfig, storage::db::get_database};
+use serde::Serialize;
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 use tokio::{
@@ -43,8 +44,17 @@ use url::Url;
 
 use super::AdminApiState;
 
+mod catalog;
 mod pending;
 use pending::PendingSegments;
+
+#[derive(Serialize)]
+pub(super) struct PublishedPackage {
+    pub(super) actor_type: String,
+    pub(super) runtime: String,
+    pub(super) sha256: String,
+    pub(super) href: String,
+}
 
 pub(in crate::service::http) struct PackageUploads {
     directory: PathBuf,
@@ -55,21 +65,33 @@ pub(in crate::service::http) struct PackageUploads {
 }
 
 impl PackageUploads {
+    pub(in crate::service::http) fn store_directory(
+        config: &LoranConfig,
+    ) -> anyhow::Result<Option<PathBuf>> {
+        let Some(packages) = &config.services.packages else {
+            return Ok(None);
+        };
+        if let Some(directory) = &packages.store {
+            anyhow::ensure!(
+                directory.is_absolute(),
+                "packages.store must be an absolute path"
+            );
+            return Ok(Some(directory.clone()));
+        }
+        if packages.release_signers.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(std::path::absolute(
+            config.sqlite_path.join("package-store"),
+        )?))
+    }
+
     pub(in crate::service::http) fn configured(
         config: &LoranConfig,
     ) -> anyhow::Result<Option<Arc<Self>>> {
-        let Some(directory) = config
-            .services
-            .packages
-            .as_ref()
-            .and_then(|value| value.store.clone())
-        else {
+        let Some(directory) = Self::store_directory(config)? else {
             return Ok(None);
         };
-        anyhow::ensure!(
-            directory.is_absolute(),
-            "packages.store must be an absolute path"
-        );
         let (origin, _) = super::super::authority::advertised(config)?;
         let pending = Arc::new(PendingSegments::new(&directory));
         pending.start_cleanup();
@@ -173,15 +195,77 @@ impl PackageUploads {
         Ok((temp, received))
     }
 
-    fn receipt(&self, index: &Index) -> Json<Value> {
+    fn artifact_href(&self, digest: &str) -> String {
         let mut url = self.artifact_url.clone();
-        url.query_pairs_mut()
-            .append_pair("sha256", &index.archive_sha256);
+        url.query_pairs_mut().append_pair("sha256", digest);
+        url.into()
+    }
+
+    fn receipt(&self, index: &Index) -> Json<Value> {
         Json(json!({
             "sha256": index.archive_sha256,
             "archive_bytes": index.archive_size,
-            "href": url.as_str(),
+            "href": self.artifact_href(&index.archive_sha256),
         }))
+    }
+
+    pub(super) async fn list_published(
+        self: &Arc<Self>,
+    ) -> Result<Vec<PublishedPackage>, ApiError> {
+        let uploads = Arc::clone(self);
+        spawn_blocking(move || {
+            let entries = catalog::list(&uploads.directory, &uploads.store)?;
+            Ok::<_, io::Error>(
+                entries
+                    .into_iter()
+                    .map(|(sha256, entry)| PublishedPackage {
+                        actor_type: entry.actor_type,
+                        runtime: entry.runtime,
+                        href: uploads.artifact_href(&sha256),
+                        sha256,
+                    })
+                    .collect(),
+            )
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)
+    }
+
+    pub(super) async fn open_archive(
+        &self,
+        digest: String,
+        size: u64,
+    ) -> Result<Option<File>, ApiError> {
+        let store = self.store.clone();
+        spawn_blocking(move || {
+            let index = match store.index(&digest) {
+                Ok(index) => index,
+                Err(PackError::IoError(error)) if error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            };
+            if index.archive_size != size {
+                return Err(PackError::InvalidPackage(
+                    "Stored package size has changed.".into(),
+                ));
+            }
+            store.assemble_file(&index).map(Some)
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)
+    }
+
+    pub(super) async fn publish_signed(
+        self: &Arc<Self>,
+        file: File,
+        index: Index,
+    ) -> Result<(), ApiError> {
+        publish(Arc::clone(self), file, index, HeaderMap::new(), None)
+            .await
+            .map(|_| ())
     }
 }
 
@@ -392,13 +476,20 @@ async fn publish(
     mut file: File,
     index: Index,
     headers: HeaderMap,
-    permit: OwnedSemaphorePermit,
+    permit: Option<OwnedSemaphorePermit>,
 ) -> Result<Json<Value>, ApiError> {
     let manifest = read_actr_package_file_manifest(&file).map_err(invalid_package)?;
     let key = publisher_key(&manifest, &headers).await?;
     spawn_blocking(move || {
         let _permit = permit;
         verify(&mut file, &manifest, &key, &index, &uploads.directory)?;
+        // A listing becomes visible when the Store publishes the archive's
+        // index. Record metadata first so that no commit can omit the entry.
+        catalog::register(
+            &uploads.directory,
+            &index.archive_sha256,
+            &catalog::Entry::from(&manifest),
+        )?;
         uploads.pending.publish(&uploads.store, &index, &mut file)?;
         Ok::<_, PackError>(uploads.receipt(&index))
     })
@@ -429,7 +520,7 @@ async fn upload(
     .await
     .map_err(internal)?
     .map_err(invalid_package)?;
-    publish(uploads, file, index, headers, permit).await
+    publish(uploads, file, index, headers, Some(permit)).await
 }
 
 async fn commit(
@@ -469,7 +560,7 @@ async fn commit(
             invalid_package(cause)
         }
     })?;
-    publish(uploads, file, index, headers, permit).await
+    publish(uploads, file, index, headers, Some(permit)).await
 }
 
 pub(super) fn routes() -> Router<Arc<AdminApiState>> {

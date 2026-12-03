@@ -225,10 +225,7 @@ async fn get_artifact(
         let size = index.archive_size;
         let permit = download_permit(&state).await?;
         let (file, permit) = tokio::task::spawn_blocking(move || {
-            let mut snapshot = tempfile::tempfile()?;
-            store.assemble(&index, &mut snapshot)?;
-            snapshot.rewind()?;
-            Ok::<_, actr_pack::PackError>((snapshot, permit))
+            store.assemble_file(&index).map(|file| (file, permit))
         })
         .await
         .map_err(unavailable)?

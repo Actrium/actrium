@@ -354,6 +354,14 @@ impl Store {
         Self::assemble_from(index, output, |segment| self.open_blob(segment))
     }
 
+    /// Assemble and verify a published archive in a temporary file.
+    pub fn assemble_file(&self, index: &Index) -> Result<File, PackError> {
+        let mut file = tempfile::tempfile()?;
+        self.assemble(index, &mut file)?;
+        file.rewind()?;
+        Ok(file)
+    }
+
     /// Verify and assemble an archive from the caller's eligible segment sources.
     pub fn assemble_from(
         index: &Index,
