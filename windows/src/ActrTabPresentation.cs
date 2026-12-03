@@ -7,6 +7,7 @@ namespace Actrium.Windows;
 internal interface IActrTabPresentation : IDisposable
 {
     Control Content { get; }
+    Task<string> Failed { get; }
     Task AttachAsync(ActrRendererView view, CancellationToken cancellation);
     void SetActive(bool active);
     void RequestFocus();
@@ -15,7 +16,10 @@ internal interface IActrTabPresentation : IDisposable
 internal sealed class ActrChildWindowPresentation : IActrTabPresentation
 {
     private readonly Panel anchor = new() { Dock = DockStyle.Fill };
+    private readonly SemaphoreSlim attachment = new(1, 1);
+    private readonly TaskCompletionSource<string> failure = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private ActrRendererView? view;
+    private IntPtr mountedParent;
     private bool active;
     private bool resizing;
     private bool resizePending;
@@ -23,20 +27,57 @@ internal sealed class ActrChildWindowPresentation : IActrTabPresentation
     public ActrChildWindowPresentation()
     {
         anchor.SizeChanged += SizeChanged;
+        anchor.HandleCreated += HandleChanged;
+        anchor.HandleDestroyed += HandleChanged;
     }
 
     public Control Content => anchor;
+    public Task<string> Failed => failure.Task;
 
     public async Task AttachAsync(ActrRendererView rendererView, CancellationToken cancellation)
     {
-        var handle = anchor.Handle;
-        var parent = unchecked((ulong)handle.ToInt64()).ToString(CultureInfo.InvariantCulture);
-        var attached = await rendererView.SendAsync("attach", new { parent, owner = Environment.ProcessId }, cancellation);
-        var child = ReadWindow(attached);
-        if (GetWindowThreadProcessId(child, out var owner) == 0 || owner != rendererView.ProcessId || GetParent(child) != handle)
-            throw new InvalidDataException("The presented ACTR window does not belong to the expected Helper.");
+        _ = anchor.Handle;
         view = rendererView;
-        await SendSizeAsync(cancellation);
+        await SynchronizeHandleAsync(cancellation);
+    }
+
+    private async Task SynchronizeHandleAsync(CancellationToken cancellation = default)
+    {
+        await attachment.WaitAsync(cancellation);
+        try
+        {
+            if (view is not { } renderer)
+                return;
+            var handle = anchor.IsHandleCreated ? anchor.Handle : IntPtr.Zero;
+            if (handle == mountedParent)
+                return;
+            if (mountedParent != IntPtr.Zero)
+            {
+                await renderer.SendAsync<object>("detach", null, cancellation);
+                mountedParent = IntPtr.Zero;
+            }
+            if (handle == IntPtr.Zero)
+                return;
+            var parent = unchecked((ulong)handle.ToInt64()).ToString(CultureInfo.InvariantCulture);
+            var response = await renderer.SendAsync("attach", new { parent, owner = Environment.ProcessId }, cancellation);
+            mountedParent = handle;
+            var child = ReadWindow(response);
+            if (GetWindowThreadProcessId(child, out var owner) == 0 || owner != renderer.ProcessId || GetParent(child) != handle)
+                throw new InvalidDataException("The presented ACTR window does not belong to the expected Helper.");
+            await SendSizeAsync(cancellation);
+            if (active)
+                await renderer.SendAsync("show", new { visible = true }, cancellation);
+        }
+        finally
+        {
+            attachment.Release();
+        }
+    }
+
+    private void HandleChanged(object? sender, EventArgs args)
+    {
+        if (view is not null)
+            _ = DispatchAsync(SynchronizeHandleAsync());
     }
 
     public void SetActive(bool visible)
@@ -70,7 +111,8 @@ internal sealed class ActrChildWindowPresentation : IActrTabPresentation
         }
         catch (Exception error) when (error is IOException or OperationCanceledException or InvalidOperationException)
         {
-            // The render session also watches for transport failure and handles the tab state.
+            if (view is not null)
+                failure.TrySetResult(error.Message);
         }
         finally
         {
@@ -82,15 +124,17 @@ internal sealed class ActrChildWindowPresentation : IActrTabPresentation
         ? renderer.SendAsync("size", new { width = anchor.ClientSize.Width, height = anchor.ClientSize.Height }, cancellation)
         : Task.CompletedTask;
 
-    private static async Task DispatchAsync(Task command)
+    private async Task DispatchAsync(Task command)
     {
         try
         {
             await command.ConfigureAwait(false);
         }
-        catch (Exception error) when (error is IOException or OperationCanceledException or InvalidOperationException)
+        catch (Exception error) when (error is IOException or InvalidDataException
+            or OperationCanceledException or InvalidOperationException)
         {
-            // Best-effort geometry and focus messages end when the render session closes.
+            if (view is not null)
+                failure.TrySetResult(error.Message);
         }
     }
 
@@ -106,6 +150,8 @@ internal sealed class ActrChildWindowPresentation : IActrTabPresentation
     {
         view = null;
         anchor.SizeChanged -= SizeChanged;
+        anchor.HandleCreated -= HandleChanged;
+        anchor.HandleDestroyed -= HandleChanged;
         anchor.Dispose();
     }
 

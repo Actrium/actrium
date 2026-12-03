@@ -13,6 +13,7 @@ dotnet run --project windows/tests/rnw/smoke/ActrRendererSmoke.csproj --configur
 
 The test verifies PID reuse, terminates the X Helper it started, and
 reopens X1 with the same Tab ID and a newer generation. Y1's Helper must
-remain running. Use the fixture source in `../guest.tsx`. The script
+remain running. The test also recreates Y1's parent HWND and verifies its
+new child window belongs to the same Helper. Use the fixture source in `../guest.tsx`. The script
 `windows/tests/ffi/make-fixtures.cjs` can sign the generated V1 Guest script
 and capability manifest supplied as its second and third arguments.

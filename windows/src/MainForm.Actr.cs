@@ -100,8 +100,8 @@ internal sealed partial class MainForm
             tab.RetriedActrRenderer = true;
             if (activeTab == tab)
                 ShowTransientStatus(BrowserStrings.Get("status.actr.restartingRenderer"));
-            if (TryGetActrFile(address, out var package))
-                await VerifyLocalActrPackageAsync(package, tab);
+            if (TryGetActrFile(address, out _))
+                await VerifyLocalActrPackageAsync(session.Package.ArchivePath, tab, address, session.Package.Digest);
             else
                 await DiscoverRealmAsync(tab, address);
         }

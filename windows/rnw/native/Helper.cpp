@@ -107,6 +107,11 @@ class View {
       if (view)
         view->Layout();
     }
+    if (message == WM_NCDESTROY) {
+      if (auto view = reinterpret_cast<View*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA)))
+        view->window = nullptr;
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    }
     return DefWindowProcW(hwnd, message, wParam, lParam);
   }
 
@@ -162,9 +167,9 @@ class Renderer {
   void Handle(json::JsonObject const& packet) {
     auto type = packet.GetNamedString(L"type");
     auto id = packet.GetNamedString(L"view");
-    auto data = packet.GetNamedObject(L"data", nullptr);
     auto result = json::JsonObject();
     if (type == L"open") {
+      auto data = packet.GetNamedObject(L"data");
       if (views.contains(std::wstring(id)))
         throw std::runtime_error("The ACTR view already exists.");
       auto props = data.GetNamedObject(L"props");
@@ -175,6 +180,7 @@ class Renderer {
       });
       views.emplace(std::wstring(id), GuestView{rn::ReactCoreInjection::MakeViewHost(host, options), nullptr});
     } else if (type == L"attach") {
+      auto data = packet.GetNamedObject(L"data");
       auto found = views.find(std::wstring(id));
       if (found == views.end() || found->second.surface)
         throw std::runtime_error("The ACTR view is missing or already attached.");
@@ -195,10 +201,11 @@ class Renderer {
       views.erase(std::wstring(id));
     } else if (auto view = views.find(std::wstring(id)); view != views.end() && view->second.surface) {
       if (type == L"show")
-        view->second.surface->Show(data.GetNamedBoolean(L"visible"));
-      else if (type == L"size")
+        view->second.surface->Show(packet.GetNamedObject(L"data").GetNamedBoolean(L"visible"));
+      else if (type == L"size") {
+        auto data = packet.GetNamedObject(L"data");
         view->second.surface->Resize(static_cast<int>(data.GetNamedNumber(L"width")), static_cast<int>(data.GetNamedNumber(L"height")));
-      else if (type == L"focus")
+      } else if (type == L"focus")
         view->second.surface->Focus();
     }
     Reply(packet, result);

@@ -97,7 +97,9 @@ internal sealed class BrowserTab : IDisposable
     public void Dispose()
     {
         CancelRealmNavigation();
-        ActrContent?.Dispose();
+        var content = ActrContent;
+        ActrContent = null;
+        content?.Dispose();
         WebView.Dispose();
         Favicon = null;
         Snapshot = null;
