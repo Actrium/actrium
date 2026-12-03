@@ -24,7 +24,9 @@ pub mod session;
 pub mod speech;
 
 pub use ffi::*;
-pub use guest_local_storage::{GuestLocalStorage, GuestLocalStorageError, GuestLocalStorageItem};
+pub use guest_local_storage::{
+    GuestLocalStorage, GuestLocalStorageError, GuestLocalStorageItem, has_legacy_guest_storage,
+};
 
 uniffi::include_scaffolding!("actrium_core");
 

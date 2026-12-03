@@ -1,4 +1,7 @@
 namespace actrium_core {
+    [Throws=GuestLocalStorageError]
+    boolean has_legacy_guest_storage(string path);
+
     /// Parse and validate an actr-package/2 TOML manifest.
     [Throws=CoreError]
     ActrPackageManifestInfo parse_actr_package_manifest(string source);
@@ -1680,6 +1683,8 @@ enum GuestLocalStorageError {
     "MigrationRequired",
     "MigrationConflict",
     "Conflict",
+    "DatabaseUnlockFailed",
+    "EncryptionUnavailable",
 };
 
 dictionary GuestLocalStorageItem {
@@ -1690,6 +1695,8 @@ dictionary GuestLocalStorageItem {
 /// A profile database. Callers supply an origin from the authorized Host document.
 interface GuestLocalStorage {
     constructor(string path);
+    [Name=new_encrypted, Throws=GuestLocalStorageError]
+    constructor(string path, bytes key);
     [Throws=GuestLocalStorageError]
     sequence<PublisherProfileInfo> accepted_publishers(sequence<string> domains);
     [Throws=GuestLocalStorageError]

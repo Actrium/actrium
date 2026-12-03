@@ -1278,6 +1278,10 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is
 // rather `InterfaceTooLargeException`, caused by too many methods
@@ -1641,6 +1645,8 @@ fun uniffi_actrium_core_checksum_func_extract_app_id_from_url(
 ): Short
 fun uniffi_actrium_core_checksum_func_generate_installation_id(
 ): Short
+fun uniffi_actrium_core_checksum_func_has_legacy_guest_storage(
+): Short
 fun uniffi_actrium_core_checksum_func_is_asset_path(
 ): Short
 fun uniffi_actrium_core_checksum_func_normalize_browser_storage_sync_ack_batch_json(
@@ -1857,6 +1863,8 @@ fun uniffi_actrium_core_checksum_method_guestlocalstorage_storage_migration_toke
 ): Short
 fun uniffi_actrium_core_checksum_constructor_guestlocalstorage_new(
 ): Short
+fun uniffi_actrium_core_checksum_constructor_guestlocalstorage_new_encrypted(
+): Short
 fun ffi_actrium_core_uniffi_contract_version(
 ): Int
 
@@ -1911,6 +1919,8 @@ internal interface UniffiLib : Library {
 fun uniffi_actrium_core_fn_free_guestlocalstorage(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 fun uniffi_actrium_core_fn_constructor_guestlocalstorage_new(`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): Pointer
+fun uniffi_actrium_core_fn_constructor_guestlocalstorage_new_encrypted(`path`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Pointer
 fun uniffi_actrium_core_fn_method_guestlocalstorage_accept_publisher_profile(`ptr`: Pointer,`body`: RustBuffer.ByValue,`domain`: RustBuffer.ByValue,`previousPinsJson`: RustBuffer.ByValue,`previousProfileBody`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
@@ -2280,6 +2290,8 @@ fun uniffi_actrium_core_fn_func_extract_app_id_from_url(`url`: RustBuffer.ByValu
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_func_generate_installation_id(uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
+fun uniffi_actrium_core_fn_func_has_legacy_guest_storage(`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): Byte
 fun uniffi_actrium_core_fn_func_is_asset_path(`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Byte
 fun uniffi_actrium_core_fn_func_normalize_browser_storage_sync_ack_batch_json(`ackJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
@@ -3122,6 +3134,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actrium_core_checksum_func_generate_installation_id() != 33456.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_actrium_core_checksum_func_has_legacy_guest_storage() != 44618.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_actrium_core_checksum_func_is_asset_path() != 48112.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3444,6 +3459,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actrium_core_checksum_constructor_guestlocalstorage_new() != 18051.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_actrium_core_checksum_constructor_guestlocalstorage_new_encrypted() != 52887.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -4152,8 +4170,20 @@ open class GuestLocalStorage: Disposable, AutoCloseable, GuestLocalStorageInterf
 
 
 
+    companion object {
 
-    companion object
+    @Throws(GuestLocalStorageException::class) fun `newEncrypted`(`path`: kotlin.String, `key`: kotlin.ByteArray): GuestLocalStorage {
+            return FfiConverterTypeGuestLocalStorage.lift(
+    uniffiRustCallWithError(GuestLocalStorageException) { _status ->
+    UniffiLib.INSTANCE.uniffi_actrium_core_fn_constructor_guestlocalstorage_new_encrypted(
+        FfiConverterString.lower(`path`),FfiConverterByteArray.lower(`key`),_status)
+}
+    )
+    }
+
+
+
+    }
 
 }
 
@@ -7766,6 +7796,10 @@ sealed class GuestLocalStorageException(message: String): kotlin.Exception(messa
 
         class Conflict(message: String) : GuestLocalStorageException(message)
 
+        class DatabaseUnlockFailed(message: String) : GuestLocalStorageException(message)
+
+        class EncryptionUnavailable(message: String) : GuestLocalStorageException(message)
+
 
     companion object ErrorHandler : UniffiRustCallStatusErrorHandler<GuestLocalStorageException> {
         override fun lift(error_buf: RustBuffer.ByValue): GuestLocalStorageException = FfiConverterTypeGuestLocalStorageError.lift(error_buf)
@@ -7788,6 +7822,8 @@ public object FfiConverterTypeGuestLocalStorageError : FfiConverterRustBuffer<Gu
             7 -> GuestLocalStorageException.MigrationRequired(FfiConverterString.read(buf))
             8 -> GuestLocalStorageException.MigrationConflict(FfiConverterString.read(buf))
             9 -> GuestLocalStorageException.Conflict(FfiConverterString.read(buf))
+            10 -> GuestLocalStorageException.DatabaseUnlockFailed(FfiConverterString.read(buf))
+            11 -> GuestLocalStorageException.EncryptionUnavailable(FfiConverterString.read(buf))
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
 
@@ -7833,6 +7869,14 @@ public object FfiConverterTypeGuestLocalStorageError : FfiConverterRustBuffer<Gu
             }
             is GuestLocalStorageException.Conflict -> {
                 buf.putInt(9)
+                Unit
+            }
+            is GuestLocalStorageException.DatabaseUnlockFailed -> {
+                buf.putInt(10)
+                Unit
+            }
+            is GuestLocalStorageException.EncryptionUnavailable -> {
+                buf.putInt(11)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -10749,6 +10793,16 @@ public object FfiConverterSequenceTypeRuntimeTabInfo: FfiConverterRustBuffer<Lis
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_generate_installation_id(
         _status)
+}
+    )
+    }
+
+
+    @Throws(GuestLocalStorageException::class) fun `hasLegacyGuestStorage`(`path`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCallWithError(GuestLocalStorageException) { _status ->
+    UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_has_legacy_guest_storage(
+        FfiConverterString.lower(`path`),_status)
 }
     )
     }

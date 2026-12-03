@@ -8,7 +8,8 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --unsigned) UNSIGNED=1 ;;
     -h|--help)
-      echo "Usage: IDENTITY_NAME='<signing identity>' $0 [--unsigned]"
+      echo "Usage: IDENTITY_NAME='<signing identity>' APP_PROVISIONING_PROFILE='<profile path>' $0"
+      echo "       $0 --unsigned"
       echo "--unsigned: compile verification only; do not use this product for Realm sessions."
       echo "Optional: CONFIGURATION (Debug), DERIVED_DATA_PATH, KEYCHAIN_PATH."
       exit 0
@@ -21,6 +22,11 @@ done
 if [ "${UNSIGNED}" -eq 0 ] && { [ -z "${IDENTITY_NAME:-}" ] || [ "${IDENTITY_NAME}" = "-" ]; }; then
   echo "ERROR: interactive builds require a fixed IDENTITY_NAME (Apple Development or Developer ID)." >&2
   echo "Use --unsigned only for compile verification." >&2
+  exit 1
+fi
+
+if [ "${UNSIGNED}" -eq 0 ] && [ ! -s "${APP_PROVISIONING_PROFILE:-}" ]; then
+  echo "ERROR: an interactive build requires APP_PROVISIONING_PROFILE to point to a Host provisioning profile." >&2
   exit 1
 fi
 
@@ -43,6 +49,6 @@ APP_PATH="${DERIVED_DATA_PATH}/Build/Products/${CONFIGURATION}/Actrium.app"
 if [ "${UNSIGNED}" -eq 0 ]; then
   CODESIGN_TIMESTAMP="${CODESIGN_TIMESTAMP:-none}" "${SCRIPT_DIR}/sign-app.sh" "${APP_PATH}"
 else
-  echo "==> Unsigned compile verification only; use build:macos with IDENTITY_NAME for an interactive build."
+  echo "==> Unsigned compile verification only; use build:macos with IDENTITY_NAME and APP_PROVISIONING_PROFILE to run Actrium."
 fi
 echo "APP_PATH=${APP_PATH}"

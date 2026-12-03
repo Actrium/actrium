@@ -650,6 +650,15 @@ public convenience init(path: String) {
     }
 
 
+public static func newEncrypted(path: String, key: Data)throws  -> GuestLocalStorage  {
+    return try  FfiConverterTypeGuestLocalStorage_lift(try rustCallWithError(FfiConverterTypeGuestLocalStorageError_lift) {
+    uniffi_actrium_core_fn_constructor_guestlocalstorage_new_encrypted(
+        FfiConverterString.lower(path),
+        FfiConverterData.lower(key),$0
+    )
+})
+}
+
 
 
 open func acceptPublisherProfile(body: String, domain: String, previousPinsJson: String?, previousProfileBody: String?)throws  -> PublisherProfileAcceptance  {
@@ -8207,6 +8216,10 @@ public enum GuestLocalStorageError: Swift.Error {
 
     case Conflict(message: String)
 
+    case DatabaseUnlockFailed(message: String)
+
+    case EncryptionUnavailable(message: String)
+
 }
 
 
@@ -8259,6 +8272,14 @@ public struct FfiConverterTypeGuestLocalStorageError: FfiConverterRustBuffer {
             message: try FfiConverterString.read(from: &buf)
         )
 
+        case 10: return .DatabaseUnlockFailed(
+            message: try FfiConverterString.read(from: &buf)
+        )
+
+        case 11: return .EncryptionUnavailable(
+            message: try FfiConverterString.read(from: &buf)
+        )
+
 
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -8288,6 +8309,10 @@ public struct FfiConverterTypeGuestLocalStorageError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(8))
         case .Conflict(_ /* message is ignored*/):
             writeInt(&buf, Int32(9))
+        case .DatabaseUnlockFailed(_ /* message is ignored*/):
+            writeInt(&buf, Int32(10))
+        case .EncryptionUnavailable(_ /* message is ignored*/):
+            writeInt(&buf, Int32(11))
 
 
         }
@@ -10831,6 +10856,13 @@ public func generateInstallationId() -> String  {
     )
 })
 }
+public func hasLegacyGuestStorage(path: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeGuestLocalStorageError_lift) {
+    uniffi_actrium_core_fn_func_has_legacy_guest_storage(
+        FfiConverterString.lower(path),$0
+    )
+})
+}
 /**
  * Return whether the path points to a known ACTR asset extension.
  */
@@ -12195,6 +12227,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_actrium_core_checksum_func_generate_installation_id() != 33456) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_actrium_core_checksum_func_has_legacy_guest_storage() != 44618) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_actrium_core_checksum_func_is_asset_path() != 48112) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -12517,6 +12552,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_actrium_core_checksum_constructor_guestlocalstorage_new() != 18051) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_actrium_core_checksum_constructor_guestlocalstorage_new_encrypted() != 52887) {
         return InitializationResult.apiChecksumMismatch
     }
 
