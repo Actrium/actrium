@@ -446,6 +446,7 @@ Profile **MUST NOT** 重新定义 Actor type、Package 签名、文件摘要、d
 | `actr.native/1` | 平台原生动态库 Workload。 |
 | `actr.linked/1` | 构建时与 Actr Host 链接的 Workload。 |
 | `actr.container/1` | 通过包内的 OCI 镜像运行的容器工作负载，见[容器工作负载](../../docs/architecture/oci-workloads.md)。 |
+| `actr.browser/1` | 浏览器运行的 WebAssembly core module。配套的 wasm-bindgen JavaScript 声明为已签名的 `resources/glue.js`。 |
 | `keel.guest/1` | 由兼容 Keel Runtime 装载的 Guest Workload。 |
 
 上述 Profile 的完整 ABI 必须由各自的下级规范定义。仅知道 Profile 名称不足以安全执行。

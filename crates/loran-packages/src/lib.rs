@@ -6,6 +6,8 @@
 //! authority descriptor.
 
 use actr_pack::oci::delta::{Index, MAX_ARCHIVE_BYTES, Store, copy_verified};
+use actr_pack::oci::{CONTAINER_PROFILE, OciArchive, OciLimits};
+use actr_pack::{read_actor_package_file_manifest, verify_actor_package_file};
 use axum::{
     Json, Router,
     body::Body,
@@ -14,6 +16,8 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ed25519_dalek::VerifyingKey;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -42,7 +46,7 @@ pub enum PackageDistributorError {
     #[error("package endpoint must be an absolute HTTP(S) URL: {0}")]
     InvalidEndpoint(String),
     #[error(
-        "package artifact must be a readable .actr file of 1 byte to 1 GiB at an absolute path: {0}"
+        "package artifact must be an absolute .actr path containing a signed actr-package/2 archive up to 1 GiB: {0}"
     )]
     InvalidArtifact(String),
 }
@@ -82,6 +86,30 @@ fn copy_and_hash(input: File, size: u64, mut output: impl Write) -> io::Result<O
     Ok((remaining == 0).then(|| hex::encode(hash.finalize())))
 }
 
+fn verify_artifact(mut file: File, size: u64, key: &str) -> Option<String> {
+    let raw: [u8; 32] = STANDARD.decode(key).ok()?.try_into().ok()?;
+    let key = VerifyingKey::from_bytes(&raw).ok()?;
+    let manifest = read_actor_package_file_manifest(&file).ok()?;
+    file.rewind().ok()?;
+    if manifest.workload.profile == CONTAINER_PROFILE {
+        let limits = OciLimits {
+            archive_bytes: size,
+            ..OciLimits::default()
+        };
+        let verified = OciArchive::snapshot(file, limits)
+            .ok()?
+            .verify(&key, None)
+            .ok()?;
+        return Some(hex::encode(verified.archive_digest()));
+    }
+
+    let mut snapshot = tempfile::tempfile().ok()?;
+    let digest = copy_and_hash(file, size, &mut snapshot).ok()??;
+    snapshot.rewind().ok()?;
+    verify_actor_package_file(&snapshot, &key, MAX_ARCHIVE_BYTES as usize).ok()?;
+    Some(digest)
+}
+
 #[derive(Debug)]
 enum PackageHttpError {
     NotFound,
@@ -116,9 +144,9 @@ struct ArtifactQuery {
 }
 
 impl PackageDistributor {
-    pub fn new(
+    pub fn new<'a>(
         endpoint: Url,
-        artifacts: impl IntoIterator<Item = PathBuf>,
+        artifacts: impl IntoIterator<Item = (PathBuf, &'a str)>,
     ) -> Result<Self, PackageDistributorError> {
         if !matches!(endpoint.scheme(), "http" | "https")
             || endpoint.cannot_be_a_base()
@@ -138,7 +166,7 @@ impl PackageDistributor {
         ));
 
         let mut indexed = HashMap::new();
-        for path in artifacts {
+        for (path, key) in artifacts {
             let invalid = || PackageDistributorError::InvalidArtifact(path.display().to_string());
             if path.extension().and_then(|value| value.to_str()) != Some("actr")
                 || !path.is_absolute()
@@ -151,9 +179,7 @@ impl PackageDistributor {
             if !metadata.is_file() || !(1..=MAX_ARCHIVE_BYTES).contains(&size) {
                 return Err(invalid());
             }
-            let digest = copy_and_hash(file, size, io::sink())
-                .map_err(|_| invalid())?
-                .ok_or_else(invalid)?;
+            let digest = verify_artifact(file, size, key).ok_or_else(invalid)?;
             indexed.insert(digest, Artifact { path, size });
         }
 
@@ -342,14 +368,30 @@ mod tests {
     use axum::{body::to_bytes, http::Request};
     use tower::ServiceExt;
 
+    fn signed_package(key: &ed25519_dalek::SigningKey) -> Vec<u8> {
+        let manifest = actr_pack::ActorPackageManifest::from_toml(include_str!(
+            "../../actr-pack/tests/fixtures/registration-v2.toml"
+        ))
+        .unwrap();
+        let entry = manifest.workload.entry.clone();
+        actr_pack::pack_actor_package(&actr_pack::ActorPackOptions {
+            manifest,
+            payloads: [(entry, b"test workload".to_vec())].into(),
+            signing_key: key.clone(),
+        })
+        .unwrap()
+    }
+
     fn fixture() -> (tempfile::TempDir, PathBuf, PackageDistributor, Vec<u8>) {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        let bytes = b"complete actor package".to_vec();
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let publisher = STANDARD.encode(key.verifying_key().to_bytes());
+        let bytes = signed_package(&key);
         std::fs::write(&artifact, &bytes).unwrap();
         let distributor = PackageDistributor::new(
             Url::parse("https://packages.example/actr/packages").unwrap(),
-            [artifact.clone()],
+            [(artifact.clone(), publisher.as_str())],
         )
         .unwrap();
         (directory, artifact, distributor, bytes)
@@ -539,6 +581,21 @@ mod tests {
     }
 
     #[test]
+    fn rejects_a_signature_from_a_different_publisher_key() {
+        let (directory, artifact, _, _) = fixture();
+        let wrong = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
+        let wrong = STANDARD.encode(wrong.verifying_key().to_bytes());
+        assert!(
+            PackageDistributor::new(
+                Url::parse("https://packages.example/actr/packages").unwrap(),
+                [(artifact, wrong.as_str())],
+            )
+            .is_err()
+        );
+        drop(directory);
+    }
+
+    #[test]
     fn rejects_invalid_artifacts_and_ambiguous_endpoints() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
@@ -555,7 +612,7 @@ mod tests {
 
         let result = PackageDistributor::new(
             Url::parse("https://packages.example/actr/packages?tenant=x").unwrap(),
-            [artifact],
+            [(artifact.clone(), "")],
         );
         assert!(matches!(
             result,
@@ -563,6 +620,7 @@ mod tests {
         ));
 
         for path in [
+            artifact,
             empty,
             oversized,
             wrong_extension,
@@ -571,7 +629,7 @@ mod tests {
         ] {
             let result = PackageDistributor::new(
                 Url::parse("https://packages.example/actr/packages").unwrap(),
-                [path],
+                [(path, "")],
             );
             assert!(matches!(
                 result,

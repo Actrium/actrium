@@ -319,6 +319,7 @@ impl ParserV1 {
         BinaryConfig {
             path: self.resolve_manifest_path(&raw.path),
             target: raw.target.clone(),
+            rpc_contract: raw.rpc_contract.clone(),
         }
     }
 

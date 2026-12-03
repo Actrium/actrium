@@ -293,18 +293,14 @@ async fn main() -> Result<()> {
     );
     let package = WorkloadPackage::new(package_bytes.clone());
 
-    // Parse the PackageManifest from inside .actr (flat structure, no [package] section)
-    let manifest = actr_pack::read_manifest(&package_bytes)?;
+    let manifest = actr_pack::read_runtime_manifest(&package_bytes)?;
+    let actr_type = manifest.actor_type();
     let package_info = actr_config::PackageInfo {
-        name: manifest.name.clone(),
-        actr_type: actr_protocol::ActrType {
-            publisher: manifest.publisher.clone(),
-            name: manifest.name,
-            version: manifest.version,
-        },
-        description: manifest.metadata.description,
+        name: actr_type.name.clone(),
+        actr_type,
+        description: None,
         authors: vec![],
-        license: manifest.metadata.license,
+        license: None,
     };
 
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
