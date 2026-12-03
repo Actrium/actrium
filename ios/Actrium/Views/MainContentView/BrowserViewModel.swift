@@ -1855,15 +1855,33 @@ extension BrowserViewModel {
     }
 
     static func resolveAddress(_ input: String) -> URL? {
-        if let url = URL(string: input), url.scheme != nil {
-            return url
+        // Only a scheme that actually carries a host loads directly.
+        // URL(string:) parses "localhost:8080" with host-as-scheme, so a bare
+        // scheme match must not return that input unchanged; it falls through
+        // to the host branch below.
+        if let url = URL(string: input), let scheme = url.scheme?.lowercased() {
+            if scheme == "http" || scheme == "https" {
+                return url
+            }
+            // A custom scheme is still an address when it carries a real host
+            // (an app link, for instance); scheme-only parses have none.
+            if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let host = components.host, !host.isEmpty {
+                return url
+            }
         }
-        // A bare host such as "example.com" or "localhost:8080/path".
-        let looksLikeHost = input.contains(".") && !input.contains(" ")
-        if looksLikeHost, let url = URL(string: "https://\(input)") {
-            return url
-        }
-        return nil
+
+        // A bare host, host:port or host/path. Probing the input under
+        // "https://" through URLComponents validates the whole shape and
+        // exposes the port, which the dot-only heuristic cannot see. A bare
+        // host needs a dot ("example.com") or an explicit port
+        // ("localhost:8080"); a single word is search text, not a host.
+        guard !input.contains(" "), !input.contains("@"),
+              let probe = URLComponents(string: "https://\(input)"),
+              let host = probe.host, !host.isEmpty,
+              host.contains(".") || probe.port != nil
+        else { return nil }
+        return probe.url
     }
 
     private func applyNavigationEntry(at index: Int, for tabId: UUID) {

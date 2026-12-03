@@ -180,7 +180,7 @@ struct PhoneTabListView: View {
 
     private var bottomBar: some View {
         HStack(spacing: 8) {
-            circleControl("plus", accessibility: TM.active.activity(), action: addTab)
+            circleControl("plus", accessibility: "New Tab", action: addTab)
 
             // The segment shares the middle so its longer English label fits
             // between the two round buttons.
@@ -194,7 +194,7 @@ struct PhoneTabListView: View {
                     .frame(width: controlSize, height: controlSize)
                     .background(Circle().fill(Color.accentColor))
             }
-            .accessibilityLabel(TM.active.goback())
+            .accessibilityLabel("Done")
         }
         .padding(.horizontal, 20)
         .padding(.top, 10)
@@ -414,13 +414,18 @@ struct PhoneTabCardView: View {
         Color.clear
             .aspectRatio(Self.cardAspectRatio, contentMode: .fit)
             .overlay {
-                if let snapshot = viewModel.tabSnapshots[tab.id] {
-                    Image(uiImage: snapshot)
-                        .resizable()
-                        .scaledToFill()
-                } else {
-                    ActriumTheme.tabContentBackground
+                Group {
+                    if let snapshot = viewModel.tabSnapshots[tab.id] {
+                        Image(uiImage: snapshot)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        ActriumTheme.tabContentBackground
+                    }
                 }
+                // Display-only content: the card itself owns the tap target,
+                // so the snapshot never steals or blocks it.
+                .allowsHitTesting(false)
             }
             .clipShape(RoundedRectangle(cornerRadius: 12))
             // macOS card treatment: a soft shadow, no stroke.
@@ -430,8 +435,7 @@ struct PhoneTabCardView: View {
                 x: ActriumTheme.Metrics.cardShadowOffset.width,
                 y: ActriumTheme.Metrics.cardShadowOffset.height
             )
-            .allowsHitTesting(false)
-            .contentShape(Rectangle())
+            .contentShape(RoundedRectangle(cornerRadius: 12))
             .onTapGesture(perform: onSelect)
     }
 
