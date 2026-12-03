@@ -1412,7 +1412,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     }
 
     /// Return a connection whose session is valid on the current verified
-    /// channel. Actr reentrancy is serialized through one shared recovery
+    /// channel. Actor reentrancy is serialized through one shared recovery
     /// task, so concurrent requests cannot Resume or re-Attach independently.
     private func readyConnection(
         resolveTargetForCall: Bool = false,

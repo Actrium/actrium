@@ -125,6 +125,9 @@ sudo deploy update   --tag v0.4.4 --install-dir /opt/loran --restart-service lor
 sudo deploy rollback --to vX.Y.Z  --install-dir /opt/loran --restart-service loran
 ```
 
+升级会读取 systemd 单元的配置，在切换二进制前以只读方式检查数据库。
+旧 Actor 布局需要重新初始化服务数据。
+
 升级失败自动回滚到上一版本。生产建议加 `--health-url`，避免服务进程 active 但接口不可用：
 
 ```bash
