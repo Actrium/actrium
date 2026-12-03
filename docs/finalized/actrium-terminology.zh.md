@@ -72,5 +72,5 @@ flowchart TB
 | Issuer / 身份签发 | 提供身份签发能力，为 Actr 网络中的身份和凭证提供签发服务。 |
 | Signaling / 信令服务 | 提供信令服务，支持 Actr 节点之间的连接协商与信令交互。 |
 | STUN / TURN / Relay / 网络服务 | 提供网络地址探测、NAT 穿透辅助、中继和数据转发等网络能力。 |
-| Verifier（名称待定） | 负责验证 TEE 提供的远程证明（Remote Attestation），确认运行环境的可信性以及代码是否被篡改。 |
+| Verifier（名称待定） | 负责 Actr 和 Application 两级授信计算的评定服务。<br><br>**`ActrAssurance`** 核验单个 Actr 上报的状态和证据，按策略计算并签发绑定当前状态摘要的授信结论。首版先交付 Actr 级权限预检。<br><br>**`ApplicationAssurance`** 基于完整、有效的应用依赖图，以及各成员当前有效的 `ActrAssurance`，按最弱项计算应用级授信。首版由 Actrium Host 汇总节点预检结果供展示，正式的应用级授信在后续阶段接入。 |
 | AFP / Actr Facility Provider | Actr 生态中承担平台职责的提供方或运营方，提供应用的创建与管理、Issuer、Signaling、ICE 等平台能力，并承载多个 Realm。 |

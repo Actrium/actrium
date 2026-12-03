@@ -126,7 +126,9 @@
       </article>
       <article class="definition" style="--accent:var(--purple)">
         <h2><span class="num">14</span> Verifier（名称待定）</h2>
-        <p>负责验证 TEE 提供的远程证明（Remote Attestation），确认运行环境的可信性以及代码是否被篡改。</p>
+        <p>负责 Actr 和 Application 两级授信计算的评定服务。</p>
+        <p><b><code>ActrAssurance</code></b> 核验单个 Actr 上报的状态和证据，按策略计算并签发绑定当前状态摘要的授信结论。首版先交付 Actr 级权限预检。</p>
+        <p><b><code>ApplicationAssurance</code></b> 基于完整、有效的应用依赖图，以及各成员当前有效的 <code>ActrAssurance</code>，按最弱项计算应用级授信。首版由 Actrium Host 汇总节点预检结果供展示，正式的应用级授信在后续阶段接入。</p>
       </article>
       <article class="definition" style="--accent:var(--amber)">
         <h2><span class="num">15</span> AFP / Actr Facility Provider</h2>
