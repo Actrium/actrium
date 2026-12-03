@@ -125,6 +125,9 @@ fn response_canonical(response: &AttachResponse) -> Vec<u8> {
     bytes(&mut output, &response.privacy.assurance_digest);
     u64_value(&mut output, response.privacy.expires_at_epoch_secs);
     bytes(&mut output, &response.session_secret);
+    if let Some(digest) = &response.committed_actor_state_digest {
+        bytes(&mut output, digest);
+    }
     output
 }
 
@@ -164,7 +167,15 @@ pub fn verify_attach_response(
         &attach_response_signing_bytes(response, request_digest),
         &signature,
     )
-    .map_err(|_| SessionError::denied("Service AttachResponse proof verification failed"))
+    .map_err(|_| SessionError::denied("Service AttachResponse proof verification failed"))?;
+    if response.committed_actor_state_digest.is_some_and(|digest| {
+        digest == [0; 32] || response.privacy.actor_state_digest.as_slice() != digest
+    }) {
+        return Err(SessionError::denied(
+            "Service privacy state does not match its committed digest",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn takeover_signing_bytes_with_attach(

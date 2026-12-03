@@ -84,7 +84,10 @@ impl PrivacyPolicy for AllowAll {
     async fn evaluate(&self, context: PrivacyContext) -> Result<PrivacyDecision, SessionError> {
         Ok(PrivacyDecision {
             state: PrivacyState {
-                actor_state_digest: vec![0; 32],
+                actor_state_digest: context
+                    .committed_actor_state_digest
+                    .unwrap_or_default()
+                    .to_vec(),
                 application_state_digest: vec![0; 32],
                 assurance_digest: vec![0; 32],
                 expires_at_epoch_secs: u64::MAX,

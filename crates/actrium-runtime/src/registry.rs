@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use actrium_core::session::{
     AttachErrorCode, AttachRequest, AttachResponse, AuthorizeAttach as AttachAuthorization,
@@ -8,7 +8,7 @@ use actrium_core::session::{
     ResumeRequest, ServiceInfo, SessionState, SessionStatus, TakeoverRequest, VerifiedChannel,
 };
 use rand::{RngCore, rngs::OsRng};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 use uuid::Uuid;
 
 use crate::config::ServiceConfig;
@@ -149,9 +149,42 @@ struct NonceUse {
     timing: ReplayTiming,
 }
 
+pub(crate) struct RunningGeneration {
+    digest: Option<[u8; 32]>,
+}
+
+#[derive(Default)]
+enum Admission {
+    #[default]
+    Standalone,
+    Closed,
+    Running(Weak<RunningGeneration>),
+}
+
+impl Admission {
+    fn close_managed(&mut self) {
+        if !matches!(self, Self::Standalone) {
+            *self = Self::Closed;
+        }
+    }
+
+    fn digest(&self) -> Result<Option<[u8; 32]>, SessionError> {
+        match self {
+            Self::Standalone => Ok(None),
+            Self::Closed => Err(SessionError::expired("the managed Service is not running")),
+            Self::Running(owner) => owner
+                .upgrade()
+                .map(|run| run.digest)
+                .ok_or_else(|| SessionError::expired("the managed runtime generation has ended")),
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     runtime_instance_id: String,
+    admission: Admission,
+    lifecycle_owner: Weak<()>,
     sessions: HashMap<String, SessionEntry>,
     active: Option<String>,
     completed: HashMap<String, CompletedAttach>,
@@ -162,6 +195,28 @@ struct State {
     // forgetting one would allow an old channel generation to become valid again.
     runtime_instance_ids: HashSet<String>,
     next_epoch: u64,
+}
+
+impl State {
+    fn invalidate_sessions(&mut self) {
+        self.sessions.clear();
+        self.active = None;
+        self.completed.clear();
+        self.requests.clear();
+        // Retain nonce tombstones so invalidated Attaches cannot be replayed.
+    }
+}
+
+/// Holds the registry lock across the durable Running transition.
+pub(crate) struct PendingRun<'a>(MutexGuard<'a, State>);
+
+impl PendingRun<'_> {
+    pub(crate) fn publish(mut self, digest: Option<[u8; 32]>) -> Arc<RunningGeneration> {
+        let run = Arc::new(RunningGeneration { digest });
+        self.0.invalidate_sessions();
+        self.0.admission = Admission::Running(Arc::downgrade(&run));
+        run
+    }
 }
 
 struct Authorization {
@@ -200,6 +255,48 @@ impl InMemorySessionRegistry {
         policies: ServicePolicies,
     ) -> Result<Self, ConfigError> {
         Self::new_with_validation(config, policies, Arc::new(SystemClock), true)
+    }
+
+    pub(crate) fn service_actor_id(&self) -> &str {
+        &self.config.service_actor_id
+    }
+
+    pub(crate) fn bind_lifecycle(&self) -> Result<Arc<()>, SessionError> {
+        let mut state = self.state.try_lock().map_err(|_| {
+            SessionError::denied("cannot bind a session registry while it is processing a request")
+        })?;
+        if state.lifecycle_owner.strong_count() != 0 {
+            return Err(SessionError::denied(
+                "session registry already belongs to a lifecycle",
+            ));
+        }
+        let owner = Arc::new(());
+        state.lifecycle_owner = Arc::downgrade(&owner);
+        state.invalidate_sessions();
+        state.admission = Admission::Closed;
+        Ok(owner)
+    }
+
+    pub(crate) async fn prepare_run(
+        &self,
+        actor_id: &str,
+        runtime_instance_id: &str,
+        package: Option<&[u8; 32]>,
+    ) -> Result<PendingRun<'_>, SessionError> {
+        let state = self.state.lock().await;
+        if self.service_actor_id() != actor_id || state.runtime_instance_id != runtime_instance_id {
+            return Err(SessionError::new(
+                AttachErrorCode::ChannelTargetMismatch,
+                "start belongs to a different Service or runtime generation",
+            ));
+        }
+        if package.is_some_and(|digest| self.config.package_digest.as_slice() != digest) {
+            return Err(SessionError::new(
+                AttachErrorCode::PackageDigestMismatch,
+                "measured package differs from the session Service package",
+            ));
+        }
+        Ok(PendingRun(state))
     }
 
     fn new_with_validation(
@@ -281,6 +378,10 @@ impl InMemorySessionRegistry {
     }
 
     fn prune(&self, state: &mut State, now: u64) {
+        if matches!(&state.admission, Admission::Running(owner) if owner.strong_count() == 0) {
+            state.admission = Admission::Closed;
+            state.invalidate_sessions();
+        }
         let retention = self.retention_secs();
         let expired_sessions: Vec<String> = state
             .sessions
@@ -392,7 +493,7 @@ impl InMemorySessionRegistry {
         channel: &VerifiedChannel,
         state: &State,
         now: u64,
-    ) -> Result<(), SessionError> {
+    ) -> Result<Option<[u8; 32]>, SessionError> {
         if channel.local_runtime_instance_id != state.runtime_instance_id {
             return Err(SessionError::new(
                 AttachErrorCode::ChannelTargetMismatch,
@@ -414,7 +515,7 @@ impl InMemorySessionRegistry {
         // Parsing is mandatory even before signature verification; arbitrary
         // credential bytes must not be treated as an authenticated public key.
         verifying_key(&channel.peer_actor_public_key)?;
-        Ok(())
+        state.admission.digest()
     }
 
     fn validate_front_type(&self, channel: &VerifiedChannel) -> Result<(), SessionError> {
@@ -533,13 +634,14 @@ impl InMemorySessionRegistry {
         channel: &VerifiedChannel,
         session_id: Option<String>,
         route: Option<String>,
-        now: u64,
+        committed_actor_state_digest: Option<[u8; 32]>,
         strict_requested_scope: bool,
     ) -> Result<(PrivacyState, BTreeSet<String>), SessionError> {
         let decision = self
             .policies
             .privacy
             .evaluate(PrivacyContext {
+                committed_actor_state_digest,
                 front_actor_id: channel.peer_actor_id.clone(),
                 member: authorization.principal.member.clone(),
                 client_key: authorization.principal.client_key.clone(),
@@ -550,7 +652,15 @@ impl InMemorySessionRegistry {
                 route,
             })
             .await?;
-        if decision.state.expires_at_epoch_secs <= now {
+        if committed_actor_state_digest
+            .is_some_and(|digest| decision.state.actor_state_digest.as_slice() != digest)
+        {
+            return Err(SessionError::new(
+                AttachErrorCode::PrivacyPolicyUnsatisfied,
+                "privacy decision does not cover the committed Actor state",
+            ));
+        }
+        if decision.state.expires_at_epoch_secs <= self.now() {
             return Err(SessionError::new(
                 AttachErrorCode::PrivacyPolicyUnsatisfied,
                 "the current privacy or assurance state has expired",
@@ -583,6 +693,7 @@ impl InMemorySessionRegistry {
         lease: Lease,
         capabilities: BTreeSet<String>,
         privacy: PrivacyState,
+        committed_actor_state_digest: Option<[u8; 32]>,
         request_digest: &[u8],
         secret: &SessionSecret,
     ) -> AttachResponse {
@@ -598,6 +709,7 @@ impl InMemorySessionRegistry {
             },
             session_capability_ceiling: capabilities.into_iter().collect(),
             privacy,
+            committed_actor_state_digest,
             service_challenge: Vec::new(),
             session_secret: secret.as_bytes().to_vec(),
         };
@@ -637,7 +749,7 @@ impl InMemorySessionRegistry {
         self.prune(&mut state, now);
 
         // Steps 1-2: authenticated credential and exact caller identity.
-        self.validate_channel(channel, &state, now)?;
+        let committed_digest = self.validate_channel(channel, &state, now)?;
         if request.front_actor_id != channel.peer_actor_id {
             return Err(SessionError::new(
                 AttachErrorCode::ChannelIdentityMismatch,
@@ -821,7 +933,7 @@ impl InMemorySessionRegistry {
 
         // Step 12: current state, assurance, privacy, and protected capabilities.
         let (privacy, ceiling) = self
-            .privacy(&authorization, channel, None, None, now, true)
+            .privacy(&authorization, channel, None, None, committed_digest, true)
             .await?;
 
         // Step 13: resource and rate quotas are checked under the same lock.
@@ -893,6 +1005,7 @@ impl InMemorySessionRegistry {
             lease,
             ceiling,
             privacy.clone(),
+            committed_digest,
             &request_digest,
             &secret,
         );
@@ -1018,7 +1131,7 @@ impl InMemorySessionRegistry {
                         "credential renewal cannot reuse an old channel generation",
                     ));
                 }
-                self.validate_channel(new_channel, &state, now)?;
+                let committed_digest = self.validate_channel(new_channel, &state, now)?;
                 self.validate_front_type(new_channel)?;
                 if new_channel.peer_actor_id != old.record.front_actor_id
                     || new_channel.peer_member != old.record.member
@@ -1043,7 +1156,7 @@ impl InMemorySessionRegistry {
                         new_channel,
                         Some(old.record.session_id.clone()),
                         None,
-                        now,
+                        committed_digest,
                         false,
                     )
                     .await?;
@@ -1126,7 +1239,7 @@ impl InMemorySessionRegistry {
         let mut state = self.state.lock().await;
         let now = self.now();
         self.prune(&mut state, now);
-        self.validate_channel(new_channel, &state, now)?;
+        let committed_digest = self.validate_channel(new_channel, &state, now)?;
         self.validate_front_type(new_channel)?;
         let old = state
             .sessions
@@ -1181,7 +1294,7 @@ impl InMemorySessionRegistry {
                 new_channel,
                 Some(old.record.session_id.clone()),
                 None,
-                now,
+                committed_digest,
                 false,
             )
             .await?;
@@ -1209,6 +1322,7 @@ impl InMemorySessionRegistry {
             lease.clone(),
             ceiling.clone(),
             privacy.clone(),
+            committed_digest,
             &resume_digest(&request),
             &old.secret,
         );
@@ -1333,13 +1447,8 @@ impl InMemorySessionRegistry {
         let mut state = self.state.lock().await;
         let now = self.now();
         self.prune(&mut state, now);
-        state.sessions.clear();
-        state.active = None;
-        state.completed.clear();
-        state.requests.clear();
-        // Nonces are compact Attach tombstones. Keep the unexpired ones so an
-        // invalidated Attach cannot be replayed into a fresh session.
-        self.prune(&mut state, now);
+        state.invalidate_sessions();
+        state.admission.close_managed();
     }
 
     pub async fn restart(
@@ -1370,6 +1479,7 @@ impl InMemorySessionRegistry {
             .runtime_instance_ids
             .insert(new_runtime_instance_id.clone());
         state.runtime_instance_id = new_runtime_instance_id;
+        state.admission.close_managed();
         self.prune(&mut state, now);
         Ok(())
     }
@@ -1465,7 +1575,7 @@ impl InMemorySessionRegistry {
             .get(&request.session_id)
             .cloned()
             .ok_or_else(|| SessionError::expired("unknown session"))?;
-        self.validate_channel(channel, &state, now)?;
+        let committed_digest = self.validate_channel(channel, &state, now)?;
         Self::ensure_live(&entry, now, false)?;
         // The envelope's channel id is only a signed claim. Bind it to both
         // the current session record and the trusted transport context for the
@@ -1596,7 +1706,7 @@ impl InMemorySessionRegistry {
                 &entry.channel,
                 Some(entry.record.session_id.clone()),
                 Some(request.route.clone()),
-                now,
+                committed_digest,
                 true,
             )
             .await?;
@@ -1618,6 +1728,7 @@ impl InMemorySessionRegistry {
             .await?;
         ensure_quota(quota)?;
         let now = self.now();
+        self.validate_channel(channel, &state, now)?;
         Self::ensure_live(&entry, now, false)?;
         self.request_timing(request, now)?;
         if privacy.expires_at_epoch_secs <= now {
