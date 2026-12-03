@@ -6,7 +6,7 @@ using uniffi.actrium_core;
 namespace Actrium.Windows;
 
 internal sealed record DiscoveredRealm(
-    string Address, RealmProfileInfo Profile, bool IsOpen, string AuthorityPins, string ProfileState);
+    string Address, RealmProfileInfo Profile, bool IsOpen, string AuthorityPins, string ProfileState, string ProfileBody);
 
 internal sealed class ActrRealmDiscovery(string root, HttpClient? client = null)
 {

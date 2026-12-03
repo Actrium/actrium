@@ -138,7 +138,7 @@ internal sealed class ActrRealmTrustStore(string root)
         using var document = JsonDocument.Parse(body);
         var policy = document.RootElement.GetProperty("policy").GetProperty("membership").GetString();
         return new DiscoveredRealm(
-            address.Address, update.profile, policy == "open", authority.pinsJson, update.stateJson);
+            address.Address, update.profile, policy == "open", authority.pinsJson, update.stateJson, body);
     }
 
     private void CheckAuthority(ActrRealmAddress address, RealmAuthorityAcceptance authority)

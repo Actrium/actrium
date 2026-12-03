@@ -14,7 +14,7 @@ namespace Actrium.Windows;
 internal sealed record VerifiedActrLaunch(
     string ActorType, string Title, string Entry, string Fingerprint,
     string SignerKeyId, string Digest, string ArchivePath, string ContentRoot,
-    IReadOnlyList<string> RequiredCapabilities) : IDisposable
+    IReadOnlyList<string> RequiredCapabilities, string? CapabilityManifest) : IDisposable
 {
     public void Dispose()
     {
@@ -157,7 +157,7 @@ internal sealed class ActrPackageLoader
             var archivePath = StoreArchive(packageRoot, digest, archive);
             cancellation.ThrowIfCancellationRequested();
             return new VerifiedActrLaunch(actorType, verified.manifest.name, verified.manifest.entry, fingerprint,
-                signerKeyId, digest, archivePath, stage, Array.AsReadOnly(verified.manifest.permissions));
+                signerKeyId, digest, archivePath, stage, Array.AsReadOnly(verified.manifest.permissions), verified.manifest.capabilities);
         }
         catch
         {

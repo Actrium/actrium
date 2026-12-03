@@ -51,6 +51,19 @@ Set `ACTRIUM_WINDOWS_RUNTIME_BINDGEN` to the absolute path of the patched
 0.31 generator to include `actr.dll` and enable Realm admission. A build
 with Core alone can verify signed Realm discovery documents.
 
+## Live Service smoke test
+
+Set `ACTRIUM_WINDOWS_TEST_REALM` to a clean Realm address and run both DLL
+probes. For a new invite-only Realm, also set
+`ACTRIUM_WINDOWS_TEST_INVITE_STDIN=1` and enter the invite when the probe
+prompts on standard input. The console reads the invite without echoing it
+and keeps the enrolled DPAPI identity under `target/windows-ffi-probe`.
+
+The live probe admits the device, verifies the published Front, and tests
+the direct peer RPC path. It runs the Echo route when the signed Front
+declares it. For Responses Service it sends a cancellation for a fresh,
+nonexistent stream ID and expects a response indicating no cancellation.
+
 ## RNW JavaScript bundle
 
 Install the repository workspace dependencies before running the following
