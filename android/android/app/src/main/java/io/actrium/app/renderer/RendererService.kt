@@ -1,0 +1,196 @@
+package io.actrium.app.renderer
+
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.hardware.display.DisplayManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.os.Process
+import android.view.Display
+import android.view.SurfaceControlViewHost
+import android.view.View
+import com.facebook.react.ReactApplication
+import com.facebook.react.ReactRootView
+import io.actrium.app.BuildConfig
+import io.actrium.app.core.log.AppLog
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.ZipFile
+
+/**
+ * Runs in a dedicated `:rendererN` process. Hosts one or more tabs of the
+ * SAME fingerprint (publisher domain); different fingerprints never share a
+ * process (site isolation, mirroring the macOS RendererProcessPool).
+ *
+ * Each tab's view is embedded into the host through SurfaceControlViewHost:
+ * the renderer sets the root view, hands out a SurfacePackage, and the host
+ * attaches it to its SurfaceView. Input is dispatched by the system according
+ * to the SurfaceControl's on-screen placement.
+ *
+ * The root view is a ReactRootView running the ActriumGuestHost component;
+ * the verified guest bundle arrives via loadPackage and is served to JS by
+ * [RendererGuestModule].
+ */
+open class RendererService : Service() {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val tabs = mutableMapOf<String, TabSurface>()
+    private var host: IRendererHost? = null
+
+    private data class TabSurface(
+        val scvh: SurfaceControlViewHost,
+        val view: View,
+    )
+
+    private val binder = object : IRendererService.Stub() {
+        override fun attachTab(
+            tabId: String,
+            hostToken: IBinder?,
+            width: Int,
+            height: Int,
+            config: Bundle?,
+        ): Bundle = runOnMainAndWait {
+            val existing = tabs[tabId]
+            if (existing != null) {
+                existing.scvh.relayout(width, height)
+                return@runOnMainAndWait Bundle().apply {
+                    putParcelable(KEY_SURFACE_PACKAGE, existing.scvh.surfacePackage)
+                }
+            }
+            val display = getSystemService(DisplayManager::class.java)
+                .getDisplay(Display.DEFAULT_DISPLAY)
+            val displayContext = createDisplayContext(display)
+            val scvh = SurfaceControlViewHost(displayContext, display, hostToken)
+            val view = buildGuestView(displayContext)
+            scvh.setView(view, width, height)
+            tabs[tabId] = TabSurface(scvh, view)
+            AppLog.i(TAG) { "attachTab $tabId in pid=${Process.myPid()} (${config?.getString("fingerprint")})" }
+            Bundle().apply { putParcelable(KEY_SURFACE_PACKAGE, scvh.surfacePackage) }
+        }
+
+        override fun loadPackage(tabId: String, packageFd: ParcelFileDescriptor?, profileJson: String?) {
+            packageFd ?: return
+            try {
+                val bytes = ParcelFileDescriptor.AutoCloseInputStream(packageFd).use { it.readBytes() }
+                val code = extractGuestBundle(bytes, profileJson)
+                RendererGuestHolder.setGuestCode(code)
+                AppLog.i(TAG) { "guest bundle ready for $tabId: ${code.length} chars (pid=${Process.myPid()})" }
+            } catch (e: Exception) {
+                AppLog.e(TAG, e) { "failed to load package for $tabId" }
+                val message = e.message ?: "Failed to load the guest package"
+                mainHandler.post { host?.onGuestError(tabId, message) }
+            }
+        }
+
+        override fun setViewport(tabId: String, width: Int, height: Int) {
+            mainHandler.post { tabs[tabId]?.scvh?.relayout(width, height) }
+        }
+
+        override fun closeTab(tabId: String) {
+            mainHandler.post {
+                tabs.remove(tabId)?.scvh?.release()
+                AppLog.i(TAG) { "closeTab $tabId (pid=${Process.myPid()})" }
+            }
+        }
+
+        override fun registerHost(host: IRendererHost?) {
+            this@RendererService.host = host
+        }
+    }
+
+    override fun onBind(intent: Intent): IBinder = binder
+
+    override fun onDestroy() {
+        mainHandler.post {
+            tabs.values.forEach { it.scvh.release() }
+            tabs.clear()
+        }
+        super.onDestroy()
+    }
+
+    /** Starts this process's RN instance on the ActriumGuestHost component.
+     *  The verified guest code is pulled by JS via RendererGuestModule once
+     *  the bundle is up (loadPackage may land before or after RN is ready). */
+    private fun buildGuestView(context: Context): View {
+        val reactRootView = ReactRootView(context)
+        // ReactDelegate does this for Activity-hosted roots. A manually created
+        // root defaults to Paper; in the app's bridgeless/Fabric runtime that
+        // runs JS with a root tag that Paper never registers, so every
+        // UIManager.createView fails with "Root node ... doesn't exist".
+        reactRootView.setIsFabric(BuildConfig.IS_NEW_ARCHITECTURE_ENABLED)
+        val reactInstanceManager = (application as ReactApplication)
+            .reactNativeHost.reactInstanceManager
+        // There is no Activity in a renderer process to deliver this lifecycle
+        // event. RN explicitly supports a null Activity here; without RESUMED,
+        // JS executes but Fabric's frame/layout scheduling remains inactive.
+        reactInstanceManager.onHostResume(null)
+        reactRootView.startReactApplication(reactInstanceManager, GUEST_COMPONENT_NAME, null)
+        return reactRootView
+    }
+
+    /** Reads guest.bundle.js (or the manifest's entry) out of the verified
+     *  .actr zip. Verification already happened in the host; nothing here
+     *  trusts the network. */
+    private fun extractGuestBundle(bytes: ByteArray, profileJson: String?): String {
+        val entryName = profileJson?.let {
+            runCatching { JSONObject(it).optString("entry") }.getOrNull()
+        }?.takeIf { it.isNotEmpty() } ?: DEFAULT_GUEST_ENTRY
+        val temp = File.createTempFile("verified-guest", ".actr", cacheDir)
+        try {
+            temp.writeBytes(bytes)
+            ZipFile(temp).use { zip ->
+                val entry = zip.getEntry(entryName)
+                    ?: zip.getEntry(DEFAULT_GUEST_ENTRY)
+                    ?: throw IllegalArgumentException("$DEFAULT_GUEST_ENTRY not found in the package")
+                return zip.getInputStream(entry).bufferedReader().use { it.readText() }
+            }
+        } finally {
+            temp.delete()
+        }
+    }
+
+    /** Binder calls arrive on a binder thread; SCVH work must happen on the
+     *  renderer's main thread. Blocks the caller (host calls off its UI thread). */
+    private fun <T> runOnMainAndWait(block: () -> T): T {
+        if (Looper.myLooper() == Looper.getMainLooper()) return block()
+        val result = AtomicReference<T>()
+        val error = AtomicReference<Throwable>()
+        val latch = CountDownLatch(1)
+        mainHandler.post {
+            try {
+                result.set(block())
+            } catch (t: Throwable) {
+                error.set(t)
+            } finally {
+                latch.countDown()
+            }
+        }
+        check(latch.await(ATTACH_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+            "Renderer main thread did not answer attachTab in time"
+        }
+        error.get()?.let { throw it }
+        return result.get()
+    }
+
+    companion object {
+        private const val TAG = "RendererService"
+        private const val ATTACH_TIMEOUT_SECONDS = 15L
+        private const val GUEST_COMPONENT_NAME = "ActriumGuestHost"
+        private const val DEFAULT_GUEST_ENTRY = "guest.bundle.js"
+        const val KEY_SURFACE_PACKAGE = "surfacePackage"
+    }
+}
+
+/** Manifest slots: one process per class so the pool can address them by Intent. */
+class RendererService0 : RendererService()
+class RendererService1 : RendererService()
+class RendererService2 : RendererService()
+class RendererService3 : RendererService()

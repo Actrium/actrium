@@ -11,6 +11,7 @@ class HomeViewModelFactory(
     private val realmResolver: RealmFrontResolver,
     private val joinService: RealmJoinService,
     private val verifier: ActrPackageVerifier,
+    private val guestLoader: GuestLoader = GuestLoader { },
 ) : ViewModelProvider.Factory {
 
     @Suppress("UNCHECKED_CAST")
@@ -21,6 +22,7 @@ class HomeViewModelFactory(
                 realmResolver = realmResolver,
                 joinService = joinService,
                 verifier = verifier,
+                guestLoader = guestLoader,
             ),
         ) as T
     }

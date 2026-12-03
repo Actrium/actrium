@@ -96,6 +96,12 @@ android {
     compileSdk = rootProject.ext.compileSdkVersion
 
     namespace = "io.actrium.app"
+
+    buildFeatures {
+        // AIDL is off by default since AGP 8; the renderer process IPC needs it.
+        aidl = true
+    }
+
     defaultConfig {
         applicationId = "io.actrium.actro"
         minSdk = rootProject.ext.minSdkVersion

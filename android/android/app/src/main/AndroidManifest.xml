@@ -54,7 +54,8 @@
             android:exported="true"
             android:label="@string/app_name"
             android:launchMode="singleTask"
-            android:theme="@style/AppTheme">
+            android:theme="@style/AppTheme"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -173,5 +174,24 @@
             android:name="${applicationId}.wxapi.WXEntryActivity"
             android:exported="true"
             android:targetActivity="io.actrium.app.wxapi.WXEntryActivity" />
+
+        <!-- Renderer process slots: one process per fingerprint (publisher
+             domain) for site isolation; the pool binds them by class. -->
+        <service
+            android:name="io.actrium.app.renderer.RendererService0"
+            android:exported="false"
+            android:process=":renderer0" />
+        <service
+            android:name="io.actrium.app.renderer.RendererService1"
+            android:exported="false"
+            android:process=":renderer1" />
+        <service
+            android:name="io.actrium.app.renderer.RendererService2"
+            android:exported="false"
+            android:process=":renderer2" />
+        <service
+            android:name="io.actrium.app.renderer.RendererService3"
+            android:exported="false"
+            android:process=":renderer3" />
     </application>
 </manifest>
