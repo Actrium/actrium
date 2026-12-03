@@ -106,6 +106,8 @@ Windows 地址栏已接入 `actr://` 和 `ri_`，会先清掉输入框里的邀�
 
 ### 批次 5 · RNW 子窗口与真实 Front
 
+RNW 0.79.5 Fabric/Hermes 原生探针已嵌入 WinForms。两轮测试把 RNW UI 线程暂停 1.8 秒，地址栏收焦从 9 ms 延长到 1817–1823 ms，隐藏面板和解除子窗口挂接也都等到 RNW 恢复才返回。Windows 跨线程设置父子 HWND 时会自动关联两边的输入队列。子窗口方案未通过主窗口响应性验收。复现方法见 [RNW child-window responsiveness probe](../../../windows/tests/rnw/hwnd/README.md)。
+
 - [ ] 在 `windows/` 增加 RN Tab、Helper、Windows Host bundle 和承载组件。普通网页保持现有 WebView2 路径。Host 通过异步 IPC 把已验证启动描述提交给 Helper，按 Tab 和代次挂载视图与 Guest。能力调用回主进程，Realm 凭据与信任状态由主进程管理。Guest 声明存储时，先完成现有存储授权和启动准备再激活。
 - [ ] 在承载组件内处理 HWND 发布、所属 PID 校验、尺寸、可见性、焦点、关闭和句柄重建。把 WebView2 专用命令和 RN Tab 生命周期接到各自入口，历史和书签继续按系统页路径打开与恢复。
 - [ ] 按批次 0 的目标应用清单补齐 Windows 组件、包内资源解析和 Host 原生模块。注册并启动 `RuntimeApp`，验证签名 manifest 与 Guest linkage 一致。将 Guest 首屏、超时和具体失败原因反馈到 Tab，覆盖必需能力缺失与可选能力降级。 [RuntimeApp 注册](../../../packages/actrium/index-system.tsx#L340) · [macOS Guest 入口解析](../../../macos/ActriumViewService/ActriumServiceViewController.swift#L1930)
