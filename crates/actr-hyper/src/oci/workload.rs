@@ -1,6 +1,7 @@
 //! Translate Hyper lifecycle and invocation scopes into OCI Guest sessions.
 
 use std::collections::BTreeSet;
+use std::io;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -15,6 +16,7 @@ use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use prost::Message;
+use tokio::io::AsyncWriteExt;
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::{Semaphore, SemaphorePermit, mpsc, watch};
 use tokio::task::JoinHandle;
@@ -836,12 +838,11 @@ pub(super) async fn write_frames(
 ) {
     let drain = async {
         while let Some(mut item) = outgoing.recv().await {
-            item.check_stream_access();
             if !matches!(
                 crate::timer::timeout(
                     crate::timer::ids::OCI_IPC_WRITE,
                     START_TIMEOUT,
-                    wire::write_frame(&mut writer, &item.frame),
+                    write_outbound_frame(&mut writer, &mut item),
                 )
                 .await,
                 Ok(Ok(()))
@@ -857,6 +858,36 @@ pub(super) async fn write_frames(
         _ = drain => {}
     }
     disconnect.cancel();
+}
+
+async fn write_outbound_frame(writer: &mut OwnedWriteHalf, item: &mut Outbound) -> io::Result<()> {
+    if item.stream_access.is_none() {
+        return wire::write_frame(writer, &item.frame).await;
+    }
+
+    loop {
+        writer.writable().await?;
+        item.check_stream_access();
+        let length = item.frame.encoded_len();
+        if !(1..=wire::MAX_FRAME_BYTES).contains(&length) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid OCI IPC frame length",
+            ));
+        }
+        let prefix = (length as u32).to_be_bytes();
+        match writer.try_write(&prefix) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(written) => {
+                // The frame has started. Complete it or let the writer close the session.
+                writer.write_all(&prefix[written..]).await?;
+                return writer.write_all(&item.frame.encode_to_vec()).await;
+            }
+            // Readiness can be stale. Recheck access before the next attempt.
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 fn unavailable(message: impl Into<String>) -> ActrError {

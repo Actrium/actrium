@@ -70,6 +70,7 @@ pub(in crate::oci) struct StreamAccess {
 struct TransferProgress {
     dispatch_id: Option<String>,
     outcome: Option<ActorResult<()>>,
+    access_lost: Option<ActrError>,
 }
 
 impl StreamAccess {
@@ -100,21 +101,27 @@ impl StreamAccess {
             return Ok(());
         };
 
-        // A racing read and the worker record the same outcome. A completed
-        // upstream transfer is never reclassified as a possible dispatch.
-        if progress.outcome.is_none() {
-            progress.outcome = Some(Err(match &progress.dispatch_id {
-                Some(operation_id) => ActrError::DeliveryUncertain {
-                    operation_id: operation_id.clone(),
-                    cause: cause.into(),
+        if let Some(recorded) = &progress.access_lost {
+            return Err(recorded.clone());
+        }
+        if let Some(Err(recorded)) = &progress.outcome {
+            return Err(recorded.clone());
+        }
+        let error = match &progress.dispatch_id {
+            Some(operation_id) => ActrError::DeliveryUncertain {
+                operation_id: operation_id.clone(),
+                // HTTP EOF alone cannot tell the Guest the application outcome.
+                cause: if progress.outcome.is_some() {
+                    format!("{cause} after the HTTP response completed")
+                } else {
+                    cause.into()
                 },
-                None => error.clone(),
-            }));
-        }
-        match &progress.outcome {
-            Some(Err(recorded)) => Err(recorded.clone()),
-            _ => Err(error),
-        }
+            },
+            None if progress.outcome.is_some() => return Err(error),
+            None => error,
+        };
+        progress.access_lost = Some(error.clone());
+        Err(error)
     }
 
     fn finish(&self, outcome: ActorResult<()>) {
@@ -299,14 +306,10 @@ fn reclaim(
         && stream.access.check().is_err()
         && !stream.access.abort.is_cancelled()
         && !stream.access.disconnect.is_cancelled()
-        && stream
-            .access
-            .progress
-            .lock()
-            .unwrap()
-            .outcome
-            .as_ref()
-            .is_some_and(Result::is_err)
+        && {
+            let progress = stream.access.progress.lock().unwrap();
+            progress.access_lost.is_some() || matches!(progress.outcome, Some(Err(_)))
+        }
     {
         let retained_until = Instant::now() + OUTCOME_RETENTION;
         stream.reader = None;

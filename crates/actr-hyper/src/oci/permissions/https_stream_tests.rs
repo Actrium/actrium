@@ -233,61 +233,81 @@ fn grant_loss_preserves_the_recorded_delivery_outcome() {
     ));
 
     let successful = access(permit());
-    successful.prepare_dispatch(true).unwrap();
+    let id = successful.prepare_dispatch(true).unwrap().unwrap();
     successful.finish(Ok(()));
     successful.revocation.cancel();
     assert!(matches!(
         successful.check(),
-        Err(ActrError::PermissionDenied(_))
+        Err(ActrError::DeliveryUncertain { operation_id, .. }) if operation_id == id
+    ));
+    assert!(matches!(
+        successful.progress.lock().unwrap().outcome,
+        Some(Ok(()))
     ));
 }
 
 #[tokio::test(start_paused = true)]
 async fn expired_delivery_result_is_owner_bound_and_bounded() {
     let invocation = invocation();
-    let streams = HttpsStreams::new(CancellationToken::new());
-    let mut short_permit = permit();
-    short_permit.expires_at = Instant::now() + Duration::from_secs(1);
-    let access = access(short_permit);
-    let id = access.prepare_dispatch(true).unwrap().unwrap();
-    streams.entries.lock().unwrap().insert(
-        "stream".into(),
-        Stream {
-            caller: invocation.caller_id.clone().unwrap(),
-            owner: invocation.self_id.clone(),
-            access: Arc::clone(&access),
-            reader: Some(StreamReader {
-                activation: None,
-                chunks: mpsc::channel(1).1,
-                previous: None,
-                next_cursor: 0,
-            }),
-            retained_until: None,
-        },
-    );
-    tokio::time::advance(Duration::from_secs(1)).await;
-    let until = reclaim(&streams.entries, "stream", true).unwrap();
-    assert!(streams.entries.lock().unwrap()["stream"].reader.is_none());
-    assert!(matches!(
-        streams.read(&invocation, "stream", 0),
-        Err(ActrError::DeliveryUncertain { operation_id, .. }) if operation_id == id
-    ));
     let mut stranger = invocation.clone();
     stranger.caller_id.as_mut().unwrap().serial_number += 1;
-    assert!(matches!(
-        streams.read(&stranger, "stream", 0),
-        Err(ActrError::PermissionDenied(_))
-    ));
 
-    tokio::time::advance(until - Instant::now()).await;
-    assert!(matches!(
-        streams.read(&invocation, "stream", 0),
-        Err(ActrError::PermissionDenied(_))
-    ));
+    for completed in [false, true] {
+        let streams = HttpsStreams::new(CancellationToken::new());
+        let mut short_permit = permit();
+        short_permit.expires_at = Instant::now() + Duration::from_secs(1);
+        let access = access(short_permit);
+        let id = access.prepare_dispatch(true).unwrap().unwrap();
+        let (send, chunks) = mpsc::channel(1);
+        send.try_send(Bytes::from_static(b"data: unread\n\n"))
+            .unwrap();
+        if completed {
+            access.finish(Ok(()));
+        }
+        drop(send);
+        streams.entries.lock().unwrap().insert(
+            "stream".into(),
+            Stream {
+                caller: invocation.caller_id.clone().unwrap(),
+                owner: invocation.self_id.clone(),
+                access,
+                reader: Some(StreamReader {
+                    activation: None,
+                    chunks,
+                    previous: None,
+                    next_cursor: 0,
+                }),
+                retained_until: None,
+            },
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let assert_unavailable_result = || {
+            assert!(matches!(
+                streams.read(&invocation, "stream", 0),
+                Err(ActrError::DeliveryUncertain { operation_id, .. }) if operation_id == id
+            ));
+        };
+        assert_unavailable_result();
+        let until = reclaim(&streams.entries, "stream", true).unwrap();
+        assert!(streams.entries.lock().unwrap()["stream"].reader.is_none());
+        assert_unavailable_result();
+        assert!(matches!(
+            streams.read(&stranger, "stream", 0),
+            Err(ActrError::PermissionDenied(_))
+        ));
+
+        tokio::time::advance(until - Instant::now()).await;
+        assert!(matches!(
+            streams.read(&invocation, "stream", 0),
+            Err(ActrError::PermissionDenied(_))
+        ));
+    }
 }
 
 #[tokio::test]
 async fn read_replay_and_queued_reply_preserve_ownership_and_revocation() {
+    use tokio::io::AsyncReadExt;
+
     let mut invocation = invocation();
     let streams = HttpsStreams::new(CancellationToken::new());
     let (send, chunks) = mpsc::channel(2);
@@ -348,7 +368,7 @@ async fn read_replay_and_queued_reply_preserve_ownership_and_revocation() {
         end
     );
 
-    // A queued success becomes a normal error reply at the IPC writer.
+    // A success already waiting for a writable socket becomes a normal error reply.
     let session = vec![1; actr_protocol::oci::SESSION_BYTES];
     let (complete, receipt) = oneshot::channel();
     let outgoing = crate::oci::streams::Outbound {
@@ -374,34 +394,49 @@ async fn read_replay_and_queued_reply_preserve_ownership_and_revocation() {
             actr_protocol::oci::Body::HostResult(Ok::<_, ActrError>(b"following".to_vec()).into()),
         ))
         .unwrap();
-    access.revocation.cancel();
     let (host, mut guest) = tokio::net::UnixStream::pair().unwrap();
+    host.writable().await.unwrap();
+    let filler = [0; 4096];
+    let mut pending_bytes = 0;
+    loop {
+        match host.try_write(&filler) {
+            Ok(written) if written > 0 => pending_bytes += written,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+            other => panic!("could not fill the IPC socket: {other:?}"),
+        }
+    }
+    assert!(pending_bytes > 0);
     let (_host_read, host_write) = host.into_split();
-    let write_task = tokio::spawn(crate::oci::workload::write_frames(
+    let mut write_task = std::pin::pin!(crate::oci::workload::write_frames(
         host_write,
         receive,
         CancellationToken::new(),
     ));
-    let frame = actr_protocol::oci::read_frame(&mut guest).await.unwrap();
-    assert_eq!(frame.sequence, 42);
-    assert_eq!(frame.session, session);
-    let Some(actr_protocol::oci::Body::HostResult(result)) = frame.body else {
-        panic!("expected HostResult");
-    };
-    assert!(matches!(
-        result.into_actor_result(),
-        Err(ActrError::PermissionDenied(_))
-    ));
-    receipt.await.unwrap();
-    let frame = actr_protocol::oci::read_frame(&mut guest).await.unwrap();
-    assert_eq!(frame.sequence, 43);
-    let Some(actr_protocol::oci::Body::HostResult(result)) = frame.body else {
-        panic!("expected HostResult");
-    };
-    assert_eq!(result.into_actor_result().unwrap(), b"following");
-    following.await.unwrap();
+    assert!(futures_util::poll!(&mut write_task).is_pending());
+    assert_eq!(writer.queue.capacity(), 1);
+    access.revocation.cancel();
     drop(writer);
-    write_task.await.unwrap();
+    tokio::join!(write_task, async {
+        guest.read_exact(&mut vec![0; pending_bytes]).await.unwrap();
+        let frame = actr_protocol::oci::read_frame(&mut guest).await.unwrap();
+        assert_eq!(frame.sequence, 42);
+        assert_eq!(frame.session, session);
+        let Some(actr_protocol::oci::Body::HostResult(result)) = frame.body else {
+            panic!("expected HostResult");
+        };
+        assert!(matches!(
+            result.into_actor_result(),
+            Err(ActrError::PermissionDenied(_))
+        ));
+        receipt.await.unwrap();
+        let frame = actr_protocol::oci::read_frame(&mut guest).await.unwrap();
+        assert_eq!(frame.sequence, 43);
+        let Some(actr_protocol::oci::Body::HostResult(result)) = frame.body else {
+            panic!("expected HostResult");
+        };
+        assert_eq!(result.into_actor_result().unwrap(), b"following");
+        following.await.unwrap();
+    });
 
     assert!(
         streams
