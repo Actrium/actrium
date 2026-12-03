@@ -143,7 +143,7 @@ Turn this document's product semantics into a cross-repository, testable contrac
 
 ### Actr package changes
 
-- `actor.publisher` carries a normalized Publisher domain.
+- `actr.publisher` carries a normalized Publisher domain.
 - Service and Front each use an `actr-package/2` manifest for one Workload.
 - Readers and packagers support the Service manifest's `[workspace]`, and the Host enforces required bindings before Ready.
 - Verify each selected archive's manifest signature and the Front's Service dependency.

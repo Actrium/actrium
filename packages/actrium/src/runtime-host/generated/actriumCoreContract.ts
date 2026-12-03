@@ -141,7 +141,7 @@ export const ACTR_BRIDGE_CONTRACT = {
     unknown: 'UNKNOWN_ERROR',
     promptRequest: 'USR_PROMPT_REQUEST_ERROR',
     notConnected: 'NOT_CONNECTED',
-    actr: 'ACTOR_ERROR',
+    actr: 'ACTR_ERROR',
     generic: 'ERROR',
   },
   keys: {

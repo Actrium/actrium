@@ -44,14 +44,11 @@ pub struct VerifiedChannel {
     pub channel_transcript_digest: Vec<u8>,
 
     /// Peer identity (verified during handshake).
-    #[serde(rename = "peer_actor_id")]
     pub peer_actr_id: String,
-    #[serde(rename = "peer_actor_type")]
     pub peer_actr_type: String,
     pub peer_member: String,
     pub peer_client_key: String,
     pub peer_role: MemberRole,
-    #[serde(rename = "peer_actor_public_key")]
     pub peer_actr_public_key: Vec<u8>,
 
     /// Channel expiry derived from peer credential.
@@ -165,9 +162,7 @@ pub struct ActrChannelCertificate {
     /// Realm this certificate is valid for.
     pub realm: String,
     /// Actr identity.
-    #[serde(rename = "actor_id")]
     pub actr_id: String,
-    #[serde(rename = "actor_type")]
     pub actr_type: String,
     /// Member/client/role claims from the Issuer.
     pub member: String,
@@ -175,19 +170,17 @@ pub struct ActrChannelCertificate {
     pub role: MemberRole,
 
     /// Actr's long-term Ed25519 signing public key.
-    #[serde(rename = "actor_public_key")]
     pub actr_public_key: Vec<u8>,
     /// Noise static public key (X25519).
     pub noise_public_key: Vec<u8>,
 
     /// SHA-256 of the Actr credential this certificate was issued against.
-    #[serde(rename = "actor_credential_digest")]
     pub actr_credential_digest: Vec<u8>,
 
     /// Issuer information.
     pub issuer: String,
     pub provider: String,
-    /// Expected audience: "actr.actor.channel".
+    /// Expected audience: "actr.channel".
     pub audience: String,
 
     /// Expiry (Unix epoch seconds).
@@ -202,7 +195,7 @@ pub struct ActrChannelCertificate {
 /// Mirrors `actr_relay_security::ACTR_CHANNEL_AUDIENCE`. This crate defines
 /// the shared session types only and cannot depend on the transport's crypto
 /// implementation, so the constant is duplicated deliberately.
-pub const ACTR_CHANNEL_AUDIENCE: &str = "actr.actor.channel";
+pub const ACTR_CHANNEL_AUDIENCE: &str = "actr.channel";
 
 impl ActrChannelCertificate {
     /// Check structural consistency against the accepted Realm Profile.
@@ -260,9 +253,7 @@ impl ActrChannelCertificate {
 /// verified using the public key from the `ActrChannelCertificate`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeerBinding {
-    #[serde(rename = "source_actor_id")]
     pub source_actr_id: String,
-    #[serde(rename = "target_actor_id")]
     pub target_actr_id: String,
     pub exchange_id: u64,
     pub nonce: Vec<u8>,
@@ -364,9 +355,7 @@ pub struct NegotiationParams {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HandshakeTranscript {
     pub protocol_version: u32,
-    #[serde(rename = "source_actor_id")]
     pub source_actr_id: String,
-    #[serde(rename = "target_actor_id")]
     pub target_actr_id: String,
     pub exchange_id: u64,
     pub source_nonce: Vec<u8>,
@@ -377,7 +366,6 @@ pub struct HandshakeTranscript {
     pub target_credential_digest: Vec<u8>,
     pub source_negotiation_digest: Vec<u8>,
     pub target_negotiation_digest: Vec<u8>,
-    #[serde(rename = "target_service_actor_id")]
     pub target_service_actr_id: String,
     pub transport_kind: TransportKind,
 }

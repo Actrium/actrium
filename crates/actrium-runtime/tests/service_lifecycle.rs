@@ -233,8 +233,8 @@ async fn lifecycle_creation_is_idempotent_and_uses_hashed_atomic_storage() {
 
     let instance_path = service.instance_dir(&first.actr_id).join("instance.json");
     let persisted: Value = serde_json::from_slice(&fs::read(instance_path).unwrap()).unwrap();
-    assert_eq!(persisted["actor_id"], first.actr_id);
-    assert_eq!(persisted["store_path"], "actor-store");
+    assert_eq!(persisted["actr_id"], first.actr_id);
+    assert_eq!(persisted["store_path"], "actr-store");
     assert!(service.store_dir(&first.actr_id).is_dir());
     assert!(service.tombstone(&first.actr_id).unwrap().is_none());
     assert!(

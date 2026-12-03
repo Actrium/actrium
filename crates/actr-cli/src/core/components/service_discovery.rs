@@ -168,7 +168,7 @@ fn default_actr_key_root() -> Result<PathBuf> {
     Ok(dirs::home_dir()
         .context("Unable to determine home directory for CLI Actr key storage")?
         .join(".actr")
-        .join("actor-keys")
+        .join("actr-keys")
         .join("service-discovery"))
 }
 
@@ -335,7 +335,7 @@ impl NetworkServiceDiscovery {
         let mut url = signaling_url.clone();
         {
             let mut pairs = url.query_pairs_mut();
-            pairs.append_pair("actor_id", &actr_id.to_string_repr());
+            pairs.append_pair("actr_id", &actr_id.to_string_repr());
             pairs.append_pair("key_id", &credential.key_id.to_string());
             pairs.append_pair(
                 "claims",

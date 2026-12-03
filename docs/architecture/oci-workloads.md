@@ -38,7 +38,7 @@ args = ["/app/echo"]
 [host]
 profile = "actr.oci-host/1"
 api = "1.0.0"
-required-capabilities = ["actor.receive"]
+required-capabilities = ["actr.receive"]
 
 [[files]]
 path = "bin/echo.oci.tar"
@@ -104,7 +104,7 @@ image-dir = "/var/lib/actr/oci-images"
 policy = "/etc/actr/guest.syd-3"
 cgroup-parent = "/sys/fs/cgroup/example-delegated-subtree"
 package-sha256 = "WHOLE_SIGNED_ARCHIVE_SHA256"
-allowed-capabilities = ["actor.receive"]
+allowed-capabilities = ["actr.receive"]
 ```
 
 The file also needs the usual Issuer, signaling, and Realm configuration.
@@ -154,10 +154,10 @@ the same verified OCI archive digest.
 | `fs.data.read-only` | A private directory mounted read-only at `/data`. |
 | `fs.data.read-write` | The same mount with explicitly granted write access and hard byte and inode limits. |
 | `net.https` | Signed terminal aliases and matching host grants for exact URLs, methods, and data classes. |
-| `actor.receive` | Signed local unary routes and existing Hyper inbound ACL checks. |
-| `actor.call` | Signed dependency aliases, routes and locks, plus host grants for exact Actr identities. |
-| `actor.stream.receive` | Register a DataStream callback for a deployment-granted peer. |
-| `actor.stream.send` | Send DataChunks to deployment-granted peers from an active invocation. |
+| `actr.receive` | Signed local unary routes and existing Hyper inbound ACL checks. |
+| `actr.call` | Signed dependency aliases, routes and locks, plus host grants for exact Actr identities. |
+| `actr.stream.receive` | Register a DataStream callback for a deployment-granted peer. |
+| `actr.stream.send` | Send DataChunks to deployment-granted peers from an active invocation. |
 
 The two filesystem access modes are mutually exclusive. A data grant has
 `path`, `access`, `max-bytes`, and `max-inodes` under `[hyper.oci.data]`.

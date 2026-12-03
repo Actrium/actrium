@@ -69,7 +69,7 @@ pub struct HyperConfig {
     /// Filesystem root under which per-actr storage lives.
     ///
     /// Actr storage is placed at a **fixed** layout derived from the validated
-    /// actr identity hash — `{storage_root}/actors/v1/<sha256-hex>/store.sqlite3`.
+    /// actr identity hash — `{storage_root}/actrs/v1/<sha256-hex>/store.sqlite3`.
     /// The actr identity never contributes a path component, so no template or
     /// manifest string can influence the location (CWE-22 / CWE-73).
     ///

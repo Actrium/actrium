@@ -13,7 +13,7 @@ use ed25519_dalek::SigningKey;
 use crate::error::{WebError, WebResult};
 
 /// Key within the Service Worker's persistent IndexedDB Actr-key namespace.
-pub const ACTR_SIGNING_KEY_STORAGE_KEY: &str = "actor_signing_key";
+pub const ACTR_SIGNING_KEY_STORAGE_KEY: &str = "actr_signing_key";
 
 /// A browser Actr's persistent signing identity.
 pub struct WebActrKey {

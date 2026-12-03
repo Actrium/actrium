@@ -12,7 +12,7 @@
       "query": null,
       "fragment": null,
       "realm_name": null,
-      "actor_id": null,
+      "actr_id": null,
       "is_local": false
     },
     {
@@ -26,7 +26,7 @@
       "query": null,
       "fragment": null,
       "realm_name": "k7m2q9xh@acme.com",
-      "actor_id": null,
+      "actr_id": null,
       "is_local": false
     },
     {
@@ -40,7 +40,7 @@
       "query": "view=week&filter=a%2Fb",
       "fragment": "item-3",
       "realm_name": "k7m2q9xh@acme.com",
-      "actor_id": null,
+      "actr_id": null,
       "is_local": false
     },
     {
@@ -54,7 +54,7 @@
       "query": "next=%2F&x=A",
       "fragment": "~item-3",
       "realm_name": "k7m2q9xh@acme.com",
-      "actor_id": "2af01.k7m2q9xh@acme.com",
+      "actr_id": "2af01.k7m2q9xh@acme.com",
       "is_local": false
     },
     {
@@ -68,7 +68,7 @@
       "query": null,
       "fragment": null,
       "realm_name": "k7m2q9xh@xn--fsqu00a.xn--fiqs8s",
-      "actor_id": null,
+      "actr_id": null,
       "is_local": false
     },
     {
@@ -82,7 +82,7 @@
       "query": null,
       "fragment": null,
       "realm_name": "h3x8p2wq@abcdefghijklmnopqrstuvwxyz.actr.alt",
-      "actor_id": null,
+      "actr_id": null,
       "is_local": true,
       "local_checks": [
         {
@@ -106,7 +106,7 @@
       "query": null,
       "fragment": null,
       "realm_name": "k7m2q9xh@acme.com",
-      "actor_id": "0.k7m2q9xh@acme.com",
+      "actr_id": "0.k7m2q9xh@acme.com",
       "is_local": false
     },
     {
@@ -120,7 +120,7 @@
       "query": null,
       "fragment": null,
       "realm_name": "k7m2q9xh@acme.com",
-      "actor_id": "2af01.k7m2q9xh@acme.com",
+      "actr_id": "2af01.k7m2q9xh@acme.com",
       "is_local": false
     },
     {
@@ -134,7 +134,7 @@
       "query": null,
       "fragment": null,
       "realm_name": "k7m2q9xh@acme.com",
-      "actor_id": "fffffffffffff.k7m2q9xh@acme.com",
+      "actr_id": "fffffffffffff.k7m2q9xh@acme.com",
       "is_local": false
     },
     {
@@ -148,7 +148,7 @@
       "query": null,
       "fragment": null,
       "realm_name": "k7m2q9xh@acme.com",
-      "actor_id": "3fffffffffffff.k7m2q9xh@acme.com",
+      "actr_id": "3fffffffffffff.k7m2q9xh@acme.com",
       "is_local": false
     }
   ],

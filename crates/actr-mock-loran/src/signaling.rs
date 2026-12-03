@@ -40,7 +40,6 @@ use crate::state::{MockState, RegisteredActr};
 /// identity in the `x-actr-id` upgrade header.
 #[derive(Debug, Default, Deserialize)]
 pub struct WsQuery {
-    #[serde(rename = "actor_id")]
     actr_id: Option<String>,
     /// Base64 `IdentityClaims`, sent by native clients next to `actr_id`.
     claims: Option<String>,

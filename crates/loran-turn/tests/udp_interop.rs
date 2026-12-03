@@ -47,7 +47,7 @@ async fn start_turn_server()
         let pool = platform::storage::db::get_database().get_pool();
         sqlx::query("INSERT INTO realm_member (realm, member_id, role, status, created_at) VALUES ('k7m2q9xh@example.com', 'm', 'owner', 'active', 1)").execute(pool).await.unwrap();
         sqlx::query("INSERT INTO realm_client_key (realm, key_id, member_id, public_key, registered_at) VALUES ('k7m2q9xh@example.com', 'aaaaaaaaaaaaaaaa', 'm', ?, 1)").bind(vec![1u8; 32]).execute(pool).await.unwrap();
-        sqlx::query("INSERT INTO issued_actor_identity (realm, serial_number, actor_type, member_id, client_key_id, issued_at) VALUES ('k7m2q9xh@example.com', 1, 'test/echo@1', 'm', 'aaaaaaaaaaaaaaaa', 1)").execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO issued_actr_identity (realm, serial_number, actr_type, member_id, client_key_id, issued_at) VALUES ('k7m2q9xh@example.com', 1, 'test/echo@1', 'm', 'aaaaaaaaaaaaaaaa', 1)").execute(pool).await.unwrap();
     }).await;
     let inactive = turn::InactiveRealms::default();
     let guard = inactive.watch().await;

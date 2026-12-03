@@ -304,8 +304,8 @@ async fn invite_member(owner: &Signer, role: Role, seed: u8) -> Signer {
 
 async fn bind_actr(signer: &Signer, serial: i64) -> ActrId {
     sqlx::query(
-        "INSERT INTO issued_actor_identity
-            (realm, serial_number, actor_type, member_id, client_key_id, issued_at)
+        "INSERT INTO issued_actr_identity
+            (realm, serial_number, actr_type, member_id, client_key_id, issued_at)
          VALUES (?, ?, 'acme.com/notes@1', ?, ?, 1)",
     )
     .bind(REALM)
@@ -545,7 +545,7 @@ async fn a_credential_of_a_key_the_actr_moved_from_is_refused() {
     assert!(!credential_refused(&actr, &editor.key_id).await.unwrap());
 
     // A reissue moves the Actr to the member's other key.
-    sqlx::query("UPDATE issued_actor_identity SET client_key_id = ? WHERE serial_number = 43")
+    sqlx::query("UPDATE issued_actr_identity SET client_key_id = ? WHERE serial_number = 43")
         .bind(&moved_to.key_id)
         .execute(get_database().get_pool())
         .await

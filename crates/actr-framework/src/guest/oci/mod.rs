@@ -478,7 +478,7 @@ mod tests {
                 major: wire::MAJOR,
                 minor: wire::MINOR,
                 actr: Some(ActrId::default()),
-                capabilities: vec!["actor.stream.send".into()],
+                capabilities: vec!["actr.stream.send".into()],
             };
             wire::write_frame(&mut host, &frame(0, wire::Body::Hello(hello)))
                 .await
@@ -621,10 +621,7 @@ mod tests {
                         major: wire::MAJOR,
                         minor: wire::MINOR,
                         actr: Some(ActrId::default()),
-                        capabilities: vec![
-                            "actor.stream.receive".into(),
-                            "actor.stream.send".into(),
-                        ],
+                        capabilities: vec!["actr.stream.receive".into(), "actr.stream.send".into()],
                     }),
                 ),
             )
@@ -852,7 +849,7 @@ mod tests {
                             major: wire::MAJOR,
                             minor: wire::MINOR,
                             actr: Some(ActrId::default()),
-                            capabilities: vec!["actor.stream.receive".into()],
+                            capabilities: vec!["actr.stream.receive".into()],
                         }),
                     ),
                 )
@@ -1050,7 +1047,7 @@ mod tests {
                         major: wire::MAJOR,
                         minor: wire::MINOR,
                         actr: Some(ActrId::default()),
-                        capabilities: vec!["actor.stream.receive".into()],
+                        capabilities: vec!["actr.stream.receive".into()],
                     }),
                 ),
             )

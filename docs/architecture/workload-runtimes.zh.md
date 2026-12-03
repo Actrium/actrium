@@ -231,7 +231,7 @@ entry = "workload/echo.wasm"
 [host]
 profile = "actr.host/1"
 api = "^1.0.0"
-required-capabilities = ["actor.call", "actor.tell"]
+required-capabilities = ["actr.call", "actr.tell"]
 ```
 
 Host 可以选择 Wasmtime Component Runtime。Package 不需要知道这一选择。
@@ -251,7 +251,7 @@ capabilities = "workload/capabilities.json"
 [host]
 profile = "actr.host/1"
 api = "^1.0.0"
-required-capabilities = ["actor.call", "actor.tell", "ui.render"]
+required-capabilities = ["actr.call", "actr.tell", "ui.render"]
 ```
 
 `runtime = "js"` 描述 Keel Guest 的语言/runtime family，不强制指定 Hermes、JSC 或 QuickJS。

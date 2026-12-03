@@ -62,7 +62,6 @@ pub struct IdentityRequest {
     pub admission_commitment: [u8; 32],
     /// Optional Actr channel enrollment. Legacy relay-only clients omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(rename = "actor")]
     pub actr: Option<actr::ActrChannelEnrollment>,
 }
 
@@ -71,7 +70,6 @@ pub struct IdentityRequest {
 pub struct IdentityClaims {
     pub domain: String,
     pub endpoint: String,
-    #[serde(rename = "actor_type")]
     pub actr_type: String,
     pub client_key: String,
     pub public_key: [u8; 32],
@@ -137,7 +135,6 @@ pub struct IssuedIdentity {
     pub issuer: IssuerKey,
     /// Present only when the enrollment requested an Actr channel certificate.
     #[serde(default)]
-    #[serde(rename = "actor_certificate")]
     pub actr_certificate: Option<actr::ActrChannelCertificate>,
 }
 

@@ -42,7 +42,7 @@ export type TabConfig = {
   serviceCallUrl?: string;
   /** Per-tab Service event stream endpoint supplied by the Host after Attach. */
   serviceEventsUrl?: string;
-  /** Host-designated permission to use the legacy ACTOR_CALL bridge. */
+  /** Host-designated permission to use the legacy ACTR_CALL bridge. */
   legacyActrBridge?: boolean;
   htmlContent?: string;
   reloadKey?: number;

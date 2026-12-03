@@ -169,8 +169,8 @@ async fn setup_test_environment(signer_config: SignerServiceConfig) -> TestEnv {
         .expect("seed client key");
         // The identity ledger records the Actr type that renewals sign into claims.
         sqlx::query(
-            "INSERT OR IGNORE INTO issued_actor_identity
-             (realm, serial_number, actor_type, target, issued_at, auth_mode,
+            "INSERT OR IGNORE INTO issued_actr_identity
+             (realm, serial_number, actr_type, target, issued_at, auth_mode,
               member_id, client_key_id)
              VALUES (?, 42, 'linked-src/source-workload@1.0.0', NULL, ?, ?, ?, ?)",
         )

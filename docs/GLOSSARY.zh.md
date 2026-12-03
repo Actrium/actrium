@@ -29,7 +29,7 @@ credential、Workspace Provider credential）。Actrium 运行的实例称作 Ac
 | Issuer | 为 Realm 签发 Actr 身份的服务（一个 Issuer 服务承载多个 Realm；代码 `crates/loran-issuer`，路由 `/issuer`，配置 `[services.issuer]`）：验证注册证明，分配 Actr serial，经 Issuer Signer 签发短期 Actr credential。不是用户目录，也不拥有 Workspace。 |
 | └ Issuer Signer | Issuer 的签名后端（代码 `crates/loran-signer`，配置 `[services.signer]`，其他服务经 `dependencies.signer` 访问，gRPC 包 `signer.v1`）：持有各 Realm 的 Realm issuer key 私钥（每个 Realm 一把），为 Issuer 签名，并向 Signaling 提供公钥用于验证 Actr credential。没有下载私钥的 API。可与 Issuer 同进程；生产环境建议独立部署在安全边界或 HSM 内，使主进程失陷不泄露私钥。存储加密 KEK 经 `LORAN_SIGNER_KEK` 提供。 |
 | Publisher Registry | Loran 中管理 publisher 身份、Publisher 签名公钥与密钥撤销的服务（代码 `crates/loran-publisher-registry`，公开路由 `/registry/*`，管理 API `/admin/api/publishers`），也是 `register_publisher` 的接收方。Publisher key id 形如 `actr-pub-<16 hex>`。 |
-| Actr Registry | Loran 按 Realm 记录在线 Actr 及其 Actr 类型、端点的注册表，供发现与连接 ACL 使用（SQLite 表 `actor_registry`）。 |
+| Actr Registry | Loran 按 Realm 记录在线 Actr 及其 Actr 类型、端点的注册表，供发现与连接 ACL 使用（SQLite 表 `actr_registry`）。 |
 | Marketplace | 程序发现、审核与撤销信息服务；不是 Publisher 命名权威，来源链只看域名与包签名。 |
 
 ## 2. Publisher、程序与包
@@ -41,7 +41,7 @@ credential、Workspace Provider credential）。Actrium 运行的实例称作 Ac
 | Program | Publisher 发布的程序。 |
 | Program Release | `publisher/program@version` 标识的不可变程序版本，每个精确 Actr 类型固定一个整包摘要。 |
 | Actr 类型（程序身份） | 唯一文本形式 `publisher/program@version`，表示不可变的程序版本，不表示某个 Actr 实例；由注册请求声明、写入 Actr credential 与 Actr Registry，供连接 ACL 与发现使用，不在 ActrId 中。linked/local workload 可使用 Actr Host 管理的非 DNS publisher 值，不能借此进入 Publisher Registry。代码类型名为 `ActrType`。 |
-| Actr Package（`.actr`） | Actr 签名 Workload 包，格式为 `actr-package/2`。清单 `[actor]` 以 `publisher`、`name`、`version` 标识 Actr 类型。Product v1 的 Service Workload 和 Keel Guest Workload 分别装在各自的包中。 |
+| Actr Package（`.actr`） | Actr 签名 Workload 包，格式为 `actr-package/2`。清单 `[actr]` 以 `publisher`、`name`、`version` 标识 Actr 类型。Product v1 的 Service Workload 和 Keel Guest Workload 分别装在各自的包中。 |
 | Package digest | 一个完整 `.actr` 归档的 SHA-256。 |
 | Workload | Actr 内的业务计算：处理 Actr message、生命周期事件和允许的 Actr Host 调用。 |
 | Workload Profile | 带版本的执行约定（如 `keel.guest/1`），规定 Actr Host 如何解释 Workload entry、建立 ABI、映射 message 与生命周期，以及允许哪些 profile 专有 manifest 字段。 |
@@ -201,7 +201,7 @@ credential、Workspace Provider credential）。Actrium 运行的实例称作 Ac
 | Issuer Signer | KS、Key Server | gRPC 包 `ks.v1` → `signer.v1`；配置 `[services.ks]`、`dependencies.ks` → `[services.signer]`、`dependencies.signer`；当前环境变量 `LORAN_SIGNER_KEK`；示例 `ks.db` → `signer.db`；Postgres 默认库 `loran_signer`；指标 static `KS_*` → `SIGNER_*`（导出的指标名前缀为 `loran_`） |
 | publisher | manufacturer | 包清单 `actr-package/1` 与 proto `ActrType` 曾用此字段名；`actr-package/2` 起统一为 `publisher`（proto 字段编号不变），旧键被拒绝并提示改名；Actr 类型字符串旧形式 `publisher:name:version`（曾写作 `manufacturer:name:version`）→ `publisher/program@version`，旧形式被拒绝，已存数据由 schema v2 离线工具改写；CLI 用户配置 `[mfr] manufacturer` → `[publisher] name` |
 | Publisher Registry | MFR（源自 manufacturer） | 目录 `crates/loran-mfr` → `crates/loran-publisher-registry`；当前包 `loran-publisher-registry`；路由保持 `/registry/*` 与 `/admin/api/publishers`；历史配置 `[services.mfr]` 与 `[services.publisher_registry]` 已移除；表 `mfr*` → `publisher*`、列 `mfr_id`/`manufacturer` → `publisher_id`/`publisher`（schema v2 离线迁移）；key id 格式 `actr-pub-<16 hex>` 不变 |
-| Actr Registry | service registry | 类型 `ServiceRegistry` → `ActrRegistry`；SQLite 表 `service_registry` → `actor_registry`、列 `actor_manufacturer` → `actor_publisher`（启动时原地改名） |
+| Actr Registry | service registry | 类型 `ServiceRegistry` → `ActrRegistry`；早期 SQLite 表名为 `service_registry`、`actor_registry`，当前使用 `actr_registry` 和 `actr_publisher` |
 | Actr Facility Provider ID（Actr Facility Provider 的 DNS authority） | 固定 Provider ID 常量 | 2026-09 C2.1 前的实现；现取 Loran `[authority] uri` 的域名 |
 | Realm Profile | Realm descriptor（`/.well-known/actr/realm.json`） | 2026-09 C2.2 前 Loran 在该路径发布的单 Realm 非秘密元数据；与 authority discovery「`/.well-known/actr` 下不定义子路径」冲突，已移除，改由 Realm 签名 key 签名的 Realm Profile（`GET /actr/realms/{domain}/{realm_id}`）取代 |
 | Realm 名 | 数值 `realm_id`、`actr:realm:<realm_id>:authority` | 2026-09 C3 前的 Realm 标识与 credential issuer；与 RealmId（`@` 左边那段）无关 |

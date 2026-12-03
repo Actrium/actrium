@@ -52,7 +52,6 @@ async fn browser_native_rpc_streams_and_reconnect_without_rtc_or_peer_listeners(
     #[derive(serde::Deserialize)]
     struct Fixture {
         port: u16,
-        #[serde(rename = "actor_id")]
         actr_id: String,
     }
     let fixture: Fixture =

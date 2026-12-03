@@ -143,7 +143,7 @@ flowchart LR
 
 ### Actr package 改动
 
-- `actor.publisher` 保存规范化 Publisher 域名。
+- `actr.publisher` 保存规范化 Publisher 域名。
 - Service 与 Front 各使用一份 `actr-package/2` 清单，分别描述一个 Workload。
 - 读取器和打包器支持 Service manifest 的 `[workspace]`，Host 在 Ready 前检查必需绑定。
 - 验证所选包的清单签名和 Front 的 Service 依赖。

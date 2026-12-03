@@ -217,10 +217,10 @@ if [ -z "$REALM" ]; then REALM=media-relay@example.com; fi
 
 sqlite3 "$LORAN_DB" <<EOF
 INSERT OR IGNORE INTO realm (name, status, enabled, created_at) VALUES ('$REALM', 'active', 1, strftime('%s','now'));
-DELETE FROM actoracl WHERE realm = '$REALM';
-INSERT INTO actoracl (realm, source_realm, from_type, to_type, access)
+DELETE FROM actr_acl WHERE realm = '$REALM';
+INSERT INTO actr_acl (realm, source_realm, from_type, to_type, access)
 VALUES ('$REALM', '$REALM', 'actr-example/RelayClient@1.0.0', 'actr-example/RelayService@1.0.0', 1);
-INSERT INTO actoracl (realm, source_realm, from_type, to_type, access)
+INSERT INTO actr_acl (realm, source_realm, from_type, to_type, access)
 VALUES ('$REALM', '$REALM', 'actr-example/RelayService@1.0.0', 'actr-example/RelayClient@1.0.0', 1);
 EOF
 

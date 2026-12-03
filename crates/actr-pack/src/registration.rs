@@ -52,7 +52,9 @@ impl<'a> RegistrationManifest<'a> {
             .map_err(|error| PackError::ManifestParseError(error.to_string()))?;
         let table: toml::Table = toml::from_str(source)
             .map_err(|error| PackError::ManifestParseError(error.to_string()))?;
-        let versioned = ["format", "actor", "workload", "host", "signature"]
+        // Reject the former identity table as a versioned manifest, even
+        // when the format marker was omitted.
+        let versioned = ["format", "actr", "actor", "workload", "host", "signature"]
             .iter()
             .any(|field| table.contains_key(*field));
         let (actr_type, signing_key_id, target) = if versioned {
@@ -199,7 +201,9 @@ mod tests {
             format!("format = 'actr-package/3'\n{legacy}"),
             format!("format = 'actr-package/1'\n{legacy}"),
             format!("format = 2\n{legacy}"),
+            format!("{legacy}\n[actr]\npublisher = 'acme'\n"),
             format!("{legacy}\n[actor]\npublisher = 'acme'\n"),
+            V2.replace("[actr]", "[actor]"),
             V2.replace("format = \"actr-package/2\"", ""),
             V2.replace("algorithm = \"ed25519\"", "algorithm = \"rsa\""),
         ] {

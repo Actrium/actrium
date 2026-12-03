@@ -778,7 +778,7 @@ fn authenticated_ws_request(
     let signature_b64 = base64::engine::general_purpose::STANDARD.encode(&ok.credential.signature);
     let key_id = ok.credential.key_id;
     let ws_url = format!(
-        "ws://127.0.0.1:{}/signaling/ws?actor_id={}&key_id={}&claims={}&signature={}",
+        "ws://127.0.0.1:{}/signaling/ws?actr_id={}&key_id={}&claims={}&signature={}",
         port,
         urlencoding::encode(&actr_id_str),
         key_id,
@@ -4747,7 +4747,7 @@ async fn retiring_a_realm_closes_its_connections_and_forgets_its_actrs() {
             .await
             .expect("open signaling cache");
         let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM actor_registry WHERE actor_realm = ?")
+            sqlx::query_scalar("SELECT COUNT(*) FROM actr_registry WHERE actr_realm = ?")
                 .bind(GONE)
                 .fetch_one(&pool)
                 .await

@@ -252,12 +252,12 @@ struct ActriumApp: App {
         return launchURL
     }
 
-    /// Host-designated package allowed to use the legacy ACTOR_CALL bridge.
+    /// Host-designated package allowed to use the legacy ACTR_CALL bridge.
     /// Supplied by the trusted launch configuration, never by package data.
     static let launchLegacyActrBridgePackage: String? = {
         let args = CommandLine.arguments
         guard let packageIndex = args.firstIndex(where: {
-            $0 == "--legacy-actr-bridge-package" || $0 == "--legacy-actor-bridge-package"
+            $0 == "--legacy-actr-bridge-package"
         }), packageIndex + 1 < args.count else {
             return nil
         }
@@ -267,7 +267,7 @@ struct ActriumApp: App {
         return path
     }()
 
-    /// Whether `url` is the host-designated legacy ACTOR_CALL package.
+    /// Whether `url` is the host-designated legacy ACTR_CALL package.
     static func isLegacyActrBridgePackage(_ url: URL) -> Bool {
         guard let trustedPath = launchLegacyActrBridgePackage else {
             return false

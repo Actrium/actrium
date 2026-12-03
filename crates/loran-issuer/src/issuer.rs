@@ -438,7 +438,7 @@ impl AIdIssuer {
                 actr_id.to_string_repr()
             );
             return Err(AidError::Membership(
-                "actor_key_mismatch: reissue must use the originally registered Actr key"
+                "actr_key_mismatch: reissue must use the originally registered Actr key"
                     .to_string(),
             )
             .into());
@@ -962,9 +962,9 @@ impl AIdIssuer {
         for _ in 0..1024 {
             let serial_number = SerialNumber::sn().value();
             let reserved = sqlx::query(
-                "INSERT OR IGNORE INTO issued_actor_identity
-                 (realm, serial_number, actor_type, target, issued_at, auth_mode,
-                  development, member_id, client_key_id, actor_public_key)
+                "INSERT OR IGNORE INTO issued_actr_identity
+                 (realm, serial_number, actr_type, target, issued_at, auth_mode,
+                  development, member_id, client_key_id, actr_public_key)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(realm)
@@ -1113,7 +1113,7 @@ impl AIdIssuer {
         actr_id: &ActrId,
     ) -> Result<IssuedActr, AidError> {
         let row: Option<IssuedActrRow> = sqlx::query_as(
-            "SELECT actor_type, auth_mode, development, actor_public_key FROM issued_actor_identity
+            "SELECT actr_type, auth_mode, development, actr_public_key FROM issued_actr_identity
              WHERE realm = ? AND serial_number = ?",
         )
         .bind(&actr_id.realm)

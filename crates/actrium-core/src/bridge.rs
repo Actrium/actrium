@@ -31,7 +31,7 @@ pub mod actr_bridge_contract {
     pub const ERROR_UNKNOWN: &str = "UNKNOWN_ERROR";
     pub const ERROR_PROMPT_REQUEST: &str = "USR_PROMPT_REQUEST_ERROR";
     pub const ERROR_NOT_CONNECTED: &str = "NOT_CONNECTED";
-    pub const ERROR_ACTR: &str = "ACTOR_ERROR";
+    pub const ERROR_ACTR: &str = "ACTR_ERROR";
     pub const ERROR_GENERIC: &str = "ERROR";
 
     pub mod key {

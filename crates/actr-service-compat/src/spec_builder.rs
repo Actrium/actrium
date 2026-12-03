@@ -207,7 +207,7 @@ pub fn validate_oci_rpc_routes(source: &str) -> Result<std::collections::BTreeSe
     }
     if routes.is_empty() {
         return Err(CompatibilityError::ProtoSignError(anyhow::anyhow!(
-            "OCI actor.receive requires at least one route"
+            "OCI actr.receive requires at least one route"
         )));
     }
     Ok(routes)

@@ -259,7 +259,7 @@ fn actr_signer_for_namespaced(
         },
     );
     let key_id = hex::encode(Sha256::digest(identity.as_bytes()));
-    let directory = storage_root.join("actor-keys");
+    let directory = storage_root.join("actr-keys");
     std::fs::create_dir_all(&directory).map_err(|error| {
         HyperError::Config(format!("cannot create Actr key directory: {error}"))
     })?;
@@ -880,7 +880,7 @@ mod actr_key_atomicity_tests {
     }
 
     fn final_key_files(root: &Path) -> Vec<std::path::PathBuf> {
-        let Ok(entries) = std::fs::read_dir(root.join("actor-keys")) else {
+        let Ok(entries) = std::fs::read_dir(root.join("actr-keys")) else {
             return Vec::new();
         };
         entries

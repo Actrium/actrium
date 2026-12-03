@@ -37,7 +37,7 @@ async fn fixture(serial: u64, signing: &SigningKey) -> (ActrId, AIdCredential, m
         realm: REALM.into(),
         serial_number: serial,
     };
-    sqlx::query("INSERT INTO issued_actor_identity (realm, serial_number, actor_type, member_id, client_key_id, issued_at) VALUES (?, ?, ?, ?, ?, unixepoch())")
+    sqlx::query("INSERT INTO issued_actr_identity (realm, serial_number, actr_type, member_id, client_key_id, issued_at) VALUES (?, ?, ?, ?, ?, unixepoch())")
         .bind(REALM).bind(serial as i64).bind(actr_type.to_string_repr()).bind(&member).bind(&key_id).execute(pool).await.unwrap();
     let actr_key = SigningKey::from_bytes(&[(serial as u8) ^ 0xa5; 32]);
     let mut registration = RegisterRequest {
@@ -90,7 +90,7 @@ fn address(base: &str, actr: &ActrId, credential: &AIdCredential, pause: bool) -
             .replace('=', "%3D")
     };
     format!(
-        "{base}/ws?actor_id={}&key_id={}&claims={}&signature={}&pause={pause}",
+        "{base}/ws?actr_id={}&key_id={}&claims={}&signature={}&pause={pause}",
         actr.to_string_repr(),
         credential.key_id,
         escape(b64.encode(&credential.claims)),
@@ -240,7 +240,7 @@ async fn revocation_or_rebinding_during_upgrade_closes_connection() {
             sqlx::query("INSERT INTO realm_client_key (realm, key_id, public_key, member_id, registered_at) VALUES (?, ?, ?, ?, unixepoch())")
                 .bind(REALM).bind(&key_id).bind(device.verifying_key().to_bytes().to_vec())
                 .bind(&signer.member_id).execute(pool).await.unwrap();
-            sqlx::query("UPDATE issued_actor_identity SET client_key_id = ? WHERE realm = ? AND serial_number = ?")
+            sqlx::query("UPDATE issued_actr_identity SET client_key_id = ? WHERE realm = ? AND serial_number = ?")
                 .bind(&key_id).bind(REALM).bind(serial as i64).execute(pool).await.unwrap();
             let mut claims = IdentityClaims::decode(credential.claims.as_ref()).unwrap();
             claims.client_key = key_id;
@@ -567,7 +567,7 @@ async fn rebind(
         .bind(&actr.realm).bind(&key_id).bind(device.verifying_key().to_bytes().to_vec())
         .bind(&member.member_id).execute(pool).await.unwrap();
     sqlx::query(
-        "UPDATE issued_actor_identity SET client_key_id = ? WHERE realm = ? AND serial_number = ?",
+        "UPDATE issued_actr_identity SET client_key_id = ? WHERE realm = ? AND serial_number = ?",
     )
     .bind(&key_id)
     .bind(&actr.realm)

@@ -1582,7 +1582,7 @@ mod tests {
         );
         let pool = platform::storage::db::get_database().get_pool();
         for statement in [
-            "SELECT COUNT(*) FROM actoracl WHERE realm = ?",
+            "SELECT COUNT(*) FROM actr_acl WHERE realm = ?",
             "SELECT COUNT(*) FROM pending_registration WHERE realm = ?",
         ] {
             let rows: i64 = sqlx::query_scalar(statement)
@@ -1646,7 +1646,7 @@ mod tests {
         let rows = || async {
             let mut counts = Vec::new();
             for statement in [
-                "SELECT COUNT(*) FROM actoracl WHERE realm = ?",
+                "SELECT COUNT(*) FROM actr_acl WHERE realm = ?",
                 "SELECT COUNT(*) FROM pending_registration WHERE realm = ?",
             ] {
                 let count: i64 = sqlx::query_scalar(statement)

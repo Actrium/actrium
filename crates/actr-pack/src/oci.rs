@@ -26,9 +26,9 @@ pub const OCI_AMD64_PLATFORM: &str = "linux/amd64";
 pub const OCI_ARM64_PLATFORM: &str = "linux/arm64";
 pub const DATA_READ_ONLY: &str = "fs.data.read-only";
 pub const DATA_READ_WRITE: &str = "fs.data.read-write";
-pub const ACTR_RECEIVE: &str = "actor.receive";
-pub const STREAM_RECEIVE: &str = "actor.stream.receive";
-pub const STREAM_SEND: &str = "actor.stream.send";
+pub const ACTR_RECEIVE: &str = "actr.receive";
+pub const STREAM_RECEIVE: &str = "actr.stream.receive";
+pub const STREAM_SEND: &str = "actr.stream.send";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -121,7 +121,7 @@ pub(crate) fn validate_oci_manifest(manifest: &ActrPackageManifest) -> Result<()
     )?;
     require(
         capabilities.contains(ACTR_RECEIVE) == workload.rpc_contract.is_some(),
-        "OCI actor.receive and workload.rpc-contract must be declared together",
+        "OCI actr.receive and workload.rpc-contract must be declared together",
     )?;
     let mut entries = manifest.files.iter().filter(|file| file.role == "workload");
     require(

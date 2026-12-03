@@ -408,7 +408,7 @@ PY
     cat >"$payload/manifest.toml" <<EOF
 format = "actr-package/2"
 
-[actor]
+[actr]
 publisher = "$PUBLISHER"
 name = "EchoService"
 version = "$SERVICE_VERSION"
@@ -784,8 +784,8 @@ mode_runtime() {
     assert_publisher_provenance
     if [ "$BACKEND" = v2-component ]; then
         local registrations
-        registrations="$(sqlite3 "$LORAN_DB" "SELECT count(*) FROM issued_actor_identity
-            WHERE actor_type = '$PUBLISHER/EchoService@$SERVICE_VERSION' AND target IS NULL AND auth_mode = 1;")"
+        registrations="$(sqlite3 "$LORAN_DB" "SELECT count(*) FROM issued_actr_identity
+            WHERE actr_type = '$PUBLISHER/EchoService@$SERVICE_VERSION' AND target IS NULL AND auth_mode = 1;")"
         [ "$registrations" -gt 0 ] || fail "Issuer did not record a target-less package registration"
     fi
     if [[ "${REALM_FRONT_RELEASE:-0}" = 1 || "${REALM_SERVICE_SWITCH:-0}" = 1 ]]; then

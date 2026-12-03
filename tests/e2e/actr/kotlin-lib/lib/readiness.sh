@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# readiness.sh — poll loran actor_registry until a service registers.
+# readiness.sh — poll loran actr_registry until a service registers.
 # Language-agnostic (pure sqlite). Shared by the Kotlin e2e suites.
 # Sourced alongside package-runtime-echo/lib/common.sh.
 
@@ -28,10 +28,10 @@ wait_for_service_registration() {
             service_count="$(
                 sqlite3 "$db_path" "
                     SELECT COUNT(*)
-                    FROM actor_registry
-                    WHERE actor_realm = '${realm}'
-                      AND actor_publisher = '${publisher}'
-                      AND actor_device_name = '${actr_name}'
+                    FROM actr_registry
+                    WHERE actr_realm = '${realm}'
+                      AND actr_publisher = '${publisher}'
+                      AND actr_device_name = '${actr_name}'
                       AND service_name = '${publisher}:${actr_name}'
                       AND status = 'Available';
                 " 2>/dev/null || true

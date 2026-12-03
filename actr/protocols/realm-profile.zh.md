@@ -150,7 +150,7 @@ Realm 从 `packages` 中选定本实例的 Service 和 Front。其余条目供�
 
 该片段表示 `ui` 的 `service` 依赖选用 `notes` 包，`notes` 的 `index` 依赖选用 `index` 包。完整包选择示例见 [realm-package-dependencies.json](examples/realm-package-dependencies.json)。
 
-- Alias 区分大小写，**MUST** 与来源包已验签 manifest 中的依赖 alias 一致。使用该映射的消费者 **MUST** 校验目标包精确类型满足 manifest 的 `actor` 和 `version`，并继续校验 contract 与依赖锁；Profile 不能覆盖包发布者签名的约束。
+- Alias 区分大小写，**MUST** 与来源包已验签 manifest 中的依赖 alias 一致。使用该映射的消费者 **MUST** 校验目标包精确类型满足 manifest 的 `actr` 和 `version`，并继续校验 contract 与依赖锁；Profile 不能覆盖包发布者签名的约束。
 - 选定 Front 若映射了 `service` alias，目标 **MUST** 是 `primary_package`；加载 Front 前必须拒绝不一致的选择。
 - 字段可省略或只列出部分 alias。省略的 alias 沿用包自身的依赖解析；省略字段或提供空对象不表示该包没有依赖。`required` 仍由包 manifest 定义。
 - 映射可以形成环，包括自引用。它描述包选择关系，不定义启动顺序、Actr 实例、副本数或 ActrId 路由绑定，也不授予创建实例或调用实例的权限。

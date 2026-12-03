@@ -285,7 +285,7 @@ The `[host]` declaration belongs in this package manifest:
 ```toml
 format = "actr-package/2"
 
-[actor]
+[actr]
 publisher = "example.com"
 name = "my-service"
 version = "1.0.0"

@@ -83,25 +83,25 @@ impl ActrRegistryStorage {
             .execute(&self.pool)
             .await?;
         let legacy_realm_column: Option<i64> = sqlx::query_scalar(
-            "SELECT 1 FROM pragma_table_info('actor_registry') WHERE name = 'actor_realm_id'",
+            "SELECT 1 FROM pragma_table_info('actr_registry') WHERE name = 'actr_realm_id'",
         )
         .fetch_optional(&self.pool)
         .await?;
         if legacy_realm_column.is_some() {
-            sqlx::query("DROP TABLE actor_registry")
+            sqlx::query("DROP TABLE actr_registry")
                 .execute(&self.pool)
                 .await?;
         }
 
         sqlx::query(
             r#"
-            CREATE TABLE IF NOT EXISTS actor_registry (
+            CREATE TABLE IF NOT EXISTS actr_registry (
                 -- ActrId fields
-                actor_serial_number INTEGER NOT NULL,
-                actor_realm TEXT NOT NULL,
-                actor_publisher TEXT NOT NULL,
-                actor_device_name TEXT NOT NULL,
-                actor_version TEXT NOT NULL,
+                actr_serial_number INTEGER NOT NULL,
+                actr_realm TEXT NOT NULL,
+                actr_publisher TEXT NOT NULL,
+                actr_device_name TEXT NOT NULL,
+                actr_version TEXT NOT NULL,
 
                 -- Service basic info
                 service_name TEXT NOT NULL,
@@ -139,11 +139,11 @@ impl ActrRegistryStorage {
                 last_heartbeat_at INTEGER NOT NULL,
                 expires_at INTEGER NOT NULL,  -- TTL expiration time
 
-                PRIMARY KEY (actor_serial_number, actor_realm, service_name)
+                PRIMARY KEY (actr_serial_number, actr_realm, service_name)
             );
 
-            CREATE INDEX IF NOT EXISTS idx_expires_at ON actor_registry(expires_at);
-            CREATE INDEX IF NOT EXISTS idx_service_name ON actor_registry(service_name);
+            CREATE INDEX IF NOT EXISTS idx_expires_at ON actr_registry(expires_at);
+            CREATE INDEX IF NOT EXISTS idx_service_name ON actr_registry(service_name);
             "#,
         )
         .execute(&self.pool)
@@ -186,9 +186,9 @@ impl ActrRegistryStorage {
 
         sqlx::query(
             r#"
-            INSERT INTO actor_registry (
-                actor_serial_number, actor_realm, actor_publisher, actor_device_name,
-                actor_version,
+            INSERT INTO actr_registry (
+                actr_serial_number, actr_realm, actr_publisher, actr_device_name,
+                actr_version,
                 service_name, message_types, capabilities_json, status,
                 service_spec_blob, acl_blob,
                 service_availability_state, power_reserve, mailbox_backlog,
@@ -207,11 +207,11 @@ impl ActrRegistryStorage {
                 ?19, ?20,
                 ?21, ?22, ?23
             )
-            ON CONFLICT(actor_serial_number, actor_realm, service_name)
+            ON CONFLICT(actr_serial_number, actr_realm, service_name)
             DO UPDATE SET
-                actor_publisher = excluded.actor_publisher,
-                actor_device_name = excluded.actor_device_name,
-                actor_version = excluded.actor_version,
+                actr_publisher = excluded.actr_publisher,
+                actr_device_name = excluded.actr_device_name,
+                actr_version = excluded.actr_version,
                 message_types = excluded.message_types,
                 capabilities_json = excluded.capabilities_json,
                 status = excluded.status,
@@ -274,9 +274,9 @@ impl ActrRegistryStorage {
 
         let rows_affected = sqlx::query(
             r#"
-            UPDATE actor_registry
+            UPDATE actr_registry
             SET last_heartbeat_at = ?1, expires_at = ?2
-            WHERE actor_serial_number = ?3 AND actor_realm = ?4 AND service_name = ?5
+            WHERE actr_serial_number = ?3 AND actr_realm = ?4 AND service_name = ?5
             "#,
         )
         .bind(now as i64)
@@ -304,8 +304,8 @@ impl ActrRegistryStorage {
     pub async fn delete_service(&self, actr_id: &ActrId, service_name: &str) -> Result<()> {
         sqlx::query(
             r#"
-            DELETE FROM actor_registry
-            WHERE actor_serial_number = ?1 AND actor_realm = ?2 AND service_name = ?3
+            DELETE FROM actr_registry
+            WHERE actr_serial_number = ?1 AND actr_realm = ?2 AND service_name = ?3
             "#,
         )
         .bind(actr_id.serial_number as i64)
@@ -329,8 +329,8 @@ impl ActrRegistryStorage {
         let rows = sqlx::query(
             r#"
             SELECT
-                actor_serial_number, actor_realm, actor_publisher, actor_device_name,
-                actor_version,
+                actr_serial_number, actr_realm, actr_publisher, actr_device_name,
+                actr_version,
                 service_name, message_types, capabilities_json, status,
                 service_spec_blob, acl_blob,
                 service_availability_state, power_reserve, mailbox_backlog,
@@ -338,9 +338,9 @@ impl ActrRegistryStorage {
                 geo_region, geo_longitude, geo_latitude,
                 sticky_client_ids, ws_address,
                 last_heartbeat_at
-            FROM actor_registry
+            FROM actr_registry
             WHERE expires_at > ?1
-            ORDER BY service_name, actor_serial_number
+            ORDER BY service_name, actr_serial_number
             "#,
         )
         .bind(now as i64)
@@ -384,8 +384,8 @@ impl ActrRegistryStorage {
         let rows = sqlx::query(
             r#"
             SELECT
-                actor_serial_number, actor_realm, actor_publisher, actor_device_name,
-                actor_version,
+                actr_serial_number, actr_realm, actr_publisher, actr_device_name,
+                actr_version,
                 service_name, message_types, capabilities_json, status,
                 service_spec_blob, acl_blob,
                 service_availability_state, power_reserve, mailbox_backlog,
@@ -393,9 +393,9 @@ impl ActrRegistryStorage {
                 geo_region, geo_longitude, geo_latitude,
                 sticky_client_ids, ws_address,
                 last_heartbeat_at
-            FROM actor_registry
-            WHERE actor_serial_number = ?1
-              AND actor_realm = ?2
+            FROM actr_registry
+            WHERE actr_serial_number = ?1
+              AND actr_realm = ?2
               AND expires_at > ?3
             ORDER BY service_name
             "#,
@@ -434,7 +434,7 @@ impl ActrRegistryStorage {
 
     /// Delete every cached service of a Realm
     pub async fn delete_realm(&self, realm: &str) -> Result<u64> {
-        let result = sqlx::query("DELETE FROM actor_registry WHERE actor_realm = ?1")
+        let result = sqlx::query("DELETE FROM actr_registry WHERE actr_realm = ?1")
             .bind(realm)
             .execute(&self.pool)
             .await?;
@@ -447,7 +447,7 @@ impl ActrRegistryStorage {
 
         let result = sqlx::query(
             r#"
-            DELETE FROM actor_registry WHERE expires_at <= ?1
+            DELETE FROM actr_registry WHERE expires_at <= ?1
             "#,
         )
         .bind(now as i64)
@@ -465,13 +465,13 @@ impl ActrRegistryStorage {
     /// Convert a database row to ServiceInfo
     fn row_to_service_info(&self, row: sqlx::sqlite::SqliteRow) -> Result<ServiceInfo> {
         let actr_id = ActrId {
-            serial_number: row.get::<i64, _>("actor_serial_number") as u64,
-            realm: row.get("actor_realm"),
+            serial_number: row.get::<i64, _>("actr_serial_number") as u64,
+            realm: row.get("actr_realm"),
         };
         let actr_type = actr_protocol::ActrType {
-            publisher: row.get("actor_publisher"),
-            name: row.get("actor_device_name"),
-            version: row.get("actor_version"),
+            publisher: row.get("actr_publisher"),
+            name: row.get("actr_device_name"),
+            version: row.get("actr_version"),
         };
 
         // Basic fields
@@ -545,12 +545,12 @@ impl ActrRegistryStorage {
     pub async fn get_stats(&self) -> Result<CacheStats> {
         let now = current_timestamp();
 
-        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM actor_registry")
+        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM actr_registry")
             .fetch_one(&self.pool)
             .await?;
 
         let expired: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM actor_registry WHERE expires_at <= ?1")
+            sqlx::query_scalar("SELECT COUNT(*) FROM actr_registry WHERE expires_at <= ?1")
                 .bind(now as i64)
                 .fetch_one(&self.pool)
                 .await?;
@@ -726,18 +726,18 @@ mod tests {
             .unwrap();
 
         // Recreate the schema keyed by the retired numeric Realm id
-        sqlx::query("DROP TABLE actor_registry")
+        sqlx::query("DROP TABLE actr_registry")
             .execute(&storage.pool)
             .await
             .unwrap();
         sqlx::query(
             r#"
-            CREATE TABLE actor_registry (
-                actor_serial_number INTEGER NOT NULL,
-                actor_realm_id INTEGER NOT NULL,
-                actor_publisher TEXT NOT NULL,
-                actor_device_name TEXT NOT NULL,
-                actor_version TEXT NOT NULL,
+            CREATE TABLE actr_registry (
+                actr_serial_number INTEGER NOT NULL,
+                actr_realm_id INTEGER NOT NULL,
+                actr_publisher TEXT NOT NULL,
+                actr_device_name TEXT NOT NULL,
+                actr_version TEXT NOT NULL,
                 service_name TEXT NOT NULL,
                 message_types TEXT NOT NULL,
                 capabilities_json TEXT,
@@ -756,7 +756,7 @@ mod tests {
                 registered_at INTEGER NOT NULL,
                 last_heartbeat_at INTEGER NOT NULL,
                 expires_at INTEGER NOT NULL,
-                PRIMARY KEY (actor_serial_number, actor_realm_id, service_name)
+                PRIMARY KEY (actr_serial_number, actr_realm_id, service_name)
             );
             "#,
         )

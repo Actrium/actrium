@@ -269,14 +269,14 @@ echo "   realm        = $REALM"
 # Insert realm record (OR IGNORE to avoid duplicates)
 sqlite3 "$LORAN_DB" "INSERT OR IGNORE INTO realm (name, status, enabled, created_at) VALUES ('$REALM', 'active', 1, strftime('%s','now'));"
 
-# Parse ACL rules from actr.toml files and insert into actoracl table
+# Parse ACL rules from actr.toml files and insert into actr_acl table
 # Server allows: acme/echo-client-app@1.0.0
 # Client allows: acme/EchoService@1.0.0
 # Note: access=1 means allow
 sqlite3 "$LORAN_DB" <<EOF
-INSERT OR IGNORE INTO actoracl (realm, from_type, to_type, access)
+INSERT OR IGNORE INTO actr_acl (realm, from_type, to_type, access)
 VALUES ('$REALM', 'acme/EchoService@1.0.0', 'acme/echo-client-app@1.0.0', 1);
-INSERT OR IGNORE INTO actoracl (realm, from_type, to_type, access)
+INSERT OR IGNORE INTO actr_acl (realm, from_type, to_type, access)
 VALUES ('$REALM', 'acme/echo-client-app@1.0.0', 'acme/EchoService@1.0.0', 1);
 EOF
 

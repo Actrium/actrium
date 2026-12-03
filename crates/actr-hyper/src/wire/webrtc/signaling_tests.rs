@@ -1131,13 +1131,13 @@ fn test_initial_stats_are_zero() {
 #[test]
 fn test_signaling_url_log_redacts_credential_query_params() {
     let url = Url::parse(
-            "wss://example.com/signaling?actor_id=abc&key_id=7&claims=claims-value&signature=signature-value&token=token-value",
+            "wss://example.com/signaling?actr_id=abc&key_id=7&claims=claims-value&signature=signature-value&token=token-value",
         )
         .unwrap();
 
     let redacted = WebSocketSignalingClient::redact_signaling_url_for_log(&url);
 
-    assert!(redacted.contains("actor_id=abc"));
+    assert!(redacted.contains("actr_id=abc"));
     assert!(redacted.contains("key_id=7"));
     assert!(redacted.contains("claims=REDACTED"));
     assert!(redacted.contains("signature=REDACTED"));

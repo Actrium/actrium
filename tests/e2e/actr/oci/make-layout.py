@@ -63,7 +63,7 @@ def build(guest: pathlib.Path, dest: pathlib.Path, architecture: str) -> None:
 
     manifest = f"""format = "actr-package/2"
 
-[actor]
+[actr]
 publisher = "local"
 name = "OciEcho"
 version = "1.0.0"
@@ -82,7 +82,7 @@ args = ["/app/echo"]
 [host]
 profile = "actr.oci-host/1"
 api = "1.0.0"
-required-capabilities = ["actor.receive"]
+required-capabilities = ["actr.receive"]
 
 [signature]
 algorithm = "ed25519"

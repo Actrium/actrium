@@ -298,7 +298,7 @@ Any increase MUST still be bounded by the platform's cap and permission policy.
 
 **Given** the Actr type in the peer Service's credential differs from the type declared by the Service package pinned by the Realm Profile<br>
 **When** the Attach handshake runs<br>
-**Then** it fails with `SERVICE_ACTOR_TYPE_MISMATCH` before any Guest executes, and no substitute instance is created.
+**Then** it fails with `SERVICE_ACTR_TYPE_MISMATCH` before any Guest executes, and no substitute instance is created.
 
 ### AC-005: Same version, different package
 

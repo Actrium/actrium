@@ -86,7 +86,7 @@ impl ActrAcl {
         if let Some(rowid) = self.rowid {
             // Update existing record
             sqlx::query(
-                "UPDATE actoracl
+                "UPDATE actr_acl
                  SET realm = ?, source_realm = ?, from_type = ?, to_type = ?, access = ?,
                      owner_key_id = NULL
                  WHERE rowid = ?",
@@ -105,7 +105,7 @@ impl ActrAcl {
             // A policy coordinate has exactly one effective rule. Repeated
             // registration replaces it instead of creating row-order semantics.
             let new_rowid: i64 = sqlx::query_scalar(
-                "INSERT INTO actoracl (realm, source_realm, from_type, to_type, access)
+                "INSERT INTO actr_acl (realm, source_realm, from_type, to_type, access)
                  VALUES (?, ?, ?, ?, ?)
                  ON CONFLICT DO UPDATE SET access = excluded.access, owner_key_id = NULL
                  RETURNING rowid",
@@ -136,7 +136,7 @@ impl ActrAcl {
         let db = get_database();
         let pool = db.get_pool();
 
-        let result = sqlx::query("DELETE FROM actoracl WHERE rowid = ?")
+        let result = sqlx::query("DELETE FROM actr_acl WHERE rowid = ?")
             .bind(id)
             .execute(pool)
             .await?;
@@ -164,7 +164,7 @@ impl ActrAcl {
 
         let result = sqlx::query_as::<_, ActrAcl>(
             "SELECT rowid, realm, source_realm, from_type, to_type, access
-             FROM actoracl
+             FROM actr_acl
              WHERE rowid = ?",
         )
         .bind(id)
@@ -181,7 +181,7 @@ impl ActrAcl {
 
         let acls = sqlx::query_as::<_, ActrAcl>(
             "SELECT rowid, realm, source_realm, from_type, to_type, access
-             FROM actoracl
+             FROM actr_acl
              WHERE realm = ?",
         )
         .bind(realm)
@@ -203,7 +203,7 @@ impl ActrAcl {
 
         let result = sqlx::query_as::<_, ActrAcl>(
             "SELECT rowid, realm, source_realm, from_type, to_type, access
-             FROM actoracl
+             FROM actr_acl
              WHERE realm = ?
                AND (source_realm = ? OR source_realm IS NULL)
                AND from_type = ?
@@ -276,7 +276,7 @@ impl ActrAcl {
             ));
         }
 
-        sqlx::query("DELETE FROM actoracl WHERE realm = ? AND to_type = ?")
+        sqlx::query("DELETE FROM actr_acl WHERE realm = ? AND to_type = ?")
             .bind(realm)
             .bind(to_type)
             .execute(&mut **transaction)
@@ -284,7 +284,7 @@ impl ActrAcl {
 
         for rule in rules {
             sqlx::query(
-                "INSERT INTO actoracl
+                "INSERT INTO actr_acl
                     (realm, source_realm, from_type, to_type, access, owner_key_id)
                  VALUES (?, ?, ?, ?, ?, ?)
                  ON CONFLICT DO UPDATE SET access = excluded.access,
@@ -312,7 +312,7 @@ impl ActrAcl {
         program: &str,
     ) -> Result<(), RealmError> {
         let unapproved: Option<String> = sqlx::query_scalar(
-            "SELECT a.to_type FROM actoracl a
+            "SELECT a.to_type FROM actr_acl a
              WHERE a.realm = ?1 AND substr(a.to_type, 1, length(?2) + 1) = (?2 || '@')
                AND NOT EXISTS (
                    SELECT 1 FROM realm_client_key k
@@ -337,7 +337,7 @@ impl ActrAcl {
     /// Delete every policy rule owned by one target actr type.
     pub async fn delete_by_target(realm: &str, to_type: &str) -> Result<u64, RealmError> {
         let db = get_database();
-        let result = sqlx::query("DELETE FROM actoracl WHERE realm = ? AND to_type = ?")
+        let result = sqlx::query("DELETE FROM actr_acl WHERE realm = ? AND to_type = ?")
             .bind(realm)
             .bind(to_type)
             .execute(db.get_pool())
@@ -411,7 +411,7 @@ impl ActrAcl {
         actr: &ActrId,
         acl: &Acl,
     ) -> Result<(), RealmError> {
-        sqlx::query("INSERT INTO actor_instance_acl (realm, serial_number, acl) VALUES (?, ?, ?)")
+        sqlx::query("INSERT INTO actr_instance_acl (realm, serial_number, acl) VALUES (?, ?, ?)")
             .bind(&actr.realm)
             .bind(actr.serial_number as i64)
             .bind(acl.encode_to_vec())
@@ -432,7 +432,7 @@ impl ActrAcl {
             return Ok(false);
         }
         let instance_acl: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT acl FROM actor_instance_acl WHERE realm = ? AND serial_number = ?",
+            "SELECT acl FROM actr_instance_acl WHERE realm = ? AND serial_number = ?",
         )
         .bind(&target.realm)
         .bind(target.serial_number as i64)

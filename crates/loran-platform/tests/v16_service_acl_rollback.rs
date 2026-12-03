@@ -21,7 +21,7 @@ async fn upgraded_service_needs_owner_acl_before_it_becomes_a_rollback_target() 
     let dir = tempfile::tempdir()?;
     let old_db = Database::new(dir.path()).await?;
     let old_pool = old_db.get_pool();
-    sqlx::query("ALTER TABLE actoracl DROP COLUMN owner_key_id")
+    sqlx::query("ALTER TABLE actr_acl DROP COLUMN owner_key_id")
         .execute(old_pool)
         .await?;
     sqlx::query("PRAGMA user_version = 16")
@@ -86,7 +86,7 @@ async fn upgraded_service_needs_owner_acl_before_it_becomes_a_rollback_target() 
     .execute(old_pool)
     .await?;
     sqlx::query(
-        "INSERT INTO actoracl (realm, source_realm, from_type, to_type, access)
+        "INSERT INTO actr_acl (realm, source_realm, from_type, to_type, access)
          VALUES (?1, ?1, ?2, ?3, 1)",
     )
     .bind(REALM)

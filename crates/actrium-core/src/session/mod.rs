@@ -131,9 +131,7 @@ pub struct FrontServiceSession {
     pub lease_epoch: u64,
 
     // --- Identity bindings ---
-    #[serde(rename = "front_actor_id")]
     pub front_actr_id: String,
-    #[serde(rename = "service_actor_id")]
     pub service_actr_id: String,
     pub channel_id: String,
     pub channel_transcript_digest: Vec<u8>,
@@ -182,9 +180,7 @@ pub enum MemberRole {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttachRequest {
     pub attach_id: String,
-    #[serde(rename = "front_actor_id")]
     pub front_actr_id: String,
-    #[serde(rename = "service_actor_id")]
     pub service_actr_id: String,
     pub channel_id: String,
     pub channel_transcript_digest: Vec<u8>,
@@ -236,7 +232,6 @@ pub struct AttachResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServiceInfo {
-    #[serde(rename = "actor_id")]
     pub actr_id: String,
     pub program: String,
     pub package_digest: Vec<u8>,
@@ -245,7 +240,6 @@ pub struct ServiceInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrivacyState {
-    #[serde(rename = "actor_state_digest")]
     pub actr_state_digest: Vec<u8>,
     pub application_state_digest: Vec<u8>,
     pub assurance_digest: Vec<u8>,
@@ -284,7 +278,6 @@ pub struct DetachRequest {
 pub struct TakeoverRequest {
     pub session_id: String,
     pub lease_epoch: u64,
-    #[serde(rename = "requesting_front_actor_id")]
     pub requesting_front_actr_id: String,
     pub takeover_proof: Vec<u8>,
 }
@@ -303,7 +296,6 @@ pub struct TakeoverRequest {
 /// It can fire many times during one Service lifetime (one per Attach).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthorizeAttach {
-    #[serde(rename = "front_actor_id")]
     pub front_actr_id: String,
     pub member: String,
     pub client_key: String,
@@ -334,7 +326,6 @@ pub enum AttachErrorCode {
     ChannelTargetMismatch,
     ChannelTranscriptMismatch,
     ChannelExpired,
-    #[serde(rename = "ServiceActorTypeMismatch")]
     ServiceActrTypeMismatch,
     ProgramReleaseMismatch,
     PackageDigestMismatch,

@@ -54,7 +54,7 @@ async fn setup() -> (Arc<RealmProfiles>, TempDir) {
     let dir = TempDir::new().unwrap();
     let pool = platform::storage::db::get_database().get_pool();
     for statement in [
-        "DELETE FROM actoracl",
+        "DELETE FROM actr_acl",
         "DELETE FROM realm_issuer_key",
         "DELETE FROM realm_profile",
         "DELETE FROM realm_domain",

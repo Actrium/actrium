@@ -303,7 +303,7 @@ function EchoAtActrium() {
   var [isSending, setIsSending] = import_react2.useState(false);
   var [error, setError] = import_react2.useState("");
   var [history, setHistory] = import_react2.useState([]);
-  var { request: callActr } = useEventBridge("ACTOR_CALL", "ACTOR_CALL_RESULT", { timeoutMs: 35000 });
+  var { request: callActr } = useEventBridge("ACTR_CALL", "ACTR_CALL_RESULT", { timeoutMs: 35000 });
   var send = import_react2.useCallback(async function() {
     var trimmed = message.trim();
     if (!trimmed || isSending)
@@ -311,7 +311,7 @@ function EchoAtActrium() {
     setIsSending(true);
     setError("");
     try {
-      console.log("[EchoAtActrium] sending ACTOR_CALL", typeof callActr);
+      console.log("[EchoAtActrium] sending ACTR_CALL", typeof callActr);
       var result = await callActr({
         requestId: `echo-${Date.now()}`,
         routeKey: "echo.EchoService.Echo",
@@ -330,7 +330,7 @@ function EchoAtActrium() {
         ];
       });
     } catch (cause) {
-      console.error("[EchoAtActrium] ACTOR_CALL failed", cause);
+      console.error("[EchoAtActrium] ACTR_CALL failed", cause);
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setIsSending(false);

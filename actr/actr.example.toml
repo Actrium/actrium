@@ -27,7 +27,7 @@ endpoint = "http://localhost:8081/issuer"
 # `{data_dir}/storage` for `storage_root`.
 #
 # Actr storage uses a fixed hashed layout under `storage_root`:
-#   {storage_root}/actors/v1/<sha256-hex>/store.sqlite3
+#   {storage_root}/actrs/v1/<sha256-hex>/store.sqlite3
 # The actr identity never appears as a path component (CWE-22 / CWE-73),
 # so there is no configurable per-actr path template. Set `storage_root`
 # to relocate all actr storage (e.g. to an external disk).

@@ -201,7 +201,7 @@ Publisher 签名；Realm 客户端 proof 签署精确的 Protobuf body。相同�
 
 | 清单 | 身份与签名 key | 请求的 `target` |
 | --- | --- | --- |
-| `format = "actr-package/2"` | `actor.publisher/name/version`、`signature.key-id`、Ed25519 | **MUST** 省略；空字符串也拒绝 |
+| `format = "actr-package/2"` | `actr.publisher/name/version`、`signature.key-id`、Ed25519 | **MUST** 省略；空字符串也拒绝 |
 | 现有无版本二进制清单 | 顶层 `publisher/name/version/signing_key_id` | 必需、非空且与已签 `binary.target` 相等 |
 
 出现 format 声明或版本化的 `actr/workload/host/signature` 表后，只走版本化 parser。不支持的版本、

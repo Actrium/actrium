@@ -1,7 +1,7 @@
 //! Actr isolated storage implementation
 //!
 //! Each Actr has an independent SQLite database file, located at the fixed
-//! hashed layout under the secure storage root (`{root}/actors/v1/<hash>/`).
+//! hashed layout under the secure storage root (`{root}/actrs/v1/<hash>/`).
 //! All read/write operations are confined to this namespace; an Actr cannot access another Actr's data.
 
 use std::path::{Path, PathBuf};

@@ -46,7 +46,7 @@ fn build_signaling_request_with_identity_uses_url_query_params() {
     let params: std::collections::HashMap<String, String> =
         parsed.query_pairs().into_owned().collect();
     assert_eq!(params["existing"], "1", "existing params are preserved");
-    assert_eq!(params["actor_id"], actr_id.to_string_repr());
+    assert_eq!(params["actr_id"], actr_id.to_string_repr());
     assert_eq!(params["key_id"], "7");
     assert_eq!(params["claims"], "AQIDBA==");
     assert_eq!(params["signature"], "BQYHCA==");

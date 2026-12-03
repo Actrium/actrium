@@ -23,7 +23,6 @@ pub struct OciRuntimeConfig {
     #[serde(default)]
     pub https: Vec<OciHttpsGrant>,
     #[serde(default)]
-    #[serde(alias = "actors")]
     pub actrs: Vec<OciActrGrant>,
     #[serde(default)]
     pub streams: Vec<OciStreamGrant>,
@@ -65,7 +64,6 @@ pub struct OciHttpsGrant {
 pub struct OciActrGrant {
     pub alias: String,
     pub target: String,
-    #[serde(alias = "actor-type")]
     pub actr_type: String,
     pub package_sha256: String,
     pub contract_fingerprint: String,

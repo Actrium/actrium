@@ -248,7 +248,7 @@ pubkey_b64 = "{publisher_pubkey_b64}"
         "port": port,
         "publisher_pubkey_b64": publisher_pubkey_b64,
         "realm": "test@example.com",
-        "actor_id": actr_id.to_string_repr(),
+        "actr_id": actr_id.to_string_repr(),
         "actr_type": {
             "publisher": "test",
             "name": "ErrorFixture",

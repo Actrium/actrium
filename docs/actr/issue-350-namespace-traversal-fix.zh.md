@@ -21,7 +21,7 @@
 本文采用全新的哈希存储布局，其 layout version 为 v1，不再保留旧路径兼容：
 
 ```text
-{storage_root}/actors/v1/{namespace_hash}/store.sqlite3
+{storage_root}/actrs/v1/{namespace_hash}/store.sqlite3
 ```
 
 其中 `namespace_hash` 是对已验证 Actr 身份做域分隔、字段标记和长度前缀编码后计算
@@ -130,7 +130,7 @@ native-hosted WASM 尤其重要：WASM guest 的沙箱能力不应被 manifest �
 词法 containment 只能判断字符串：
 
 ```text
-/var/lib/actr/actors/v1/hash/store.sqlite3
+/var/lib/actr/actrs/v1/hash/store.sqlite3
 ```
 
 是否以 root 开头。如果其中某个已存在目录是：
@@ -151,7 +151,7 @@ symlink 防护必须分层处理。
 Native Hyper 的唯一布局：
 
 ```text
-{storage_root}/actors/v1/{64-char-lowercase-sha256}/store.sqlite3
+{storage_root}/actrs/v1/{64-char-lowercase-sha256}/store.sqlite3
 ```
 
 示例：
@@ -168,7 +168,7 @@ Native Hyper 的唯一布局：
 
 路径中只有：
 
-- 由框架写死的 `actors/v1/store.sqlite3`；
+- 由框架写死的 `actrs/v1/store.sqlite3`；
 - 由框架生成的 64 位小写十六进制 hash。
 
 manifest、环境变量、hostname 和用户模板都不能再贡献文件系统路径分量。
@@ -185,7 +185,7 @@ actr-storage:v1:4f5a7b3d...e921
 Platform provider 决定如何映射：
 
 ```text
-Native filesystem  → provider_root/actors/v1/<hash>/store.sqlite3
+Native filesystem  → provider_root/actrs/v1/<hash>/store.sqlite3
 Apple Keychain     → service/account namespace
 Android storage    → encrypted-store namespace
 Web                → IndexedDB/localStorage prefix
@@ -753,7 +753,7 @@ let store = ActrStore::open_under(&inner.secure_storage_root, &namespace).await?
 1. 用 `symlink_metadata` 检查配置 root 本身；
 2. 创建 root，并在 Unix 设置为进程私有权限（目标 `0700`）；
 3. canonicalize root，保存在对象内部；
-4. 只按固定的 `actors/v1/<hex>` 逐级创建目录；
+4. 只按固定的 `actrs/v1/<hex>` 逐级创建目录；
 5. 每一级创建前后检查不是 symlink；Windows 同时拒绝 reparse point；
 6. canonicalize 数据库父目录，按路径分量确认仍位于 canonical root 下；
 7. 数据库文件若已存在，用 `symlink_metadata` 再次拒绝 symlink/reparse point；
@@ -862,7 +862,7 @@ Pack 层复用现有 `PackError::InvalidPackage`，不为本修复扩大公开�
 
 ### 5.3 存储布局与 containment
 
-- 默认 root 生成固定的 `actors/v1/<hash>/store.sqlite3`；
+- 默认 root 生成固定的 `actrs/v1/<hash>/store.sqlite3`；
 - 自定义外置 `storage_root=/mnt/ssd/actr` 正常工作；
 - 配置仍含 `storage_path_template` 时返回明确迁移错误，不能静默忽略；
 - TOML 中的相对 `storage_root` 按 `actr.toml` 所在目录解析，builder 中的相对值按
@@ -909,7 +909,7 @@ Windows 增加 symlink/junction/reparse-point 对应测试；无权限创建 sym
 | 方面 | 影响 |
 |---|---|
 | 旧 ActrStore | 不读取、不迁移；升级后使用全新 hashed-v1 路径 |
-| 默认存储路径 | 改为 `{storage_root}/actors/v1/<hash>/store.sqlite3` |
+| 默认存储路径 | 改为 `{storage_root}/actrs/v1/<hash>/store.sqlite3` |
 | 旧 `storage_path_template` 配置 | 启动时显式报错；外置存储必须改配 `storage_root` |
 | `HyperConfig` struct literal | 新增/移除公开字段可能导致外部 Rust 代码重新编译失败 |
 | package 身份规则 | publisher/name 必须满足 `Name`；version 必须满足新的 1–64 字节 ASCII allowlist；不合规的已有 `.actr` 包会被拒绝 |
@@ -1041,7 +1041,7 @@ Hyper 的保证从 provider 返回边界开始。内置 `RegistryTrust` 则通�
 - [ ] 更新示例配置和用户文档，确认生产代码无 `NamespaceResolver` 残留
 - [ ] Hyper 初始化创建、检查并 canonicalize storage root
 - [ ] canonical root 只保存于 `HyperInner`
-- [ ] `SecureStorageRoot::path_for()` 唯一实现 `actors/v1/<hash>/store.sqlite3`
+- [ ] `SecureStorageRoot::path_for()` 唯一实现 `actrs/v1/<hash>/store.sqlite3`
 - [ ] `resolve_storage_path()` 与 bootstrap 共用相同推导函数
 - [ ] 保持 ActrStore open 在 Issuer register 之前
 - [ ] 复用 `HyperError::InvalidManifest`

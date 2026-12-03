@@ -515,7 +515,7 @@ mod tests {
             assert_eq!(uri.to_string(), input, "{name}");
             assert_eq!(uri.serial(), Some(serial), "{name}");
             let actr_id = uri.actr_id().unwrap();
-            assert_eq!(actr_id, case["actor_id"].as_str().unwrap(), "{name}");
+            assert_eq!(actr_id, case["actr_id"].as_str().unwrap(), "{name}");
             assert_eq!(parse_actr_id(&actr_id).unwrap().1, expected, "{name}");
             let actr = crate::ActrId::from_uri(&uri)
                 .unwrap_or_else(|| panic!("{name}: valid Actr URI rejected"));
@@ -533,7 +533,7 @@ mod tests {
             );
             assert_eq!(error.code(), case["code"].as_str().unwrap(), "{name}");
 
-            let actr_id = case["actor_id"].as_str().unwrap();
+            let actr_id = case["actr_id"].as_str().unwrap();
             assert!(
                 matches!(
                     parse_actr_id(actr_id),

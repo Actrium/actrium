@@ -197,7 +197,7 @@ Front:
 Service:
   workspace.read-write
   net:https://api.example.com
-  actor.call:example.com:indexer@1
+  actr.call:example.com:indexer@1
 ```
 
 用户能看见哪个能力在本机前台执行，哪个在 Service 宿主执行。

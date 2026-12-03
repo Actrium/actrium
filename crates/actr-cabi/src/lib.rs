@@ -490,21 +490,6 @@ pub unsafe extern "C" fn actr_node_with_actr_type(
     })
 }
 
-/// Compatibility entry point for older C ABI bindings.
-///
-/// # Safety
-/// The arguments must satisfy the contract of [`actr_node_with_actr_type`].
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn actr_node_with_actor_type(
-    init_handle: *mut c_void,
-    actr_type_ptr: *const c_char,
-    actr_type_len: usize,
-) -> *mut c_void {
-    // SAFETY: the compatibility symbol has the same argument contract.
-    unsafe { actr_node_with_actr_type(init_handle, actr_type_ptr, actr_type_len) }
-}
-
 // ── workload: create ────────────────────────────────────────────────────────
 
 /// Look up a registered workload by name. Returns an opaque `WorkloadHandle`

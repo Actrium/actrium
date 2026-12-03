@@ -167,7 +167,7 @@ mod tests {
         let expected = dir
             .path()
             .join("storage")
-            .join("actors")
+            .join("actrs")
             .join("v1")
             .join(hex::encode([0xAB; 32]))
             .join("store.sqlite3");

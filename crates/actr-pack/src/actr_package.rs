@@ -34,7 +34,6 @@ const MAX_SIGNATURE_BYTES: usize = 64;
 #[serde(deny_unknown_fields)]
 pub struct ActrPackageManifest {
     pub format: String,
-    #[serde(rename = "actor")]
     pub actr: ActrDescriptor,
     pub workload: WorkloadDescriptor,
     pub host: HostRequirements,
@@ -98,7 +97,6 @@ pub struct HostRequirements {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActrDependency {
-    #[serde(rename = "actor")]
     pub actr: String,
     pub version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -171,14 +169,14 @@ fn reject_legacy_manifest(source: &str) -> Result<(), PackError> {
         return Ok(());
     };
     let legacy_key = value
-        .get("actor")
+        .get("actr")
         .and_then(toml::Value::as_table)
         .is_some_and(|actr| actr.contains_key(LEGACY_PUBLISHER_KEY));
     let legacy_format =
         value.get("format").and_then(toml::Value::as_str) == Some(ACTR_PACKAGE_FORMAT_V1);
     if legacy_key || legacy_format {
         return Err(PackError::InvalidPackage(format!(
-            "{ACTR_PACKAGE_FORMAT_V1} manifests are no longer supported: set `format = \"{ACTR_PACKAGE_FORMAT_V2}\"` and rename `actor.{LEGACY_PUBLISHER_KEY}` to `actor.publisher`"
+            "{ACTR_PACKAGE_FORMAT_V1} manifests are no longer supported: set `format = \"{ACTR_PACKAGE_FORMAT_V2}\"` and replace the old identity section with `[actr]` and use `actr.publisher`"
         )));
     }
     Ok(())
@@ -336,9 +334,9 @@ impl ActrPackageManifest {
             )));
         }
         for (field, value) in [
-            ("actor.publisher", self.actr.publisher.as_str()),
-            ("actor.name", self.actr.name.as_str()),
-            ("actor.version", self.actr.version.as_str()),
+            ("actr.publisher", self.actr.publisher.as_str()),
+            ("actr.name", self.actr.name.as_str()),
+            ("actr.version", self.actr.version.as_str()),
             ("workload.profile", self.workload.profile.as_str()),
             ("workload.entry", self.workload.entry.as_str()),
             ("host.profile", self.host.profile.as_str()),
@@ -837,7 +835,7 @@ mod tests {
             host: HostRequirements {
                 profile: "actr.host/1".to_string(),
                 api: "^1.0.0".to_string(),
-                required_capabilities: vec!["actor.call".to_string(), "ui.render".to_string()],
+                required_capabilities: vec!["actr.call".to_string(), "ui.render".to_string()],
                 optional_capabilities: Vec::new(),
             },
             dependencies: BTreeMap::new(),
@@ -1128,8 +1126,8 @@ service Echo {{ rpc Echo(shared.Request) returns (shared.Request); }}
         let error = ActrPackageManifest::from_toml(&source)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("actor.manufacturer"), "{error}");
-        assert!(error.contains("actor.publisher"), "{error}");
+        assert!(error.contains("[actr]"), "{error}");
+        assert!(error.contains("actr.publisher"), "{error}");
     }
 
     #[test]

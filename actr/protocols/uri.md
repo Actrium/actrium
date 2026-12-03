@@ -108,7 +108,7 @@ When an Actr Host opens `actr://<domain>/<realm_id>[…]` (an instance), it:
 Opening `actr://<domain>/<serial>.<realm_id>[…]` (one Actr) follows the same
 procedure, except that step 5 connects to that ActrId directly instead of
 looking up by type; its Actr type must equal the Service package's, otherwise the
-open fails with `SERVICE_ACTOR_TYPE_MISMATCH`. Such a link stops working once
+open fails with `SERVICE_ACTR_TYPE_MISMATCH`. Such a link stops working once
 the Actr is replaced (for example by a program upgrade); links to the
 instance are not affected.
 

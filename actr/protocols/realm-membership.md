@@ -294,7 +294,7 @@ The same registration material is retained for `/issuer/reissue`.
 
 | Manifest | Identity and signing key | Request `target` |
 | --- | --- | --- |
-| `format = "actr-package/2"` | `actor.publisher/name/version`, `signature.key-id`, Ed25519 | **MUST** be absent; an empty string is also rejected |
+| `format = "actr-package/2"` | `actr.publisher/name/version`, `signature.key-id`, Ed25519 | **MUST** be absent; an empty string is also rejected |
 | Existing unversioned binary manifest | Top-level `publisher/name/version/signing_key_id` | Required, nonempty, and equal to signed `binary.target` |
 
 A format declaration or versioned `actr/workload/host/signature` table selects

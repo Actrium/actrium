@@ -159,7 +159,7 @@ impl ControlAttemptStore {
 
         sqlx::query(
             "INSERT OR IGNORE INTO issuer_control_attempt (
-                operation, attempt_id, actor_id, request_hash, state,
+                operation, attempt_id, actr_id, request_hash, state,
                 lease_id, lease_expires_at, tombstone_expires_at,
                 created_at, updated_at
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
@@ -189,7 +189,7 @@ impl ControlAttemptStore {
                 Option<Vec<u8>>,
             ),
         >(
-            "SELECT actor_id, request_hash, state, lease_id, lease_expires_at,
+            "SELECT actr_id, request_hash, state, lease_id, lease_expires_at,
                     response_status, response_ciphertext
              FROM issuer_control_attempt
              WHERE operation = ?1 AND attempt_id = ?2",
@@ -379,7 +379,7 @@ impl ControlAttemptStore {
         let presented_exists: i64 = sqlx::query_scalar(
             "SELECT EXISTS(
                 SELECT 1 FROM issuer_renewal_token
-                WHERE actor_id = ?1 AND token_hash = ?2 AND expires_at > ?3
+                WHERE actr_id = ?1 AND token_hash = ?2 AND expires_at > ?3
              )",
         )
         .bind(&actr_id_repr)
@@ -414,7 +414,7 @@ impl ControlAttemptStore {
             // retry, and the retry gets the successor instead.
             let consumed: i64 = sqlx::query_scalar(
                 "SELECT EXISTS(
-                    SELECT 1 FROM issuer_renewal_token WHERE actor_id = ?1 AND token_hash = ?2
+                    SELECT 1 FROM issuer_renewal_token WHERE actr_id = ?1 AND token_hash = ?2
                  )",
             )
             .bind(&actr_id_repr)
@@ -428,7 +428,7 @@ impl ControlAttemptStore {
         } else {
             sqlx::query(
                 "INSERT OR IGNORE INTO issuer_renewal_token
-                    (actor_id, token_hash, expires_at, created_at)
+                    (actr_id, token_hash, expires_at, created_at)
                  VALUES (?1, ?2, ?3, ?4)",
             )
             .bind(&actr_id_repr)
@@ -441,7 +441,7 @@ impl ControlAttemptStore {
 
             sqlx::query(
                 "DELETE FROM issuer_renewal_token
-                 WHERE actor_id = ?1 AND expires_at <= ?2",
+                 WHERE actr_id = ?1 AND expires_at <= ?2",
             )
             .bind(&actr_id_repr)
             .bind(now)
@@ -453,10 +453,10 @@ impl ControlAttemptStore {
 
             sqlx::query(
                 "DELETE FROM issuer_renewal_token
-                 WHERE actor_id = ?1
+                 WHERE actr_id = ?1
                    AND id NOT IN (
                        SELECT id FROM issuer_renewal_token
-                       WHERE actor_id = ?1
+                       WHERE actr_id = ?1
                        ORDER BY expires_at DESC, created_at DESC
                        LIMIT 2
                    )",
@@ -517,7 +517,7 @@ impl ControlAttemptStore {
 
         let binding_expires_at: Option<i64> = sqlx::query_scalar(
             "SELECT expires_at FROM issuer_renewal_token
-             WHERE actor_id = ?1 AND token_hash = ?2 AND expires_at + ?3 > ?4
+             WHERE actr_id = ?1 AND token_hash = ?2 AND expires_at + ?3 > ?4
              LIMIT 1",
         )
         .bind(&actr_id_repr)
@@ -535,10 +535,10 @@ impl ControlAttemptStore {
         // preparation. A schema-10 NULL binding is populated only by this first
         // explicitly authenticated reissue.
         let rebound = sqlx::query(
-            "UPDATE issued_actor_identity
-             SET client_key_id = ?1, actor_public_key = ?2
+            "UPDATE issued_actr_identity
+             SET client_key_id = ?1, actr_public_key = ?2
              WHERE realm = ?3 AND serial_number = ?4 AND member_id = ?5
-               AND (actor_public_key = ?6 OR (actor_public_key IS NULL AND ?6 IS NULL))",
+               AND (actr_public_key = ?6 OR (actr_public_key IS NULL AND ?6 IS NULL))",
         )
         .bind(&prepared.signer.key_id)
         .bind(&prepared.actr_public_key)
@@ -566,7 +566,7 @@ impl ControlAttemptStore {
                     actr_protocol::RegisterAuthMode::Package
                 };
             sqlx::query(
-                "UPDATE issued_actor_identity SET target = ?1, auth_mode = ?2
+                "UPDATE issued_actr_identity SET target = ?1, auth_mode = ?2
                  WHERE realm = ?3 AND serial_number = ?4",
             )
             .bind(prepared.target.as_deref())
@@ -582,7 +582,7 @@ impl ControlAttemptStore {
         // presented the same proof and committed first owns it.
         let inserted = sqlx::query(
             "INSERT OR IGNORE INTO issuer_renewal_token
-                (actor_id, token_hash, expires_at, created_at)
+                (actr_id, token_hash, expires_at, created_at)
              VALUES (?1, ?2, ?3, ?4)",
         )
         .bind(&actr_id_repr)
@@ -642,7 +642,7 @@ impl ControlAttemptStore {
         let owns_lease: i64 = sqlx::query_scalar(
             "SELECT EXISTS(
                 SELECT 1 FROM issuer_control_attempt
-                WHERE operation = ?1 AND attempt_id = ?2 AND actor_id = ?3
+                WHERE operation = ?1 AND attempt_id = ?2 AND actr_id = ?3
                   AND request_hash = ?4 AND state = ?5 AND lease_id = ?6
              )",
         )
@@ -677,7 +677,7 @@ impl ControlAttemptStore {
              SET state = ?1, response_status = ?2, response_ciphertext = ?3,
                  response_expires_at = ?4, tombstone_expires_at = ?5,
                  lease_id = NULL, lease_expires_at = NULL, updated_at = ?6
-             WHERE operation = ?7 AND attempt_id = ?8 AND actor_id = ?9
+             WHERE operation = ?7 AND attempt_id = ?8 AND actr_id = ?9
                AND request_hash = ?10 AND state = ?11 AND lease_id = ?12",
         )
         .bind(STATE_COMPLETED)
@@ -948,8 +948,8 @@ pub(crate) mod tests {
             serial_number: 12,
         };
         sqlx::query(
-            "INSERT INTO issued_actor_identity
-                (realm, serial_number, actor_type, member_id, client_key_id, issued_at)
+            "INSERT INTO issued_actr_identity
+                (realm, serial_number, actr_type, member_id, client_key_id, issued_at)
              VALUES (?, 12, 'acme/worker@1.0.0', ?, ?, 1)",
         )
         .bind(realm)
@@ -1043,8 +1043,8 @@ pub(crate) mod tests {
                 .unwrap();
             let actr_type = format!("{publisher}/worker@1.0.0");
             sqlx::query(
-                "INSERT INTO issued_actor_identity
-                    (realm, serial_number, actor_type, target, auth_mode, issued_at,
+                "INSERT INTO issued_actr_identity
+                    (realm, serial_number, actr_type, target, auth_mode, issued_at,
                      member_id, client_key_id)
                  VALUES (?, 11, ?, 'wasm32-wasip1', ?, 1, ?, ?)",
             )
@@ -1175,8 +1175,8 @@ pub(crate) mod tests {
         };
         let pool = platform::storage::db::get_database().get_pool();
         sqlx::query(
-            "INSERT INTO issued_actor_identity
-                (realm, serial_number, actor_type, member_id, client_key_id, issued_at)
+            "INSERT INTO issued_actr_identity
+                (realm, serial_number, actr_type, member_id, client_key_id, issued_at)
              VALUES (?, 13, 'acme/worker@1.0.0', ?, ?, 1)",
         )
         .bind(realm)
@@ -1213,7 +1213,7 @@ pub(crate) mod tests {
         .await
         .unwrap();
         sqlx::query(
-            "UPDATE issued_actor_identity SET client_key_id = 'bbbbbbbbbbbbbbbb'
+            "UPDATE issued_actr_identity SET client_key_id = 'bbbbbbbbbbbbbbbb'
              WHERE realm = ? AND serial_number = 13",
         )
         .bind(realm)

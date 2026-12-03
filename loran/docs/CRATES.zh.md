@@ -64,7 +64,7 @@ loran-server
 ### `loran-signaling`
 
 - upgrade 身份、Actr credential 中的 Actr 和 envelope source 必须一致；
-- Actr Registry 按 Realm 分区（SQLite 表 `actor_registry`，启动时由旧表 `service_registry` 原地改名）；
+- Actr Registry 按 Realm 分区（SQLite 表 `actr_registry`，启动时由旧表 `service_registry` 原地改名）；
 - 原生客户端用 headers，浏览器用限定 WebSocket subprotocol transport；
 - 连接 ACL 默认拒绝；
 - 帧大小、连接数、消息速率和内存状态有界。

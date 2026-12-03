@@ -4105,7 +4105,7 @@ mod tests {
 
     const FFI_TEST_MANIFEST: &str = r##"
                 format = "actr-package/2"
-                [actor]
+                [actr]
                 publisher = "demo"
                 name = "app"
                 version = "1.0.0"
@@ -5830,7 +5830,7 @@ mod tests {
         let plan = create_actr_integrity_plan(
             r##"
                 format = "actr-package/2"
-                [actor]
+                [actr]
                 publisher = "demo"
                 name = "app"
                 version = "1.0.0"
@@ -5872,7 +5872,7 @@ mod tests {
         let error = create_actr_integrity_plan(
             r##"
                 format = "actr-package/2"
-                [actor]
+                [actr]
                 publisher = "demo"
                 name = "app"
                 version = "1.0.0"

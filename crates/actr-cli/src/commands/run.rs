@@ -943,7 +943,6 @@ impl RunCommand {
         let app = Router::new()
             .route("/actr-runtime-config.json", get(serve_runtime_config))
             .route("/actr.sw.js", get(serve_actr_sw_js))
-            .route("/actor.sw.js", get(serve_actr_sw_js))
             .route("/packages/actr_sw_host_bg.wasm", get(serve_runtime_wasm))
             .route("/packages/actr_sw_host.js", get(serve_runtime_js))
             .route("/packages/{filename}", get(serve_actr_package))

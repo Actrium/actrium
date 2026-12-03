@@ -15,12 +15,12 @@ import actrium.Local.TextMessage
 import actrium.Local.TextMessageResponse
 import actrium.Local.VoiceChunkMessage
 import actrium.Local.VoiceChunkMessageResponse
-import io.actor_rtc.actr.ActrException
-import io.actor_rtc.actr.ActrId
-import io.actor_rtc.actr.ContextBridge
-import io.actor_rtc.actr.DataStream
-import io.actor_rtc.actr.MetadataEntry
-import io.actor_rtc.actr.PayloadType
+import io.actrium.actr.ActrException
+import io.actrium.actr.ActrId
+import io.actrium.actr.ContextBridge
+import io.actrium.actr.DataChunk
+import io.actrium.actr.MetadataEntry
+import io.actrium.actr.PayloadType
 import io.actrium.app.datastream.generated.UnifiedHandler
 import io.actrium.app.rust.ActriumCore
 
@@ -217,7 +217,7 @@ class MyUnifiedHandler : UnifiedHandler {
             val seq = request.chunkId.toULongOrNull() ?: 0UL
             val metadataEntries = request.metadataMap.map { MetadataEntry(it.key, it.value) }
 
-            val chunk = DataStream(
+            val chunk = DataChunk(
                 streamId = request.streamId,
                 sequence = seq,
                 payload = request.chunkData.toByteArray(),
@@ -225,7 +225,7 @@ class MyUnifiedHandler : UnifiedHandler {
                 timestampMs = System.currentTimeMillis()
             )
 
-            ctx.sendDataStream(target, chunk, PayloadType.STREAM_RELIABLE)
+            ctx.sendDataChunk(target, chunk, PayloadType.STREAM_RELIABLE)
 
             VoiceChunkMessageResponse.newBuilder().apply {
                 streamId = request.streamId

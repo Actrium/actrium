@@ -53,7 +53,7 @@ The repository includes a complete set of design and development documents. A pr
 
 1.  **[Ecosystem Overview](./docs/0-Ecosystem-Overview.zh.md)** (recommended first)
 2.  **[Concepts and Architecture](./docs/1-Concepts-and-Architecture.zh.md)**
-3.  **[ActorSystem and Actor](./docs/1.1-ActorSystem-and-Actor.zh.md)**
+3.  **[Actrium and Actr Glossary](../../docs/GLOSSARY.zh.md)**
 4.  **[Interacting with the Outside World](./docs/1.3-Interacting-with-the-Outside-World.zh.md)**
 5.  **[Inter-Actr Communication Patterns](./docs/1.4-Inter-Actr-Communication-Patterns.zh.md)**
 6.  **[Framework Internal Protocols](./docs/1.2-Framework-Internal-Protocols-zh.md)**

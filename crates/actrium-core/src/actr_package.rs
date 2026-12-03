@@ -176,7 +176,7 @@ mod tests {
     const MANIFEST: &str = r##"
 format = "actr-package/2"
 
-[actor]
+[actr]
 publisher = "actrium"
 name = "echo-ui"
 version = "0.1.0"

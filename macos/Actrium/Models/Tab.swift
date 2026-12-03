@@ -104,7 +104,7 @@ struct Tab: Identifiable {
         components.path = String(components.path.dropLast("/call".count)) + "/events"
         return components.url?.absoluteString
     }
-    /// Host-designated permission to use the legacy ACTOR_CALL bridge.
+    /// Host-designated permission to use the legacy ACTR_CALL bridge.
     var legacyActrBridge: Bool = false
     var htmlContent: String?
 

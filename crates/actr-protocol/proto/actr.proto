@@ -63,13 +63,13 @@ message ServiceLocation {
 // Actr identity claims, encoded as plaintext protobuf and signed by Issuer with Ed25519.
 message IdentityClaims {
   required string   realm      = 1; // Realm name
-  required string   actr_id   = 2 [json_name = "actorId"]; // <serial_hex>.<realm_id>@<domain>
+  required string   actr_id   = 2; // <serial_hex>.<realm_id>@<domain>
   required uint64   expires_at = 3;
   required uint32   protocol_version = 4;
   required string   issuer     = 5; // Realm name; equal to realm
   required string   provider   = 6;
   required string   audience   = 7;
-  required ActrType actr_type = 8 [json_name = "actorType"]; // Actr type declared and verified at registration
+  required ActrType actr_type = 8; // Actr type declared and verified at registration
   required string   member     = 9;  // Realm member id
   required string   client_key = 10; // Realm client key id the credential was requested with
   required MemberRole role     = 11; // Member role when the credential was signed
@@ -78,7 +78,7 @@ message IdentityClaims {
   optional bool     development = 12;
   // Long-term Actr Ed25519 verifying key (32 bytes), independent of the
   // Publisher signing key and the Realm client key used to authorize requests.
-  optional bytes    actr_public_key = 13 [json_name = "actorPublicKey"];
+  optional bytes    actr_public_key = 13;
 }
 
 // Realm member role (`actr/protocols/realm-membership.md`).
@@ -205,7 +205,7 @@ message RegisterRequest {
   optional string ws_address = 6;
 
   // Original manifest.toml bytes from the .actr package, without reserialization.
-  // Supports actr-package/2 ([actor], [workload], [host], [signature]) and
+  // Supports actr-package/2 ([actr], [workload], [host], [signature]) and
   // the existing unversioned binary manifest. Explicit versions never fall back.
   optional bytes manifest_raw = 10;
   // Ed25519 signature over the manifest contents produced by the Publisher, 64 bytes.
@@ -237,12 +237,12 @@ message RegisterRequest {
 
   // Long-term Actr Ed25519 verifying key (32 bytes). This is distinct from
   // signing_public_key, which authenticates the package Publisher manifest.
-  optional bytes actr_public_key = 19 [json_name = "actorPublicKey"];
+  optional bytes actr_public_key = 19;
   // Ed25519 signature (64 bytes) over actr_key_proof_message(request,
   // REGISTER for /register, REISSUE for /reissue). The signed message binds the
   // operation, Realm, Actr type, Actr public key, and SHA-256 of the canonical
   // protobuf encoding of this request with actr_key_proof cleared.
-  optional bytes actr_key_proof = 20 [json_name = "actorKeyProof"];
+  optional bytes actr_key_proof = 20;
 }
 
 message RegisterResponse {
@@ -472,7 +472,7 @@ message UnsubscribeActrUpResponse {
 
 // Event: a matching actr instance changed presence.
 message ActrUpEvent {
-  required ActrId actr_id = 1 [json_name = "actorId"];
+  required ActrId actr_id = 1;
 }
 
 // =========================================================================

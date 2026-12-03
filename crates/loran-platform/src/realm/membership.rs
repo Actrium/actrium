@@ -357,7 +357,7 @@ pub async fn revoke_keys_in(
         .execute(&mut **tx)
         .await?;
         let serials: Vec<i64> = sqlx::query_scalar(
-            "SELECT serial_number FROM issued_actor_identity
+            "SELECT serial_number FROM issued_actr_identity
              WHERE realm = ? AND client_key_id = ?",
         )
         .bind(realm)
@@ -1354,7 +1354,7 @@ pub async fn actr_binding_on(
     actr: &ActrId,
 ) -> Result<Option<ActrBinding>, sqlx::Error> {
     let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT member_id, client_key_id FROM issued_actor_identity
+        "SELECT member_id, client_key_id FROM issued_actr_identity
          WHERE realm = ? AND serial_number = ?",
     )
     .bind(&actr.realm)
@@ -1374,9 +1374,9 @@ pub async fn actr_disabled_on(
     actr: &ActrId,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM revoked_actor WHERE realm = ?1 AND serial_number = ?2)
+        "SELECT EXISTS(SELECT 1 FROM revoked_actr WHERE realm = ?1 AND serial_number = ?2)
              OR EXISTS(
-                SELECT 1 FROM issued_actor_identity i
+                SELECT 1 FROM issued_actr_identity i
                 JOIN realm_client_key k ON k.realm = i.realm AND k.key_id = i.client_key_id
                 WHERE i.realm = ?1 AND i.serial_number = ?2 AND k.revoked_at IS NOT NULL)",
     )
@@ -1409,7 +1409,7 @@ pub async fn credential_refused(actr: &ActrId, client_key: &str) -> Result<bool,
 /// Current TURN bindings of active members and unrevoked client keys.
 pub async fn turn_actr_bindings() -> Result<Vec<(ActrId, String)>, sqlx::Error> {
     let rows: Vec<(String, i64, String)> = sqlx::query_as(
-        "SELECT i.realm, i.serial_number, i.client_key_id FROM issued_actor_identity i
+        "SELECT i.realm, i.serial_number, i.client_key_id FROM issued_actr_identity i
          JOIN realm_client_key k ON k.realm = i.realm AND k.key_id = i.client_key_id
          JOIN realm_member m ON m.realm = k.realm AND m.member_id = k.member_id
          WHERE k.revoked_at IS NULL AND m.status = 'active'",
@@ -1433,9 +1433,9 @@ pub async fn turn_actr_bindings() -> Result<Vec<(ActrId, String)>, sqlx::Error> 
 /// Every disabled Actr.
 pub async fn disabled_actrs() -> Result<Vec<ActrId>, sqlx::Error> {
     let rows: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT realm, serial_number FROM revoked_actor
+        "SELECT realm, serial_number FROM revoked_actr
          UNION
-         SELECT i.realm, i.serial_number FROM issued_actor_identity i
+         SELECT i.realm, i.serial_number FROM issued_actr_identity i
          JOIN realm_client_key k ON k.realm = i.realm AND k.key_id = i.client_key_id
          WHERE k.revoked_at IS NOT NULL",
     )

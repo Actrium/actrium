@@ -12,7 +12,7 @@ use prost::bytes::Bytes;
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
-const ACTR_KEY_PROOF_DOMAIN: &[u8] = b"actr.actor-key-proof.v1\0";
+const ACTR_KEY_PROOF_DOMAIN: &[u8] = b"actr.key-proof.v1\0";
 
 /// Operation whose credential request is authorized by an Actr-key proof.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

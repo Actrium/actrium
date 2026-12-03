@@ -11,7 +11,6 @@ struct ProofVectors {
 struct ProofVector {
     name: String,
     session_id: String,
-    #[serde(rename = "service_actor_id")]
     service_actr_id: String,
     channel_id: String,
     route_key: String,

@@ -111,7 +111,7 @@ See [12 §10](12-reference-spec.md) for the full list. Those related to links:
 | `PACKAGE_DIGEST_MISMATCH` | A downloaded archive differs from the digest pinned for its package role |
 | `PACKAGE_SIGNATURE_INVALID` | Package signature verification failed |
 | `SERVICE_NOT_FOUND` | The Realm has zero or multiple Actrs whose type matches the pinned Service package |
-| `SERVICE_ACTOR_TYPE_MISMATCH` | The linked Actr's type differs from the type in the pinned Service package |
+| `SERVICE_ACTR_TYPE_MISMATCH` | The linked Actr's type differs from the type in the pinned Service package |
 
 Error codes are for logs, tests, and developer tools; user-facing copy must explain what the user
 can do.

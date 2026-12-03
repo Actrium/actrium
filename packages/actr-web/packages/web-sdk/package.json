@@ -10,8 +10,7 @@
       "import": "./dist/index.js",
       "types": "./dist/index.d.ts"
     },
-    "./actr.sw.js": "./dist/actr.sw.js",
-    "./actor.sw.js": "./dist/actr.sw.js"
+    "./actr.sw.js": "./dist/actr.sw.js"
   },
   "files": [
     "dist/"

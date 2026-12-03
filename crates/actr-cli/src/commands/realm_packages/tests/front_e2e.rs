@@ -50,7 +50,6 @@ struct Request {
     issuer_profile_url: String,
     issuer_ca: PathBuf,
     package_key: String,
-    #[serde(rename = "service_actors")]
     service_actrs: Option<[String; 2]>,
 }
 
@@ -276,7 +275,7 @@ async fn realm_front_release_fixture() -> Result<()> {
             );
             let document: Value = serde_json::from_slice(profile.document())?;
             ensure!(
-                document.get("service_actor_id").is_none(),
+                document.get("service_actr_id").is_none(),
                 "signed Profile pinned an ActrId"
             );
         }

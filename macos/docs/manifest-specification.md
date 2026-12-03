@@ -11,7 +11,7 @@ only payloads declared by `[[files]]`. A minimal Actrium Guest manifest is:
 ```toml
 format = "actr-package/2"
 
-[actor]
+[actr]
 publisher = "acme"
 name = "notes"
 version = "1.0.0"

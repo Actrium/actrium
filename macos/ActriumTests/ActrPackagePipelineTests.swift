@@ -377,7 +377,7 @@ struct ActrPackagePipelineTests {
         try """
         format = "actr-package/2"
 
-        [actor]
+        [actr]
         publisher = "publisher.example"
         name = "demo"
         version = "0.0.1"

@@ -2238,16 +2238,16 @@ async fn loran_exits_on_incompatible_existing_schema() {
     fs::create_dir_all(&data_dir).expect("create data dir");
 
     // Pre-create a deliberately incompatible schema:
-    // `actoracl` exists but misses the required `realm` column, so
+    // `actr_acl` exists but misses the required `realm` column, so
     // `idx_actracl_realm` index creation will fail on startup.
     let db = Database::new(&data_dir)
         .await
         .expect("precreate db with default schema");
-    db.execute("DROP TABLE IF EXISTS actoracl")
+    db.execute("DROP TABLE IF EXISTS actr_acl")
         .await
         .expect("drop actracl table");
     db.execute(
-        "CREATE TABLE actoracl (
+        "CREATE TABLE actr_acl (
             rowid INTEGER PRIMARY KEY AUTOINCREMENT,
             label TEXT NOT NULL
         )",
@@ -2271,7 +2271,7 @@ async fn loran_exits_on_incompatible_existing_schema() {
             let log_lower = log.to_lowercase();
             assert!(
                 log_lower.contains("realm")
-                    || log_lower.contains("idx_actoracl_realm")
+                    || log_lower.contains("idx_actr_acl_realm")
                     || log_lower.contains("database"),
                 "expected schema/index failure hint in logs, got: {log}"
             );

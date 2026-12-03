@@ -14,12 +14,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-pub const ACTR_CHANNEL_CERTIFICATE_DOMAIN: &str = "ACTR-ACTOR-CHANNEL-CERTIFICATE-V1";
-pub const ACTR_CHANNEL_AUDIENCE: &str = "actr.actor.channel";
-const ACTR_PROOF_DOMAIN: &[u8] = b"ACTR-ACTOR-CHANNEL-PROOF-V1\0";
-const ACTR_TRANSCRIPT_DOMAIN: &[u8] = b"ACTR-ACTOR-CHANNEL-TRANSCRIPT-V1\0";
-const ACTR_PROLOGUE_DOMAIN: &[u8] = b"ACTR-ACTOR-CHANNEL-PROLOGUE-V1\0";
-const ACTR_PROOF_PREFIX: &[u8] = b"\0ACTR-ACTOR-CHANNEL-PROOF-V1\0";
+pub const ACTR_CHANNEL_CERTIFICATE_DOMAIN: &str = "ACTR-CHANNEL-CERTIFICATE-V1";
+pub const ACTR_CHANNEL_AUDIENCE: &str = "actr.channel";
+const ACTR_PROOF_DOMAIN: &[u8] = b"ACTR-CHANNEL-PROOF-V1\0";
+const ACTR_TRANSCRIPT_DOMAIN: &[u8] = b"ACTR-CHANNEL-TRANSCRIPT-V1\0";
+const ACTR_PROLOGUE_DOMAIN: &[u8] = b"ACTR-CHANNEL-PROLOGUE-V1\0";
+const ACTR_PROOF_PREFIX: &[u8] = b"\0ACTR-CHANNEL-PROOF-V1\0";
 
 /// Host-provided binding for a single Actr channel enrollment. The Realm
 /// client proof covers the enclosing IdentityRequest body, so the Issuer can
@@ -28,14 +28,11 @@ const ACTR_PROOF_PREFIX: &[u8] = b"\0ACTR-ACTOR-CHANNEL-PROOF-V1\0";
 #[serde(deny_unknown_fields)]
 pub struct ActrChannelEnrollment {
     pub policy_digest: [u8; 32],
-    #[serde(rename = "actor_state_digest")]
     pub actr_state_digest: [u8; 32],
     pub runtime_instance_id: String,
     /// Canonical protobuf encoding of the Actr's current `AIdCredential`.
     /// The Issuer verifies these bytes instead of trusting the supplied digest.
-    #[serde(rename = "actor_credential")]
     pub actr_credential: Vec<u8>,
-    #[serde(rename = "actor_credential_digest")]
     pub actr_credential_digest: [u8; 32],
 }
 
@@ -49,22 +46,17 @@ pub fn actr_credential_digest(credential: &[u8]) -> [u8; 32] {
 #[serde(deny_unknown_fields)]
 pub struct ActrChannelClaims {
     pub realm: String,
-    #[serde(rename = "actor_id")]
     pub actr_id: String,
-    #[serde(rename = "actor_type")]
     pub actr_type: String,
     pub member: String,
     pub client_key: String,
     pub role: String,
-    #[serde(rename = "actor_public_key")]
     pub actr_public_key: [u8; 32],
     pub noise_public_key: [u8; 32],
-    #[serde(rename = "actor_credential_digest")]
     pub actr_credential_digest: [u8; 32],
     /// Policy and Actr state captured by the same credential issuance and
     /// subsequently bound into the channel proof and verified peer context.
     pub policy_digest: [u8; 32],
-    #[serde(rename = "actor_state_digest")]
     pub actr_state_digest: [u8; 32],
     pub issuer: String,
     pub provider: String,

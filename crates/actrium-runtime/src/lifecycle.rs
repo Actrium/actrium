@@ -31,7 +31,7 @@ const START_LOCK_FILE: &str = "start.lock";
 const LIFECYCLE_LOCK_FILE: &str = "lifecycle.lock";
 const OPERATION_LOCK_STRIPES: usize = 64;
 const PRIVATE_DIRECTORIES: [&str; 5] = [
-    "actor-store",
+    "actr-store",
     "workload-state",
     "snapshots",
     "logs",
@@ -273,7 +273,6 @@ pub struct CreationIntent {
     pub workspace_metadata: Option<Value>,
     pub requested_permissions: Vec<String>,
     pub stage: CreationStage,
-    #[serde(rename = "result_actor_id")]
     pub result_actr_id: Option<String>,
     pub runtime_instance_id: Option<String>,
     pub created_at_epoch_secs: u64,
@@ -319,9 +318,7 @@ impl CreationIntent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServiceInstance {
     pub schema_version: u32,
-    #[serde(rename = "actor_id")]
     pub actr_id: String,
-    #[serde(rename = "actor_id_hash")]
     pub actr_id_hash: String,
     pub program_release: ProgramRelease,
     pub service_package_digest: String,
@@ -357,7 +354,7 @@ impl ServiceInstance {
             service_package_digest: intent.service_package_digest.clone(),
             realm_name: intent.realm_name.clone(),
             runtime_instance_id,
-            store_path: "actor-store".into(),
+            store_path: "actr-store".into(),
             workspace: None,
             metadata: None,
             permission_grants: Vec::new(),
@@ -386,9 +383,7 @@ pub enum TombstoneReason {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstanceTombstone {
     pub schema_version: u32,
-    #[serde(rename = "actor_id")]
     pub actr_id: String,
-    #[serde(rename = "actor_id_hash")]
     pub actr_id_hash: String,
     pub realm_name: String,
     pub runtime_instance_id: String,
@@ -479,7 +474,7 @@ impl LifecycleService {
     }
 
     pub fn store_dir(&self, actr_id: &str) -> PathBuf {
-        self.instance_dir(actr_id).join("actor-store")
+        self.instance_dir(actr_id).join("actr-store")
     }
 
     fn intent_path(&self, idempotency_key: &str) -> PathBuf {

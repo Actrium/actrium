@@ -781,7 +781,7 @@ mod tests {
         )?;
         anyhow::ensure!(
             verified.manifest.actr_type().to_program_identity() == package.r#type,
-            "SERVICE_ACTOR_TYPE_MISMATCH"
+            "SERVICE_ACTR_TYPE_MISMATCH"
         );
         let output = std::path::Path::new(output);
         let parent = output.parent().context("package output directory")?;

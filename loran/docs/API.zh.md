@@ -149,7 +149,7 @@ nonce 不对返回 `400`（`invalid_request: …`）；key 未在该 Realm 登�
   `provider.example`
 - `audience = actr.signaling`
 - `realm`（Realm 名，与 `issuer` 相同）、完整 ActrId 与过期时间
-- `actor_type`：注册时声明并经验证的 Actr 类型 `publisher/program@version`
+- `actr_type`：注册时声明并经验证的 Actr 类型 `publisher/program@version`
 - `member`、`client_key`、`role`：成员 id、所用 Realm 客户端 key id 与签发时的角色（每次签发按当时
   记录写入）
 

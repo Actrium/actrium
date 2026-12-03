@@ -1288,7 +1288,7 @@ impl WebSocketSignalingClient {
 
     /// Test-only constructor that pins identity *before* the WebSocket
     /// handshake so mock-loran can bind the connection to the actr on
-    /// register (`?actor_id=…` query parameter). Required by integration
+    /// register (`?actr_id=…` query parameter). Required by integration
     /// tests that rely on peer-to-peer signaling relay — without this binding
     /// mock-loran drops outbound relays for "unbound target".
     #[cfg(feature = "test-utils")]
@@ -1411,7 +1411,7 @@ impl WebSocketSignalingClient {
             let credential_rx = handle.credential_rx();
             let published = credential_rx.borrow().clone();
             let actr_str = actr_protocol::ActrId::to_string_repr(&published.actr_id);
-            url.query_pairs_mut().append_pair("actor_id", &actr_str);
+            url.query_pairs_mut().append_pair("actr_id", &actr_str);
 
             let cred = &published.credential;
             let claims_b64 = base64::engine::general_purpose::STANDARD.encode(&cred.claims);
@@ -1432,7 +1432,7 @@ impl WebSocketSignalingClient {
         let actr_id_opt = self.actr_id.lock().await.clone();
         if let Some(actr_id) = actr_id_opt {
             let actr_str = actr_protocol::ActrId::to_string_repr(&actr_id);
-            url.query_pairs_mut().append_pair("actor_id", &actr_str);
+            url.query_pairs_mut().append_pair("actr_id", &actr_str);
         }
 
         // Pass Ed25519 credential in URL for initial WS auth

@@ -186,7 +186,7 @@ ZIP entry path：
 ```toml
 format = "actr-package/2"
 
-[actor]
+[actr]
 publisher = "acme.com"
 name = "notes"
 version = "1.2.0"
@@ -206,7 +206,7 @@ key-id = "release-2026"
 
 `format` **MUST** 精确标识 Actr Package format major version。读取器遇到不支持的 major
 version 时 **MUST** 拒绝，不能猜测其字段含义。`actr-package/1` 已停用：读取器 **MUST**
-拒绝 `format = "actr-package/1"` 或 `[actor]` 缺少 `publisher` 的 manifest，并返回明确指出
+拒绝 `format = "actr-package/1"` 或 `[actr]` 缺少 `publisher` 的 manifest，并返回明确指出
 需改用 `actr-package/2` 与 `publisher` 字段的错误；旧字段名不作为别名接受（历史字段名见
 [术语表](../../docs/GLOSSARY.zh.md)「历史名称对照」）。
 
@@ -214,9 +214,9 @@ Actrium Product v1 的 Service 和 Keel Guest 分别使用独立的 `actr-packag
 Workload。清单和依赖示例见
 [Product v1 参考清单](../../docs/product/actrium-v1/12-reference-spec.zh.md#4-actr-manifest)。
 
-### 6.2 `[actor]`
+### 6.2 `[actr]`
 
-`[actor]` 必须包含：
+`[actr]` 必须包含：
 
 | 字段 | 含义 |
 | --- | --- |
@@ -230,7 +230,7 @@ Workload。清单和依赖示例见
 publisher/program@version
 ```
 
-`[actor]` **MUST NOT** 包含 instance serial、realm、authority endpoint、signaling address、
+`[actr]` **MUST NOT** 包含 instance serial、realm、authority endpoint、signaling address、
 STUN/TURN credential、用户 credential 或安装设备信息。
 
 ### 6.3 `[workload]`
@@ -267,8 +267,8 @@ Workload 入口必须由 `files` 列表绑定，并且其 role 必须为 `worklo
 
 ```toml
 required-capabilities = [
-  "actor.call",
-  "actor.tell",
+  "actr.call",
+  "actr.tell",
   "ui.render",
 ]
 optional-capabilities = [
@@ -296,18 +296,18 @@ Actr 依赖按 alias 声明。示例：
 
 ```toml
 [dependencies.sync]
-actor = "acme.com/notes-sync"
+actr = "acme.com/notes-sync"
 version = "^2.0.0"
 contract = "contracts/sync.proto"
 required = true
 
 [dependencies.index]
-actor = "acme.com/notes-index"
+actr = "acme.com/notes-index"
 version = "^1.4.0"
 required = false
 ```
 
-Alias 是当前 Workload 内的稳定引用名。`actor` 使用 `publisher/program`，版本约束由
+Alias 是当前 Workload 内的稳定引用名。`actr` 使用 `publisher/program`，版本约束由
 `version` 单独声明。`contract` 可绑定调用方编译时使用的 interface。Profile 或下级规范可以
 增加 contract fingerprint。
 
@@ -467,11 +467,11 @@ Host 只按包申请的级别挂载目录。包未申请时不挂载。包申请
 Store 重建沿用实例已打开的目录。重新装载实例时重新评估授权。
 升级前依靠 `wasi_data_dir` 挂载的 Workload，需要声明对应能力后重新打包并签名；
 旧格式包须先转换为 `actr-package/2`。配置了目录但包未声明能力时，Host 记录警告。
-Component 包可在 `[host].required-capabilities` 中声明 `actor.call` 和 `net.https`，分别申请
+Component 包可在 `[host].required-capabilities` 中声明 `actr.call` 和 `net.https`，分别申请
 按依赖别名调用 unary RPC 和向固定 HTTPS 终端发送请求。每项申请必须与签名
 `contracts/privacy.toml` 内对应的本包出站规则一起声明。Host 须验证契约的发布 ID、
 文件大小和 SHA-256，对 Actr 边检查签名依赖锁与 RPC 契约，并在每次调用时按当前策略授权。
-`actor.receive` 要求 Host 具有可用于该签名契约的入站授权策略。
+`actr.receive` 要求 Host 具有可用于该签名契约的入站授权策略。
 出站规则的结构见 [Actrium v1 Program Privacy Contract](../../docs/product/actrium-v1/14-privacy-primitives-and-attestation.zh.md#42-program-privacy-contract)。
 
 当前 Component Profile 尚未定义 Guest 的可选能力查询接口，Host 会拒绝非空的可选能力列表。
@@ -491,7 +491,7 @@ entry = "workload/guest.js"
 [host]
 profile = "actr.host/1"
 api = "^1.0.0"
-required-capabilities = ["actor.call", "actor.tell", "ui.render"]
+required-capabilities = ["actr.call", "actr.tell", "ui.render"]
 
 [workload.keel]
 runtime = "js"
@@ -663,7 +663,7 @@ optional。
 ```toml
 format = "actr-package/2"
 
-[actor]
+[actr]
 publisher = "acme.com"
 name = "notes"
 version = "1.2.0"
@@ -682,14 +682,14 @@ contract = "contracts/notes.json"
 profile = "actr.host/1"
 api = "^1.0.0"
 required-capabilities = [
-  "actor.call",
-  "actor.tell",
+  "actr.call",
+  "actr.tell",
   "ui.render",
 ]
 optional-capabilities = ["actr.storage"]
 
 [dependencies.sync]
-actor = "acme.com/notes-sync"
+actr = "acme.com/notes-sync"
 version = "^2.0.0"
 contract = "contracts/sync.proto"
 required = true

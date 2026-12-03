@@ -510,7 +510,7 @@ mark { background: #ffe9a8; border-radius: 3px; padding: 0 2px; }
   </div>
   <div class="callout warn">
     <div class="co-title">Legacy 路径不属于新应用开发面</div>
-    <p><code>ACTOR_CALL</code> 和固定 <code>127.0.0.1:8391</code> 网关仅用于 Host 指定的 legacy Echo 演示包。新应用必须使用上述固定路由与当前 Tab 附着的 Service 传输。</p>
+    <p><code>ACTR_CALL</code> 和固定 <code>127.0.0.1:8391</code> 网关仅用于 Host 指定的 legacy Echo 演示包。新应用必须使用上述固定路由与当前 Tab 附着的 Service 传输。</p>
   </div>
 
   <h3>Contract 校验路径</h3>
@@ -603,7 +603,7 @@ export const contract = defineKeelContract({
   <div class="codeblock"><div class="cb-head"><span class="cb-lang">toml · front-package.toml</span><button class="copy-btn" data-copy>复制</button></div>
 <pre>format = "actr-package/2"
 
-[actor]
+[actr]
 publisher = "publisher.example"
 name = "my-guest"
 version = "0.1.0"
@@ -996,7 +996,7 @@ for (let offset = 0; offset &lt; bytes.length; offset += CHUNK_BYTES) {
     <div class="pipe-conn">→</div>
     <div class="pipe-step"><span class="ps-no">4</span><div class="ps-title">附着 Service</div><div class="ps-sub">原生 RealmService 或当前 Tab 的 serviceCallUrl</div></div>
   </div>
-  <p><code>ACTOR_CALL</code>、<code>HostHttpHandler</code> 和固定 <code>127.0.0.1:8391</code> 网关只描述 legacy Echo 兼容路径，不能作为新应用的架构或安全模型。</p>
+  <p><code>ACTR_CALL</code>、<code>HostHttpHandler</code> 和固定 <code>127.0.0.1:8391</code> 网关只描述 legacy Echo 兼容路径，不能作为新应用的架构或安全模型。</p>
 </section>
 
 <!-- ========== 05 能力声明 ========== -->

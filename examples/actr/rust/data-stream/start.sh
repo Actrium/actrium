@@ -293,17 +293,17 @@ echo "   realm        = $REALM"
 # Insert realm and ACL rules (with clean slate for ACL)
 sqlite3 "$LORAN_DB" <<EOF
 INSERT OR IGNORE INTO realm (name, status, enabled, created_at) VALUES ('$REALM', 'active', 1, strftime('%s','now'));
-DELETE FROM actoracl WHERE realm = '$REALM';
-INSERT INTO actoracl (realm, source_realm, from_type, to_type, access)
+DELETE FROM actr_acl WHERE realm = '$REALM';
+INSERT INTO actr_acl (realm, source_realm, from_type, to_type, access)
 VALUES ('$REALM', '$REALM', 'acme/GenericClient@1.0.0', 'acme/FileTransferService@1.0.0', 1);
-INSERT INTO actoracl (realm, source_realm, from_type, to_type, access)
+INSERT INTO actr_acl (realm, source_realm, from_type, to_type, access)
 VALUES ('$REALM', '$REALM', 'acme/FileTransferService@1.0.0', 'acme/GenericClient@1.0.0', 1);
 EOF
 
 echo -e "${GREEN}✅ Realm and ACL setup completed${NC}"
 
 # Verify ACL entries
-sqlite3 "$LORAN_DB" "SELECT from_type, to_type, access FROM actoracl WHERE realm = '$REALM';" | while read line; do
+sqlite3 "$LORAN_DB" "SELECT from_type, to_type, access FROM actr_acl WHERE realm = '$REALM';" | while read line; do
     echo "   ACL: $line"
 done
 

@@ -336,7 +336,7 @@ async fn sdk_registration_and_recovery(oci: bool) {
         }
     }
     let (target, auth_mode): (Option<String>, i32) = sqlx::query_as(
-        "SELECT target, auth_mode FROM issued_actor_identity WHERE realm = ? AND serial_number = ?",
+        "SELECT target, auth_mode FROM issued_actr_identity WHERE realm = ? AND serial_number = ?",
     )
     .bind(realm)
     .bind(registered.actr_id.serial_number as i64)
@@ -805,7 +805,7 @@ async fn v2_reissue_clears_a_legacy_target_without_changing_actr_id() {
     );
     assert_eq!(reissued.actr_id, registered.actr_id);
     let target: Option<String> = sqlx::query_scalar(
-        "SELECT target FROM issued_actor_identity WHERE realm = ? AND serial_number = ?",
+        "SELECT target FROM issued_actr_identity WHERE realm = ? AND serial_number = ?",
     )
     .bind(realm)
     .bind(registered.actr_id.serial_number as i64)

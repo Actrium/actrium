@@ -2,7 +2,7 @@
 //!
 //! [`SecureStorageRoot`] owns a canonicalized, symlink-checked filesystem root
 //! and derives the fixed per-actr layout
-//! `{root}/actors/v1/<sha256-hex>/store.sqlite3` in exactly one place
+//! `{root}/actrs/v1/<sha256-hex>/store.sqlite3` in exactly one place
 //! ([`SecureStorageRoot::path_for`]). Because the only variable component is the
 //! lowercase-hex identity hash, no manifest string, template, env var, or
 //! hostname can influence the path (CWE-22 / CWE-73).
@@ -73,7 +73,7 @@ impl SecureStorageRoot {
         debug_assert_eq!(component.len(), 64);
         let candidate = self
             .canonical
-            .join("actors")
+            .join("actrs")
             .join("v1")
             .join(component)
             .join("store.sqlite3");
@@ -98,7 +98,7 @@ impl SecureStorageRoot {
             HyperError::Storage("derived database path has no parent".to_string())
         })?;
 
-        // Walk the fixed relative layout (`actors/v1/<hex>`) from the canonical
+        // Walk the fixed relative layout (`actrs/v1/<hex>`) from the canonical
         // root, creating each level and rejecting symlinks before and after.
         let rel = ns_dir.strip_prefix(&self.canonical).map_err(|_| {
             HyperError::Storage("namespace dir is outside storage root".to_string())

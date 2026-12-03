@@ -184,7 +184,7 @@ v1 不引入「没有 Service 的页面应用」特例。工具链为 UI-only �
 
 Actr 基础清单提供以下表。
 
-- `[actor]` 声明 Publisher、程序名和发布版本。
+- `[actr]` 声明 Publisher、程序名和发布版本。
 - `[workload]` 声明各自的 profile 和入口，`[host]` 声明 Host API 版本范围和能力要求。
 - `[dependencies.<alias>]` 声明 Actr 依赖的类型、版本约束和契约路径。
 - `[signature]` 声明签名算法和 `key-id`。

@@ -87,6 +87,6 @@ Actrium 验证已签名的 Realm Profile，从 `packages` 解析 `primary_packag
 | `PACKAGE_DIGEST_MISMATCH` | 下载的归档与其包角色所固定的摘要不符 |
 | `PACKAGE_SIGNATURE_INVALID` | 包签名验证失败 |
 | `SERVICE_NOT_FOUND` | Realm 内匹配固定 Service 包类型的 Actr 为零个或多个 |
-| `SERVICE_ACTOR_TYPE_MISMATCH` | 链接所指 Actr 的类型与固定的 Service 包类型不符 |
+| `SERVICE_ACTR_TYPE_MISMATCH` | 链接所指 Actr 的类型与固定的 Service 包类型不符 |
 
 错误码供日志、测试和开发者工具使用；给用户的文案必须说明可以怎么做。

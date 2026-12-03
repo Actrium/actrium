@@ -501,7 +501,7 @@ mod tests {
         ActrPackageManifest::from_toml(&format!(
             r#"
 format = "actr-package/2"
-[actor]
+[actr]
 publisher = "example.com"
 name = "OciEcho"
 version = "1.0.0"

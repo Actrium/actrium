@@ -23,7 +23,6 @@ struct ValidCase {
     query: Option<String>,
     fragment: Option<String>,
     realm_name: Option<String>,
-    #[serde(rename = "actor_id")]
     actr_id: Option<String>,
     is_local: bool,
     #[serde(default)]

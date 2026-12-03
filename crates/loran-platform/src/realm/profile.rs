@@ -196,12 +196,12 @@ async fn record_service_switch(
     let next = next.actr_type().map_err(RealmError::Conflict)?;
     let program = format!("{}/{}", next.publisher, next.name);
     let serial: Option<i64> = sqlx::query_scalar(
-        "SELECT i.serial_number FROM issued_actor_identity i
+        "SELECT i.serial_number FROM issued_actr_identity i
          JOIN realm_member m ON m.realm = i.realm AND m.member_id = i.member_id
-         WHERE i.realm = ?1 AND substr(i.actor_type, 1, length(?2) + 1) = (?2 || '@')
+         WHERE i.realm = ?1 AND substr(i.actr_type, 1, length(?2) + 1) = (?2 || '@')
            AND m.status = 'active' AND m.role <> 'owner'
            AND NOT EXISTS (
-               SELECT 1 FROM revoked_actor r
+               SELECT 1 FROM revoked_actr r
                WHERE r.realm = i.realm AND r.serial_number = i.serial_number
            )
          ORDER BY i.serial_number LIMIT 1",
@@ -591,8 +591,8 @@ impl RealmProfileRecord {
                 .filter_map(|package| package.fixed_digest().map(|digest| (package, digest)))
             {
                 let count = sqlx::query(
-                    "INSERT INTO realm_package_digest (realm, actor_type, sha256) VALUES (?, ?, ?)
-                     ON CONFLICT(realm, actor_type) DO UPDATE SET sha256 = excluded.sha256
+                    "INSERT INTO realm_package_digest (realm, actr_type, sha256) VALUES (?, ?, ?)
+                     ON CONFLICT(realm, actr_type) DO UPDATE SET sha256 = excluded.sha256
                      WHERE realm_package_digest.sha256 = excluded.sha256",
                 )
                 .bind(name)
@@ -887,8 +887,8 @@ mod tests {
         candidate["packages"]["service"]["type"] = "acme.com/notes-next@1.0.0".into();
         candidate["packages"]["ui"]["type"] = "acme.com/ui@1.1.0".into();
         sqlx::query(
-            "INSERT INTO issued_actor_identity
-                (realm, serial_number, actor_type, member_id, client_key_id, issued_at)
+            "INSERT INTO issued_actr_identity
+                (realm, serial_number, actr_type, member_id, client_key_id, issued_at)
              VALUES (?1, 10, 'acme.com/notes-next@1.0.0', 'owner', 'owner-key', 0),
                     (?1, 11, 'acme.com/notes-next-other@1.0.0', 'viewer', 'viewer-key', 0)",
         )
@@ -903,8 +903,8 @@ mod tests {
             // The Viewer registered another version before the switch, or
             // the original type after it was no longer the selected Service.
             sqlx::query(
-                "INSERT INTO issued_actor_identity
-                    (realm, serial_number, actor_type, member_id, client_key_id, issued_at)
+                "INSERT INTO issued_actr_identity
+                    (realm, serial_number, actr_type, member_id, client_key_id, issued_at)
                  VALUES (?, ?, ?, 'viewer', 'viewer-key', 0)",
             )
             .bind(NAME)
@@ -948,7 +948,7 @@ mod tests {
             );
 
             sqlx::query(
-                "INSERT INTO revoked_actor (realm, serial_number, revoked_at) VALUES (?, ?, 1)",
+                "INSERT INTO revoked_actr (realm, serial_number, revoked_at) VALUES (?, ?, 1)",
             )
             .bind(NAME)
             .bind(serial)
@@ -1012,7 +1012,7 @@ mod tests {
         .insert(None)
         .await?;
         sqlx::query(
-            "INSERT INTO actoracl (realm, source_realm, from_type, to_type, access)
+            "INSERT INTO actr_acl (realm, source_realm, from_type, to_type, access)
              VALUES (?1, ?1, 'acme/a@1', 'acme/b@1', 1)",
         )
         .bind(NAME)
@@ -1047,7 +1047,7 @@ mod tests {
             RealmProfileRecord::store(&profile, &retired, Some(&stored.digest), None, None).await?;
         assert_eq!(realm.status, Lifecycle::Retired);
         assert_eq!(RealmProfileRecord::get(NAME).await?.unwrap().sequence, 2);
-        let acl: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM actoracl")
+        let acl: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM actr_acl")
             .fetch_one(pool)
             .await?;
         assert_eq!(acl, 0);

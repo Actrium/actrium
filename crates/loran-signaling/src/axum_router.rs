@@ -452,10 +452,10 @@ fn parse_url_identity(
     params: &HashMap<String, String>,
 ) -> std::result::Result<(ActrId, AIdCredential), String> {
     let actr_str = params
-        .get("actor_id")
-        .ok_or_else(|| "missing actor_id".to_string())?;
+        .get("actr_id")
+        .ok_or_else(|| "missing actr_id".to_string())?;
     let actr_id =
-        ActrId::from_string_repr(actr_str).map_err(|e| format!("invalid actor_id: {e}"))?;
+        ActrId::from_string_repr(actr_str).map_err(|e| format!("invalid actr_id: {e}"))?;
 
     let key_id = params
         .get("key_id")

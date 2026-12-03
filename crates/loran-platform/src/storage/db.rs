@@ -149,8 +149,8 @@ impl Database {
 
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS realm_package_digest (
-            realm TEXT NOT NULL REFERENCES realm(name) ON DELETE CASCADE, actor_type TEXT NOT NULL,
-            sha256 TEXT NOT NULL, PRIMARY KEY (realm, actor_type)
+            realm TEXT NOT NULL REFERENCES realm(name) ON DELETE CASCADE, actr_type TEXT NOT NULL,
+            sha256 TEXT NOT NULL, PRIMARY KEY (realm, actr_type)
         )",
         )
         .execute(&mut *tx)
@@ -275,14 +275,14 @@ impl Database {
         if version == 15 {
             sqlx::query(
                 "INSERT OR IGNORE INTO realm_previous_service_program (realm, program)
-                 SELECT realm, substr(actor_type, 1, instr(actor_type, '@') - 1)
+                 SELECT realm, substr(actr_type, 1, instr(actr_type, '@') - 1)
                  FROM (
                      SELECT realm, json_extract(
                          previous_document,
                          '$.packages.' || json_extract(previous_document, '$.primary_package') || '.type'
-                     ) AS actor_type FROM realm_package_release
+                     ) AS actr_type FROM realm_package_release
                  )
-                 WHERE instr(actor_type, '@') > 1",
+                 WHERE instr(actr_type, '@') > 1",
             )
             .execute(&mut *tx)
             .await?;
@@ -292,7 +292,7 @@ impl Database {
         // Copy that pin before v11 can replace the Profile with another version.
         if version == 10 {
             sqlx::query(
-                "INSERT INTO realm_package_digest (realm, actor_type, sha256)
+                "INSERT INTO realm_package_digest (realm, actr_type, sha256)
                  SELECT realm, json_extract(document, '$.package.type'),
                         json_extract(document, '$.package.sha256')
                  FROM realm_profile WHERE json_type(document, '$.package') = 'object'",
@@ -399,7 +399,7 @@ impl Database {
 
         // Create the access control list table.
         sqlx::query(
-            "CREATE TABLE IF NOT EXISTS actoracl (
+            "CREATE TABLE IF NOT EXISTS actr_acl (
                 rowid INTEGER PRIMARY KEY AUTOINCREMENT,
                 realm TEXT NOT NULL,
                 source_realm TEXT,
@@ -415,14 +415,14 @@ impl Database {
         if version != LORAN_SCHEMA_VERSION {
             let has_provenance: bool = sqlx::query_scalar(
                 "SELECT EXISTS (
-                     SELECT 1 FROM pragma_table_info('actoracl') WHERE name = 'owner_key_id'
+                     SELECT 1 FROM pragma_table_info('actr_acl') WHERE name = 'owner_key_id'
                  )",
             )
             .fetch_one(&mut *tx)
             .await?;
             if !has_provenance {
                 // Older rules have no evidence of an owner-authorized write.
-                sqlx::query("ALTER TABLE actoracl ADD COLUMN owner_key_id TEXT")
+                sqlx::query("ALTER TABLE actr_acl ADD COLUMN owner_key_id TEXT")
                     .execute(&mut *tx)
                     .await?;
             }
@@ -430,22 +430,22 @@ impl Database {
 
         // Create indexes.
         sqlx::query(
-            "CREATE INDEX IF NOT EXISTS idx_actoracl_realm
-             ON actoracl(realm)",
+            "CREATE INDEX IF NOT EXISTS idx_actr_acl_realm
+             ON actr_acl(realm)",
         )
         .execute(&mut *tx)
         .await?;
 
         sqlx::query(
-            "CREATE INDEX IF NOT EXISTS idx_actoracl_lookup
-             ON actoracl(realm, source_realm, from_type, to_type)",
+            "CREATE INDEX IF NOT EXISTS idx_actr_acl_lookup
+             ON actr_acl(realm, source_realm, from_type, to_type)",
         )
         .execute(&mut *tx)
         .await?;
 
         sqlx::query(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_actoracl_policy
-             ON actoracl(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_actr_acl_policy
+             ON actr_acl(
                 realm,
                 COALESCE(source_realm, ''),
                 from_type,
@@ -486,16 +486,16 @@ impl Database {
         // `target` records the platform of the package verified at registration
         // or the latest package-authenticated reissue.
         sqlx::query(
-            "CREATE TABLE IF NOT EXISTS issued_actor_identity (
+            "CREATE TABLE IF NOT EXISTS issued_actr_identity (
                 realm TEXT NOT NULL,
                 serial_number INTEGER NOT NULL,
-                actor_type TEXT NOT NULL,
+                actr_type TEXT NOT NULL,
                 target TEXT,
                 auth_mode INTEGER,
                 development INTEGER NOT NULL DEFAULT 0,
                 member_id TEXT NOT NULL,
                 client_key_id TEXT NOT NULL,
-                actor_public_key BLOB,
+                actr_public_key BLOB,
                 issued_at INTEGER NOT NULL,
                 PRIMARY KEY(realm, serial_number),
                 FOREIGN KEY(realm) REFERENCES realm(name) ON DELETE CASCADE
@@ -509,33 +509,33 @@ impl Database {
         // first successful reissue explicitly establishes the Actr-key binding.
         let has_actr_public_key: bool = sqlx::query_scalar(
             "SELECT EXISTS(
-                 SELECT 1 FROM pragma_table_info('issued_actor_identity')
-                 WHERE name = 'actor_public_key'
+                 SELECT 1 FROM pragma_table_info('issued_actr_identity')
+                 WHERE name = 'actr_public_key'
              )",
         )
         .fetch_one(&mut *tx)
         .await?;
         if !has_actr_public_key {
-            sqlx::query("ALTER TABLE issued_actor_identity ADD COLUMN actor_public_key BLOB")
+            sqlx::query("ALTER TABLE issued_actr_identity ADD COLUMN actr_public_key BLOB")
                 .execute(&mut *tx)
                 .await?;
         }
 
         sqlx::query(
-            "CREATE INDEX IF NOT EXISTS idx_issued_actor_identity_client_key
-             ON issued_actor_identity(realm, client_key_id)",
+            "CREATE INDEX IF NOT EXISTS idx_issued_actr_identity_client_key
+             ON issued_actr_identity(realm, client_key_id)",
         )
         .execute(&mut *tx)
         .await?;
 
         // Open Services can configure connections to their own Actr instance.
         sqlx::query(
-            "CREATE TABLE IF NOT EXISTS actor_instance_acl (
+            "CREATE TABLE IF NOT EXISTS actr_instance_acl (
                 realm TEXT NOT NULL,
                 serial_number INTEGER NOT NULL,
                 acl BLOB NOT NULL,
                 PRIMARY KEY(realm, serial_number),
-                FOREIGN KEY(realm, serial_number) REFERENCES issued_actor_identity(realm, serial_number)
+                FOREIGN KEY(realm, serial_number) REFERENCES issued_actr_identity(realm, serial_number)
                     ON DELETE CASCADE
             )",
         )
@@ -600,7 +600,7 @@ impl Database {
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS issuer_renewal_token (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                actor_id TEXT NOT NULL,
+                actr_id TEXT NOT NULL,
                 token_hash BLOB NOT NULL UNIQUE,
                 expires_at INTEGER NOT NULL,
                 created_at INTEGER NOT NULL
@@ -610,8 +610,8 @@ impl Database {
         .await?;
 
         sqlx::query(
-            "CREATE INDEX IF NOT EXISTS idx_issuer_renewal_token_actor
-             ON issuer_renewal_token(actor_id)",
+            "CREATE INDEX IF NOT EXISTS idx_issuer_renewal_token_actr
+             ON issuer_renewal_token(actr_id)",
         )
         .execute(&mut *tx)
         .await?;
@@ -631,7 +631,7 @@ impl Database {
             "CREATE TABLE IF NOT EXISTS issuer_control_attempt (
                 operation           TEXT    NOT NULL,
                 attempt_id          BLOB    NOT NULL,
-                actor_id            TEXT    NOT NULL,
+                actr_id            TEXT    NOT NULL,
                 request_hash        BLOB    NOT NULL,
                 state               INTEGER NOT NULL,
                 lease_id            BLOB,
@@ -660,7 +660,7 @@ impl Database {
         // token it may still hold: /renew and /reissue consult this table before
         // signing. The composite primary key makes revocation idempotent.
         sqlx::query(
-            "CREATE TABLE IF NOT EXISTS revoked_actor (
+            "CREATE TABLE IF NOT EXISTS revoked_actr (
                 realm TEXT NOT NULL,
                 serial_number INTEGER NOT NULL,
                 revoked_at INTEGER NOT NULL,
@@ -834,14 +834,14 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let old = Database::new(dir.path()).await?;
         let pool = old.get_pool();
-        sqlx::query("ALTER TABLE actoracl DROP COLUMN owner_key_id")
+        sqlx::query("ALTER TABLE actr_acl DROP COLUMN owner_key_id")
             .execute(pool)
             .await?;
         sqlx::query("INSERT INTO realm (name, created_at) VALUES ('acl@example.com', 1)")
             .execute(pool)
             .await?;
         sqlx::query(
-            "INSERT INTO actoracl (realm, source_realm, from_type, to_type, access)
+            "INSERT INTO actr_acl (realm, source_realm, from_type, to_type, access)
              VALUES ('acl@example.com', 'acl@example.com', 'acme.com/ui@1.0.0', 'acme.com/echo@1.0.0', 1)",
         )
         .execute(pool)
@@ -851,7 +851,7 @@ mod tests {
 
         let upgraded = Database::new(dir.path()).await?;
         let rule: (bool, Option<String>) =
-            sqlx::query_as("SELECT access, owner_key_id FROM actoracl")
+            sqlx::query_as("SELECT access, owner_key_id FROM actr_acl")
                 .fetch_one(upgraded.get_pool())
                 .await?;
         assert_eq!(rule, (true, None));
@@ -908,9 +908,9 @@ mod tests {
         .await
         .unwrap();
         for table in [
-            "issued_actor_identity",
+            "issued_actr_identity",
             "pending_registration",
-            "revoked_actor",
+            "revoked_actr",
         ] {
             let pk: Vec<String> = sqlx::query_scalar(
                 "SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk",
@@ -922,7 +922,7 @@ mod tests {
             assert_eq!(pk, ["realm", "serial_number"], "{table}");
         }
         let orphan = sqlx::query(
-            "INSERT INTO revoked_actor (realm, serial_number, revoked_at)
+            "INSERT INTO revoked_actr (realm, serial_number, revoked_at)
              VALUES ('other@example.com', 1, 1)",
         )
         .execute(db.get_pool())
@@ -961,7 +961,7 @@ mod tests {
     async fn actr_key_migration_preserves_existing_rows_across_reload() {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::new(dir.path()).await.unwrap();
-        sqlx::query("ALTER TABLE issued_actor_identity DROP COLUMN actor_public_key")
+        sqlx::query("ALTER TABLE issued_actr_identity DROP COLUMN actr_public_key")
             .execute(db.get_pool())
             .await
             .unwrap();
@@ -976,8 +976,8 @@ mod tests {
             .await
             .unwrap();
         sqlx::query(
-            "INSERT INTO issued_actor_identity
-             (realm, serial_number, actor_type, member_id, client_key_id, issued_at)
+            "INSERT INTO issued_actr_identity
+             (realm, serial_number, actr_type, member_id, client_key_id, issued_at)
              VALUES ('legacy@example.com', 42, 'legacy/echo@1.0.0', 'member', 'client', 1)",
         )
         .execute(db.get_pool())
@@ -992,25 +992,23 @@ mod tests {
             .unwrap();
         assert_eq!(version, LORAN_SCHEMA_VERSION);
         let key: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT actor_public_key FROM issued_actor_identity WHERE serial_number = 42",
+            "SELECT actr_public_key FROM issued_actr_identity WHERE serial_number = 42",
         )
         .fetch_one(migrated.get_pool())
         .await
         .unwrap();
         assert_eq!(key, None);
 
-        sqlx::query(
-            "UPDATE issued_actor_identity SET actor_public_key = ? WHERE serial_number = 42",
-        )
-        .bind(vec![9; 32])
-        .execute(migrated.get_pool())
-        .await
-        .unwrap();
+        sqlx::query("UPDATE issued_actr_identity SET actr_public_key = ? WHERE serial_number = 42")
+            .bind(vec![9; 32])
+            .execute(migrated.get_pool())
+            .await
+            .unwrap();
         migrated.get_pool().close().await;
 
         let reloaded = Database::new(dir.path()).await.unwrap();
         let key: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT actor_public_key FROM issued_actor_identity WHERE serial_number = 42",
+            "SELECT actr_public_key FROM issued_actr_identity WHERE serial_number = 42",
         )
         .fetch_one(reloaded.get_pool())
         .await

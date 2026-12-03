@@ -127,7 +127,7 @@ The WASM Component is this package's Workload. Its only Proto file is the Servic
 ```toml
 format = "actr-package/2"
 
-[actor]
+[actr]
 publisher = "notes.example"
 name = "team-notes"
 version = "1.4.2"
@@ -181,7 +181,7 @@ The Keel Guest is this package's Workload. `workload.keel.contract` selects its 
 ```toml
 format = "actr-package/2"
 
-[actor]
+[actr]
 publisher = "notes.example"
 name = "team-notes-front"
 version = "1.4.2"
@@ -199,11 +199,11 @@ contract = "contracts/notes.json"
 [host]
 profile = "actr.host/1"
 api = "^1.0.0"
-required-capabilities = ["actor.call", "ui.render"]
+required-capabilities = ["actr.call", "ui.render"]
 optional-capabilities = []
 
 [dependencies.service]
-actor = "notes.example/team-notes"
+actr = "notes.example/team-notes"
 version = "=1.4.2"
 contract = "contracts/service.proto"
 required = true
@@ -549,7 +549,7 @@ SERVICE_SUSPENDED
 SERVICE_OFFLINE
 SERVICE_UNREACHABLE
 SERVICE_NOT_FOUND
-SERVICE_ACTOR_TYPE_MISMATCH
+SERVICE_ACTR_TYPE_MISMATCH
 SERVICE_MIGRATING
 SERVICE_TRASHED
 SERVICE_DELETED

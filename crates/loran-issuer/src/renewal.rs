@@ -120,7 +120,7 @@ pub async fn insert_renewal_token(
     // Use a separate connection for this write — the caller handles
     // the enclosing transaction for rotation.
     sqlx::query(
-        "INSERT OR IGNORE INTO issuer_renewal_token (actor_id, token_hash, expires_at, created_at)
+        "INSERT OR IGNORE INTO issuer_renewal_token (actr_id, token_hash, expires_at, created_at)
          VALUES (?1, ?2, ?3, ?4)",
     )
     .bind(actr_id.to_string_repr())
@@ -152,7 +152,7 @@ pub async fn find_binding_token_expiry(
 
     let expires_at: Option<i64> = sqlx::query_scalar(
         "SELECT expires_at FROM issuer_renewal_token
-         WHERE actor_id = ?1 AND token_hash = ?2 AND expires_at + ?3 > ?4
+         WHERE actr_id = ?1 AND token_hash = ?2 AND expires_at + ?3 > ?4
          LIMIT 1",
     )
     .bind(actr_id.to_string_repr())
@@ -175,7 +175,7 @@ pub async fn is_actr_revoked(
     actr_id: &ActrId,
 ) -> Result<bool, sqlx::Error> {
     let found: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM revoked_actor
+        "SELECT 1 FROM revoked_actr
          WHERE realm = ?1 AND serial_number = ?2
          LIMIT 1",
     )
@@ -194,7 +194,7 @@ pub async fn revoke_actr(actr_id: &ActrId, reason: &str) -> Result<(), sqlx::Err
     let now = now_secs();
 
     sqlx::query(
-        "INSERT OR IGNORE INTO revoked_actor (realm, serial_number, revoked_at, reason)
+        "INSERT OR IGNORE INTO revoked_actr (realm, serial_number, revoked_at, reason)
          VALUES (?1, ?2, ?3, ?4)",
     )
     .bind(&actr_id.realm)
@@ -213,7 +213,7 @@ pub async fn delete_expired_tokens_for_actr(actr_id: &ActrId) -> Result<u64, sql
     let now = now_secs();
 
     let result =
-        sqlx::query("DELETE FROM issuer_renewal_token WHERE actor_id = ?1 AND expires_at <= ?2")
+        sqlx::query("DELETE FROM issuer_renewal_token WHERE actr_id = ?1 AND expires_at <= ?2")
             .bind(actr_id.to_string_repr())
             .bind(now)
             .execute(pool)
@@ -230,10 +230,10 @@ pub async fn trim_oldest_tokens_for_actr(actr_id: &ActrId) -> Result<u64, sqlx::
     // so we use a rowid-based approach.
     let result = sqlx::query(
         "DELETE FROM issuer_renewal_token
-         WHERE actor_id = ?1
+         WHERE actr_id = ?1
            AND id NOT IN (
                SELECT id FROM issuer_renewal_token
-               WHERE actor_id = ?1
+               WHERE actr_id = ?1
                ORDER BY expires_at DESC, created_at DESC
                LIMIT 2
            )",
@@ -324,7 +324,7 @@ pub(crate) async fn prepare_renewal_token_rotation(
 
     let current_expires_at: Option<i64> = sqlx::query_scalar(
         "SELECT expires_at FROM issuer_renewal_token
-         WHERE actor_id = ?1 AND token_hash = ?2 AND expires_at > ?3
+         WHERE actr_id = ?1 AND token_hash = ?2 AND expires_at > ?3
          LIMIT 1",
     )
     .bind(actr_id.to_string_repr())
@@ -342,7 +342,7 @@ pub(crate) async fn prepare_renewal_token_rotation(
     let successor_hash = hash_token(&successor);
     let consumed: Option<(i64, i64)> = sqlx::query_as(
         "SELECT expires_at, created_at FROM issuer_renewal_token
-         WHERE actor_id = ?1 AND token_hash = ?2",
+         WHERE actr_id = ?1 AND token_hash = ?2",
     )
     .bind(actr_id.to_string_repr())
     .bind(&successor_hash)

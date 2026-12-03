@@ -136,7 +136,7 @@ build_realm_front() {
     cp "$SCRIPT_DIR/proto/echo.proto" "$payload/contracts/echo.proto"
     cat >"$payload/manifest.toml" <<EOF
 format = "actr-package/2"
-[actor]
+[actr]
 publisher = "$PUBLISHER"
 name = "EchoFront"
 version = "$version"
@@ -150,7 +150,7 @@ guest-api = "keel.guest/1"
 profile = "actr.host/1"
 api = "^1.0.0"
 [dependencies.service]
-actor = "${service_type%@*}"
+actr = "${service_type%@*}"
 version = "=${service_type##*@}"
 contract = "contracts/echo.proto"
 required = true
@@ -177,8 +177,8 @@ EOF
 fixture_service_actr() {
     local serial
     serial="$(sqlite3 "$LORAN_DB" "SELECT printf('%x', serial_number)
-        FROM issued_actor_identity WHERE realm = '$REALM'
-          AND actor_type = '$1' AND auth_mode = 1;")"
+        FROM issued_actr_identity WHERE realm = '$REALM'
+          AND actr_type = '$1' AND auth_mode = 1;")"
     [[ -n "$serial" && "$serial" != *$'\n'* ]] || fail "expected one registered Service Actr"
     printf '%s.%s\n' "$serial" "$REALM"
 }
@@ -195,7 +195,7 @@ start_fixture_candidate() {
 
 fixture_service_acl() {
     sqlite3 "$LORAN_DB" "SELECT quote(source_realm), from_type, access
-        FROM actoracl WHERE realm = '$REALM' AND to_type = '$1'
+        FROM actr_acl WHERE realm = '$REALM' AND to_type = '$1'
         ORDER BY source_realm, from_type, access;"
 }
 
@@ -382,7 +382,7 @@ PY
                 >"$RUN_DIR/wrong-type-request.json"
             jq '.profile' "$RUN_DIR/wrong-type-request.json" >"$RUN_DIR/wrong-type-profile.json"
             publish_realm_document "https://$REALM_DOMAIN/realms/${REALM%@*}" "$RUN_DIR/wrong-type-profile.json"
-            expect_https_join_rejected type "$RUN_DIR/owner-invite.txt" 'SERVICE_ACTOR_TYPE_MISMATCH'
+            expect_https_join_rejected type "$RUN_DIR/owner-invite.txt" 'SERVICE_ACTR_TYPE_MISMATCH'
             publish_realm_document "https://$REALM_DOMAIN/realms/${REALM%@*}" "$profile"
 
             python3 - "$SERVICE_PACKAGE" "$RUN_DIR/bad-signature.actr" <<'PY'

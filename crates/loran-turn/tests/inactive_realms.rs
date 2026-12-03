@@ -114,8 +114,8 @@ async fn follows_suspension_resumption_and_retirement() {
     .await
     .expect("second client");
     sqlx::query(
-        "INSERT INTO issued_actor_identity
-            (realm, serial_number, actor_type, member_id, client_key_id, issued_at)
+        "INSERT INTO issued_actr_identity
+            (realm, serial_number, actr_type, member_id, client_key_id, issued_at)
          VALUES (?, 5, 'acme.com/notes@1', ?, ?, 1)",
     )
     .bind(realm)

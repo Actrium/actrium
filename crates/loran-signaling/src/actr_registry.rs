@@ -49,10 +49,8 @@ pub enum ServiceStatus {
 /// Service info
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServiceInfo {
-    #[serde(rename = "actor_id")]
     pub actr_id: ActrId,
     /// Actr type from the verified credential claims
-    #[serde(rename = "actor_type")]
     pub actr_type: ActrType,
     pub service_name: String,
     pub message_types: Vec<String>,

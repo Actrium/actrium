@@ -53,7 +53,7 @@ pub(crate) fn resolve_component_host_grants<'a>(
         let access = match capability.as_str() {
             WASI_DATA_READ_ONLY => WasiDataAccess::ReadOnly,
             WASI_DATA_READ_WRITE => WasiDataAccess::ReadWrite,
-            "actor.receive" if scoped_egress.is_some() => continue,
+            "actr.receive" if scoped_egress.is_some() => continue,
             actr_pack::egress::HTTPS_CAPABILITY
                 if scoped_egress.is_some_and(|scope| !scope.https.is_empty()) =>
             {
@@ -321,7 +321,7 @@ service Echo { rpc Echo(Request) returns (Request); }
         unsupported
             .host
             .optional_capabilities
-            .push("actor.call".into());
+            .push("actr.call".into());
         unsupported.validate().unwrap();
         let error = resolve_component_host_grants(&unsupported, None, None).unwrap_err();
         assert!(error.to_string().contains("optional capability discovery"));

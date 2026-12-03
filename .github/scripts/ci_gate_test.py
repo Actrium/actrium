@@ -851,8 +851,8 @@ def test_no_loran_release_train_artifact_download_script() -> None:
 def test_run_sh_uses_correct_signaling_cache_table() -> None:
     run_sh = (ROOT / "tests/e2e/actr/swift-echo-app/run.sh").read_text(encoding="utf-8")
 
-    # Must query the actual table name (actor_registry, not service_registrations)
-    assert "actor_registry" in run_sh
+    # Must query the actual table name (actr_registry, not service_registrations)
+    assert "actr_registry" in run_sh
     assert "service_registrations" not in run_sh
     assert "service_registry" not in run_sh
 
@@ -904,10 +904,10 @@ def _create_actr_registry(db_path: Path) -> None:
     with sqlite3.connect(db_path) as connection:
         connection.execute(
             """
-            CREATE TABLE actor_registry (
-                actor_realm TEXT NOT NULL,
-                actor_publisher TEXT NOT NULL,
-                actor_device_name TEXT NOT NULL,
+            CREATE TABLE actr_registry (
+                actr_realm TEXT NOT NULL,
+                actr_publisher TEXT NOT NULL,
+                actr_device_name TEXT NOT NULL,
                 service_name TEXT NOT NULL,
                 status TEXT NOT NULL,
                 last_heartbeat_at INTEGER NOT NULL
@@ -944,8 +944,8 @@ def test_service_readiness_rejects_missing_or_unrelated_registration() -> None:
         with sqlite3.connect(db_path) as connection:
             connection.execute(
                 """
-                INSERT INTO actor_registry
-                    (actor_realm, actor_publisher, actor_device_name,
+                INSERT INTO actr_registry
+                    (actr_realm, actr_publisher, actr_device_name,
                      service_name, status, last_heartbeat_at)
                 VALUES (?, ?, ?, ?, ?, ?)
                 """,
@@ -1073,7 +1073,7 @@ def test_service_readiness_waits_for_exact_registration() -> None:
             (
                 sleep 0.2
                 sqlite3 "$2" \
-                    "INSERT INTO actor_registry VALUES \
+                    "INSERT INTO actr_registry VALUES \
                     ('e2e@e2e.test', 'actrium', 'EchoService', 'actrium:EchoService', 'Available', 1);"
             ) &
             SERVICE_READY_POLL_INTERVAL_SECONDS=0.1 \

@@ -23,8 +23,8 @@ package actrium.session.v1;
 message AttachRequest {
   // ---- Session identity ----
   string attach_id                           = 1;   // Idempotency key
-  string front_actr_id                      = 2 [json_name = "frontActorId"];   // Caller ActrId
-  string service_actr_id                    = 3 [json_name = "serviceActorId"];   // Exact target Service
+  string front_actr_id                      = 2;   // Caller ActrId
+  string service_actr_id                    = 3;   // Exact target Service
 
   // ---- Channel binding ----
   string channel_id                          = 4;   // Current VerifiedChannel
@@ -97,14 +97,14 @@ message Lease {
 }
 
 message ServiceInfo {
-  string actr_id              = 1 [json_name = "actorId"];
+  string actr_id              = 1;
   string program               = 2;  // "publisher/name@version"
   bytes  package_digest        = 3;
   bytes  protocol_fingerprint  = 4;
 }
 
 message PrivacyState {
-  bytes  actr_state_digest        = 1 [json_name = "actorStateDigest"];
+  bytes  actr_state_digest        = 1;
   bytes  application_state_digest  = 2;
   bytes  assurance_digest          = 3;
   uint64 expires_at                = 4;
@@ -146,7 +146,7 @@ message DetachRequest {
 message TakeoverRequest {
   string session_id                  = 1;
   uint64 lease_epoch                 = 2;
-  string requesting_front_actr_id   = 3 [json_name = "requestingFrontActorId"];
+  string requesting_front_actr_id   = 3;
   bytes  takeover_proof              = 4;
 }
 
@@ -188,7 +188,7 @@ message SessionStatus {
 // the Service lifecycle state; Attach is a Front operation, not a Service
 // on_start/on_stop hook.
 message AuthorizeAttachRequest {
-  string         front_actr_id          = 1 [json_name = "frontActorId"];
+  string         front_actr_id          = 1;
   string         member                  = 2;
   string         client_key              = 3;
   string         role                    = 4;
@@ -207,14 +207,12 @@ message AuthorizeAttachResponse {
 // ---------------------------------------------------------------------------
 
 enum AttachErrorCode {
-  option allow_alias = true;
   ATTACH_ERROR_UNSPECIFIED                 = 0;
   ATTACH_ERROR_CHANNEL_IDENTITY_MISMATCH   = 1;
   ATTACH_ERROR_CHANNEL_TARGET_MISMATCH     = 2;
   ATTACH_ERROR_CHANNEL_TRANSCRIPT_MISMATCH = 3;
   ATTACH_ERROR_CHANNEL_EXPIRED             = 4;
   ATTACH_ERROR_SERVICE_ACTR_TYPE_MISMATCH  = 5;
-  ATTACH_ERROR_SERVICE_ACTOR_TYPE_MISMATCH = 5 [deprecated = true];
   ATTACH_ERROR_PROGRAM_RELEASE_MISMATCH    = 6;
   ATTACH_ERROR_PACKAGE_DIGEST_MISMATCH     = 7;
   ATTACH_ERROR_PROTOCOL_MISMATCH           = 8;
@@ -280,17 +278,17 @@ message NegotiationParams {
 // Verified using the Issuer key from the accepted Realm Profile.
 message ActrChannelCertificate {
   string realm                             = 1;
-  string actr_id                          = 2 [json_name = "actorId"];
-  string actr_type                        = 3 [json_name = "actorType"];
+  string actr_id                          = 2;
+  string actr_type                        = 3;
   string member                            = 4;
   string client_key                        = 5;
   string role                              = 6;
-  bytes  actr_public_key                  = 7 [json_name = "actorPublicKey"];   // Ed25519 long-term signing key
+  bytes  actr_public_key                  = 7;   // Ed25519 long-term signing key
   bytes  noise_public_key                  = 8;   // X25519 static key
-  bytes  actr_credential_digest           = 9 [json_name = "actorCredentialDigest"];
+  bytes  actr_credential_digest           = 9;
   string issuer                            = 10;
   string provider                          = 11;
-  string audience                          = 12;  // "actr.actor.channel"
+  string audience                          = 12;  // "actr.channel"
   uint64 expires_at_epoch_secs             = 13;
   bytes  signature                         = 14;  // Ed25519 over canonical claims
 }
@@ -306,8 +304,8 @@ enum TransportKind {
 // PeerBinding — signed binding between Actr identity and transport key material.
 // For WebRTC: binds DTLS fingerprint. For WebSocket: binds ephemeral DH key.
 message PeerBinding {
-  string source_actr_id                   = 1 [json_name = "sourceActorId"];
-  string target_actr_id                   = 2 [json_name = "targetActorId"];
+  string source_actr_id                   = 1;
+  string target_actr_id                   = 2;
   uint64 exchange_id                       = 3;
   bytes  nonce                             = 4;
   bytes  transport_key_material            = 5;
@@ -319,8 +317,8 @@ message PeerBinding {
 // Both sides independently construct and hash this.
 message HandshakeTranscript {
   uint32 protocol_version                  = 1;
-  string source_actr_id                   = 2 [json_name = "sourceActorId"];
-  string target_actr_id                   = 3 [json_name = "targetActorId"];
+  string source_actr_id                   = 2;
+  string target_actr_id                   = 3;
   uint64 exchange_id                       = 4;
   bytes  source_nonce                      = 5;
   bytes  target_nonce                      = 6;
@@ -330,7 +328,7 @@ message HandshakeTranscript {
   bytes  target_credential_digest          = 10;
   bytes  source_negotiation_digest         = 11;
   bytes  target_negotiation_digest         = 12;
-  string target_service_actr_id           = 13 [json_name = "targetServiceActorId"];
+  string target_service_actr_id           = 13;
   TransportKind transport_kind             = 14;
 }
 
@@ -366,7 +364,7 @@ message SessionMetadata {
   // This field does not promise exactly-once execution or result replay.
   optional string idempotency_key          = 10;
   bytes  request_proof                     = 11; // 32-byte HMAC-SHA-256 output
-  string service_actr_id                  = 12 [json_name = "serviceActorId"];
+  string service_actr_id                  = 12;
   string capability                        = 13;
   MessageKind kind                         = 14;
   uint64 issued_at_epoch_secs              = 15;

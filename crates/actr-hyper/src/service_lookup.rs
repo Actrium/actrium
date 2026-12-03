@@ -36,7 +36,7 @@ impl ServiceLookupError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::NotFound(_) | Self::NotUnique(_) => "SERVICE_NOT_FOUND",
-            Self::ActrTypeMismatch { .. } => "SERVICE_ACTOR_TYPE_MISMATCH",
+            Self::ActrTypeMismatch { .. } => "SERVICE_ACTR_TYPE_MISMATCH",
         }
     }
 }
@@ -171,7 +171,7 @@ mod tests {
 
         let error =
             check_service_actr(&actr_type("1.0.0"), &actr(1), &actr_type("2.0.0")).unwrap_err();
-        assert_eq!(error.code(), "SERVICE_ACTOR_TYPE_MISMATCH");
+        assert_eq!(error.code(), "SERVICE_ACTR_TYPE_MISMATCH");
     }
 
     #[test]
@@ -186,7 +186,7 @@ mod tests {
                 .unwrap_err()
                 .into();
         assert!(
-            matches!(&error, ActrError::InvalidArgument(message) if message.starts_with("SERVICE_ACTOR_TYPE_MISMATCH: "))
+            matches!(&error, ActrError::InvalidArgument(message) if message.starts_with("SERVICE_ACTR_TYPE_MISMATCH: "))
         );
     }
 }

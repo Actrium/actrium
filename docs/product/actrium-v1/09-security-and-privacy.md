@@ -199,7 +199,7 @@ Front:
 Service:
   workspace.read-write
   net:https://api.example.com
-  actor.call:example.com:indexer@1
+  actr.call:example.com:indexer@1
 ```
 
 The user can see which capability runs on the local Front and which runs on the Service host.

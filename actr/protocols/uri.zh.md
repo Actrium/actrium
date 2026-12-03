@@ -84,7 +84,7 @@ Actr Host 打开 `actr://<domain>/<realm_id>[…]`（实例）时：
    membership；没有时进入加入流程（例如 Realm 邀请）。运行 Guest 前，在 Attach 时与通过身份验证的 Service 核对 RPC 契约。
 
 打开 `actr://<domain>/<serial>.<realm_id>[…]`（某个 Actr）时流程相同，只是第 5 步直接连接该
-ActrId，不按类型查找；它的 Actr 类型必须与 Service 包相同，否则以 `SERVICE_ACTOR_TYPE_MISMATCH`
+ActrId，不按类型查找；它的 Actr 类型必须与 Service 包相同，否则以 `SERVICE_ACTR_TYPE_MISMATCH`
 失败。Actr 被替换（例如程序升级）后，这类链接失效；指向实例的链接不受影响。
 
 持有 URI 不授予任何访问权。

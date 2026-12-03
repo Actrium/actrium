@@ -10,7 +10,7 @@ use crate::{ActrPackageManifest, PackError, util::sha256_hex};
 
 pub const PRIVACY_CONTRACT_PATH: &str = "contracts/privacy.toml";
 pub const HTTPS_CAPABILITY: &str = "net.https";
-pub const ACTR_CALL_CAPABILITY: &str = "actor.call";
+pub const ACTR_CALL_CAPABILITY: &str = "actr.call";
 
 /// Validated rules for the Actr release that owns the signed package.
 #[derive(Debug)]
@@ -56,7 +56,7 @@ struct ContractDocument {
 struct Contract {
     schema_version: u32,
     release_id: String,
-    #[serde(rename = "actor_role", default)]
+    #[serde(rename = "actr_role", default)]
     roles: Vec<ActrRole>,
     #[serde(rename = "edge", default)]
     edges: Vec<ActrEdge>,
@@ -561,10 +561,10 @@ mod tests {
 [privacy_contract]
 schema_version = 1
 release_id = {actr:?}
-[[privacy_contract.actor_role]]
+[[privacy_contract.actr_role]]
 role = "notebook"
 actr_type = {actr:?}
-[[privacy_contract.actor_role]]
+[[privacy_contract.actr_role]]
 role = "remote"
 actr_type = "egress.example/weather@1.0.0"
 [[privacy_contract.terminal]]
@@ -653,7 +653,7 @@ data_classes = ["public"]
         let manifest = format!(
             r#"
 format = "actr-package/2"
-[actor]
+[actr]
 publisher = "egress.example"
 name = "notebook"
 version = "1.0.0"
@@ -663,9 +663,9 @@ entry = "notebook.wasm"
 [host]
 profile = "actr.host/1"
 api = "^1.0.0"
-required-capabilities = ["actor.call"]
+required-capabilities = ["actr.call"]
 [dependencies.index]
-actor = "egress.example/index"
+actr = "egress.example/index"
 version = "^1.0.0"
 contract = "contracts/index.proto"
 required = false
@@ -707,17 +707,17 @@ service Index { rpc Search(SearchRequest) returns (SearchResponse); }
 [privacy_contract]
 schema_version = 1
 release_id = "egress.example/notebook@1.0.0"
-[[privacy_contract.actor_role]]
+[[privacy_contract.actr_role]]
 role = "notebook"
 actr_type = "egress.example/notebook@1.0.0"
-[[privacy_contract.actor_role]]
+[[privacy_contract.actr_role]]
 role = "index"
 actr_type = "egress.example/index@1.0.2"
 [[privacy_contract.edge]]
 source = "notebook"
 target = "index"
 data_classes = ["private"]
-capabilities = ["actor.call"]
+capabilities = ["actr.call"]
 dependency_alias = "index"
 rpc_routes = ["notes.Index.Search"]
 "#

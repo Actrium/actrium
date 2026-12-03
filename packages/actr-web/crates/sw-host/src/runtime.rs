@@ -1030,7 +1030,7 @@ impl SwRuntime {
 
         let separator = if base_url.contains('?') { "&" } else { "?" };
         format!(
-            "{base_url}{separator}actor_id={}&key_id={}&claims={}&signature={}",
+            "{base_url}{separator}actr_id={}&key_id={}&claims={}&signature={}",
             js_encode_uri_component(&actr_str),
             credential.key_id,
             js_encode_uri_component(&claims_b64),
@@ -1056,7 +1056,7 @@ impl SwRuntime {
             .map_err(|e| JsValue::from_str(&format!("Failed to persist credential: {e}")))?;
 
         let id_str = actr_id.to_string_repr();
-        kv.set("actor_id", id_str.as_bytes())
+        kv.set("actr_id", id_str.as_bytes())
             .await
             .map_err(|e| JsValue::from_str(&format!("Failed to persist actr_id: {e}")))?;
 
@@ -1118,12 +1118,12 @@ impl SwRuntime {
 
         for key in [
             "credential",
-            "actor_id",
+            "actr_id",
             "turn_credential",
             "renewal_token",
             "renewal_token_expires_at",
             "renewal_attempt_id",
-            "renewal_attempt_actor_id",
+            "renewal_attempt_actr_id",
             "renewal_attempt_token_hash",
         ] {
             let _ = kv.delete(key).await;
@@ -1158,7 +1158,7 @@ impl SwRuntime {
         }
 
         let Some(id_bytes) = kv
-            .get("actor_id")
+            .get("actr_id")
             .await
             .map_err(|e| JsValue::from_str(&format!("Failed to read actr_id: {e}")))?
         else {
@@ -1205,7 +1205,7 @@ impl SwRuntime {
             .get("renewal_attempt_id")
             .await
             .map_err(|e| JsValue::from_str(&format!("Failed to read renewal attempt: {e}")))?;
-        let stored_attempt_actr = kv.get("renewal_attempt_actor_id").await.map_err(|e| {
+        let stored_attempt_actr = kv.get("renewal_attempt_actr_id").await.map_err(|e| {
             JsValue::from_str(&format!("Failed to read renewal attempt actr: {e}"))
         })?;
         let stored_attempt_token_hash =
@@ -1229,7 +1229,7 @@ impl SwRuntime {
                     .map_err(|e| {
                         JsValue::from_str(&format!("Failed to persist renewal attempt: {e}"))
                     })?;
-                kv.set("renewal_attempt_actor_id", id_str.as_bytes())
+                kv.set("renewal_attempt_actr_id", id_str.as_bytes())
                     .await
                     .map_err(|e| {
                         JsValue::from_str(&format!("Failed to persist renewal attempt actr: {e}"))
@@ -1264,7 +1264,7 @@ impl SwRuntime {
             ) => {
                 for key in [
                     "renewal_attempt_id",
-                    "renewal_attempt_actor_id",
+                    "renewal_attempt_actr_id",
                     "renewal_attempt_token_hash",
                 ] {
                     let _ = kv.delete(key).await;
@@ -1322,7 +1322,7 @@ impl SwRuntime {
         }
         for key in [
             "renewal_attempt_id",
-            "renewal_attempt_actor_id",
+            "renewal_attempt_actr_id",
             "renewal_attempt_token_hash",
         ] {
             let _ = kv.delete(key).await;
@@ -1423,7 +1423,7 @@ impl SwRuntime {
         };
 
         let Some(id_bytes) = kv
-            .get("actor_id")
+            .get("actr_id")
             .await
             .map_err(|e| JsValue::from_str(&format!("Failed to read actr_id: {e}")))?
         else {

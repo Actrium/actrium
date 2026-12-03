@@ -29,7 +29,7 @@ use crate::transport::VerifiedPeerContext;
 pub mod metadata {
     pub const SESSION_ID: &str = "actrium.session_id";
     pub const LEASE_EPOCH: &str = "actrium.lease_epoch";
-    pub const SERVICE_ACTR_ID: &str = "actrium.service_actor_id";
+    pub const SERVICE_ACTR_ID: &str = "actrium.service_actr_id";
     pub const CHANNEL_ID: &str = "actrium.channel_id";
     pub const CAPABILITY: &str = "actrium.capability";
     /// Stream chunks carry no envelope route, so their route is explicit

@@ -219,7 +219,7 @@ pub struct RawCapabilitiesConfig {
 /// Hyper-layer settings (`[hyper]` section) consumed by `actr run`.
 ///
 /// Actr storage uses a fixed hashed layout under `storage_root`
-/// (`{storage_root}/actors/v1/<sha256-hex>/store.sqlite3`); the actr identity
+/// (`{storage_root}/actrs/v1/<sha256-hex>/store.sqlite3`); the actr identity
 /// never contributes a path component (CWE-22 / CWE-73).
 /// Keep embedded Host keys in sync with `actr_hyper::config::HyperSection`,
 /// which is parsed separately after this strict schema.

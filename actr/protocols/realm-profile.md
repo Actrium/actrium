@@ -178,7 +178,7 @@ The Realm selects its Service and Front by naming two entries in `packages`. Oth
 
 Here `ui` selects the `notes` package for its `service` dependency, and `notes` selects the `index` package for its `index` dependency. See [realm-package-dependencies.json](examples/realm-package-dependencies.json) for a complete package selection.
 
-- Aliases are case-sensitive and **MUST** match dependencies in the source package's verified, signed manifest. Consumers using a binding **MUST** check that the target's exact type satisfies the manifest's `actor` and `version`, and continue to enforce contracts and dependency locks. A Profile cannot override constraints signed by the package Publisher.
+- Aliases are case-sensitive and **MUST** match dependencies in the source package's verified, signed manifest. Consumers using a binding **MUST** check that the target's exact type satisfies the manifest's `actr` and `version`, and continue to enforce contracts and dependency locks. A Profile cannot override constraints signed by the package Publisher.
 - If the selected Front binds its `service` alias, the target **MUST** be `primary_package`. Reject a conflicting selection before loading the Front.
 - The field may be absent or bind only some aliases. Unlisted aliases continue to use the package's normal dependency resolution. An absent field or empty object does not assert that a package has no dependencies; `required` remains defined by the package manifest.
 - Cycles, including self-references, are allowed. These are package selections, not startup order, Actr instances, replica counts or ActrId route bindings. They grant no authority to create or call instances.

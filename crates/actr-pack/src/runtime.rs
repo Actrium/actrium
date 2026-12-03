@@ -77,7 +77,8 @@ fn is_v2_manifest(source: &str) -> Result<bool, PackError> {
                 "Actrium Product v1 requires format = \"{ACTR_PACKAGE_FORMAT_V2}\""
             )))
         }
-        None if ["actor", "workload", "host", "signature", "files"]
+        // Mixed manifests with the former identity table are invalid too.
+        None if ["actr", "actor", "workload", "host", "signature", "files"]
             .iter()
             .any(|key| table.contains_key(*key)) =>
         {

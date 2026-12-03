@@ -495,8 +495,8 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         logToNative(`[StandaloneGuestApp] ${direction}: ${event}`);
       },
       handlers: {
-        ACTOR_CALL: {
-          responseEvent: 'ACTOR_CALL_RESULT',
+        ACTR_CALL: {
+          responseEvent: 'ACTR_CALL_RESULT',
           handle: async (payload: {
             requestId?: string;
             routeKey?: unknown;
@@ -519,11 +519,11 @@ export const StandaloneGuestApp: React.FC<Props> = ({
               return {
                 requestId,
                 success: false,
-                error: 'ACTOR_CALL requires routeKey and payloadBase64 strings.',
+                error: 'ACTR_CALL requires routeKey and payloadBase64 strings.',
               };
             }
 
-            logToNative(`[StandaloneGuestApp] ACTOR_CALL ${payload.routeKey}`);
+            logToNative(`[StandaloneGuestApp] ACTR_CALL ${payload.routeKey}`);
             const response = await callLegacyActr({
               requestId: requestId ?? `actr-${Date.now()}`,
               route: payload.routeKey,
@@ -534,7 +534,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
                   : 30_000,
             });
             logToNative(
-              `[StandaloneGuestApp] ACTOR_CALL completed: ${response.success ? 'success' : 'failure'}`,
+              `[StandaloneGuestApp] ACTR_CALL completed: ${response.success ? 'success' : 'failure'}`,
             );
             return {
               requestId,

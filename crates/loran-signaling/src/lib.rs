@@ -6,7 +6,7 @@
 //!
 //! ## Core modules
 //! - [`server`]: WebSocket server and protocol handling
-//! - [`actor_registry`][]: Service registration and discovery
+//! - [`actr_registry`][]: Service registration and discovery
 //!
 //! ## Extension modules
 //! - [`presence`] - Presence subscription management

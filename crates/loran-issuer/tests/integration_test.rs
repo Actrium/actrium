@@ -157,7 +157,7 @@ fn proof(op: ProofOp, realm: &str, body: &[u8], key: &ed25519_dalek::SigningKey)
 /// The key `actr` is bound to, or the default one.
 async fn bound_key(actr: &actr_protocol::ActrId) -> ed25519_dalek::SigningKey {
     let key_id: Option<String> = sqlx::query_scalar(
-        "SELECT client_key_id FROM issued_actor_identity WHERE realm = ? AND serial_number = ?",
+        "SELECT client_key_id FROM issued_actr_identity WHERE realm = ? AND serial_number = ?",
     )
     .bind(&actr.realm)
     .bind(actr.serial_number as i64)
@@ -733,7 +733,7 @@ async fn test_actr_key_binds_registration_renew_and_reissue() {
         Some(expected_key.as_slice())
     );
     let stored: Vec<u8> = sqlx::query_scalar(
-        "SELECT actor_public_key FROM issued_actor_identity WHERE realm = ? AND serial_number = ?",
+        "SELECT actr_public_key FROM issued_actr_identity WHERE realm = ? AND serial_number = ?",
     )
     .bind(realm)
     .bind(initial.actr_id.serial_number as i64)
@@ -774,7 +774,7 @@ async fn test_actr_key_binds_registration_renew_and_reissue() {
     // Simulate a schema-10 row on its first authenticated reissue. The
     // credential and the persisted binding must both acquire the verified key.
     sqlx::query(
-        "UPDATE issued_actor_identity SET actor_public_key = NULL
+        "UPDATE issued_actr_identity SET actr_public_key = NULL
          WHERE realm = ? AND serial_number = ?",
     )
     .bind(realm)
@@ -830,10 +830,10 @@ async fn test_actr_key_binds_registration_renew_and_reissue() {
         register_response::Result::Success(_) => panic!("Actr key rotation must be rejected"),
     };
     assert_eq!(error.code, 403);
-    assert!(error.message.contains("actor_key_mismatch"), "{error:?}");
+    assert!(error.message.contains("actr_key_mismatch"), "{error:?}");
 
     let stored_after_rejection: Vec<u8> = sqlx::query_scalar(
-        "SELECT actor_public_key FROM issued_actor_identity WHERE realm = ? AND serial_number = ?",
+        "SELECT actr_public_key FROM issued_actr_identity WHERE realm = ? AND serial_number = ?",
     )
     .bind(realm)
     .bind(initial.actr_id.serial_number as i64)
@@ -945,14 +945,14 @@ async fn test_register_pending_failure_rolls_back_acl() {
     });
     let target_type = request.actr_type.to_string_repr();
 
-    sqlx::query("DELETE FROM actoracl WHERE realm = ?1 AND to_type = ?2")
+    sqlx::query("DELETE FROM actr_acl WHERE realm = ?1 AND to_type = ?2")
         .bind(realm)
         .bind(&target_type)
         .execute(pool)
         .await
         .expect("clear target ACL");
     sqlx::query(
-        "INSERT INTO actoracl
+        "INSERT INTO actr_acl
             (realm, source_realm, from_type, to_type, access)
          VALUES (?1, ?1, 'old-client/caller@1.0.0', ?2, 0)",
     )
@@ -996,7 +996,7 @@ async fn test_register_pending_failure_rolls_back_acl() {
     }
 
     let acl_rows: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT from_type, access FROM actoracl
+        "SELECT from_type, access FROM actr_acl
          WHERE realm = ?1 AND to_type = ?2",
     )
     .bind(realm)
@@ -1437,7 +1437,7 @@ async fn test_reissue_route_accepts_expired_recorded_proof() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    sqlx::query("UPDATE issuer_renewal_token SET expires_at = ?1 WHERE actor_id = ?2")
+    sqlx::query("UPDATE issuer_renewal_token SET expires_at = ?1 WHERE actr_id = ?2")
         .bind(now - 3600)
         .bind(initial_ok.actr_id.to_string_repr())
         .execute(pool)
@@ -1549,7 +1549,7 @@ async fn test_reissue_route_is_idempotent_across_lost_responses() {
             .expect("initial renewal token"),
     );
     let proof_rows: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM issuer_renewal_token WHERE actor_id = ?1 AND token_hash = ?2",
+        "SELECT COUNT(*) FROM issuer_renewal_token WHERE actr_id = ?1 AND token_hash = ?2",
     )
     .bind(initial_ok.actr_id.to_string_repr())
     .bind(&proof_hash)
@@ -1562,7 +1562,7 @@ async fn test_reissue_route_is_idempotent_across_lost_responses() {
     );
 
     let total_rows: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM issuer_renewal_token WHERE actor_id = ?1")
+        sqlx::query_scalar("SELECT COUNT(*) FROM issuer_renewal_token WHERE actr_id = ?1")
             .bind(initial_ok.actr_id.to_string_repr())
             .fetch_one(pool)
             .await
@@ -3316,14 +3316,14 @@ async fn test_renew_rotation_deletes_expired_token_rows() {
     let now = test_unix_now_secs() as i64;
     let pool = platform::storage::db::get_database().get_pool();
 
-    sqlx::query("UPDATE issuer_renewal_token SET expires_at = ?1 WHERE actor_id = ?2")
+    sqlx::query("UPDATE issuer_renewal_token SET expires_at = ?1 WHERE actr_id = ?2")
         .bind(now + 60)
         .bind(&actr_id_repr)
         .execute(pool)
         .await
         .expect("move presented token into rotation window");
     sqlx::query(
-        "INSERT INTO issuer_renewal_token (actor_id, token_hash, expires_at, created_at)
+        "INSERT INTO issuer_renewal_token (actr_id, token_hash, expires_at, created_at)
          VALUES (?1, ?2, ?3, ?4)",
     )
     .bind(&actr_id_repr)
@@ -3350,7 +3350,7 @@ async fn test_renew_rotation_deletes_expired_token_rows() {
 
     let expired_rows: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM issuer_renewal_token
-         WHERE actor_id = ?1 AND expires_at <= ?2",
+         WHERE actr_id = ?1 AND expires_at <= ?2",
     )
     .bind(&actr_id_repr)
     .bind(now)
@@ -3377,7 +3377,7 @@ async fn test_renew_route_replays_exact_response_and_single_state_change() {
 
     // Put the token in its rotation window so the renewal changes state.
     let now = test_unix_now_secs() as i64;
-    sqlx::query("UPDATE issuer_renewal_token SET expires_at = ?1 WHERE actor_id = ?2")
+    sqlx::query("UPDATE issuer_renewal_token SET expires_at = ?1 WHERE actr_id = ?2")
         .bind(now + 60)
         .bind(&actr_id_repr)
         .execute(pool)
@@ -3411,7 +3411,7 @@ async fn test_renew_route_replays_exact_response_and_single_state_change() {
 
     let attempts: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM issuer_control_attempt
-         WHERE operation = 'renew' AND actor_id = ?1 AND state = 1",
+         WHERE operation = 'renew' AND actr_id = ?1 AND state = 1",
     )
     .bind(&actr_id_repr)
     .fetch_one(pool)
@@ -3419,7 +3419,7 @@ async fn test_renew_route_replays_exact_response_and_single_state_change() {
     .expect("count completed renew attempts");
     assert_eq!(attempts, 1);
     let tokens: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM issuer_renewal_token WHERE actor_id = ?1")
+        sqlx::query_scalar("SELECT COUNT(*) FROM issuer_renewal_token WHERE actr_id = ?1")
             .bind(&actr_id_repr)
             .fetch_one(pool)
             .await
@@ -4202,7 +4202,7 @@ async fn test_reissue_attempt_in_progress_returns_too_early() {
     let body_hash = <sha2::Sha256 as sha2::Digest>::digest(request.encode_to_vec()).to_vec();
     sqlx::query(
         "INSERT INTO issuer_control_attempt (
-            operation, attempt_id, actor_id, request_hash, state, lease_id,
+            operation, attempt_id, actr_id, request_hash, state, lease_id,
             lease_expires_at, tombstone_expires_at, created_at, updated_at
          ) VALUES ('reissue', ?1, ?2, ?3, 0, ?4, ?5, ?6, ?7, ?7)",
     )
@@ -4271,7 +4271,7 @@ async fn test_package_renewal_enforces_publisher_status() {
     };
     let pool = platform::storage::db::get_database().get_pool();
     let mode: i32 = sqlx::query_scalar(
-        "SELECT auth_mode FROM issued_actor_identity WHERE realm = ? AND serial_number = ?",
+        "SELECT auth_mode FROM issued_actr_identity WHERE realm = ? AND serial_number = ?",
     )
     .bind(TEST_REALM)
     .bind(initial.actr_id.serial_number as i64)
@@ -4289,7 +4289,7 @@ async fn test_package_renewal_enforces_publisher_status() {
 
     for legacy in [false, true] {
         if legacy {
-            sqlx::query("UPDATE issued_actor_identity SET auth_mode = NULL WHERE realm = ? AND serial_number = ?")
+            sqlx::query("UPDATE issued_actr_identity SET auth_mode = NULL WHERE realm = ? AND serial_number = ?")
                 .bind(TEST_REALM).bind(initial.actr_id.serial_number as i64)
                 .execute(pool).await.unwrap();
         }
@@ -4395,7 +4395,7 @@ async fn test_renew_with_a_token_consumed_by_reissue() {
     let pool = platform::storage::db::get_database().get_pool();
     sqlx::query(
         "UPDATE issuer_renewal_token SET created_at = created_at - 301
-         WHERE actor_id = ?1 AND token_hash = ?2",
+         WHERE actr_id = ?1 AND token_hash = ?2",
     )
     .bind(initial_ok.actr_id.to_string_repr())
     .bind(issuer::renewal::hash_token(

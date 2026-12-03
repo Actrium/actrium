@@ -184,7 +184,7 @@ So every app Tab still uniformly Attaches to a Service; the only difference is w
 
 The Actr base manifest provides the following tables.
 
-- `[actor]` for Publisher, program name, and release version.
+- `[actr]` for Publisher, program name, and release version.
 - `[workload]` for each package's profile and entry, and `[host]` for its Host API and capability requirements.
 - `[dependencies.<alias>]` for required Actr types, version constraints, and contract paths.
 - `[signature]` for the signature algorithm and `key-id`.

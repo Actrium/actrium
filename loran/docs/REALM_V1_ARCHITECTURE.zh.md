@@ -292,7 +292,7 @@ Realm 客户端 key，这就是 Realm membership（见 4.1）。
 
 Worker ID 为显式配置的 0..31 值，不再由 PID/hostname 的 5-bit hash 猜测。单节点
 默认 0；未来并发 Issuer 必须由部署租约分配不同 worker ID。SQLite 的
-`issued_actor_identity` 永久登记本实例已签发的 `(Realm, serial)`；进程重启或时钟
+`issued_actr_identity` 永久登记本实例已签发的 `(Realm, serial)`；进程重启或时钟
 回拨导致 Snowflake 候选碰撞时只会继续分配，绝不覆盖原身份。跨 package version
 升级视为新 Actr：持有方发布主包已更新、sequence 更高的 Realm Profile，新的
 Service 仍在同一 Realm 内，Realm 链接不变。
@@ -322,13 +322,13 @@ Signaling 的发现在本 Realm 内按该类型找到它；Actr Registry 不另�
   key 并把 Actr 改绑过去；注册时，Actr 类型的 publisher 与程序名等于 Realm Profile `packages[primary_package].type` 的
   （即 Service 及其升级版本）只接受 owner 的客户端；提交事务内重查 key 与成员状态，续期另查 Actr 仍绑定
   这把 key（同成员的重签可能已把它改绑）。
-  `issued_actor_identity` 记录每个 Actr 的成员与当前绑定的 key。
+  `issued_actr_identity` 记录每个 Actr 的成员与当前绑定的 key。
 - 撤销 key（客户端撤销、移除成员、离开、owner 恢复）：同一事务内撤销 key 及它签发的未用邀请；
-  绑定到它的 Actr 停用而不作废：不写 `revoked_actor`，renewal token 也保留，因为同一成员的另一把
+  绑定到它的 Actr 停用而不作废：不写 `revoked_actr`，renewal token 也保留，因为同一成员的另一把
   key 正是凭它 `/reissue` 取回 ActrId 并改绑（续期要求绑定 key，已撤销的 key 无法续期）。提交后经
   进程内通知，Signaling 以 close code 1008（`client revoked`）关闭这些 Actr 的连接并删除其 Actr
   Registry 记录与 presence 订阅，TURN 关闭其 allocation；Signaling upgrade、Issuer 签发（TURN
-  credential 只随 Actr credential 签发）与 TURN 认证都拒绝「在 `revoked_actor` 中，或绑定 key 已撤销」
+  credential 只随 Actr credential 签发）与 TURN 认证都拒绝「在 `revoked_actr` 中，或绑定 key 已撤销」
   的 Actr；Signaling upgrade 另拒绝 claims 的 `client_key` 不是该 Actr 当前绑定 key 的 credential
   （重签已把 Actr 改绑，旧 key 此后被撤销也不会连带停用它）。连接与 allocation 都在内存中，重启后
   必须重建并经过上述检查，因此无需重做。已签发 credential 在 Loran 之外到期失效（`token_ttl_secs`，
@@ -496,16 +496,16 @@ Realm 约束，`realm.status` 改为 `pending | active | retired`，新增 `real
 `issuer_reissue_response_cache` 与 `issuer_renewal_token.delivered_at`）与 v7 → v8（`realm_domain`
 改存 key pins，新增 `realm_issuer_key`，`publisher` 新增第二把 `active` 包签名 key 与
 `profile_pins`，删除未用的 `realm.issuer_key_id`）与 v8 → v9（新增 `realm_member`、
-`realm_client_key`、`realm_invite`，`issued_actor_identity` 新增 `member_id`、`client_key_id`，`realm`
+`realm_client_key`、`realm_invite`，`issued_actr_identity` 新增 `member_id`、`client_key_id`，`realm`
 删除 Realm 注册 secret 与 Realm 管理 token 列）与 v9 → v10（移除包发布记录表
 `publisher_package` 与发布 nonce 表 `publisher_publish_nonce`）都没有离线迁移，需停机后重建数据库。
 已删除的全局 Issuer key 曾存于数据目录下的 `issuer_keys.db`（更早为 `ais_keys.db`）；Issuer 启动时若发现该文件（及其
 `-wal`、`-shm`）即删除并记日志。Issuer Signer 的 `signer_keys.db` 打开时删除没有名字的 key
 （已删除的 `GenerateSigningKey` 留下的），其余 key 保留。
 
-v4 已以 Realm 名为键：`realm` 表以列 `name`（完整 Realm 名）为主键，`actoracl`、
-`pending_registration`、`issued_actor_identity`、`revoked_actor` 以 `realm` 列引用它，后三者按
-`(realm, serial_number)` 建主键；Signaling 的 `actor_registry` 同样按 Realm 名与 serial 建键。
+v4 已以 Realm 名为键：`realm` 表以列 `name`（完整 Realm 名）为主键，`actr_acl`、
+`pending_registration`、`issued_actr_identity`、`revoked_actr` 以 `realm` 列引用它，后三者按
+`(realm, serial_number)` 建主键；Signaling 的 `actr_registry` 同样按 Realm 名与 serial 建键。
 
 表结构：
 
@@ -516,7 +516,7 @@ v4 已以 Realm 名为键：`realm` 表以列 `name`（完整 Realm 名）为主
   Provider tombstone 与活跃 Realm 共用该主键约束；
 - `realm_member`、`realm_client_key`、`realm_invite`：成员、Realm 客户端 key 与邀请（见 4.1）；
   退役删除邀请，成员与 key 随 tombstone 保留；
-- `issued_actor_identity`：已签发 ActrId 的永久登记，含 Actr 类型、包 target、成员与当前绑定的
+- `issued_actr_identity`：已签发 ActrId 的永久登记，含 Actr 类型、包 target、成员与当前绑定的
   Realm 客户端 key；
 - `realm_profile`：每个 Realm 已接受的最新 Realm Profile 原文及其 digest 与 `sequence`；
 - `realm_issuer_key`：每个 Realm 的 issuer key（Signer key id 与名字、公钥、`next` | `current` |

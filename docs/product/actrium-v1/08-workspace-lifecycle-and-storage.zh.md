@@ -230,7 +230,7 @@ actrium-data/
 ├── services/
 │   └── <sha256(actr-id)>/
 │       ├── instance.json
-│       ├── actor-store/
+│       ├── actr-store/
 │       ├── workload-state/
 │       ├── snapshots/
 │       └── logs/

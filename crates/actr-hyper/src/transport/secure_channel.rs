@@ -39,17 +39,13 @@ use std::sync::{Arc, RwLock};
 /// the preceding generation's identity or policy/state binding.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VerifiedPeerContext {
-    #[serde(rename = "local_actor_id")]
     pub local_actr_id: ActrId,
-    #[serde(rename = "peer_actor_id")]
     pub peer_actr_id: ActrId,
-    #[serde(rename = "peer_actor_type")]
     pub peer_actr_type: ActrType,
     pub peer_member: String,
     pub peer_client_key: String,
     /// Opaque role claim from the verified credential. Hyper has no role enum.
     pub peer_role: String,
-    #[serde(rename = "peer_actor_public_key")]
     pub peer_actr_public_key: Vec<u8>,
     pub channel_id: String,
     pub channel_generation: u64,

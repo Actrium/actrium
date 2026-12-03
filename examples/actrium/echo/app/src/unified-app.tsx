@@ -39,7 +39,7 @@ export default function EchoAtActrium() {
   const { request: callActr } = useEventBridge<
     ActrCallRequest,
     ActrCallResponse
-  >('ACTOR_CALL', 'ACTOR_CALL_RESULT', { timeoutMs: 35_000 });
+  >('ACTR_CALL', 'ACTR_CALL_RESULT', { timeoutMs: 35_000 });
 
   const send = useCallback(async () => {
     const trimmed = message.trim();
@@ -49,7 +49,7 @@ export default function EchoAtActrium() {
     setError('');
     try {
       console.log(
-        '[EchoAtActrium] sending ACTOR_CALL',
+        '[EchoAtActrium] sending ACTR_CALL',
         typeof callActr,
       );
       const result = await callActr({
@@ -69,7 +69,7 @@ export default function EchoAtActrium() {
         ...items,
       ]);
     } catch (cause) {
-      console.error('[EchoAtActrium] ACTOR_CALL failed', cause);
+      console.error('[EchoAtActrium] ACTR_CALL failed', cause);
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setIsSending(false);

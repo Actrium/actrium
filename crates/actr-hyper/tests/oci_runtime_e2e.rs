@@ -57,7 +57,7 @@ async fn starts_from_a_verified_complete_image_and_reclaims_the_container() -> a
     // against an independently calculated whole-archive digest.
     host.package_sha256 = hex::encode(Sha256::digest(fs::read(&archive)?));
     host.supervisor = PathBuf::from(env!("CARGO_BIN_EXE_actr-oci-supervisor"));
-    host.allowed_capabilities = vec!["actor.receive".into()];
+    host.allowed_capabilities = vec!["actr.receive".into()];
 
     verify_unpack_reconciliation(&host).await?;
 
@@ -363,7 +363,7 @@ async fn enforces_file_https_and_actr_capabilities() -> anyhow::Result<()> {
     caller
         .host
         .required_capabilities
-        .extend([oci::DATA_READ_WRITE.into(), "actor.call".into()]);
+        .extend([oci::DATA_READ_WRITE.into(), "actr.call".into()]);
     caller
         .workload
         .oci
@@ -422,11 +422,11 @@ async fn enforces_file_https_and_actr_capabilities() -> anyhow::Result<()> {
 schema_version = 1
 release_id = "{source_type}"
 
-[[privacy_contract.actor_role]]
+[[privacy_contract.actr_role]]
 role = "source"
 actr_type = "{source_type}"
 
-[[privacy_contract.actor_role]]
+[[privacy_contract.actr_role]]
 role = "target"
 actr_type = "{target_type}"
 
@@ -434,7 +434,7 @@ actr_type = "{target_type}"
 source = "source"
 target = "target"
 data_classes = ["public"]
-capabilities = ["actor.call"]
+capabilities = ["actr.call"]
 dependency_alias = "echo"
 rpc_routes = ["echo.Echo.Ping"]
 "#
@@ -783,7 +783,7 @@ async fn reports_guest_oom_during_startup_and_in_flight_rpcs() -> anyhow::Result
         PathBuf::from(std::env::var_os("ACTR_OCI_TEST_SETTINGS").expect("ACTR_OCI_TEST_SETTINGS"));
     let mut host: OciRuntimeConfig = toml::from_str(&fs::read_to_string(settings)?)?;
     host.supervisor = PathBuf::from(env!("CARGO_BIN_EXE_actr-oci-supervisor"));
-    host.allowed_capabilities = vec!["actor.receive".into()];
+    host.allowed_capabilities = vec!["actr.receive".into()];
     host.memory_limit_bytes = 64 * 1024 * 1024;
     host.swap_limit_bytes = Some(0);
 
@@ -999,7 +999,7 @@ async fn compares_linked_dynclib_and_oci_echo() -> anyhow::Result<()> {
         PathBuf::from(std::env::var_os("ACTR_OCI_TEST_SETTINGS").expect("ACTR_OCI_TEST_SETTINGS"));
     let mut host: OciRuntimeConfig = toml::from_str(&fs::read_to_string(settings)?)?;
     host.supervisor = PathBuf::from(env!("CARGO_BIN_EXE_actr-oci-supervisor"));
-    host.allowed_capabilities = vec!["actor.receive".into()];
+    host.allowed_capabilities = vec!["actr.receive".into()];
     let key = SigningKey::from_bytes(&[7; 32]);
     let dir = tempfile::tempdir()?;
     let mut signaling = TestSignalingServer::start().await?;

@@ -20,7 +20,7 @@ lazy_static! {
 
     /// Total number of registered actrs (grouped by realm)
     pub static ref ACTRS_TOTAL: IntGaugeVec = IntGaugeVec::new(
-        Opts::new("loran_actors_total", "Total number of registered actrs")
+        Opts::new("loran_actrs_total", "Total number of registered actrs")
             .namespace("loran"),
         &["realm", "service"]
     ).unwrap();

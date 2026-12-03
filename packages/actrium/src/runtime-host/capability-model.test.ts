@@ -367,7 +367,7 @@ describe('capability model data', () => {
 describe('computeServiceCapabilities', () => {
   const declared = [
     'workspace:read-write',
-    'actor:call:notes.example:index-worker:1',
+    'actr:call:notes.example:index-worker:1',
     'shell:bookmarks',
   ];
 
@@ -386,7 +386,7 @@ describe('computeServiceCapabilities', () => {
     const malformed = [
       'workspace:write',
       'net:http://insecure.example',
-      'actor:call:notes.example:index-worker',
+      'actr:call:notes.example:index-worker',
       'shell:unknown',
     ];
     expect(

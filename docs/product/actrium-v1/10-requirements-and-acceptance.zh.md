@@ -298,7 +298,7 @@
 
 **Given** 对端 Service 的 credential 中的 Actr 类型与 Realm Profile 固定的 Service 包类型不同<br>
 **When** Attach 握手<br>
-**Then** 在任何 Guest 执行前以 `SERVICE_ACTOR_TYPE_MISMATCH` 失败，不创建替代实例。
+**Then** 在任何 Guest 执行前以 `SERVICE_ACTR_TYPE_MISMATCH` 失败，不创建替代实例。
 
 ### AC-005：同版本异包
 

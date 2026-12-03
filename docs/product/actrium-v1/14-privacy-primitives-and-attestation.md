@@ -184,13 +184,13 @@ schema_version = 1
 contract_id = "notes.example/team-notes@1.4.2#privacy"
 release_id = "notes.example/team-notes@1.4.2"
 
-[[privacy_contract.actor_role]]
+[[privacy_contract.actr_role]]
 role = "service"
 actr_type = "notes.example/team-notes@1.4.2"
 cardinality = "1"
 required = true
 
-[[privacy_contract.actor_role]]
+[[privacy_contract.actr_role]]
 role = "ai-inference"
 cardinality = "0..n"
 required_assurance_profile = "confidential-ai-v1"
@@ -199,14 +199,14 @@ required_assurance_profile = "confidential-ai-v1"
 source = "service"
 target = "ai-inference"
 data_classes = ["private"]
-capabilities = ["actor.call:infer.v1"]
+capabilities = ["actr.call:infer.v1"]
 ```
 
 Scoped WASM egress extends this structure with two rule forms:
 
 | Rule | Fields and enforcement |
 | --- | --- |
-| Scoped Actr RPC | Add `dependency_alias` and `rpc_routes` to an `edge` with the `actor.call` capability and a nonempty `data_classes` list. The source and target roles must identify exact `actr_type` values. The alias must refer to a declared dependency of the source package. Each distinct route must identify a unary method in its signed dependency Proto, and the signed lock must pin the target Actr type and archive SHA-256. |
+| Scoped Actr RPC | Add `dependency_alias` and `rpc_routes` to an `edge` with the `actr.call` capability and a nonempty `data_classes` list. The source and target roles must identify exact `actr_type` values. The alias must refer to a declared dependency of the source package. Each distinct route must identify a unary method in its signed dependency Proto, and the signed lock must pin the target Actr type and archive SHA-256. |
 | Fixed HTTPS | Add a `[[privacy_contract.terminal]]` entry with `alias`, `source`, `url`, `method`, `data_classes`, and `required`. The source names an Actr role with an exact `actr_type`. The alias identifies a fixed HTTPS URL and HTTP method, with a DNS host on port 443 and a nonempty data-class list. Redirects are disabled. The Host policy can use `required` when evaluating whether the instance can operate without the terminal. |
 
 The source package must list the Privacy Contract as a signed `contract` file. Only rules whose source role matches that package's `release_id` can authorize its local operations. A package with local scoped egress must identify exactly one role for its own release. For example, Notebook's contract scopes its RPCs to Index and Weather, while Weather's signed contract authorizes Weather's HTTPS request. A remote role's declaration in Notebook's graph does not grant Weather access. The embedding Host evaluates the selected graph and current grant when authorizing each operation.

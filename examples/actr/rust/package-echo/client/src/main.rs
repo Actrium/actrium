@@ -80,7 +80,6 @@ struct GatewayCallResponse {
 #[serde(rename_all = "camelCase")]
 struct GatewayHealthResponse {
     status: &'static str,
-    #[serde(rename = "actorId")]
     actr_id: String,
 }
 

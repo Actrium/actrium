@@ -77,8 +77,7 @@ pub enum Outcome {
 #[derive(Debug, Clone, Serialize)]
 pub struct Common {
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[serde(rename = "actor")]
-    pub actr: Option<String>,
+    pub actor: Option<String>,
     pub outcome: Outcome,
     pub level: RecordLevel,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -96,7 +95,7 @@ pub struct Common {
 impl Default for Common {
     fn default() -> Self {
         Self {
-            actr: None,
+            actor: None,
             outcome: Outcome::Unknown,
             level: RecordLevel::Info,
             trace_id: None,
@@ -479,7 +478,7 @@ struct Callsite {
 }
 
 fn enrich_common(mut common: Common, callsite: &Callsite) -> Common {
-    common.actr = sanitize_optional_string(common.actr);
+    common.actor = sanitize_optional_string(common.actor);
     common.request_id = sanitize_optional_string(common.request_id);
 
     let explicit_trace_id = sanitize_optional_string(common.trace_id);
@@ -1052,7 +1051,7 @@ mod tests {
     #[test]
     fn enrich_common_should_preserve_explicit_fields() {
         let common = Common {
-            actr: Some("actr:1".to_string()),
+            actor: Some("actr:1".to_string()),
             outcome: Outcome::Success,
             level: RecordLevel::Info,
             trace_id: Some("trace-explicit".to_string()),
@@ -1064,7 +1063,7 @@ mod tests {
 
         let enriched = enrich_common(common, &make_callsite("loran::service::manager"));
 
-        assert_eq!(enriched.actr.as_deref(), Some("actr:1"));
+        assert_eq!(enriched.actor.as_deref(), Some("actr:1"));
         assert_eq!(enriched.trace_id.as_deref(), Some("trace-explicit"));
         assert_eq!(enriched.span_id.as_deref(), Some("span-explicit"));
         assert_eq!(enriched.request_id.as_deref(), Some("request-1"));

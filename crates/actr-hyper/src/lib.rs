@@ -2256,7 +2256,7 @@ pub(crate) async fn load_workload_package_inner(
                 .host
                 .required_capabilities
                 .iter()
-                .any(|capability| capability == "actor.receive");
+                .any(|capability| capability == "actr.receive");
             let scoped_egress = privacy_contract
                 .as_ref()
                 .filter(|contract| {
@@ -3164,13 +3164,13 @@ realm = "test7@example.com"
                 panic!("linked node recovered a package registration context");
             };
             assert_eq!(initial, recovery);
-            assert!(expected.join("actor-keys").is_dir());
+            assert!(expected.join("actr-keys").is_dir());
             let divergent_root = if use_custom_root {
                 config_dir.join("wrong-storage")
             } else {
                 config_dir.join("storage")
             };
-            assert!(!divergent_root.join("actor-keys").exists());
+            assert!(!divergent_root.join("actr-keys").exists());
         }
     }
 }

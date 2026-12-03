@@ -109,10 +109,6 @@ int32_t actr_node_from_config(const char* path_ptr, size_t path_len,
 actr_node_init_handle actr_node_with_actr_type(actr_node_init_handle init_handle,
                                                 const char* actr_type_ptr,
                                                 size_t actr_type_len);
-/* Compatibility symbol for existing clients. */
-actr_node_init_handle actr_node_with_actor_type(actr_node_init_handle init_handle,
-                                                const char* actr_type_ptr,
-                                                size_t actr_type_len);
 void* actr_workload_create(const char* name_ptr, size_t name_len);
 int32_t actr_node_link(void* init_handle, void* workload_handle,
                        actr_handle_callback callback, void* user_data);

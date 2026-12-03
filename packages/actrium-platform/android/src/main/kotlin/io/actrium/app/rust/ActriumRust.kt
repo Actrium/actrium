@@ -1024,8 +1024,8 @@ object ActriumCore {
     fun isAssetPath(path: String): Boolean = uniffi.actrium_core.isAssetPath(path)
 
     @Throws(CoreException::class)
-    fun createPackageIntegrityPlan(manifestJson: String): PackageIntegrityPlanInfo? =
-        uniffi.actrium_core.createPackageIntegrityPlan(manifestJson)
+    fun createActrIntegrityPlan(manifestToml: String): PackageIntegrityPlanInfo? =
+        uniffi.actrium_core.createActrIntegrityPlan(manifestToml)
 
     fun normalizeIntegrityAlgorithm(raw: String): String? =
         uniffi.actrium_core.normalizeIntegrityAlgorithm(raw)
