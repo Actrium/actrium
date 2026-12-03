@@ -1,6 +1,6 @@
 # Actrium 术语
 
-本文是应用组合与平台服务的术语提案。仓库的规范术语见 [Actrium 术语表](../GLOSSARY.zh.md)。
+本文记录应用组合与平台服务的术语。另见 [HTML 版](actrium-terminology.zh.html) 和 [仓库术语表](../GLOSSARY.zh.md)。
 
 ## 整体关系
 
