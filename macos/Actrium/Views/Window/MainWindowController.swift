@@ -236,6 +236,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         updateFullScreenLeftAlignedTitleFrame()
     }
 
+    /// Called from windowWillClose so the app delegate can drop this
+    /// controller and hand off session ownership. A closure (not
+    /// NSApp.delegate) so tests can drive the close lifecycle directly.
+    var onWindowClosed: ((MainWindowController) -> Void)?
+
     func windowWillClose(_ notification: Notification) {
         viewModel.invalidateRealmNavigationForWindowClose()
         for tab in viewModel.tabs {
@@ -245,6 +250,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             RealmServiceBindings.shared.remove(tab.id)
             CapabilityPermissionStore.shared.clearSessionGrants(tabId: tab.id)
         }
+        onWindowClosed?(self)
     }
 
     func windowDidBecomeKey(_ notification: Notification) {

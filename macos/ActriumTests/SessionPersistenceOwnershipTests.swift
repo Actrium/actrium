@@ -1,10 +1,13 @@
+import AppKit
 import XCTest
 @testable import Actrium
 
-/// Two-window coverage for the restart snapshot (15-B B7): exactly one
-/// window owns the shared session at a time. A fresh window (⌘N) must not
-/// overwrite the owner's snapshot with its own tabs, and ownership moves to
-/// a surviving window when the owner closes.
+/// Multi-window coverage for the restart snapshot (15-B B7): exactly one
+/// window owns the shared session at a time. Fresh windows (⌘N, group
+/// transfer destinations) must not overwrite the owner's snapshot, closing
+/// the owner hands ownership to a surviving window through the window-close
+/// lifecycle, and a Dock reopen after all windows closed takes ownership
+/// again so browsing persists.
 @MainActor
 final class SessionPersistenceOwnershipTests: XCTestCase {
 
@@ -16,41 +19,132 @@ final class SessionPersistenceOwnershipTests: XCTestCase {
         }
     }
 
+    private func makeWindow(recorder: SessionRecorder) -> MainWindowController {
+        MainWindowController(
+            viewModel: BrowserViewModel(saveBrowserSession: recorder.save),
+            historyVM: HistoryViewModel(),
+            bookmarkVM: BookmarkViewModel()
+        )
+    }
+
+    private func close(_ controller: MainWindowController) {
+        controller.windowWillClose(
+            Notification(name: NSWindow.willCloseNotification, object: controller.window)
+        )
+    }
+
     func testFreshWindowCannotEraseOwnerSession() throws {
         let recorder = SessionRecorder()
+        let appDelegate = AppDelegate()
+        let pageAddress = "https://page.example/"
 
         // Window A is the launch-restore window (session owner).
-        let windowA = BrowserViewModel(saveBrowserSession: recorder.save)
-        defer { windowA.invalidateRealmNavigationForWindowClose() }
-        let pageAddress = "https://page.example/"
-        windowA.restoreSessionIfNeeded {
+        let windowA = makeWindow(recorder: recorder)
+        appDelegate.registerWindowController(windowA)
+        windowA.viewModel.restoreSessionIfNeeded {
             BrowserDataRepository.RestoredSession(
                 tabs: [.init(id: UUID(), title: "Page", address: pageAddress)],
                 activeTabIndex: 0
             )
         }
-        _ = windowA.addNewTab(focusAddressBar: false)
         XCTAssertEqual(recorder.snapshots.last ?? [], [pageAddress])
 
         // Window B (⌘N): AppDelegate marks it a non-owner.
-        let windowB = BrowserViewModel(saveBrowserSession: recorder.save)
-        defer { windowB.invalidateRealmNavigationForWindowClose() }
-        windowB.ownsSessionPersistence = false
+        let windowB = makeWindow(recorder: recorder)
+        defer { windowB.viewModel.invalidateRealmNavigationForWindowClose() }
+        appDelegate.assignSessionOwnership(to: windowB.viewModel, isLaunchRestoreWindow: false)
+        XCTAssertFalse(windowB.viewModel.ownsSessionPersistence)
+        appDelegate.registerWindowController(windowB)
 
         // Review sequence: ⌘Y History in B must not touch the snapshot.
-        _ = windowB.openSystemTab(.history)
+        _ = windowB.viewModel.openSystemTab(.history)
         XCTAssertEqual(
             recorder.snapshots.last ?? [], [pageAddress],
             "Non-owner window overwrote the shared restart session"
         )
 
-        // Owner closes: the surviving window adopts ownership and persists
-        // its own tabs, so the snapshot reflects a live window again.
-        windowB.adoptSessionPersistence()
-        XCTAssertTrue(windowB.ownsSessionPersistence)
+        // Closing the owner hands persistence to the surviving window via
+        // the window-close callback, which persists that window's tabs.
+        close(windowA)
+        XCTAssertTrue(windowB.viewModel.ownsSessionPersistence)
         XCTAssertEqual(
             recorder.snapshots.last ?? [],
-            windowB.tabs.compactMap { $0.url?.absoluteString }
+            windowB.viewModel.tabs.compactMap { $0.url?.absoluteString }
+        )
+    }
+
+    func testGroupTransferDestinationDoesNotOverwriteOwnerSnapshot() throws {
+        let recorder = SessionRecorder()
+        let appDelegate = AppDelegate()
+        let pageAddress = "https://page.example/"
+
+        // Owner A with a web page.
+        let windowA = makeWindow(recorder: recorder)
+        defer { windowA.viewModel.invalidateRealmNavigationForWindowClose() }
+        appDelegate.registerWindowController(windowA)
+        windowA.viewModel.restoreSessionIfNeeded {
+            BrowserDataRepository.RestoredSession(
+                tabs: [.init(id: UUID(), title: "Page", address: pageAddress)],
+                activeTabIndex: 0
+            )
+        }
+        XCTAssertEqual(recorder.snapshots.last ?? [], [pageAddress])
+
+        // Secondary window B (non-owner) holds a group with a web page.
+        let windowB = makeWindow(recorder: recorder)
+        defer { windowB.viewModel.invalidateRealmNavigationForWindowClose() }
+        appDelegate.assignSessionOwnership(to: windowB.viewModel, isLaunchRestoreWindow: false)
+        appDelegate.registerWindowController(windowB)
+        let groupTab = Tab(title: "Group Page", url: URL(string: "https://group.example/"))
+        windowB.viewModel.tabs.append(groupTab)
+        windowB.viewModel.createGroupFromTabs([groupTab.id], name: "Apps", color: .blue)
+        let group = try XCTUnwrap(windowB.viewModel.tabGroups.first)
+
+        // Move Group to New Window: createWindow assigns ownership BEFORE
+        // the transfer inserts tabs into the destination.
+        let windowC = makeWindow(recorder: recorder)
+        defer { windowC.viewModel.invalidateRealmNavigationForWindowClose() }
+        appDelegate.assignSessionOwnership(to: windowC.viewModel, isLaunchRestoreWindow: false)
+        let transfer = TabGroupWindowTransfer(source: windowB.viewModel, group: group)
+        XCTAssertTrue(transfer.move(to: windowC.viewModel))
+        appDelegate.registerWindowController(windowC)
+
+        XCTAssertEqual(
+            recorder.snapshots.last ?? [], [pageAddress],
+            "Group transfer destination overwrote the owner's snapshot"
+        )
+    }
+
+    func testDockReopenAfterAllWindowsClosedOwnsPersistence() throws {
+        let recorder = SessionRecorder()
+        let appDelegate = AppDelegate()
+        let pageAddress = "https://page.example/"
+
+        let windowA = makeWindow(recorder: recorder)
+        appDelegate.registerWindowController(windowA)
+        windowA.viewModel.restoreSessionIfNeeded {
+            BrowserDataRepository.RestoredSession(
+                tabs: [.init(id: UUID(), title: "Page", address: pageAddress)],
+                activeTabIndex: 0
+            )
+        }
+        XCTAssertEqual(recorder.snapshots.last ?? [], [pageAddress])
+
+        // The last window closes: no heir adopts, the snapshot stays as-is.
+        close(windowA)
+        XCTAssertEqual(recorder.snapshots.last ?? [], [pageAddress])
+
+        // Dock reopen: with no live owner the new window keeps ownership,
+        // so its browsing persists again.
+        let reopened = BrowserViewModel(saveBrowserSession: recorder.save)
+        defer { reopened.invalidateRealmNavigationForWindowClose() }
+        appDelegate.assignSessionOwnership(to: reopened, isLaunchRestoreWindow: false)
+        XCTAssertTrue(reopened.ownsSessionPersistence)
+        let snapshotCount = recorder.snapshots.count
+        _ = reopened.openSystemTab(.history)
+        XCTAssertGreaterThan(
+            recorder.snapshots.count, snapshotCount,
+            "Reopened window must own session persistence"
         )
     }
 }
