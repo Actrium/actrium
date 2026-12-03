@@ -34,6 +34,10 @@ internal sealed class ActrRealmDiscovery(string root, HttpClient? client = null)
         {
             throw new InvalidDataException("This Realm has been retired.", error);
         }
+        catch (HttpRequestException error) when (error.StatusCode is { } status)
+        {
+            throw new InvalidDataException($"The Realm Authority or Profile server returned HTTP {(int)status}.", error);
+        }
         catch (Exception error) when (error is CoreException or HttpRequestException or DecoderFallbackException)
         {
             throw new InvalidDataException("Could not verify the Realm Authority or Profile.", error);

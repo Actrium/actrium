@@ -1,5 +1,6 @@
 #if ACTRIUM_RUNTIME_BINDINGS
 using System.Net;
+using System.Text.Json;
 using Actrium.Windows;
 
 internal static class RealmFrontProbe
@@ -18,6 +19,10 @@ internal static class RealmFrontProbe
             CoreProbe.Equal(realm.Profile.packageType, first.Launch.ActorType);
             CoreProbe.Equal("echo", first.ServiceType.Name);
             CoreProbe.Equal(true, loader.IsCurrent(realm, first));
+            loader.CommitInstalledProfile(realm, first, remember: false);
+            CoreProbe.Equal(null, ReadInstalledProfile(root));
+            loader.CommitInstalledProfile(realm, first, remember: true);
+            CoreProbe.Equal(realm.ProfileBody, ReadInstalledProfile(root));
             await VerifyServicePlanAsync(root, realm, first);
             CoreProbe.Equal(1, endpoint.ArchiveDownloads);
 
@@ -35,6 +40,7 @@ internal static class RealmFrontProbe
             endpoint.Publisher = "publisher-revoked.json";
             await RejectAsync(() => loader.OpenAsync(realm));
             CoreProbe.Equal(false, loader.IsCurrent(realm, warm));
+            RejectInstall(() => loader.CommitInstalledProfile(realm, warm, remember: true));
             await VerifyLocalSelectionAsync(root, fixtures, http, endpoint);
             Console.WriteLine("[ok] Realm Front download, Publisher storage identity, warm cache, digest and key revocation");
         }
@@ -43,6 +49,26 @@ internal static class RealmFrontProbe
             if (Directory.Exists(root))
                 Directory.Delete(root, recursive: true);
         }
+    }
+
+    private static string? ReadInstalledProfile(string root)
+    {
+        var record = Directory.GetFiles(Path.Combine(root, "actr", "trust"), "profile-*.json").Single();
+        using var json = JsonDocument.Parse(File.ReadAllText(record));
+        return json.RootElement.GetProperty("InstalledProfile").GetString();
+    }
+
+    private static void RejectInstall(Action commit)
+    {
+        try
+        {
+            commit();
+        }
+        catch (InvalidDataException)
+        {
+            return;
+        }
+        throw new InvalidOperationException("The Realm accepted a Front whose Publisher key was revoked.");
     }
 
     private static async Task VerifyServicePlanAsync(string root, DiscoveredRealm realm, VerifiedRealmFront front)

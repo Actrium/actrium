@@ -17,6 +17,7 @@ internal sealed class ActrRealmFrontLoader(string root, string? packageRoot = nu
 {
     private readonly ActrPackageLoader packages = new(root, packageRoot);
     private readonly ActrRealmDiscovery discovery = new(root, client);
+    private readonly ActrRealmTrustStore trust = new(root);
 
     public async Task<VerifiedRealmFront> OpenAsync(DiscoveredRealm realm, string? localFile = null,
         CancellationToken cancellation = default)
@@ -27,9 +28,12 @@ internal sealed class ActrRealmFrontLoader(string root, string? packageRoot = nu
             var publisherDomain = Core.ParseActrActorType(realm.Profile.packageType).publisher;
             var publisherUrl = new Uri($"https://{publisherDomain}/.well-known/actr");
             var descriptor = await discovery.FetchAsync(publisherUrl, cancellation).ConfigureAwait(false);
-            using var storage = OpenPublisherStore();
-            RequireCurrentRealm(realm, cancellation);
-            var publisher = storage.AcceptPublisherProfile(descriptor, publisherDomain, null, null).profile;
+            var publisher = trust.UseLock(() =>
+            {
+                RequireCurrentRealm(realm, cancellation);
+                using var storage = OpenPublisherStore();
+                return storage.AcceptPublisherProfile(descriptor, publisherDomain, null, null).profile;
+            });
             var localPolicy = LocalPolicy(realm);
             var archive = localPolicy is null
                 ? await FetchFixedArchiveAsync(realm.Profile, cancellation).ConfigureAwait(false)
@@ -46,7 +50,13 @@ internal sealed class ActrRealmFrontLoader(string root, string? packageRoot = nu
     public static LocalRealmFront? LocalPolicy(DiscoveredRealm realm) =>
         realm.Profile.packages.Single(package => package.reference == realm.Profile.frontPackage).localPath;
 
-    public bool IsCurrent(DiscoveredRealm realm, VerifiedRealmFront front)
+    public bool IsCurrent(DiscoveredRealm realm, VerifiedRealmFront front) =>
+        trust.UseLock(() => discovery.IsCurrent(realm) && PublisherIsCurrent(front));
+
+    public void CommitInstalledProfile(DiscoveredRealm realm, VerifiedRealmFront front, bool remember) =>
+        trust.CommitProfile(realm, () => PublisherIsCurrent(front), remember);
+
+    private bool PublisherIsCurrent(VerifiedRealmFront front)
     {
         try
         {
@@ -54,8 +64,7 @@ internal sealed class ActrRealmFrontLoader(string root, string? packageRoot = nu
             var publisher = storage.AcceptedPublishers([front.PublisherDomain]).Single();
             return publisher.storageIdentity == front.PublisherIdentity
                 && AllowedKeys(publisher, front.LocalPolicy).Any(key => key.id == front.SigningKey.id
-                    && key.publicKeyBase64 == front.SigningKey.publicKeyBase64)
-                && discovery.IsCurrent(realm);
+                    && key.publicKeyBase64 == front.SigningKey.publicKeyBase64);
         }
         catch (GuestLocalStorageException error)
         {
