@@ -10,5 +10,6 @@ pub use runtime::doctor;
 pub use supervisor::supervisor_main;
 
 mod permissions;
+mod streams;
 mod workload;
 pub(crate) use workload::{Admission, OciWorkload, Status};

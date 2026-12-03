@@ -4,16 +4,19 @@ import { createHostModuleDispatch } from 'keel/contract';
 import { contract } from './contract';
 import type { FileImportPickInput, FileImportPickOutput } from './contract';
 import type { FrontCapability } from './capabilities';
-import type { AttachmentUploadManager } from './attachment-upload';
-import { createHostModules, type HostModules } from './host-modules';
+import { decodeBase64, encodeBase64 } from './base64';
+import { createHostModules, type ActorCall, type HostModules } from './host-modules';
 import { createTestServiceEventSource } from './service-events.test-utils';
+import { NativeServiceStreams } from './service-streams';
 
 const input = { route: 'echo.EchoService.Echo', payloadBase64: 'AAEC' };
 
 function createTestHostModules(options?: {
+  callActor?: ActorCall;
   hasServiceCapability?: boolean;
   hasServiceOnCapability?: boolean;
   serviceEventSource?: ReturnType<typeof createTestServiceEventSource>['source'];
+  serviceStreams?: NativeServiceStreams;
   authorizeCapability?: (capability: FrontCapability) => Promise<void>;
   onCapabilityRevoked?: (capability: FrontCapability, listener: () => void) => () => void;
   trackServiceEventSubscription?: (cleanup: () => void) => () => void;
@@ -26,8 +29,9 @@ function createTestHostModules(options?: {
   return createHostModules({
     hasServiceCapability: options?.hasServiceCapability ?? true,
     hasServiceOnCapability: options?.hasServiceOnCapability ?? true,
-    callActor: async () => ({ success: true, payloadBase64: 'AAEC' }),
+    callActor: options?.callActor ?? (async () => ({ success: true, payloadBase64: 'AAEC' })),
     serviceEventSource: options?.serviceEventSource,
+    serviceStreams: options?.serviceStreams,
     authorizeCapability: options?.authorizeCapability ?? (async () => {}),
     onCapabilityRevoked: options?.onCapabilityRevoked,
     trackServiceEventSubscription: options?.trackServiceEventSubscription,
@@ -38,6 +42,143 @@ function createTestHostModules(options?: {
     recognizeSpeech: options?.recognizeSpeech,
   });
 }
+
+test('lets the native renderer arbitrate an upload RPC at its timeout boundary', async () => {
+  const uploadId = '12345678-1234-1234-1234-123456789abc';
+  const modules = createTestHostModules({
+    callActor: async (request) => {
+      expect(request.timeoutMs).toBe(1);
+      expect(request.upload).toEqual({ action: 'open' });
+      await Bun.sleep(10);
+      return { success: true, payloadBase64: 'AAEC', uploadId };
+    },
+  });
+  await expect(modules['host:service'].call({ ...input, timeoutMs: 1, upload: { action: 'open' } }))
+    .resolves.toEqual({ payloadBase64: 'AAEC', uploadId });
+});
+
+test('keeps the JS timeout for ordinary Service RPCs', async () => {
+  const modules = createTestHostModules({
+    callActor: async () => {
+      await Bun.sleep(20);
+      return { success: true, payloadBase64: 'AAEC' };
+    },
+  });
+  await expect(modules['host:service'].call({ ...input, timeoutMs: 1 })).rejects.toThrow('timed out');
+});
+
+test('rejects stream subscription and cleanup when the native bridge is missing', async () => {
+  const streams = createTestHostModules()['host:service-stream'];
+  const unavailable = 'The native Service DataStream bridge is unavailable.';
+  expect(() => streams.onChunk(() => {})).toThrow(unavailable);
+  await expect(streams.unregister({ streamId: 'reply' })).rejects.toThrow(unavailable);
+});
+
+test('revoking a pending Service stream releases the late native subscription', async () => {
+  let complete!: (id: string) => void;
+  let revoke!: () => void;
+  const released: string[] = [];
+  const stopWatching = { calls: 0 };
+  const bridge = new NativeServiceStreams('tab', {
+    subscribeServiceStream: () => new Promise((resolve) => { complete = resolve; }),
+    unsubscribeServiceEvents: (_tab, id) => { released.push(id); },
+  }, () => () => {});
+  const modules = createTestHostModules({
+    serviceStreams: bridge,
+    onCapabilityRevoked: (capability, listener) => {
+      expect(capability).toBe('host:service-stream.register');
+      revoke = listener;
+      return () => { stopWatching.calls += 1; };
+    },
+  });
+  const registration = modules['host:service-stream'].register({ streamId: 'reply' });
+  await Promise.resolve();
+  expect(revoke).toBeFunction();
+  revoke();
+  complete('late');
+  await expect(registration).rejects.toThrow('cancelled');
+  expect(released).toEqual(['late']);
+  expect(stopWatching.calls).toBe(1);
+});
+
+test('Service stream revocation stops delivery and removes the watcher on unregister', async () => {
+  let listener: ((event: unknown) => void) | undefined;
+  const watchers = new Set<() => void>();
+  const released: string[] = [];
+  const received: string[] = [];
+  let attempt = 0;
+  const bridge = new NativeServiceStreams('tab', {
+    subscribeServiceStream: async () => String(++attempt),
+    unsubscribeServiceEvents: (_tab, id) => { released.push(id); },
+  }, (callback) => {
+    listener = callback;
+    return () => { listener = undefined; };
+  });
+  const modules = createTestHostModules({
+    serviceStreams: bridge,
+    onCapabilityRevoked: (_capability, revoke) => {
+      watchers.add(revoke);
+      return () => { watchers.delete(revoke); };
+    },
+  });
+  const stream = modules['host:service-stream'];
+  const input = { streamId: 'reply' };
+  const stop = stream.onChunk(({ sequence }) => received.push(sequence));
+  const event = { ...input, tabId: 'tab', subscriptionId: '1', sequence: '1', payloadBase64: '' };
+  await stream.register(input);
+  listener?.(event);
+  expect(watchers.size).toBe(2);
+  for (const revoke of watchers) revoke();
+  listener?.({ ...event, sequence: '2' });
+  await stream.register(input);
+  await stream.unregister(input);
+  expect(received).toEqual(['1']);
+  expect(released).toEqual(['1', '2']);
+  expect(watchers.size).toBe(0);
+  stop?.();
+});
+
+test('checks the runtime grant before subscribing or unregistering a Service stream', async () => {
+  let emit!: (event: unknown) => void;
+  const received: string[] = [];
+  const releases: string[] = [];
+  const bridge = new NativeServiceStreams('tab', {
+    subscribeServiceStream: async () => 'id',
+    unsubscribeServiceEvents: (_tab, id) => { releases.push(id); },
+  }, (listener) => {
+    emit = listener;
+    return () => {};
+  });
+  const stream = createTestHostModules({ serviceStreams: bridge, authorizeCapability: async (capability) => {
+    if (capability !== 'host:service-stream.register') throw new Error('denied');
+  } })['host:service-stream'];
+  const stop = stream.onChunk((chunk) => received.push(chunk.sequence));
+  await stream.register({ streamId: 'reply' });
+  emit({ tabId: 'tab', subscriptionId: 'id', streamId: 'reply', sequence: '1', payloadBase64: '' });
+  await expect(stream.unregister({ streamId: 'reply' })).rejects.toThrow('denied');
+  expect(received).toEqual([]);
+  expect(releases).toEqual([]);
+  stop?.();
+  bridge.dispose();
+  expect(releases).toEqual(['id']);
+});
+
+test('synchronous Service stream revocation prevents native startup', async () => {
+  let attempts = 0;
+  const bridge = new NativeServiceStreams('tab', {
+    subscribeServiceStream: async () => String(++attempts),
+    unsubscribeServiceEvents: () => {},
+  }, () => () => {});
+  const modules = createTestHostModules({
+    serviceStreams: bridge,
+    onCapabilityRevoked: (_capability, revoke) => {
+      revoke();
+      return () => {};
+    },
+  });
+  await expect(modules['host:service-stream'].register({ streamId: 'reply' })).rejects.toThrow('cancelled');
+  expect(attempts).toBe(0);
+});
 
 test('file export authorizes the save and preserves cancellation', async () => {
   const calls: unknown[] = [];
@@ -327,127 +468,119 @@ describe('host:service implementation', () => {
   });
 });
 
-describe('host:service.attachmentUpload implementation', () => {
-  function createUploader(result: { attachmentId: string } = { attachmentId: 'a-1' }) {
-    const uploads: unknown[] = [];
-    const uploader = {
-      available: true,
-      upload: async (input: unknown) => {
-        uploads.push(input);
-        return result;
-      },
-      dispose: () => {},
-    };
-    return { uploader, uploads };
+function encodeVarint(value: number): number[] {
+  const out: number[] = [];
+  let remaining = value;
+  while (remaining >= 0x80) {
+    out.push((remaining & 0x7f) | 0x80);
+    remaining >>>= 7;
   }
+  out.push(remaining);
+  return out;
+}
 
-  test('fails closed when the native bridge is unavailable', async () => {
-    const hostModules = createTestHostModules();
-    await expect(
-      hostModules['host:service'].uploadAttachment({
-        filename: 'a.txt',
-        base64: 'AAEC',
-      })
-    ).rejects.toThrow('native attachment upload bridge is unavailable');
-  });
+function encodeUtf8Ascii(text: string): number[] {
+  return Array.from(text, (char) => char.charCodeAt(0) & 0xff);
+}
 
-  test('authorizes the capability before uploading', async () => {
-    const { uploader, uploads } = createUploader();
-    const grants: string[] = [];
-    const hostModules = createHostModules({
-      hasServiceCapability: true,
-      hasServiceOnCapability: true,
-      callActor: async () => ({ success: true, payloadBase64: 'AAEC' }),
-      authorizeCapability: async (capability) => {
-        grants.push(capability);
-      },
-      writeClipboardText: async () => {},
-      attachmentUploader: uploader as unknown as AttachmentUploadManager,
-    });
+// Minimal protobuf wire encoding for the documented upload chunk request:
+//   message UploadChunk {
+//     string filename = 1;
+//     uint32 sequence = 2;
+//     bytes  chunk    = 3;
+//     bool   eos      = 4;
+//   }
+function encodeUploadChunk(input: {
+  filename: string;
+  sequence: number;
+  chunk: Uint8Array;
+  eos: boolean;
+}): Uint8Array {
+  const name = encodeUtf8Ascii(input.filename);
+  const header = [
+    0x0a, ...encodeVarint(name.length), ...name,
+    0x10, ...encodeVarint(input.sequence),
+    0x1a, ...encodeVarint(input.chunk.byteLength),
+  ];
+  const trailer = [0x20, input.eos ? 1 : 0];
+  const out = new Uint8Array(header.length + input.chunk.byteLength + trailer.length);
+  out.set(header, 0);
+  out.set(input.chunk, header.length);
+  out.set(trailer, header.length + input.chunk.byteLength);
+  return out;
+}
 
-    const legacy = { filename: 'a.txt', base64: 'AAEC', type: 'image' as const, fileId: undefined };
-    await expect(hostModules['host:service'].uploadAttachment(legacy)).resolves.toEqual({ attachmentId: 'a-1' });
-    expect(grants).toEqual(['service.attachmentUpload']);
-    expect(uploads).toEqual([{ filename: 'a.txt', base64: 'AAEC', type: 'image' }]);
-  });
+describe('host:file-import + fixed route call (attachment upload, plan B)', () => {
+  const MAX_REQUEST_BYTES = 64 * 1024;
+  const CHUNK_SIZE = 48 * 1024;
 
-  test('does not upload when authorization fails', async () => {
-    const { uploader, uploads } = createUploader();
-    const hostModules = createHostModules({
-      hasServiceCapability: true,
-      hasServiceOnCapability: true,
-      callActor: async () => ({ success: true, payloadBase64: 'AAEC' }),
-      authorizeCapability: async () => {
-        throw new Error('permission_required: service.attachmentUpload');
-      },
-      writeClipboardText: async () => {},
-      attachmentUploader: uploader as unknown as AttachmentUploadManager,
-    });
-
-    await expect(
-      hostModules['host:service'].uploadAttachment({
-        filename: 'a.txt',
-        base64: 'AAEC',
-      })
-    ).rejects.toThrow('permission_required');
-    expect(uploads).toEqual([]);
-  });
-
-  test('dispatches through the contract boundary', async () => {
-    const { uploader } = createUploader();
-    const dispatch = createHostModuleDispatch(
-      contract,
-      createHostModules({
-        hasServiceCapability: true,
-        hasServiceOnCapability: true,
-        callActor: async () => ({ success: true, payloadBase64: 'AAEC' }),
-        authorizeCapability: async () => {},
-        writeClipboardText: async () => {},
-        attachmentUploader: uploader as unknown as AttachmentUploadManager,
-      })
+  test('uploads complete serialized protobuf requests within the 64 KiB bound', async () => {
+    const payload = Uint8Array.from(
+      { length: CHUNK_SIZE + 10 },
+      (_, index) => index % 256
     );
-
-    await expect(
-      dispatch['host:service'].uploadAttachment({
-        filename: 'a.txt',
-        base64: 'AAEC',
-      })
-    ).resolves.toEqual({ attachmentId: 'a-1' });
-    expect(() =>
-      dispatch['host:service'].uploadAttachment({ filename: 'a.txt', base64: 'AAE' })
-    ).toThrow('Boundary input validation failed');
-  });
-
-  test('dispatches cached picks, preview, upload and release with the same file ID', async () => {
-    const fileId = '824be89f-48d0-451e-b016-ef133fde55c2';
-    const original = { filename: 'photo.png', base64: 'AAEC' };
-    const files = [{ fileId, name: original.filename, size: 3, canPreview: true }];
-    const operations: string[] = [];
-    const { uploader, uploads } = createUploader();
+    const files = [{ name: 'report.bin', base64: encodeBase64(payload) }];
+    const calls: Array<{ route: string; requestBytes: number }> = [];
     const dispatch = createHostModuleDispatch(contract, createHostModules({
       hasServiceCapability: true,
       hasServiceOnCapability: false,
-      callActor: async () => ({ success: true, payloadBase64: 'AAEC' }),
-      authorizeCapability: async (capability) => { operations.push(capability); },
+      callActor: async ({ route, payloadBase64 }) => {
+        const request = decodeBase64(payloadBase64);
+        expect(request.byteLength).toBeLessThanOrEqual(MAX_REQUEST_BYTES);
+        calls.push({ route, requestBytes: request.byteLength });
+        return { success: true, payloadBase64: '' };
+      },
+      authorizeCapability: async () => {},
       writeClipboardText: async () => {},
       pickFiles: async () => ({ files }),
-      openFilePreview: async (id) => { expect(id).toBe(fileId); },
-      releaseCachedFile: async (id) => { expect(id).toBe(fileId); },
-      readCachedFile: async (id) => {
-        expect(id).toBe(fileId);
-        return original;
-      },
-      attachmentUploader: uploader as unknown as AttachmentUploadManager,
     }));
-    const picker = dispatch['host:file-import'];
-    expect(await picker.pick({ cache: true })).toEqual({ files });
-    await picker.openPreview({ fileId });
-    await dispatch['host:service'].uploadAttachment({ fileId, type: 'image' });
-    await picker.release({ fileId });
-    expect(uploads).toEqual([{ ...original, type: 'image', id: undefined }]);
-    expect(operations).toEqual([
-      'host:file-import.pick', 'host:file-import.openPreview', 'service.attachmentUpload', 'host:file-import.release',
+
+    const picked = (await dispatch['host:file-import'].pick({ cache: false })) as FileImportPickOutput;
+    const file = picked.files[0];
+    if (!('base64' in file)) throw new Error('expected raw file bytes');
+    const bytes = decodeBase64(file.base64);
+    // The Guest owns chunking: encode each slice as a complete protobuf request
+    // (filename/sequence/EOS envelope included) so the decoded serialized
+    // request, not just the raw slice, stays within the 64 KiB per-call bound.
+    let sequence = 1;
+    for (let offset = 0; offset < bytes.byteLength; offset += CHUNK_SIZE) {
+      const slice = bytes.subarray(offset, Math.min(offset + CHUNK_SIZE, bytes.byteLength));
+      const request = encodeUploadChunk({
+        filename: file.name,
+        sequence,
+        chunk: slice,
+        eos: offset + CHUNK_SIZE >= bytes.byteLength,
+      });
+      await dispatch['host:service'].call({
+        route: 'ask.AskService.UploadChunk',
+        payloadBase64: encodeBase64(request),
+      });
+      sequence += 1;
+    }
+
+    expect(calls.map((call) => call.route)).toEqual([
+      'ask.AskService.UploadChunk',
+      'ask.AskService.UploadChunk',
     ]);
+    // The first request carries a full chunk plus the protobuf envelope, so it
+    // is larger than the raw slice yet still within the decoded request bound;
+    // the trailing request holds the final 10-byte remainder.
+    expect(calls[0].requestBytes).toBeGreaterThan(CHUNK_SIZE);
+    expect(calls[0].requestBytes).toBeLessThanOrEqual(MAX_REQUEST_BYTES);
+    expect(calls[1].requestBytes).toBeGreaterThan(10);
+    expect(calls[1].requestBytes).toBeLessThanOrEqual(MAX_REQUEST_BYTES);
+  });
+
+  test('a raw 64 KiB slice overflows the bound once the protobuf envelope is added', () => {
+    // Sizing by the raw slice alone is wrong: the platform bounds the decoded
+    // serialized request, so the envelope pushes a 64 KiB slice over the limit.
+    const request = encodeUploadChunk({
+      filename: 'report.bin',
+      sequence: 1,
+      chunk: new Uint8Array(MAX_REQUEST_BYTES),
+      eos: false,
+    });
+    expect(request.byteLength).toBeGreaterThan(MAX_REQUEST_BYTES);
   });
 });
 

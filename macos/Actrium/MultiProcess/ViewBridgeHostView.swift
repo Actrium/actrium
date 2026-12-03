@@ -1235,6 +1235,21 @@ final class ViewBridgeCoordinator {
             if WindowResizeState.shared.isWaitingForSizeApplied {
                 WindowResizeState.shared.isWaitingForSizeApplied = false
             }
+
+            // Geometry changed (window ratio): refresh the tab's single latest
+            // snapshot once the renderer has painted at the new size, so the
+            // next mode transition animates current content instead of falling
+            // back to the gray base layer.
+            if let hostView = self.hostView, let tabId = self.tabId {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                    guard let self = self,
+                          let hostView = self.hostView,
+                          hostView.window != nil else { return }
+                    if let snapshot = hostView.captureSnapshot() {
+                        TabSnapshotCacheManager.shared.setSnapshot(snapshot, for: tabId)
+                    }
+                }
+            }
         }
     }
 
@@ -1365,7 +1380,37 @@ final class ViewBridgeCoordinator {
                 guard let self = self, let pendingSize = self.pendingSize else { return }
                 self.throttleTimer = nil
                 self.pendingSize = nil
-                self.applyViewportSize(pendingSize)
+                // A retry must never resurrect a stale size: while it was
+                // pending, SwiftUI may have delivered a newer size straight to
+                // the renderer surface (updateNSView → apply), which now owns
+                // that newer size and delivers it through its own throttle.
+                // Re-sending the stored size would revert the view to it.
+                if let surface = self.rendererHostView {
+                    // Renderer surface present: re-assert the surface's current
+                    // size, never the stored one. Validate with the surface's
+                    // own rule (> 0), NOT the coordinator's legacy 50...4096
+                    // range — an Overview card can legitimately be smaller
+                    // than 50pt (e.g. 74×46 after the overview transform), and
+                    // rejecting it here would fall through to the stale-size
+                    // fallback and undo the newer geometry. Normalize with
+                    // floor() like updateViewportSize so a fractional bounds
+                    // neither reaches the renderer nor defeats the
+                    // lastSentContainerSize dedupe.
+                    let surfaceSize = CGSize(
+                        width: floor(surface.bounds.width),
+                        height: floor(surface.bounds.height)
+                    )
+                    if surfaceSize.width > 0, surfaceSize.height > 0 {
+                        self.applyViewportSize(surfaceSize)
+                    }
+                    // A zero-sized surface has not been laid out yet; its own
+                    // layout pass sends the size once it has one, so there is
+                    // nothing useful to retry.
+                } else {
+                    // No renderer surface (native tab): the stored size is the
+                    // only geometry source, retry it unchanged.
+                    self.applyViewportSize(pendingSize)
+                }
             }
         }
     }
@@ -1406,11 +1451,28 @@ final class ViewBridgeCoordinator {
         }
 
         if rendererHostView != nil {
-            RendererProcessPool.shared.updateViewport(
+            let sent = RendererProcessPool.shared.updateViewport(
                 tabId: tabId,
                 size: size,
                 isOverviewMode: isOverviewMode
-            )
+            ) { [weak self] in
+                // The frame was accepted but its write timed out before the
+                // first byte; the connection survived. Retry through the
+                // throttle when this size is still the newest request.
+                guard let self, self.lastSentContainerSize == size,
+                      self.pendingSize == nil else { return }
+                self.lastSentContainerSize = nil
+                self.pendingSize = size
+                self.scheduleThrottledUpdate()
+            }
+            if !sent, lastSentContainerSize == size, pendingSize == nil {
+                // Admission refused by IPC backpressure: keep the size and
+                // retry through the throttle instead of losing it to the
+                // dedupe latch above.
+                lastSentContainerSize = nil
+                pendingSize = size
+                scheduleThrottledUpdate()
+            }
             return
         }
 
@@ -1729,12 +1791,14 @@ final class ViewBridgeHostViewManager {
     // MARK: - Snapshot Management
 
     /// Take a snapshot of the ViewBridge content for Overview mode
-    /// Note: TabSnapshotCacheManager is now managed by WorkspaceMainView.exitToOverview()
+    /// The capture is stored in the local cache and mirrored into
+    /// TabSnapshotCacheManager so the next mode transition animates current
+    /// content instead of falling back to the gray base layer.
     func takeSnapshot(for tabId: UUID) {
         guard let hostView = hostViews[tabId] else { return }
         if let snapshot = hostView.captureSnapshot() {
-            // Legacy: store in local cache only
             snapshots[tabId] = snapshot
+            TabSnapshotCacheManager.shared.setSnapshot(snapshot, for: tabId)
         }
     }
 
@@ -2174,6 +2238,7 @@ struct UnifiedReactNativeLayer: View {
                     coordinator: coordinator,
                     size: currentSize,
                     allowsHitTesting: isFocused && !isTransitioning,
+                    isFocusedTab: isFocused && !isOverviewMode,
                     config: currentRendererConfig
                 )
                 .frame(width: currentSize.width, height: currentSize.height, alignment: .topLeading)

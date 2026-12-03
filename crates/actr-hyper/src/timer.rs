@@ -146,6 +146,18 @@ timer_inventory! {
         success: "matching invocation result", interrupt: "IPC failure or host shutdown",
         expiry: "fail the invocation and stop an unsettled session", reset: "next operation only", external: false
     },
+    OCI_IPC_WRITE => {
+        id: "oci.ipc.write", owner: "oci_workload", category: FailureDeadline,
+        duration: "START_TIMEOUT", arm: "write an enqueued OCI IPC frame",
+        success: "frame is written", interrupt: "session failure or teardown",
+        expiry: "fail the OCI IPC session", reset: "next frame only", external: false
+    },
+    OCI_STREAM_CALLBACK => {
+        id: "oci.stream.callback", owner: "oci_streams", category: FailureDeadline,
+        duration: "CALLBACK_TIMEOUT", arm: "enqueue a DataStream chunk for the Guest",
+        success: "matching callback result", interrupt: "session failure or teardown",
+        expiry: "fail the OCI IPC session", reset: "next delivery only", external: false
+    },
     OCI_CALLER_SCOPE => {
         id: "oci.workload.caller_scope", owner: "oci_workload", category: FailureDeadline,
         duration: "invocation request scope deadline", arm: "send an OCI invocation",

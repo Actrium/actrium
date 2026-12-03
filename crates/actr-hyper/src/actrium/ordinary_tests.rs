@@ -133,7 +133,6 @@ async fn ordinary_streams_are_bound_to_the_registering_front() {
         .program_capabilities
         .insert(SERVICE_STREAM_SEND_CAPABILITY.to_owned());
     let guard = OrdinaryServiceGuard::new(metadata, peer_types);
-    assert!(!guard.routes.contains(ATTACHMENT_PREPARE_ROUTE));
     registry.set_incoming_guard(Some(Arc::new(guard)));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let callback: crate::inbound::DataChunkCallback = Arc::new(move |chunk, sender| {

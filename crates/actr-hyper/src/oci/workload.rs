@@ -19,6 +19,7 @@ use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::{Semaphore, SemaphorePermit, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use crate::context::RuntimeContext;
 use crate::egress::EgressPolicy;
@@ -28,6 +29,7 @@ use crate::workload::{InvocationContext, PackageHookEvent};
 use super::image::{self, ImageLease};
 use super::permissions::Permissions;
 use super::runtime::{self, Container, GuestFailure};
+use super::streams::{Outbound, StreamPermissions, Streams, Writer};
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const DISPATCH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -118,6 +120,7 @@ pub(crate) struct OciWorkload {
     descriptor: OciWorkloadDescriptor,
     capabilities: Vec<String>,
     permissions: Option<Arc<Permissions>>,
+    stream_permissions: StreamPermissions,
     image: Option<ImageLease>,
     session: Option<Session>,
     cleanup: Option<JoinHandle<ActorResult<()>>>,
@@ -156,6 +159,7 @@ impl OciWorkload {
                 .all(|capability| config.allowed_capabilities.contains(capability)),
             "OCI deployment does not grant all required capabilities"
         );
+        let stream_permissions = StreamPermissions::new(&config, &capabilities, policy.is_some())?;
         let privacy = package.privacy_contract()?;
         if policy.is_none() {
             if let Some(contract) = &privacy {
@@ -229,6 +233,7 @@ impl OciWorkload {
             descriptor,
             capabilities,
             permissions,
+            stream_permissions,
             image: Some(image),
             session: None,
             cleanup: None,
@@ -259,6 +264,7 @@ impl OciWorkload {
                     invocation.self_id.clone(),
                     self.capabilities.clone(),
                     Arc::clone(&self.admission),
+                    std::mem::take(&mut self.stream_permissions),
                 )
                 .await
             })
@@ -498,10 +504,9 @@ impl OciWorkload {
                                     session.send(frame.sequence, wire::Body::HostResult(result.into())).await?;
                                     continue;
                                 }
-                                if calls.len() >= wire::MAX_HOST_REQUESTS {
-                                    return Err(unavailable("OCI Guest exceeded its host operation limit"));
-                                }
-                                if !scope.is_active() {
+                                let operation = request.operation();
+                                let scope_active = scope.is_active();
+                                if !scope_active && operation != wire::HostOperation::UnregisterStream {
                                     let result = Err::<Vec<u8>, _>(ActrError::TimedOut);
                                     session.send(frame.sequence, wire::Body::HostResult(result.into())).await?;
                                     continue;
@@ -511,14 +516,42 @@ impl OciWorkload {
                                     session.send(frame.sequence, wire::Body::HostResult(result.into())).await?;
                                     continue;
                                 }
+                                // Stream changes are synchronous and must follow IPC
+                                // order. Allow owned cleanup while this invocation settles,
+                                // even if the caller deadline already elapsed.
+                                if matches!(operation, wire::HostOperation::RegisterStream | wire::HostOperation::UnregisterStream) {
+                                    let result = match (operation, context.as_ref()) {
+                                        (wire::HostOperation::RegisterStream, Some(ctx)) => {
+                                            session.streams.register(ctx, request)
+                                        }
+                                        (wire::HostOperation::UnregisterStream, Some(ctx)) => {
+                                            session.streams.unregister(ctx, request, !scope_active)
+                                        }
+                                        _ => Err(outside_invocation()),
+                                    };
+                                    session.send(frame.sequence, wire::Body::HostResult(result.map(|()| Vec::new()).into())).await?;
+                                    continue;
+                                }
+                                if calls.len() >= wire::MAX_HOST_REQUESTS {
+                                    return Err(unavailable("OCI Guest exceeded its host operation limit"));
+                                }
                                 let ctx = context.clone();
                                 let scope = Arc::clone(&scope);
                                 let invocation = invocation.clone();
                                 let permissions = self.permissions.as_deref();
+                                let streams = Arc::clone(&session.streams);
                                 calls.push(async move {
-                                    let outcome = match (permissions, ctx) {
-                                        (Some(permissions), Some(ctx)) => permissions.handle(request, ctx, invocation, scope).await,
-                                        _ => Err(ActrError::PermissionDenied("host operation is outside this OCI invocation".into())),
+                                    if !scope.is_active() {
+                                        return (frame.sequence, Err(ActrError::TimedOut));
+                                    }
+                                    let outcome = match (operation, ctx, permissions) {
+                                        (wire::HostOperation::SendStream, Some(ctx), _) => {
+                                            streams.send(&ctx, request, &scope).await.map(|()| Vec::new())
+                                        }
+                                        (_, Some(ctx), Some(permissions)) => {
+                                            permissions.handle(request, ctx, invocation, scope).await
+                                        }
+                                        _ => Err(outside_invocation()),
                                     };
                                     (frame.sequence, outcome)
                                 });
@@ -606,9 +639,10 @@ fn interrupted_invocation_error(
 
 struct Session {
     container: Container,
-    token: Vec<u8>,
-    writer: OwnedWriteHalf,
+    writer: Writer,
+    write_task: JoinHandle<()>,
     reader: JoinHandle<()>,
+    streams: Arc<Streams>,
     incoming: mpsc::Receiver<wire::Frame>,
     sequence: u64,
     last_guest_request: u64,
@@ -620,6 +654,7 @@ impl Session {
         actor: actr_protocol::ActrId,
         capabilities: Vec<String>,
         admission: Arc<Admission>,
+        stream_permissions: StreamPermissions,
     ) -> Result<Self> {
         let handshake = async {
             let mut stream = container
@@ -676,21 +711,45 @@ impl Session {
             Ok(connection) => connection,
             Err(error) => return Err(container.abort_start(error).await),
         };
-        let (mut read, writer) = stream.into_split();
+        let (mut read, write) = stream.into_split();
+        // Keep a slot for invocation traffic even if all delivery and
+        // subscription-close frames are waiting to be written.
+        let (queue, outgoing) = mpsc::channel(wire::MAX_STREAM_DELIVERIES + wire::MAX_STREAMS + 1);
+        let writer = Writer {
+            token: token.clone(),
+            queue,
+        };
+        let disconnect = CancellationToken::new();
+        let streams = Arc::new(Streams::new(
+            writer.clone(),
+            stream_permissions,
+            disconnect.clone(),
+        ));
+        let write_task = tokio::spawn(write_frames(write, outgoing, disconnect.clone()));
+        let callback_port = Arc::clone(&streams);
         let (send, incoming) = mpsc::channel(8);
         let session_token = token.clone();
         let reader = tokio::spawn(async move {
             let failure = loop {
                 tokio::select! {
                     biased;
+                    _ = disconnect.cancelled() => break runtime::guest_failure(&mut exit).await,
                     frame = wire::read_frame(&mut read) => {
                         match frame {
-                            Ok(frame) => {
+                            Ok(mut frame) => {
                                 if frame.session != session_token {
                                     break GuestFailure::Disconnected;
                                 }
+                                match frame.body.take() {
+                                    Some(wire::Body::StreamResult(result)) => {
+                                        callback_port.complete(frame.sequence, result);
+                                        continue;
+                                    }
+                                    body => frame.body = body,
+                                }
                                 tokio::select! {
                                     biased;
+                                    _ = disconnect.cancelled() => break runtime::guest_failure(&mut exit).await,
                                     queued = send.send(frame) => {
                                         if queued.is_err() {
                                             break GuestFailure::Disconnected;
@@ -709,13 +768,16 @@ impl Session {
                     }
                 }
             };
+            disconnect.cancel();
+            callback_port.close();
             admission.failed(failure);
         });
         Ok(Self {
             container,
-            token,
             writer,
+            write_task,
             reader,
+            streams,
             incoming,
             sequence: 0,
             last_guest_request: 0,
@@ -728,11 +790,7 @@ impl Session {
     }
 
     fn frame(&self, sequence: u64, body: wire::Body) -> wire::Frame {
-        wire::Frame {
-            session: self.token.clone(),
-            sequence,
-            body: Some(body),
-        }
+        self.writer.frame(sequence, body)
     }
 
     async fn send(&mut self, sequence: u64, body: wire::Body) -> ActorResult<()> {
@@ -741,9 +799,10 @@ impl Session {
     }
 
     async fn send_frame(&mut self, frame: &wire::Frame) -> ActorResult<()> {
-        wire::write_frame(&mut self.writer, frame)
+        self.writer
+            .enqueue(frame.clone())?
             .await
-            .map_err(|error| unavailable(error.to_string()))
+            .map_err(|_| unavailable("OCI Guest writer disconnected"))
     }
 
     async fn receive(&mut self) -> ActorResult<wire::Frame> {
@@ -756,12 +815,47 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        self.streams.close();
         self.reader.abort();
+        self.write_task.abort();
     }
+}
+
+async fn write_frames(
+    mut writer: OwnedWriteHalf,
+    mut outgoing: mpsc::Receiver<Outbound>,
+    disconnect: CancellationToken,
+) {
+    let drain = async {
+        while let Some((frame, complete)) = outgoing.recv().await {
+            if !matches!(
+                crate::timer::timeout(
+                    crate::timer::ids::OCI_IPC_WRITE,
+                    START_TIMEOUT,
+                    wire::write_frame(&mut writer, &frame),
+                )
+                .await,
+                Ok(Ok(()))
+            ) {
+                break;
+            }
+            let _ = complete.send(());
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = disconnect.cancelled() => {}
+        _ = drain => {}
+    }
+    disconnect.cancel();
 }
 
 fn unavailable(message: impl Into<String>) -> ActrError {
     ActrError::Unavailable(message.into())
+}
+
+fn outside_invocation() -> ActrError {
+    ActrError::PermissionDenied("host operation is outside this OCI invocation".into())
 }
 
 fn observation(event: PackageHookEvent) -> wire::Observation {
@@ -963,5 +1057,31 @@ mod tests {
                     if operation_id == "req" && cause.contains(expected)
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn ipc_write_failure_disconnects_the_session() {
+        let (host, guest) = tokio::net::UnixStream::pair().unwrap();
+        drop(guest);
+        let (_read, write) = host.into_split();
+        let (queue, outgoing) = mpsc::channel(1);
+        let (written, receipt) = tokio::sync::oneshot::channel();
+        queue
+            .send((
+                wire::Frame {
+                    session: vec![0; wire::SESSION_BYTES],
+                    sequence: 1,
+                    body: Some(wire::Body::Shutdown(wire::Empty {})),
+                },
+                written,
+            ))
+            .await
+            .unwrap();
+        let disconnect = CancellationToken::new();
+
+        write_frames(write, outgoing, disconnect.clone()).await;
+
+        assert!(disconnect.is_cancelled());
+        assert!(receipt.await.is_err());
     }
 }

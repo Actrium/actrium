@@ -541,9 +541,11 @@ struct ActriumApp: App {
     private func openHistoryItem(_ item: HistoryItem) {
         guard let vm = focusedViewModel else { return }
         if let url = item.appURL {
-            // Use navigateCurrentTab which handles all URL schemes (actro://, http://, about:, etc.)
+            // Route actro:// packages, actr:// Realm links, and web pages through normal navigation.
             vm.navigateCurrentTab(to: url.absoluteString)
-            historyVM.recordVisit(item: item)
+            if url.scheme?.lowercased() != "actr" {
+                historyVM.recordVisit(item: item)
+            }
         }
     }
 

@@ -1,23 +1,60 @@
 import React, { useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { Text } from 'react-native';
+import '@goaskaway/supramark-d2-native-rn';
 import '@goaskaway/supramark-markdown-native-rn';
+import '@goaskaway/supramark-mermaid-native-rn';
+import '@goaskaway/supramark-plantuml-native-rn';
 import { parse } from '@goaskaway/supramark-core/rn';
 import { Supramark as SupramarkRenderer } from '@goaskaway/supramark-rn';
+import structuredClone from '@ungap/structured-clone';
 import { InitialScrollContent } from 'keel/host/preset';
 import { DocumentSelectionContext } from './DocumentSelectionSurface';
+import { renderWeatherCard } from './guest-weather-card';
 
-const config = { features: [{ id: '@supramark/feature-math', enabled: false }] };
+// Vega-Lite requires structuredClone when its module is first loaded.
+globalThis.structuredClone ??= structuredClone;
+
+const config = { features: [{ id: '@supramark/feature-math', enabled: true }] };
+const diagramEngines = new Set([
+  'echarts', 'vega', 'vega-lite', 'chart', 'chartjs', 'dot', 'graphviz',
+  'd2', 'mermaid',
+]);
+const containerRenderers = { weather: renderWeatherCard };
+
+// rc.4's native PlantUML entry point can access host files during preprocessing
+// and image layout. Render plain declarations and relationships and leave the
+// full language as source until the adapter provides an isolated mode.
+const plantumlDeclaration = /^(?:participant|actor|boundary|control|entity|database|collections|queue|class|interface|component|abstract class|enum) (?:[\p{L}\p{N}_]+|"[\p{L}\p{N} _.-]+")(?: as [\p{L}\p{N}_]+)?$/u;
+const plantumlRelation = /^[\p{L}\p{N}_]+\s*(?:<?[-.]+>{0,2}|<\|[-.]+|[-.]+\|>|[o*]--|--[o*])\s*[\p{L}\p{N}_]+$/u;
+const plantumlLabel = /^[\p{L}\p{M}\p{N} .,!?_()-]+$/u;
+
+function isPlainPlantumlRelation(statement) {
+  const colon = statement.indexOf(':');
+  if (colon === -1) return plantumlRelation.test(statement);
+  return plantumlRelation.test(statement.slice(0, colon).trimEnd())
+    && plantumlLabel.test(statement.slice(colon + 1).trimStart());
+}
+
+function canRenderDiagram(node) {
+  if (node.engine !== 'plantuml') return diagramEngines.has(node.engine);
+  return node.code.split(/\r?\n/).every((line) => {
+    const statement = line.trim();
+    return !statement || statement === '@startuml' || statement === '@enduml'
+      || plantumlDeclaration.test(statement) || isPlainPlantumlRelation(statement);
+  });
+}
 
 function displayNodes(node) {
   const children = node.children?.flatMap(displayNodes);
   switch (node.type) {
     case 'link':
-    case 'container':
       return children ?? [];
+    case 'container':
+      return node.name === 'weather' ? [node] : children ?? [];
     case 'image':
       return [{ type: 'text', value: node.alt ?? '' }];
     case 'diagram':
-      return [{ type: 'code', value: node.code }];
+      return canRenderDiagram(node) ? [node] : [{ type: 'code', value: node.code }];
     default:
       return [children ? { ...node, children } : node];
   }
@@ -53,7 +90,7 @@ function useMarkdownSelection(rendererKey) {
   return selection;
 }
 
-function MarkdownDocument({ markdown, theme, paddingHorizontal, variant }) {
+function MarkdownDocument({ markdown, sourceState, theme, paddingHorizontal, variant }) {
   const [result, setResult] = useState({ document: null, failedMarkdown: null });
   const error = variant === 'error';
   const literalKey = error ? markdown : undefined;
@@ -87,13 +124,18 @@ function MarkdownDocument({ markdown, theme, paddingHorizontal, variant }) {
   // The renderer registers its selection handle on mount, so each literal revision needs a new mount.
   return <InitialScrollContent>
     {document ? <SupramarkRenderer key={literalKey} markdown={document.markdown} ast={document.ast}
-      config={config} theme={theme} selection={selection} styles={styles} /> : null}
+      sourceState={document.markdown === markdown ? sourceState : 'streaming'}
+      config={config} theme={theme} selection={selection} styles={styles}
+      containerRenderers={containerRenderers} /> : null}
   </InitialScrollContent>;
 }
 
-export function Supramark({ markdown, theme, paddingHorizontal, variant }) {
+export function Supramark({ markdown, sourceState = 'streaming', theme, paddingHorizontal, variant }) {
   if (typeof markdown !== 'string' || (variant !== 'error' && markdown.length > 64 * 1024)) {
     return <Text>Invalid Markdown source.</Text>;
+  }
+  if (sourceState !== 'streaming' && sourceState !== 'complete') {
+    return <Text>Invalid Markdown source state.</Text>;
   }
   if (paddingHorizontal !== undefined && (!Number.isFinite(paddingHorizontal) || paddingHorizontal < 0)) {
     return <Text>Invalid Markdown padding.</Text>;
@@ -101,6 +143,6 @@ export function Supramark({ markdown, theme, paddingHorizontal, variant }) {
   if (variant !== undefined && variant !== 'error') {
     return <Text>Invalid Markdown variant.</Text>;
   }
-  return <MarkdownDocument key={variant} markdown={markdown} theme={theme === 'dark' ? 'dark' : 'light'}
-    paddingHorizontal={paddingHorizontal} variant={variant} />;
+  return <MarkdownDocument key={variant} markdown={markdown} sourceState={sourceState}
+    theme={theme === 'dark' ? 'dark' : 'light'} paddingHorizontal={paddingHorizontal} variant={variant} />;
 }

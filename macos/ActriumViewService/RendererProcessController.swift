@@ -311,6 +311,7 @@ final class RendererProcessController {
     private let arguments: Arguments
     private let connection: IPCHelperConnection
     private var serviceCalls: [UUID: (RealmServiceReply) -> Void] = [:]
+    private lazy var realmDiscovery = RealmDiscoveryClient(connection: connection)
     private lazy var localStorage = GuestLocalStorageClient(connection: connection)
 
     static func callLocalStorage(
@@ -333,10 +334,6 @@ final class RendererProcessController {
     private var guestMenus: [String: (call: GuestMenuCall, reply: (GuestMenuReply) -> Void)] = [:]
     private let attachmentStorage: (cache: RendererAttachmentCache, lock: FileHandle)?
     private var attachmentCache: RendererAttachmentCache? { attachmentStorage?.cache }
-    private var attachmentPrepareReplies: [UUID: (tabId: String, reply: (RealmServiceAttachmentPrepareReply) -> Void)] = [:]
-    private var attachmentChunkReplies: [UUID: (tabId: String, reply: (RealmServiceAttachmentChunkReply) -> Void)] = [:]
-    private var attachmentUnregisterReplies: [UUID: (tabId: String, reply: (RealmServiceAttachmentUnregisterReply) -> Void)] = [:]
-    private var attachmentAvailabilityReplies: [UUID: (tabId: String, reply: (RealmServiceAttachmentAvailabilityReply) -> Void)] = [:]
 
     static func showGuestMenu(
         _ call: GuestMenuCall, tabId: String, reply: @escaping (GuestMenuReply) -> Void
@@ -418,24 +415,46 @@ final class RendererProcessController {
             reply(RealmServiceReply(id: call.id, failure: failure))
             return
         }
+        let openDeadline = DispatchTime.now() + .milliseconds(call.timeoutMs)
+        let request = call.withOpenDeadline(openDeadline)
         do {
-            let data = try JSONEncoder().encode(call)
-            try controller.connection.sendHostEvent(
-                name: RealmServiceCall.requestEvent,
-                userInfoJSON: String(decoding: data, as: UTF8.self),
-                tabId: tabId
-            )
-            controller.serviceCalls[call.id] = reply
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(call.timeoutMs)) { [weak controller] in
-                let failure = RealmServiceFailure(
-                    code: "realm_service_timeout", message: "The Service call timed out."
-                )
-                controller?.serviceCalls.removeValue(forKey: call.id)?(RealmServiceReply(id: call.id, failure: failure))
+            try controller.sendRealmServiceCall(request, tabId: tabId)
+            controller.serviceCalls[request.id] = reply
+            let deadline = request.upload?.action == .open
+                ? openDeadline : .now() + .milliseconds(request.timeoutMs)
+            DispatchQueue.main.asyncAfter(deadline: deadline) { [weak controller] in
+                guard let controller, let pending = controller.serviceCalls.removeValue(forKey: request.id) else {
+                    return
+                }
+                let failure = controller.realmServiceTimeout(request, tabId: tabId)
+                pending(RealmServiceReply(id: request.id, failure: failure))
             }
         } catch {
             reply(RealmServiceReply(id: call.id, failure: RealmServiceFailure(error: error)))
         }
     }
+
+    private func sendRealmServiceCall(_ request: RealmServiceCall, tabId: String) throws {
+        let data = try request.encodedForIPC()
+        try connection.sendHostEvent(
+            name: RealmServiceCall.requestEvent, userInfoJSON: String(decoding: data, as: UTF8.self), tabId: tabId
+        )
+    }
+
+    private func realmServiceTimeout(_ request: RealmServiceCall, tabId: String) -> RealmServiceFailure {
+        var details: [String: String]?
+        if let close = request.closingTimedOutOpen() {
+            do {
+                try sendRealmServiceCall(close, tabId: tabId)
+            } catch {
+                details = ["uploadCleanupError": error.localizedDescription]
+            }
+        }
+        return RealmServiceFailure(
+            code: "realm_service_timeout", message: "The Service call timed out.", details: details
+        )
+    }
+
     static func subscribeRealmServiceEvents(
         tabId: String,
         subscription: RealmServiceEventSubscription,
@@ -493,149 +512,23 @@ final class RendererProcessController {
         )
     }
 
-
-    // MARK: - Attachment upload transport
-
-    /// The Host RPC budget is 20 seconds; add IPC slack so a slow-but-honest
-    /// Host answer still wins over the local timeout.
-    nonisolated static let attachmentPrepareTimeoutMs = 25_000
-    nonisolated static let attachmentChunkTimeoutMs = 30_000
-    nonisolated static let attachmentUnregisterTimeoutMs = 10_000
-    nonisolated static let attachmentAvailabilityTimeoutMs = 5_000
-
-    /// Queries the Host whether the owning tab has a usable Realm Service
-    /// upload binding. Fails closed on every transport or timeout error.
-    static func attachmentUploadAvailable(
-        tabId: String,
-        call: RealmServiceAttachmentAvailabilityCall,
-        reply: @escaping (RealmServiceAttachmentAvailabilityReply) -> Void
-    ) {
+    static func discoveryClient(for tabId: String) -> RealmDiscoveryClient? {
         guard let controller = RendererProcessLifetime.shared.controller,
-              controller.surfaces[tabId] != nil else {
-            reply(RealmServiceAttachmentAvailabilityReply(id: call.id, available: false))
-            return
-        }
-        do {
-            let data = try JSONEncoder().encode(call)
-            try controller.connection.sendHostEvent(
-                name: RealmServiceAttachmentAvailabilityCall.requestEvent,
-                userInfoJSON: String(decoding: data, as: UTF8.self),
-                tabId: tabId
-            )
-            controller.attachmentAvailabilityReplies[call.id] = (tabId, reply)
-            let requestId = call.id
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(attachmentAvailabilityTimeoutMs)) { [weak controller] in
-                controller?.attachmentAvailabilityReplies.removeValue(forKey: requestId)?
-                    .reply(RealmServiceAttachmentAvailabilityReply(id: requestId, available: false))
-            }
-        } catch {
-            reply(RealmServiceAttachmentAvailabilityReply(id: call.id, available: false))
-        }
+              controller.surfaces[tabId] != nil else { return nil }
+        return controller.realmDiscovery
     }
 
-    static func prepareAttachmentUpload(
-        tabId: String,
-        call: RealmServiceAttachmentPrepareCall,
-        reply: @escaping (RealmServiceAttachmentPrepareReply) -> Void
-    ) {
-        guard let controller = RendererProcessLifetime.shared.controller,
-              controller.surfaces[tabId] != nil else {
-            reply(RealmServiceAttachmentPrepareReply(
-                id: call.id,
-                failure: RealmServiceFailure(code: "realm_tab_unavailable", message: "The Realm tab is unavailable.")
-            ))
-            return
-        }
-        do {
-            let data = try JSONEncoder().encode(call)
-            try controller.connection.sendHostEvent(
-                name: RealmServiceAttachmentPrepareCall.requestEvent,
-                userInfoJSON: String(decoding: data, as: UTF8.self),
-                tabId: tabId
-            )
-            controller.attachmentPrepareReplies[call.id] = (tabId, reply)
-            let requestId = call.id
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(attachmentPrepareTimeoutMs)) { [weak controller] in
-                let failure = RealmServiceFailure(
-                    code: "realm_attachment_timeout", message: "The attachment prepare timed out."
-                )
-                controller?.attachmentPrepareReplies.removeValue(forKey: requestId)?
-                    .reply(RealmServiceAttachmentPrepareReply(id: requestId, failure: failure))
-            }
-        } catch {
-            reply(RealmServiceAttachmentPrepareReply(id: call.id, failure: RealmServiceFailure(error: error)))
-        }
-    }
-
-    static func sendAttachmentChunk(
-        tabId: String,
-        call: RealmServiceAttachmentChunkCall,
-        reply: @escaping (RealmServiceAttachmentChunkReply) -> Void
-    ) {
-        guard let controller = RendererProcessLifetime.shared.controller,
-              controller.surfaces[tabId] != nil else {
-            reply(RealmServiceAttachmentChunkReply(
-                id: call.id,
-                failure: RealmServiceFailure(code: "realm_tab_unavailable", message: "The Realm tab is unavailable.")
-            ))
-            return
-        }
-        do {
-            let data = try JSONEncoder().encode(call)
-            try controller.connection.sendHostEvent(
-                name: RealmServiceAttachmentChunkCall.requestEvent,
-                userInfoJSON: String(decoding: data, as: UTF8.self),
-                tabId: tabId
-            )
-            controller.attachmentChunkReplies[call.id] = (tabId, reply)
-            let requestId = call.id
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(attachmentChunkTimeoutMs)) { [weak controller] in
-                let failure = RealmServiceFailure(
-                    code: "realm_attachment_timeout", message: "The attachment chunk timed out."
-                )
-                controller?.attachmentChunkReplies.removeValue(forKey: requestId)?
-                    .reply(RealmServiceAttachmentChunkReply(id: requestId, failure: failure))
-            }
-        } catch {
-            reply(RealmServiceAttachmentChunkReply(id: call.id, failure: RealmServiceFailure(error: error)))
-        }
-    }
-
-    static func unregisterAttachmentStream(
-        tabId: String,
-        call: RealmServiceAttachmentUnregisterCall,
-        reply: @escaping (RealmServiceAttachmentUnregisterReply) -> Void
-    ) {
-        guard let controller = RendererProcessLifetime.shared.controller,
-              controller.surfaces[tabId] != nil else {
-            reply(RealmServiceAttachmentUnregisterReply(
-                id: call.id,
-                failure: RealmServiceFailure(code: "realm_tab_unavailable", message: "The Realm tab is unavailable.")
-            ))
-            return
-        }
-        do {
-            let data = try JSONEncoder().encode(call)
-            try controller.connection.sendHostEvent(
-                name: RealmServiceAttachmentUnregisterCall.requestEvent,
-                userInfoJSON: String(decoding: data, as: UTF8.self),
-                tabId: tabId
-            )
-            controller.attachmentUnregisterReplies[call.id] = (tabId, reply)
-            let requestId = call.id
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(attachmentUnregisterTimeoutMs)) { [weak controller] in
-                let failure = RealmServiceFailure(
-                    code: "realm_attachment_timeout", message: "The attachment unregister timed out."
-                )
-                controller?.attachmentUnregisterReplies.removeValue(forKey: requestId)?
-                    .reply(RealmServiceAttachmentUnregisterReply(id: requestId, failure: failure))
-            }
-        } catch {
-            reply(RealmServiceAttachmentUnregisterReply(id: call.id, failure: RealmServiceFailure(error: error)))
-        }
-    }
     private let reactNativeHost = ServiceReactNativeHost.shared
     private var surfaces: [String: RendererTabSurface] = [:]
+    /// Last size applied through the viewport channel, per tab. Once a
+    /// viewport update has been applied, the viewport channel owns the
+    /// surface size: a config (loadContent) that raced with a newer viewport
+    /// update must not snap the surface back to a stale width.
+    private var lastViewportSizes: [String: CGSize] = [:]
+    /// Latest unapplied viewport request per tab. New requests overwrite the
+    /// pending one so the main thread only ever applies the newest size.
+    private var pendingViewportRequests: [String: (size: CGSize, requestId: UInt32, isOverviewMode: Bool)] = [:]
+    private var viewportApplyScheduled = false
     private var isTerminating = false
 
     private init(arguments: Arguments) {
@@ -711,6 +604,7 @@ final class RendererProcessController {
         }
         connection.onHostEvent = { [weak self] name, json, tabId in
             guard let self else { return }
+            if realmDiscovery.receive(name: name, json: json) { return }
             if name == GuestLocalStorageCall.responseEvent {
                 localStorage.receive(json: json, tabId: tabId)
                 return
@@ -759,59 +653,17 @@ final class RendererProcessController {
                 }
                 return
             }
+            if name == RealmServiceReplyChunk.eventName {
+                guard let chunk = try? JSONDecoder().decode(RealmServiceReplyChunk.self, from: Data(json.utf8)),
+                      serviceEventTabs[chunk.subscriptionId] == tabId else { return }
+                if chunk.failure != nil { serviceEventTabs.removeValue(forKey: chunk.subscriptionId) }
+                RealmService.emitReplyChunk(chunk, tabId: tabId)
+                return
+            }
             if name == RealmServiceEventSubscription.eventEvent,
                let event = try? JSONDecoder().decode(RealmServiceEvent.self, from: Data(json.utf8)),
                let tabId = self.serviceEventTabs[event.subscriptionId] {
                 RealmService.emit(event, tabId: tabId)
-                return
-            }
-            if name == RealmServiceAttachmentPrepareCall.responseEvent {
-                guard let response = try? JSONDecoder().decode(RealmServiceAttachmentPrepareReply.self, from: Data(json.utf8)) else {
-                    return
-                }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.attachmentPrepareReplies[response.id]?.tabId == tabId else { return }
-                    self.attachmentPrepareReplies.removeValue(forKey: response.id)?.reply(response)
-                }
-                return
-            }
-            if name == RealmServiceAttachmentChunkCall.responseEvent {
-                guard let response = try? JSONDecoder().decode(RealmServiceAttachmentChunkReply.self, from: Data(json.utf8)) else {
-                    return
-                }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.attachmentChunkReplies[response.id]?.tabId == tabId else { return }
-                    self.attachmentChunkReplies.removeValue(forKey: response.id)?.reply(response)
-                }
-                return
-            }
-            if name == RealmServiceAttachmentUnregisterCall.responseEvent {
-                guard let response = try? JSONDecoder().decode(RealmServiceAttachmentUnregisterReply.self, from: Data(json.utf8)) else {
-                    return
-                }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.attachmentUnregisterReplies[response.id]?.tabId == tabId else { return }
-                    self.attachmentUnregisterReplies.removeValue(forKey: response.id)?.reply(response)
-                }
-                return
-            }
-            if name == RealmServiceAttachmentAvailabilityCall.responseEvent {
-                guard let response = try? JSONDecoder().decode(RealmServiceAttachmentAvailabilityReply.self, from: Data(json.utf8)) else {
-                    return
-                }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.attachmentAvailabilityReplies[response.id]?.tabId == tabId else { return }
-                    self.attachmentAvailabilityReplies.removeValue(forKey: response.id)?.reply(response)
-                }
-                return
-            }
-            if name == RealmServiceAttachmentResultEvent.event {
-                guard let event = try? JSONDecoder().decode(RealmServiceAttachmentResultEvent.self, from: Data(json.utf8)) else {
-                    return
-                }
-                DispatchQueue.main.async {
-                    ServiceReactNativeHost.shared.emitAttachmentUploadResult(tabId: tabId, event: event)
-                }
                 return
             }
             // IME composition runs in the Host process (TSM never engages in
@@ -853,13 +705,30 @@ final class RendererProcessController {
         }
 
         connection.onTabUpdateViewport = { [weak self] tabId, width, height, requestId, overview in
+            guard let self else { return }
+            // Coalesce viewport requests per tab: while the main thread is
+            // busy applying one size, newer sizes replace the queued one
+            // instead of stacking behind it. Superseded intermediate sizes
+            // are dropped so a slow layout can never delay the final size.
+            self.pendingViewportRequests[tabId] = (
+                size: CGSize(width: width, height: height),
+                requestId: requestId,
+                isOverviewMode: overview
+            )
+            guard !self.viewportApplyScheduled else { return }
+            self.viewportApplyScheduled = true
             DispatchQueue.main.async {
-                self?.updateViewport(
-                    tabId: tabId,
-                    size: CGSize(width: width, height: height),
-                    requestId: requestId,
-                    isOverviewMode: overview
-                )
+                self.viewportApplyScheduled = false
+                let pending = self.pendingViewportRequests
+                self.pendingViewportRequests.removeAll()
+                for (tabId, request) in pending {
+                    self.updateViewport(
+                        tabId: tabId,
+                        size: request.size,
+                        requestId: request.requestId,
+                        isOverviewMode: request.isOverviewMode
+                    )
+                }
             }
         }
 
@@ -959,6 +828,17 @@ final class RendererProcessController {
             config["unifiedScript"] = request.content
         }
 
+        // The viewport channel owns the size of a live surface: a config that
+        // raced with a newer viewport update carries a stale containerSize.
+        // Resolve it before the config reaches React Native so
+        // applyRendererConfig never publishes stale dimensions — otherwise a
+        // stale didUpdateDimensions event would lay the guest out once at the
+        // old width before any post-hoc correction could run.
+        if let viewportSize = lastViewportSizes[tabId] {
+            config["containerWidth"] = viewportSize.width
+            config["containerHeight"] = viewportSize.height
+        }
+
         let width = (config["containerWidth"] as? NSNumber)?.doubleValue ?? 1280
         let height = (config["containerHeight"] as? NSNumber)?.doubleValue ?? 720
         let size = CGSize(width: max(width, 1), height: max(height, 1))
@@ -966,6 +846,8 @@ final class RendererProcessController {
         let surface: RendererTabSurface
         if let existing = surfaces[tabId] {
             surface = existing
+            // `size` already carries the last applied viewport size when one
+            // exists, so a stale config cannot resize the surface backwards.
             surface.resize(to: size)
         } else {
             let entry = reactNativeHost.createRendererEntry(tabId: tabId, size: size)
@@ -984,6 +866,20 @@ final class RendererProcessController {
             }
 
             if success {
+                // The config above was resolved against the viewport size at
+                // entry. A viewport update that landed while the config was
+                // being applied is newer still; re-assert the latest size so
+                // entry.containerSize, the containerWidth/Height props, and
+                // the JS Dimensions always end at the newest viewport.
+                if let viewportSize = self.lastViewportSizes[tabId] {
+                    let overview = surface.entry.currentProperties["isOverviewMode"] as? Bool ?? false
+                    self.reactNativeHost.resizeRendererEntry(
+                        tabId: tabId,
+                        size: viewportSize,
+                        requestId: 0,
+                        isOverviewMode: overview
+                    )
+                }
                 surface.commit()
                 self.publishAccessibilityTree(tabId: tabId)
                 try? self.connection.sendSurfaceUpdated(
@@ -1013,6 +909,7 @@ final class RendererProcessController {
             return
         }
 
+        lastViewportSizes[tabId] = size
         surface.resize(to: size)
         reactNativeHost.resizeRendererEntry(
             tabId: tabId,
@@ -1098,7 +995,8 @@ final class RendererProcessController {
         fileExport.close(tabId: tabId)
         cancelGuestMenu(tabId)
         attachmentCache?.close(tabId: tabId)
-        failPendingAttachmentCalls(tabId: tabId)
+        lastViewportSizes.removeValue(forKey: tabId)
+        pendingViewportRequests.removeValue(forKey: tabId)
         if let surface = surfaces.removeValue(forKey: tabId) {
             // Before the hierarchy is detached: afterwards backing.window is
             // nil and no prune can reach the tab's composition entries, while
@@ -1107,28 +1005,6 @@ final class RendererProcessController {
             surface.close()
         }
         reactNativeHost.destroyRendererEntry(tabId: tabId)
-    }
-
-    /// Rejects every attachment Promise still waiting on this tab so JS
-    /// never hangs when the surface disappears mid-upload.
-    private func failPendingAttachmentCalls(tabId: String) {
-        let failure = RealmServiceFailure(code: "realm_tab_closed", message: "The tab was closed.")
-        for (id, pending) in attachmentPrepareReplies where pending.tabId == tabId {
-            attachmentPrepareReplies.removeValue(forKey: id)?
-                .reply(RealmServiceAttachmentPrepareReply(id: id, failure: failure))
-        }
-        for (id, pending) in attachmentChunkReplies where pending.tabId == tabId {
-            attachmentChunkReplies.removeValue(forKey: id)?
-                .reply(RealmServiceAttachmentChunkReply(id: id, failure: failure))
-        }
-        for (id, pending) in attachmentUnregisterReplies where pending.tabId == tabId {
-            attachmentUnregisterReplies.removeValue(forKey: id)?
-                .reply(RealmServiceAttachmentUnregisterReply(id: id, failure: failure))
-        }
-        for (id, pending) in attachmentAvailabilityReplies where pending.tabId == tabId {
-            attachmentAvailabilityReplies.removeValue(forKey: id)?
-                .reply(RealmServiceAttachmentAvailabilityReply(id: id, available: false))
-        }
     }
 
     private func cancelGuestMenu(_ tabId: String) {

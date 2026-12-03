@@ -3,12 +3,20 @@ import ActrBindings
 import ActriumCore
 import ActriumIPC
 import Foundation
+import os
 import SwiftProtobuf
 
 struct RealmServiceError: LocalizedError {
     let message: String
     var errorDescription: String? { message }
 }
+
+nonisolated struct RealmDiscoveryConnectionChanged: LocalizedError {
+    static let code = "discovery_service_changed"
+    var errorDescription: String? { "The Service connection changed during discovery. Refresh to check the new connection." }
+}
+
+typealias RealmDiscoveryValidation = @Sendable () throws -> Void
 
 extension RealmServiceFailure {
     init(serviceError error: Error) {
@@ -42,42 +50,47 @@ extension RealmServiceFailure {
 
 protocol RealmServiceBindingHandle: AnyObject, Sendable {
     var id: UUID { get }
-    var attachmentUploadAvailable: Bool { get async }
     func call(_ request: RealmServiceCall) async throws -> Data
     func subscribe(events: [String], generation: UInt64) async throws
     func suspendEvents(ifGeneration generation: UInt64) async
-    func prepareAttachmentUpload(
-        _ request: RealmServiceAttachmentPrepareCall,
-        deliver: @escaping @Sendable (RealmServiceAttachmentResultEvent) -> Void
-    ) async -> RealmServiceAttachmentPrepareReply
-    func sendAttachmentChunk(
-        _ request: RealmServiceAttachmentChunkCall
-    ) async -> RealmServiceAttachmentChunkReply
-    func unregisterAttachmentStream(
-        _ request: RealmServiceAttachmentUnregisterCall
-    ) async -> RealmServiceAttachmentUnregisterReply
-    func cancelAttachmentUploads() async
     func stop() async
 }
 
-/// Receives `Ask_AttachmentUploadResult` protobufs on the per-upload result
-/// stream. The FFI runtime owns the callback while the stream is registered;
-/// the closure hops onto the binding actor for session bookkeeping.
-private final class RealmServiceAttachmentResultCallback: ActrBindings.DataChunkCallback {
+nonisolated protocol RealmServiceReplyStreaming: RealmServiceBindingHandle {
+    func registerReplyStream(
+        _ streamId: String, subscriptionId: UUID,
+        deliver: @escaping @Sendable (ActrBindings.DataChunk) async -> Void,
+        fail: @escaping @Sendable (RealmServiceFailure) async -> Void
+    ) async throws
+    func unregisterReplyStream(_ subscriptionId: UUID) async
+}
+
+/// Filters chunks from peers other than the Service selected for the stream.
+private final class RealmServiceDataChunkCallback: ActrBindings.ServiceReplyStreamCallback {
     private let expectedSender: ActrBindings.ActrId
-    private let onChunk: @Sendable (ActrBindings.DataChunk) -> Void
+    private let onChunk: @Sendable (ActrBindings.DataChunk) async -> Void
+    private let onFailure: @Sendable (RealmServiceFailure) async -> Void
 
     init(
         expectedSender: ActrBindings.ActrId,
-        onChunk: @escaping @Sendable (ActrBindings.DataChunk) -> Void
+        onChunk: @escaping @Sendable (ActrBindings.DataChunk) async -> Void,
+        onFailure: @escaping @Sendable (RealmServiceFailure) async -> Void
     ) {
         self.expectedSender = expectedSender
         self.onChunk = onChunk
+        self.onFailure = onFailure
     }
 
     func onStream(chunk: ActrBindings.DataChunk, sender: ActrBindings.ActrId) async throws {
         guard sender == expectedSender else { return }
-        onChunk(chunk)
+        await onChunk(chunk)
+    }
+
+    func onHistoryFull() async {
+        await onFailure(RealmServiceFailure(
+            code: "realm_service_stream_sequence_history_full",
+            message: "The Service reply has too many gaps in its sequence history."
+        ))
     }
 }
 
@@ -107,7 +120,24 @@ private final class RealmServiceEventRoutingSnapshot: @unchecked Sendable {
 @MainActor
 final class RealmServiceBindings {
     static let shared = RealmServiceBindings()
+    private struct ReplyStreamKey: Hashable {
+        let bindingId: UUID
+        let streamId: String
+    }
+    private struct ReplyRegistration {
+        let tabId: UUID
+        let key: ReplyStreamKey
+        let binding: any RealmServiceReplyStreaming
+        let task: Task<Void, Error>
+        var lastSequence: UInt64 = 0
+    }
+    private struct ReplyTeardown {
+        let subscriptionId: UUID
+        let task: Task<Void, Never>
+    }
     private var bindings: [UUID: any RealmServiceBindingHandle] = [:]
+    private var replyStreams: [UUID: ReplyRegistration] = [:]
+    private var replyTeardowns: [ReplyStreamKey: ReplyTeardown] = [:]
     private var bindingTabs: [UUID: UUID] = [:]
     private var subscriptions: [UUID: (bindingId: UUID, events: Set<String>)] = [:]
     private let routingSnapshot = RealmServiceEventRoutingSnapshot()
@@ -116,6 +146,8 @@ final class RealmServiceBindings {
     private var eventGeneration: UInt64 = 0
     private var bindingEventGenerations: [UUID: UInt64] = [:]
     var eventHandler: ((UUID, RealmServiceEvent) -> Void)?
+    var openTabs: () -> [Tab] = { [] }
+    var replyStreamHandler: ((UUID, RealmServiceEvent) async -> Void)?
 
     func binding(for tabId: UUID) -> RealmServiceBinding? {
         bindings[tabId] as? RealmServiceBinding
@@ -159,16 +191,26 @@ final class RealmServiceBindings {
         guard bindings[tabId] === active, !pendingSubscriptions.values.contains(tabId),
               eventRoutes() == routes, try isCurrent() else { return false }
 
+        let failure = RealmServiceFailure(
+            code: "realm_service_peer_changed", message: "The Service connection changed. Start a new reply stream."
+        )
+        let interrupted = replyStreams.filter { $0.value.tabId == tabId }.keys.compactMap {
+            retireReplyForFailure(failure, subscriptionId: $0)
+        }
         attach(replacement, to: tabId)
         for (id, events) in routes {
             subscriptions[id] = (replacement.id, events)
         }
         bindingEventGenerations[replacement.id] = generation
         updateRoutingSnapshot()
+        for event in interrupted {
+            Task { await replyStreamHandler?(tabId, event) }
+        }
         return true
     }
 
     func remove(_ tabId: UUID) {
+        retireReplyStreams(for: tabId)
         guard let binding = bindings.removeValue(forKey: tabId) else { return }
         bindingTabs.removeValue(forKey: binding.id)
         bindingEventGenerations.removeValue(forKey: binding.id)
@@ -177,14 +219,131 @@ final class RealmServiceBindings {
         Task { await binding.stop() }
     }
 
-    func call(_ request: RealmServiceCall, tabId: UUID) async throws -> Data {
+    func handlingDiscoveryEvents(
+        on connection: IPCConnection,
+        ownsTab: @escaping (UUID) -> Bool,
+        otherwise forward: @escaping (String, String, String) -> Void
+    ) -> (String, String, String) -> Void {
+        { [weak self, weak connection] name, json, tab in
+            guard name == RealmDiscoveryRequest.requestEvent else {
+                forward(name, json, tab)
+                return
+            }
+            guard let self, let tabId = UUID(uuidString: tab), ownsTab(tabId) else { return }
+            Task { [weak connection] in
+                do {
+                    _ = try await self.discoveryReply(to: json, from: tabId) { reply, terminal, validate in
+                        guard ownsTab(tabId), let connection else { throw CancellationError() }
+                        try await connection.sendHostStreamEvent(
+                            name: RealmDiscoveryRequest.responseEvent, tabId: tab, retainedBytes: reply.utf8.count,
+                            terminal: terminal
+                        ) {
+                            try validate()
+                            return reply
+                        }
+                    }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    AppLogger.reactNative.warning("Could not reply to ACTR discovery: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    func discoveryReply(
+        to requestJSON: String, from tabId: UUID,
+        send: @escaping @MainActor (String, Bool, @escaping RealmDiscoveryValidation) async throws -> Void = { _, _, _ in }
+    ) async throws -> String {
+        let request = try JSONDecoder().decode(RealmDiscoveryRequest.self, from: Data(requestJSON.utf8))
+        let failure: RealmServiceFailure
+        do {
+            let (payload, validate) = try await discoveryPayload(for: request.operation, from: tabId) { update, validate in
+                try await send(Self.encodeDiscoveryReply(id: request.id, payload: .progress(update)), false, validate)
+            }
+            let reply = try Self.encodeDiscoveryReply(id: request.id, payload: payload)
+            try await send(reply, false, validate)
+            return reply
+        } catch let error as IPCError {
+            throw error
+        } catch let error as RealmDiscoveryConnectionChanged {
+            failure = RealmServiceFailure(code: RealmDiscoveryConnectionChanged.code, message: error.localizedDescription)
+        } catch {
+            failure = RealmServiceFailure(serviceError: error)
+        }
+        let reply = try Self.encodeDiscoveryReply(id: request.id, payload: .failure(failure))
+        try await send(reply, true, {})
+        return reply
+    }
+
+    private static func encodeDiscoveryReply(id: UUID, payload: RealmDiscoveryReply.Payload) throws -> String {
+        let reply = RealmDiscoveryReply(id: id, payload: payload)
+        return String(decoding: try JSONEncoder().encode(reply), as: UTF8.self)
+    }
+
+    private func discoveryPayload(
+        for operation: RealmDiscoveryRequest.Operation, from tabId: UUID,
+        publish: @escaping @MainActor (RealmDiscoveryProgress, @escaping RealmDiscoveryValidation) async throws -> Void
+    ) async throws -> (RealmDiscoveryReply.Payload, RealmDiscoveryValidation) {
+        let tabs = openTabs()
+        guard tabs.contains(where: { $0.id == tabId && $0.systemTabType == .actrDiscovery }) else {
+            throw RealmServiceError(message: "The ACTR Discovery tab is no longer available.")
+        }
+        switch operation {
+        case .listTabs:
+            let sources = tabs.compactMap { tab -> RealmDiscoveryTab? in
+                guard let binding = binding(for: tab.id) else { return nil }
+                return RealmDiscoveryTab(
+                    tabId: tab.id, bindingId: binding.id, title: tab.title, realm: binding.connection.realm
+                )
+            }
+            return (.tabs(sources), {})
+        case .discover(let sourceTabId, let sourceBindingId):
+            guard tabs.contains(where: { $0.id == sourceTabId }), let binding = binding(for: sourceTabId) else {
+                throw RealmServiceError(message: "The source Realm tab is no longer available.")
+            }
+            guard binding.id == sourceBindingId else {
+                throw RealmServiceError(message: "The selected Realm Front changed. Return to Realm Tabs and select it again.")
+            }
+            let result = try await binding.discover { @MainActor update, validate in
+                try self.validateDiscoverySource(binding, sourceTabId: sourceTabId, discoveryTabId: tabId)
+                try await publish(update, validate)
+            }
+            try validateDiscoverySource(binding, sourceTabId: sourceTabId, discoveryTabId: tabId)
+            return (.snapshot(result.snapshot), result.validate)
+        }
+    }
+
+    private func validateDiscoverySource(_ binding: RealmServiceBinding, sourceTabId: UUID, discoveryTabId: UUID) throws {
+        let tabs = openTabs()
+        guard tabs.contains(where: { $0.id == discoveryTabId && $0.systemTabType == .actrDiscovery }),
+              tabs.contains(where: { $0.id == sourceTabId }),
+              self.binding(for: sourceTabId) === binding else {
+            throw RealmServiceError(message: "The selected Realm tab or Discovery page is no longer available.")
+        }
+    }
+
+    func call(_ request: RealmServiceCall, tabId: UUID, uploadScope: RealmServiceUploadScope? = nil) async throws -> Data {
         guard let binding = bindings[tabId] else {
             throw RealmServiceError(message: "The tab has no Realm Service.")
+        }
+        if let upload = request.upload {
+            guard let uploadScope, let binding = binding as? RealmServiceBinding else {
+                throw RealmServiceError(message: "The renderer upload scope is unavailable.")
+            }
+            return try await binding.callUpload(request, upload, scope: uploadScope)
         }
         return try await binding.call(request)
     }
 
     func subscribe(_ request: RealmServiceEventSubscription, tabId: UUID) async throws {
+        if let streamId = request.streamId {
+            guard request.events.isEmpty else {
+                throw RealmServiceError(message: "A DataStream registration must contain only a stream ID.")
+            }
+            try await subscribeReplyStream(streamId, subscriptionId: request.id, tabId: tabId)
+            return
+        }
         guard let binding = bindings[tabId] else {
             throw RealmServiceError(message: "The tab has no Realm Service.")
         }
@@ -225,6 +384,7 @@ final class RealmServiceBindings {
     }
 
     func unsubscribe(_ subscriptionId: UUID, tabId: UUID) {
+        if failReplyStream(subscriptionId, tabId: tabId) { return }
         if pendingSubscriptions[subscriptionId] == tabId {
             cancelledSubscriptions.insert(subscriptionId)
             return
@@ -251,6 +411,7 @@ final class RealmServiceBindings {
     /// crash recovery reuses the tab ID, so both established and still-pending
     /// registrations must stop receiving events immediately.
     func retireSubscriptions(for tabId: UUID) {
+        retireReplyStreams(for: tabId)
         guard let binding = bindings[tabId] else { return }
         let bindingId = binding.id
         let retired = subscriptions.filter { $0.value.bindingId == bindingId }
@@ -276,6 +437,97 @@ final class RealmServiceBindings {
         }
     }
 
+    private func subscribeReplyStream(_ streamId: String, subscriptionId: UUID, tabId: UUID) async throws {
+        guard let binding = bindings[tabId] as? any RealmServiceReplyStreaming,
+              replyStreams[subscriptionId] == nil else {
+            throw RealmServiceError(message: "The tab has no available Realm Service DataStream binding.")
+        }
+        let key = ReplyStreamKey(bindingId: binding.id, streamId: streamId)
+        guard !replyStreams.values.contains(where: { $0.key == key }) else {
+            throw RealmServiceError(message: "The Service DataStream is already registered.")
+        }
+        let registration = Task {
+            try await waitForReplyTeardown(key)
+            try Task.checkCancellation()
+            try await binding.registerReplyStream(streamId, subscriptionId: subscriptionId) { [weak self] chunk in
+                await self?.publishReplyChunk(chunk, subscriptionId: subscriptionId)
+            } fail: { [weak self] failure in
+                await self?.publishReplyFailure(failure, subscriptionId: subscriptionId)
+            }
+        }
+        replyStreams[subscriptionId] = ReplyRegistration(tabId: tabId, key: key, binding: binding, task: registration)
+        do {
+            try await registration.value
+            guard replyStreams[subscriptionId]?.binding === binding else { throw CancellationError() }
+        } catch {
+            _ = failReplyStream(subscriptionId, tabId: tabId)
+            throw error
+        }
+    }
+
+    private func waitForReplyTeardown(_ key: ReplyStreamKey) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while replyTeardowns[key] != nil {
+            guard ContinuousClock.now < deadline else {
+                throw RealmServiceError(message: "The previous Service reply stream is still closing. Retry registration.")
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+    }
+
+    private func publishReplyChunk(_ chunk: ActrBindings.DataChunk, subscriptionId: UUID) async {
+        guard let stream = replyStreams[subscriptionId] else { return }
+        replyStreams[subscriptionId]?.lastSequence = max(stream.lastSequence, chunk.sequence)
+        // The stream worker awaits delivery, so later frames cannot pass a failed frame.
+        await replyStreamHandler?(stream.tabId, RealmServiceEvent(
+            subscriptionId: subscriptionId, event: chunk.streamId, payload: chunk.payload, sequence: chunk.sequence
+        ))
+    }
+
+    func failReplyStream(_ subscriptionId: UUID, tabId: UUID) -> Bool {
+        guard let stream = replyStreams[subscriptionId], stream.tabId == tabId else { return false }
+        replyStreams.removeValue(forKey: subscriptionId)
+        stream.task.cancel()
+        if replyTeardowns[stream.key] != nil { return true }
+        let teardown = Task {
+            // FFI can finish even after cancellation. A same-ID replacement must
+            // wait for both registration and its native cleanup before starting.
+            _ = await stream.task.result
+            await stream.binding.unregisterReplyStream(subscriptionId)
+            if replyTeardowns[stream.key]?.subscriptionId == subscriptionId {
+                replyTeardowns.removeValue(forKey: stream.key)
+            }
+        }
+        replyTeardowns[stream.key] = ReplyTeardown(subscriptionId: subscriptionId, task: teardown)
+        return true
+    }
+
+    private func publishReplyFailure(_ failure: RealmServiceFailure, subscriptionId: UUID) async {
+        guard let tabId = replyStreams[subscriptionId]?.tabId,
+              let event = retireReplyForFailure(failure, subscriptionId: subscriptionId) else { return }
+        await replyStreamHandler?(tabId, event)
+    }
+
+    func retireReplyForFailure(
+        _ failure: RealmServiceFailure, subscriptionId: UUID, expectedTab: UUID? = nil,
+        replacingSequence: UInt64? = nil
+    ) -> RealmServiceEvent? {
+        guard let stream = replyStreams[subscriptionId],
+              expectedTab == nil || expectedTab == stream.tabId,
+              failReplyStream(subscriptionId, tabId: stream.tabId) else { return nil }
+        let nextSequence = stream.lastSequence < UInt64.max ? stream.lastSequence + 1 : UInt64.max
+        return RealmServiceEvent(
+            subscriptionId: subscriptionId, event: stream.key.streamId, payload: Data(),
+            sequence: replacingSequence ?? nextSequence, failure: failure
+        )
+    }
+
+    private func retireReplyStreams(for tabId: UUID) {
+        for id in replyStreams.filter({ $0.value.tabId == tabId }).keys {
+            unsubscribe(id, tabId: tabId)
+        }
+    }
+
     nonisolated func publish(bindingId: UUID, event: String, payload: Data) {
         // Capture ownership before hopping to the MainActor. Enumerating only
         // inside the task would let a replacement subscription inherit an
@@ -292,72 +544,6 @@ final class RealmServiceBindings {
                 ))
             }
         }
-    }
-
-    func prepareAttachmentUpload(
-        _ request: RealmServiceAttachmentPrepareCall,
-        tabId: UUID,
-        deliver: @escaping @Sendable (RealmServiceAttachmentResultEvent) -> Void
-    ) async -> RealmServiceAttachmentPrepareReply {
-        guard let binding = bindings[tabId] else {
-            return RealmServiceAttachmentPrepareReply(
-                id: request.id,
-                failure: RealmServiceFailure(
-                    code: "realm_tab_unavailable",
-                    message: "The tab has no Realm Service."
-                )
-            )
-        }
-        return await binding.prepareAttachmentUpload(request, deliver: deliver)
-    }
-
-    func sendAttachmentChunk(
-        _ request: RealmServiceAttachmentChunkCall,
-        tabId: UUID
-    ) async -> RealmServiceAttachmentChunkReply {
-        guard let binding = bindings[tabId] else {
-            return RealmServiceAttachmentChunkReply(
-                id: request.id,
-                failure: RealmServiceFailure(
-                    code: "realm_tab_unavailable",
-                    message: "The tab has no Realm Service."
-                )
-            )
-        }
-        return await binding.sendAttachmentChunk(request)
-    }
-
-    func unregisterAttachmentStream(
-        _ request: RealmServiceAttachmentUnregisterCall,
-        tabId: UUID
-    ) async -> RealmServiceAttachmentUnregisterReply {
-        guard let binding = bindings[tabId] else {
-            return RealmServiceAttachmentUnregisterReply(
-                id: request.id,
-                failure: RealmServiceFailure(
-                    code: "realm_tab_unavailable",
-                    message: "The tab has no Realm Service."
-                )
-            )
-        }
-        return await binding.unregisterAttachmentStream(request)
-    }
-
-    /// Cancels every attachment session of one tab without touching the
-    /// binding itself. Used when the tab's renderer is replaced while the
-    /// Front keeps running.
-    /// True when the tab actually owns a Realm Service binding that still
-    /// permits the fixed upload transport. Used by the renderer preflight so
-    /// a Guest without a Realm Service (for example a locally bundled
-    /// package) fails before its engine starts instead of on first upload.
-    func attachmentUploadAvailable(_ tabId: UUID) async -> Bool {
-        guard let binding = bindings[tabId] else { return false }
-        return await binding.attachmentUploadAvailable
-    }
-
-    func cancelAttachmentUploads(_ tabId: UUID) {
-        guard let binding = bindings[tabId] else { return }
-        Task { await binding.cancelAttachmentUploads() }
     }
 }
 
@@ -490,7 +676,7 @@ actor RealmServiceEventPeerController {
     }
 }
 
-actor RealmServiceBinding: RealmServiceBindingHandle {
+actor RealmServiceBinding: RealmServiceReplyStreaming {
     private struct Provider: Decodable {
         struct Signaling: Decodable {
             let url: String
@@ -535,8 +721,10 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
 
     // Keep in step with the packaged Service startup in actr run.
     private static let actriumAttachEnabled = false
+    private static let peerPreparationTimeoutMs: Int64 = 5_000
 
     struct RuntimeConnection: Sendable {
+        let id = UUID()
         let reference: ActrRefWrapper
         let session: ActrPeerSessionWrapper?
         let target: ActrBindings.ActrId
@@ -551,6 +739,8 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
                 target: target, routeKey: route, requestPayload: payload, timeoutMs: Int64(timeoutMs)
             )
         }
+
+
     }
 
     private struct Capabilities: Decodable {
@@ -565,28 +755,39 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
     private let directory = FileManager.default.temporaryDirectory
         .appendingPathComponent("actrium-front-" + UUID().uuidString, isDirectory: true)
     nonisolated let connection: Connection
+    private let profile: RealmProfileInfo
     private let front: Data
     private let metadata: ActriumSessionMetadata
     private let frontType: String
     private let trustedFrontKey: Data
     private let configuration: String
     private let serviceType: ActrBindings.ActrType
-    /// Business routes; internal for the attachment transport wiring tests.
+    /// Business routes declared by the verified Front manifest.
     let routes: Set<String>
     private let routeCapabilities: [String: String]
     private let events: Set<String>
+    private let replyStreamsAllowed: Bool
+    private let uploadsAllowed: Bool
+    private var uploads = RealmServiceUploadPins<RuntimeConnection>()
+    private struct ReplyStream {
+        let streamId: String
+        let fail: @Sendable (RealmServiceFailure) async -> Void
+        var connection: RuntimeConnection?
+        var registered = false
+        var cancelled = false
+        var tearingDown = false
+        var peerLost = false
+    }
+    private var replyStreams: [UUID: ReplyStream] = [:]
+    private var replyPeerMonitor: Task<Void, Never>?
+    private var activeReplyConnection: RuntimeConnection? {
+        replyStreams.values.lazy.filter { !$0.cancelled && !$0.peerLost }.compactMap(\.connection).first
+    }
     private let eventRelay: RealmServiceEventRelay
     private let eventPeers = RealmServiceEventPeerController()
-    /// `true` only when the manifest grants `service.attachmentUpload` AND the
-    /// capability manifest declares the reserved `uploadAttachment` transport.
-    /// Internal for the attachment transport wiring tests.
-    let attachmentUploadAllowed: Bool
-    private let sessions = RealmServiceAttachmentSessionStore()
-    /// Keyed by the unique registration attempt. Public stream IDs and the
-    /// caller-supplied attachment ID may both be reused by a later upload.
-    private var attachmentDeliveries: [UUID: @Sendable (RealmServiceAttachmentResultEvent) -> Void] = [:]
     private var startup: (id: UUID, task: Task<RuntimeConnection, Error>)?
     private var recovery: (id: UUID, task: Task<RuntimeConnection, Error>, discoversTarget: Bool)?
+    private nonisolated let publishedRuntimeID = OSAllocatedUnfairLock<UUID?>(initialState: nil)
     /// The detached old session retained while a verified Local Front
     /// replacement attaches. Ordinary calls stay blocked until commit/rollback.
     private var localFrontHandoff: RuntimeConnection?
@@ -604,11 +805,15 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
         let connection = try Connection(profile: profile, verifiedProfileBody: verifiedProfileBody)
         let capabilities = try JSONDecoder().decode(Capabilities.self, from: Data(capabilitiesJSON.utf8))
         let services = ["service", "host:service"].compactMap { capabilities.hostModules[$0] }
+        let streamRPC = Set(["service-stream", "host:service-stream"].flatMap {
+            capabilities.hostModules[$0]?.rpc ?? []
+        })
         // Verified session metadata owns Attach routes and capabilities. The
         // signed capability manifest additionally declares Service events.
         let declaredRoutes = Set(metadata.routes.map(\.route))
         try self.init(
             connection: connection,
+            profile: profile,
             front: front,
             metadata: metadata,
             frontType: profile.packageType,
@@ -618,16 +823,20 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
                 version: metadata.program.version
             ),
             trustedFrontKey: trustedFrontKey,
-            routes: RealmServiceAttachmentUploadPolicy.businessRoutes(declaredRoutes),
+            routes: declaredRoutes,
             events: Set(services.flatMap { $0.events ?? [] }),
-            attachmentUploadAllowed: RealmServiceAttachmentUploadPolicy.isPermitted(
-                permissions: permissions, declaredRoutes: declaredRoutes
-            )
+            replyStreamsAllowed: streamRPC.contains("register")
+                && permissions.contains(where: { ["host:service-stream", "host:service-stream.register"].contains($0) }),
+            uploadsAllowed: streamRPC.isSuperset(of: ["send", "closeUpload"])
+                && permissions.contains("host:service-stream.send")
+                && permissions.contains("host:service-stream.closeUpload")
+                && metadata.programCapabilities.contains("host:service-stream.send")
         )
     }
 
     private init(
         connection: Connection,
+        profile: RealmProfileInfo,
         front: Data,
         metadata: ActriumSessionMetadata,
         frontType: String,
@@ -635,9 +844,11 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
         trustedFrontKey: Data,
         routes: Set<String>,
         events: Set<String>,
-        attachmentUploadAllowed: Bool
+        replyStreamsAllowed: Bool,
+        uploadsAllowed: Bool
     ) throws {
         self.connection = connection
+        self.profile = profile
         let bindingId = UUID()
         self.id = bindingId
         self.eventRelay = RealmServiceEventRelay(bindingId: bindingId)
@@ -651,7 +862,8 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
             capabilities[route.route] = route.capabilities.first
         }
         self.events = events
-        self.attachmentUploadAllowed = attachmentUploadAllowed
+        self.replyStreamsAllowed = replyStreamsAllowed
+        self.uploadsAllowed = uploadsAllowed
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
@@ -686,9 +898,9 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
     func replacingConnection(_ connection: Connection) throws -> RealmServiceBinding {
         guard !stopped else { throw CancellationError() }
         return try RealmServiceBinding(
-            connection: connection, front: front, metadata: metadata, frontType: frontType,
+            connection: connection, profile: profile, front: front, metadata: metadata, frontType: frontType,
             serviceType: serviceType, trustedFrontKey: trustedFrontKey, routes: routes, events: events,
-            attachmentUploadAllowed: attachmentUploadAllowed
+            replyStreamsAllowed: replyStreamsAllowed, uploadsAllowed: uploadsAllowed
         )
     }
 
@@ -701,22 +913,288 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
     }
 
     func call(_ request: RealmServiceCall) async throws -> Data {
-        guard !stopped, routes.contains(request.route),
+        guard request.upload == nil, !stopped, routes.contains(request.route),
               (1...300_000).contains(request.timeoutMs), request.payload.count <= 1_048_576 else {
             throw RealmServiceError(message: "The Service call is outside this tab's declared capabilities.")
         }
         let eventGeneration = await eventPeers.activeGeneration()
-        let connection = try await readyConnection(
-            resolveTargetForCall: true,
-            eventGeneration: eventGeneration
-        )
+        let connection = try await selectReplyConnection(eventGeneration: eventGeneration)
         guard !stopped else { throw CancellationError() }
-        return try await connection.call(
-            route: request.route,
-            capability: routeCapabilities[request.route] ?? "service",
-            payload: request.payload,
-            timeoutMs: UInt64(request.timeoutMs)
+        do {
+            return try await connection.call(
+                route: request.route,
+                capability: routeCapabilities[request.route] ?? "service",
+                payload: request.payload,
+                timeoutMs: UInt64(request.timeoutMs)
+            )
+        } catch let error as ActrBindings.ActrError {
+            if case .ConnectionNotReady = error {
+                failReplies(for: connection.target)
+                uploads.invalidate { $0.id == connection.id }
+            }
+            throw error
+        }
+    }
+
+    func callUpload(
+        _ request: RealmServiceCall, _ upload: RealmServiceCall.Upload, scope: RealmServiceUploadScope
+    ) async throws -> Data {
+        guard uploadsAllowed, scope.isCurrent, !stopped, localFrontHandoff == nil,
+              (1...300_000).contains(request.timeoutMs) else {
+            throw RealmServiceError(message: "The Service upload is outside this tab's declared capabilities.")
+        }
+        if upload.action == .open {
+            try validateUploadRPC(request)
+            return try await openUpload(request, scope: scope)
+        }
+        guard let id = upload.id else { throw RealmServiceError(message: "Missing Service upload ID.") }
+        if upload.action == .close {
+            uploads.close(id, scope: scope)
+            return Data()
+        }
+        if upload.action == .send {
+            guard let streamId = upload.streamId, RealmServiceEventSubscription.isValidStreamID(streamId),
+                  let chunkSize = upload.chunkSize, (1...65_535).contains(chunkSize),
+                  request.payload.count <= GuestFileImportCall.maxBytes else {
+                throw RealmServiceError(message: "Invalid Service upload file.")
+            }
+            let pin = try uploads.acquire(id, scope: scope, sending: true)
+            defer { uploads.release(id) }
+            try await writeUpload(request, id: id, streamId: streamId, chunkSize: chunkSize, pin: pin)
+            return Data()
+        }
+        try validateUploadRPC(request)
+        let pin = try uploads.acquire(id, scope: scope, sending: false)
+        defer { uploads.release(id) }
+        let response = try await uploadRPC(request, peer: pin.peer)
+        guard uploads.isActive(id) else { throw CancellationError() }
+        return response
+    }
+
+    private func validateUploadRPC(_ request: RealmServiceCall) throws {
+        guard routes.contains(request.route), request.payload.count <= 1_048_576 else {
+            throw RealmServiceError(message: "The Service upload RPC is outside this tab's declared capabilities.")
+        }
+    }
+
+    private func openUpload(_ request: RealmServiceCall, scope: RealmServiceUploadScope) async throws -> Data {
+        guard request.remainingOpenMilliseconds() != nil else { throw ActrBindings.ActrError.TimedOut }
+        try uploads.reserve(request.id, route: request.route, scope: scope)
+        do {
+            let generation = await eventPeers.activeGeneration()
+            let peer = try await selectReplyConnection(eventGeneration: generation)
+            guard let remaining = request.remainingOpenMilliseconds() else { throw ActrBindings.ActrError.TimedOut }
+            guard publishedRuntimeID.withLock({ $0 == peer.id }) else {
+                throw RealmServiceError(message: "The Service connection changed. Start a new upload.")
+            }
+            try uploads.pin(request.id, peer: peer)
+            let response = try await uploadRPC(request, peer: peer, timeoutMs: remaining)
+            guard request.remainingOpenMilliseconds() != nil else { throw ActrBindings.ActrError.TimedOut }
+            guard uploads.isActive(request.id) else { throw CancellationError() }
+            uploads.release(request.id)
+            return response
+        } catch {
+            uploads.close(request.id, scope: scope)
+            throw error
+        }
+    }
+
+    private func uploadRPC(
+        _ request: RealmServiceCall, peer: RuntimeConnection, timeoutMs: UInt64? = nil
+    ) async throws -> Data {
+        try await peer.call(
+            route: request.route, capability: routeCapabilities[request.route] ?? "service",
+            payload: request.payload, timeoutMs: timeoutMs ?? UInt64(request.timeoutMs)
         )
+    }
+
+    private func writeUpload(
+        _ request: RealmServiceCall, id: UUID, streamId: String, chunkSize: Int,
+        pin: (peer: RuntimeConnection, route: String)
+    ) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { tasks in
+            tasks.addTask {
+                try await self.writeUploadChunks(
+                    request, id: id, streamId: streamId, chunkSize: chunkSize, pin: pin
+                )
+            }
+            tasks.addTask {
+                try await Task.sleep(for: .milliseconds(request.timeoutMs))
+                throw ActrBindings.ActrError.TimedOut
+            }
+            defer { tasks.cancelAll() }
+            _ = try await tasks.next()
+        }
+    }
+
+    private func writeUploadChunks(
+        _ request: RealmServiceCall, id: UUID, streamId: String, chunkSize: Int,
+        pin: (peer: RuntimeConnection, route: String)
+    ) async throws {
+        for (sequence, payload) in RealmServiceUploadChunks(file: request.payload, chunkSize: chunkSize) {
+            try Task.checkCancellation()
+            guard uploads.isActive(id) else { throw CancellationError() }
+            let chunk = ActrBindings.DataChunk(
+                streamId: streamId, sequence: sequence, payload: payload,
+                metadata: [], timestampMs: Int64(Date().timeIntervalSince1970 * 1_000)
+            )
+            if let session = pin.peer.session {
+                try await session.sendDataChunk(
+                    route: pin.route, capability: "host:service-stream.send", chunk: chunk,
+                    payloadType: .streamReliable, timeoutMs: UInt64(request.timeoutMs)
+                )
+            } else {
+                try await pin.peer.reference.sendDataChunk(
+                    target: pin.peer.target, chunk: chunk, payloadType: .streamReliable
+                )
+            }
+        }
+        try Task.checkCancellation()
+        guard uploads.isActive(id) else { throw CancellationError() }
+    }
+
+    func discover(publish: @escaping DiscoveryPublisher) async throws -> DiscoveryResult {
+        guard !stopped else { throw CancellationError() }
+        let snapshot = try await Self.discoverySnapshot(in: profile, publish: publish) {
+            let connection = try await self.readyConnection()
+            let reference = connection.reference
+            return DiscoveryConnection(
+                front: reference.actorId(), service: connection.target,
+                prepareService: { target in
+                    // An attached session has already been verified by readyConnection().
+                    if connection.session == nil {
+                        try await reference.preparePeerRpc(target: target, timeoutMs: Self.peerPreparationTimeoutMs)
+                    }
+                },
+                lookup: { type in try await reference.discover(targetType: type, count: 1).first },
+                validate: { [publishedRuntimeID] in
+                    guard publishedRuntimeID.withLock({ $0 }) == connection.id else {
+                        throw RealmDiscoveryConnectionChanged()
+                    }
+                }
+            )
+        }
+        guard !stopped else { throw CancellationError() }
+        return snapshot
+    }
+
+    typealias DiscoveryLookup = @Sendable (ActrBindings.ActrType) async throws -> ActrBindings.ActrId?
+    typealias DiscoveryPublisher = @Sendable (RealmDiscoveryProgress, @escaping RealmDiscoveryValidation) async throws -> Void
+
+    struct DiscoveryConnection: Sendable {
+        let front: ActrBindings.ActrId
+        let service: ActrBindings.ActrId
+        let prepareService: @Sendable (ActrBindings.ActrId) async throws -> Void
+        let lookup: DiscoveryLookup
+        let validate: RealmDiscoveryValidation
+    }
+
+    struct DiscoveryResult: Sendable {
+        let snapshot: RealmDiscoverySnapshot
+        let validate: RealmDiscoveryValidation
+    }
+
+    private struct DiscoveryTarget: Sendable {
+        let actorType: String
+        let aliases: [String]
+
+        func rows(actorId: String? = nil, errorMessage: String? = nil) -> [RealmDiscoveryDependency] {
+            aliases.map {
+                RealmDiscoveryDependency(alias: $0, actorType: actorType, actorId: actorId, errorMessage: errorMessage)
+            }
+        }
+    }
+
+    static func discoverySnapshot(
+        in profile: RealmProfileInfo, publish: @escaping DiscoveryPublisher,
+        connect: () async throws -> DiscoveryConnection
+    ) async throws -> DiscoveryResult {
+        let targets = try discoveryTargets(in: profile)
+        let declarations = targets.flatMap { $0.rows() }.sorted { $0.alias < $1.alias }
+        try await publish(.profile(RealmDiscoverySnapshot(
+            realm: profile.realmName, frontType: profile.packageType, frontId: nil,
+            serviceType: profile.serviceType, serviceId: nil, dependencies: declarations
+        )), {})
+        let connection = try await connect()
+        try await connection.prepareService(connection.service)
+        try connection.validate()
+        let frontId = renderActorId(connection.front)
+        let serviceId = renderActorId(connection.service)
+        try await publish(.connected(frontId: frontId, serviceId: serviceId), connection.validate)
+        let dependencies = try await discoverDependencies(
+            targets, publish: publish, validate: connection.validate, lookup: connection.lookup
+        )
+        try connection.validate()
+        let snapshot = RealmDiscoverySnapshot(
+            realm: connection.front.realm,
+            frontType: profile.packageType,
+            frontId: frontId,
+            serviceType: profile.serviceType,
+            serviceId: serviceId,
+            dependencies: dependencies
+        )
+        return DiscoveryResult(snapshot: snapshot, validate: connection.validate)
+    }
+
+    static func discoverDependencies(
+        in profile: RealmProfileInfo, publish: @escaping DiscoveryPublisher = { _, _ in }, lookup: @escaping DiscoveryLookup
+    ) async throws -> [RealmDiscoveryDependency] {
+        try await discoverDependencies(discoveryTargets(in: profile), publish: publish, validate: {}, lookup: lookup)
+    }
+
+    private static func discoveryTargets(in profile: RealmProfileInfo) throws -> [DiscoveryTarget] {
+        guard let service = profile.packages.first(where: { $0.reference == profile.primaryPackage }) else {
+            throw RealmServiceError(message: "The verified Realm Profile is missing its primary package.")
+        }
+        let groups = Dictionary(grouping: service.dependencies, by: \.targetPackage)
+        return try groups.map { reference, dependencies in
+            guard let package = profile.packages.first(where: { $0.reference == reference }) else {
+                throw RealmServiceError(message: "The verified Realm Profile is missing dependency package \(reference).")
+            }
+            return DiscoveryTarget(actorType: package.actorType, aliases: dependencies.map(\.alias))
+        }
+    }
+
+    private static func discoverDependencies(
+        _ targets: [DiscoveryTarget], publish: @escaping DiscoveryPublisher,
+        validate: @escaping RealmDiscoveryValidation, lookup: @escaping DiscoveryLookup
+    ) async throws -> [RealmDiscoveryDependency] {
+        try await withThrowingTaskGroup(of: [RealmDiscoveryDependency].self) { group in
+            for target in targets {
+                group.addTask {
+                    let outcome: (id: String?, error: String?)
+                    do {
+                        let parts = try ActriumCore.parseActrActorType(raw: target.actorType)
+                        let type = ActrBindings.ActrType(publisher: parts.publisher, name: parts.name, version: parts.version)
+                        outcome = (try await findActor(type, lookup: lookup).map(renderActorId), nil)
+                    } catch {
+                        outcome = (nil, error.localizedDescription)
+                    }
+                    return target.rows(actorId: outcome.id, errorMessage: outcome.error)
+                }
+            }
+            var results: [RealmDiscoveryDependency] = []
+            for try await result in group {
+                try validate()
+                try await publish(.dependencies(result), validate)
+                results.append(contentsOf: result)
+            }
+            return results.sorted { $0.alias < $1.alias }
+        }
+    }
+
+    private static func findActor(
+        _ type: ActrBindings.ActrType, lookup: DiscoveryLookup
+    ) async throws -> ActrBindings.ActrId? {
+        do {
+            return try await lookup(type)
+        } catch ActrBindings.ActrError.NotFound(_) {
+            return nil
+        }
+    }
+
+    private static func renderActorId(_ id: ActrBindings.ActrId) -> String {
+        "\(String(id.serialNumber, radix: 16)).\(id.realm)"
     }
 
     func prepareLocalFront() async throws {
@@ -731,6 +1209,8 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
         guard localFrontHandoff == nil else { return }
         let connection = try await readyConnection()
         localFrontHandoff = connection
+        uploads.removeAll()
+        publishedRuntimeID.withLock { $0 = nil }
         try await connection.session?.detach()
     }
 
@@ -739,6 +1219,7 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
     func restoreAfterFailedLocalFrontReplacement() async throws {
         guard !stopped, let handoff = localFrontHandoff else { return }
         guard let session = handoff.session else {
+            publishedRuntimeID.withLock { $0 = handoff.id }
             localFrontHandoff = nil
             return
         }
@@ -747,8 +1228,8 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
         do {
             try Task.checkCancellation()
             guard !stopped else { throw CancellationError() }
-            startup = (UUID(), Task { replacement })
             localFrontHandoff = nil
+            publishStartup(replacement, id: UUID())
         } catch {
             try? await replacement.session?.detach()
             throw error
@@ -787,329 +1268,147 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
         await eventPeers.clear()
     }
 
-    /// Availability as seen by this binding: the manifest must opt in and the
-    /// binding must still be running. Actor-isolated so a race with `stop()`
-    /// cannot report a binding that is already tearing down.
-    var attachmentUploadAvailable: Bool {
-        attachmentUploadAllowed && !stopped
-    }
-
-    /// Prepares one attachment upload: validates capability and fields, binds
-    /// the prepare RPC and every later chunk to the same Service instance,
-    /// registers the result stream, then issues the fixed
-    /// `ask.AskService.PrepareAttachmentUpload` reliable RPC with a 20 second
-    /// budget. Any failure unregisters the result stream again so no state
-    /// leaks; JS never waits on a timeout for these paths.
-    func prepareAttachmentUpload(
-        _ call: RealmServiceAttachmentPrepareCall,
-        deliver: @escaping @Sendable (RealmServiceAttachmentResultEvent) -> Void
-    ) async -> RealmServiceAttachmentPrepareReply {
+    func registerReplyStream(
+        _ streamId: String,
+        subscriptionId: UUID,
+        deliver: @escaping @Sendable (ActrBindings.DataChunk) async -> Void,
+        fail: @escaping @Sendable (RealmServiceFailure) async -> Void
+    ) async throws {
+        guard replyStreamsAllowed, !stopped,
+              RealmServiceEventSubscription.isValidStreamID(streamId) else {
+            throw RealmServiceError(message: "The Service DataStream cannot be registered.")
+        }
+        // An earlier failed native teardown still owns this ID. Retry it
+        // before asking Rust to reserve the same ID again.
+        if let old = replyStreams.first(where: { $0.value.streamId == streamId && $0.value.cancelled }) {
+            try await finishReplyTeardown(old.key)
+        }
+        guard !stopped, !replyStreams.values.contains(where: { $0.streamId == streamId }) else {
+            throw RealmServiceError(message: "The Service DataStream cannot be registered.")
+        }
+        replyStreams[subscriptionId] = ReplyStream(streamId: streamId, fail: fail)
         do {
-            guard attachmentUploadAllowed else { throw RealmServiceAttachmentUploadError.notPermitted }
-            guard !stopped else { throw RealmServiceAttachmentUploadError.cancelled }
-            let checksum = try RealmServiceAttachmentUploadPolicy.validatePrepare(call)
-            // Register before the first suspension: connect(), recovery, and
-            // stream registration may take seconds, and a renderer
-            // cancellation during that window must find this upload instead
-            // of letting it start afterwards.
-            let attemptId = try await sessions.registerPreparing(call, checksum: checksum)
-            do {
-                let connection = try await readyConnection(resolveTargetForCall: !Self.actriumAttachEnabled)
-                let reference = connection.reference
-                guard !stopped,
-                      await sessions.isCurrent(attachmentId: call.attachmentId, streamId: call.streamId) else {
-                    throw RealmServiceAttachmentUploadError.cancelled
-                }
-                // Prepare and every chunk use the selected Service;
-                // a second Discover could select a different Service instance.
-                // The result delivery must exist before registration: the
-                // Service may answer the prepare RPC and publish its terminal
-                // result while this actor is still suspended on the RPC.
-                attachmentDeliveries[attemptId] = deliver
-                let callback = RealmServiceAttachmentResultCallback(
-                    expectedSender: connection.target
-                ) { [weak self] chunk in
-                    let payload = chunk.payload
-                    Task {
-                        await self?.receiveAttachmentResult(
-                            streamId: call.resultStreamId,
-                            attemptId: attemptId,
-                            payload: payload
-                        )
-                    }
-                }
-                try await reference.registerStream(streamId: attemptId.uuidString, callback: callback)
-                // Cancellation may have run while registration was suspended.
-                // The prepare-owning catch below performs the final unregister
-                // only after this late registration has finished.
-                guard await sessions.isCurrent(attachmentId: call.attachmentId, streamId: call.streamId) else {
-                    throw RealmServiceAttachmentUploadError.cancelled
-                }
-                var request = Ask_PrepareAttachmentUploadRequest()
-                request.id = call.attachmentId
-                request.filename = call.filename
-                request.type = Ask_AttachmentType(rawValue: Int(call.type)) ?? .other
-                request.streamID = call.streamId
-                request.checksum = checksum
-                request.checksumAlgorithm = call.checksumAlgorithm
-                request.sizeBytes = call.sizeBytes
-                request.resultStreamID = attemptId.uuidString
-                let response = try await connection.call(
-                    route: RealmServiceAttachmentIPC.prepareRoute,
-                    capability: routeCapabilities[RealmServiceAttachmentUploadPolicy.transportRoute]
-                        ?? "service",
-                    payload: request.serializedData(),
-                    timeoutMs: UInt64(RealmServiceAttachmentIPC.prepareTimeoutMs)
-                )
-                // A late reply belongs to this attempt only. If the caller
-                // unregistered and started a retry with the same attachment
-                // id, the session now carries a different chunk stream and
-                // this reply must not mutate it.
-                guard !stopped,
-                      await sessions.isCurrent(attachmentId: call.attachmentId, streamId: call.streamId) else {
-                    throw RealmServiceAttachmentUploadError.cancelled
-                }
-                let reply = try Ask_PrepareAttachmentUploadResponse(serializedBytes: response)
-                // A non-zero status is a Service rejection. Do not expose the
-                // chunk stream and do not leave a live result registration.
-                guard reply.statusCode == 0 else {
-                    throw RealmServiceAttachmentUploadError.rejected(
-                        reply.statusCode,
-                        reply.errorMessage.isEmpty ? nil : reply.errorMessage)
-                }
-                try await sessions.markUploading(
-                    attachmentId: call.attachmentId,
-                    streamId: call.streamId,
-                    target: connection.target
-                )
-                return RealmServiceAttachmentPrepareReply(
-                    id: call.id,
-                    attachmentId: call.attachmentId,
-                    statusCode: reply.statusCode
-                )
-            } catch {
-                await cleanupPreparingAttachmentSession(
-                    attachmentId: call.attachmentId,
-                    streamId: call.streamId
-                )
-                throw error
+            let connection = try await selectReplyConnection()
+            try Task.checkCancellation()
+            if replyStreams.values.contains(where: { $0.connection?.target == connection.target && $0.peerLost }) {
+                throw RealmServiceError(message: "The previous Service reply stream is closing. Retry the registration.")
             }
-        } catch let error as RealmServiceAttachmentUploadError {
-            return RealmServiceAttachmentPrepareReply(id: call.id, failure: error.failure)
+            replyStreams[subscriptionId]?.connection = connection
+            startReplyPeerMonitor(for: connection)
+            let callback = RealmServiceDataChunkCallback(
+                expectedSender: connection.target, onChunk: deliver, onFailure: fail
+            )
+            // Let the native call report its result even if the renderer
+            // cancels while the registration is in flight.
+            try await Task {
+                try await connection.reference.registerServiceStream(
+                    streamId: streamId, service: connection.target, callback: callback
+                )
+            }.value
+            replyStreams[subscriptionId]?.registered = true
+            if stopped || Task.isCancelled || replyStreams[subscriptionId]?.cancelled == true
+                || replyStreams[subscriptionId]?.peerLost == true {
+                throw CancellationError()
+            }
         } catch {
-            return RealmServiceAttachmentPrepareReply(
-                id: call.id, failure: RealmServiceFailure(serviceError: error))
+            if replyStreams[subscriptionId]?.registered != true {
+                replyStreams.removeValue(forKey: subscriptionId)
+            }
+            stopReplyPeerMonitorIfIdle()
+            throw error
         }
     }
 
-    /// Sends one validated chunk to the session's fixed target on the
-    /// prepare-registered chunk stream. Sequence continuity, the 48 KiB
-    /// payload cap and the declared-size accounting are enforced by the
-    /// session store before any byte hits the transport.
-    func sendAttachmentChunk(_ call: RealmServiceAttachmentChunkCall) async -> RealmServiceAttachmentChunkReply {
+    func unregisterReplyStream(_ subscriptionId: UUID) async {
+        guard replyStreams[subscriptionId] != nil else { return }
+        replyStreams[subscriptionId]?.cancelled = true
+        stopReplyPeerMonitorIfIdle()
         do {
-            guard attachmentUploadAllowed else { throw RealmServiceAttachmentUploadError.notPermitted }
-            guard !stopped else { throw RealmServiceAttachmentUploadError.cancelled }
-            let connection = try await readyConnection()
-            guard !stopped else { throw RealmServiceAttachmentUploadError.cancelled }
-            let planned = try await sessions.planChunk(
-                streamId: call.streamId,
-                sequence: call.sequence,
-                payloadBytes: call.payload.count,
-                metadata: call.metadata
-            )
-            // Reconnecting may select a different Service instance. Its upload
-            // state does not exist there, so never continue a prepared stream
-            // against a new target; the caller must restart the upload.
-            guard planned.session.target == connection.target else {
-                await cleanupAttachmentSession(
-                    attachmentId: planned.session.attachmentId,
-                    streamId: planned.session.chunkStreamId,
-                    attemptId: planned.session.attemptId
-                )
-                throw RealmServiceAttachmentUploadError.unavailable(
-                    "The Service instance changed after reconnecting; restart the attachment upload.")
-            }
-            let chunk = ActrBindings.DataChunk(
-                streamId: planned.session.chunkStreamId,
-                sequence: planned.plan.sequence,
-                payload: call.payload,
-                metadata: call.metadata.map { ActrBindings.MetadataEntry(key: $0.key, value: $0.value) },
-                timestampMs: Int64(Date().timeIntervalSince1970 * 1000)
-            )
-            do {
-                if let session = connection.session {
-                    try await session.sendDataChunk(
-                        route: RealmServiceAttachmentUploadPolicy.transportRoute,
-                        capability: routeCapabilities[RealmServiceAttachmentUploadPolicy.transportRoute]
-                            ?? "service",
-                        chunk: chunk,
-                        payloadType: .streamReliable,
-                        timeoutMs: UInt64(RealmServiceAttachmentIPC.chunkTimeoutMs)
-                    )
-                } else {
-                    try await connection.reference.sendDataChunk(
-                        target: connection.target, chunk: chunk, payloadType: .streamReliable
-                    )
-                }
-            } catch {
-                // The sequence window already moved; the session cannot
-                // recover from a failed send. Scope the cleanup to this
-                // attempt so a retry reusing the attachment id survives.
-                await cleanupAttachmentSession(
-                    attachmentId: planned.session.attachmentId,
-                    streamId: planned.session.chunkStreamId,
-                    attemptId: planned.session.attemptId
-                )
-                throw error
-            }
-            return RealmServiceAttachmentChunkReply(id: call.id)
-        } catch let error as RealmServiceAttachmentUploadError {
-            return RealmServiceAttachmentChunkReply(id: call.id, failure: error.failure)
+            try await finishReplyTeardown(subscriptionId)
         } catch {
-            return RealmServiceAttachmentChunkReply(
-                id: call.id, failure: RealmServiceFailure(serviceError: error))
+            NSLog("Could not unregister Service DataStream: %@", error.localizedDescription)
         }
     }
 
-    /// Idempotent session teardown referenced by either the chunk stream or
-    /// the result stream; the whole session (both streams) is cleaned up.
-    func unregisterAttachmentStream(_ call: RealmServiceAttachmentUnregisterCall) async -> RealmServiceAttachmentUnregisterReply {
-        if let session = await sessions.unregister(streamId: call.streamId) {
-            await teardownAttachmentSession(session)
-        }
-        return RealmServiceAttachmentUnregisterReply(id: call.id)
+    private func finishReplyTeardown(_ subscriptionId: UUID) async throws {
+        guard let stream = replyStreams[subscriptionId], stream.registered, !stream.tearingDown,
+              let reference = stream.connection?.reference else { return }
+        replyStreams[subscriptionId]?.tearingDown = true
+        defer { replyStreams[subscriptionId]?.tearingDown = false }
+        try await Task { try await reference.unregisterServiceStream(streamId: stream.streamId) }.value
+        replyStreams.removeValue(forKey: subscriptionId)
     }
 
-    /// Drops every upload session of this binding without delivering
-    /// results. Used when the tab's renderer is replaced: the JS side that
-    /// owned these sessions is gone.
-    func cancelAttachmentUploads() async {
-        let removed = await sessions.cancelAll()
-        for session in removed {
-            await teardownAttachmentSession(session)
-        }
-    }
-
-    /// Decodes one result-stream chunk. Anything that is not a decodable
-    /// terminal `Ask_AttachmentUploadResult` becomes an explicit FAILED
-    /// event so JS settles instead of waiting for its own timeout.
-    private func receiveAttachmentResult(streamId: String, attemptId: UUID, payload: Data) async {
-        guard let session = await sessions.claimResult(streamId: streamId, attemptId: attemptId) else {
-            return
-        }
-        let failedStatus = Int32(Ask_AttachmentUploadStatus.failed.rawValue)
-        let event: RealmServiceAttachmentResultEvent
-        if let result = try? Ask_AttachmentUploadResult(serializedBytes: payload) {
-            switch result.status {
-            case .completed:
-                if result.id.isEmpty {
-                    event = RealmServiceAttachmentResultEvent(
-                        streamId: streamId,
-                        attachmentId: session.attachmentId,
-                        status: failedStatus,
-                        statusCode: -1,
-                        errorMessage: "The upload completed without an attachment id."
-                    )
-                } else {
-                    event = RealmServiceAttachmentResultEvent(
-                        streamId: streamId,
-                        attachmentId: result.id,
-                        status: Int32(Ask_AttachmentUploadStatus.completed.rawValue),
-                        statusCode: result.statusCode
-                    )
+    private func startReplyPeerMonitor(for connection: RuntimeConnection) {
+        guard replyPeerMonitor == nil else { return }
+        // A reply can outlive all request traffic, and Relay can remain connected
+        // to signaling after the selected Service goes away.
+        replyPeerMonitor = Task { [weak self, serviceType] in
+            var interval = 5
+            let lost = await RealmServiceReplySelection.waitForPeerLoss(
+                waitForCheck: {
+                    try await Task.sleep(for: .seconds(interval))
+                    interval = min(interval * 2, 30)
+                },
+                isPeerMissing: { try await Self.replyPeerIsMissing(connection, serviceType: serviceType) },
+                onDiscoveryError: { error in
+                    NSLog("Could not check Service DataStream peer availability: %@", error.localizedDescription)
                 }
-            case .failed:
-                event = RealmServiceAttachmentResultEvent(
-                    streamId: streamId,
-                    attachmentId: session.attachmentId,
-                    status: failedStatus,
-                    statusCode: result.statusCode,
-                    errorMessage: result.errorMessage.isEmpty
-                        ? "The attachment upload failed."
-                        : result.errorMessage
-                )
-            default:
-                event = RealmServiceAttachmentResultEvent(
-                    streamId: streamId,
-                    attachmentId: session.attachmentId,
-                    status: failedStatus,
-                    statusCode: result.statusCode,
-                    errorMessage: "The upload result had a non-terminal status (\(result.status.rawValue))."
-                )
-            }
-        } else {
-            event = RealmServiceAttachmentResultEvent(
-                streamId: streamId,
-                attachmentId: session.attachmentId,
-                status: failedStatus,
-                statusCode: -1,
-                errorMessage: "The upload result could not be decoded."
             )
+            guard lost else { return }
+            await self?.failReplies(for: connection.target)
         }
-        // Delivery is attempt-scoped and claimed before cleanup. Only the
-        // first result for this registration may settle the upload.
-        let deliver = attachmentDeliveries.removeValue(forKey: session.attemptId)
-        await teardownAttachmentSession(session)
-        deliver?(event)
     }
 
-    /// Starts terminal cleanup for a live upload. A preparing session stays
-    /// reserved until its owning prepare call has finished any late stream
-    /// registration and performs the final transport cleanup.
-    private func cleanupAttachmentSession(
-        attachmentId: String,
-        streamId: String,
-        attemptId: UUID
-    ) async {
-        guard let session = await sessions.cancel(
-            attachmentId: attachmentId,
-            streamId: streamId,
-            attemptId: attemptId
-        ) else {
-            return
+    private static func replyPeerIsMissing(
+        _ connection: RuntimeConnection, serviceType: ActrBindings.ActrType
+    ) async throws -> Bool {
+        let reference = connection.reference
+        do {
+            return try await reference.discoverService(serviceType: serviceType) != connection.target
+        } catch ActrBindings.ActrError.NotFound {
+            // The signaling server returns at most 64 ranked candidates.
+            // When the result reaches that cap, absence is inconclusive.
+            let limit: UInt32 = 64
+            do {
+                let candidates = try await reference.discover(targetType: serviceType, count: limit)
+                return RealmServiceReplySelection.isPeerMissing(
+                    connection.target, candidates: candidates, limit: Int(limit)
+                )
+            } catch ActrBindings.ActrError.NotFound {
+                return true
+            }
         }
-        await teardownAttachmentSession(session)
     }
 
-    /// Finishes the prepare call's own cleanup, including when cancellation
-    /// already claimed the session while registration or the RPC was in flight.
-    private func cleanupPreparingAttachmentSession(attachmentId: String, streamId: String) async {
-        guard let session = await sessions.preparationCleanup(
-            attachmentId: attachmentId,
-            streamId: streamId
-        ) else {
-            return
-        }
-        await teardownAttachmentSession(session, includePreparing: true)
+    private func stopReplyPeerMonitorIfIdle() {
+        guard activeReplyConnection == nil else { return }
+        replyPeerMonitor?.cancel()
+        replyPeerMonitor = nil
     }
 
-    private func teardownAttachmentSession(
-        _ session: RealmServiceAttachmentSession,
-        includePreparing: Bool = false
-    ) async {
-        attachmentDeliveries.removeValue(forKey: session.attemptId)
-        guard includePreparing || session.state != .preparing else { return }
-        await unregisterAttachmentStreams(session)
+    private func failReplies(for target: ActrBindings.ActrId) {
+        guard !Task.isCancelled, activeReplyConnection?.target == target else { return }
+        let failure = RealmServiceFailure(code: "realm_service_peer_lost", message: "The Service for this reply stream is unavailable.")
+        for (id, stream) in replyStreams where stream.connection?.target == target && !stream.cancelled && !stream.peerLost {
+            replyStreams[id]?.peerLost = true
+            Task { await stream.fail(failure) }
+        }
+        stopReplyPeerMonitorIfIdle()
     }
 
-    /// Unregisters transport state and only then releases the session's public
-    /// IDs. Until that point a replacement cannot register under the same IDs.
-    private func unregisterAttachmentStreams(_ session: RealmServiceAttachmentSession) async {
-        if let reference = await startedReference {
-            try? await reference.unregisterStream(streamId: session.attemptId.uuidString)
-            try? await reference.unregisterStream(streamId: session.chunkStreamId)
+    private func selectReplyConnection(eventGeneration: UInt64? = nil) async throws -> RuntimeConnection {
+        let connection = try await RealmServiceReplySelection.resolve(pinned: {
+            guard let connection = activeReplyConnection, connection.session == nil else { return nil }
+            return connection
+        }) {
+            try await readyConnection(resolveTargetForCall: true, eventGeneration: eventGeneration)
         }
-        await sessions.completeTeardown(session)
-    }
-
-    /// The runtime reference of an already started connection, if any.
-    /// Attachment teardown must never start a new node just to unregister.
-    private var startedReference: ActrRefWrapper? {
-        get async {
-            guard let startup else { return nil }
-            return try? await startup.task.value.reference
+        guard !stopped else { throw CancellationError() }
+        guard localFrontHandoff == nil else {
+            throw RealmServiceError(message: "The Local Front is refreshing its Service session.")
         }
+        return connection
     }
 
     /// Return a connection whose session is valid on the current verified
@@ -1136,7 +1435,7 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
                         )
                     },
                     restart: {
-                        // A resume-only subscriber or upload may have joined the
+                        // A resume-only subscriber may have joined the
                         // offline old peer first. Its failure must not prevent
                         // this RPC from discovering and attaching a replacement.
                         if self.recovery?.id == id {
@@ -1154,9 +1453,7 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
             // Target-aware recovery already includes discovery and any fresh
             // Attach. Every RPC joins that same transition instead of racing
             // an exclusive lease with an independent retarget.
-            let recovered = try await recovery.task.value
-            guard !stopped else { throw CancellationError() }
-            return recovered
+            return try await awaitRecovery(id: recovery.id, task: recovery.task)
         }
         let id = UUID()
         // Reserve the shared slot before connect() can suspend this actor.
@@ -1214,7 +1511,7 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
         let ownsRecoverySlot = recovery?.id == previousID
         let id = UUID()
         Self.publishJoinedRecovery(joined: joined, ownsRecoverySlot: ownsRecoverySlot) { connection in
-            self.startup = (id, Task { connection })
+            self.publishStartup(connection, id: id)
         }
         let task = Task<RuntimeConnection, Error> {
             // Once the owner has published, use the latest connection. Another
@@ -1253,7 +1550,7 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
             let recovered = try await task.value
             guard !stopped else { throw CancellationError() }
             if recovery?.id == id {
-                startup = (id, Task { recovered })
+                publishStartup(recovered, id: id)
                 recovery = nil
             }
             return recovered
@@ -1263,6 +1560,20 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
                 recovery = nil
             }
             throw error
+        }
+    }
+
+    private func publishStartup(_ connection: RuntimeConnection, id: UUID) {
+        startup = (id, Task { connection })
+        if localFrontHandoff == nil {
+            let previous = publishedRuntimeID.withLock { current in
+                let previous = current
+                current = connection.id
+                return previous
+            }
+            if let previous, previous != connection.id {
+                uploads.invalidate { $0.id == previous }
+            }
         }
     }
 
@@ -1361,13 +1672,14 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
         _ connection: RuntimeConnection,
         to target: ActrBindings.ActrId
     ) async throws -> RuntimeConnection {
+        if let activeReplyConnection { return activeReplyConnection }
         try? await connection.session?.detach()
         guard !stopped else { throw CancellationError() }
         let replacement = try await openConnection(using: connection.reference, target: target)
         do {
             try Task.checkCancellation()
             guard !stopped else { throw CancellationError() }
-            startup = (UUID(), Task { replacement })
+            publishStartup(replacement, id: UUID())
             // A replacement supersedes a shared recovery that resumed the old
             // peer. Do not let that recovery's owner reinstall its stale result.
             recovery = nil
@@ -1419,6 +1731,9 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
                     try? await connection.session?.detach()
                     throw error
                 }
+                if self.startup?.id == id && !self.stopped && self.localFrontHandoff == nil {
+                    self.publishedRuntimeID.withLock { $0 = connection.id }
+                }
                 return connection
             } catch {
                 reference.shutdown()
@@ -1445,7 +1760,7 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
         if Self.actriumAttachEnabled {
             session = try await reference.attachActrium(service: target, params: attachParams)
         } else {
-            try await reference.preparePeerRpc(target: target, timeoutMs: 5_000)
+            try await reference.preparePeerRpc(target: target, timeoutMs: Self.peerPreparationTimeoutMs)
             session = nil
         }
         return RuntimeConnection(reference: reference, session: session, target: target)
@@ -1504,6 +1819,13 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
 
     func stop() async {
         stopped = true
+        uploads.removeAll()
+        publishedRuntimeID.withLock { $0 = nil }
+        replyPeerMonitor?.cancel()
+        replyPeerMonitor = nil
+        for id in Array(replyStreams.keys) {
+            await unregisterReplyStream(id)
+        }
         await clearEventPeer()
         let startup = self.startup
         let recovery = self.recovery
@@ -1523,18 +1845,6 @@ actor RealmServiceBinding: RealmServiceBindingHandle {
         // same runtime as the original startup connection.
         let connection = recovered ?? base ?? localFrontHandoff
 
-        // Unregister every attachment stream before the runtime goes down so
-        // a restarting Service never sees ghost streams. Local bookkeeping is
-        // dropped even when startup never produced a usable runtime.
-        let removed = await sessions.cancelAll()
-        for session in removed {
-            attachmentDeliveries.removeValue(forKey: session.attemptId)
-            if let reference = connection?.reference {
-                try? await reference.unregisterStream(streamId: session.attemptId.uuidString)
-                try? await reference.unregisterStream(streamId: session.chunkStreamId)
-            }
-            await sessions.completeTeardown(session)
-        }
         if let connection {
             try? await connection.session?.detach()
             connection.reference.shutdown()

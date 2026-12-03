@@ -1,8 +1,8 @@
 import React from 'react';
 import {
   ActivityIndicator as NativeActivityIndicator,
-  DeviceEventEmitter,
   Image as NativeImage,
+  NativeEventEmitter,
   NativeModules,
   Pressable as NativePressable,
   Text as NativeText,
@@ -29,11 +29,6 @@ import {
 import {
   contract, type FileExportSaveInput, type FileExportSaveOutput, type FileImportPickInput, type FileImportPickOutput,
 } from './contract';
-import {
-  AttachmentUploadManager,
-  createRealmServiceAttachmentAdapter,
-  type RealmServiceAttachmentBridge,
-} from './attachment-upload';
 import { createHostModules, type ActorCall } from './host-modules';
 import { createGuestMenuComponents, guestMenuNames } from './guest-menu';
 import { GuestTTS, type GuestTTSBridge } from './guest-tts';
@@ -44,7 +39,8 @@ import { Svg } from './guest-svg-renderer';
 import { DocumentSelectionSurface } from './DocumentSelectionSurface';
 import { CachedImagePreview } from './CachedImagePreview';
 import { verifyRuntimeCapabilityManifestJSON } from './runtime-capability-verify';
-import { callHttpService, callNativeService } from './service-call';
+import { callHttpService, callNativeService, closeNativeServiceUpload, sendNativeServiceUpload } from './service-call';
+import { NativeServiceStreams } from './service-streams';
 import {
   createHttpServiceEventSource,
   createNativeServiceEventSource,
@@ -324,7 +320,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       // The global echo gateway is legacy-bridge only. New service calls must
       // target the tab's attached Service actor.
       if (!tab.serviceCallUrl) {
-        return callNativeService(NativeModules.RealmService, tab.id, request);
+        return callNativeService(NativeModules.RealmService, tab.id, request, tab.reloadKey ?? 0);
       }
       logToNative(`[StandaloneGuestApp] service call ${request.route}`);
       return callHttpService(tab.serviceCallUrl, request);
@@ -402,46 +398,16 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       setError('Text-to-speech is unavailable for this application.');
       return;
     }
-    // The fixed upload transport is native-only through the per-tab
-    // RealmService module. HTTP tabs and the legacy echo tab never reach the
-    // native uploader; when the manifest links uploadAttachment there, the
-    // app fails closed instead of silently uploading.
-    const nativeUploadSupported = !tab.serviceCallUrl && !legacyEchoTab;
-    const attachmentBridge = nativeUploadSupported
-      ? (NativeModules.RealmService as RealmServiceAttachmentBridge | undefined)
+    const streamBridge = !tab.serviceCallUrl && !legacyEchoTab ? NativeModules.RealmService : undefined;
+    const serviceStreams = streamBridge?.subscribeServiceStream && streamBridge?.unsubscribeServiceEvents
+      ? new NativeServiceStreams(tab.id, streamBridge, (handler) => {
+          const listener = new NativeEventEmitter(streamBridge).addListener('realmServiceEvent', handler);
+          return () => listener.remove();
+        })
       : undefined;
-    const attachmentUploader = new AttachmentUploadManager({
-      adapter: createRealmServiceAttachmentAdapter({
-        bridge: attachmentBridge,
-        emitter: DeviceEventEmitter,
-        tabId: tab.id,
-      }),
-    });
-    const attachmentsLinked =
-      v1?.ok === true &&
-      v1.linkage.links.some(
-        ([id, exportName]) => id === 'host:service' && exportName === 'uploadAttachment'
-      );
     let stopEngine: (() => void) | undefined;
     const start = async () => {
-      if (attachmentsLinked) {
-        // Process-wide module presence is not tab availability: a locally
-        // bundled Guest shares this renderer process without owning a
-        // Realm Service binding. Query the Host about this tab before the
-        // engine starts so the Guest never links an unusable transport.
-        const uploadAvailable = await attachmentUploader.checkAvailable();
-        if (disposed) {
-          attachmentUploader.dispose();
-          return;
-        }
-        if (!uploadAvailable) {
-          attachmentUploader.dispose();
-          setError('Attachment upload is unavailable for this application.');
-          return;
-        }
-      }
       if (disposed) {
-        attachmentUploader.dispose();
         return;
       }
     const hostModules = createHostModules({
@@ -449,6 +415,9 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       hasServiceOnCapability,
       callActor: callServiceActor,
       serviceEventSource,
+      serviceStreams,
+      sendServiceUpload: (input) => sendNativeServiceUpload(streamBridge, tab.id, tab.reloadKey ?? 0, input),
+      closeServiceUpload: (input) => closeNativeServiceUpload(streamBridge, tab.id, tab.reloadKey ?? 0, input),
       authorizeCapability: (capability) => authorizer.authorize(capability),
       onCapabilityRevoked: (capability, listener) =>
         authorizer.onRevoked(capability, listener),
@@ -465,10 +434,6 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         if (!pick) throw new Error('Cached file selection is unavailable.');
         return pick(input.source ?? 'files', input.accept ?? [], input.multiple ?? false);
       }),
-      readCachedFile: async (fileId) => {
-        if (disposed || !fileImport?.cachedAttachment) throw new Error('The attachment cache is unavailable.');
-        return fileImport.cachedAttachment(tab.id, tab.reloadKey ?? 0, 'read', fileId);
-      },
       openFilePreview: async (fileId) => {
         if (disposed || !fileImport?.cachedAttachment) throw new Error('The attachment preview is unavailable.');
         const uri = await fileImport.cachedAttachment(tab.id, tab.reloadKey ?? 0, 'preview', fileId);
@@ -488,7 +453,6 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         if (!disposed) await stopSpeech();
       } : undefined,
       tts,
-      attachmentUploader,
     });
     // Expose exactly the verified method and component set to this Guest Engine.
     const linked = v1?.ok ? v1 : undefined;
@@ -614,7 +578,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       void tts?.dispose().catch(reportTTSCleanupError);
       for (const cleanup of [...eventSubscriptions]) cleanup();
       eventSubscriptions.clear();
-      attachmentUploader.dispose();
+      serviceStreams?.dispose();
       stopEngine?.();
     };
   }, [
