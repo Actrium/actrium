@@ -183,6 +183,8 @@ pub struct HostRequest {
     pub subscription: u64,
     #[prost(enumeration = "crate::PayloadType", tag = "11")]
     pub payload_type: i32,
+    #[prost(uint64, tag = "12")]
+    pub cursor: u64,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -220,6 +222,20 @@ pub enum HostOperation {
     RegisterStream = 6,
     UnregisterStream = 7,
     SendStream = 8,
+    HttpsStreamOpen = 9,
+    HttpsStreamRead = 10,
+    HttpsStreamClose = 11,
+}
+
+/// An empty nonterminal batch means the upstream has not produced data yet.
+#[derive(Clone, PartialEq, Message)]
+pub struct HttpsStreamBatch {
+    #[prost(bytes = "bytes", tag = "1")]
+    pub data: bytes::Bytes,
+    #[prost(uint64, tag = "2")]
+    pub next_cursor: u64,
+    #[prost(bool, tag = "3")]
+    pub finished: bool,
 }
 
 #[derive(Clone, PartialEq, Message)]
