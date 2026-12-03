@@ -150,7 +150,7 @@ pub(super) fn check_manifest(document: Vec<u8>) -> Result<Candidate, ApiError> {
 pub(super) async fn read_upload(
     multipart: Multipart,
     staging_parent: &Path,
-) -> Result<Candidate, ApiError> {
+) -> Result<(Candidate, tempfile::TempDir), ApiError> {
     let (candidate, staging) =
         timeout(PACKAGE_TRANSFER_TIMEOUT, receive(multipart, staging_parent))
             .await
@@ -161,7 +161,7 @@ pub(super) async fn read_upload(
             staging.path(),
             MAX_UNPACKED_LAYER_BYTES,
         )?;
-        Ok(candidate)
+        Ok((candidate, staging))
     })
     .await
     .map_err(internal)?

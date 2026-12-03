@@ -38,10 +38,8 @@ package manifest shown for review.
 
 Loran checks the uploaded sizes, SHA-256 digests and Workload Profile before
 showing the request for review. After approval, choose **Sign manifest** and
-download `manifest.sig`. Assemble the `.actr` using the manifest downloaded
-from the review, the detached signature, and the declared files in a ZIP
-archive with STORE compression. Publish the finished archive through your
-package distributor or `actr pkg publish`.
+use **Download .actr** to obtain the signed archive. Publish the archive
+through your package distributor or `actr pkg publish`.
 
 Configure each Publisher's dedicated Ed25519 key ID in the Signer used by the
 Issuer. The matching public key must be active in Publisher Registry.
@@ -51,9 +49,11 @@ Issuer. The matching public key must be active in Publisher Registry.
 "publisher.example" = 42
 ```
 
-The Loran database stores each validated manifest, its review status, and its
-detached signature. Upload files are staged temporarily and cleaned up when
-the validation ends or the transfer fails.
+The Loran database stores the reviewed manifest, signature, and download
+metadata. Validated payloads are stored privately under `publisher-downloads`
+in `sqlite_path` and replaced by the signed archive after signing. For a signed
+release created before archive downloads were available, choose **Attach signing
+files** and submit the matching release folder to prepare its download.
 
 ## Updating an App's packages
 

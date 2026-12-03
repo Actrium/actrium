@@ -185,6 +185,7 @@ export interface PublisherRelease {
   status: "pending_review" | "approved" | "signed";
   signing_key_id: string;
   signing_available: boolean;
+  package_href: string | null;
 }
 export interface PublishedPackage {
   actor_type: string;
@@ -346,10 +347,13 @@ export const api = {
     }),
   uploadPublisherRelease: (files: FormData) =>
     request<PublisherRelease>("/publisher-signing-requests", { method: "POST", body: files }),
-  downloadReleaseManifest: async (id: number) => (await apiResponse(`/publisher-signing-requests/${id}/manifest`)).blob(),
   approvePublisherRelease: (id: number) => request<PublisherRelease>(`/publisher-signing-requests/${id}/approve`, { method: "POST" }),
   signPublisherRelease: (id: number) => request<PublisherRelease>(`/publisher-signing-requests/${id}/sign`, { method: "POST" }),
-  downloadReleaseSignature: async (id: number) => (await apiResponse(`/publisher-signing-requests/${id}/signature`)).blob(),
+  downloadReleasePackage: async (id: number) => {
+    const response = await apiResponse(`/publisher-signing-requests/${id}/package.actr`);
+    const filename = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] ?? "package.actr";
+    return { filename, blob: await response.blob() };
+  },
 
   /** A Realm under the Provider domain needs the Service and Front selection of its first Realm Profile. */
   createRealm: (data: {

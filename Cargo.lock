@@ -3886,6 +3886,7 @@ dependencies = [
  "urlencoding",
  "uuid",
  "webpki-roots 1.0.12",
+ "zip",
 ]
 
 [[package]]

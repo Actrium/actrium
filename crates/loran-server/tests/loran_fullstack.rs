@@ -6433,6 +6433,8 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     let release = format!("{requests}/{id}");
     let sign = format!("{release}/sign");
     let signature = format!("{release}/signature");
+    let package_href = format!("/admin/api/publisher-signing-requests/{id}/package.actr");
+    let package = format!("{base}{package_href}");
     assert_eq!(
         client
             .post(&sign)
@@ -6446,6 +6448,16 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     assert_eq!(
         client
             .get(&signature)
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .get(&package)
             .bearer_auth(token)
             .send()
             .await
@@ -6500,6 +6512,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             .await
             .unwrap();
         assert_eq!(signed["status"], "signed");
+        assert_eq!(signed["package_href"], package_href);
     }
 
     assert!(
@@ -6531,6 +6544,64 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     let detached = response.bytes().await.unwrap();
     key.verify_strict(&reviewed, &Signature::from_slice(&detached).unwrap())
         .unwrap();
+
+    assert_eq!(
+        client.get(&package).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let response = client
+        .get(&package)
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        response.headers()["content-disposition"],
+        "attachment; filename=\"echo-front-1.0.0.actr\""
+    );
+    let signed_archive = response.bytes().await.unwrap();
+    let package_contents = actr_pack::verify_actor_package(&signed_archive, &key).unwrap();
+    assert_eq!(package_contents.manifest_raw, reviewed.as_ref());
+    assert_eq!(package_contents.signature_raw, detached.as_ref());
+    assert_eq!(
+        actr_pack::read_actor_workload(&signed_archive, &package_contents).unwrap(),
+        payload
+    );
+
+    // Older signed requests have a detached signature but no archive record.
+    sqlx::query("DELETE FROM publisher_signing_artifact WHERE request_id = ?")
+        .bind(id)
+        .execute(db.get_pool())
+        .await
+        .unwrap();
+    let restored: Value = client
+        .post(&requests)
+        .bearer_auth(token)
+        .multipart(form(&annotated, &manifest.workload.entry, payload))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(restored["id"], id);
+    assert_eq!(restored["package_href"], package_href);
+    let downloaded_again = client
+        .get(&package)
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(downloaded_again, signed_archive);
 
     let selection = package_selection("acme.com/notes@1.0.0");
     let template = json!({ "id": "echo-chat", "name": "Echo Chat", "selection": selection });

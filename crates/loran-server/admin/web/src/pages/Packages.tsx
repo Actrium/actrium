@@ -95,15 +95,11 @@ function ReviewDialog({ release, onClose, onApproved }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  async function review(action: "download" | "approve") {
+  async function approve() {
     setBusy(true);
     setError("");
     try {
-      if (action === "approve") {
-        onApproved(await api.approvePublisherRelease(release.id));
-      } else {
-        download(await api.downloadReleaseManifest(release.id), "manifest.toml");
-      }
+      onApproved(await api.approvePublisherRelease(release.id));
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -121,11 +117,10 @@ function ReviewDialog({ release, onClose, onApproved }: {
           <div><dt className="font-medium">Signing key</dt><dd className="break-all font-mono text-xs">{release.signing_key_id}</dd></div>
           <div><dt className="font-medium">Manifest SHA-256</dt><dd className="break-all font-mono text-xs">{release.manifest_sha256}</dd></div>
         </dl>
-        <button className={managementButton.secondary} type="button" disabled={busy} onClick={() => void review("download")}>Download manifest</button>
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
         <div className="flex justify-end gap-2">
           <button className={managementButton.secondary} type="button" disabled={busy} onClick={onClose}>Cancel</button>
-          <button className={managementButton.primary} type="button" disabled={busy} onClick={() => void review("approve")}>Approve review</button>
+          <button className={managementButton.primary} type="button" disabled={busy} onClick={() => void approve()}>Approve review</button>
         </div>
       </div>
     </ManagementDialog>
@@ -168,14 +163,11 @@ export function Packages() {
     }
   }
 
-  async function downloadRelease(id: number, file: "manifest" | "signature") {
+  async function downloadPackage(id: number) {
     setError("");
     try {
-      if (file === "manifest") {
-        download(await api.downloadReleaseManifest(id), "manifest.toml");
-      } else {
-        download(await api.downloadReleaseSignature(id), "manifest.sig");
-      }
+      const { blob, filename } = await api.downloadReleasePackage(id);
+      download(blob, filename);
     } catch (err) {
       setError((err as Error).message);
     }
@@ -184,7 +176,7 @@ export function Packages() {
   return (
     <ServicePageLayout
       title="Actr Publisher"
-      description="Review validated signing requests and download Publisher signatures."
+      description="Review validated signing requests and download signed .actr packages."
       headerActions={<button className={managementButton.primary} type="button" disabled={!releases} onClick={() => setUploading(true)}>Upload signing files</button>}
     >
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
@@ -207,10 +199,14 @@ export function Packages() {
                     </div>
                   )}
                   {item.status === "signed" && (
-                    <div className="flex flex-wrap gap-2">
-                      <button className={managementButton.secondary} type="button" onClick={() => void downloadRelease(item.id, "manifest")}>Download manifest</button>
-                      <button className={managementButton.secondary} type="button" onClick={() => void downloadRelease(item.id, "signature")}>Download signature</button>
-                    </div>
+                    item.package_href ? (
+                      <a className={managementButton.secondary} href={item.package_href} onClick={(event) => {
+                        event.preventDefault();
+                        void downloadPackage(item.id);
+                      }}>Download .actr</a>
+                    ) : (
+                      <button className={managementButton.secondary} type="button" onClick={() => setUploading(true)}>Attach signing files</button>
+                    )
                   )}
                 </td>
               </tr>
