@@ -45,6 +45,8 @@ rootProject.name = 'actrium'
 include ':app'
 includeBuild('../node_modules/@react-native/gradle-plugin')
 
+// actr-ffi SDK: provides RealmMembership / RealmIdentityStore for the Realm
+// membership layer (joinOpen / joinWithInvite / members).
 include ':actr-kotlin'
 project(':actr-kotlin').projectDir = file('../../packages/actr-kotlin/actr-kotlin')
 
