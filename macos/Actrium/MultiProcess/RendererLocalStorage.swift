@@ -145,12 +145,19 @@ final class RendererLocalStorage {
     private func execute(_ call: GuestLocalStorageCall, origin: String, principal: String, publisherIdentity: String?, deadline: UInt64) async throws -> String? {
         try await databaseAccess.run(deadline: deadline) { store in
             let mutation = try Self.mutation(for: call)
-            if let publisherIdentity, let mutation {
-                try store.writeAuthorized(
+            if let publisherIdentity {
+                let expiry = StorageDeadline(uptimeNanoseconds: deadline)
+                if let mutation {
+                    try store.writeAuthorized(
+                        origin: origin, principal: principal, publisherIdentity: publisherIdentity,
+                        mutation: mutation, deadline: expiry
+                    )
+                    return nil
+                }
+                return try store.readAuthorized(
                     origin: origin, principal: principal, publisherIdentity: publisherIdentity,
-                    mutation: mutation, deadline: WriteDeadline(uptimeNanoseconds: deadline)
+                    key: call.key, deadline: expiry
                 )
-                return nil
             }
             let current = try store.authorizedSignedOrigin(origin: principal, publisherIdentity: publisherIdentity)
             guard current == origin else {
@@ -161,7 +168,7 @@ final class RendererLocalStorage {
         }
     }
 
-    private nonisolated final class WriteDeadline: GuestLocalStorageDeadline {
+    private nonisolated final class StorageDeadline: GuestLocalStorageDeadline {
         let uptimeNanoseconds: UInt64
 
         init(uptimeNanoseconds: UInt64) {

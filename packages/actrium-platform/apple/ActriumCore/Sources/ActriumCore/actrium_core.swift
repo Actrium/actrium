@@ -586,6 +586,8 @@ public protocol GuestLocalStorageProtocol: AnyObject, Sendable {
 
     func keepStorageSeparate(origin: String, publisherIdentity: String) throws  -> String
 
+    func readAuthorized(origin: String, principal: String, publisherIdentity: String, key: String, deadline: GuestLocalStorageDeadline) throws  -> String?
+
     func removeItem(origin: String, key: String) throws
 
     func replaceItems(origin: String, key: String, expected: String?, remove: [String], set: [GuestLocalStorageItem]) throws
@@ -721,6 +723,18 @@ open func keepStorageSeparate(origin: String, publisherIdentity: String)throws  
     uniffi_actrium_core_fn_method_guestlocalstorage_keep_storage_separate(self.uniffiClonePointer(),
         FfiConverterString.lower(origin),
         FfiConverterString.lower(publisherIdentity),$0
+    )
+})
+}
+
+open func readAuthorized(origin: String, principal: String, publisherIdentity: String, key: String, deadline: GuestLocalStorageDeadline)throws  -> String?  {
+    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeGuestLocalStorageError_lift) {
+    uniffi_actrium_core_fn_method_guestlocalstorage_read_authorized(self.uniffiClonePointer(),
+        FfiConverterString.lower(origin),
+        FfiConverterString.lower(principal),
+        FfiConverterString.lower(publisherIdentity),
+        FfiConverterString.lower(key),
+        FfiConverterCallbackInterfaceGuestLocalStorageDeadline_lower(deadline),$0
     )
 })
 }
@@ -12753,6 +12767,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_actrium_core_checksum_method_guestlocalstorage_keep_storage_separate() != 53449) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_actrium_core_checksum_method_guestlocalstorage_read_authorized() != 53083) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_actrium_core_checksum_method_guestlocalstorage_remove_item() != 23454) {

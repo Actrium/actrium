@@ -1305,6 +1305,8 @@ internal open class UniffiVTableCallbackInterfaceGuestLocalStorageDeadline(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is
 // rather `InterfaceTooLargeException`, caused by too many methods
@@ -1874,6 +1876,8 @@ fun uniffi_actrium_core_checksum_method_guestlocalstorage_get_item(
 ): Short
 fun uniffi_actrium_core_checksum_method_guestlocalstorage_keep_storage_separate(
 ): Short
+fun uniffi_actrium_core_checksum_method_guestlocalstorage_read_authorized(
+): Short
 fun uniffi_actrium_core_checksum_method_guestlocalstorage_remove_item(
 ): Short
 fun uniffi_actrium_core_checksum_method_guestlocalstorage_replace_items(
@@ -1961,6 +1965,8 @@ fun uniffi_actrium_core_fn_method_guestlocalstorage_authorized_signed_origin(`pt
 fun uniffi_actrium_core_fn_method_guestlocalstorage_get_item(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_method_guestlocalstorage_keep_storage_separate(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`publisherIdentity`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
+fun uniffi_actrium_core_fn_method_guestlocalstorage_read_authorized(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`principal`: RustBuffer.ByValue,`publisherIdentity`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`deadline`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_method_guestlocalstorage_remove_item(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
@@ -3475,6 +3481,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actrium_core_checksum_method_guestlocalstorage_keep_storage_separate() != 53449.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_actrium_core_checksum_method_guestlocalstorage_read_authorized() != 53083.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_actrium_core_checksum_method_guestlocalstorage_remove_item() != 23454.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -4006,6 +4015,8 @@ public interface GuestLocalStorageInterface {
 
     fun `keepStorageSeparate`(`origin`: kotlin.String, `publisherIdentity`: kotlin.String): kotlin.String
 
+    fun `readAuthorized`(`origin`: kotlin.String, `principal`: kotlin.String, `publisherIdentity`: kotlin.String, `key`: kotlin.String, `deadline`: GuestLocalStorageDeadline): kotlin.String?
+
     fun `removeItem`(`origin`: kotlin.String, `key`: kotlin.String)
 
     fun `replaceItems`(`origin`: kotlin.String, `key`: kotlin.String, `expected`: kotlin.String?, `remove`: List<kotlin.String>, `set`: List<GuestLocalStorageItem>)
@@ -4185,6 +4196,19 @@ open class GuestLocalStorage: Disposable, AutoCloseable, GuestLocalStorageInterf
     uniffiRustCallWithError(GuestLocalStorageException) { _status ->
     UniffiLib.INSTANCE.uniffi_actrium_core_fn_method_guestlocalstorage_keep_storage_separate(
         it, FfiConverterString.lower(`origin`),FfiConverterString.lower(`publisherIdentity`),_status)
+}
+    }
+    )
+    }
+
+
+
+    @Throws(GuestLocalStorageException::class)override fun `readAuthorized`(`origin`: kotlin.String, `principal`: kotlin.String, `publisherIdentity`: kotlin.String, `key`: kotlin.String, `deadline`: GuestLocalStorageDeadline): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(GuestLocalStorageException) { _status ->
+    UniffiLib.INSTANCE.uniffi_actrium_core_fn_method_guestlocalstorage_read_authorized(
+        it, FfiConverterString.lower(`origin`),FfiConverterString.lower(`principal`),FfiConverterString.lower(`publisherIdentity`),FfiConverterString.lower(`key`),FfiConverterTypeGuestLocalStorageDeadline.lower(`deadline`),_status)
 }
     }
     )

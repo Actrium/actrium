@@ -1728,6 +1728,8 @@ interface GuestLocalStorage {
     void replace_items(string origin, string key, string? expected, sequence<string> remove, sequence<GuestLocalStorageItem> set);
     [Throws=GuestLocalStorageError]
     void write_authorized(string origin, string principal, string publisher_identity, GuestLocalStorageMutation mutation, GuestLocalStorageDeadline deadline);
+    [Throws=GuestLocalStorageError]
+    string? read_authorized(string origin, string principal, string publisher_identity, string key, GuestLocalStorageDeadline deadline);
 };
 
 [Error]

@@ -32,7 +32,7 @@ pub enum GuestLocalStorageError {
     MigrationConflict(String),
     #[error("Local storage changed before the replacement could be saved.")]
     Conflict,
-    #[error("The local storage request expired before the write started.")]
+    #[error("The local storage request deadline expired.")]
     ExpiredBeforeStart,
 }
 
@@ -223,19 +223,27 @@ impl GuestLocalStorage {
         Ok(connection)
     }
 
+    pub(crate) fn with_publisher_connection<T>(
+        &self,
+        operation: impl FnOnce(&mut Connection) -> Result<T, GuestLocalStorageError>,
+    ) -> Result<T, GuestLocalStorageError> {
+        let mut trust = self;
+        while let Some(publisher) = trust.publisher.as_deref() {
+            trust = publisher;
+        }
+        trust.with_connection(operation)
+    }
+
     pub(crate) fn read_publisher<T>(
         &self,
         operation: impl FnOnce(&Connection) -> Result<T, GuestLocalStorageError>,
     ) -> Result<T, GuestLocalStorageError> {
-        self.publisher
-            .as_deref()
-            .unwrap_or(self)
-            .with_connection(|connection| {
-                let trust = connection.transaction()?;
-                let result = operation(&trust)?;
-                trust.commit()?;
-                Ok(result)
-            })
+        self.with_publisher_connection(|connection| {
+            let trust = connection.transaction()?;
+            let result = operation(&trust)?;
+            trust.commit()?;
+            Ok(result)
+        })
     }
 
     pub(crate) fn with_storage_transaction<Trust, T>(
@@ -487,6 +495,88 @@ mod split_tests {
         assert_eq!(guest.saved_value().as_deref(), Some("before"));
     }
 
+    #[test]
+    fn split_publisher_methods_use_original_trust_without_opening_guest_storage() {
+        let directory = tempfile::tempdir().unwrap();
+        let publisher_path = directory
+            .path()
+            .join("guest-local-storage.sqlite")
+            .display()
+            .to_string();
+        let publisher = Arc::new(GuestLocalStorage::new(publisher_path));
+        let identity = accepted(&publisher, signed_profile(1, &key(1), &key(2)));
+        let guest_path = directory.path().join("guest-storage.sqlite");
+        let guest =
+            GuestLocalStorage::new_split(guest_path.display().to_string(), Arc::clone(&publisher));
+        let domain = "publisher.example";
+
+        let pins = guest.accepted_publisher_pins(domain.into()).unwrap();
+        assert_eq!(
+            pins,
+            publisher.accepted_publisher_pins(domain.into()).unwrap()
+        );
+        let profiles = guest.accepted_publishers(vec![domain.into()]).unwrap();
+        assert_eq!(
+            profiles[0].storage_identity.as_deref(),
+            Some(identity.as_str())
+        );
+
+        assert_eq!(
+            accepted(&guest, signed_profile(2, &key(1), &key(3))),
+            identity
+        );
+        let rotated = publisher.accepted_publishers(vec![domain.into()]).unwrap();
+        assert_eq!(
+            rotated[0].package_signing_keys[0].public_key_base64,
+            crate::publisher_test_support::public(&key(3))
+        );
+        assert!(!guest_path.exists());
+    }
+
+    #[test]
+    fn publisher_revocation_denies_a_read_waiting_for_an_exclusive_guest_lock() {
+        let directory = tempfile::tempdir().unwrap();
+        let guest = SignedGuest::new(directory.path());
+        let request = || {
+            guest.store.read_authorized(
+                guest.bound.clone(),
+                guest.principal.clone(),
+                guest.identity.clone(),
+                "theme".into(),
+                Box::new(Deadline::default()),
+            )
+        };
+        let result = while_guest_locked(
+            &guest.store,
+            &guest.path,
+            TransactionBehavior::Exclusive,
+            request,
+            |blocker| {
+                let replacement = signed_profile(2, &key(1), &key(3));
+                assert_eq!(accepted(&guest.publisher, replacement), guest.identity);
+                blocker.execute(
+                    "UPDATE guest_local_storage SET value = ?1, size = length(key) + length(?1) WHERE origin = ?2 AND key = ?3",
+                    params!["after-revocation", guest.bound, "theme"],
+                ).unwrap();
+            },
+        );
+        assert!(
+            matches!(result, Err(GuestLocalStorageError::InvalidPublisher(_))),
+            "expected revoked access, got {result:?}",
+        );
+        let current = guest
+            .store
+            .read_authorized(
+                guest.bound,
+                origin(&key(3), "counter"),
+                guest.identity,
+                "theme".into(),
+                Box::new(Deadline::default()),
+            )
+            .unwrap();
+        assert_eq!(current.as_deref(), Some("after-revocation"));
+    }
+
     #[derive(Clone, Default)]
     struct Deadline(Arc<AtomicBool>);
 
@@ -578,11 +668,23 @@ mod split_tests {
         request: impl FnOnce() -> T + Send,
         while_waiting: impl FnOnce(),
     ) -> T {
+        while_guest_locked(guest, path, TransactionBehavior::Immediate, request, |_| {
+            while_waiting()
+        })
+    }
+
+    fn while_guest_locked<T: Send>(
+        guest: &GuestLocalStorage,
+        path: &Path,
+        behavior: TransactionBehavior,
+        request: impl FnOnce() -> T + Send,
+        while_waiting: impl FnOnce(&Connection),
+    ) -> T {
         guest
             .with_connection(|connection| Ok(connection.busy_handler(Some(wait_while_guest_busy))?))
             .unwrap();
-        let blocker = Connection::open(path).unwrap();
-        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let mut blocker = Connection::open(path).unwrap();
+        let transaction = blocker.transaction_with_behavior(behavior).unwrap();
         let (waiting, wait_for_guest) = channel();
         let (resume_guest, resume) = channel();
         thread::scope(|scope| {
@@ -591,8 +693,8 @@ mod split_tests {
                 request()
             });
             wait_for_guest.recv_timeout(Duration::from_secs(5)).unwrap();
-            while_waiting();
-            blocker.execute_batch("ROLLBACK").unwrap();
+            while_waiting(&transaction);
+            transaction.commit().unwrap();
             resume_guest.send(()).unwrap();
             pending.join().unwrap()
         })

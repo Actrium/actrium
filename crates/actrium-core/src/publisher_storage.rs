@@ -136,7 +136,7 @@ impl GuestLocalStorage {
         for domain in &domains {
             canonical_domain(domain)?;
         }
-        self.with_connection(|connection| {
+        self.with_publisher_connection(|connection| {
             let transaction = connection.transaction()?;
             let now = Utc::now();
             let profiles = domains
@@ -156,7 +156,7 @@ impl GuestLocalStorage {
     /// Read only a fully verified database anchor, never an unvalidated cache hint.
     pub fn accepted_publisher_pins(&self, domain: String) -> Result<Option<String>, Error> {
         canonical_domain(&domain)?;
-        self.with_connection(|connection| {
+        self.with_publisher_connection(|connection| {
             load(connection, &domain)?
                 .map(|saved| serde_json::to_string(&saved.pins).map_err(invalid))
                 .transpose()
@@ -173,7 +173,7 @@ impl GuestLocalStorage {
     ) -> Result<PublisherProfileAcceptance, Error> {
         canonical_domain(&domain)?;
         let profile = parse_profile(&body, &domain)?;
-        self.with_connection(|connection| {
+        self.with_publisher_connection(|connection| {
             accept(
                 connection,
                 &domain,
@@ -201,6 +201,30 @@ impl GuestLocalStorage {
         })
     }
 
+    /// Verify the Host binding before the read and again before returning the value.
+    pub fn read_authorized(
+        &self,
+        origin: String,
+        principal: String,
+        publisher_identity: String,
+        key: String,
+        deadline: Box<dyn GuestLocalStorageDeadline>,
+    ) -> Result<Option<String>, Error> {
+        let signed = SignedOrigin::parse(&principal)?
+            .ok_or_else(|| invalid("Publisher context requires a canonical signed origin"))?;
+        let authorize = || {
+            check_storage_deadline(deadline.as_ref())?;
+            self.read_publisher(|trust| {
+                validate_storage_binding(trust, &signed, &publisher_identity, &origin)
+            })?;
+            check_storage_deadline(deadline.as_ref())
+        };
+        authorize()?;
+        let value = self.get_item(origin.clone(), key)?;
+        authorize()?;
+        Ok(value)
+    }
+
     /// Recheck the Host binding after obtaining the Guest write lock.
     pub fn write_authorized(
         &self,
@@ -217,15 +241,11 @@ impl GuestLocalStorage {
         self.with_storage_transaction(
             TransactionBehavior::Immediate,
             |trust| {
-                check_write_deadline(deadline.as_ref())?;
-                let saved = validated_publisher(trust, &signed, &publisher_identity)?;
-                if signed.publisher_origin(&saved.identity) != origin {
-                    return Err(invalid("The storage identity changed."));
-                }
-                Ok(())
+                check_storage_deadline(deadline.as_ref())?;
+                validate_storage_binding(trust, &signed, &publisher_identity, &origin)
             },
             |storage, ()| {
-                check_write_deadline(deadline.as_ref())?;
+                check_storage_deadline(deadline.as_ref())?;
                 mutation.apply(storage, &origin)
             },
         )
@@ -296,7 +316,7 @@ impl GuestLocalStorage {
     }
 }
 
-fn check_write_deadline(deadline: &dyn GuestLocalStorageDeadline) -> Result<(), Error> {
+fn check_storage_deadline(deadline: &dyn GuestLocalStorageDeadline) -> Result<(), Error> {
     if deadline.expired() {
         return Err(Error::ExpiredBeforeStart);
     }
@@ -358,6 +378,19 @@ fn validated_publisher(
         ));
     }
     Ok(saved)
+}
+
+fn validate_storage_binding(
+    trust: &Connection,
+    signed: &SignedOrigin<'_>,
+    identity: &str,
+    origin: &str,
+) -> Result<(), Error> {
+    let saved = validated_publisher(trust, signed, identity)?;
+    if signed.publisher_origin(&saved.identity) != origin {
+        return Err(invalid("The storage identity changed."));
+    }
+    Ok(())
 }
 
 fn verified_storage_sources(
