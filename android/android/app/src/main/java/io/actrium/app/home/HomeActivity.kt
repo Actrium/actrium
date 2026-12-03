@@ -14,6 +14,8 @@ import android.widget.TextView
 import androidx.activity.viewModels
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -84,6 +86,7 @@ class HomeActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityHomeBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        configureKeyboardAvoidance()
 
         // The content area hosts the renderer process's SurfacePackage.
         val surfaceView = SurfaceView(this)
@@ -126,6 +129,23 @@ class HomeActivity : AppCompatActivity() {
 
         if (BuildConfig.DEBUG) {
             openBundledGuestSmokeTest()
+        }
+    }
+
+    /** Keeps both the native address bar and the embedded guest viewport above
+     *  the IME. Resizing the root also shrinks the SurfaceView, whose changed
+     *  callback forwards the new dimensions to the renderer process. */
+    private fun configureKeyboardAvoidance() {
+        ViewCompat.setOnApplyWindowInsetsListener(binding.root) { view, insets ->
+            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            view.setPadding(
+                systemBars.left,
+                0,
+                systemBars.right,
+                maxOf(systemBars.bottom, ime.bottom),
+            )
+            insets
         }
     }
 
