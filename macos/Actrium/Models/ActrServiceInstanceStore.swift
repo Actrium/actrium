@@ -105,6 +105,13 @@ protocol ActrServiceInstanceProviding: Sendable {
 /// Local persistent ActrIds with create/recover semantics; A's actr-ffi
 /// skeleton replaces this class when delivered (shell code unchanged).
 final class MockActrServiceInstanceStore: ActrServiceInstanceProviding {
+    private static let processStore = MockActrServiceInstanceStore()
+    @TaskLocal static var sharedOverrideForTesting: MockActrServiceInstanceStore?
+
+    static var shared: MockActrServiceInstanceStore {
+        sharedOverrideForTesting ?? processStore
+    }
+
     struct InstanceRecord: Codable {
         var actrId: String
         var packageDigest: String
