@@ -97,6 +97,8 @@ Windows 地址栏已接入 `actr://` 和 `ri_`，会先清掉输入框里的邀�
 
 ### 批次 4 · 真实 Service 通信
 
+无 UI 探针已使用同一台 Windows 的 DPAPI Realm 身份验证用户提供的 DeepSeek Chat 0.0.18。实际跑通入会、Front 验包、Service 发现、`preparePeerRpc` 和 `callPeer`，用随机、未注册的流 ID 调用 `CancelStream`，Service 返回未取消任何流。离线探针同时验证签名能力、运行配置，以及未声明路由和限额外请求会被本机拦截。回复流、上传和 Renderer 标签页接入仍待实现。
+
 - [ ] 先用无 UI 的 Windows 用例跑通 Service。签名清单声明 Service RPC 或事件时才创建绑定，复用 `actriumSessionMetadataForFront`、`newFromFrontWithMembershipAndEvents` 和现有成员身份。按已验证 Profile 配置 Issuer、Signaling 和 ICE，启动节点、发现指定 Service，并走 macOS 当前的 `preparePeerRpc → callPeer`。默认沿用当前关闭 Attach 的行为。
 - [ ] 将调用、事件、回复流和上传接口按已声明能力接入主进程。复用路由、限额、超时与目标 peer 检查，按 Tab 管理订阅和权限。关闭、替换或重建时清理旧节点、订阅和请求，保留对发现变化与重连的处理。 [Service 路由与生命周期](../../../macos/Actrium/Models/RealmServiceBinding.swift) · [Service 生命周期测试](../../../macos/ActriumTests/RealmServiceBindingLifecycleTests.swift)
 

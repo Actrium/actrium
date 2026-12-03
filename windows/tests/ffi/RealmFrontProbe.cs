@@ -18,6 +18,7 @@ internal static class RealmFrontProbe
             CoreProbe.Equal(realm.Profile.packageType, first.Launch.ActorType);
             CoreProbe.Equal("echo", first.ServiceType.Name);
             CoreProbe.Equal(true, loader.IsCurrent(realm, first));
+            await VerifyServicePlanAsync(root, realm, first);
             CoreProbe.Equal(1, endpoint.ArchiveDownloads);
 
             endpoint.Publisher = "publisher-next.json";
@@ -42,6 +43,38 @@ internal static class RealmFrontProbe
             if (Directory.Exists(root))
                 Directory.Delete(root, recursive: true);
         }
+    }
+
+    private static async Task VerifyServicePlanAsync(string root, DiscoveredRealm realm, VerifiedRealmFront front)
+    {
+        var plan = await ActrRealmService.ReadPlanAsync(realm, front)
+            ?? throw new InvalidOperationException("The fixture declares a Service.");
+        CoreProbe.Equal("echo.Echo.Ping", plan.Routes.Single());
+        plan.ValidateCall("echo.Echo.Ping", 10, 1);
+        RejectServiceCall(() => plan.ValidateCall("echo.Echo.Unknown", 10, 1));
+        RejectServiceCall(() => plan.ValidateCall("echo.Echo.Ping", 0, 1));
+        RejectServiceCall(() => plan.ValidateCall("echo.Echo.Ping", 10, 1048577));
+        var path = Path.Combine(root, "probe-service.toml");
+        await File.WriteAllTextAsync(path, plan.BuildConfiguration(root));
+        var parsed = uniffi.actr.ActrMethods.ReadRealmRuntimeConfiguration(path);
+        CoreProbe.Equal(realm.Profile.realmName, parsed.Realm);
+        CoreProbe.Equal(realm.Profile.issuerUrl, parsed.Issuer);
+        CoreProbe.Equal<ActrRealmServicePlan?>(null, await ActrRealmService.ReadPlanAsync(realm,
+            front with { Launch = front.Launch with { CapabilityManifest = null } }));
+        Console.WriteLine("[ok] Service session metadata, verified endpoints and declared RPC limits");
+    }
+
+    private static void RejectServiceCall(Action call)
+    {
+        try
+        {
+            call();
+        }
+        catch (InvalidDataException)
+        {
+            return;
+        }
+        throw new InvalidOperationException("An out-of-scope service call passed validation.");
     }
 
     private static async Task VerifyLocalSelectionAsync(string root, string fixtures, HttpClient http, PackageEndpoint endpoint)

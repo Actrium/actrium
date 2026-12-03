@@ -63,6 +63,13 @@ package echo;
 message Message { string text = 1; }
 service Echo { rpc Ping(Message) returns (Message); }
 `);
+const capabilityManifest = Buffer.from(JSON.stringify({
+  schemaVersion: 1,
+  guestEntry: 'workload/guest.js',
+  keelApi: '1.0',
+  imports: [],
+  hostModules: { service: { rpc: ['echo.Echo.Ping'] } },
+}));
 const manifest = `format = "actr-package/2"
 [actor]
 publisher = "${publisher}"
@@ -74,6 +81,7 @@ entry = "workload/guest.js"
 [workload.keel]
 runtime = "js"
 guest-api = "keel.guest/1"
+capabilities = "workload/capabilities.json"
 [host]
 profile = "actr.host/1"
 api = "^1"
@@ -100,6 +108,12 @@ role = "contract"
 media-type = "application/protobuf"
 size = ${contract.length}
 sha256 = "${sha256(contract)}"
+[[files]]
+path = "workload/capabilities.json"
+role = "profile"
+media-type = "application/json"
+size = ${capabilityManifest.length}
+sha256 = "${sha256(capabilityManifest)}"
 `;
 
 write('manifest.toml', manifest);
@@ -107,9 +121,10 @@ write('manifest.sig', sign(null, Buffer.from(manifest), packageKey.privateKey));
 mkdirSync(join(directory, 'workload'), { recursive: true });
 mkdirSync(join(directory, 'contracts'), { recursive: true });
 write('workload/guest.js', guest);
+write('workload/capabilities.json', capabilityManifest);
 write('contracts/echo.proto', contract);
 execFileSync('tar.exe', ['-a', '--options', 'zip:compression=store', '-cf', 'echo-front.zip',
-  'manifest.toml', 'manifest.sig', 'workload/guest.js', 'contracts/echo.proto'],
+  'manifest.toml', 'manifest.sig', 'workload/guest.js', 'contracts/echo.proto', 'workload/capabilities.json'],
   { cwd: directory, stdio: 'inherit' });
 write('package-key.bin', Buffer.from(packageKey.info.public_key, 'base64'));
 write('wrong-key.bin', Buffer.from(nextPackageKey.info.public_key, 'base64'));
