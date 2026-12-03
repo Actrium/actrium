@@ -12,16 +12,32 @@ enum AppColors {
         NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     }
 
+    /// #242424 — the plate the window chrome, the overview canvas, the
+    /// workspace surfaces behind tab content and the add-tab glyph share.
+    private static var chromePlate: NSColor {
+        NSColor(srgbRed: 36 / 255, green: 36 / 255, blue: 36 / 255, alpha: 1)
+    }
+
     // Toolbar chrome plate. Light keeps the standard window background; dark
     // uses the #242424 plate the overview canvas shares, per design decision.
     static var contentBackground: NSColor {
         if usesDarkAppearance {
-            return NSColor(srgbRed: 36 / 255, green: 36 / 255, blue: 36 / 255, alpha: 1)
+            return chromePlate
         }
         return .windowBackgroundColor
     }
     static var contentBackgroundColor: Color { Color(nsColor: contentBackground) }
-    static var workspaceBackground: NSColor { .textBackgroundColor }
+
+    // Workspace surfaces: the plate behind tab content (renderer hosts, the
+    // content view, the start page). Dark shares the chrome plate so the
+    // surfaces revealed mid-transition match the window instead of flashing a
+    // darker box.
+    static var workspaceBackground: NSColor {
+        if usesDarkAppearance {
+            return chromePlate
+        }
+        return .textBackgroundColor
+    }
     static var workspaceBackgroundColor: Color { Color(nsColor: workspaceBackground) }
 
     // Overview (card view) canvas: a touch deeper than white so the white
@@ -30,7 +46,7 @@ enum AppColors {
     static var overviewPageBackground: NSColor {
         if usesDarkAppearance {
             // #242424 — matches the dark chrome plate, per design decision.
-            return NSColor(srgbRed: 36 / 255, green: 36 / 255, blue: 36 / 255, alpha: 1)
+            return chromePlate
         }
         // #F4F4F5 — light gray one step below pure white.
         return NSColor(srgbRed: 244 / 255, green: 244 / 255, blue: 245 / 255, alpha: 1)
@@ -49,9 +65,7 @@ enum AppColors {
     }
 
     // "+" glyph on the add-tab card: #242424 in both appearances, per design.
-    static var overviewAddTabIcon: NSColor {
-        NSColor(srgbRed: 36 / 255, green: 36 / 255, blue: 36 / 255, alpha: 1)
-    }
+    static var overviewAddTabIcon: NSColor { chromePlate }
     static var overviewAddTabIconColor: Color { Color(nsColor: overviewAddTabIcon) }
     static var overviewCardBackgroundColor: Color { Color(nsColor: overviewCardBackground) }
     static var separator: NSColor { .separatorColor }
@@ -119,6 +133,6 @@ enum AppColors {
     }
 
     static var nativeTabBackgroundHex: String {
-        usesDarkAppearance ? "#1e1e1e" : "#ffffff"
+        usesDarkAppearance ? "#242424" : "#ffffff"
     }
 }
