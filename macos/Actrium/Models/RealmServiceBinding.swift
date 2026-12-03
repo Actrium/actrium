@@ -48,7 +48,7 @@ extension RealmServiceFailure {
     }
 }
 
-protocol RealmServiceBindingHandle: AnyObject, Sendable {
+nonisolated protocol RealmServiceBindingHandle: AnyObject, Sendable {
     var id: UUID { get }
     func call(_ request: RealmServiceCall) async throws -> Data
     func subscribe(events: [String], generation: UInt64) async throws

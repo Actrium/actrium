@@ -664,7 +664,11 @@ struct WorkspaceMainView: View {
                 }  // end if !useNativeToolbar
             }
         // 🔑 Treatment of raw toolbar button to switch the mode request (through ModeTransitionController)
-        .onReceive(NotificationCenter.default.publisher(for: .toggleFocusOverviewRequested)) { _ in
+        // Scoped by sender view model: every window subscribes to this
+        // notification, so an unscoped post would toggle all windows at once.
+        .onReceive(NotificationCenter.default.publisher(for: .toggleFocusOverviewRequested)) { notification in
+            guard let source = notification.object as? BrowserViewModel,
+                  source === viewModel else { return }
             toggleFocusOverview()
         }
         .onChange(of: viewModel.actriumMode) { oldValue, newValue in
@@ -735,7 +739,7 @@ struct WorkspaceMainView: View {
             // Setup native titlebar toggle callback
             // 🔑 Send Notification By view Deal with it, make sure it's passed. ModeTransitionController Transition
             TitlebarManager.shared.onToggleFocusOverview = {
-                NotificationCenter.default.post(name: .toggleFocusOverviewRequested, object: nil)
+                NotificationCenter.default.post(name: .toggleFocusOverviewRequested, object: viewModel)
             }
 
             // 🔑 Tie XPCBridgeService Present. ViewModel(Concentration management)
@@ -750,10 +754,13 @@ struct WorkspaceMainView: View {
             // It's necessary to notify him. .onReceive Yes. SwiftUI Call in update cycle to ensure use of the latest available viewportSize
             // See MARK: - Mode Switching (Unified entrance)
             keyEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                // Local monitors see key events for every window; only the
+                // window that owns the event may handle the mode toggle.
+                guard event.window === hostingWindow else { return event }
                 let cmdShift: NSEvent.ModifierFlags = [.command, .shift]
                 if event.keyCode == 42 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(cmdShift) {
                     // Send a notification, use the same code path as the original toolbar button
-                    NotificationCenter.default.post(name: .toggleFocusOverviewRequested, object: nil)
+                    NotificationCenter.default.post(name: .toggleFocusOverviewRequested, object: viewModel)
                     return nil
                 }
 
@@ -831,6 +838,8 @@ struct WorkspaceMainView: View {
             // - ACTR/RN Contents: By ActriumViewService End-processing and sending DistributedNotification
             // - Web Contents: By Local magnify Event listening device processing
             magnifyEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .magnify) { [self] event in
+                // Only react to pinches performed in this window.
+                guard event.window === hostingWindow else { return event }
                 guard case .focus = viewModel.actriumMode else { return event }
 
                 switch event.phase {
@@ -868,8 +877,12 @@ struct WorkspaceMainView: View {
         // See MARK: - Mode Switching (Unified entrance)
         .onReceive(
             DistributedNotificationCenter.default().publisher(for: Notification.Name("com.actro.pinchToOverview"))
-        ) { _ in
-            guard case .focus = viewModel.actriumMode else { return }
+        ) { notification in
+            guard case .focus(let focusedTabId) = viewModel.actriumMode else { return }
+            // The renderer tags the notification with the pinched tab; only
+            // the window focusing that tab may exit to Overview.
+            guard let pinchedTabId = notification.userInfo?["tabId"] as? String,
+                  pinchedTabId == focusedTabId.uuidString else { return }
             fputs("🤏 Received pinchToOverview → exitToOverview()\n", stderr)
             exitToOverview()
         }

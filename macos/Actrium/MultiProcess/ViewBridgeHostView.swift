@@ -1616,13 +1616,28 @@ final class ViewBridgeCoordinatorManager: ObservableObject {
     // Do Not Use @Published - coordinators ♪ There's no need to trigger the change ♪ UI Update
     private var coordinators: [UUID: ViewBridgeCoordinator] = [:]
 
-    /// Global overview mode state - used when creating new coordinators
+    /// Fallback overview mode for coordinators whose tab has no registered
+    /// owner yet (renderer bootstrap can precede the first ownership sync).
+    /// Kept in sync with the most recently bound/toggled window.
     /// By actriumMode Subscription auto-update, external should not be changed directly
     /// Default false Because... BrowserViewModel.init Medium Settings actriumMode = .focus
     private(set) var currentOverviewMode: Bool = false
 
-    /// Combine subscription for actriumMode changes
-    private var actriumModeSubscription: AnyCancellable?
+    /// Per-window overview mode, keyed by the bound view model. Each window
+    /// drives only the coordinators of its own tabs, so one window's
+    /// Focus/Overview toggle cannot flip another window's guests.
+    private var ownerOverviewModes: [ObjectIdentifier: Bool] = [:]
+
+    /// Which window currently owns each tab. Maintained from each bound
+    /// view model's `tabIdsPublisher`; a tab moved to another window is
+    /// re-registered by that window's publication.
+    private var tabOwners: [UUID: ObjectIdentifier] = [:]
+
+    /// One actriumMode subscription per bound window.
+    private var modeSubscriptions: [ObjectIdentifier: AnyCancellable] = [:]
+
+    /// One tab-ownership subscription per bound window.
+    private var tabSubscriptions: [ObjectIdentifier: AnyCancellable] = [:]
 
     /// Singleton for global access
     static let shared = ViewBridgeCoordinatorManager()
@@ -1646,35 +1661,72 @@ final class ViewBridgeCoordinatorManager: ObservableObject {
     }
 
     /// ♪ Tie it to the BrowserViewModel,subscribe actriumMode Change
-    /// I think so. app Call once on startup
+    /// Called once per window; each window keeps its own subscription, so a
+    /// later window can neither steal nor globally apply another window's mode.
     func bindToViewModel(_ viewModel: any ActriumModePublisher) {
-        // Unsubscribed before (if any)
-        actriumModeSubscription?.cancel()
+        let ownerId = ObjectIdentifier(viewModel)
+        modeSubscriptions[ownerId]?.cancel()
+        tabSubscriptions[ownerId]?.cancel()
 
         // Sync the current status immediately (Focus Mode → isOverviewMode = false)
-        // Note: Must call updateOverviewMode To update existing coordinators
         let isOverview = !viewModel.actriumMode.isInFocusMode
         writeToIPCLog("📐 [ViewBridgeCoordinatorManager] bindToViewModel: isInFocusMode=\(viewModel.actriumMode.isInFocusMode), isOverview=\(isOverview)")
-        NSLog("📐 [ViewBridgeCoordinatorManager] bindToViewModel: actriumMode.isInFocusMode=%@, isOverview=%@, currentOverviewMode=%@",
-              viewModel.actriumMode.isInFocusMode ? "true" : "false",
-              isOverview ? "true" : "false",
-              currentOverviewMode ? "true" : "false")
+        ownerOverviewModes[ownerId] = isOverview
+        currentOverviewMode = isOverview
 
-        // Force update (even with the same value) to ensure that existing coordinators Updated
-        forceUpdateOverviewMode(isOverview)
+        // Track this window's tabs first so the initial mode application
+        // below already reaches them.
+        tabSubscriptions[ownerId] = viewModel.tabIdsPublisher
+            .sink { [weak self] tabIds in
+                self?.registerTabs(tabIds, for: ownerId)
+            }
+
+        // Force update (even with the same value) to ensure that this window's
+        // existing coordinators are updated
+        applyOverviewMode(isOverview, toOwner: ownerId)
 
         // Subscriptions actriumMode Change
-        actriumModeSubscription = viewModel.actriumModePublisher
+        modeSubscriptions[ownerId] = viewModel.actriumModePublisher
             .dropFirst() // Skip initial value (synced above)
             .sink { [weak self] (newMode: ActriumMode) in
                 let isOverview = !newMode.isInFocusMode
                 self?.writeToIPCLog("📐 [actriumModeSubscription] newMode=\(newMode), isOverview=\(isOverview)")
-                self?.updateOverviewMode(isOverview)
+                self?.updateOverviewMode(isOverview, forOwner: ownerId)
             }
 
         writeToIPCLog("📐 [ViewBridgeCoordinatorManager] Bound to ViewModel, isOverviewMode=\(isOverview)")
-        NSLog("📐 [ViewBridgeCoordinatorManager] Bound to ViewModel, isOverviewMode=%@",
-              isOverview ? "true" : "false")
+    }
+
+    /// Stop driving coordinators for a closed window and drop its ownership
+    /// records. Called when the window's controller is removed.
+    func unbind(from viewModel: any ActriumModePublisher) {
+        let ownerId = ObjectIdentifier(viewModel)
+        modeSubscriptions.removeValue(forKey: ownerId)?.cancel()
+        tabSubscriptions.removeValue(forKey: ownerId)?.cancel()
+        ownerOverviewModes.removeValue(forKey: ownerId)
+        for (tabId, owner) in tabOwners where owner == ownerId {
+            tabOwners.removeValue(forKey: tabId)
+        }
+    }
+
+    /// Record which tabs a window owns. Tabs it no longer lists (closed or
+    /// moved to another window) are released; tabs it gained adopt this
+    /// window's current mode.
+    private func registerTabs(_ tabIds: [UUID], for ownerId: ObjectIdentifier) {
+        let current = Set(tabIds)
+        for (tabId, tabOwner) in tabOwners where tabOwner == ownerId && !current.contains(tabId) {
+            tabOwners.removeValue(forKey: tabId)
+        }
+        guard let ownerMode = ownerOverviewModes[ownerId] else { return }
+        for tabId in tabIds {
+            let previousOwner = tabOwners[tabId]
+            tabOwners[tabId] = ownerId
+            if previousOwner != ownerId, let coordinator = coordinators[tabId],
+               coordinator.isOverviewMode != ownerMode {
+                coordinator.isOverviewMode = ownerMode
+                coordinator.resetLastSentContainerSize()
+            }
+        }
     }
 
     func coordinator(for tabId: UUID) -> ViewBridgeCoordinator {
@@ -1682,8 +1734,12 @@ final class ViewBridgeCoordinatorManager: ObservableObject {
             return existing
         }
         let newCoordinator = ViewBridgeCoordinator()
-        // Set isOverviewMode based on current global state
-        newCoordinator.isOverviewMode = currentOverviewMode
+        // Default to the owning window's mode when known.
+        if let owner = tabOwners[tabId], let ownerMode = ownerOverviewModes[owner] {
+            newCoordinator.isOverviewMode = ownerMode
+        } else {
+            newCoordinator.isOverviewMode = currentOverviewMode
+        }
         coordinators[tabId] = newCoordinator
         return newCoordinator
     }
@@ -1697,41 +1753,33 @@ final class ViewBridgeCoordinatorManager: ObservableObject {
 
     func removeCoordinator(for tabId: UUID) {
         coordinators.removeValue(forKey: tabId)?.cleanup(releaseRenderer: false)
+        tabOwners.removeValue(forKey: tabId)
         RendererProcessPool.shared.releaseRenderer(for: tabId)
     }
 
-    /// Internal approach: update all coordinators It's... isOverviewMode and notify services
+    /// Internal approach: update one window's coordinators isOverviewMode and notify services
     /// By actriumMode Subscriptions to AutoCall, not directly from the outside
-    private func updateOverviewMode(_ isOverview: Bool) {
+    private func updateOverviewMode(_ isOverview: Bool, forOwner ownerId: ObjectIdentifier) {
         // Avoidance of updates
-        guard currentOverviewMode != isOverview else { return }
-        applyOverviewMode(isOverview)
-    }
-
-    /// Force Update All coordinators It's... isOverviewMode(no current value checked)
-    /// To ensure that there is an existing presence at the time of initial binding coordinators Updated
-    private func forceUpdateOverviewMode(_ isOverview: Bool) {
-        applyOverviewMode(isOverview)
+        guard ownerOverviewModes[ownerId] != isOverview else { return }
+        ownerOverviewModes[ownerId] = isOverview
+        currentOverviewMode = isOverview
+        applyOverviewMode(isOverview, toOwner: ownerId)
     }
 
     /// Actual implementation isOverviewMode Updated Core Logic
+    /// 🔑 Scoped to the tabs owned by the window that changed mode: another
+    ///    window's guests keep their own mode (a guest told it is in overview
+    ///    cancels e.g. active speech recognition).
     /// 🔑 Note: This method is only updated isOverviewMode Marks and Resets lastSentContainerSize
     ///    Not sent here containerSizeChanged Notification, because at this time coordinator.currentViewportSize
     ///    It's still old. Focus Mode size. The correct size will be notified SwiftUI Passes while re-rendering
     ///    onChange(of: currentSize) → updateViewportSize → sendContainerSizeNotification Send
-    private func applyOverviewMode(_ isOverview: Bool) {
-        // Update global state for newly created coordinators
-        currentOverviewMode = isOverview
+    private func applyOverviewMode(_ isOverview: Bool, toOwner ownerId: ObjectIdentifier) {
         // Write to IPC log file for debugging
         writeToIPCLog("📐 [applyOverviewMode] isOverview=\(isOverview) coordinatorCount=\(coordinators.count)")
-        NSLog("📐 [applyOverviewMode] isOverview=%@ coordinatorCount=%d", isOverview ? "true" : "false", coordinators.count)
 
-        for (tabId, coordinator) in coordinators {
-            writeToIPCLog("📐 [applyOverviewMode] tab=\(tabId.uuidString.prefix(8)) hasConnection=\(coordinator.hasConnection) serviceId=\(coordinator.allocatedServiceId ?? "nil")")
-            NSLog("📐 [applyOverviewMode] tab=%@ hasConnection=%@ serviceId=%@",
-                  String(tabId.uuidString.prefix(8)),
-                  coordinator.hasConnection ? "true" : "false",
-                  coordinator.allocatedServiceId ?? "nil")
+        for (tabId, coordinator) in coordinators where tabOwners[tabId] == ownerId {
             coordinator.isOverviewMode = isOverview
             // Reset lastSentContainerSize to force re-send notification when SwiftUI updates the view
             // with the correct cardSize. This ensures the next updateViewportSize() call sends the notification.
@@ -2629,7 +2677,9 @@ struct UnifiedReactNativeLayer: View {
         var config = currentRendererConfig
         config[RuntimeBridgeContract.containerWidth] = coordinator.currentViewportSize.width
         config[RuntimeBridgeContract.containerHeight] = coordinator.currentViewportSize.height
-        config["isOverviewMode"] = ViewBridgeCoordinatorManager.shared.currentOverviewMode
+        // Per-tab mode: this coordinator belongs to one window; the global
+        // fallback could carry another window's overview state.
+        config["isOverviewMode"] = coordinator.isOverviewMode
         return config
     }
 
