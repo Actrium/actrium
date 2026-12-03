@@ -32,6 +32,8 @@ pub enum GuestLocalStorageError {
     MigrationConflict(String),
     #[error("Local storage changed before the replacement could be saved.")]
     Conflict,
+    #[error("The local storage request expired before the write started.")]
+    ExpiredBeforeStart,
 }
 
 impl From<rusqlite::Error> for GuestLocalStorageError {
@@ -51,6 +53,70 @@ pub struct GuestLocalStorage {
 pub struct GuestLocalStorageItem {
     pub key: String,
     pub value: String,
+}
+
+pub trait GuestLocalStorageDeadline: Send + Sync {
+    fn expired(&self) -> bool;
+}
+
+pub enum GuestLocalStorageMutation {
+    Set {
+        key: String,
+        value: String,
+    },
+    Remove {
+        key: String,
+    },
+    Replace {
+        key: String,
+        expected: Option<String>,
+        remove: Vec<String>,
+        set: Vec<GuestLocalStorageItem>,
+    },
+}
+
+impl GuestLocalStorageMutation {
+    pub(crate) fn validate(&self) -> Result<(), GuestLocalStorageError> {
+        match self {
+            Self::Set { key, value } => {
+                validate_key(key)?;
+                validate_value(value)
+            }
+            Self::Remove { key } => validate_key(key),
+            Self::Replace {
+                key,
+                expected,
+                remove,
+                set,
+            } => {
+                validate_key(key)?;
+                for key in remove.iter().chain(set.iter().map(|item| &item.key)) {
+                    validate_key(key)?;
+                }
+                for value in expected.iter().chain(set.iter().map(|item| &item.value)) {
+                    validate_value(value)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn apply(
+        self,
+        connection: &Connection,
+        origin: &str,
+    ) -> Result<(), GuestLocalStorageError> {
+        match self {
+            Self::Set { key, value } => upsert_item(connection, origin, &key, &value),
+            Self::Remove { key } => delete_item(connection, origin, &key),
+            Self::Replace {
+                key,
+                expected,
+                remove,
+                set,
+            } => replace_values(connection, origin, &key, expected, remove, set),
+        }
+    }
 }
 
 impl GuestLocalStorage {
@@ -93,43 +159,11 @@ impl GuestLocalStorage {
         key: String,
         value: String,
     ) -> Result<(), GuestLocalStorageError> {
-        validate_key(&key)?;
-        if value.len() > MAX_VALUE_BYTES {
-            return Err(GuestLocalStorageError::InvalidValue);
-        }
-        let size = key.len() + value.len();
-        // The quota check and the write share one statement, including across connections.
-        let changed = self.with_connection(|connection| {
-            Ok(connection.execute(
-                "INSERT INTO guest_local_storage (origin, key, value, size)
-                 SELECT ?1, ?2, ?3, ?4
-                 FROM (
-                     SELECT COALESCE(SUM(size), 0) AS total,
-                            COALESCE(MAX(CASE WHEN key = ?2 THEN size END), 0) AS previous,
-                            COUNT(*) AS entries,
-                            COALESCE(MAX(key = ?2), 0) AS replacing
-                     FROM guest_local_storage WHERE origin = ?1
-                 )
-                 WHERE total - previous + ?4 <= ?5 AND (entries < ?6 OR replacing)
-                 ON CONFLICT (origin, key) DO UPDATE SET value = excluded.value, size = excluded.size",
-                params![origin, key, value, size, MAX_ORIGIN_BYTES, MAX_ORIGIN_ENTRIES],
-            )?)
-        })?;
-        if changed == 0 {
-            return Err(GuestLocalStorageError::QuotaExceeded);
-        }
-        Ok(())
+        self.mutate(&origin, GuestLocalStorageMutation::Set { key, value })
     }
 
     pub fn remove_item(&self, origin: String, key: String) -> Result<(), GuestLocalStorageError> {
-        validate_key(&key)?;
-        self.with_connection(|connection| {
-            connection.execute(
-                "DELETE FROM guest_local_storage WHERE origin = ?1 AND key = ?2",
-                params![origin, key],
-            )?;
-            Ok(())
-        })
+        self.mutate(&origin, GuestLocalStorageMutation::Remove { key })
     }
 
     pub fn replace_items(
@@ -140,43 +174,33 @@ impl GuestLocalStorage {
         remove: Vec<String>,
         set: Vec<GuestLocalStorageItem>,
     ) -> Result<(), GuestLocalStorageError> {
-        validate_key(&key)?;
-        for key in remove.iter().chain(set.iter().map(|item| &item.key)) {
-            validate_key(key)?;
-        }
-        if expected
-            .iter()
-            .chain(set.iter().map(|item| &item.value))
-            .any(|value| value.len() > MAX_VALUE_BYTES)
-        {
-            return Err(GuestLocalStorageError::InvalidValue);
-        }
+        self.mutate(
+            &origin,
+            GuestLocalStorageMutation::Replace {
+                key,
+                expected,
+                remove,
+                set,
+            },
+        )
+    }
+
+    fn mutate(
+        &self,
+        origin: &str,
+        mutation: GuestLocalStorageMutation,
+    ) -> Result<(), GuestLocalStorageError> {
+        mutation.validate()?;
         self.with_connection(|connection| {
-            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let current: Option<String> = transaction.query_row(
-                "SELECT value FROM guest_local_storage WHERE origin = ?1 AND key = ?2",
-                params![origin, key],
-                |row| row.get(0),
-            ).optional()?;
-            if current != expected {
-                return Err(GuestLocalStorageError::Conflict);
+            if matches!(&mutation, GuestLocalStorageMutation::Replace { .. }) {
+                let transaction =
+                    connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                mutation.apply(&transaction, origin)?;
+                transaction.commit()?;
+            } else {
+                mutation.apply(connection, origin)?;
             }
-            for key in remove {
-                transaction.execute(
-                    "DELETE FROM guest_local_storage WHERE origin = ?1 AND key = ?2",
-                    params![origin, key],
-                )?;
-            }
-            for GuestLocalStorageItem { key, value } in set {
-                let size = key.len() + value.len();
-                transaction.execute(
-                    "INSERT INTO guest_local_storage (origin, key, value, size) VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT (origin, key) DO UPDATE SET value = excluded.value, size = excluded.size",
-                    params![origin, key, value, size],
-                )?;
-            }
-            enforce_quota(&transaction, &origin)?;
-            Ok(transaction.commit()?)
+            Ok(())
         })
     }
 
@@ -249,6 +273,92 @@ impl GuestLocalStorage {
     }
 }
 
+fn upsert_item(
+    connection: &Connection,
+    origin: &str,
+    key: &str,
+    value: &str,
+) -> Result<(), GuestLocalStorageError> {
+    let size = key.len() + value.len();
+    // The quota check and the write share one statement, including across connections.
+    let changed = connection.execute(
+        "INSERT INTO guest_local_storage (origin, key, value, size)
+         SELECT ?1, ?2, ?3, ?4
+         FROM (
+             SELECT COALESCE(SUM(size), 0) AS total,
+                    COALESCE(MAX(CASE WHEN key = ?2 THEN size END), 0) AS previous,
+                    COUNT(*) AS entries,
+                    COALESCE(MAX(key = ?2), 0) AS replacing
+             FROM guest_local_storage WHERE origin = ?1
+         )
+         WHERE total - previous + ?4 <= ?5 AND (entries < ?6 OR replacing)
+         ON CONFLICT (origin, key) DO UPDATE SET value = excluded.value, size = excluded.size",
+        params![
+            origin,
+            key,
+            value,
+            size,
+            MAX_ORIGIN_BYTES,
+            MAX_ORIGIN_ENTRIES
+        ],
+    )?;
+    if changed == 0 {
+        return Err(GuestLocalStorageError::QuotaExceeded);
+    }
+    Ok(())
+}
+
+fn delete_item(
+    connection: &Connection,
+    origin: &str,
+    key: &str,
+) -> Result<(), GuestLocalStorageError> {
+    connection.execute(
+        "DELETE FROM guest_local_storage WHERE origin = ?1 AND key = ?2",
+        params![origin, key],
+    )?;
+    Ok(())
+}
+
+fn replace_values(
+    connection: &Connection,
+    origin: &str,
+    key: &str,
+    expected: Option<String>,
+    remove: Vec<String>,
+    set: Vec<GuestLocalStorageItem>,
+) -> Result<(), GuestLocalStorageError> {
+    let current: Option<String> = connection
+        .query_row(
+            "SELECT value FROM guest_local_storage WHERE origin = ?1 AND key = ?2",
+            params![origin, key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if current != expected {
+        return Err(GuestLocalStorageError::Conflict);
+    }
+    for key in remove {
+        delete_item(connection, origin, &key)?;
+    }
+    for GuestLocalStorageItem { key, value } in set {
+        let size = key.len() + value.len();
+        connection.execute(
+            "INSERT INTO guest_local_storage (origin, key, value, size) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (origin, key) DO UPDATE SET value = excluded.value, size = excluded.size",
+            params![origin, key, value, size],
+        )?;
+    }
+    enforce_quota(connection, origin)
+}
+
+fn validate_value(value: &str) -> Result<(), GuestLocalStorageError> {
+    if value.len() > MAX_VALUE_BYTES {
+        return Err(GuestLocalStorageError::InvalidValue);
+    }
+    Ok(())
+}
+
 fn enforce_quota(connection: &Connection, origin: &str) -> Result<(), GuestLocalStorageError> {
     let (bytes, entries): (usize, usize) = connection.query_row(
         "SELECT COALESCE(SUM(size), 0), COUNT(*) FROM guest_local_storage WHERE origin = ?1",
@@ -274,14 +384,25 @@ fn database_failure(error: rusqlite::Error) -> GuestLocalStorageError {
 
 #[cfg(test)]
 mod split_tests {
+    use std::cell::RefCell;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::thread;
 
-    use base64::Engine;
+    use actr_protocol::KeyStatus::Active;
+    use ed25519_dalek::SigningKey;
+    use serde_json::json;
+
+    use crate::publisher_test_support::{accepted, key, origin, profile};
 
     use super::*;
 
-    static GUEST_BUSY: Mutex<Option<(Sender<()>, Receiver<()>)>> = Mutex::new(None);
+    type GuestLockSignals = (Sender<()>, Receiver<()>);
+
+    thread_local! {
+        static GUEST_BUSY: RefCell<Option<GuestLockSignals>> = const { RefCell::new(None) };
+    }
 
     #[test]
     fn waiting_for_a_guest_transaction_does_not_lock_publisher_writes() {
@@ -291,39 +412,196 @@ mod split_tests {
         let publisher = Arc::new(GuestLocalStorage::new(publisher_path.display().to_string()));
         publisher.get_item("unused".into(), "key".into()).unwrap();
         let guest = GuestLocalStorage::new_split(guest_path.display().to_string(), publisher);
+        let publisher_writer = Connection::open(publisher_path).unwrap();
+        publisher_writer.busy_timeout(Duration::ZERO).unwrap();
+
+        let request = || {
+            guest.resolve_signed_origin(
+                origin(&key(3), "counter"),
+                Some("stored-identity".into()),
+                None,
+            )
+        };
+        let result = while_guest_write_waits(&guest, &guest_path, request, || {
+            publisher_writer
+                .execute_batch("BEGIN IMMEDIATE; ROLLBACK")
+                .expect("Publisher write was blocked by the Guest lock");
+        });
+        assert!(matches!(
+            result,
+            Err(GuestLocalStorageError::InvalidPublisher(_))
+        ));
+    }
+
+    #[test]
+    fn publisher_revocation_denies_mutations_waiting_for_the_guest_write_lock() {
+        for mutation in [
+            GuestLocalStorageMutation::Set {
+                key: "theme".into(),
+                value: "revoked-write".into(),
+            },
+            GuestLocalStorageMutation::Remove {
+                key: "theme".into(),
+            },
+            GuestLocalStorageMutation::Replace {
+                key: "theme".into(),
+                expected: Some("before".into()),
+                remove: vec![],
+                set: vec![GuestLocalStorageItem {
+                    key: "theme".into(),
+                    value: "revoked-write".into(),
+                }],
+            },
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let guest = SignedGuest::new(directory.path());
+            let result = guest.write_after_guest_wait(mutation, Deadline::default(), || {
+                let replacement = signed_profile(2, &key(1), &key(3));
+                assert_eq!(accepted(&guest.publisher, replacement), guest.identity);
+            });
+            let saved = guest.saved_value();
+            assert!(
+                matches!(result, Err(GuestLocalStorageError::InvalidPublisher(_))),
+                "expected revoked access, got {result:?}; stored value: {saved:?}",
+            );
+            assert_eq!(saved.as_deref(), Some("before"));
+        }
+    }
+
+    #[test]
+    fn a_signed_write_expiring_while_waiting_for_the_guest_lock_preserves_data() {
+        let directory = tempfile::tempdir().unwrap();
+        let guest = SignedGuest::new(directory.path());
+        let deadline = Deadline::default();
+        let result = guest.write_after_guest_wait(
+            GuestLocalStorageMutation::Remove {
+                key: "theme".into(),
+            },
+            deadline.clone(),
+            || deadline.0.store(true, Ordering::Relaxed),
+        );
+        assert!(matches!(
+            result,
+            Err(GuestLocalStorageError::ExpiredBeforeStart)
+        ));
+        assert_eq!(guest.saved_value().as_deref(), Some("before"));
+    }
+
+    #[derive(Clone, Default)]
+    struct Deadline(Arc<AtomicBool>);
+
+    impl GuestLocalStorageDeadline for Deadline {
+        fn expired(&self) -> bool {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    struct SignedGuest {
+        store: GuestLocalStorage,
+        path: PathBuf,
+        publisher: GuestLocalStorage,
+        identity: String,
+        principal: String,
+        bound: String,
+    }
+
+    impl SignedGuest {
+        fn new(directory: &Path) -> Self {
+            let publisher_path = directory
+                .join("guest-local-storage.sqlite")
+                .display()
+                .to_string();
+            let trust = Arc::new(GuestLocalStorage::new(publisher_path.clone()));
+            let publisher = GuestLocalStorage::new(publisher_path);
+            let identity = accepted(&trust, signed_profile(1, &key(1), &key(2)));
+            let path = directory.join("guest-storage.sqlite");
+            let store = GuestLocalStorage::new_split(path.display().to_string(), trust);
+            let principal = origin(&key(2), "counter");
+            let bound = store
+                .resolve_signed_origin(principal.clone(), Some(identity.clone()), None)
+                .unwrap();
+            store
+                .set_item(bound.clone(), "theme".into(), "before".into())
+                .unwrap();
+            Self {
+                store,
+                path,
+                publisher,
+                identity,
+                principal,
+                bound,
+            }
+        }
+
+        fn write_after_guest_wait(
+            &self,
+            mutation: GuestLocalStorageMutation,
+            deadline: Deadline,
+            while_waiting: impl FnOnce(),
+        ) -> Result<(), GuestLocalStorageError> {
+            while_guest_write_waits(
+                &self.store,
+                &self.path,
+                || {
+                    self.store.write_authorized(
+                        self.bound.clone(),
+                        self.principal.clone(),
+                        self.identity.clone(),
+                        mutation,
+                        Box::new(deadline),
+                    )
+                },
+                while_waiting,
+            )
+        }
+
+        fn saved_value(&self) -> Option<String> {
+            self.store
+                .get_item(self.bound.clone(), "theme".into())
+                .unwrap()
+        }
+    }
+
+    fn signed_profile(sequence: u64, root: &SigningKey, signer: &SigningKey) -> String {
+        profile(
+            sequence,
+            ("root", root),
+            &[("root", root, Active)],
+            &[(signer, Active)],
+            json!([]),
+        )
+    }
+
+    fn while_guest_write_waits<T: Send>(
+        guest: &GuestLocalStorage,
+        path: &Path,
+        request: impl FnOnce() -> T + Send,
+        while_waiting: impl FnOnce(),
+    ) -> T {
         guest
             .with_connection(|connection| Ok(connection.busy_handler(Some(wait_while_guest_busy))?))
             .unwrap();
-
-        let blocked_guest = Connection::open(guest_path).unwrap();
-        blocked_guest.execute_batch("BEGIN IMMEDIATE").unwrap();
-        let publisher_writer = Connection::open(publisher_path).unwrap();
-        publisher_writer.busy_timeout(Duration::ZERO).unwrap();
+        let blocker = Connection::open(path).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
         let (waiting, wait_for_guest) = channel();
         let (resume_guest, resume) = channel();
-        *GUEST_BUSY.lock().unwrap() = Some((waiting, resume));
-
-        let key = base64::engine::general_purpose::STANDARD.encode([3; 32]);
         thread::scope(|scope| {
-            let guest_request = scope.spawn(move || {
-                guest.resolve_signed_origin(
-                    format!("signed:{key}:publisher.example/counter"),
-                    Some("stored-identity".into()),
-                    None,
-                )
+            let pending = scope.spawn(move || {
+                GUEST_BUSY.set(Some((waiting, resume)));
+                request()
             });
             wait_for_guest.recv_timeout(Duration::from_secs(5)).unwrap();
-            let publisher_result = publisher_writer.execute_batch("BEGIN IMMEDIATE; ROLLBACK");
+            while_waiting();
+            blocker.execute_batch("ROLLBACK").unwrap();
             resume_guest.send(()).unwrap();
-            assert!(guest_request.join().unwrap().is_err());
-            publisher_result.expect("Publisher write was blocked by the Guest lock");
-        });
+            pending.join().unwrap()
+        })
     }
 
     fn wait_while_guest_busy(_: i32) -> bool {
-        let (waiting, resume) = GUEST_BUSY.lock().unwrap().take().unwrap();
-        waiting.send(()).unwrap();
-        resume.recv_timeout(Duration::from_secs(5)).unwrap();
-        false
+        let Some((waiting, resume)) = GUEST_BUSY.take() else {
+            return false;
+        };
+        waiting.send(()).is_ok() && resume.recv_timeout(Duration::from_secs(5)).is_ok()
     }
 }

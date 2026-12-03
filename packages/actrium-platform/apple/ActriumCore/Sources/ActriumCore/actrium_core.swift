@@ -395,7 +395,13 @@ fileprivate final class UniffiHandleMap<T>: @unchecked Sendable {
 
 
 // Public interface members begin here.
-
+// Magic number for the Rust proxy to call using the same mechanism as every other method,
+// to free the callback once it's dropped by Rust.
+private let IDX_CALLBACK_FREE: Int32 = 0
+// Callback return codes
+private let UNIFFI_CALLBACK_SUCCESS: Int32 = 0
+private let UNIFFI_CALLBACK_ERROR: Int32 = 1
+private let UNIFFI_CALLBACK_UNEXPECTED_ERROR: Int32 = 2
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
@@ -590,6 +596,8 @@ public protocol GuestLocalStorageProtocol: AnyObject, Sendable {
 
     func storageMigrationToken(origin: String, publisherIdentity: String) throws  -> String?
 
+    func writeAuthorized(origin: String, principal: String, publisherIdentity: String, mutation: GuestLocalStorageMutation, deadline: GuestLocalStorageDeadline) throws
+
 }
 /**
  * A profile database. Callers supply an origin from the authorized Host document.
@@ -762,6 +770,17 @@ open func storageMigrationToken(origin: String, publisherIdentity: String)throws
         FfiConverterString.lower(publisherIdentity),$0
     )
 })
+}
+
+open func writeAuthorized(origin: String, principal: String, publisherIdentity: String, mutation: GuestLocalStorageMutation, deadline: GuestLocalStorageDeadline)throws   {try rustCallWithError(FfiConverterTypeGuestLocalStorageError_lift) {
+    uniffi_actrium_core_fn_method_guestlocalstorage_write_authorized(self.uniffiClonePointer(),
+        FfiConverterString.lower(origin),
+        FfiConverterString.lower(principal),
+        FfiConverterString.lower(publisherIdentity),
+        FfiConverterTypeGuestLocalStorageMutation_lower(mutation),
+        FfiConverterCallbackInterfaceGuestLocalStorageDeadline_lower(deadline),$0
+    )
+}
 }
 
 
@@ -8227,6 +8246,8 @@ public enum GuestLocalStorageError: Swift.Error {
 
     case Conflict(message: String)
 
+    case ExpiredBeforeStart(message: String)
+
 }
 
 
@@ -8279,6 +8300,10 @@ public struct FfiConverterTypeGuestLocalStorageError: FfiConverterRustBuffer {
             message: try FfiConverterString.read(from: &buf)
         )
 
+        case 10: return .ExpiredBeforeStart(
+            message: try FfiConverterString.read(from: &buf)
+        )
+
 
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -8308,6 +8333,8 @@ public struct FfiConverterTypeGuestLocalStorageError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(8))
         case .Conflict(_ /* message is ignored*/):
             writeInt(&buf, Int32(9))
+        case .ExpiredBeforeStart(_ /* message is ignored*/):
+            writeInt(&buf, Int32(10))
 
 
         }
@@ -8343,6 +8370,210 @@ extension GuestLocalStorageError: Foundation.LocalizedError {
 
 
 
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum GuestLocalStorageMutation {
+
+    case set(key: String, value: String
+    )
+    case remove(key: String
+    )
+    case replace(key: String, expected: String?, remove: [String], set: [GuestLocalStorageItem]
+    )
+}
+
+
+#if compiler(>=6)
+extension GuestLocalStorageMutation: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGuestLocalStorageMutation: FfiConverterRustBuffer {
+    typealias SwiftType = GuestLocalStorageMutation
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GuestLocalStorageMutation {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .set(key: try FfiConverterString.read(from: &buf), value: try FfiConverterString.read(from: &buf)
+        )
+
+        case 2: return .remove(key: try FfiConverterString.read(from: &buf)
+        )
+
+        case 3: return .replace(key: try FfiConverterString.read(from: &buf), expected: try FfiConverterOptionString.read(from: &buf), remove: try FfiConverterSequenceString.read(from: &buf), set: try FfiConverterSequenceTypeGuestLocalStorageItem.read(from: &buf)
+        )
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: GuestLocalStorageMutation, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case let .set(key,value):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(key, into: &buf)
+            FfiConverterString.write(value, into: &buf)
+
+
+        case let .remove(key):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(key, into: &buf)
+
+
+        case let .replace(key,expected,remove,set):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(key, into: &buf)
+            FfiConverterOptionString.write(expected, into: &buf)
+            FfiConverterSequenceString.write(remove, into: &buf)
+            FfiConverterSequenceTypeGuestLocalStorageItem.write(set, into: &buf)
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGuestLocalStorageMutation_lift(_ buf: RustBuffer) throws -> GuestLocalStorageMutation {
+    return try FfiConverterTypeGuestLocalStorageMutation.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGuestLocalStorageMutation_lower(_ value: GuestLocalStorageMutation) -> RustBuffer {
+    return FfiConverterTypeGuestLocalStorageMutation.lower(value)
+}
+
+
+extension GuestLocalStorageMutation: Equatable, Hashable {}
+
+
+
+
+
+
+
+
+
+public protocol GuestLocalStorageDeadline: AnyObject, Sendable {
+
+    func expired()  -> Bool
+
+}
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceGuestLocalStorageDeadline {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // This creates 1-element array, since this seems to be the only way to construct a const
+    // pointer that we can pass to the Rust code.
+    static let vtable: [UniffiVTableCallbackInterfaceGuestLocalStorageDeadline] = [UniffiVTableCallbackInterfaceGuestLocalStorageDeadline(
+        expired: { (
+            uniffiHandle: UInt64,
+            uniffiOutReturn: UnsafeMutablePointer<Int8>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> Bool in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceGuestLocalStorageDeadline.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.expired(
+                )
+            }
+
+
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterBool.lower($0) }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            let result = try? FfiConverterCallbackInterfaceGuestLocalStorageDeadline.handleMap.remove(handle: uniffiHandle)
+            if result == nil {
+                print("Uniffi callback interface GuestLocalStorageDeadline: handle missing in uniffiFree")
+            }
+        }
+    )]
+}
+
+private func uniffiCallbackInitGuestLocalStorageDeadline() {
+    uniffi_actrium_core_fn_init_callback_vtable_guestlocalstoragedeadline(UniffiCallbackInterfaceGuestLocalStorageDeadline.vtable)
+}
+
+// FfiConverter protocol for callback interfaces
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterCallbackInterfaceGuestLocalStorageDeadline {
+    fileprivate static let handleMap = UniffiHandleMap<GuestLocalStorageDeadline>()
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+extension FfiConverterCallbackInterfaceGuestLocalStorageDeadline : FfiConverter {
+    typealias SwiftType = GuestLocalStorageDeadline
+    typealias FfiType = UInt64
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lift(_ handle: UInt64) throws -> SwiftType {
+        try handleMap.get(handle: handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lower(_ v: SwiftType) -> UInt64 {
+        return handleMap.insert(obj: v)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(v))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceGuestLocalStorageDeadline_lift(_ handle: UInt64) throws -> GuestLocalStorageDeadline {
+    return try FfiConverterCallbackInterfaceGuestLocalStorageDeadline.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceGuestLocalStorageDeadline_lower(_ v: GuestLocalStorageDeadline) -> UInt64 {
+    return FfiConverterCallbackInterfaceGuestLocalStorageDeadline.lower(v)
+}
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
@@ -12539,13 +12770,20 @@ private let initializationResult: InitializationResult = {
     if (uniffi_actrium_core_checksum_method_guestlocalstorage_storage_migration_token() != 44068) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_actrium_core_checksum_method_guestlocalstorage_write_authorized() != 37044) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_actrium_core_checksum_constructor_guestlocalstorage_new() != 18051) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_actrium_core_checksum_constructor_guestlocalstorage_new_split() != 32500) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_actrium_core_checksum_method_guestlocalstoragedeadline_expired() != 2971) {
+        return InitializationResult.apiChecksumMismatch
+    }
 
+    uniffiCallbackInitGuestLocalStorageDeadline()
     return InitializationResult.ok
 }()
 

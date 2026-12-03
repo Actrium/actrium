@@ -14,8 +14,9 @@ use crate::guest_local_storage::{
     MAX_KEY_BYTES, MAX_ORIGIN_BYTES, MAX_ORIGIN_ENTRIES, MAX_VALUE_BYTES,
 };
 use crate::{
-    GuestLocalStorage, GuestLocalStorageError as Error, PublisherPackageKeyInfo,
-    PublisherProfileAcceptance, PublisherProfileInfo,
+    GuestLocalStorage, GuestLocalStorageDeadline, GuestLocalStorageError as Error,
+    GuestLocalStorageMutation, PublisherPackageKeyInfo, PublisherProfileAcceptance,
+    PublisherProfileInfo,
 };
 
 pub(crate) fn initialize_trust(connection: &Connection) -> rusqlite::Result<()> {
@@ -200,6 +201,36 @@ impl GuestLocalStorage {
         })
     }
 
+    /// Recheck the Host binding after obtaining the Guest write lock.
+    pub fn write_authorized(
+        &self,
+        origin: String,
+        principal: String,
+        publisher_identity: String,
+        mutation: GuestLocalStorageMutation,
+        deadline: Box<dyn GuestLocalStorageDeadline>,
+    ) -> Result<(), Error> {
+        mutation.validate()?;
+        let signed = SignedOrigin::parse(&principal)?
+            .ok_or_else(|| invalid("Publisher context requires a canonical signed origin"))?;
+
+        self.with_storage_transaction(
+            TransactionBehavior::Immediate,
+            |trust| {
+                check_write_deadline(deadline.as_ref())?;
+                let saved = validated_publisher(trust, &signed, &publisher_identity)?;
+                if signed.publisher_origin(&saved.identity) != origin {
+                    return Err(invalid("The storage identity changed."));
+                }
+                Ok(())
+            },
+            |storage, ()| {
+                check_write_deadline(deadline.as_ref())?;
+                mutation.apply(storage, &origin)
+            },
+        )
+    }
+
     /// Publisher context comes only from an authenticated Host selection, never a Guest.
     pub fn resolve_signed_origin(
         &self,
@@ -263,6 +294,13 @@ impl GuestLocalStorage {
             },
         )
     }
+}
+
+fn check_write_deadline(deadline: &dyn GuestLocalStorageDeadline) -> Result<(), Error> {
+    if deadline.expired() {
+        return Err(Error::ExpiredBeforeStart);
+    }
+    Ok(())
 }
 
 fn parse_profile(body: &str, domain: &str) -> Result<PublisherProfile, Error> {

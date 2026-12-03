@@ -1680,11 +1680,23 @@ enum GuestLocalStorageError {
     "MigrationRequired",
     "MigrationConflict",
     "Conflict",
+    "ExpiredBeforeStart",
 };
 
 dictionary GuestLocalStorageItem {
     string key;
     string value;
+};
+
+[Enum]
+interface GuestLocalStorageMutation {
+    Set(string key, string value);
+    Remove(string key);
+    Replace(string key, string? expected, sequence<string> remove, sequence<GuestLocalStorageItem> set);
+};
+
+callback interface GuestLocalStorageDeadline {
+    boolean expired();
 };
 
 /// A profile database. Callers supply an origin from the authorized Host document.
@@ -1714,6 +1726,8 @@ interface GuestLocalStorage {
     void remove_item(string origin, string key);
     [Throws=GuestLocalStorageError]
     void replace_items(string origin, string key, string? expected, sequence<string> remove, sequence<GuestLocalStorageItem> set);
+    [Throws=GuestLocalStorageError]
+    void write_authorized(string origin, string principal, string publisher_identity, GuestLocalStorageMutation mutation, GuestLocalStorageDeadline deadline);
 };
 
 [Error]

@@ -654,6 +654,29 @@ internal open class UniffiForeignFutureStructVoid(
 internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
     fun callback(`callbackData`: Long,`result`: UniffiForeignFutureStructVoid.UniffiByValue,)
 }
+internal interface UniffiCallbackInterfaceGuestLocalStorageDeadlineMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
+}
+@Structure.FieldOrder("expired", "uniffiFree")
+internal open class UniffiVTableCallbackInterfaceGuestLocalStorageDeadline(
+    @JvmField internal var `expired`: UniffiCallbackInterfaceGuestLocalStorageDeadlineMethod0? = null,
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+) : Structure() {
+    class UniffiByValue(
+        `expired`: UniffiCallbackInterfaceGuestLocalStorageDeadlineMethod0? = null,
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    ): UniffiVTableCallbackInterfaceGuestLocalStorageDeadline(`expired`,`uniffiFree`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceGuestLocalStorageDeadline) {
+        `expired` = other.`expired`
+        `uniffiFree` = other.`uniffiFree`
+    }
+
+}
+
+
+
+
 
 
 
@@ -1861,9 +1884,13 @@ fun uniffi_actrium_core_checksum_method_guestlocalstorage_set_item(
 ): Short
 fun uniffi_actrium_core_checksum_method_guestlocalstorage_storage_migration_token(
 ): Short
+fun uniffi_actrium_core_checksum_method_guestlocalstorage_write_authorized(
+): Short
 fun uniffi_actrium_core_checksum_constructor_guestlocalstorage_new(
 ): Short
 fun uniffi_actrium_core_checksum_constructor_guestlocalstorage_new_split(
+): Short
+fun uniffi_actrium_core_checksum_method_guestlocalstoragedeadline_expired(
 ): Short
 fun ffi_actrium_core_uniffi_contract_version(
 ): Int
@@ -1903,6 +1930,7 @@ internal interface UniffiLib : Library {
             val lib = loadIndirect<UniffiLib>(componentName)
             // No need to check the contract version and checksums, since
             // we already did that with `IntegrityCheckingUniffiLib` above.
+            uniffiCallbackInterfaceGuestLocalStorageDeadline.register(lib)
             // Loading of library with integrity check done.
             lib
         }
@@ -1944,6 +1972,10 @@ fun uniffi_actrium_core_fn_method_guestlocalstorage_set_item(`ptr`: Pointer,`ori
 ): Unit
 fun uniffi_actrium_core_fn_method_guestlocalstorage_storage_migration_token(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`publisherIdentity`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
+fun uniffi_actrium_core_fn_method_guestlocalstorage_write_authorized(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`principal`: RustBuffer.ByValue,`publisherIdentity`: RustBuffer.ByValue,`mutation`: RustBuffer.ByValue,`deadline`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+fun uniffi_actrium_core_fn_init_callback_vtable_guestlocalstoragedeadline(`vtable`: UniffiVTableCallbackInterfaceGuestLocalStorageDeadline,
+): Unit
 fun uniffi_actrium_core_fn_func_accept_authority_descriptor(`body`: RustBuffer.ByValue,`domain`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_func_accept_publisher_profile(`body`: RustBuffer.ByValue,`domain`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
@@ -3458,10 +3490,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actrium_core_checksum_method_guestlocalstorage_storage_migration_token() != 44068.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_actrium_core_checksum_method_guestlocalstorage_write_authorized() != 37044.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_actrium_core_checksum_constructor_guestlocalstorage_new() != 18051.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actrium_core_checksum_constructor_guestlocalstorage_new_split() != 32500.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_actrium_core_checksum_method_guestlocalstoragedeadline_expired() != 2971.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -3541,7 +3579,38 @@ inline fun <T : Disposable?, R> T.use(block: (T) -> R) =
  *
  * @suppress
  * */
-object NoPointer
+object NoPointer// Magic number for the Rust proxy to call using the same mechanism as every other method,
+// to free the callback once it's dropped by Rust.
+internal const val IDX_CALLBACK_FREE = 0
+// Callback return codes
+internal const val UNIFFI_CALLBACK_SUCCESS = 0
+internal const val UNIFFI_CALLBACK_ERROR = 1
+internal const val UNIFFI_CALLBACK_UNEXPECTED_ERROR = 2
+
+/**
+ * @suppress
+ */
+public abstract class FfiConverterCallbackInterface<CallbackInterface: Any>: FfiConverter<CallbackInterface, Long> {
+    internal val handleMap = UniffiHandleMap<CallbackInterface>()
+
+    internal fun drop(handle: Long) {
+        handleMap.remove(handle)
+    }
+
+    override fun lift(value: Long): CallbackInterface {
+        return handleMap.get(value)
+    }
+
+    override fun read(buf: ByteBuffer) = lift(buf.getLong())
+
+    override fun lower(value: CallbackInterface) = handleMap.insert(value)
+
+    override fun allocationSize(value: CallbackInterface) = 8UL
+
+    override fun write(value: CallbackInterface, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
 /**
  * The cleaner interface for Object finalization code to run.
  * This is the entry point to any implementation that we're using.
@@ -3947,6 +4016,8 @@ public interface GuestLocalStorageInterface {
 
     fun `storageMigrationToken`(`origin`: kotlin.String, `publisherIdentity`: kotlin.String): kotlin.String?
 
+    fun `writeAuthorized`(`origin`: kotlin.String, `principal`: kotlin.String, `publisherIdentity`: kotlin.String, `mutation`: GuestLocalStorageMutation, `deadline`: GuestLocalStorageDeadline)
+
     companion object
 }
 
@@ -4180,6 +4251,18 @@ open class GuestLocalStorage: Disposable, AutoCloseable, GuestLocalStorageInterf
     }
     )
     }
+
+
+
+    @Throws(GuestLocalStorageException::class)override fun `writeAuthorized`(`origin`: kotlin.String, `principal`: kotlin.String, `publisherIdentity`: kotlin.String, `mutation`: GuestLocalStorageMutation, `deadline`: GuestLocalStorageDeadline)
+        =
+    callWithPointer {
+    uniffiRustCallWithError(GuestLocalStorageException) { _status ->
+    UniffiLib.INSTANCE.uniffi_actrium_core_fn_method_guestlocalstorage_write_authorized(
+        it, FfiConverterString.lower(`origin`),FfiConverterString.lower(`principal`),FfiConverterString.lower(`publisherIdentity`),FfiConverterTypeGuestLocalStorageMutation.lower(`mutation`),FfiConverterTypeGuestLocalStorageDeadline.lower(`deadline`),_status)
+}
+    }
+
 
 
 
@@ -7810,6 +7893,8 @@ sealed class GuestLocalStorageException(message: String): kotlin.Exception(messa
 
         class Conflict(message: String) : GuestLocalStorageException(message)
 
+        class ExpiredBeforeStart(message: String) : GuestLocalStorageException(message)
+
 
     companion object ErrorHandler : UniffiRustCallStatusErrorHandler<GuestLocalStorageException> {
         override fun lift(error_buf: RustBuffer.ByValue): GuestLocalStorageException = FfiConverterTypeGuestLocalStorageError.lift(error_buf)
@@ -7832,6 +7917,7 @@ public object FfiConverterTypeGuestLocalStorageError : FfiConverterRustBuffer<Gu
             7 -> GuestLocalStorageException.MigrationRequired(FfiConverterString.read(buf))
             8 -> GuestLocalStorageException.MigrationConflict(FfiConverterString.read(buf))
             9 -> GuestLocalStorageException.Conflict(FfiConverterString.read(buf))
+            10 -> GuestLocalStorageException.ExpiredBeforeStart(FfiConverterString.read(buf))
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
 
@@ -7879,10 +7965,172 @@ public object FfiConverterTypeGuestLocalStorageError : FfiConverterRustBuffer<Gu
                 buf.putInt(9)
                 Unit
             }
+            is GuestLocalStorageException.ExpiredBeforeStart -> {
+                buf.putInt(10)
+                Unit
+            }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
     }
 
 }
+
+
+
+sealed class GuestLocalStorageMutation {
+
+    data class Set(
+        val `key`: kotlin.String,
+        val `value`: kotlin.String) : GuestLocalStorageMutation() {
+        companion object
+    }
+
+    data class Remove(
+        val `key`: kotlin.String) : GuestLocalStorageMutation() {
+        companion object
+    }
+
+    data class Replace(
+        val `key`: kotlin.String,
+        val `expected`: kotlin.String?,
+        val `remove`: List<kotlin.String>,
+        val `set`: List<GuestLocalStorageItem>) : GuestLocalStorageMutation() {
+        companion object
+    }
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeGuestLocalStorageMutation : FfiConverterRustBuffer<GuestLocalStorageMutation>{
+    override fun read(buf: ByteBuffer): GuestLocalStorageMutation {
+        return when(buf.getInt()) {
+            1 -> GuestLocalStorageMutation.Set(
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                )
+            2 -> GuestLocalStorageMutation.Remove(
+                FfiConverterString.read(buf),
+                )
+            3 -> GuestLocalStorageMutation.Replace(
+                FfiConverterString.read(buf),
+                FfiConverterOptionalString.read(buf),
+                FfiConverterSequenceString.read(buf),
+                FfiConverterSequenceTypeGuestLocalStorageItem.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: GuestLocalStorageMutation) = when(value) {
+        is GuestLocalStorageMutation.Set -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`key`)
+                + FfiConverterString.allocationSize(value.`value`)
+            )
+        }
+        is GuestLocalStorageMutation.Remove -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`key`)
+            )
+        }
+        is GuestLocalStorageMutation.Replace -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`key`)
+                + FfiConverterOptionalString.allocationSize(value.`expected`)
+                + FfiConverterSequenceString.allocationSize(value.`remove`)
+                + FfiConverterSequenceTypeGuestLocalStorageItem.allocationSize(value.`set`)
+            )
+        }
+    }
+
+    override fun write(value: GuestLocalStorageMutation, buf: ByteBuffer) {
+        when(value) {
+            is GuestLocalStorageMutation.Set -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.`key`, buf)
+                FfiConverterString.write(value.`value`, buf)
+                Unit
+            }
+            is GuestLocalStorageMutation.Remove -> {
+                buf.putInt(2)
+                FfiConverterString.write(value.`key`, buf)
+                Unit
+            }
+            is GuestLocalStorageMutation.Replace -> {
+                buf.putInt(3)
+                FfiConverterString.write(value.`key`, buf)
+                FfiConverterOptionalString.write(value.`expected`, buf)
+                FfiConverterSequenceString.write(value.`remove`, buf)
+                FfiConverterSequenceTypeGuestLocalStorageItem.write(value.`set`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+
+
+public interface GuestLocalStorageDeadline {
+
+    fun `expired`(): kotlin.Boolean
+
+    companion object
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceGuestLocalStorageDeadline {
+    internal object `expired`: UniffiCallbackInterfaceGuestLocalStorageDeadlineMethod0 {
+        override fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeGuestLocalStorageDeadline.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`expired`(
+                )
+            }
+            val writeReturn = { value: kotlin.Boolean -> uniffiOutReturn.setValue(FfiConverterBoolean.lower(value)) }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeGuestLocalStorageDeadline.handleMap.remove(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceGuestLocalStorageDeadline.UniffiByValue(
+        `expired`,
+        uniffiFree,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_actrium_core_fn_init_callback_vtable_guestlocalstoragedeadline(vtable)
+    }
+}
+
+/**
+ * The ffiConverter which transforms the Callbacks in to handles to pass to Rust.
+ *
+ * @suppress
+ */
+public object FfiConverterTypeGuestLocalStorageDeadline: FfiConverterCallbackInterface<GuestLocalStorageDeadline>()
 
 
 
