@@ -28,11 +28,18 @@ type, including the publisher, name and version.
 
 ## Publisher Releases
 
-Sign in as an administrator to upload an `actr-package/2` from **Actr Publisher**.
-Open **Publisher Releases** to download the
-candidate for review and approve it. **Sign and distribute** publishes the
-approved payload with the Publisher's package signing key. The Published
-Packages tab supplies the download and the package reference for an App.
+Sign in as an administrator and choose **Upload signing files** in **Actr
+Publisher**. Select a folder with `manifest.toml` at its root and every file
+declared in `[[files]]` at its listed relative path. The manifest uses
+`actr-package/2` and identifies the Publisher's signing key in
+`signature.key-id`.
+
+Loran checks the uploaded sizes, SHA-256 digests and Workload Profile before
+showing the request for review. After approval, choose **Sign manifest** and
+download `manifest.sig`. Assemble the `.actr` using the exact submitted
+manifest, the detached signature, and the declared files in a ZIP archive with
+STORE compression. Publish the finished archive through your package distributor
+or `actr pkg publish`.
 
 Configure each Publisher's dedicated Ed25519 key ID in the Signer used by the
 Issuer. The matching public key must be active in Publisher Registry.
@@ -42,8 +49,9 @@ Issuer. The matching public key must be active in Publisher Registry.
 "publisher.example" = 42
 ```
 
-Release archives are stored in `managed-packages` under `sqlite_path`. Back up
-that directory with the Loran database.
+The Loran database stores each validated manifest, its review status, and its
+detached signature. Upload files are staged temporarily and cleaned up when
+the validation ends or the transfer fails.
 
 ## Updating an App's packages
 

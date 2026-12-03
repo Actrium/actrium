@@ -1,24 +1,22 @@
-//! Loran's authenticated Publisher release workflow and public artifact downloads.
+//! Authenticated Publisher signing requests and downloads of existing releases.
 
 use std::{
     collections::BTreeMap,
-    fs::File,
-    io::{self, Read},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-use actr_pack::{PackError, compute_key_id, oci::OciLimits, release::ReleaseCandidate};
+use actr_pack::{PackError, compute_key_id, oci::delta::valid_digest};
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Path as RoutePath, Request, State},
+    extract::{DefaultBodyLimit, Multipart, Path as RoutePath, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{get, post},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use ed25519_dalek::VerifyingKey;
+use ed25519_dalek::{Signature, VerifyingKey};
 use issuer::signer_client_wrapper::{SignerClientWrapper, create_signer_client};
 use loran_publisher_registry::{
     PublisherRegistryManager, manager::PackageSigningKey, model::PublisherStatus,
@@ -27,28 +25,19 @@ use platform::{config::LoranConfig, storage::db::get_database};
 use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use tempfile::NamedTempFile;
-use tokio::{io::AsyncWriteExt, sync::Semaphore, task::spawn_blocking};
 use tokio_util::io::ReaderStream;
 
 use super::AdminApiState;
 
-const LIMITS: OciLimits = OciLimits {
-    archive_bytes: 512 * 1024 * 1024,
-    unpacked_layer_bytes: 2 * 1024 * 1024 * 1024,
-};
+mod upload;
+
 const RELEASES_PATH: &str = "/actr/packages/releases";
 
 pub(in crate::service::http) struct PackageCatalog {
-    directory: PathBuf,
+    staging_parent: PathBuf,
     origin: String,
     release_signers: BTreeMap<String, u32>,
     signer: Option<SignerClientWrapper>,
-    processing: Semaphore,
-}
-
-fn package_directory(config: &LoranConfig) -> PathBuf {
-    config.sqlite_path.join("managed-packages")
 }
 
 impl PackageCatalog {
@@ -77,24 +66,18 @@ impl PackageCatalog {
             _ => None,
         };
         Ok(Some(Self {
-            directory: package_directory(config),
+            staging_parent: config.sqlite_path.clone(),
             origin,
             release_signers,
             signer,
-            processing: Semaphore::new(1),
         }))
     }
 
     fn view(&self, release: Release) -> ReleaseView {
-        let href = release
-            .published_sha256
-            .as_ref()
-            .map(|digest| format!("{}{RELEASES_PATH}/{digest}", self.origin));
         let signing_available =
             self.signer.is_some() && self.release_signers.contains_key(&release.publisher);
         ReleaseView {
             release,
-            href,
             signing_available,
         }
     }
@@ -106,21 +89,35 @@ struct Release {
     actor_type: String,
     publisher: String,
     runtime: String,
-    candidate_sha256: String,
-    candidate_size: i64,
+    manifest_sha256: String,
+    signing_key_id: String,
     status: String,
-    published_sha256: Option<String>,
-    published_size: Option<i64>,
-    signing_key_id: Option<String>,
 }
 
 #[derive(Serialize)]
 struct ReleaseView {
     #[serde(flatten)]
     release: Release,
-    href: Option<String>,
     signing_available: bool,
 }
+
+#[derive(sqlx::FromRow)]
+struct SigningRequest {
+    publisher: String,
+    manifest: Vec<u8>,
+    manifest_sha256: String,
+    signing_key_id: String,
+    approved: bool,
+    signature: Option<Vec<u8>>,
+}
+
+const RELEASE_PROJECTION: &str = "SELECT id, actor_type, publisher, runtime, manifest_sha256,
+    signing_key_id, CASE
+        WHEN signature IS NOT NULL THEN 'signed'
+        WHEN approved THEN 'approved'
+        ELSE 'pending_review'
+    END AS status
+    FROM publisher_signing_request";
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
 
@@ -129,10 +126,10 @@ fn error(status: StatusCode, message: impl Into<String>) -> ApiError {
 }
 
 fn internal(cause: impl std::fmt::Display) -> ApiError {
-    tracing::error!(%cause, "Publisher release operation failed");
+    tracing::error!(%cause, "Publisher signing operation failed");
     error(
         StatusCode::SERVICE_UNAVAILABLE,
-        "Package release service is unavailable.",
+        "Publisher signing service is unavailable.",
     )
 }
 
@@ -144,21 +141,23 @@ fn bad_package(cause: PackError) -> ApiError {
 }
 
 fn missing() -> ApiError {
-    error(StatusCode::NOT_FOUND, "Package not found.")
+    error(StatusCode::NOT_FOUND, "Publisher release not found.")
 }
 
 fn catalog(state: &AdminApiState) -> Result<&PackageCatalog, ApiError> {
     state.package_catalog.as_deref().ok_or_else(|| {
         error(
             StatusCode::SERVICE_UNAVAILABLE,
-            "Package management is unavailable.",
+            "Publisher signing is unavailable.",
         )
     })
 }
 
 async fn find(id: i64) -> Result<Release, ApiError> {
-    sqlx::query_as("SELECT * FROM publisher_release WHERE id = ? AND status != 'withdrawn'")
-        .bind(id)
+    let mut query = sqlx::QueryBuilder::new(RELEASE_PROJECTION);
+    query.push(" WHERE id = ").push_bind(id);
+    query
+        .build_query_as()
         .fetch_optional(get_database().get_pool())
         .await
         .map_err(internal)?
@@ -167,12 +166,13 @@ async fn find(id: i64) -> Result<Release, ApiError> {
 
 async fn list(State(state): State<Arc<AdminApiState>>) -> Result<Json<Vec<ReleaseView>>, ApiError> {
     let catalog = catalog(&state)?;
-    let releases = sqlx::query_as(
-        "SELECT * FROM publisher_release WHERE status != 'withdrawn' ORDER BY id DESC",
-    )
-    .fetch_all(get_database().get_pool())
-    .await
-    .map_err(internal)?;
+    let mut query = sqlx::QueryBuilder::new(RELEASE_PROJECTION);
+    let releases = query
+        .push(" ORDER BY id DESC")
+        .build_query_as()
+        .fetch_all(get_database().get_pool())
+        .await
+        .map_err(internal)?;
     Ok(Json(
         releases
             .into_iter()
@@ -181,91 +181,31 @@ async fn list(State(state): State<Arc<AdminApiState>>) -> Result<Json<Vec<Releas
     ))
 }
 
-fn candidate_path(directory: &Path, digest: &str) -> PathBuf {
-    directory.join(format!("candidate-{digest}.actr"))
-}
-
-fn published_path(directory: &Path, digest: &str) -> PathBuf {
-    directory.join(format!("published-{digest}.actr"))
-}
-
-async fn upload(
+async fn submit(
     State(state): State<Arc<AdminApiState>>,
-    request: Request,
+    multipart: Multipart,
 ) -> Result<Json<ReleaseView>, ApiError> {
-    use futures::StreamExt;
-
     let catalog = catalog(&state)?;
-    let _permit = catalog.processing.try_acquire().map_err(|_| {
-        error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Another package is being processed. Try again.",
-        )
-    })?;
-    let directory = catalog.directory.clone();
-    tokio::fs::create_dir_all(&directory)
-        .await
-        .map_err(internal)?;
-    let temp = NamedTempFile::new_in(&directory).map_err(internal)?;
-    let mut file = tokio::fs::File::from_std(temp.reopen().map_err(internal)?);
-    let mut body = request.into_body().into_data_stream();
-    let mut received = 0u64;
-    let mut hash = Sha256::new();
-    while let Some(chunk) = body.next().await {
-        let chunk =
-            chunk.map_err(|_| error(StatusCode::BAD_REQUEST, "Package upload was interrupted."))?;
-        received += chunk.len() as u64;
-        if received > LIMITS.archive_bytes {
-            return Err(error(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Package exceeds 512 MiB.",
-            ));
-        }
-        hash.update(&chunk);
-        file.write_all(&chunk).await.map_err(internal)?;
-    }
-    file.sync_all().await.map_err(internal)?;
-    drop(file);
-    let sha256 = hex::encode(hash.finalize());
-    let (temp, actor_type, publisher, runtime) = spawn_blocking(move || {
-        let candidate = ReleaseCandidate::inspect(temp.reopen()?, LIMITS, &directory)?;
-        let manifest = candidate.manifest();
-        Ok::<_, PackError>((
-            temp,
-            manifest.actor_type(),
-            manifest.actor.publisher.clone(),
-            manifest.workload.profile.clone(),
-        ))
-    })
-    .await
-    .map_err(internal)?
-    .map_err(bad_package)?;
-
-    let pool = get_database().get_pool();
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(internal)?;
-    let release: Release = sqlx::query_as(
-        "INSERT INTO publisher_release (actor_type, publisher, runtime, candidate_sha256, candidate_size, status)
-         VALUES (?, ?, ?, ?, ?, 'pending_review')
-         ON CONFLICT(candidate_sha256) DO UPDATE SET candidate_sha256 = excluded.candidate_sha256
-         RETURNING *",
+    let candidate = upload::read_upload(multipart, &catalog.staging_parent).await?;
+    let digest = hex::encode(Sha256::digest(&candidate.document));
+    let manifest = candidate.manifest;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO publisher_signing_request
+         (actor_type, publisher, runtime, manifest_sha256, manifest, signing_key_id)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(manifest_sha256) DO UPDATE SET manifest_sha256 = excluded.manifest_sha256
+         RETURNING id",
     )
-    .bind(actor_type)
-    .bind(publisher)
-    .bind(runtime)
-    .bind(&sha256)
-    .bind(received as i64)
-    .fetch_one(&mut *tx).await.map_err(internal)?;
-    if release.status == "withdrawn" {
-        return Err(error(
-            StatusCode::CONFLICT,
-            "This release was withdrawn. Upload a new version.",
-        ));
-    }
-    // Restoring the same content also makes an interrupted upload safe to retry.
-    temp.persist(candidate_path(&catalog.directory, &sha256))
-        .map_err(internal)?;
-    tx.commit().await.map_err(internal)?;
-    Ok(Json(catalog.view(release)))
+    .bind(manifest.actor_type())
+    .bind(manifest.actor.publisher)
+    .bind(manifest.workload.profile)
+    .bind(digest)
+    .bind(candidate.document)
+    .bind(manifest.signature.key_id)
+    .fetch_one(get_database().get_pool())
+    .await
+    .map_err(internal)?;
+    Ok(Json(catalog.view(find(id).await?)))
 }
 
 async fn approve(
@@ -273,8 +213,11 @@ async fn approve(
     RoutePath(id): RoutePath<i64>,
 ) -> Result<Json<ReleaseView>, ApiError> {
     let catalog = catalog(&state)?;
-    sqlx::query("UPDATE publisher_release SET status = 'approved' WHERE id = ? AND status = 'pending_review'")
-        .bind(id).execute(get_database().get_pool()).await.map_err(internal)?;
+    sqlx::query("UPDATE publisher_signing_request SET approved = 1 WHERE id = ? AND approved = 0")
+        .bind(id)
+        .execute(get_database().get_pool())
+        .await
+        .map_err(internal)?;
     Ok(Json(catalog.view(find(id).await?)))
 }
 
@@ -309,28 +252,25 @@ async fn trusted_signing_key(
     Ok((id, VerifyingKey::from_bytes(&public).map_err(internal)?))
 }
 
-fn hash_file(file: &mut File) -> io::Result<(String, u64)> {
-    let mut hasher = Sha256::new();
-    let size = io::copy(&mut file.take(LIMITS.archive_bytes + 1), &mut hasher)?;
-    Ok((hex::encode(hasher.finalize()), size))
-}
-
-async fn publish(
+async fn sign(
     State(state): State<Arc<AdminApiState>>,
     RoutePath(id): RoutePath<i64>,
 ) -> Result<Json<ReleaseView>, ApiError> {
     let catalog = catalog(&state)?;
-    let _permit = catalog.processing.try_acquire().map_err(|_| {
-        error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Another package is being processed. Try again.",
-        )
-    })?;
-    let release = find(id).await?;
-    if release.status == "published" {
-        return Ok(Json(catalog.view(release)));
+    let pool = get_database().get_pool();
+    let request: SigningRequest = sqlx::query_as(
+        "SELECT publisher, manifest, manifest_sha256, signing_key_id, approved, signature
+         FROM publisher_signing_request WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(internal)?
+    .ok_or_else(missing)?;
+    if request.signature.is_some() {
+        return Ok(Json(catalog.view(find(id).await?)));
     }
-    if release.status != "approved" {
+    if !request.approved {
         return Err(error(
             StatusCode::CONFLICT,
             "Approve the release before signing it.",
@@ -338,53 +278,31 @@ async fn publish(
     }
     let (Some(signer), Some(&key_id)) = (
         &catalog.signer,
-        catalog.release_signers.get(&release.publisher),
+        catalog.release_signers.get(&request.publisher),
     ) else {
         return Err(error(
             StatusCode::SERVICE_UNAVAILABLE,
             "Configure a package-signing key for this Publisher.",
         ));
     };
-    let (key_name, key) = trusted_signing_key(&release.publisher, key_id, signer).await?;
-    let directory = catalog.directory.clone();
-    let candidate_sha256 = release.candidate_sha256.clone();
-    let (candidate, manifest) = spawn_blocking(move || {
-        let path = candidate_path(&directory, &candidate_sha256);
-        let mut file = File::open(path)?;
-        let (digest, _) = hash_file(&mut file)?;
-        if digest != candidate_sha256 {
-            return Err(PackError::InvalidPackage(
-                "The reviewed candidate has changed.".into(),
-            ));
-        }
-        let candidate = ReleaseCandidate::inspect(file, LIMITS, &directory)?;
-        let manifest = candidate.signing_manifest(&key)?;
-        Ok((candidate, manifest))
-    })
-    .await
-    .map_err(internal)?
-    .map_err(bad_package)?;
+    if hex::encode(Sha256::digest(&request.manifest)) != request.manifest_sha256 {
+        return Err(internal("The reviewed manifest has changed."));
+    }
+    let (key_name, key) = trusted_signing_key(&request.publisher, key_id, signer).await?;
+    if key_name != request.signing_key_id {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "manifest.toml must identify the configured Publisher signing key.",
+        ));
+    }
     let signature = signer
-        .sign(key_id, manifest.as_bytes())
+        .sign(key_id, &request.manifest)
         .await
         .map_err(internal)?;
-    let directory = catalog.directory.clone();
-    let (temp, sha256, size) = spawn_blocking(move || {
-        let mut temp = NamedTempFile::new_in(directory)?;
-        candidate.write_signed(temp.as_file_mut(), &key, &signature)?;
-        temp.as_file().sync_all()?;
-        let (digest, size) = hash_file(&mut temp.reopen()?)?;
-        if size > LIMITS.archive_bytes {
-            return Err(PackError::InvalidPackage(
-                "Signed package exceeds 512 MiB.".into(),
-            ));
-        }
-        Ok::<_, PackError>((temp, digest, size))
-    })
-    .await
-    .map_err(internal)?
-    .map_err(bad_package)?;
-    if trusted_signing_key(&release.publisher, key_id, signer)
+    let signature = Signature::from_slice(&signature).map_err(internal)?;
+    key.verify_strict(&request.manifest, &signature)
+        .map_err(internal)?;
+    if trusted_signing_key(&request.publisher, key_id, signer)
         .await?
         .0
         != key_name
@@ -395,143 +313,171 @@ async fn publish(
         ));
     }
 
-    let mut tx = get_database()
-        .get_pool()
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(internal)?;
-    let result = sqlx::query_as::<_, Release>(
-        "UPDATE publisher_release SET status = 'published', published_sha256 = ?, published_size = ?, signing_key_id = ?
-         WHERE id = ? AND status = 'approved' RETURNING *",
-    ).bind(&sha256).bind(size as i64).bind(key_name).bind(id)
-        .fetch_optional(&mut *tx).await;
-    match result {
-        Ok(Some(release)) => {
-            temp.persist(published_path(&catalog.directory, &sha256))
-                .map_err(internal)?;
-            tx.commit().await.map_err(internal)?;
-            Ok(Json(catalog.view(release)))
-        }
-        Ok(None) => {
-            tx.rollback().await.map_err(internal)?;
-            Ok(Json(catalog.view(find(id).await?)))
-        }
-        Err(cause)
-            if cause
-                .as_database_error()
-                .is_some_and(|err| err.is_unique_violation()) =>
+    // Concurrent retries produce the same Ed25519 signature for this snapshot.
+    let result = sqlx::query(
+        "UPDATE publisher_signing_request SET signature = ?
+         WHERE id = ? AND approved = 1 AND signature IS NULL",
+    )
+    .bind(signature.to_bytes().as_slice())
+    .bind(id)
+    .execute(pool)
+    .await;
+    if let Err(cause) = result {
+        if cause
+            .as_database_error()
+            .is_some_and(|err| err.is_unique_violation())
         {
-            Err(error(
+            return Err(error(
                 StatusCode::CONFLICT,
-                "This package version was already published. Use a new version.",
-            ))
+                "A manifest for this package version is already signed.",
+            ));
         }
-        Err(cause) => Err(internal(cause)),
+        return Err(internal(cause));
     }
+    Ok(Json(catalog.view(find(id).await?)))
 }
 
-async fn remove(
-    State(state): State<Arc<AdminApiState>>,
-    RoutePath(id): RoutePath<i64>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let catalog = catalog(&state)?;
-    let mut tx = get_database()
-        .get_pool()
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(internal)?;
-    let removed: Option<(String, String)> = sqlx::query_as(
-        "UPDATE publisher_release SET status = 'withdrawn'
-         WHERE id = ? AND status = 'published'
-         AND NOT EXISTS (SELECT 1 FROM realm_package_digest WHERE sha256 = published_sha256)
-         AND NOT EXISTS (
-             SELECT 1 FROM application_template template, json_each(template.selection, '$.packages') package
-             WHERE json_extract(package.value, '$.sha256') = published_sha256
-         )
-         RETURNING candidate_sha256, published_sha256",
-    ).bind(id).fetch_optional(&mut *tx).await.map_err(internal)?;
-    let Some((candidate, published)) = removed else {
-        return Err(error(
-            StatusCode::CONFLICT,
-            "Only published packages without App or template references can be deleted.",
-        ));
-    };
-    tx.commit().await.map_err(internal)?;
-    for path in [
-        candidate_path(&catalog.directory, &candidate),
-        published_path(&catalog.directory, &published),
-    ] {
-        if let Err(cause) = tokio::fs::remove_file(path).await
-            && cause.kind() != io::ErrorKind::NotFound
-        {
-            tracing::warn!(%cause, id, "Could not remove withdrawn package file");
-        }
-    }
-    Ok(Json(json!({"success": true})))
-}
-
-async fn download(path: PathBuf, size: i64) -> Result<Response, ApiError> {
-    let file = tokio::fs::File::open(path).await.map_err(internal)?;
-    Ok((
+fn attachment(filename: &'static str, content_type: &'static str, body: Body) -> Response {
+    (
         [
-            (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
-            (header::CONTENT_LENGTH, size.to_string()),
+            (header::CONTENT_TYPE, content_type.to_owned()),
             (
                 header::CONTENT_DISPOSITION,
-                "attachment; filename=\"package.actr\"".to_owned(),
+                format!("attachment; filename=\"{filename}\""),
             ),
             (header::CACHE_CONTROL, "no-store".to_owned()),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
         ],
-        Body::from_stream(ReaderStream::new(file)),
+        body,
     )
-        .into_response())
+        .into_response()
 }
 
-async fn download_candidate(
-    State(state): State<Arc<AdminApiState>>,
-    RoutePath(id): RoutePath<i64>,
-) -> Result<Response, ApiError> {
-    let catalog = catalog(&state)?;
-    let release = find(id).await?;
-    download(
-        candidate_path(&catalog.directory, &release.candidate_sha256),
-        release.candidate_size,
+async fn download_manifest(RoutePath(id): RoutePath<i64>) -> Result<Response, ApiError> {
+    let bytes: Vec<u8> =
+        sqlx::query_scalar("SELECT manifest FROM publisher_signing_request WHERE id = ?")
+            .bind(id)
+            .fetch_optional(get_database().get_pool())
+            .await
+            .map_err(internal)?
+            .ok_or_else(missing)?;
+    Ok(attachment(
+        "manifest.toml",
+        "application/toml",
+        Body::from(bytes),
+    ))
+}
+
+async fn download_signature(RoutePath(id): RoutePath<i64>) -> Result<Response, ApiError> {
+    let bytes: Vec<u8> = sqlx::query_scalar(
+        "SELECT signature FROM publisher_signing_request WHERE id = ? AND signature IS NOT NULL",
     )
+    .bind(id)
+    .fetch_optional(get_database().get_pool())
     .await
+    .map_err(internal)?
+    .ok_or_else(|| error(StatusCode::NOT_FOUND, "Publisher signature is unavailable."))?;
+    Ok(attachment(
+        "manifest.sig",
+        "application/octet-stream",
+        Body::from(bytes),
+    ))
+}
+
+#[derive(Serialize)]
+struct PublishedPackage {
+    actor_type: String,
+    runtime: String,
+    sha256: String,
+    href: String,
+}
+
+async fn list_published(
+    State(state): State<Arc<AdminApiState>>,
+) -> Result<Json<Vec<PublishedPackage>>, ApiError> {
+    let catalog = catalog(&state)?;
+    let packages = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT actor_type, runtime, published_sha256 FROM publisher_release
+         WHERE status = 'published' AND published_sha256 IS NOT NULL ORDER BY actor_type",
+    )
+    .fetch_all(get_database().get_pool())
+    .await
+    .map_err(internal)?;
+    Ok(Json(
+        packages
+            .into_iter()
+            .map(|(actor_type, runtime, sha256)| {
+                let href = format!("{}{RELEASES_PATH}/{sha256}", catalog.origin);
+                PublishedPackage {
+                    actor_type,
+                    runtime,
+                    sha256,
+                    href,
+                }
+            })
+            .collect(),
+    ))
 }
 
 async fn download_published(
     State(directory): State<PathBuf>,
     RoutePath(digest): RoutePath<String>,
 ) -> Result<Response, ApiError> {
-    if digest.len() != 64
-        || !digest
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-    {
+    if !valid_digest(&digest) {
         return Err(missing());
     }
-    let size: i64 = sqlx::query_scalar("SELECT published_size FROM publisher_release WHERE published_sha256 = ? AND status = 'published'")
-        .bind(&digest).fetch_optional(get_database().get_pool()).await.map_err(internal)?
-        .ok_or_else(missing)?;
-    download(published_path(&directory, &digest), size).await
+    let size: i64 = sqlx::query_scalar(
+        "SELECT published_size FROM publisher_release WHERE published_sha256 = ? AND status = 'published'",
+    )
+    .bind(&digest)
+    .fetch_optional(get_database().get_pool())
+    .await
+    .map_err(internal)?
+    .ok_or_else(missing)?;
+    let file = tokio::fs::File::open(directory.join(format!("published-{digest}.actr")))
+        .await
+        .map_err(internal)?;
+    let mut response = attachment(
+        "package.actr",
+        "application/octet-stream",
+        Body::from_stream(ReaderStream::new(file)),
+    );
+    response.headers_mut().insert(
+        header::CONTENT_LENGTH,
+        header::HeaderValue::from_str(&size.to_string()).map_err(internal)?,
+    );
+    Ok(response)
 }
 
 pub(in crate::service::http) fn distribution_router(config: &LoranConfig) -> Router {
     Router::new()
         .route("/actr/packages/releases/{digest}", get(download_published))
-        .with_state(package_directory(config))
+        .with_state(config.sqlite_path.join(Path::new("managed-packages")))
 }
 
 pub(super) fn routes() -> Router<Arc<AdminApiState>> {
     Router::new()
-        .route("/admin/api/publisher-releases", get(list).post(upload))
-        .route("/admin/api/publisher-releases/{id}", delete(remove))
         .route(
-            "/admin/api/publisher-releases/{id}/candidate",
-            get(download_candidate),
+            "/admin/api/publisher-signing-requests",
+            get(list)
+                .post(submit)
+                .layer(DefaultBodyLimit::max(upload::MAX_REQUEST_BYTES)),
         )
-        .route("/admin/api/publisher-releases/{id}/approve", post(approve))
-        .route("/admin/api/publisher-releases/{id}/publish", post(publish))
+        .route(
+            "/admin/api/publisher-signing-requests/{id}/manifest",
+            get(download_manifest),
+        )
+        .route(
+            "/admin/api/publisher-signing-requests/{id}/approve",
+            post(approve),
+        )
+        .route(
+            "/admin/api/publisher-signing-requests/{id}/sign",
+            post(sign),
+        )
+        .route(
+            "/admin/api/publisher-signing-requests/{id}/signature",
+            get(download_signature),
+        )
+        .route("/admin/api/published-packages", get(list_published))
 }

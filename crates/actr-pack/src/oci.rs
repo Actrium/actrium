@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{ActorPackageManifest, PackError, egress};
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) mod archive;
+mod archive;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod delta;
 
@@ -35,7 +35,7 @@ pub const ACTOR_RECEIVE: &str = "actor.receive";
 pub const STREAM_RECEIVE: &str = "actor.stream.receive";
 pub const STREAM_SEND: &str = "actor.stream.send";
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "profile-validation", not(target_arch = "wasm32")))]
 pub(crate) fn validate_package_image(
     manifest: &ActorPackageManifest,
     directory: &std::path::Path,

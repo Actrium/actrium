@@ -1,5 +1,5 @@
 import { useEffect, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
-import { api, type AppPackage, type LocalFront, type PackageSelection, type PublisherRelease } from "../../lib/api";
+import { api, type AppPackage, type LocalFront, type PackageSelection, type PublishedPackage } from "../../lib/api";
 
 const emptyPackage = (): AppPackage => ({ href: "", sha256: "", type: "" });
 export const emptyPackageSelection = (): PackageSelection => ({
@@ -108,9 +108,9 @@ function hasDependent(selection: PackageSelection, target: string): boolean {
 }
 
 function PublishedPackagePicker({ items, label, onPick }: {
-  items: PublisherRelease[];
+  items: PublishedPackage[];
   label: string;
-  onPick: (item: PublisherRelease) => void;
+  onPick: (item: PublishedPackage) => void;
 }) {
   const [query, setQuery] = useState("");
   const matching = items.filter((item) => item.actor_type.toLowerCase().includes(query.trim().toLowerCase()));
@@ -123,11 +123,11 @@ function PublishedPackagePicker({ items, label, onPick }: {
         className={input} value={query} onChange={(event) => setQuery(event.target.value)} />
       <select aria-label={`Select published ${label}`} value="" className={input}
         onChange={(event) => {
-          const item = matching.find((entry) => String(entry.id) === event.target.value);
+          const item = matching.find((entry) => entry.sha256 === event.target.value);
           if (item) onPick(item);
         }}>
         <option value="" disabled>{matching.length ? "Select published package" : "No matching packages"}</option>
-        {matching.map((item) => <option key={item.id} value={item.id}>{item.actor_type}</option>)}
+        {matching.map((item) => <option key={item.sha256} value={item.sha256}>{item.actor_type}</option>)}
       </select>
     </div>
   );
@@ -174,11 +174,11 @@ export function PackageSelectionFields({ selection, setSelection, required, disa
     (ref) => ref !== selection.primary_package && ref !== selection.front_package,
   );
   const front = selection.packages[selection.front_package];
-  const [published, setPublished] = useState<PublisherRelease[]>([]);
+  const [published, setPublished] = useState<PublishedPackage[]>([]);
   useEffect(() => {
     let active = true;
-    api.listPublisherReleases().then((items) => {
-      if (active) setPublished(items.filter((item) => item.status === "published"));
+    api.listPublishedPackages().then((items) => {
+      if (active) setPublished(items);
     }).catch(() => {
       // Editing the reference directly is still available.
     });
@@ -187,9 +187,8 @@ export function PackageSelectionFields({ selection, setSelection, required, disa
   const servicePackages = published.filter((item) => item.runtime !== "keel.guest/1");
   const frontPackages = published.filter((item) => item.runtime === "keel.guest/1");
 
-  function pickPackage(ref: string, item: PublisherRelease) {
-    const { href, published_sha256: sha256, actor_type: type } = item;
-    if (!href || !sha256) return;
+  function pickPackage(ref: string, item: PublishedPackage) {
+    const { href, sha256, actor_type: type } = item;
     setSelection((current) => ({
       ...current,
       packages: { ...current.packages, [ref]: { ...current.packages[ref], href, sha256, type } },

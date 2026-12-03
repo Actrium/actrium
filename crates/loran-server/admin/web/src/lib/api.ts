@@ -6,12 +6,12 @@ async function apiResponse(
   options: RequestInit = {},
 ): Promise<Response> {
   const token = localStorage.getItem(TOKEN_KEY);
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...(options.headers as Record<string, string> | undefined),
-  };
+  const headers = new Headers(options.headers);
+  if (!headers.has("Content-Type") && !(options.body instanceof FormData)) {
+    headers.set("Content-Type", "application/json");
+  }
   if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
+    headers.set("Authorization", `Bearer ${token}`);
   }
 
   const res = await fetch(`${BASE}${path}`, { ...options, headers });
@@ -181,14 +181,16 @@ export interface PublisherRelease {
   actor_type: string;
   publisher: string;
   runtime: string;
-  candidate_sha256: string;
-  candidate_size: number;
-  status: "pending_review" | "approved" | "published";
-  published_sha256: string | null;
-  published_size: number | null;
-  signing_key_id: string | null;
-  href: string | null;
+  manifest_sha256: string;
+  status: "pending_review" | "approved" | "signed";
+  signing_key_id: string;
   signing_available: boolean;
+}
+export interface PublishedPackage {
+  actor_type: string;
+  runtime: string;
+  sha256: string;
+  href: string;
 }
 export interface RealmPackageState {
   sequence: number;
@@ -336,13 +338,14 @@ export const api = {
     ),
   deleteApplicationTemplate: (id: string) =>
     request<{ success: boolean }>(`/application-templates/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  listPublisherReleases: () => request<PublisherRelease[]>("/publisher-releases"),
-  uploadPublisherRelease: (file: File) =>
-    request<PublisherRelease>("/publisher-releases", { method: "POST", body: file, headers: { "Content-Type": "application/octet-stream" } }),
-  downloadReleaseCandidate: async (id: number) => (await apiResponse(`/publisher-releases/${id}/candidate`)).blob(),
-  approvePublisherRelease: (id: number) => request<PublisherRelease>(`/publisher-releases/${id}/approve`, { method: "POST" }),
-  publishPublisherRelease: (id: number) => request<PublisherRelease>(`/publisher-releases/${id}/publish`, { method: "POST" }),
-  deletePublishedPackage: (id: number) => request<{ success: boolean }>(`/publisher-releases/${id}`, { method: "DELETE" }),
+  listPublishedPackages: () => request<PublishedPackage[]>("/published-packages"),
+  listPublisherReleases: () => request<PublisherRelease[]>("/publisher-signing-requests"),
+  uploadPublisherRelease: (files: FormData) =>
+    request<PublisherRelease>("/publisher-signing-requests", { method: "POST", body: files }),
+  downloadReleaseManifest: async (id: number) => (await apiResponse(`/publisher-signing-requests/${id}/manifest`)).blob(),
+  approvePublisherRelease: (id: number) => request<PublisherRelease>(`/publisher-signing-requests/${id}/approve`, { method: "POST" }),
+  signPublisherRelease: (id: number) => request<PublisherRelease>(`/publisher-signing-requests/${id}/sign`, { method: "POST" }),
+  downloadReleaseSignature: async (id: number) => (await apiResponse(`/publisher-signing-requests/${id}/signature`)).blob(),
 
   /** A Realm under the Provider domain needs the Service and Front selection of its first Realm Profile. */
   createRealm: (data: {

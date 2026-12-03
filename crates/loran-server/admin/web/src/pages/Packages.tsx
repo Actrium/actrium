@@ -1,33 +1,52 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { ServicePageLayout } from "../components/layout/ServicePageLayout";
-import { ConfirmModal } from "../components/ui/ConfirmModal";
 import { ManagementDialog } from "../components/ui/ManagementDialog";
 import { ManagementStatus, ManagementTable, managementButton, managementCard, managementCell, managementRow } from "../components/ui/ManagementControls";
 import { api, type PublisherRelease } from "../lib/api";
-import { copyText } from "../lib/utils";
 
-const tabs = ["Published Packages", "Publisher Releases"] as const;
 const releaseStatus = {
   pending_review: "Pending review",
   approved: "Approved",
-  published: "Published",
+  signed: "Signed",
 } as const;
+
+function relativePath(file: File): string {
+  const path = file.webkitRelativePath;
+  return path ? path.slice(path.indexOf("/") + 1) : file.name;
+}
+
+function download(blob: Blob, filename: string) {
+  const href = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = filename;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+}
 
 function UploadDialog({ onClose, onUploaded }: {
   onClose: () => void;
   onUploaded: (release: PublisherRelease) => void;
 }) {
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const manifest = files.find((file) => relativePath(file) === "manifest.toml");
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!file) return;
+    if (!manifest) return;
     setBusy(true);
     setError("");
     try {
-      onUploaded(await api.uploadPublisherRelease(file));
+      const form = new FormData();
+      form.append("manifest.toml", manifest);
+      for (const file of files) {
+        if (file === manifest) continue;
+        form.append("path", relativePath(file));
+        form.append("file", file);
+      }
+      onUploaded(await api.uploadPublisherRelease(form));
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -36,24 +55,29 @@ function UploadDialog({ onClose, onUploaded }: {
   }
 
   return (
-    <ManagementDialog title="Upload package" busy={busy} onClose={onClose}>
+    <ManagementDialog title="Upload signing files" busy={busy} onClose={onClose}>
       <form onSubmit={submit} className="space-y-4">
         <label className="grid gap-2 text-sm font-medium text-gray-700">
-          Candidate .actr package
+          Release folder
           <input
             type="file"
-            accept=".actr"
+            multiple
             required
             disabled={busy}
+            ref={(element) => { if (element) element.webkitdirectory = true; }}
             className="w-full min-w-0 text-gray-600 file:mr-3 file:cursor-pointer file:rounded-lg file:border file:border-gray-300 file:bg-white file:px-3 file:py-2 file:font-medium file:text-gray-700 enabled:hover:file:bg-gray-50 disabled:opacity-50 disabled:file:cursor-not-allowed"
-            onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+            aria-describedby="signing-upload-help"
+            onChange={(event) => { setFiles(Array.from(event.target.files ?? [])); setError(""); }}
           />
         </label>
-        <p className="text-sm text-gray-500">Uploaded packages appear in Publisher Releases for review.</p>
+        <p id="signing-upload-help" className="text-sm text-gray-500">
+          Choose the folder containing manifest.toml and its declared files.
+        </p>
+        {files.length > 0 && !manifest && <p role="alert" className="text-sm text-red-700">The selected folder needs manifest.toml at its root.</p>}
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
         <div className="flex justify-end gap-2">
           <button className={managementButton.secondary} type="button" disabled={busy} onClick={onClose}>Cancel</button>
-          <button className={managementButton.primary} type="submit" disabled={busy || !file}>{busy ? "Uploading..." : "Submit for review"}</button>
+          <button className={managementButton.primary} type="submit" disabled={busy || !manifest}>{busy ? "Uploading..." : "Submit for review"}</button>
         </div>
       </form>
     </ManagementDialog>
@@ -67,6 +91,7 @@ function ReviewDialog({ release, onClose, onApproved }: {
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
   async function review(action: "download" | "approve") {
     setBusy(true);
     setError("");
@@ -74,12 +99,7 @@ function ReviewDialog({ release, onClose, onApproved }: {
       if (action === "approve") {
         onApproved(await api.approvePublisherRelease(release.id));
       } else {
-        const href = URL.createObjectURL(await api.downloadReleaseCandidate(release.id));
-        const link = document.createElement("a");
-        link.href = href;
-        link.download = `candidate-${release.id}.actr`;
-        link.click();
-        window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+        download(await api.downloadReleaseManifest(release.id), "manifest.toml");
       }
     } catch (err) {
       setError((err as Error).message);
@@ -94,9 +114,11 @@ function ReviewDialog({ release, onClose, onApproved }: {
         <p className="break-all font-mono text-sm text-gray-900">{release.actor_type}</p>
         <dl className="space-y-2 text-sm">
           <div><dt className="font-medium">Publisher</dt><dd>{release.publisher}</dd></div>
-          <div><dt className="font-medium">Candidate SHA-256</dt><dd className="break-all font-mono text-xs">{release.candidate_sha256}</dd></div>
+          <div><dt className="font-medium">Workload profile</dt><dd><code>{release.runtime}</code></dd></div>
+          <div><dt className="font-medium">Signing key</dt><dd className="break-all font-mono text-xs">{release.signing_key_id}</dd></div>
+          <div><dt className="font-medium">Manifest SHA-256</dt><dd className="break-all font-mono text-xs">{release.manifest_sha256}</dd></div>
         </dl>
-        <button className={managementButton.secondary} type="button" disabled={busy} onClick={() => void review("download")}>Download candidate</button>
+        <button className={managementButton.secondary} type="button" disabled={busy} onClick={() => void review("download")}>Download manifest</button>
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
         <div className="flex justify-end gap-2">
           <button className={managementButton.secondary} type="button" disabled={busy} onClick={onClose}>Cancel</button>
@@ -108,13 +130,10 @@ function ReviewDialog({ release, onClose, onApproved }: {
 }
 
 export function Packages() {
-  const [tab, setTab] = useState<(typeof tabs)[number]>(tabs[0]);
   const [releases, setReleases] = useState<PublisherRelease[] | null>(null);
   const [uploading, setUploading] = useState(false);
   const [reviewing, setReviewing] = useState<PublisherRelease | null>(null);
-  const [deleting, setDeleting] = useState<PublisherRelease | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState("");
+  const [signing, setSigning] = useState<Set<number>>(() => new Set());
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -130,116 +149,81 @@ export function Packages() {
       .sort((a, b) => b.id - a.id));
   }
 
-  async function run(action: () => Promise<void>) {
-    setBusy(true);
+  async function sign(release: PublisherRelease) {
+    setSigning((ids) => new Set(ids).add(release.id));
     setError("");
-    setNotice("");
     try {
-      await action();
+      update(await api.signPublisherRelease(release.id));
     } catch (err) {
       setError((err as Error).message);
     } finally {
-      setBusy(false);
+      setSigning((ids) => {
+        const next = new Set(ids);
+        next.delete(release.id);
+        return next;
+      });
     }
   }
-  const published = releases?.filter((item) => item.status === "published") ?? [];
+
+  async function downloadRelease(id: number, file: "manifest" | "signature") {
+    setError("");
+    try {
+      if (file === "manifest") {
+        download(await api.downloadReleaseManifest(id), "manifest.toml");
+      } else {
+        download(await api.downloadReleaseSignature(id), "manifest.sig");
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
 
   return (
     <ServicePageLayout
       title="Actr Publisher"
-      description="Manage published packages and review submissions."
-      headerActions={<button className={managementButton.primary} type="button" disabled={!releases || busy} onClick={() => setUploading(true)}>Upload package</button>}
+      description="Review validated signing requests and download Publisher signatures."
+      headerActions={<button className={managementButton.primary} type="button" disabled={!releases} onClick={() => setUploading(true)}>Upload signing files</button>}
     >
-      <div role="group" aria-label="Package views" className="flex gap-5 border-b border-gray-200">
-        {tabs.map((item) => (
-          <button key={item} type="button" onClick={() => { setTab(item); setNotice(""); }} aria-pressed={item === tab}
-            className={item === tab ? "border-b-2 border-blue-600 px-1 pb-2 text-sm font-medium text-blue-700" : "border-b-2 border-transparent px-1 pb-2 text-sm font-medium text-gray-600 hover:text-gray-900"}>
-            {item}
-          </button>
-        ))}
-      </div>
-      {error && !deleting && <p role="alert" className="text-sm text-red-700">{error}</p>}
-      {notice && <p role="status" className="text-sm text-gray-600">{notice}</p>}
+      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       {releases && (
         <div className={managementCard + " overflow-hidden"}>
-          {tab === "Published Packages" ? (
-            <ManagementTable label={tab} columns={["Package type", "Runtime type", "Size", "Status", "Actions"]}>
-              {published.map((item) => (
-                <tr className={managementRow} key={item.id}>
-                  <td className={managementCell}>
-                    <span className="font-medium text-gray-900">{item.actor_type}</span>
-                    <code className="block break-all text-xs text-gray-500">{item.published_sha256}</code>
-                  </td>
-                  <td className={managementCell}><code>{item.runtime}</code></td>
-                  <td className={managementCell}>{((item.published_size ?? 0) / 1024).toLocaleString(undefined, { maximumFractionDigits: 1 })} KiB</td>
-                  <td className={managementCell}><ManagementStatus tone="success">Published</ManagementStatus></td>
-                  <td className={managementCell}>
-                    <div className="flex flex-wrap gap-2">
-                      {item.href && <a className={managementButton.secondary} href={item.href}>Download</a>}
-                      <button className={managementButton.secondary} type="button" disabled={busy} onClick={() => void run(async () => {
-                        await copyText(JSON.stringify({ href: item.href, sha256: item.published_sha256, type: item.actor_type }, null, 2));
-                        setNotice("Package configuration copied.");
-                      })}>Copy config</button>
-                      <button className={managementButton.danger} type="button" disabled={busy} onClick={() => { setError(""); setDeleting(item); }}>Delete</button>
+          <ManagementTable label="Publisher Releases" columns={["Candidate package", "Publisher", "Status", "Actions"]}>
+            {releases.map((item) => (
+              <tr className={managementRow} key={item.id}>
+                <td className={managementCell}><span className="font-medium text-gray-900">{item.actor_type}</span></td>
+                <td className={managementCell}>{item.publisher}</td>
+                <td className={managementCell}><ManagementStatus tone={item.status === "signed" ? "success" : item.status === "approved" ? "info" : "neutral"}>{releaseStatus[item.status]}</ManagementStatus></td>
+                <td className={managementCell}>
+                  {item.status === "pending_review" && <button className={managementButton.secondary} type="button" onClick={() => setReviewing(item)}>Review</button>}
+                  {item.status === "approved" && (
+                    <div className="space-y-1">
+                      <button className={managementButton.primary} type="button" disabled={signing.has(item.id) || !item.signing_available} onClick={() => void sign(item)}>
+                        {signing.has(item.id) ? "Signing..." : "Sign manifest"}
+                      </button>
+                      {!item.signing_available && <p className="text-xs text-gray-500">Publisher signing key required.</p>}
                     </div>
-                  </td>
-                </tr>
-              ))}
-              {published.length === 0 && <tr><td colSpan={5} className={managementCell + " text-gray-500"}>No published packages yet.</td></tr>}
-            </ManagementTable>
-          ) : (
-            <ManagementTable label={tab} columns={["Candidate package", "Publisher", "Status", "Actions"]}>
-              {releases.map((item) => (
-                <tr className={managementRow} key={item.id}>
-                  <td className={managementCell}><span className="font-medium text-gray-900">{item.actor_type}</span></td>
-                  <td className={managementCell}>{item.publisher}</td>
-                  <td className={managementCell}><ManagementStatus tone={item.status === "published" ? "success" : item.status === "approved" ? "info" : "neutral"}>{releaseStatus[item.status]}</ManagementStatus></td>
-                  <td className={managementCell}>
-                    {item.status === "pending_review" && <button className={managementButton.secondary} type="button" disabled={busy} onClick={() => setReviewing(item)}>Review</button>}
-                    {item.status === "approved" && (
-                      <div className="space-y-1">
-                        <button className={managementButton.primary} type="button" disabled={busy || !item.signing_available} onClick={() => void run(async () => {
-                          update(await api.publishPublisherRelease(item.id));
-                          setTab("Published Packages");
-                        })}>Sign and distribute</button>
-                        {!item.signing_available && <p className="text-xs text-gray-500">Publisher signing key required.</p>}
-                      </div>
-                    )}
-                    {item.status === "published" && "—"}
-                  </td>
-                </tr>
-              ))}
-              {releases.length === 0 && <tr><td colSpan={4} className={managementCell + " text-gray-500"}>No release submissions yet.</td></tr>}
-            </ManagementTable>
-          )}
+                  )}
+                  {item.status === "signed" && (
+                    <div className="flex flex-wrap gap-2">
+                      <button className={managementButton.secondary} type="button" onClick={() => void downloadRelease(item.id, "manifest")}>Download manifest</button>
+                      <button className={managementButton.secondary} type="button" onClick={() => void downloadRelease(item.id, "signature")}>Download signature</button>
+                    </div>
+                  )}
+                </td>
+              </tr>
+            ))}
+            {releases.length === 0 && <tr><td colSpan={4} className={managementCell + " text-gray-500"}>No signing requests yet.</td></tr>}
+          </ManagementTable>
         </div>
       )}
       {uploading && <UploadDialog onClose={() => setUploading(false)} onUploaded={(item) => {
         update(item);
         setUploading(false);
-        setTab("Publisher Releases");
       }} />}
       {reviewing && <ReviewDialog release={reviewing} onClose={() => setReviewing(null)} onApproved={(item) => {
         update(item);
         setReviewing(null);
       }} />}
-      <ConfirmModal
-        isOpen={Boolean(deleting)}
-        title="Delete package"
-        message={error
-          ? <span role="alert" className="text-red-700">{error}</span>
-          : <>Remove <strong>{deleting?.actor_type}</strong> from distribution?</>}
-        confirmLabel="Delete package"
-        isDestructive
-        loading={busy}
-        onConfirm={() => void run(async () => {
-          if (!deleting) return;
-          await api.deletePublishedPackage(deleting.id);
-          setReleases((items) => items?.filter((item) => item.id !== deleting.id) ?? null);
-          setDeleting(null);
-        })}
-        onCancel={() => { setError(""); setDeleting(null); }}
-      />
     </ServicePageLayout>
   );
 }

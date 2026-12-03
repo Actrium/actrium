@@ -20,7 +20,7 @@ use crate::{
     VerifiedRuntimePackage, runtime::parse_runtime_manifest,
 };
 
-pub(crate) const MAX_MANIFEST: usize = 1024 * 1024;
+const MAX_MANIFEST: usize = 1024 * 1024;
 const MAX_DIRECTORY_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_ENTRY_COUNT: u64 = (crate::DEFAULT_MAX_VERIFIED_ENTRIES + 2) as u64;
 const MAX_ENTRY_METADATA: u64 = 4096;
@@ -113,18 +113,31 @@ impl OciArchive {
         let RuntimePackageManifest::V2(package) = &manifest else {
             unreachable!();
         };
-        verify_entries(&mut self.archive, package, true)?;
+        verify_entries(&mut self.archive, package)?;
         let staging = match staging_parent {
             Some(parent) => tempfile::tempdir_in(parent)?,
             None => tempfile::tempdir()?,
         };
 
-        verify_payloads(
-            &mut self.archive,
-            package,
-            self.limits.archive_bytes,
-            Some(staging.path()),
-        )?;
+        let mut remaining = self.limits.archive_bytes;
+        for entry in &package.files {
+            let source = self.archive.by_name(&entry.path)?;
+            require(
+                source.size() == entry.size,
+                "signed ZIP entry size mismatch",
+            )?;
+            require(entry.size <= remaining, "OCI payload size limit exceeded")?;
+            let path = staging.path().join(&entry.path);
+            fs::create_dir_all(path.parent().unwrap())?;
+            let output = File::options().create_new(true).write(true).open(path)?;
+            let (hash, size) = hash_and_copy(source, output, entry.size)?;
+            if size != entry.size || hex::encode(hash) != entry.sha256.to_ascii_lowercase() {
+                return Err(PackError::ResourceHashMismatch {
+                    path: entry.path.clone(),
+                });
+            }
+            remaining -= size;
+        }
         let layout = image::verify(package, staging.path(), self.limits.unpacked_layer_bytes)?;
         Ok(VerifiedOciPackage {
             verified: VerifiedRuntimePackage {
@@ -196,7 +209,7 @@ pub fn read_open_file_manifest(file: &mut File) -> Result<RuntimePackageManifest
     read_manifest(&mut archive).map(|(manifest, _)| manifest)
 }
 
-pub(crate) fn read_manifest(
+fn read_manifest(
     archive: &mut ZipArchive<impl Read + Seek>,
 ) -> Result<(RuntimePackageManifest, Vec<u8>), PackError> {
     let raw = read_zip_entry_bounded(archive, "manifest.toml", MAX_MANIFEST)?;
@@ -276,10 +289,9 @@ pub fn pack_oci_package<W: Write + Seek>(
     Ok(writer)
 }
 
-pub(crate) fn verify_entries(
+fn verify_entries(
     archive: &mut ZipArchive<File>,
     manifest: &ActorPackageManifest,
-    has_signature: bool,
 ) -> Result<(), PackError> {
     let declared: BTreeSet<_> = manifest
         .files
@@ -287,7 +299,7 @@ pub(crate) fn verify_entries(
         .map(|entry| entry.path.as_str())
         .collect();
     require(
-        archive.len() == declared.len() + 1 + usize::from(has_signature),
+        archive.len() == declared.len() + 2,
         "OCI archive entries do not match its manifest",
     )?;
     require(
@@ -316,37 +328,6 @@ pub(crate) fn verify_entries(
                     .is_some_and(|end| end <= central_start),
             "OCI ZIP entries must be unencrypted regular STORE files",
         )?;
-    }
-    Ok(())
-}
-
-pub(crate) fn verify_payloads(
-    archive: &mut ZipArchive<File>,
-    package: &ActorPackageManifest,
-    mut remaining: u64,
-    staging: Option<&Path>,
-) -> Result<(), PackError> {
-    for entry in &package.files {
-        let source = archive.by_name(&entry.path)?;
-        require(source.size() == entry.size, "ZIP entry size mismatch")?;
-        require(
-            entry.size <= remaining,
-            "package payload size limit exceeded",
-        )?;
-        let (hash, size) = if let Some(staging) = staging {
-            let path = staging.join(&entry.path);
-            fs::create_dir_all(path.parent().unwrap())?;
-            let output = File::options().create_new(true).write(true).open(path)?;
-            hash_and_copy(source, output, entry.size)?
-        } else {
-            hash_and_copy(source, io::sink(), entry.size)?
-        };
-        if size != entry.size || hex::encode(hash) != entry.sha256.to_ascii_lowercase() {
-            return Err(PackError::ResourceHashMismatch {
-                path: entry.path.clone(),
-            });
-        }
-        remaining -= size;
     }
     Ok(())
 }

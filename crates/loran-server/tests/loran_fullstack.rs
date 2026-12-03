@@ -6178,9 +6178,13 @@ fn create_body(realm: &str) -> Value {
 
 #[tokio::test]
 #[serial]
-async fn publisher_release_can_supply_an_application_template() {
-    use actr_pack::{ActorPackOptions, ActorPackageManifest};
-    use reqwest::StatusCode;
+async fn publisher_validates_manifest_files_and_signs_while_another_upload_is_stalled() {
+    use actr_pack::ActorPackageManifest;
+    use ed25519_dalek::{Signature, VerifyingKey};
+    use reqwest::{
+        Body, StatusCode,
+        multipart::{Form, Part},
+    };
     use sha2::{Digest, Sha256};
 
     let publisher = "publisher.example";
@@ -6207,9 +6211,25 @@ async fn publisher_release_can_supply_an_application_template() {
         .await
         .unwrap();
     let token = login["token"].as_str().unwrap();
-    let packages = format!("{base}/admin/api/publisher-releases");
+    let requests = format!("{base}/admin/api/publisher-signing-requests");
     let templates = format!("{base}/admin/api/application-templates");
-    let manifest = ActorPackageManifest::from_toml(
+    let db = platform::storage::db::Database::new(&harness.data_dir)
+        .await
+        .unwrap();
+    let (public, key_id): (String, String) =
+        sqlx::query_as("SELECT public_key, key_id FROM publisher WHERE name = ?")
+            .bind(publisher)
+            .fetch_one(db.get_pool())
+            .await
+            .unwrap();
+    let key_bytes: [u8; 32] = base64::engine::general_purpose::STANDARD
+        .decode(public)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let key = VerifyingKey::from_bytes(&key_bytes).unwrap();
+
+    let mut manifest = ActorPackageManifest::from_toml(
         r#"
 format = "actr-package/2"
 [actor]
@@ -6238,16 +6258,24 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     )
     .unwrap();
     let payload = b"globalThis.echo = true;";
-    let candidate = actr_pack::pack_actor_package(&ActorPackOptions {
-        manifest,
-        payloads: [("workload/guest.js".into(), payload.to_vec())].into(),
-        signing_key: ed25519_dalek::SigningKey::from_bytes(&rand::random()),
-    })
-    .unwrap();
+    manifest.signature.key_id = key_id;
+    manifest.files[0].size = payload.len() as u64;
+    manifest.files[0].sha256 = hex::encode(Sha256::digest(payload));
+    let document = format!(
+        "# Preserve the reviewed manifest bytes.\n{}",
+        manifest.to_toml().unwrap()
+    );
+    let form = |document: &str, path: &str, payload: &[u8]| {
+        Form::new()
+            .part("manifest.toml", Part::text(document.to_owned()))
+            .part("path", Part::text(path.to_owned()))
+            .part("file", Part::bytes(payload.to_vec()))
+    };
+
     assert_eq!(
         client
-            .post(&packages)
-            .body(candidate.clone())
+            .post(&requests)
+            .multipart(form(&document, &manifest.workload.entry, payload))
             .send()
             .await
             .unwrap()
@@ -6259,10 +6287,105 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         StatusCode::UNAUTHORIZED
     );
 
-    let submitted: Value = client
-        .post(&packages)
+    let mut incompatible = manifest.clone();
+    let wasm = b"\0asm\x0d\0\x01\0";
+    incompatible.actor.name = "incompatible-component".into();
+    incompatible.workload.profile = "actr.component/1".into();
+    incompatible.workload.entry = "workload/component.wasm".into();
+    incompatible.workload.keel = None;
+    incompatible.files[0].path = incompatible.workload.entry.clone();
+    incompatible.files[0].media_type = "application/wasm".into();
+    incompatible.files[0].size = wasm.len() as u64;
+    incompatible.files[0].sha256 = hex::encode(Sha256::digest(wasm));
+    let response = client
+        .post(&requests)
         .bearer_auth(token)
-        .body(candidate.clone())
+        .multipart(form(
+            &incompatible.to_toml().unwrap(),
+            &incompatible.workload.entry,
+            wasm,
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let rejection: Value = response.json().await.unwrap();
+    assert!(
+        rejection["error"]
+            .as_str()
+            .unwrap()
+            .contains("must export actr:workload"),
+        "{rejection}"
+    );
+
+    let mut corrupt = payload.to_vec();
+    corrupt[0] ^= 1;
+    let mismatch = client
+        .post(&requests)
+        .bearer_auth(token)
+        .multipart(form(&document, &manifest.workload.entry, &corrupt))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mismatch.status(), StatusCode::BAD_REQUEST);
+    let rejected: Value = mismatch.json().await.unwrap();
+    assert!(rejected["error"].as_str().unwrap().contains("SHA-256"));
+    let empty: Vec<Value> = client
+        .get(&requests)
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        empty.is_empty(),
+        "invalid submissions cannot enter the approval queue"
+    );
+
+    // Keep the file part open on one connection while another submission
+    // completes approval and signing.
+    let boundary = "publisher-stalled-upload";
+    let prefix = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"manifest.toml\"\r\n\r\n{document}\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"path\"\r\n\r\n{}\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\n",
+        manifest.workload.entry,
+    );
+    let mut initial_chunk = prefix.into_bytes();
+    initial_chunk.extend_from_slice(payload);
+    let stalled_body = futures::stream::iter([Ok::<_, std::io::Error>(initial_chunk)])
+        .chain(futures::stream::pending());
+    let pending_upload = client
+        .post(&requests)
+        .bearer_auth(token)
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::wrap_stream(stalled_body));
+    let stalled = tokio::spawn(async move { pending_upload.send().await });
+    let has_staging = || {
+        fs::read_dir(&harness.data_dir).unwrap().any(|item| {
+            item.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".publisher-upload-")
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !has_staging() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the stalled upload reached payload staging");
+
+    let submitted: Value = client
+        .post(&requests)
+        .bearer_auth(token)
+        .multipart(form(&document, &manifest.workload.entry, payload))
         .send()
         .await
         .unwrap()
@@ -6272,22 +6395,15 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         .await
         .unwrap();
     assert_eq!(submitted["status"], "pending_review");
+    let digest = hex::encode(Sha256::digest(document.as_bytes()));
+    assert_eq!(submitted["manifest_sha256"], digest);
     let id = submitted["id"].as_i64().unwrap();
-    let release = format!("{packages}/{id}");
-    let candidate_digest = hex::encode(Sha256::digest(&candidate));
-    assert_eq!(submitted["candidate_sha256"], candidate_digest);
+    let release = format!("{requests}/{id}");
+    let sign = format!("{release}/sign");
+    let signature = format!("{release}/signature");
     assert_eq!(
         client
-            .get(format!("{base}/actr/packages/releases/{candidate_digest}"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        client
-            .post(format!("{release}/publish"))
+            .post(&sign)
             .bearer_auth(token)
             .send()
             .await
@@ -6295,8 +6411,19 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             .status(),
         StatusCode::CONFLICT
     );
-    let from_review = client
-        .get(format!("{release}/candidate"))
+    assert_eq!(
+        client
+            .get(&signature)
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let reviewed = client
+        .get(format!("{release}/manifest"))
         .bearer_auth(token)
         .send()
         .await
@@ -6306,7 +6433,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         .bytes()
         .await
         .unwrap();
-    assert_eq!(from_review.as_ref(), candidate);
+    assert_eq!(reviewed.as_ref(), document.as_bytes());
     let approved: Value = client
         .post(format!("{release}/approve"))
         .bearer_auth(token)
@@ -6319,62 +6446,55 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         .await
         .unwrap();
     assert_eq!(approved["status"], "approved");
-    assert!(approved["href"].is_null());
-    let published: Value = client
-        .post(format!("{release}/publish"))
+    let (first, second) = tokio::join!(
+        client.post(&sign).bearer_auth(token).send(),
+        client.post(&sign).bearer_auth(token).send(),
+    );
+    for signed in [first, second] {
+        let signed: Value = signed
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(signed["status"], "signed");
+    }
+
+    assert!(
+        !stalled.is_finished(),
+        "the other upload was still open during signing"
+    );
+    stalled.abort();
+    let _ = stalled.await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while has_staging() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the interrupted upload cleaned up its staged files");
+
+    let response = client
+        .get(&signature)
         .bearer_auth(token)
         .send()
         .await
         .unwrap()
         .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(published["status"], "published");
-
-    let archive = client
-        .get(published["href"].as_str().unwrap())
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .bytes()
-        .await
         .unwrap();
     assert_eq!(
-        published["published_sha256"],
-        hex::encode(Sha256::digest(&archive))
+        response.headers()["content-disposition"],
+        "attachment; filename=\"manifest.sig\""
     );
-    assert_ne!(archive.as_ref(), candidate);
-    let db = platform::storage::db::Database::new(&harness.data_dir)
-        .await
-        .unwrap();
-    let public: String = sqlx::query_scalar("SELECT public_key FROM publisher WHERE name = ?")
-        .bind(publisher)
-        .fetch_one(db.get_pool())
-        .await
-        .unwrap();
-    let key_bytes: [u8; 32] = base64::engine::general_purpose::STANDARD
-        .decode(public)
-        .unwrap()
-        .try_into()
-        .unwrap();
-    let key = ed25519_dalek::VerifyingKey::from_bytes(&key_bytes).unwrap();
-    let verified = actr_pack::verify_actor_package(&archive, &key).unwrap();
-    assert_eq!(
-        actr_pack::read_actor_workload(&archive, &verified).unwrap(),
-        payload
-    );
+    let detached = response.bytes().await.unwrap();
+    key.verify_strict(
+        document.as_bytes(),
+        &Signature::from_slice(&detached).unwrap(),
+    )
+    .unwrap();
 
-    let mut selection = create_body("using-template@localhost");
-    let fields = selection.as_object_mut().unwrap();
-    fields.remove("realm");
-    let front = fields["front_package"].as_str().unwrap().to_owned();
-    fields.get_mut("packages").unwrap()[&front] = json!({
-        "href": published["href"], "sha256": published["published_sha256"], "type": published["actor_type"],
-    });
+    let selection = package_selection("acme.com/notes@1.0.0");
     let template = json!({ "id": "echo-chat", "name": "Echo Chat", "selection": selection });
     let created: Value = client
         .post(&templates)
@@ -6426,16 +6546,6 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     assert_eq!(
         profile["profile"]["packages"],
         template["selection"]["packages"]
-    );
-    assert_eq!(
-        client
-            .delete(&release)
-            .bearer_auth(token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::CONFLICT
     );
     harness.shutdown();
 }

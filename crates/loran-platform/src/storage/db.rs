@@ -8,7 +8,7 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
-const LORAN_SCHEMA_VERSION: i64 = 20;
+const LORAN_SCHEMA_VERSION: i64 = 21;
 const LORAN_SCHEMA_VERSION_WITH_REALM_CLIENT_KEYS: i64 = 10;
 
 /// Database manager
@@ -63,6 +63,7 @@ impl Database {
                 | 17
                 | 18
                 | 19
+                | 20
                 | LORAN_SCHEMA_VERSION
         ) {
             return Ok(version);
@@ -147,6 +148,28 @@ impl Database {
         sqlx::query(
             "CREATE UNIQUE INDEX IF NOT EXISTS publisher_release_version
              ON publisher_release(actor_type) WHERE published_sha256 IS NOT NULL",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS publisher_signing_request (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                actor_type TEXT NOT NULL,
+                publisher TEXT NOT NULL,
+                runtime TEXT NOT NULL,
+                manifest_sha256 TEXT NOT NULL UNIQUE,
+                manifest BLOB NOT NULL,
+                signing_key_id TEXT NOT NULL,
+                approved INTEGER NOT NULL DEFAULT 0 CHECK (approved IN (0, 1)),
+                signature BLOB CHECK (signature IS NULL OR (approved = 1 AND length(signature) = 64))
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "CREATE UNIQUE INDEX IF NOT EXISTS publisher_signed_version
+             ON publisher_signing_request(actor_type) WHERE signature IS NOT NULL",
         )
         .execute(&mut *tx)
         .await?;
