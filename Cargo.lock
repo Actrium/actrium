@@ -67,6 +67,7 @@ dependencies = [
  "handlebars",
  "heck",
  "hex",
+ "loran-packages",
  "md5 0.7.0",
  "mime_guess",
  "nix 0.29.0",
@@ -87,6 +88,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2 0.10.9",
+ "tar",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -94,6 +96,7 @@ dependencies = [
  "tokio-tungstenite 0.28.0",
  "toml 1.2.1+spec-1.1.0",
  "toml_edit",
+ "tower",
  "tower-http 0.6.11",
  "tracing",
  "tracing-subscriber",
@@ -2533,6 +2536,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs2"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213"
+dependencies = [
+ "libc",
+ "winapi",
+]
+
+[[package]]
 name = "fs_extra"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3649,7 +3662,9 @@ dependencies = [
 name = "loran-packages"
 version = "0.10.7"
 dependencies = [
+ "actr-pack",
  "axum",
+ "futures-util",
  "hex",
  "serde",
  "serde_json",
@@ -3657,6 +3672,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tower",
  "url",
 ]
@@ -3787,6 +3803,7 @@ dependencies = [
 name = "loran-server"
 version = "0.10.7"
 dependencies = [
+ "actr-pack",
  "actr-protocol",
  "actr-relay-security",
  "actr-runtime",
@@ -3801,6 +3818,7 @@ dependencies = [
  "clap",
  "core_affinity",
  "ed25519-dalek",
+ "fs2",
  "futures",
  "hex",
  "hmac 0.12.1",

@@ -9,6 +9,9 @@ use crate::{ActorPackageManifest, PackError, egress};
 #[cfg(not(target_arch = "wasm32"))]
 mod archive;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod delta;
+
+#[cfg(not(target_arch = "wasm32"))]
 mod image;
 #[cfg(not(target_arch = "wasm32"))]
 mod layout;
@@ -18,6 +21,8 @@ pub use archive::{
     OciArchive, OciLimits, VerifiedOciPackage, pack_oci_package, read_file_manifest,
     read_open_file_manifest,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use archive::{hash_and_copy, open_zip};
 
 pub const OCI_PROFILE: &str = "actr.oci/1";
 pub const OCI_HOST_PROFILE: &str = "actr.oci-host/1";

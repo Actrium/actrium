@@ -6,7 +6,7 @@
 //! workloads migrate to the versioned shape.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Seek, Write};
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -188,9 +188,18 @@ impl ActorPackageManifest {
     /// Check the supported Workload Profile of an already verified package.
     #[cfg(all(feature = "profile-validation", not(target_arch = "wasm32")))]
     pub fn validate_workload_payload(&self, bytes: &[u8]) -> Result<(), PackError> {
-        crate::profiles::validate_workload(self, |path| {
+        self.validate_workload_payload_with(|path| {
             self.read_declared_file(bytes, path, DEFAULT_MAX_VERIFIED_ENTRY_BYTES)
         })
+    }
+
+    /// Validate the supported profile using entries from the verified archive.
+    #[cfg(all(feature = "profile-validation", not(target_arch = "wasm32")))]
+    pub fn validate_workload_payload_with(
+        &self,
+        read: impl Fn(&str) -> Result<Vec<u8>, PackError>,
+    ) -> Result<(), PackError> {
+        crate::profiles::validate_workload(self, read)
     }
 
     pub fn from_toml(source: &str) -> Result<Self, PackError> {
@@ -305,12 +314,22 @@ impl ActorPackageManifest {
         path: &str,
         max_bytes: usize,
     ) -> Result<Vec<u8>, PackError> {
+        self.read_declared_file_from(Cursor::new(bytes), path, max_bytes)
+    }
+
+    /// Read a declared entry from the same seekable archive that was verified.
+    pub fn read_declared_file_from(
+        &self,
+        source: impl Read + Seek,
+        path: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, PackError> {
         if !self.files.iter().any(|file| file.path == path) {
             return Err(PackError::InvalidPackage(format!(
                 "file `{path}` is not declared by the verified manifest"
             )));
         }
-        let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
+        let mut archive = zip::ZipArchive::new(source)?;
         read_zip_entry_bounded(&mut archive, path, max_bytes)
     }
 
@@ -321,9 +340,14 @@ impl ActorPackageManifest {
         bytes: &[u8],
         max_bytes: usize,
     ) -> Result<Option<PackagePrivacyContract>, PackError> {
-        crate::egress::validate_privacy_contract(self, |path| {
-            self.read_declared_file(bytes, path, max_bytes)
-        })
+        self.read_privacy_contract_with(|path| self.read_declared_file(bytes, path, max_bytes))
+    }
+
+    pub(crate) fn read_privacy_contract_with(
+        &self,
+        read: impl Fn(&str) -> Result<Vec<u8>, PackError>,
+    ) -> Result<Option<PackagePrivacyContract>, PackError> {
+        crate::egress::validate_privacy_contract(self, read)
     }
 
     pub fn validate(&self) -> Result<(), PackError> {
@@ -597,9 +621,68 @@ pub fn inspect_actor_package_bounded(
     max_total_bytes: usize,
 ) -> Result<InspectedActorPackage, PackError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
-    let manifest_raw = read_zip_entry_bounded(&mut archive, "manifest.toml", MAX_MANIFEST_BYTES)
+    check_central_directory(bytes, archive.central_directory_start(), archive.len())?;
+    inspect_actor_package_archive(&mut archive, max_entry_bytes, max_total_bytes)
+}
+
+/// Read unverified metadata from a file-backed `actr-package/2` archive.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_actor_package_file_manifest(
+    file: &std::fs::File,
+) -> Result<ActorPackageManifest, PackError> {
+    let mut archive = crate::oci::open_zip(file)?;
+    read_actor_package_manifest(&mut archive)
+        .map(|(manifest, _)| manifest)
+        .map_err(|error| {
+            PackError::InvalidPackage(format!("expected an actr-package/2 manifest: {error}"))
+        })
+}
+
+/// Verify a file-backed, non-container `actr-package/2` archive.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn verify_actor_package_file(
+    file: &std::fs::File,
+    key: &VerifyingKey,
+    limit: usize,
+) -> Result<InspectedActorPackage, PackError> {
+    if file.metadata()?.len() > limit as u64 {
+        return Err(PackError::InvalidPackage(
+            "archive exceeds its byte limit".into(),
+        ));
+    }
+    let inspected = inspect_actor_package_archive(&mut crate::oci::open_zip(file)?, limit, limit)?;
+    inspected.verify_signature(key)?;
+    let manifest = &inspected.manifest;
+    crate::ValidatedActorIdentity::from_actor_type(actr_protocol::ActrType {
+        publisher: manifest.actor.publisher.clone(),
+        name: manifest.actor.name.clone(),
+        version: manifest.actor.version.clone(),
+    })
+    .map_err(|error| PackError::InvalidPackage(error.to_string()))?;
+    manifest.read_privacy_contract_with(|path| {
+        manifest.read_declared_file_from(file, path, DEFAULT_MAX_VERIFIED_ENTRY_BYTES)
+    })?;
+    Ok(inspected)
+}
+
+pub(crate) fn read_actor_package_manifest(
+    archive: &mut zip::ZipArchive<impl Read + Seek>,
+) -> Result<(ActorPackageManifest, Vec<u8>), PackError> {
+    let raw = read_zip_entry_bounded(archive, "manifest.toml", MAX_MANIFEST_BYTES)
         .map_err(required_manifest)?;
-    let signature_raw = read_zip_entry_bounded(&mut archive, "manifest.sig", MAX_SIGNATURE_BYTES)
+    let source = std::str::from_utf8(&raw)
+        .map_err(|error| PackError::ManifestParseError(error.to_string()))?;
+    let manifest = ActorPackageManifest::from_toml(source)?;
+    Ok((manifest, raw))
+}
+
+pub(crate) fn inspect_actor_package_archive(
+    archive: &mut zip::ZipArchive<impl Read + Seek>,
+    max_entry_bytes: usize,
+    max_total_bytes: usize,
+) -> Result<InspectedActorPackage, PackError> {
+    let (manifest, manifest_raw) = read_actor_package_manifest(archive)?;
+    let signature_raw = read_zip_entry_bounded(archive, "manifest.sig", MAX_SIGNATURE_BYTES)
         .map_err(required_signature)?;
     if signature_raw.len() != 64 {
         return Err(PackError::SignatureVerificationFailed(format!(
@@ -607,9 +690,6 @@ pub fn inspect_actor_package_bounded(
             signature_raw.len()
         )));
     }
-    let manifest_source = std::str::from_utf8(&manifest_raw)
-        .map_err(|error| PackError::ManifestParseError(error.to_string()))?;
-    let manifest = ActorPackageManifest::from_toml(manifest_source)?;
     if manifest.workload.profile == OCI_PROFILE {
         return Err(PackError::InvalidPackage(
             "OCI requires file-backed verification".into(),
@@ -620,8 +700,6 @@ pub fn inspect_actor_package_bounded(
             "ZIP payload entries do not exactly match manifest files".into(),
         ));
     }
-    check_central_directory(bytes, archive.central_directory_start(), archive.len())?;
-
     let declared: BTreeSet<_> = manifest
         .files
         .iter()
@@ -657,8 +735,7 @@ pub fn inspect_actor_package_bounded(
     for file in &manifest.files {
         let remaining = max_total_bytes.saturating_sub(consumed);
         let allowed = max_entry_bytes.min(remaining);
-        let (actual_hash, actual_size) =
-            sha256_zip_entry_bounded(&mut archive, &file.path, allowed)?;
+        let (actual_hash, actual_size) = sha256_zip_entry_bounded(archive, &file.path, allowed)?;
         if actual_size as u64 != file.size {
             return Err(PackError::InvalidPackage(format!(
                 "file size mismatch for `{}`",
@@ -1100,14 +1177,41 @@ service Echo {{ rpc Echo(shared.Request) returns (shared.Request); }}
     #[test]
     fn rejects_undeclared_payload() {
         let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+        let verifying_key = key.verifying_key();
         let options = ActorPackOptions {
             manifest: manifest(),
             payloads: BTreeMap::from([("workload/guest.js".to_string(), b"guest".to_vec())]),
             signing_key: key,
         };
         let package = pack_actor_package(&options).unwrap();
-        let archive = zip::ZipArchive::new(Cursor::new(package)).unwrap();
-        assert_eq!(archive.len(), 3);
+        let mut writer = zip::ZipWriter::new_append(Cursor::new(package)).unwrap();
+        writer
+            .start_file(
+                "undeclared.txt",
+                SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+            )
+            .unwrap();
+        writer.write_all(b"undeclared payload").unwrap();
+        let package = writer.finish().unwrap().into_inner();
+        let error = verify_actor_package(&package, &verifying_key).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("ZIP payload entries do not exactly match manifest files")
+        );
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut file = tempfile::tempfile().unwrap();
+            file.write_all(&package).unwrap();
+            let error =
+                verify_actor_package_file(&file, &verifying_key, package.len()).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("ZIP payload entries do not exactly match manifest files")
+            );
+        }
     }
 
     #[test]

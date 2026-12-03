@@ -70,7 +70,7 @@ prepared filesystem after verifying the package.
 
 ## Deploy
 
-Use an Issuer that understands the OCI workload profile. Provision a non-root
+Use an Issuer that supports the `actr.oci/1` workload profile. Provision a non-root
 service user with a writable delegated cgroup v2 subtree containing the
 `cpu`, `memory`, and `pids` controllers. On AppArmor-restricted systems, grant
 the selected Syd and extraction tools user namespace access through their
