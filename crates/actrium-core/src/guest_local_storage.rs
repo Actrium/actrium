@@ -254,7 +254,8 @@ impl GuestLocalStorage {
     ) -> Result<T, GuestLocalStorageError> {
         self.with_connection(|connection| {
             let storage = connection.transaction_with_behavior(behavior)?;
-            // In split mode, finish the trust read before operating on Guest data.
+            // In split mode, release the trust read before Guest data work.
+            // Guest work authorized by this snapshot may finish after a later revocation.
             let trust = if self.publisher.is_some() {
                 self.read_publisher(read_trust)?
             } else {

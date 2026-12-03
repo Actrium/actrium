@@ -26,6 +26,7 @@ final class GuestStorageDatabase {
     private let pendingLimit: Int
     private var publisherTrustBusy = false
     private var publisherTrustWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Number of queued and running Guest storage requests.
     var pendingOperationCount: Int { guestRequests.pending }
     var pendingPublisherTrustCount: Int { publisherTrustWaiters.count + (publisherTrustBusy ? 1 : 0) }
 
