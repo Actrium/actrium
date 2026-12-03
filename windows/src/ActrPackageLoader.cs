@@ -1,0 +1,199 @@
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+#if ACTRIUM_CORE_BINDINGS
+using uniffi.actrium_core;
+using Core = uniffi.actrium_core.ActriumCoreMethods;
+#endif
+
+namespace Actrium.Windows;
+
+internal sealed record VerifiedActrLaunch(
+    string ActorType, string Title, string Entry, string Fingerprint,
+    string SignerKeyId, string Digest, string ArchivePath, string ContentRoot,
+    IReadOnlyList<string> RequiredCapabilities) : IDisposable
+{
+    public void Dispose()
+    {
+        if (Directory.Exists(ContentRoot))
+            Directory.Delete(ContentRoot, recursive: true);
+    }
+}
+
+internal sealed class ActrPackageLoader
+{
+    private readonly string dataRoot;
+    private readonly string packageDataRoot;
+
+    public ActrPackageLoader(string dataRoot, string? packageDataRoot = null)
+    {
+        this.dataRoot = Path.GetFullPath(dataRoot);
+        this.packageDataRoot = Path.GetFullPath(packageDataRoot ?? dataRoot);
+    }
+
+    public Task<VerifiedActrLaunch> OpenLocalAsync(string source, CancellationToken cancellation = default)
+    {
+#if ACTRIUM_CORE_BINDINGS
+        return OpenSignedPackageAsync(source, cancellation);
+#else
+        return Task.FromException<VerifiedActrLaunch>(
+            new PlatformNotSupportedException("This build does not include the ACTR package bindings."));
+#endif
+    }
+
+#if ACTRIUM_CORE_BINDINGS
+    private const int MaximumArchiveBytes = 128 * 1024 * 1024;
+    private static readonly UTF8Encoding GuestEncoding = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    private async Task<VerifiedActrLaunch> OpenSignedPackageAsync(string source, CancellationToken cancellation)
+    {
+        if (!string.Equals(Path.GetExtension(source), ".actr", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Select an .actr package.");
+
+        var bytes = await ReadArchiveAsync(source, cancellation).ConfigureAwait(false);
+        return await Task.Run(() => VerifyAndStage(bytes, cancellation), cancellation).ConfigureAwait(false);
+    }
+
+    private static async Task<byte[]> ReadArchiveAsync(string path, CancellationToken cancellation)
+    {
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+            FileShare.Read | FileShare.Delete, bufferSize: 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        var size = stream.Length;
+        if (size <= 0 || size > MaximumArchiveBytes)
+            throw new InvalidDataException("The ACTR archive is empty or exceeds the Windows Guest size limit.");
+        var bytes = new byte[(int)size];
+        await stream.ReadExactlyAsync(bytes, cancellation).ConfigureAwait(false);
+        return bytes;
+    }
+
+    private VerifiedActrLaunch VerifyAndStage(byte[] archive, CancellationToken cancellation)
+    {
+        ActrPackageVerificationException.InvalidPackage? verificationError = null;
+        foreach (var key in LoadTrustedKeys())
+        {
+            cancellation.ThrowIfCancellationRequested();
+            VerifiedActrPackageInfo verified;
+            try
+            {
+                verified = Core.VerifyActrPackage(archive, key);
+            }
+            catch (ActrPackageVerificationException.InvalidPackage error)
+            {
+                verificationError = error;
+                continue;
+            }
+            catch (ActrPackageVerificationException.InvalidPublicKey error)
+            {
+                throw new InvalidDataException("trusted-keys.json contains an invalid Ed25519 public key.", error);
+            }
+            return PrepareLaunch(archive, verified, key, cancellation);
+        }
+        throw new InvalidDataException("The ACTR package failed signature or file integrity verification.", verificationError);
+    }
+
+    private byte[][] LoadTrustedKeys()
+    {
+        var path = Path.Combine(dataRoot, "trusted-keys.json");
+        if (!File.Exists(path))
+            throw new InvalidDataException("Add a trusted ACTR signing public key to trusted-keys.json.");
+
+        using var stream = File.OpenRead(path);
+        try
+        {
+            using var document = JsonDocument.Parse(stream);
+            var keys = document.RootElement.EnumerateArray().Select(entry => entry.GetProperty("public_key").GetBytesFromBase64()).ToArray();
+            if (keys.Length == 0 || keys.Any(key => key.Length != 32))
+                throw new InvalidDataException("trusted-keys.json must contain raw 32-byte Ed25519 public keys.");
+            return keys;
+        }
+        catch (Exception error) when (error is JsonException or FormatException or InvalidOperationException or KeyNotFoundException)
+        {
+            throw new InvalidDataException("trusted-keys.json must contain an array of base64 public_key entries.", error);
+        }
+    }
+
+    private VerifiedActrLaunch PrepareLaunch(byte[] archive, VerifiedActrPackageInfo verified, byte[] trustedKey,
+        CancellationToken cancellation)
+    {
+        if (verified.workloadProfile != "keel.guest/1" || verified.manifest.appId is not { } actorType)
+            throw new InvalidDataException("The .actr package must contain a Keel JavaScript Guest.");
+
+        var guest = GuestEncoding.GetString(verified.workloadBytes);
+        var fingerprint = Core.StableContentFingerprint(guest);
+        var digest = Convert.ToHexString(SHA256.HashData(archive)).ToLowerInvariant();
+        var signerKeyId = "actr-pub-" + Convert.ToHexString(SHA256.HashData(trustedKey)[..8]).ToLowerInvariant();
+        var packageRoot = Path.Combine(packageDataRoot, "actr", "packages");
+        var stage = Path.Combine(packageRoot, "content", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stage);
+        try
+        {
+            ExtractVerifiedFiles(archive, stage, cancellation);
+            cancellation.ThrowIfCancellationRequested();
+            var archivePath = StoreArchive(packageRoot, digest, archive);
+            cancellation.ThrowIfCancellationRequested();
+            return new VerifiedActrLaunch(actorType, verified.manifest.name, verified.manifest.entry, fingerprint,
+                signerKeyId, digest, archivePath, stage, Array.AsReadOnly(verified.manifest.permissions));
+        }
+        catch
+        {
+            Directory.Delete(stage, recursive: true);
+            throw;
+        }
+    }
+
+    private static void ExtractVerifiedFiles(byte[] archive, string stage, CancellationToken cancellation)
+    {
+        using var zip = new ZipArchive(new MemoryStream(archive), ZipArchiveMode.Read);
+        var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in zip.Entries)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var destination = ResolveEntryPath(stage, entry.FullName);
+            if (!destinations.Add(destination))
+                throw new InvalidDataException("Two ACTR archive entries resolve to the same Windows path.");
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            entry.ExtractToFile(destination);
+        }
+    }
+
+    private static string StoreArchive(string root, string digest, byte[] archive)
+    {
+        var destination = Path.Combine(root, digest + ".actr");
+        var candidate = Path.Combine(root, Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            using (var stream = new FileStream(candidate, FileMode.CreateNew, FileAccess.Write))
+                stream.Write(archive);
+            File.Move(candidate, destination, overwrite: true);
+            return destination;
+        }
+        finally
+        {
+            File.Delete(candidate);
+        }
+    }
+#endif
+
+    internal static string ResolveEntryPath(string root, string relativePath)
+    {
+        var parts = relativePath.Split('/');
+        foreach (var part in parts)
+        {
+            if (part.Length == 0 || part.EndsWith('.') || part.EndsWith(' ')
+                || part.Any(character => character < ' ' || "<>:\"\\|?*".Contains(character))
+                || IsDeviceName(part))
+                throw new InvalidDataException("ACTR package entry has an invalid Windows path.");
+        }
+
+        return Path.Combine(root, Path.Combine(parts));
+    }
+
+    private static bool IsDeviceName(string part)
+    {
+        var stem = part.Split('.', 2)[0].TrimEnd(' ').ToUpperInvariant();
+        return stem is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$"
+            || stem.Length == 4 && (stem.StartsWith("COM", StringComparison.Ordinal) || stem.StartsWith("LPT", StringComparison.Ordinal))
+            && "0123456789¹²³".Contains(stem[3]);
+    }
+}

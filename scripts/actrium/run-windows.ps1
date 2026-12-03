@@ -5,6 +5,8 @@
 .DESCRIPTION
   Builds the native Rust library and starts the Windows desktop project in
   Release mode. Arguments are forwarded to Actrium.
+  ACTRIUM_WINDOWS_CORE_BINDGEN can point to the patched Core C# generator
+  described in windows/tests/ffi/README.md to include ACTR package loading.
 
 .EXAMPLE
   .\scripts\actrium\run-windows.ps1 --url https://example.com
@@ -29,7 +31,20 @@ try {
 
     Copy-Item -LiteralPath $nativeLibrary -Destination $stagedLibrary -Force
 
-    & $dotnet run --project $project --configuration Release -- @args
+    $dotnetArgs = @('run', '--project', $project, '--configuration', 'Release')
+    if ($env:ACTRIUM_WINDOWS_CORE_BINDGEN) {
+        $bindings = Join-Path $targetDirectory 'windows-bindgen/client-core'
+        $bindingArgs = @('--no-format', '--out-dir', $bindings,
+            '--config', (Join-Path $repoRoot 'windows/tests/ffi/core-bindings.toml'),
+            (Join-Path $repoRoot 'crates/actrium-core/src/actrium_core.udl'))
+        & $env:ACTRIUM_WINDOWS_CORE_BINDGEN @bindingArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "ACTR binding generation failed with exit code $LASTEXITCODE."
+        }
+        $dotnetArgs += "-p:CoreBindingsFile=$bindings/actrium_core.cs"
+    }
+
+    & $dotnet @dotnetArgs -- @args
     if ($LASTEXITCODE -ne 0) {
         throw "Actrium Windows exited with code $LASTEXITCODE."
     }

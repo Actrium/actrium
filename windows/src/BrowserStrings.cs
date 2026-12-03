@@ -154,6 +154,9 @@ internal static class BrowserStrings
             ["status.savingPdf"] = "Saving PDF...",
             ["status.savePdfFailed"] = "Save as PDF failed",
             ["status.fileOpenRejected"] = "Selected file cannot be opened",
+            ["status.actr.verifying"] = "Verifying ACTR package...",
+            ["status.actr.verified"] = "Verified ACTR package: {0}",
+            ["status.actr.loadFailed"] = "ACTR package verification failed: {0}",
 
             // Browser data sync settings dialog (the product sync surface;
             // the endpoint-token dialog below is the development-only
@@ -264,7 +267,7 @@ internal static class BrowserStrings
 
             // File dialogs
             ["dialog.openFile.title"] = "Open File",
-            ["dialog.openFile.filter"] = "Web and text files|*.html;*.htm;*.xhtml;*.svg;*.txt;*.md;*.pdf|All files|*.*",
+            ["dialog.openFile.filter"] = "Web and text files|*.html;*.htm;*.xhtml;*.svg;*.txt;*.md;*.pdf|ACTR packages|*.actr|All files|*.*",
             ["dialog.savePdf.title"] = "Save as PDF",
             ["dialog.savePdf.filter"] = "PDF files|*.pdf|All files|*.*",
 

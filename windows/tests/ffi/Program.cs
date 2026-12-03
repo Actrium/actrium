@@ -14,6 +14,7 @@ try
     var probe = new CoreProbe(args[0]);
     var profile = probe.VerifyDiscovery();
     var (archive, key) = probe.VerifyDownloads(profile);
+    await LocalPackageProbe.RunAsync(args[0]);
 #if ACTR_RUNTIME_BINDINGS
     await RuntimeProbe.RunAsync(archive, key, profile);
 #endif

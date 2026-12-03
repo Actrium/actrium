@@ -2152,7 +2152,7 @@ internal sealed class MainForm : Form
         }
     }
 
-    private void OpenLocalFile()
+    private async void OpenLocalFile()
     {
         if (activeTab is null)
         {
@@ -2174,6 +2174,12 @@ internal sealed class MainForm : Form
             return;
         }
 
+        if (string.Equals(Path.GetExtension(dialog.FileName), ".actr", StringComparison.OrdinalIgnoreCase))
+        {
+            await VerifyLocalActrPackageAsync(dialog.FileName);
+            return;
+        }
+
         if (!NavigationPolicy.TryNormalizeLocalFilePath(dialog.FileName, out var fileAddress))
         {
             ShowTransientStatus(BrowserStrings.Get("status.fileOpenRejected"));
@@ -2183,6 +2189,36 @@ internal sealed class MainForm : Form
         if (!TryNavigateTabAddress(activeTab, fileAddress, out var errorMessage))
         {
             ShowTransientStatus(errorMessage ?? BrowserStrings.Get("status.fileOpenRejected"));
+        }
+    }
+
+    private async Task VerifyLocalActrPackageAsync(string path)
+    {
+        using var cancellation = new CancellationTokenSource();
+        FormClosedEventHandler onClosed = (_, _) => cancellation.Cancel();
+        FormClosed += onClosed;
+        try
+        {
+            ShowTransientStatus(BrowserStrings.Get("status.actr.verifying"));
+            var loader = new ActrPackageLoader(
+                WindowsAppPaths.GetLocalAppDataRoot(), isPrivateWindow ? userDataFolder : null);
+            using var launch = await loader.OpenLocalAsync(path, cancellation.Token);
+            if (!cancellation.IsCancellationRequested)
+                ShowTransientStatus(BrowserStrings.Format("status.actr.verified", launch.Title));
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+            or InvalidOperationException or PlatformNotSupportedException or System.Text.DecoderFallbackException
+            or TypeInitializationException)
+        {
+            if (!cancellation.IsCancellationRequested)
+                ShowTransientStatus(BrowserStrings.Format("status.actr.loadFailed", error.Message));
+        }
+        finally
+        {
+            FormClosed -= onClosed;
         }
     }
 
