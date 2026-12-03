@@ -40,7 +40,14 @@ function UploadDialog({ onClose, onUploaded }: {
       <form onSubmit={submit} className="space-y-4">
         <label className="grid gap-2 text-sm font-medium text-gray-700">
           Candidate .actr package
-          <input type="file" accept=".actr" required disabled={busy} onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
+          <input
+            type="file"
+            accept=".actr"
+            required
+            disabled={busy}
+            className="w-full min-w-0 text-gray-600 file:mr-3 file:cursor-pointer file:rounded-lg file:border file:border-gray-300 file:bg-white file:px-3 file:py-2 file:font-medium file:text-gray-700 enabled:hover:file:bg-gray-50 disabled:opacity-50 disabled:file:cursor-not-allowed"
+            onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+          />
         </label>
         <p className="text-sm text-gray-500">Uploaded packages appear in Publisher Releases for review.</p>
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
