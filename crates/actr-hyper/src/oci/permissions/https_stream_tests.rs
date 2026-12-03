@@ -34,7 +34,7 @@ fn permit() -> EgressPermit {
     }
 }
 
-fn open(streams: &HttpsStreams, invocation: &InvocationContext) -> ActorResult<String> {
+fn open(streams: &HttpsStreams, invocation: &InvocationContext) -> ActrResult<String> {
     streams.open(invocation, rule(), HeaderMap::new(), permit(), Vec::new())
 }
 
@@ -588,7 +588,7 @@ async fn read_replay_and_queued_reply_preserve_ownership_and_revocation() {
             panic!("expected HostResult");
         };
         assert!(matches!(
-            result.into_actor_result(),
+            result.into_actr_result(),
             Err(ActrError::PermissionDenied(_))
         ));
         receipt.await.unwrap();
@@ -597,7 +597,7 @@ async fn read_replay_and_queued_reply_preserve_ownership_and_revocation() {
         let Some(actr_protocol::oci::Body::HostResult(result)) = frame.body else {
             panic!("expected HostResult");
         };
-        assert_eq!(result.into_actor_result().unwrap(), b"following");
+        assert_eq!(result.into_actr_result().unwrap(), b"following");
         following.await.unwrap();
     });
 

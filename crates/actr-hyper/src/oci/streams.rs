@@ -8,7 +8,7 @@ use actr_config::OciRuntimeConfig;
 use actr_framework::{Context as _, Dest};
 use actr_pack::oci::{STREAM_RECEIVE, STREAM_SEND};
 use actr_protocol::oci as wire;
-use actr_protocol::{ActorResult, ActrError, ActrId, DataChunk, PayloadType, transport_control};
+use actr_protocol::{ActrError, ActrId, ActrResult, DataChunk, PayloadType, transport_control};
 use prost::Message;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -44,7 +44,7 @@ pub(super) struct Writer {
 }
 
 impl Writer {
-    pub(super) fn enqueue(&self, frame: wire::Frame) -> ActorResult<oneshot::Receiver<()>> {
+    pub(super) fn enqueue(&self, frame: wire::Frame) -> ActrResult<oneshot::Receiver<()>> {
         self.enqueue_checked(frame, None)
     }
 
@@ -52,7 +52,7 @@ impl Writer {
         &self,
         frame: wire::Frame,
         stream_access: Option<Arc<StreamAccess>>,
-    ) -> ActorResult<oneshot::Receiver<()>> {
+    ) -> ActrResult<oneshot::Receiver<()>> {
         let (complete, receipt) = oneshot::channel();
         self.queue
             .try_send(Outbound {
@@ -115,7 +115,7 @@ struct Subscription {
 }
 
 impl Subscription {
-    fn unregister(self, stream_id: &str) -> ActorResult<()> {
+    fn unregister(self, stream_id: &str) -> ActrResult<()> {
         self.registry
             .unregister_for_caller(stream_id, Some(&self.peer))
     }
@@ -151,7 +151,7 @@ impl StreamPermissions {
         Ok(Self { peers })
     }
 
-    fn receiver(&self, context: &RuntimeContext) -> ActorResult<ActrId> {
+    fn receiver(&self, context: &RuntimeContext) -> ActrResult<ActrId> {
         let candidates = || {
             self.peers
                 .iter()
@@ -199,7 +199,7 @@ impl Streams {
         self: &Arc<Self>,
         ctx: &RuntimeContext,
         request: wire::HostRequest,
-    ) -> ActorResult<()> {
+    ) -> ActrResult<()> {
         let stream_id = request.stream_id;
         let id = request.subscription;
         if !wire::valid_stream_id(&stream_id) || id == 0 {
@@ -261,7 +261,7 @@ impl Streams {
         ctx: &RuntimeContext,
         request: wire::HostRequest,
         cleanup_only: bool,
-    ) -> ActorResult<()> {
+    ) -> ActrResult<()> {
         let mut state = self.state.lock().unwrap();
         let Some(subscription) = state.subscriptions.get(&request.stream_id) else {
             return Ok(());
@@ -277,7 +277,7 @@ impl Streams {
         self.retire(&mut state, &request.stream_id)
     }
 
-    fn retire(&self, state: &mut State, stream_id: &str) -> ActorResult<()> {
+    fn retire(&self, state: &mut State, stream_id: &str) -> ActrResult<()> {
         let subscription = state
             .subscriptions
             .get(stream_id)
@@ -325,7 +325,7 @@ impl Streams {
         ctx: &RuntimeContext,
         request: wire::HostRequest,
         scope: &RequestScope,
-    ) -> ActorResult<()> {
+    ) -> ActrResult<()> {
         let target = request
             .target
             .ok_or_else(|| denied("missing OCI stream peer"))?;
@@ -355,12 +355,7 @@ impl Streams {
             .await
     }
 
-    async fn deliver(
-        &self,
-        subscription: u64,
-        chunk: DataChunk,
-        sender: ActrId,
-    ) -> ActorResult<()> {
+    async fn deliver(&self, subscription: u64, chunk: DataChunk, sender: ActrId) -> ActrResult<()> {
         if chunk.encoded_len() > wire::MAX_STREAM_CHUNK_BYTES {
             return Err(ActrError::InvalidArgument(
                 "OCI DataStream chunk exceeds the IPC limit".into(),
@@ -401,7 +396,7 @@ impl Streams {
                 response
                     .await
                     .map_err(|_| disconnected())?
-                    .into_actor_result()
+                    .into_actr_result()
                     .map(drop)
             },
         )

@@ -93,10 +93,10 @@ struct Tab: Identifiable {
     var appId: String?
     /// The signed Realm Profile authorizing the installed runtime.
     var realmProfileSigner: (realmName: String, keyId: String)?
-    /// Per-tab Service actor endpoint supplied after Attach.
+    /// Per-tab Service actr endpoint supplied after Attach.
     var serviceCallUrl: String?
     /// The companion SSE endpoint exposed by an HTTP Service gateway. Native
-    /// actor-backed tabs leave both URLs nil and use RealmService events.
+    /// actr-backed tabs leave both URLs nil and use RealmService events.
     var serviceEventsUrl: String? {
         guard let serviceCallUrl,
               var components = URLComponents(string: serviceCallUrl),
@@ -105,7 +105,7 @@ struct Tab: Identifiable {
         return components.url?.absoluteString
     }
     /// Host-designated permission to use the legacy ACTR_CALL bridge.
-    var legacyActorBridge: Bool = false
+    var legacyActrBridge: Bool = false
     var htmlContent: String?
 
     /// System tab type (nil for regular tabs, set for built-in pages like History/Bookmarks)
@@ -180,7 +180,7 @@ struct Tab: Identifiable {
         url: URL? = nil,
         appId: String? = nil,
         serviceCallUrl: String? = nil,
-        legacyActorBridge: Bool = false,
+        legacyActrBridge: Bool = false,
         htmlContent: String? = nil,
         systemTabType: SystemTabType? = nil,
         groupId: UUID? = nil,
@@ -210,7 +210,7 @@ struct Tab: Identifiable {
         self.url = url
         self.appId = appId
         self.serviceCallUrl = serviceCallUrl
-        self.legacyActorBridge = legacyActorBridge
+        self.legacyActrBridge = legacyActrBridge
         self.htmlContent = htmlContent
         self.systemTabType = systemTabType
         self.groupId = groupId

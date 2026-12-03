@@ -9,14 +9,14 @@ use std::{
 };
 
 use actr_pack::{
-    ActorPackageManifest, PackError,
+    ActrPackageManifest, PackError,
     oci::{
         CONTAINER_PROFILE, OciArchive, OciLimits,
         delta::{
             Index, MAX_ARCHIVE_BYTES, MAX_INDEX_BYTES, Segment, Store, copy_verified, valid_digest,
         },
     },
-    read_actor_package_file_manifest, verify_actor_package_file,
+    read_actr_package_file_manifest, verify_actr_package_file,
 };
 use axum::{
     Json, Router,
@@ -323,7 +323,7 @@ async fn upload_blob(
 }
 
 async fn publisher_key(
-    manifest: &ActorPackageManifest,
+    manifest: &ActrPackageManifest,
     headers: &HeaderMap,
 ) -> Result<VerifyingKey, ApiError> {
     if let Some(value) = headers.get("x-actr-publisher-key") {
@@ -337,7 +337,7 @@ async fn publisher_key(
     }
     let manager = PublisherRegistryManager::new(get_database().get_pool().clone());
     let trusted = match manager
-        .package_signing_key(&manifest.actor.publisher, &manifest.signature.key_id)
+        .package_signing_key(&manifest.actr.publisher, &manifest.signature.key_id)
         .await
     {
         Ok(PackageSigningKey::Trusted(info)) => info,
@@ -358,7 +358,7 @@ async fn publisher_key(
 
 fn verify(
     file: &mut File,
-    manifest: &ActorPackageManifest,
+    manifest: &ActrPackageManifest,
     key: &VerifyingKey,
     index: &Index,
     directory: &std::path::Path,
@@ -377,7 +377,7 @@ fn verify(
         }
     } else {
         let limit = MAX_ARCHIVE_BYTES as usize;
-        let verified = verify_actor_package_file(file, key, limit)?;
+        let verified = verify_actr_package_file(file, key, limit)?;
         verified.manifest.validate_workload_payload_with(|path| {
             verified
                 .manifest
@@ -394,7 +394,7 @@ async fn publish(
     headers: HeaderMap,
     permit: OwnedSemaphorePermit,
 ) -> Result<Json<Value>, ApiError> {
-    let manifest = read_actor_package_file_manifest(&file).map_err(invalid_package)?;
+    let manifest = read_actr_package_file_manifest(&file).map_err(invalid_package)?;
     let key = publisher_key(&manifest, &headers).await?;
     spawn_blocking(move || {
         let _permit = permit;

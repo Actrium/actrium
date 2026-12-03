@@ -29,12 +29,12 @@ pub fn pubkey_path() -> PathBuf {
 pub fn verify_package(
     package_path: &Path,
     pubkey_path: &Path,
-) -> Result<actr_pack::ActorPackageManifest> {
+) -> Result<actr_pack::ActrPackageManifest> {
     let package_bytes = std::fs::read(package_path)
         .with_context(|| format!("failed to read package: {}", package_path.display()))?;
     let verifying_key = load_verifying_key(pubkey_path)?;
     let verified =
-        actr_pack::verify_actor_package(&package_bytes, &verifying_key).context("package verification failed")?;
+        actr_pack::verify_actr_package(&package_bytes, &verifying_key).context("package verification failed")?;
     Ok(verified.manifest)
 }
 
@@ -42,7 +42,7 @@ pub async fn load_package(package_path: &Path, pubkey_path: &Path) -> Result<Str
     let package_bytes = std::fs::read(package_path)
         .with_context(|| format!("failed to read package: {}", package_path.display()))?;
     let verifying_key = load_verifying_key(pubkey_path)?;
-    let verified = actr_pack::verify_actor_package(&package_bytes, &verifying_key)?;
+    let verified = actr_pack::verify_actr_package(&package_bytes, &verifying_key)?;
 
     if verified.manifest.workload.profile == "actr.component/1" {
         let temp_dir = tempfile::TempDir::new().context("failed to create tempdir")?;
@@ -59,7 +59,7 @@ pub async fn load_package(package_path: &Path, pubkey_path: &Path) -> Result<Str
         return Ok(format!("{:?}", loaded.binary_kind));
     }
 
-    let binary = actr_pack::read_actor_workload(&package_bytes, &verified)?;
+    let binary = actr_pack::read_actr_workload(&package_bytes, &verified)?;
     let suffix = match Path::new(&verified.manifest.workload.entry)
         .extension()
         .and_then(|ext| ext.to_str())

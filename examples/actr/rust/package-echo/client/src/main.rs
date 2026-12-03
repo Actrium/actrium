@@ -6,7 +6,7 @@
 //! 3. Register with Issuer to obtain credential
 //! 4. Start ActrNode
 //! 5. Expose the local guest to either an interactive terminal or Actrium's
-//!    loopback-only Actor gateway.
+//!    loopback-only Actr gateway.
 
 /// Generated protobuf types from echo.proto
 pub mod echo {
@@ -80,7 +80,7 @@ struct GatewayCallResponse {
 #[serde(rename_all = "camelCase")]
 struct GatewayHealthResponse {
     status: &'static str,
-    actor_id: String,
+    actr_id: String,
 }
 
 fn default_timeout_ms() -> i64 {
@@ -128,7 +128,7 @@ fn load_package_public_key() -> Result<Vec<u8>> {
 async fn gateway_health(State(state): State<GatewayState>) -> Json<GatewayHealthResponse> {
     Json(GatewayHealthResponse {
         status: "ready",
-        actor_id: actr_protocol::ActrId::to_string_repr(&state.actr.actor_id()),
+        actr_id: actr_protocol::ActrId::to_string_repr(&state.actr.actr_id()),
     })
 }
 
@@ -195,7 +195,7 @@ async fn run_gateway(actr: ActrRef, listen: &str) -> Result<()> {
         .with_context(|| format!("invalid ECHO_HTTP_LISTEN address: {listen}"))?;
     ensure!(
         address.ip().is_loopback(),
-        "the Actrium Actor gateway must listen on a loopback address"
+        "the Actrium Actr gateway must listen on a loopback address"
     );
 
     let app = Router::new()
@@ -203,7 +203,7 @@ async fn run_gateway(actr: ActrRef, listen: &str) -> Result<()> {
         .route("/v1/call", post(gateway_call))
         .with_state(GatewayState { actr: actr.clone() });
     let listener = tokio::net::TcpListener::bind(address).await?;
-    info!("Actrium Actor gateway ready at http://{address}");
+    info!("Actrium Actr gateway ready at http://{address}");
 
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
@@ -294,7 +294,7 @@ async fn main() -> Result<()> {
     let package = WorkloadPackage::new(package_bytes.clone());
 
     let manifest = actr_pack::read_runtime_manifest(&package_bytes)?;
-    let actr_type = manifest.actor_type();
+    let actr_type = manifest.actr_type();
     let package_info = actr_config::PackageInfo {
         name: actr_type.name.clone(),
         actr_type,
@@ -371,7 +371,7 @@ async fn main() -> Result<()> {
     })?;
     info!(
         "✅ ActrNode started with ID: {}",
-        actr_protocol::ActrId::to_string_repr(&actr_ref.actor_id())
+        actr_protocol::ActrId::to_string_repr(&actr_ref.actr_id())
     );
 
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

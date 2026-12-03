@@ -94,7 +94,7 @@ async fn main() -> Result<()> {
     let package = WorkloadPackage::new(package_bytes.clone());
 
     let manifest = actr_pack::read_runtime_manifest(&package_bytes)?;
-    let actr_type = manifest.actor_type();
+    let actr_type = manifest.actr_type();
     let package_info = actr_config::PackageInfo {
         name: actr_type.name.clone(),
         actr_type,

@@ -7,7 +7,7 @@
 
 use actr_pack::oci::delta::{Index, MAX_ARCHIVE_BYTES, Store, copy_verified};
 use actr_pack::oci::{CONTAINER_PROFILE, OciArchive, OciLimits};
-use actr_pack::{read_actor_package_file_manifest, verify_actor_package_file};
+use actr_pack::{read_actr_package_file_manifest, verify_actr_package_file};
 use axum::{
     Json, Router,
     body::Body,
@@ -89,7 +89,7 @@ fn copy_and_hash(input: File, size: u64, mut output: impl Write) -> io::Result<O
 fn verify_artifact(mut file: File, size: u64, key: &str) -> Option<String> {
     let raw: [u8; 32] = STANDARD.decode(key).ok()?.try_into().ok()?;
     let key = VerifyingKey::from_bytes(&raw).ok()?;
-    let manifest = read_actor_package_file_manifest(&file).ok()?;
+    let manifest = read_actr_package_file_manifest(&file).ok()?;
     file.rewind().ok()?;
     if manifest.workload.profile == CONTAINER_PROFILE {
         let limits = OciLimits {
@@ -106,7 +106,7 @@ fn verify_artifact(mut file: File, size: u64, key: &str) -> Option<String> {
     let mut snapshot = tempfile::tempfile().ok()?;
     let digest = copy_and_hash(file, size, &mut snapshot).ok()??;
     snapshot.rewind().ok()?;
-    verify_actor_package_file(&snapshot, &key, MAX_ARCHIVE_BYTES as usize).ok()?;
+    verify_actr_package_file(&snapshot, &key, MAX_ARCHIVE_BYTES as usize).ok()?;
     Some(digest)
 }
 
@@ -369,12 +369,12 @@ mod tests {
     use tower::ServiceExt;
 
     fn signed_package(key: &ed25519_dalek::SigningKey) -> Vec<u8> {
-        let manifest = actr_pack::ActorPackageManifest::from_toml(include_str!(
+        let manifest = actr_pack::ActrPackageManifest::from_toml(include_str!(
             "../../actr-pack/tests/fixtures/registration-v2.toml"
         ))
         .unwrap();
         let entry = manifest.workload.entry.clone();
-        actr_pack::pack_actor_package(&actr_pack::ActorPackOptions {
+        actr_pack::pack_actr_package(&actr_pack::ActrPackOptions {
             manifest,
             payloads: [(entry, b"test workload".to_vec())].into(),
             signing_key: key.clone(),
@@ -426,7 +426,7 @@ mod tests {
             response.headers()[header::CONTENT_LENGTH],
             bytes.len().to_string().as_str()
         );
-        std::fs::write(artifact, b"replaced actor package").unwrap();
+        std::fs::write(artifact, b"replaced actr package").unwrap();
         let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
         assert_eq!(body.as_ref(), bytes);
 
@@ -445,7 +445,7 @@ mod tests {
     async fn does_not_serve_changed_bytes_under_old_digest() {
         let (_directory, artifact, distributor, bytes) = fixture();
         let sha256 = hex::encode(Sha256::digest(&bytes));
-        std::fs::write(&artifact, b"replaced actor package").unwrap();
+        std::fs::write(&artifact, b"replaced actr package").unwrap();
 
         let response = distributor
             .router()

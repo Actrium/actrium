@@ -9,7 +9,7 @@
 //! +-- manifest.toml       # manifest (TOML, signed payload)
 //! +-- manifest.sig        # Ed25519 signature (64 bytes raw)
 //! +-- manifest.lock.toml  # dependency lock (optional)
-//! +-- bin/actor.wasm      # binary (STORE mode, uncompressed)
+//! +-- bin/actr.wasm      # binary (STORE mode, uncompressed)
 //! +-- proto/*.proto       # exported proto files (optional)
 //! ```
 //!
@@ -21,7 +21,7 @@
 //!                          manifest.toml bytes -> Ed25519 sign -> manifest.sig
 //! ```
 
-pub mod actor_package;
+pub mod actr_package;
 pub mod egress;
 pub mod error;
 pub mod identity;
@@ -41,16 +41,15 @@ mod util;
 #[cfg(all(feature = "profile-validation", not(target_arch = "wasm32")))]
 mod profiles;
 
-pub use actor_package::{
-    ACTOR_PACKAGE_FORMAT_V2, ActorDependency, ActorDescriptor, ActorPackOptions,
-    ActorPackageManifest, ActriumExtension, BROWSER_PROFILE_V1, HostRequirements,
-    InspectedActorPackage, KEEL_GUEST_PROFILE_V1, KeelGuestDescriptor, PackageExtensions,
-    PackageFileEntry, SignatureDescriptor, WorkloadDescriptor, inspect_actor_package,
-    inspect_actor_package_bounded, pack_actor_package, read_actor_package_file,
-    read_actor_workload, verify_actor_package,
+pub use actr_package::{
+    ACTR_PACKAGE_FORMAT_V2, ActrDependency, ActrDescriptor, ActrPackOptions, ActrPackageManifest,
+    ActriumExtension, BROWSER_PROFILE_V1, HostRequirements, InspectedActrPackage,
+    KEEL_GUEST_PROFILE_V1, KeelGuestDescriptor, PackageExtensions, PackageFileEntry,
+    SignatureDescriptor, WorkloadDescriptor, inspect_actr_package, inspect_actr_package_bounded,
+    pack_actr_package, read_actr_package_file, read_actr_workload, verify_actr_package,
 };
 pub use error::PackError;
-pub use identity::{StorageNamespaceId, ValidatedActorIdentity};
+pub use identity::{StorageNamespaceId, ValidatedActrIdentity};
 #[cfg(any(test, feature = "legacy-test-fixtures"))]
 pub use load::{
     load_binary, load_binary_bounded, read_glue_js, read_glue_js_bounded, read_lock_file,
@@ -70,7 +69,7 @@ pub use verify::{DEFAULT_MAX_VERIFIED_ENTRIES, DEFAULT_MAX_VERIFIED_ENTRY_BYTES,
 pub use verify::{PackageVerificationLimits, verify, verify_bounded, verify_with_limits};
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use actor_package::{read_actor_package_file_manifest, verify_actor_package_file};
+pub use actr_package::{read_actr_package_file_manifest, verify_actr_package_file};
 pub use runtime::{
     RuntimePackageManifest, VerifiedRuntimePackage, read_runtime_manifest,
     verify_runtime_package_bounded,

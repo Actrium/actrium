@@ -9,9 +9,9 @@ use actr_config::{OciRuntimeConfig, lock::LockFile};
 use actr_framework::{
     Context as _, PeerEvent, WebRtcNetworkPath, WebRtcPeerStatus, WebRtcUnavailableReason,
 };
-use actr_pack::oci::{ACTOR_RECEIVE, OciWorkloadDescriptor, VerifiedOciPackage};
+use actr_pack::oci::{ACTR_RECEIVE, OciWorkloadDescriptor, VerifiedOciPackage};
 use actr_protocol::oci as wire;
-use actr_protocol::{ActorResult, ActrError, RpcEnvelope};
+use actr_protocol::{ActrError, ActrResult, RpcEnvelope};
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use futures_util::{StreamExt, stream::FuturesUnordered};
@@ -66,7 +66,7 @@ impl Admission {
         self.status.subscribe()
     }
 
-    pub(crate) fn check(&self, route: &str) -> ActorResult<()> {
+    pub(crate) fn check(&self, route: &str) -> ActrResult<()> {
         if *self.status.borrow() != Status::Ready {
             return Err(self
                 .failure_error()
@@ -87,7 +87,7 @@ impl Admission {
         &self,
         invocation: &InvocationContext,
         route: &str,
-    ) -> ActorResult<()> {
+    ) -> ActrResult<()> {
         if let Some(binding) = &self.policy {
             binding.policy.authorize_inbound(
                 invocation,
@@ -125,7 +125,7 @@ pub(crate) struct OciWorkload {
     stream_permissions: StreamPermissions,
     image: Option<ImageLease>,
     session: Option<Session>,
-    cleanup: Option<JoinHandle<ActorResult<()>>>,
+    cleanup: Option<JoinHandle<ActrResult<()>>>,
     startup_deadline: Option<Instant>,
     pub(crate) admission: Arc<Admission>,
     _instance_budget: SemaphorePermit<'static>,
@@ -166,10 +166,10 @@ impl OciWorkload {
         if let Some(contract) = &privacy {
             Permissions::validate_required_https(&config, contract, policy.is_some())?;
             if policy.is_none() {
-                for alias in contract.egress.actor.keys() {
+                for alias in contract.egress.actr.keys() {
                     ensure!(
-                        config.actors.iter().any(|grant| grant.alias == *alias),
-                        "required Actor dependency {alias} has no OCI deployment grant"
+                        config.actrs.iter().any(|grant| grant.alias == *alias),
+                        "required Actr dependency {alias} has no OCI deployment grant"
                     );
                 }
             }
@@ -209,7 +209,7 @@ impl OciWorkload {
             routes,
             inbound: capabilities
                 .iter()
-                .any(|capability| capability == ACTOR_RECEIVE),
+                .any(|capability| capability == ACTR_RECEIVE),
             policy: inbound_policy,
             status: watch::channel(Status::Starting).0,
             failure: OnceLock::new(),
@@ -234,7 +234,7 @@ impl OciWorkload {
         &mut self,
         ctx: RuntimeContext,
         invocation: InvocationContext,
-    ) -> ActorResult<()> {
+    ) -> ActrResult<()> {
         let deadline = Instant::now() + START_TIMEOUT;
         self.startup_deadline = Some(deadline);
         let image = self
@@ -283,7 +283,7 @@ impl OciWorkload {
         &mut self,
         ctx: RuntimeContext,
         invocation: InvocationContext,
-    ) -> ActorResult<()> {
+    ) -> ActrResult<()> {
         let deadline = self
             .startup_deadline
             .ok_or_else(|| unavailable("OCI workload was not started"))?;
@@ -317,7 +317,7 @@ impl OciWorkload {
         &mut self,
         ctx: RuntimeContext,
         invocation: InvocationContext,
-    ) -> ActorResult<()> {
+    ) -> ActrResult<()> {
         let previous = self.admission.status.send_replace(Status::Stopping);
         if previous != Status::Ready {
             return Ok(());
@@ -359,7 +359,7 @@ impl OciWorkload {
         envelope: RpcEnvelope,
         ctx: RuntimeContext,
         invocation: InvocationContext,
-    ) -> ActorResult<Bytes> {
+    ) -> ActrResult<Bytes> {
         self.admission.check(&envelope.route_key)?;
         self.admission
             .authorize_inbound(&invocation, &envelope.route_key)?;
@@ -381,7 +381,7 @@ impl OciWorkload {
         event: PackageHookEvent,
         context: Option<RuntimeContext>,
         invocation: InvocationContext,
-    ) -> ActorResult<()> {
+    ) -> ActrResult<()> {
         self.invoke(
             wire::InvocationKind::Observe,
             invocation,
@@ -394,7 +394,7 @@ impl OciWorkload {
         .map(drop)
     }
 
-    pub(crate) async fn shutdown(&mut self) -> ActorResult<()> {
+    pub(crate) async fn shutdown(&mut self) -> ActrResult<()> {
         self.admission.status.send_replace(Status::Stopping);
         if let Some(cleanup) = self.cleanup.take() {
             cleanup
@@ -421,7 +421,7 @@ impl OciWorkload {
         envelope: Option<RpcEnvelope>,
         observation: Option<wire::Observation>,
         deadline: Instant,
-    ) -> ActorResult<Vec<u8>> {
+    ) -> ActrResult<Vec<u8>> {
         let session = self
             .session
             .as_mut()
@@ -578,7 +578,7 @@ impl OciWorkload {
                     cause: "OCI invocation completed after its caller scope ended".into(),
                 })
             }
-            Ok(result) => result.into_actor_result(),
+            Ok(result) => result.into_actr_result(),
             // A cancelled scope before any IPC write leaves the current
             // session usable.
             Err(error) if !invoke_started => Err(error),
@@ -623,7 +623,7 @@ pub(super) fn prepare_host_request(
     scope_active: bool,
     https_streams: Option<&HttpsStreams>,
     invocation: &InvocationContext,
-) -> ActorResult<Option<wire::HostOperation>> {
+) -> ActrResult<Option<wire::HostOperation>> {
     use wire::HostOperation;
 
     if request.token != token {
@@ -647,7 +647,7 @@ pub(super) fn prepare_host_request(
     }
     if operation == HostOperation::HttpsStreamClose {
         // The authenticated owner may clean up while the cancelled invocation
-        // is settling. The stream registry still checks Actor and caller IDs.
+        // is settling. The stream registry still checks Actr and caller IDs.
         https_streams
             .ok_or_else(outside_invocation)?
             .close(invocation, &request.stream_id)?;
@@ -692,7 +692,7 @@ struct Session {
 impl Session {
     async fn connect(
         mut container: Container,
-        actor: actr_protocol::ActrId,
+        actr: actr_protocol::ActrId,
         capabilities: Vec<String>,
         admission: Arc<Admission>,
         stream_permissions: StreamPermissions,
@@ -706,7 +706,7 @@ impl Session {
             let hello = wire::Hello {
                 major: wire::MAJOR,
                 minor: wire::MINOR,
-                actor: Some(actor),
+                actr: Some(actr),
                 capabilities: capabilities.clone(),
             };
             let frame = wire::Frame {
@@ -838,19 +838,19 @@ impl Session {
         self.writer.frame(sequence, body)
     }
 
-    async fn send(&mut self, sequence: u64, body: wire::Body) -> ActorResult<()> {
+    async fn send(&mut self, sequence: u64, body: wire::Body) -> ActrResult<()> {
         let frame = self.frame(sequence, body);
         self.send_frame(&frame).await
     }
 
-    async fn send_frame(&mut self, frame: &wire::Frame) -> ActorResult<()> {
+    async fn send_frame(&mut self, frame: &wire::Frame) -> ActrResult<()> {
         self.writer
             .enqueue(frame.clone())?
             .await
             .map_err(|_| unavailable("OCI Guest writer disconnected"))
     }
 
-    async fn receive(&mut self) -> ActorResult<wire::Frame> {
+    async fn receive(&mut self) -> ActrResult<wire::Frame> {
         self.incoming
             .recv()
             .await
@@ -1037,7 +1037,7 @@ mod tests {
     struct Policy(Arc<AtomicBool>);
 
     impl EgressPolicy for Policy {
-        fn authorize(&self, _: EgressRequest<'_>) -> ActorResult<EgressPermit> {
+        fn authorize(&self, _: EgressRequest<'_>) -> ActrResult<EgressPermit> {
             unreachable!("inbound routing must use the inbound policy hook")
         }
 
@@ -1047,7 +1047,7 @@ mod tests {
             package: &str,
             privacy: &str,
             route: &str,
-        ) -> ActorResult<()> {
+        ) -> ActrResult<()> {
             assert_eq!(invocation.caller_id, Some(actr_protocol::ActrId::default()));
             assert_eq!(package, "package-digest");
             assert_eq!(privacy, "privacy-digest");

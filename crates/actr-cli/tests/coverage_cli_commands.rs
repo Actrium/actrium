@@ -341,12 +341,12 @@ fn build_and_verify_a_signed_v2_native_package() {
     let tmp = TempDir::new().unwrap();
     let home = isolated_home(tmp.path());
     write_manifest_with_proto(tmp.path());
-    fs::write(tmp.path().join("actor.bin"), b"test native artifact").unwrap();
+    fs::write(tmp.path().join("actr.bin"), b"test native artifact").unwrap();
     let mut source = fs::OpenOptions::new()
         .append(true)
         .open(tmp.path().join("manifest.toml"))
         .unwrap();
-    writeln!(source, "\n[binary]\npath = \"actor.bin\"").unwrap();
+    writeln!(source, "\n[binary]\npath = \"actr.bin\"").unwrap();
     let key = gen_key(tmp.path(), &home);
     let output = run_actr(
         &[
@@ -365,8 +365,8 @@ fn build_and_verify_a_signed_v2_native_package() {
     assert_success(&output, "build signed v2");
     let bytes = fs::read(tmp.path().join("built.actr")).unwrap();
     let raw = actr_pack::read_manifest_raw(&bytes).unwrap();
-    let manifest = actr_pack::ActorPackageManifest::from_toml(&raw).unwrap();
-    assert_eq!(manifest.format, actr_pack::ACTOR_PACKAGE_FORMAT_V2);
+    let manifest = actr_pack::ActrPackageManifest::from_toml(&raw).unwrap();
+    assert_eq!(manifest.format, actr_pack::ACTR_PACKAGE_FORMAT_V2);
     assert_eq!(manifest.workload.profile, "actr.native/1");
     assert!(
         manifest
@@ -423,7 +423,7 @@ fn pkg_sign_matches_build_for_the_declared_browser_target() {
         fs::read(tmp.path().join("manifest.sig")).unwrap(),
         actr_pack::read_signature(&archive).unwrap()
     );
-    let manifest = actr_pack::ActorPackageManifest::from_toml(&raw).unwrap();
+    let manifest = actr_pack::ActrPackageManifest::from_toml(&raw).unwrap();
     assert_eq!(manifest.workload.profile, actr_pack::BROWSER_PROFILE_V1);
     assert!(
         manifest
@@ -433,7 +433,7 @@ fn pkg_sign_matches_build_for_the_declared_browser_target() {
     );
 
     fs::write(&source_path, &source).unwrap();
-    fs::write(tmp.path().join("actor.bin"), b"native artifact").unwrap();
+    fs::write(tmp.path().join("actr.bin"), b"native artifact").unwrap();
     assert_success(
         &run_actr(
             &[
@@ -444,7 +444,7 @@ fn pkg_sign_matches_build_for_the_declared_browser_target() {
                 "--target",
                 "aarch64-apple-darwin",
                 "--binary",
-                "actor.bin",
+                "actr.bin",
             ],
             tmp.path(),
             &home,
@@ -452,7 +452,7 @@ fn pkg_sign_matches_build_for_the_declared_browser_target() {
         "sign with explicit target override",
     );
     let raw = fs::read_to_string(&source_path).unwrap();
-    let manifest = actr_pack::ActorPackageManifest::from_toml(&raw).unwrap();
+    let manifest = actr_pack::ActrPackageManifest::from_toml(&raw).unwrap();
     assert_eq!(manifest.workload.profile, "actr.native/1");
 }
 
@@ -467,11 +467,11 @@ fn component_packaging_rejects_invalid_wasm_before_writing_outputs() {
         "syntax = \"proto3\"; package other;",
     )
     .unwrap();
-    fs::write(tmp.path().join("actor.wasm"), b"fixture component").unwrap();
+    fs::write(tmp.path().join("actr.wasm"), b"fixture component").unwrap();
     let source = fs::read_to_string(&source_path).unwrap().replace(
         r#"exports = ["proto/echo.proto"]"#,
         r#"exports = ["proto/echo.proto", "proto/other.proto"]"#,
-    ) + "\n[binary]\npath = \"actor.wasm\"\ntarget = \"wasm32-wasip2\"\n";
+    ) + "\n[binary]\npath = \"actr.wasm\"\ntarget = \"wasm32-wasip2\"\n";
     fs::write(&source_path, &source).unwrap();
     let key = gen_key(tmp.path(), &home);
     let build_args = [
@@ -1013,7 +1013,7 @@ fn pkg_keygen_with_publisher_writes_binding() {
 fn pkg_sign_rejects_cross_publisher_keychain_and_accepts_matching() {
     let tmp = TempDir::new().expect("tempdir");
     let home = isolated_home(tmp.path());
-    fs::write(tmp.path().join("actor.bin"), b"test binary").unwrap();
+    fs::write(tmp.path().join("actr.bin"), b"test binary").unwrap();
     write_manifest_with_proto(tmp.path());
 
     // Keychain bound to "rival" but manifest publisher is "acme".
@@ -1038,7 +1038,7 @@ fn pkg_sign_rejects_cross_publisher_keychain_and_accepts_matching() {
             "pkg",
             "sign",
             "--binary",
-            "actor.bin",
+            "actr.bin",
             "--manifest-path",
             "manifest.toml",
             "--key",
@@ -1081,7 +1081,7 @@ fn pkg_sign_rejects_cross_publisher_keychain_and_accepts_matching() {
             "pkg",
             "sign",
             "--binary",
-            "actor.bin",
+            "actr.bin",
             "--manifest-path",
             "manifest.toml",
             "--key",
@@ -1320,7 +1320,7 @@ fn dlq_show_and_replay_reject_invalid_uuid_and_missing_records() {
 fn pkg_sign_validates_manifest_and_signs_on_success() {
     let tmp = TempDir::new().expect("tempdir");
     let home = isolated_home(tmp.path());
-    fs::write(tmp.path().join("actor.bin"), b"test binary").unwrap();
+    fs::write(tmp.path().join("actr.bin"), b"test binary").unwrap();
     write_manifest_with_proto(tmp.path());
     let key_arg = gen_key(tmp.path(), &home);
 
@@ -1330,7 +1330,7 @@ fn pkg_sign_validates_manifest_and_signs_on_success() {
             "pkg",
             "sign",
             "--binary",
-            "actor.bin",
+            "actr.bin",
             "--manifest-path",
             "missing.toml",
             "--key",
@@ -1349,7 +1349,7 @@ fn pkg_sign_validates_manifest_and_signs_on_success() {
             "pkg",
             "sign",
             "--binary",
-            "actor.bin",
+            "actr.bin",
             "--manifest-path",
             "bad.toml",
             "--key",
@@ -1368,7 +1368,7 @@ fn pkg_sign_validates_manifest_and_signs_on_success() {
             "pkg",
             "sign",
             "--binary",
-            "actor.bin",
+            "actr.bin",
             "--manifest-path",
             "no_package.toml",
             "--key",
@@ -1395,7 +1395,7 @@ fn pkg_sign_validates_manifest_and_signs_on_success() {
             "pkg",
             "sign",
             "--binary",
-            "actor.bin",
+            "actr.bin",
             "--manifest-path",
             "partial.toml",
             "--key",
@@ -1417,7 +1417,7 @@ fn pkg_sign_validates_manifest_and_signs_on_success() {
             "pkg",
             "sign",
             "--binary",
-            "actor.bin",
+            "actr.bin",
             "--manifest-path",
             "manifest.toml",
             "--key",
@@ -1438,7 +1438,7 @@ fn pkg_sign_validates_manifest_and_signs_on_success() {
 fn pkg_sign_authenticates_v2_dependency_lock() {
     let tmp = TempDir::new().expect("tempdir");
     let home = isolated_home(tmp.path());
-    fs::write(tmp.path().join("actor.bin"), b"test binary").unwrap();
+    fs::write(tmp.path().join("actr.bin"), b"test binary").unwrap();
     let key_arg = gen_key(tmp.path(), &home);
     fs::write(
         tmp.path().join("manifest.toml"),
@@ -1479,7 +1479,7 @@ fingerprint = "semantic:echo"
             "pkg",
             "sign",
             "--binary",
-            "actor.bin",
+            "actr.bin",
             "--manifest-path",
             "manifest.toml",
             "--key",
@@ -1491,7 +1491,7 @@ fingerprint = "semantic:echo"
 
     assert_success(&signed, "pkg sign dependency lock");
     let signed_manifest = fs::read_to_string(tmp.path().join("manifest.toml")).unwrap();
-    let package_manifest = actr_pack::ActorPackageManifest::from_toml(&signed_manifest)
+    let package_manifest = actr_pack::ActrPackageManifest::from_toml(&signed_manifest)
         .expect("signed package manifest should parse");
     let lock_entry = package_manifest
         .files
@@ -1697,7 +1697,7 @@ fn actr_without_subcommand_prints_help() {
     assert_success(&output, "actr no subcommand");
     let out = clean_stdout(&output);
     assert!(
-        out.contains("Actor-RTC Command Line Tool"),
+        out.contains("Actr Command Line Tool"),
         "help output:\n{out}"
     );
     assert!(

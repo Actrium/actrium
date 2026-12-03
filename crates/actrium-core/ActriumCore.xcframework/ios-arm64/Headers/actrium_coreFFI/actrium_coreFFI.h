@@ -1353,14 +1353,14 @@ RustBuffer uniffi_actrium_core_fn_func_normalize_runtime_app_status(RustBuffer v
 RustBuffer uniffi_actrium_core_fn_func_normalize_sha256_hex(RustBuffer hash, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ACTRIUM_CORE_FN_FUNC_PARSE_ACTR_ACTOR_TYPE
-#define UNIFFI_FFIDEF_UNIFFI_ACTRIUM_CORE_FN_FUNC_PARSE_ACTR_ACTOR_TYPE
-RustBuffer uniffi_actrium_core_fn_func_parse_actr_actor_type(RustBuffer raw, RustCallStatus *_Nonnull out_status
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ACTRIUM_CORE_FN_FUNC_PARSE_ACTR_PACKAGE_MANIFEST
 #define UNIFFI_FFIDEF_UNIFFI_ACTRIUM_CORE_FN_FUNC_PARSE_ACTR_PACKAGE_MANIFEST
 RustBuffer uniffi_actrium_core_fn_func_parse_actr_package_manifest(RustBuffer source, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ACTRIUM_CORE_FN_FUNC_PARSE_ACTR_TYPE
+#define UNIFFI_FFIDEF_UNIFFI_ACTRIUM_CORE_FN_FUNC_PARSE_ACTR_TYPE
+RustBuffer uniffi_actrium_core_fn_func_parse_actr_type(RustBuffer raw, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ACTRIUM_CORE_FN_FUNC_PARSE_ACTR_URI
@@ -3228,15 +3228,15 @@ uint16_t uniffi_actrium_core_checksum_func_normalize_sha256_hex(void
 
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ACTRIUM_CORE_CHECKSUM_FUNC_PARSE_ACTR_ACTOR_TYPE
-#define UNIFFI_FFIDEF_UNIFFI_ACTRIUM_CORE_CHECKSUM_FUNC_PARSE_ACTR_ACTOR_TYPE
-uint16_t uniffi_actrium_core_checksum_func_parse_actr_actor_type(void
-
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ACTRIUM_CORE_CHECKSUM_FUNC_PARSE_ACTR_PACKAGE_MANIFEST
 #define UNIFFI_FFIDEF_UNIFFI_ACTRIUM_CORE_CHECKSUM_FUNC_PARSE_ACTR_PACKAGE_MANIFEST
 uint16_t uniffi_actrium_core_checksum_func_parse_actr_package_manifest(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ACTRIUM_CORE_CHECKSUM_FUNC_PARSE_ACTR_TYPE
+#define UNIFFI_FFIDEF_UNIFFI_ACTRIUM_CORE_CHECKSUM_FUNC_PARSE_ACTR_TYPE
+uint16_t uniffi_actrium_core_checksum_func_parse_actr_type(void
 
 );
 #endif

@@ -7,14 +7,14 @@ fn make_minimal_package(signing_key: &SigningKey) -> Vec<u8> {
 }
 
 fn make_package_with_binary(signing_key: &SigningKey, binary: &[u8]) -> Vec<u8> {
-    let mut manifest = actr_pack::ActorPackageManifest::from_toml(include_str!(
+    let mut manifest = actr_pack::ActrPackageManifest::from_toml(include_str!(
         "../../../actr-pack/tests/fixtures/registration-v2.toml"
     ))
     .unwrap();
-    manifest.actor.publisher = "test-publisher".into();
-    manifest.actor.name = "Test".into();
+    manifest.actr.publisher = "test-publisher".into();
+    manifest.actr.name = "Test".into();
     let path = manifest.workload.entry.clone();
-    actr_pack::pack_actor_package(&actr_pack::ActorPackOptions {
+    actr_pack::pack_actr_package(&actr_pack::ActrPackOptions {
         manifest,
         payloads: [(path, binary.to_vec())].into(),
         signing_key: signing_key.clone(),
@@ -30,7 +30,7 @@ async fn static_trust_accepts_valid_package() {
 
     let trust = StaticTrust::new(vk.to_bytes()).unwrap();
     let verified = trust.verify_package(&pkg).await.unwrap();
-    assert_eq!(verified.manifest.actor_type().publisher, "test-publisher");
+    assert_eq!(verified.manifest.actr_type().publisher, "test-publisher");
 }
 
 #[tokio::test]
@@ -73,7 +73,7 @@ async fn chain_first_match_wins() {
 
     let chain = ChainTrust::of(wrong, right);
     let verified = chain.verify_package(&pkg).await.unwrap();
-    assert_eq!(verified.manifest.actor_type().publisher, "test-publisher");
+    assert_eq!(verified.manifest.actr_type().publisher, "test-publisher");
 }
 
 #[tokio::test]

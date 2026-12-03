@@ -14,11 +14,11 @@ pub(crate) async fn attach_wasi_fixture(
     grant: WasiDataDir,
     requested: Option<WasiDataAccess>,
 ) -> HyperResult<Node<Attached>> {
-    use actr_pack::{ActorPackOptions, ActorPackageManifest};
+    use actr_pack::{ActrPackOptions, ActrPackageManifest};
     use std::collections::BTreeMap;
 
     let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
-    let mut manifest = ActorPackageManifest::from_toml(include_str!(
+    let mut manifest = ActrPackageManifest::from_toml(include_str!(
         "../../actr-pack/tests/fixtures/registration-v2.toml"
     ))
     .unwrap();
@@ -30,7 +30,7 @@ pub(crate) async fn attach_wasi_fixture(
         manifest.host.required_capabilities.push(capability.into());
     }
     let package = WorkloadPackage::new(
-        actr_pack::pack_actor_package(&ActorPackOptions {
+        actr_pack::pack_actr_package(&ActrPackOptions {
             manifest,
             payloads: BTreeMap::from([(
                 "workload/echo.wasm".into(),
@@ -57,12 +57,12 @@ pub(crate) async fn attach_wasi_fixture(
 async fn metadata_only_contract_does_not_enable_scoped_runtime() {
     use crate::egress::{EgressPermit, EgressPolicy, EgressRequest};
     use crate::workload::InvocationContext;
-    use actr_pack::{ActorPackOptions, ActorPackageManifest, PackageFileEntry};
+    use actr_pack::{ActrPackOptions, ActrPackageManifest, PackageFileEntry};
     use std::collections::BTreeMap;
 
     struct DenyPolicy;
     impl EgressPolicy for DenyPolicy {
-        fn authorize(&self, _: EgressRequest<'_>) -> actr_protocol::ActorResult<EgressPermit> {
+        fn authorize(&self, _: EgressRequest<'_>) -> actr_protocol::ActrResult<EgressPermit> {
             panic!("metadata-only package must not authorize egress")
         }
         fn authorize_inbound(
@@ -71,20 +71,20 @@ async fn metadata_only_contract_does_not_enable_scoped_runtime() {
             _: &str,
             _: &str,
             _: &str,
-        ) -> actr_protocol::ActorResult<()> {
+        ) -> actr_protocol::ActrResult<()> {
             panic!("metadata-only package must not authorize inbound calls")
         }
     }
 
     let root = TempDir::new().unwrap();
     let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
-    let mut manifest = ActorPackageManifest::from_toml(include_str!(
+    let mut manifest = ActrPackageManifest::from_toml(include_str!(
         "../../actr-pack/tests/fixtures/registration-v2.toml"
     ))
     .unwrap();
     let privacy = format!(
         "[privacy_contract]\nschema_version = 1\nrelease_id = {:?}\n",
-        manifest.actor_type()
+        manifest.actr_type()
     );
     manifest.files.push(PackageFileEntry {
         path: "contracts/privacy.toml".into(),
@@ -94,7 +94,7 @@ async fn metadata_only_contract_does_not_enable_scoped_runtime() {
         sha256: "0".repeat(64),
     });
     let package = WorkloadPackage::new(
-        actr_pack::pack_actor_package(&ActorPackOptions {
+        actr_pack::pack_actr_package(&ActrPackOptions {
             manifest,
             payloads: BTreeMap::from([
                 (
@@ -115,22 +115,22 @@ async fn metadata_only_contract_does_not_enable_scoped_runtime() {
         .attach(&package)
         .await
         .unwrap();
-    let actor = node.attachment.unwrap().node.workload_dispatch;
-    assert!(actor.egress_broker().is_none());
+    let actr = node.attachment.unwrap().node.workload_dispatch;
+    assert!(actr.egress_broker().is_none());
     assert!(
-        call_wasi_fixture(&actor, "test/echo", b"hello")
+        call_wasi_fixture(&actr, "test/echo", b"hello")
             .await
             .is_ok()
     );
-    actor.shutdown().await;
+    actr.shutdown().await;
 }
 
 #[cfg(all(feature = "wasm-engine", actr_wasm_fixture_available))]
 async fn call_wasi_fixture(
-    actor: &crate::executor::ActorHandle,
+    actr: &crate::executor::ActrHandle,
     route: &str,
     payload: &'static [u8],
-) -> actr_protocol::ActorResult<bytes::Bytes> {
+) -> actr_protocol::ActrResult<bytes::Bytes> {
     use crate::workload::{HostAbiFn, HostOperationResult, InvocationContext};
     use actr_protocol::{ActrId, Direction, RpcEnvelope};
 
@@ -139,24 +139,23 @@ async fn call_wasi_fixture(
         Arc::new(crate::transport::HostTransport::new()),
     );
     let host_abi: HostAbiFn = Arc::new(|_| Box::pin(async { HostOperationResult::Done }));
-    actor
-        .dispatch_envelope(
-            RpcEnvelope {
-                route_key: route.into(),
-                request_id: route.into(),
-                direction: Some(Direction::Request as i32),
-                payload: Some(bytes::Bytes::from_static(payload)),
-                ..Default::default()
-            },
-            ctx,
-            InvocationContext {
-                self_id: ActrId::default(),
-                caller_id: None,
-                request_id: route.into(),
-            },
-            &host_abi,
-        )
-        .await
+    actr.dispatch_envelope(
+        RpcEnvelope {
+            route_key: route.into(),
+            request_id: route.into(),
+            direction: Some(Direction::Request as i32),
+            payload: Some(bytes::Bytes::from_static(payload)),
+            ..Default::default()
+        },
+        ctx,
+        InvocationContext {
+            self_id: ActrId::default(),
+            caller_id: None,
+            request_id: route.into(),
+        },
+        &host_abi,
+    )
+    .await
 }
 
 #[cfg(all(unix, feature = "wasm-engine", actr_wasm_fixture_available))]
@@ -191,10 +190,10 @@ fn stalled_guest_file_io_does_not_block_mount_free_attach() {
         )
         .await
         .unwrap();
-        let actor = mounted.attachment.unwrap().node.workload_dispatch;
-        let request_actor = actor.clone();
+        let actr = mounted.attachment.unwrap().node.workload_dispatch;
+        let request_actr = actr.clone();
         let mut request = tokio::spawn(async move {
-            call_wasi_fixture(&request_actor, "test/wasi-data-block", b"").await
+            call_wasi_fixture(&request_actr, "test/wasi-data-block", b"").await
         });
         let marker = data.join("ready");
         let ready = tokio::time::timeout(Duration::from_secs(20), async {
@@ -233,7 +232,7 @@ fn stalled_guest_file_io_does_not_block_mount_free_attach() {
             .custom_flags(libc::O_NONBLOCK)
             .open(fifo);
         let release_error = release.err();
-        actor.shutdown().await;
+        actr.shutdown().await;
         assert!(ready.is_ok(), "the guest did not reach the FIFO open");
         assert!(blocked, "guest file operation did not block");
         assert!(timed_out, "the guest invocation did not time out");
@@ -272,13 +271,13 @@ async fn wasi_data_attach_reads_and_writes_original_directory_after_trap() {
     )
     .await
     .unwrap();
-    let actor = node.attachment.unwrap().node.workload_dispatch;
-    let writes = call_wasi_fixture(&actor, "test/wasi-data-write", b"before")
+    let actr = node.attachment.unwrap().node.workload_dispatch;
+    let writes = call_wasi_fixture(&actr, "test/wasi-data-write", b"before")
         .await
         .unwrap();
     assert_eq!(writes.as_ref(), &1u32.to_le_bytes());
     assert_eq!(
-        call_wasi_fixture(&actor, "test/wasi-data-read", b"")
+        call_wasi_fixture(&actr, "test/wasi-data-read", b"")
             .await
             .unwrap(),
         &b"before"[..],
@@ -299,17 +298,17 @@ async fn wasi_data_attach_reads_and_writes_original_directory_after_trap() {
     #[cfg(not(unix))]
     let original = path.clone();
 
-    let error = call_wasi_fixture(&actor, "test/wasi-data-trap", b"")
+    let error = call_wasi_fixture(&actr, "test/wasi-data-trap", b"")
         .await
         .unwrap_err();
     assert!(error.to_string().contains("trapped"), "{error}");
     assert_eq!(
-        call_wasi_fixture(&actor, "test/wasi-data-read", b"")
+        call_wasi_fixture(&actr, "test/wasi-data-read", b"")
             .await
             .unwrap(),
         &b"before"[..],
     );
-    let writes = call_wasi_fixture(&actor, "test/wasi-data-write", b"after")
+    let writes = call_wasi_fixture(&actr, "test/wasi-data-write", b"after")
         .await
         .unwrap();
     assert_eq!(
@@ -326,7 +325,7 @@ async fn wasi_data_attach_reads_and_writes_original_directory_after_trap() {
         std::fs::read(path.join("fixture-state")).unwrap(),
         b"replacement"
     );
-    actor.shutdown().await;
+    actr.shutdown().await;
 }
 
 #[cfg(all(feature = "wasm-engine", actr_wasm_fixture_available))]
@@ -351,15 +350,15 @@ async fn wasi_data_attach_respects_absent_and_disabled_grants() {
         let node = attach_wasi_fixture(&dir, runtime_path, WasiDataDir::Inherit, None)
             .await
             .unwrap();
-        let actor = node.attachment.unwrap().node.workload_dispatch;
-        let error = call_wasi_fixture(&actor, "test/wasi-data-read", b"")
+        let actr = node.attachment.unwrap().node.workload_dispatch;
+        let error = call_wasi_fixture(&actr, "test/wasi-data-read", b"")
             .await
             .unwrap_err();
         assert!(
             error.to_string().contains("WASI data read failed"),
             "{error}"
         );
-        let error = call_wasi_fixture(&actor, "test/wasi-data-write", b"guest")
+        let error = call_wasi_fixture(&actr, "test/wasi-data-write", b"guest")
             .await
             .unwrap_err();
         assert!(
@@ -370,7 +369,7 @@ async fn wasi_data_attach_respects_absent_and_disabled_grants() {
             std::fs::read(path.join("fixture-state")).unwrap(),
             b"host only"
         );
-        actor.shutdown().await;
+        actr.shutdown().await;
     }
 }
 
@@ -391,20 +390,20 @@ async fn wasi_data_attach_read_only_denies_writes_even_after_rebuild() {
         let node = attach_wasi_fixture(&root, deployment, grant, Some(ReadOnly))
             .await
             .unwrap();
-        let actor = node.attachment.unwrap().node.workload_dispatch;
+        let actr = node.attachment.unwrap().node.workload_dispatch;
         for rebuild in [false, true] {
             if rebuild {
-                let error = call_wasi_fixture(&actor, "test/wasi-data-trap", b"")
+                let error = call_wasi_fixture(&actr, "test/wasi-data-trap", b"")
                     .await
                     .unwrap_err();
                 assert!(error.to_string().contains("trapped"), "{error}");
             }
 
-            let read = call_wasi_fixture(&actor, "test/wasi-data-read", b"")
+            let read = call_wasi_fixture(&actr, "test/wasi-data-read", b"")
                 .await
                 .unwrap();
             assert_eq!(read.as_ref(), b"host contents");
-            let error = call_wasi_fixture(&actor, "test/wasi-data-write", b"guest")
+            let error = call_wasi_fixture(&actr, "test/wasi-data-write", b"guest")
                 .await
                 .unwrap_err();
             assert!(
@@ -415,7 +414,7 @@ async fn wasi_data_attach_read_only_denies_writes_even_after_rebuild() {
         }
 
         std::fs::remove_file(&state).unwrap();
-        let error = call_wasi_fixture(&actor, "test/wasi-data-write", b"guest")
+        let error = call_wasi_fixture(&actr, "test/wasi-data-write", b"guest")
             .await
             .unwrap_err();
         assert!(
@@ -423,7 +422,7 @@ async fn wasi_data_attach_read_only_denies_writes_even_after_rebuild() {
             "{error}"
         );
         assert!(!state.exists());
-        actor.shutdown().await;
+        actr.shutdown().await;
     }
 }
 
@@ -533,7 +532,7 @@ async fn verify_package_rejects_invalid_identity_from_custom_provider() {
     let mut bad = fake_manifest();
     // A signed-but-malicious identity: traversal attempt in the version field.
     let RuntimePackageManifest::V2(manifest) = &mut bad.manifest;
-    manifest.actor.version = "../../victim".into();
+    manifest.actr.version = "../../victim".into();
     let config = HyperConfig::new(dir.path(), Arc::new(FakeTrust { verified: bad }));
     let hyper = Hyper::new(config).await.unwrap();
     let result = hyper
@@ -550,13 +549,13 @@ async fn verify_package_rejects_invalid_identity_from_custom_provider() {
 
 /// Signed manifest shape for tests where the mock does not inspect signature bytes.
 fn fake_manifest() -> VerifiedRuntimePackage {
-    let mut manifest = actr_pack::ActorPackageManifest::from_toml(include_str!(
+    let mut manifest = actr_pack::ActrPackageManifest::from_toml(include_str!(
         "../../actr-pack/tests/fixtures/registration-v2.toml"
     ))
     .unwrap();
-    manifest.actor.publisher = "test-publisher".into();
-    manifest.actor.name = "TestActor".into();
-    manifest.actor.version = "0.1.0".into();
+    manifest.actr.publisher = "test-publisher".into();
+    manifest.actr.name = "TestActr".into();
+    manifest.actr.version = "0.1.0".into();
     VerifiedPackage {
         manifest: RuntimePackageManifest::V2(Box::new(manifest)),
         manifest_raw: vec![],
@@ -574,18 +573,18 @@ fn fake_register_response_bytes() -> Vec<u8> {
 
     let claims = IdentityClaims {
         realm: "test@example.com".to_string(),
-        actor_id: "test-actor-id".to_string(),
+        actr_id: "test-actr-id".to_string(),
         expires_at: u64::MAX,
         protocol_version: 1,
         issuer: "test@example.com".to_string(),
         provider: "provider.example".to_string(),
         audience: "actr.signaling".to_string(),
-        actor_type: ActrType::default(),
+        actr_type: ActrType::default(),
         member: "member-1".to_string(),
         client_key: "0000000000000000".to_string(),
         role: actr_protocol::MemberRole::Owner as i32,
         development: None,
-        actor_public_key: None,
+        actr_public_key: None,
     };
     let claims_bytes = claims.encode_to_vec();
 
@@ -646,10 +645,10 @@ fn test_acl() -> Option<Acl> {
 fn linked_runtime_config(dir: &TempDir) -> actr_config::RuntimeConfig {
     actr_config::RuntimeConfig {
         package: actr_config::PackageInfo {
-            name: "LinkedActor".to_string(),
+            name: "LinkedActr".to_string(),
             actr_type: actr_protocol::ActrType {
                 publisher: "test-publisher".to_string(),
-                name: "LinkedActor".to_string(),
+                name: "LinkedActr".to_string(),
                 version: "0.1.0".to_string(),
             },
             description: None,
@@ -806,13 +805,13 @@ async fn preregistered_credentials_keep_the_workload_recovery_context() {
 #[tokio::test]
 async fn v2_registration_preserves_original_material_for_credential_recovery() {
     use crate::lifecycle::credential_manager::RegistrationContext;
-    use actr_pack::{ActorPackOptions, ActorPackageManifest};
+    use actr_pack::{ActrPackOptions, ActrPackageManifest};
     use std::collections::BTreeMap;
 
     let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let source = include_str!("../../actr-pack/tests/fixtures/registration-v2.toml");
-    let package = actr_pack::pack_actor_package(&ActorPackOptions {
-        manifest: ActorPackageManifest::from_toml(source).unwrap(),
+    let package = actr_pack::pack_actr_package(&ActrPackOptions {
+        manifest: ActrPackageManifest::from_toml(source).unwrap(),
         payloads: BTreeMap::from([("workload/echo.wasm".into(), b"\0asm\x0d\0\x01\0".to_vec())]),
         signing_key: key.clone(),
     })
@@ -851,7 +850,7 @@ async fn v2_registration_preserves_original_material_for_credential_recovery() {
         panic!("v2 package must retain package-mode recovery context");
     };
     assert_eq!(saved, received.lock().unwrap().take().unwrap());
-    assert_eq!(saved.actr_type, verified.manifest.actor_type());
+    assert_eq!(saved.actr_type, verified.manifest.actr_type());
     assert_eq!(
         saved.manifest_raw.as_deref(),
         Some(verified.manifest_raw.as_slice())
@@ -869,30 +868,30 @@ async fn v2_registration_preserves_original_material_for_credential_recovery() {
 }
 
 #[tokio::test]
-async fn with_actor_type_overrides_pending_runtime_metadata() {
+async fn with_actr_type_overrides_pending_runtime_metadata() {
     let dir = TempDir::new().unwrap();
     let hyper = Hyper::new(dev_config(&dir)).await.unwrap();
-    let node = Node::from_hyper(hyper, linked_runtime_config(&dir)).with_actor_type(
+    let node = Node::from_hyper(hyper, linked_runtime_config(&dir)).with_actr_type(
         actr_protocol::ActrType {
             publisher: "acme".into(),
-            name: "UnifiedActor".into(),
+            name: "UnifiedActr".into(),
             version: "1.0.0".into(),
         },
     );
 
     let actr_type = node.runtime_config().actr_type();
     assert_eq!(actr_type.publisher, "acme");
-    assert_eq!(actr_type.name, "UnifiedActor");
+    assert_eq!(actr_type.name, "UnifiedActr");
     assert_eq!(actr_type.version, "1.0.0");
 }
 
 #[tokio::test]
-async fn linked_manifest_identity_rejects_actor_type_override() {
+async fn linked_manifest_identity_rejects_actr_type_override() {
     let dir = TempDir::new().unwrap();
     let hyper = Hyper::new(dev_config(&dir)).await.unwrap();
     let manifest_type = actr_protocol::ActrType {
         publisher: "acme".into(),
-        name: "ManifestActor".into(),
+        name: "ManifestActr".into(),
         version: "1.0.0".into(),
     };
     let manifest = actr_config::ManifestConfig {
@@ -920,7 +919,7 @@ async fn linked_manifest_identity_rejects_actor_type_override() {
 
     let node = Node::from_hyper(hyper, linked_runtime_config(&dir))
         .with_linked_manifest(manifest)
-        .with_actor_type(requested_type);
+        .with_actr_type(requested_type);
 
     assert_eq!(node.runtime_config().actr_type(), &manifest_type);
 }
@@ -998,12 +997,12 @@ fn v2_dynclib_cache_does_not_follow_a_symlink() {
 
 fn fake_v2_native_package(
     key: &SigningKey,
-    configure: impl FnOnce(&mut actr_pack::ActorPackageManifest),
+    configure: impl FnOnce(&mut actr_pack::ActrPackageManifest),
 ) -> WorkloadPackage {
-    use actr_pack::{ActorPackOptions, ActorPackageManifest};
+    use actr_pack::{ActrPackOptions, ActrPackageManifest};
     use std::collections::BTreeMap;
 
-    let mut manifest = ActorPackageManifest::from_toml(include_str!(
+    let mut manifest = ActrPackageManifest::from_toml(include_str!(
         "../../actr-pack/tests/fixtures/registration-v2.toml"
     ))
     .unwrap();
@@ -1013,7 +1012,7 @@ fn fake_v2_native_package(
     manifest.files[0].media_type = "application/octet-stream".into();
     configure(&mut manifest);
     WorkloadPackage::new(
-        actr_pack::pack_actor_package(&ActorPackOptions {
+        actr_pack::pack_actr_package(&ActrPackOptions {
             manifest,
             payloads: BTreeMap::from([("bin/test.so".into(), b"not a library".to_vec())]),
             signing_key: key.clone(),
@@ -1142,12 +1141,12 @@ async fn bootstrap_package_uses_manifest_auth() {
         result.err()
     );
 
-    // Verify no legacy PSK keys are written to ActorStore.
+    // Verify no legacy PSK keys are written to ActrStore.
     let namespace = storage_namespace_for(&manifest.manifest).unwrap();
     let root = SecureStorageRoot::new(hyper.config().storage_root())
         .await
         .unwrap();
-    let store = ActorStore::open_under(&root, &namespace).await.unwrap();
+    let store = ActrStore::open_under(&root, &namespace).await.unwrap();
     assert!(
         store.kv_get("hyper:psk:token").await.unwrap().is_none(),
         "PSK token must not be stored after PSK removal"
@@ -1199,7 +1198,7 @@ async fn bootstrap_issuer_error_propagates() {
     );
 }
 
-/// A rejected Issuer registration must not create the per-actor database
+/// A rejected Issuer registration must not create the per-actr database
 /// (issue #350 acceptance; repeated rejected identities must not accumulate
 /// empty databases). The store is opened only after a successful response.
 #[tokio::test]
@@ -1280,7 +1279,7 @@ publisher = "acme"
 version = "1.0.0"
 
 [dependencies]
-echo = { actr_type = "acme/EchoActor@1.0.0", service = "EchoService:service_semantic:echo" }
+echo = { actr_type = "acme/EchoActr@1.0.0", service = "EchoService:service_semantic:echo" }
 "#,
     )
     .unwrap();
@@ -1299,7 +1298,7 @@ echo = { actr_type = "acme/EchoActor@1.0.0", service = "EchoService:service_sema
             .get("echo")
             .map(ActrType::to_string_repr)
             .as_deref(),
-        Some("acme/EchoActor@1.0.0")
+        Some("acme/EchoActr@1.0.0")
     );
     assert_eq!(
         metadata.fingerprints.values().next().map(String::as_str),
@@ -1310,7 +1309,7 @@ echo = { actr_type = "acme/EchoActor@1.0.0", service = "EchoService:service_sema
     let mut duplicate = duplicate_alias_manifest.dependencies[0].clone();
     duplicate.actr_type = Some(ActrType {
         publisher: "acme".into(),
-        name: "OtherEchoActor".into(),
+        name: "OtherEchoActr".into(),
         version: "1.0.0".into(),
     });
     duplicate_alias_manifest.dependencies.push(duplicate);
@@ -1352,8 +1351,8 @@ publisher = "acme"
 version = "1.0.0"
 
 [dependencies]
-echo = { actr_type = "acme/EchoActor@1.0.0" }
-echo_copy = { actr_type = "acme/EchoActor@1.0.0" }
+echo = { actr_type = "acme/EchoActr@1.0.0" }
+echo_copy = { actr_type = "acme/EchoActr@1.0.0" }
 "#,
     )
     .unwrap();

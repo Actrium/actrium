@@ -37,8 +37,8 @@ use crate::core::{
 #[derive(Parser)]
 #[command(name = "actr")]
 #[command(
-    about = "Actor-RTC Command Line Tool",
-    long_about = "Actor-RTC Command Line Tool.\n\n\
+    about = "Actr Command Line Tool",
+    long_about = "Actr Command Line Tool.\n\n\
         Commands are grouped by audience:\n  \
         development:  init / gen / build / check / doc\n  \
         runtime:      run / ps / logs / start / stop / restart / rm\n  \
@@ -59,7 +59,7 @@ pub struct Cli {
 #[derive(Subcommand)]
 pub enum Commands {
     // ── development (flat, high-frequency) ──
-    /// Initialize a new Actor project
+    /// Initialize a new Actr project
     Init(InitCommand),
     /// Generate code from proto files
     Gen(GenCommand),
@@ -93,7 +93,7 @@ pub enum Commands {
     Pkg(PkgArgs),
     /// Inspect and reconcile the OCI execution environment
     Oci(OciArgs),
-    /// Remote Actor Registry (discover, fingerprint)
+    /// Remote Actr Registry (discover, fingerprint)
     Registry(RegistryArgs),
     /// Dead Letter Queue inspection and remediation
     Dlq(DlqArgs),

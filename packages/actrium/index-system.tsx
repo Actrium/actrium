@@ -95,7 +95,7 @@ interface SystemAppProps {
     id: string;
     appId?: string;
     serviceCallUrl?: string;
-    legacyActorBridge?: boolean;
+    legacyActrBridge?: boolean;
     title: string;
     systemAppType?: SystemAppType;
     unifiedScript?: string;  // ACTR app script

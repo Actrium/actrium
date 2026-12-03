@@ -14,7 +14,7 @@ use tempfile::TempDir;
 
 fn fixture_so_path() -> PathBuf {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let fixture_dir = manifest_dir.join("tests/dynclib_actor_fixture");
+    let fixture_dir = manifest_dir.join("tests/dynclib_actr_fixture");
 
     let status = Command::new("cargo")
         .args(["build"])
@@ -23,13 +23,13 @@ fn fixture_so_path() -> PathBuf {
         .expect("failed to build dynclib fixture");
     assert!(status.success(), "dynclib fixture build failed");
 
-    let target_dir = manifest_dir.join("../../target/core-hyper-tests-dynclib-actor-fixture/debug");
+    let target_dir = manifest_dir.join("../../target/core-hyper-tests-dynclib-actr-fixture/debug");
     if cfg!(target_os = "linux") {
-        target_dir.join("libdynclib_actor_fixture.so")
+        target_dir.join("libdynclib_actr_fixture.so")
     } else if cfg!(target_os = "macos") {
-        target_dir.join("libdynclib_actor_fixture.dylib")
+        target_dir.join("libdynclib_actr_fixture.dylib")
     } else {
-        target_dir.join("dynclib_actor_fixture.dll")
+        target_dir.join("dynclib_actr_fixture.dll")
     }
 }
 
@@ -46,15 +46,15 @@ fn dynclib_suffix() -> &'static str {
 }
 
 fn build_dynclib_package(binary: &[u8], signing_key: &SigningKey) -> Vec<u8> {
-    let mut manifest = actr_pack::ActorPackageManifest::from_toml(include_str!(
+    let mut manifest = actr_pack::ActrPackageManifest::from_toml(include_str!(
         "../../actr-pack/tests/fixtures/registration-v2.toml"
     ))
     .unwrap();
     manifest.workload.profile = "actr.native/1".into();
-    manifest.workload.entry = format!("bin/actor{}", dynclib_suffix());
+    manifest.workload.entry = format!("bin/actr{}", dynclib_suffix());
     manifest.files[0].path = manifest.workload.entry.clone();
     manifest.files[0].media_type = "application/octet-stream".into();
-    actr_pack::pack_actor_package(&actr_pack::ActorPackOptions {
+    actr_pack::pack_actr_package(&actr_pack::ActrPackOptions {
         payloads: [(manifest.workload.entry.clone(), binary.to_vec())].into(),
         manifest,
         signing_key: signing_key.clone(),
@@ -119,22 +119,22 @@ async fn dynclib_cache_rebuilds_after_corruption() {
 
 #[tokio::test]
 async fn v2_native_package_loads_with_default_config_and_repairs_cache() {
-    use actr_pack::{ActorPackOptions, ActorPackageManifest};
+    use actr_pack::{ActrPackOptions, ActrPackageManifest};
     use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
 
     let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
     let dylib_bytes = fs::read(fixture_so_path()).unwrap();
-    let mut manifest = ActorPackageManifest::from_toml(include_str!(
+    let mut manifest = ActrPackageManifest::from_toml(include_str!(
         "../../actr-pack/tests/fixtures/registration-v2.toml"
     ))
     .unwrap();
     manifest.workload.profile = "actr.native/1".into();
-    manifest.workload.entry = format!("bin/actor{}", dynclib_suffix());
+    manifest.workload.entry = format!("bin/actr{}", dynclib_suffix());
     manifest.files[0].path = manifest.workload.entry.clone();
     manifest.files[0].media_type = "application/octet-stream".into();
     let package = WorkloadPackage::new(
-        actr_pack::pack_actor_package(&ActorPackOptions {
+        actr_pack::pack_actr_package(&ActrPackOptions {
             payloads: BTreeMap::from([(manifest.workload.entry.clone(), dylib_bytes.clone())]),
             manifest,
             signing_key: signing_key.clone(),
