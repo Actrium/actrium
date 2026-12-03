@@ -243,20 +243,15 @@ impl MockLoranServer {
             .disconnect_all();
     }
 
+    pub fn set_actor_channel_certificate_ttl(&self, seconds: u64) {
+        self.state.set_actor_channel_certificate_ttl(seconds);
+    }
+
     /// Simulate a temporary certificate enrollment outage without taking the
     /// relay or trusted issuer-key endpoint down.
     pub fn pause_relay_enrollment(&self) {
         self.state
             .relay_enrollment_unavailable
-            .store(true, Ordering::Relaxed);
-    }
-
-    /// Mint Actor channel certificates during relay enrollment so peers use
-    /// verified ActorChannelSessions. Off by default: existing tests rely on
-    /// the legacy fallback unless they explicitly opt in.
-    pub fn enable_actor_certificates(&self) {
-        self.state
-            .actor_certificates_enabled
             .store(true, Ordering::Relaxed);
     }
 
