@@ -5,8 +5,10 @@ import android.os.Bundle
 import android.text.InputType
 import android.util.TypedValue
 import android.view.ViewGroup
+import android.view.SurfaceView
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.viewModels
@@ -16,11 +18,16 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import io.actrium.app.core.actr.ActrPackageVerifier
+import io.actrium.app.BuildConfig
 import io.actrium.app.core.actr.RealmFrontResolver
 import io.actrium.app.core.actr.RealmJoinService
 import io.actrium.app.core.log.AppLog
 import io.actrium.app.databinding.ActivityHomeBinding
+import io.actrium.app.renderer.RendererProcessPool
 import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /**
  * Native shell home page — a dumb View.
@@ -39,11 +46,35 @@ import kotlinx.coroutines.launch
 class HomeActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityHomeBinding
+    private val rendererPool by lazy {
+        RendererProcessPool(applicationContext) { fingerprint, tabIds ->
+            presentError(
+                "Renderer Crashed",
+                "The renderer process for $fingerprint exited unexpectedly " +
+                    "(tabs: ${tabIds.joinToString()}). Reload the address to retry.",
+            )
+        }
+    }
+    private lateinit var guestSurfaceController: GuestSurfaceController
     private val viewModel: HomeViewModel by viewModels {
         HomeViewModelFactory(
             realmResolver = RealmFrontResolver(applicationContext),
             joinService = RealmJoinService(applicationContext),
             verifier = ActrPackageVerifier(applicationContext),
+            guestLoader = GuestLoader { resolved ->
+                // Called on the state machine's IO dispatcher.
+                val profileJson = org.json.JSONObject()
+                    .put("entry", resolved.verified.manifest.entry)
+                    .toString()
+                runOnUiThread {
+                    guestSurfaceController.showGuest(
+                        tabId = resolved.realmName,
+                        fingerprint = resolved.publisherDomain,
+                        packageBytes = resolved.archiveBytes,
+                        profileJson = profileJson,
+                    )
+                }
+            },
         )
     }
     private var inviteDialog: AlertDialog? = null
@@ -53,6 +84,17 @@ class HomeActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityHomeBinding.inflate(layoutInflater)
         setContentView(binding.root)
+
+        // The content area hosts the renderer process's SurfacePackage.
+        val surfaceView = SurfaceView(this)
+        binding.flGuestContent.addView(
+            surfaceView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        guestSurfaceController = GuestSurfaceController(surfaceView, rendererPool)
 
         binding.ivBack.setOnClickListener { onBackRequested() }
         binding.ivTabs.setOnClickListener {
@@ -81,6 +123,39 @@ class HomeActivity : AppCompatActivity() {
                 launch { viewModel.effects.collect(::performEffect) }
             }
         }
+
+        if (BuildConfig.DEBUG) {
+            openBundledGuestSmokeTest()
+        }
+    }
+
+    /** Loads the debug-only bundled guest immediately on startup. The normal
+     *  actr:// verification path remains unchanged; submitting an address
+     *  replaces this smoke-test tab with the verified remote guest. */
+    private fun openBundledGuestSmokeTest() {
+        try {
+            val guestSource = assets.open("guest.js").use { it.readBytes() }
+            // Reuse the verified-package transport without making the renderer
+            // accept unverified raw JavaScript in the production path.
+            val output = ByteArrayOutputStream()
+            ZipOutputStream(output).use { zip ->
+                zip.putNextEntry(ZipEntry("guest.bundle.js"))
+                zip.write(guestSource)
+                zip.closeEntry()
+            }
+            AppLog.i(TAG) { "loading bundled guest smoke test (${guestSource.size} bytes)" }
+            guestSurfaceController.showGuest(
+                tabId = "local-guest-smoke-test",
+                fingerprint = "local.guest.smoke-test",
+                packageBytes = output.toByteArray(),
+                profileJson = org.json.JSONObject()
+                    .put("entry", "guest.bundle.js")
+                    .toString(),
+            )
+        } catch (e: Exception) {
+            AppLog.e(TAG, e) { "failed to load bundled guest smoke test" }
+            presentError("Local Guest Error", e.message ?: "Failed to load the bundled guest")
+        }
     }
 
     override fun onDestroy() {
@@ -88,6 +163,7 @@ class HomeActivity : AppCompatActivity() {
         inviteDialog = null
         errorDialog?.dismiss()
         errorDialog = null
+        rendererPool.shutdown()
         super.onDestroy()
     }
 

@@ -1,0 +1,36 @@
+package io.actrium.app.renderer;
+
+import io.actrium.app.renderer.IRendererHost;
+
+/**
+ * Host -> renderer channel. One instance per renderer process slot.
+ *
+ * The host owns verification and trust; the renderer only ever receives
+ * already-verified package bytes. UI is embedded through
+ * SurfaceControlViewHost: attachTab returns the renderer's SurfacePackage,
+ * which the host attaches to its SurfaceView via setChildSurfacePackage.
+ */
+interface IRendererService {
+    /**
+     * Creates (or reuses) the tab's view in this renderer.
+     *
+     * @param hostToken SurfaceView.getHostToken() from the host's content area.
+     * @param config carries "fingerprint" (publisher domain) and future
+     *               per-origin settings.
+     * @return Bundle with "surfacePackage": SurfaceControlViewHost.SurfacePackage.
+     *         Blocking: the host must call this off its main thread.
+     */
+    Bundle attachTab(String tabId, IBinder hostToken, int width, int height, in Bundle config);
+
+    /**
+     * Feeds a verified .actr package to the tab. The fd is positioned at 0 and
+     * owned by the renderer after the call (it must close it).
+     */
+    void loadPackage(String tabId, in ParcelFileDescriptor packageFd, String profileJson);
+
+    void setViewport(String tabId, int width, int height);
+
+    void closeTab(String tabId);
+
+    void registerHost(IRendererHost host);
+}
