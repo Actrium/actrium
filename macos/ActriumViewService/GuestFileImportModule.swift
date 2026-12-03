@@ -63,7 +63,7 @@ final class GuestFileImportModule: NSObject {
     private static func cached(
         _ files: [GuestFileImportReply.File], tabId: String, reloadKey: Int
     ) async throws -> [[String: Any]] {
-        let cache = try RendererProcessController.attachmentCache(for: tabId)
+        let cache = try await RendererProcessController.attachmentCache(for: tabId)
         let originals = files.map { file in
             RendererAttachmentCache.File(
                 name: file.name, data: file.data, thumbnail: file.thumbnail,
@@ -110,7 +110,7 @@ final class GuestFileImportModule: NSObject {
     private static func perform(
         _ operation: CachedOperation, id: UUID, tabId: String, reloadKey: Int
     ) async throws -> Any? {
-        let cache = try RendererProcessController.attachmentCache(for: tabId)
+        let cache = try await RendererProcessController.attachmentCache(for: tabId)
         switch operation {
         case .read:
             let file = try await cache.readForUpload(id, tabId: tabId, reloadKey: reloadKey)
