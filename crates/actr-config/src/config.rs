@@ -213,8 +213,11 @@ pub struct BinaryConfig {
     /// Final artifact path on disk
     pub path: PathBuf,
 
-    /// Target triple written into the package manifest
+    /// Target triple of the packaged artifact.
     pub target: Option<String>,
+
+    /// Filename of the exported Proto published by a Component.
+    pub rpc_contract: Option<String>,
 }
 
 /// Build tool kind

@@ -737,8 +737,8 @@ impl AIdIssuer {
 
     /// Verify where a package registration comes from.
     ///
-    /// The signed manifest must name exactly the requested type. Unversioned
-    /// packages also bind `binary.target`; v2 must omit the request target.
+    /// The signed v2 manifest must name exactly the requested type, and the
+    /// registration request must omit the target.
     /// Its signing key id then decides the provenance: a key of a publisher
     /// in this Loran's Publisher Registry gives the Publisher's identity; a
     /// publisher name the registry does not hold gives a development identity,
@@ -769,8 +769,7 @@ impl AIdIssuer {
                 );
                 AidError::InvalidFormat
             })?;
-        // This shared parser selects the full v2 schema when versioned tables
-        // are present. An invalid v2 never retries the legacy/linked path.
+        // Package registration requires the signed v2 schema.
         let manifest = actr_pack::RegistrationManifest::parse(manifest_bytes).map_err(|_| {
             platform::recording::warn!("Package manifest format rejected: type_str={}", type_str);
             AidError::InvalidFormat
@@ -784,15 +783,8 @@ impl AIdIssuer {
             );
             return Err(AidError::PublisherNotVerified);
         }
-        match (manifest.target(), request.target.as_deref()) {
-            (None, None) => {} // v2: signed profiles, not a binary target triple
-            (None, Some(_)) | (Some(_), None | Some("")) => {
-                return Err(AidError::InvalidFormat);
-            }
-            (Some(expected), Some(actual)) if expected != actual => {
-                return Err(AidError::PublisherNotVerified);
-            }
-            (Some(_), Some(_)) => {}
+        if request.target.is_some() {
+            return Err(AidError::InvalidFormat);
         }
 
         let signature = request.publisher_signature.as_ref().ok_or_else(|| {
@@ -842,9 +834,8 @@ impl AIdIssuer {
             .map_err(|_| AidError::PublisherNotVerified)?;
 
         platform::recording::debug!(
-            "Package provenance verified: type_str={}, target={:?}, key_id={}, provenance={:?}",
+            "Package provenance verified: type_str={}, key_id={}, provenance={:?}",
             type_str,
-            manifest.target(),
             signing_key_id,
             provenance
         );

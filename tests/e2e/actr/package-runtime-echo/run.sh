@@ -812,13 +812,13 @@ mode_rotation() {
     section "🧪 MODE=rotation (retired key passes, revoked key rejects)"
     assert_no_publication_tables
 
-    # The manifest's signing_key_id (key A) — needed to find the history_id after rotation.
+    # The manifest's signature key ID (key A) — needed to find the history_id after rotation.
     local signing_key_id
     signing_key_id="$(python3 - "$SERVICE_PACKAGE" <<'PY'
 import sys, tomllib, zipfile
 with zipfile.ZipFile(sys.argv[1]) as zf:
     m = tomllib.loads(zf.read("manifest.toml").decode())
-print(m["signing_key_id"])
+print(m["signature"]["key-id"])
 PY
 )"
     [ -n "$signing_key_id" ] || fail "Could not read signing_key_id from manifest"

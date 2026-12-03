@@ -788,8 +788,14 @@ async fn v2_reissue_clears_a_legacy_target_without_changing_actr_id() {
     let pool = platform::storage::db::get_database().get_pool();
     seed_publisher_with_key(pool, PUBLISHER, &key).await;
     let app = create_test_router(&env).await;
-    let legacy = signed_package_request(PUBLISHER, "echo", "1.0.0", realm, "wasm32-wasip2", &key);
-    let registered = success(post_register(app.clone(), legacy, Some(ROUTE_KEY_LABEL)).await);
+    let registered =
+        success(post_register(app.clone(), v2_request(realm, &key), Some(ROUTE_KEY_LABEL)).await);
+    sqlx::query("UPDATE issued_actr_identity SET target = 'wasm32-wasip2' WHERE realm = ? AND serial_number = ?")
+        .bind(realm)
+        .bind(registered.actr_id.serial_number as i64)
+        .execute(pool)
+        .await
+        .unwrap();
     let reissued = success(
         post_reissue(
             app.clone(),

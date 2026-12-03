@@ -531,13 +531,9 @@ async fn verify_package_rejects_invalid_identity_from_custom_provider() {
     let dir = TempDir::new().unwrap();
     let mut bad = fake_manifest();
     // A signed-but-malicious identity: traversal attempt in the version field.
-    bad.manifest.version = "../../victim".to_string();
-    let config = HyperConfig::new(
-        dir.path(),
-        Arc::new(FakeTrust {
-            verified: bad.into(),
-        }),
-    );
+    let RuntimePackageManifest::V2(manifest) = &mut bad.manifest;
+    manifest.actr.version = "../../victim".into();
+    let config = HyperConfig::new(dir.path(), Arc::new(FakeTrust { verified: bad }));
     let hyper = Hyper::new(config).await.unwrap();
     let result = hyper
         .verify_package(&WorkloadPackage::new(b"anything".to_vec()))
@@ -551,31 +547,17 @@ async fn verify_package_rejects_invalid_identity_from_custom_provider() {
 
 // ─── Issuer integration tests (mockito mock server) ────────────────────────
 
-/// Helper: build a [`VerifiedPackage`] for tests.
-///
-/// Uses the canonical `actr_pack::PackageManifest` shape wrapped with empty
-/// manifest_raw / sig_raw placeholders — bootstrap tests don't touch Issuer's
-/// re-verification path, so those bytes are not inspected.
-fn fake_manifest() -> VerifiedPackage {
+/// Signed manifest shape for tests where the mock does not inspect signature bytes.
+fn fake_manifest() -> VerifiedRuntimePackage {
+    let mut manifest = actr_pack::ActrPackageManifest::from_toml(include_str!(
+        "../../actr-pack/tests/fixtures/registration-v2.toml"
+    ))
+    .unwrap();
+    manifest.actr.publisher = "test-publisher".into();
+    manifest.actr.name = "TestActr".into();
+    manifest.actr.version = "0.1.0".into();
     VerifiedPackage {
-        manifest: actr_pack::PackageManifest {
-            publisher: "test-publisher".to_string(),
-            name: "TestActr".to_string(),
-            version: "0.1.0".to_string(),
-            binary: actr_pack::BinaryEntry {
-                path: "bin/actr.wasm".to_string(),
-                target: "wasm32-wasip1".to_string(),
-                hash: "0".repeat(64),
-                size: None,
-                kind: None,
-            },
-            signature_algorithm: "ed25519".to_string(),
-            signing_key_id: None,
-            resources: vec![],
-            proto_files: vec![],
-            lock_file: None,
-            metadata: actr_pack::ManifestMetadata::default(),
-        },
+        manifest: RuntimePackageManifest::V2(Box::new(manifest)),
         manifest_raw: vec![],
         sig_raw: vec![0u8; 64],
         signing_public_key: [0u8; 32],
@@ -728,7 +710,7 @@ async fn registration_test_node(dir: &TempDir, package: bool) -> Node<Attached> 
         .await
         .unwrap();
     if package {
-        node.attachment.as_mut().unwrap().verified = Some(fake_manifest().into());
+        node.attachment.as_mut().unwrap().verified = Some(fake_manifest());
     }
     node
 }
@@ -738,6 +720,7 @@ async fn registration_preserves_the_sent_request_for_credential_recovery() {
     use crate::lifecycle::credential_manager::RegistrationContext;
 
     for package in [false, true] {
+        let spec = if package { None } else { test_service_spec() };
         let mut server = mockito::Server::new_async().await;
         let received = Arc::new(std::sync::Mutex::new(None));
         let captured = received.clone();
@@ -757,7 +740,7 @@ async fn registration_preserves_the_sent_request_for_credential_recovery() {
         let dir = TempDir::new().unwrap();
         let registered = registration_test_node(&dir, package)
             .await
-            .register_with(&server.url(), test_service_spec())
+            .register_with(&server.url(), spec.clone())
             .await
             .unwrap();
         mock.assert_async().await;
@@ -772,7 +755,7 @@ async fn registration_preserves_the_sent_request_for_credential_recovery() {
         };
         assert_eq!(saved, received.lock().unwrap().take().unwrap());
         assert_eq!(saved.realm, "test7@example.com");
-        assert_eq!(saved.service_spec, test_service_spec());
+        assert_eq!(saved.service_spec, spec);
         assert_eq!(saved.acl, test_acl());
         if package {
             assert_eq!(saved.publisher_signature, Some(vec![0; 64].into()));
@@ -858,7 +841,6 @@ async fn v2_registration_preserves_original_material_for_credential_recovery() {
     let dir = TempDir::new().unwrap();
     let mut attached = registration_test_node(&dir, false).await;
     attached.attachment.as_mut().unwrap().verified = Some(verified.clone());
-    attached.attachment.as_mut().unwrap().package_bytes = package.into();
     let registered = attached.register(&server.url()).await.unwrap();
     mock.assert_async().await;
     let node = registered.attachment.unwrap().node;
@@ -942,118 +924,20 @@ async fn linked_manifest_identity_rejects_actr_type_override() {
     assert_eq!(node.runtime_config().actr_type(), &manifest_type);
 }
 
-#[test]
-fn compatible_native_target_matches_current_host() {
-    // Current host should always match itself.
-    let current = format!(
-        "{}-unknown-{}",
-        std::env::consts::ARCH,
-        if std::env::consts::OS == "macos" {
-            "darwin"
-        } else {
-            std::env::consts::OS
-        }
-    );
-    assert!(
-        is_compatible_native_target(&current),
-        "current host target `{current}` should be compatible"
-    );
-}
-
-#[test]
-fn compatible_native_target_rejects_cross_platform() {
-    // A target for a different arch/os should be rejected.
-    assert!(!is_compatible_native_target("riscv64gc-unknown-linux-gnu"));
-    assert!(!is_compatible_native_target("s390x-unknown-linux-gnu"));
-}
-
-#[test]
-fn compatible_native_target_rejects_short_triples() {
-    assert!(!is_compatible_native_target("invalid-target"));
-    assert!(!is_compatible_native_target("single"));
-    assert!(!is_compatible_native_target(""));
-}
-
-#[cfg(feature = "dynclib-engine")]
-fn fake_dynclib_manifest() -> PackageManifest {
-    let target = format!(
-        "{}-unknown-{}",
-        std::env::consts::ARCH,
-        if std::env::consts::OS == "macos" {
-            "darwin"
-        } else {
-            std::env::consts::OS
-        }
-    );
-    PackageManifest {
-        publisher: "test-publisher".to_string(),
-        name: "DynActr".to_string(),
-        version: "1.0.0".to_string(),
-        binary: actr_pack::BinaryEntry {
-            path: format!("bin/actr{}", dynclib_tempfile_suffix()),
-            target,
-            hash: String::new(),
-            size: None,
-            kind: None,
-        },
-        signature_algorithm: "ed25519".to_string(),
-        signing_key_id: None,
-        resources: vec![],
-        proto_files: vec![],
-        lock_file: None,
-        metadata: actr_pack::ManifestMetadata::default(),
-    }
-}
-
-#[cfg(feature = "dynclib-engine")]
-fn fake_dynclib_package_bytes(binary_bytes: &[u8]) -> (Vec<u8>, PackageManifest) {
-    let manifest = fake_dynclib_manifest();
-    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
-    let package_bytes = actr_pack::pack(&actr_pack::PackOptions {
-        manifest: manifest.clone(),
-        binary_bytes: binary_bytes.to_vec(),
-        resources: vec![],
-        proto_files: vec![],
-        lock_file: None,
-        signing_key,
-    })
-    .unwrap();
-    // `pack()` updates the embedded manifest's binary hash; re-parse so
-    // the returned manifest agrees with what's actually in the archive.
-    let packed_manifest = actr_pack::read_manifest(&package_bytes).unwrap();
-    (package_bytes, packed_manifest)
-}
-
 #[cfg(feature = "dynclib-engine")]
 #[test]
 fn dynclib_cache_path_uses_hash_and_platform_suffix() {
     let dir = TempDir::new().unwrap();
-    let path = dynclib_cache_path(dir.path(), &[0xAB; 32]);
+    let path = v2_dynclib_cache_path(dir.path(), &[0xAB; 32]);
 
-    assert_eq!(path.parent().unwrap(), dynclib_cache_dir(dir.path()));
+    assert_eq!(
+        path.parent().unwrap(),
+        dynclib_cache_dir(dir.path()).join("v2")
+    );
     assert_eq!(
         path.file_name().unwrap().to_string_lossy(),
         format!("{}{}", hex::encode([0xAB; 32]), dynclib_tempfile_suffix())
     );
-}
-
-#[cfg(feature = "dynclib-engine")]
-#[test]
-fn legacy_rebuild_does_not_remove_v2_cache_for_the_same_binary() {
-    let dir = TempDir::new().unwrap();
-    let binary = b"shared dylib bytes";
-    let (package, manifest) = fake_dynclib_package_bytes(binary);
-    let hash = manifest.binary.hash_bytes().unwrap();
-    let legacy_path = dynclib_cache_path(dir.path(), &hash);
-    let v2_path = v2_dynclib_cache_path(dir.path(), &hash);
-
-    ensure_v2_dynclib_cache_file(&v2_path, binary).unwrap();
-    std::fs::write(&legacy_path, b"corrupt").unwrap();
-    rebuild_dynclib_cache_file(&legacy_path, &package, &manifest).unwrap();
-
-    assert_ne!(legacy_path, v2_path);
-    assert_eq!(std::fs::read(&legacy_path).unwrap(), binary);
-    assert_eq!(std::fs::read(&v2_path).unwrap(), binary);
 }
 
 #[cfg(feature = "dynclib-engine")]
@@ -1218,63 +1102,6 @@ async fn v2_native_package_rejects_unsupported_host_requirements_before_loading(
     }
 }
 
-#[cfg(feature = "dynclib-engine")]
-#[test]
-fn ensure_dynclib_cache_path_preserves_existing_file() {
-    let dir = TempDir::new().unwrap();
-    let initial_binary_bytes = b"initial dylib bytes";
-    let (initial_package_bytes, manifest) = fake_dynclib_package_bytes(initial_binary_bytes);
-    let cache_path =
-        ensure_dynclib_cache_path(dir.path(), &initial_package_bytes, &manifest).unwrap();
-
-    // Same initial binary -> same manifest.binary.hash -> same cache path;
-    // a second call with a different binary under that hash cannot land
-    // here, so re-run with the identical binary to assert idempotence.
-    let second_path =
-        ensure_dynclib_cache_path(dir.path(), &initial_package_bytes, &manifest).unwrap();
-
-    assert_eq!(cache_path, second_path);
-    assert_eq!(std::fs::read(&cache_path).unwrap(), initial_binary_bytes);
-}
-
-#[cfg(feature = "dynclib-engine")]
-#[test]
-fn ensure_dynclib_cache_path_handles_concurrent_creation() {
-    let dir = TempDir::new().unwrap();
-    let binary_bytes = b"shared dylib bytes".to_vec();
-    let (package_bytes, manifest) = fake_dynclib_package_bytes(&binary_bytes);
-    let package_bytes = Arc::new(package_bytes);
-    let binary_bytes = Arc::new(binary_bytes);
-    let data_dir = Arc::new(dir.path().to_path_buf());
-    let barrier = Arc::new(Barrier::new(3));
-
-    let handles: Vec<_> = (0..2)
-        .map(|_| {
-            let barrier = Arc::clone(&barrier);
-            let data_dir = Arc::clone(&data_dir);
-            let manifest = manifest.clone();
-            let package_bytes = Arc::clone(&package_bytes);
-            std::thread::spawn(move || {
-                barrier.wait();
-                ensure_dynclib_cache_path(&data_dir, &package_bytes, &manifest)
-            })
-        })
-        .collect();
-
-    barrier.wait();
-
-    let results: Vec<_> = handles
-        .into_iter()
-        .map(|handle| handle.join().unwrap().unwrap())
-        .collect();
-
-    assert_eq!(results[0], results[1]);
-    assert_eq!(
-        std::fs::read(&results[0]).unwrap(),
-        binary_bytes.as_ref().as_slice()
-    );
-}
-
 /// Package bootstrap always authenticates with the publisher manifest and does
 /// not read or write legacy PSK keys.
 #[tokio::test]
@@ -1298,7 +1125,7 @@ async fn bootstrap_package_uses_manifest_auth() {
     let manifest = fake_manifest();
     let result = hyper
         .bootstrap_credential(
-            &manifest.clone().into(),
+            &manifest,
             &server.url(),
             "test@example.com",
             test_service_spec(),
@@ -1315,9 +1142,7 @@ async fn bootstrap_package_uses_manifest_auth() {
     );
 
     // Verify no legacy PSK keys are written to ActrStore.
-    let namespace =
-        storage_namespace_for(&RuntimePackageManifest::Legacy(Box::new(manifest.manifest)))
-            .unwrap();
+    let namespace = storage_namespace_for(&manifest.manifest).unwrap();
     let root = SecureStorageRoot::new(hyper.config().storage_root())
         .await
         .unwrap();
@@ -1357,7 +1182,7 @@ async fn bootstrap_issuer_error_propagates() {
     let manifest = fake_manifest();
     let result = hyper
         .bootstrap_credential(
-            &manifest.clone().into(),
+            &manifest,
             &server.url(),
             "test@example.com",
             test_service_spec(),
@@ -1404,7 +1229,7 @@ async fn bootstrap_issuer_rejection_creates_no_database() {
     let manifest = fake_manifest();
     let result = hyper
         .bootstrap_credential(
-            &manifest.clone().into(),
+            &manifest,
             &server.url(),
             "test@example.com",
             test_service_spec(),
@@ -1415,9 +1240,7 @@ async fn bootstrap_issuer_rejection_creates_no_database() {
     assert!(matches!(result, Err(HyperError::IssuerBootstrapFailed(_))));
 
     // The would-be database path must not exist after a rejected registration.
-    let namespace =
-        storage_namespace_for(&RuntimePackageManifest::Legacy(Box::new(manifest.manifest)))
-            .unwrap();
+    let namespace = storage_namespace_for(&manifest.manifest).unwrap();
     let root = SecureStorageRoot::new(hyper.config().storage_root())
         .await
         .unwrap();
@@ -1443,52 +1266,6 @@ fn linked_registration_does_not_advertise_a_peer_websocket_endpoint() {
     assert_eq!(req.realm, cfg.realm);
     assert_eq!(req.auth_mode, Some(RegisterAuthMode::Linked as i32));
     assert!(req.ws_address.is_none());
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn is_compatible_native_target_validates_host_triple() {
-    // The current host triple must be accepted.
-    let host = format!(
-        "{}-unknown-{}",
-        std::env::consts::ARCH,
-        if std::env::consts::OS == "macos" {
-            "darwin"
-        } else {
-            std::env::consts::OS
-        }
-    );
-    assert!(is_compatible_native_target(&host));
-
-    // Bogus / too-short triples are rejected.
-    assert!(!is_compatible_native_target("not-a-triple"));
-    assert!(!is_compatible_native_target("only-two"));
-    assert!(!is_compatible_native_target(""));
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn detect_binary_kind_rejects_unsupported_target() {
-    let manifest = actr_pack::PackageManifest {
-        publisher: "m".into(),
-        name: "n".into(),
-        version: "1.0.0".into(),
-        binary: actr_pack::BinaryEntry {
-            path: "bin/x".into(),
-            target: "bogus-arch-unknown-os".into(),
-            hash: String::new(),
-            size: None,
-            kind: None,
-        },
-        signature_algorithm: "ed25519".into(),
-        signing_key_id: None,
-        resources: vec![],
-        proto_files: vec![],
-        lock_file: None,
-        metadata: actr_pack::ManifestMetadata::default(),
-    };
-    let err = detect_binary_kind(&manifest).unwrap_err();
-    assert!(matches!(err, HyperError::InvalidManifest(_)));
 }
 
 #[test]

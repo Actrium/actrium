@@ -2,8 +2,7 @@
 //!
 //! This module implements the profile-neutral package shape documented in
 //! `actr/protocols/actr-package.zh.md`.  The older flat binary manifest stays
-//! available through [`crate::PackageManifest`] while existing native Actr
-//! workloads migrate to the versioned shape.
+//! fixture code is available only to tests of legacy-package rejection.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read, Seek, Write};
@@ -22,6 +21,7 @@ use crate::verify::{DEFAULT_MAX_VERIFIED_ENTRIES, DEFAULT_MAX_VERIFIED_ENTRY_BYT
 pub const ACTR_PACKAGE_FORMAT_V2: &str = "actr-package/2";
 /// Superseded format identifier; rejected with a migration hint.
 const ACTR_PACKAGE_FORMAT_V1: &str = "actr-package/1";
+pub const BROWSER_PROFILE_V1: &str = "actr.browser/1";
 pub const KEEL_GUEST_PROFILE_V1: &str = "keel.guest/1";
 /// Component capability for a read-only WASI data directory.
 pub const WASI_DATA_READ_ONLY: &str = "wasi.data.read-only";

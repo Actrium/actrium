@@ -18,7 +18,7 @@ use issuer::signer_client_wrapper::create_signer_client;
 use loran_packages::PackageDistributor;
 use platform::config::LoranConfig;
 use platform::realm::{Realm, RealmProfileRecord, RealmStatus};
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 use url::Url;
 
 struct AuthorityState {
@@ -155,7 +155,10 @@ async fn authority_composition(
         .as_ref()
         .map(|packages| {
             let endpoint = Url::parse(&format!("{origin}/actr/packages"))?;
-            let artifacts = packages.artifacts.iter().map(PathBuf::from);
+            let artifacts = packages
+                .artifacts
+                .iter()
+                .map(|entry| (entry.path.clone(), entry.publisher_public_key.as_str()));
             let distributor = PackageDistributor::new(endpoint, artifacts)?;
             if let Some(path) = &packages.store {
                 anyhow::ensure!(
@@ -352,10 +355,28 @@ pub async fn build_authority_router(
 mod tests {
     use super::*;
     use axum::{body::Body, body::to_bytes, http::Request, http::StatusCode};
-    use platform::config::{PackagesConfig, authority::AuthorityConfig};
+    use platform::config::{
+        PackagesConfig, authority::AuthorityConfig, packages::PackageArtifactConfig,
+    };
     use tower::ServiceExt;
 
     fn test_config(artifact: &std::path::Path) -> LoranConfig {
+        use base64::Engine as _;
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let manifest = actr_pack::ActrPackageManifest::from_toml(include_str!(
+            "../../../../actr-pack/tests/fixtures/registration-v2.toml"
+        ))
+        .unwrap();
+        let entry = manifest.workload.entry.clone();
+        let publisher_public_key =
+            base64::engine::general_purpose::STANDARD.encode(key.verifying_key().to_bytes());
+        let bytes = actr_pack::pack_actr_package(&actr_pack::ActrPackOptions {
+            manifest,
+            payloads: [(entry, b"test workload".to_vec())].into(),
+            signing_key: key,
+        })
+        .unwrap();
+        std::fs::write(artifact, bytes).unwrap();
         let mut config = LoranConfig::default();
         config.enable = platform::config::ENABLE_SIGNALING
             | platform::config::ENABLE_STUN
@@ -371,7 +392,10 @@ mod tests {
             ..AuthorityConfig::default()
         };
         config.services.packages = Some(PackagesConfig {
-            artifacts: vec![artifact.display().to_string()],
+            artifacts: vec![PackageArtifactConfig {
+                path: artifact.to_owned(),
+                publisher_public_key,
+            }],
             store: None,
         });
         config
@@ -401,7 +425,6 @@ mod tests {
     async fn descriptor_does_not_advertise_package_hosting() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        std::fs::write(&artifact, b"actr package").unwrap();
         let config = test_config(&artifact);
 
         let (state, packages) = authority_composition(&config, None).await.unwrap();
@@ -427,7 +450,6 @@ mod tests {
     async fn authority_uri_names_a_domain_without_port() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        std::fs::write(&artifact, b"actr package").unwrap();
 
         for (uri, expected) in [
             ("actr://localhost:8081", "not a valid authority URI"),
@@ -449,7 +471,6 @@ mod tests {
     async fn package_hosting_can_run_without_local_authority_discovery() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        std::fs::write(&artifact, b"actr package").unwrap();
         let mut config = test_config(&artifact);
         config.authority.enabled = false;
         config.authority.uri = None;
@@ -496,9 +517,8 @@ mod tests {
     async fn public_http_routes_form_a_complete_bootstrap_chain() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        let artifact_bytes = b"complete actr package";
-        std::fs::write(&artifact, artifact_bytes).unwrap();
         let config = test_config(&artifact);
+        let artifact_bytes = std::fs::read(&artifact).unwrap();
         let app = build_authority_router(&config, None).await.unwrap();
 
         let response = app
@@ -560,7 +580,6 @@ mod tests {
     async fn actr_facility_provider_publishes_realm_relations_and_links() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        std::fs::write(&artifact, b"actr package").unwrap();
         let mut config = provider_config(&artifact);
         config.authority.links = vec!["/i/".to_string()];
 
@@ -661,7 +680,6 @@ mod tests {
     async fn descriptor_allows_any_origin_and_head() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        std::fs::write(&artifact, b"actr package").unwrap();
         let app = build_authority_router(&test_config(&artifact), None)
             .await
             .unwrap();
@@ -692,7 +710,6 @@ mod tests {
     async fn descriptor_is_unavailable_until_the_realm_signing_key_is() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        std::fs::write(&artifact, b"actr package").unwrap();
         let mut config = provider_config(&artifact);
         // Nothing listens here.
         config

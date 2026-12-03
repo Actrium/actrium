@@ -364,19 +364,18 @@ impl RunCommand {
         manifest: &actr_pack::RuntimePackageManifest,
     ) -> actr_config::PackageInfo {
         let actr_type = manifest.actr_type();
-        let (description, license) = match manifest {
-            actr_pack::RuntimePackageManifest::V2(_) => (None, None),
-            actr_pack::RuntimePackageManifest::Legacy(manifest) => (
-                manifest.metadata.description.clone(),
-                manifest.metadata.license.clone(),
-            ),
-        };
+        let actr_pack::RuntimePackageManifest::V2(manifest) = manifest;
+        let description = manifest
+            .extensions
+            .actrium
+            .as_ref()
+            .and_then(|ext| ext.description.clone());
         actr_config::PackageInfo {
             name: actr_type.name.clone(),
             actr_type,
             description,
             authors: vec![],
-            license,
+            license: None,
         }
     }
 
@@ -468,11 +467,7 @@ impl RunCommand {
             .map_err(|e| {
                 ActrCliError::command_error(format!("Failed to verify Actrium Front package: {e}"))
             })?;
-        let actr_pack::RuntimePackageManifest::V2(front_manifest) = verified.manifest else {
-            return Err(ActrCliError::command_error(
-                "The Actrium Front package must use the v2 actr package format".to_string(),
-            ));
-        };
+        let actr_pack::RuntimePackageManifest::V2(front_manifest) = verified.manifest;
         actr_hyper::actrium::front_session_metadata(
             &front_bytes,
             &front_manifest,
@@ -1038,11 +1033,13 @@ impl RunCommand {
         if let Some(ref pkg_path) = package_path {
             if pkg_path.exists() {
                 if let Ok(bytes) = std::fs::read(pkg_path) {
-                    if let Ok(manifest) = actr_pack::read_manifest(&bytes) {
-                        package_name.clone_from(&manifest.name);
-                        publisher.clone_from(&manifest.publisher);
-                        actr_name.clone_from(&manifest.name);
-                        version.clone_from(&manifest.version);
+                    if let Ok(actr_pack::RuntimePackageManifest::V2(manifest)) =
+                        actr_pack::read_runtime_manifest(&bytes)
+                    {
+                        package_name.clone_from(&manifest.actr.name);
+                        publisher.clone_from(&manifest.actr.publisher);
+                        actr_name.clone_from(&manifest.actr.name);
+                        version.clone_from(&manifest.actr.version);
                     }
                 }
             }

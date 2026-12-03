@@ -15,6 +15,7 @@
 use actr_protocol::ActrType;
 use sha2::{Digest, Sha256};
 
+#[cfg(any(test, feature = "legacy-test-fixtures"))]
 use crate::manifest::PackageManifest;
 
 /// Domain separator for the storage-namespace hash. The trailing `v1` is the
@@ -68,6 +69,7 @@ impl ValidatedActrIdentity {
     /// (or before a registry key lookup) before the identity is ever used. It
     /// delegates to [`actr_protocol::ActrType::validate`] so there is exactly one
     /// identity-validity rule across parsing, verification, and storage.
+    #[cfg(any(test, feature = "legacy-test-fixtures"))]
     pub fn from_manifest(manifest: &PackageManifest) -> Result<Self, actr_protocol::ActrIdError> {
         Self::from_actr_type(ActrType {
             publisher: manifest.publisher.clone(),

@@ -2205,25 +2205,11 @@ fn explicit_envelope(request_id: &str) -> RpcEnvelope {
     }
 }
 
-fn component_package_manifest_for_test() -> actr_pack::PackageManifest {
-    actr_pack::PackageManifest {
-        publisher: "test".to_string(),
-        name: "ComponentEcho".to_string(),
-        version: "0.1.0".to_string(),
-        binary: actr_pack::BinaryEntry {
-            path: "bin/actr.wasm".to_string(),
-            target: "wasm32-wasip2".to_string(),
-            hash: String::new(),
-            size: None,
-            kind: Some(actr_pack::BinaryKind::Component),
-        },
-        signature_algorithm: "ed25519".to_string(),
-        signing_key_id: None,
-        resources: vec![],
-        proto_files: vec![],
-        lock_file: None,
-        metadata: actr_pack::ManifestMetadata::default(),
-    }
+fn component_package_manifest_for_test() -> actr_pack::ActrPackageManifest {
+    actr_pack::ActrPackageManifest::from_toml(include_str!(
+        "../../../actr-pack/tests/fixtures/registration-v2.toml"
+    ))
+    .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2251,7 +2237,7 @@ async fn component_explicit_boundary_non_empty_return_falls_back_to_return() {
     let mut inner = Inner::build(
         config,
         workload,
-        Some(actr_pack::RuntimePackageManifest::Legacy(Box::new(
+        Some(actr_pack::RuntimePackageManifest::V2(Box::new(
             component_package_manifest_for_test(),
         ))),
         None,
