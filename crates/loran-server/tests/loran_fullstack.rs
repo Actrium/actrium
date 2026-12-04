@@ -6465,6 +6465,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         .await
         .unwrap();
     assert_eq!(submitted["status"], "pending_review");
+    assert_eq!(submitted["actr_type"], manifest.actr_type());
     let id = submitted["id"].as_i64().unwrap();
     let release = format!("{requests}/{id}");
     let sign = format!("{release}/sign");
