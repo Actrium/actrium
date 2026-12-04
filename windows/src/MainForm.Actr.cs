@@ -81,7 +81,6 @@ internal sealed partial class MainForm
             if (activeTab == tab)
             {
                 presentation.Content.BringToFront();
-                toolbar.SetAddress(tab.Address, replaceInput: true);
             }
             else
             {

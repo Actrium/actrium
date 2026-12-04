@@ -162,8 +162,23 @@ var tests = new (string Name, Func<Task> Run)[]
     }),
     ("recognizes home address", () =>
     {
+        AssertEqual("about:blank", NavigationPolicy.HomeAddress);
+        AssertTrue(NavigationPolicy.IsHomeAddress("ABOUT:blank"));
         AssertTrue(NavigationPolicy.IsHomeAddress(" actro://HOME "));
         AssertFalse(NavigationPolicy.IsHomeAddress("https://actrium.local"));
+        return Task.CompletedTask;
+    }),
+    ("shows a pending Realm address without revealing invites", () =>
+    {
+        const string target = "actr://realm.example/echo?mode=test";
+        var pending = ActrAddressInput.GetPendingAddress(target + "&%61rgs=private-invite#details");
+        AssertEqual(target + "#details", pending);
+        AssertEqual(pending, NavigationPolicy.GetAddressBarText("https://previous.example/", pending));
+        AssertEqual("", NavigationPolicy.GetAddressBarText(NavigationPolicy.HomeAddress));
+        AssertEqual("", NavigationPolicy.GetAddressBarText("actro://home"));
+        AssertEqual("", ActrAddressInput.GetPendingAddress("ri_private-invite"));
+        AssertEqual("", ActrAddressInput.GetPendingAddress("actr://secret@realm.example/echo"));
+        AssertEqual("https://previous.example/", NavigationPolicy.GetAddressBarText("https://previous.example/"));
         return Task.CompletedTask;
     }),
     ("recognizes history address", () =>
@@ -243,34 +258,28 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertFalse(document.Contains("NameNotResolved<script>", StringComparison.Ordinal));
         return Task.CompletedTask;
     }),
-    ("builds available browser home document", () =>
+    ("builds the Start Page from favorites and recent visits", () =>
     {
         var document = BrowserHomeDocumentPolicy.BuildDocument(
-            ActriumCoreStatus.Available(
-                "Actrium <Beta>",
-                7,
-                "ask<script>",
-                2,
-                3,
-                4));
+            [new BrowserBookmarkItemSnapshot("Favorite <site>", "https://favorite.example/?x=1&y=2", 0)],
+            [
+                new BrowserHistoryItemSnapshot("Recently opened", "https://recent.example/", 0, 1),
+                new BrowserHistoryItemSnapshot("Unsafe", "javascript:alert(1)", 0, 1)
+            ]);
 
-        AssertTrue(document.Contains("<title>Actrium &lt;Beta&gt;</title>", StringComparison.Ordinal));
-        AssertTrue(document.Contains("<h1>Actrium &lt;Beta&gt;</h1>", StringComparison.Ordinal));
-        AssertTrue(document.Contains("Rust core ready: C API v7, contract ask&lt;script&gt;@v2, schemas core/runtime 3/4.", StringComparison.Ordinal));
-        AssertTrue(document.Contains("window.actriumHost.getCoreStatus", StringComparison.Ordinal));
-        AssertFalse(document.Contains("Actrium <Beta>", StringComparison.Ordinal));
-        AssertFalse(document.Contains("ask<script>", StringComparison.Ordinal));
+        AssertTrue(document.Contains("<title>Start Page</title>", StringComparison.Ordinal));
+        AssertTrue(document.Contains("Favorite &lt;site&gt;", StringComparison.Ordinal));
+        AssertTrue(document.Contains("https://favorite.example/?x=1&amp;y=2", StringComparison.Ordinal));
+        AssertTrue(document.Contains("https://recent.example/", StringComparison.Ordinal));
+        AssertFalse(document.Contains("javascript:", StringComparison.Ordinal));
         return Task.CompletedTask;
     }),
-    ("builds fallback browser home document", () =>
+    ("shows a clean Start Page for a fresh profile", () =>
     {
-        var document = BrowserHomeDocumentPolicy.BuildDocument(
-            ActriumCoreStatus.Unavailable("missing <actrium_core.dll>"));
+        var document = BrowserHomeDocumentPolicy.BuildDocument([], []);
 
-        AssertTrue(document.Contains("Rust core DLL is not loaded yet", StringComparison.Ordinal));
-        AssertTrue(document.Contains("missing &lt;actrium_core.dll&gt;", StringComparison.Ordinal));
-        AssertTrue(document.Contains("data-core-status", StringComparison.Ordinal));
-        AssertFalse(document.Contains("missing <actrium_core.dll>", StringComparison.Ordinal));
+        AssertTrue(document.Contains("Your favorites and recent history will appear here", StringComparison.Ordinal));
+        AssertFalse(document.Contains("Rust core", StringComparison.Ordinal));
         return Task.CompletedTask;
     }),
     ("formats browser process failures", () =>
@@ -4019,8 +4028,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("embeds shared stylesheet exactly once per generated document", () =>
     {
         var css = BrowserDocumentStylePolicy.RootCss;
-        var homeDocument = BrowserHomeDocumentPolicy.BuildDocument(
-            ActriumCoreStatus.Available("Actrium", 1, "ask", 1, 2, 3));
+        var homeDocument = BrowserHomeDocumentPolicy.BuildDocument([], []);
         var errorDocument = BrowserNavigationErrorPolicy.BuildErrorDocument(
             "https://example.com/",
             "Timeout");

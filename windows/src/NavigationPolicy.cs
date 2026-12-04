@@ -2,7 +2,8 @@ namespace Actrium.Windows;
 
 internal static class NavigationPolicy
 {
-    public const string HomeAddress = "actro://home";
+    public const string HomeAddress = "about:blank";
+    private const string LegacyHomeAddress = "actro://home";
     public const string HistoryAddress = "actro://history";
     public const string BookmarksAddress = "actro://bookmarks";
 
@@ -87,7 +88,15 @@ internal static class NavigationPolicy
 
     public static bool IsHomeAddress(string address)
     {
-        return string.Equals(address.Trim(), HomeAddress, StringComparison.OrdinalIgnoreCase);
+        var trimmed = address.Trim();
+        return string.Equals(trimmed, HomeAddress, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, LegacyHomeAddress, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static string GetAddressBarText(string address, string? pendingAddress = null)
+    {
+        var displayAddress = pendingAddress ?? address;
+        return IsHomeAddress(displayAddress) ? string.Empty : displayAddress;
     }
 
     public static bool IsHistoryAddress(string address)

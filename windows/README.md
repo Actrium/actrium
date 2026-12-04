@@ -234,12 +234,10 @@ WebView2 wrapper so it can be tested without launching WebView2. Do not push tab
 routing, page navigation, WebView lifecycle, or high-volume UI events through
 Rust just to centralize them.
 
-The native home page is Windows-owned. `BrowserHomeDocumentPolicy` builds the
-generated `actro://home` HTML and safely renders the ActriumCore availability
-summary before the page requests the host bridge for live status. `MainForm` only
-decides when to show that document. This keeps start-page UX and WebView2
-document rendering in the shell; Rust only provides stable core metadata through
-`ActriumCore.cs`.
+Windows opens its Start Page at `about:blank` with an empty address field
+when there is no session to restore or when the user opens a new tab.
+`BrowserHomeDocumentPolicy` builds the generated document from local favorites
+and recent visits. Previously saved `actro://home` tabs open the same Start Page.
 
 The toolbar, main menu, and WebView navigation loop are Windows-owned. They keep
 address entry, back/forward history, reload/stop, home navigation, page zoom,
