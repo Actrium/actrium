@@ -219,9 +219,6 @@ export class Bridge {
    * The batch will be encoded (Function → fnId) then decoded (fnId → proxy).
    */
   sendRawBatch(batch: OperationBatch): void {
-    if (this.debug) {
-      console.log('[Bridge] sendRawBatch input:', batch);
-    }
     Bridge.assertRawBatchShape(batch);
     this.dispatchSerializedBatch(this.encodeBatch(batch).serialized);
   }
@@ -346,8 +343,7 @@ export class Bridge {
     }
 
     if (this.debug) {
-      console.log('[Bridge] dispatch serialized:', serializedBatch);
-      console.log('[Bridge] dispatch fnIds:', operationFnIds);
+      console.log('[Bridge] dispatch operations:', serializedBatch.operations.length, 'fnIds:', operationFnIds.size);
     }
 
     // Decode: fnId → Function proxy
@@ -361,10 +357,6 @@ export class Bridge {
       }
     }
 
-    if (this.debug) {
-      console.log('[Bridge] dispatch decoded:', decoded);
-    }
-
     this.onGuestOperations(decoded);
   }
 
@@ -373,25 +365,13 @@ export class Bridge {
    * Send a host message; encoding happens inside
    */
   async sendToGuest(message: HostMessage): Promise<void> {
-    if (this.debug) {
-      console.log('[Bridge] sendToGuest input:', message);
-    }
-
     // 1. Encode
     const encoded = this.encodeHostMessage(message);
-
-    if (this.debug) {
-      console.log('[Bridge] sendToGuest encoded:', encoded);
-    }
 
     // 2. Cross the JSI boundary
 
     // 3. Decode and hand off to the receiver
     const decoded = this.decodeHostMessage(encoded);
-
-    if (this.debug) {
-      console.log('[Bridge] sendToGuest decoded:', decoded);
-    }
 
     await this.onHostMessage(decoded);
   }
