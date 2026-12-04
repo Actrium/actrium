@@ -22,6 +22,8 @@ use std::sync::Arc;
 mod app_members;
 mod app_profiles;
 mod application_templates;
+mod asp;
+pub(super) use asp::start_dispatch_retry;
 mod login_admission;
 mod package_release;
 pub(super) mod package_upload;
@@ -45,6 +47,7 @@ pub struct AdminApiState {
     pub(super) relay: Value,
     pub(super) access: Value,
     pub(super) provider: Option<String>,
+    pub(super) asp: Option<actr_service_provider::server::Server>,
     pub(super) package_verifier: tokio::sync::OnceCell<Option<std::ffi::OsString>>,
     pub(super) package_uploads: Option<Arc<package_upload::PackageUploads>>,
     pub(super) package_catalog: Option<Arc<packages::PackageCatalog>>,
@@ -1182,6 +1185,10 @@ pub fn build_admin_api_router(
             post(app_members::join_owner_device),
         )
         .route(
+            "/admin/api/realms/{realm}/managed-service-client",
+            post(app_members::enroll_managed_service),
+        )
+        .route(
             "/admin/api/realms/{realm}/owner-device/status/{key_id}",
             get(app_members::owner_device_status),
         )
@@ -1223,6 +1230,23 @@ pub fn build_admin_api_router(
             put(set_override).delete(delete_override),
         )
         // Service detail routes — specific routes before parameterized
+        .route("/admin/api/services/asp", get(asp::status))
+        .route("/admin/api/services/asp/inventory", get(asp::inventory))
+        .route("/admin/api/services/asp/deployments", post(asp::deploy))
+        .route("/admin/api/services/asp/prepared", post(asp::prepare))
+        .route(
+            "/admin/api/services/asp/applications",
+            post(asp::create_application),
+        )
+        .route(
+            "/admin/api/services/asp/deployments/{id}/owner-invite",
+            get(asp::owner_invite),
+        )
+        .route("/admin/api/services/asp/published", get(asp::published))
+        .route(
+            "/admin/api/services/asp/published/{digest}",
+            get(asp::release),
+        )
         .route("/admin/api/services/signer/keys", get(get_signer_keys))
         .route("/admin/api/services/{name}", get(get_service_detail))
         .route("/admin/api/network/probe/{port}", get(probe_port))

@@ -26,6 +26,7 @@ opentelemetry = [
 ]
 
 [dependencies]
+actr-service-provider = { path = "../actr-service-provider" }
 uuid = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tracing = { workspace = true }

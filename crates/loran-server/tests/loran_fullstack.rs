@@ -6651,6 +6651,31 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         payload
     );
     let digest = hex::encode(Sha256::digest(&signed_archive));
+    let asp_release = format!("{base}/admin/api/services/asp/published/{digest}");
+    assert_eq!(
+        client.get(&asp_release).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let descriptor: actr_service_provider::protocol::PublishedRelease = client
+        .get(&asp_release)
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(descriptor.profile, manifest.workload.profile);
+    assert_eq!(descriptor.size, signed_archive.len() as u64);
+    assert_eq!(descriptor.artifact.actor_type, manifest.actr_type());
+    assert_eq!(descriptor.artifact.sha256, digest);
+    assert_eq!(descriptor.artifact.key_id, manifest.signature.key_id);
+    assert_eq!(
+        descriptor.artifact.public_key,
+        base64::engine::general_purpose::STANDARD.encode(key.as_bytes())
+    );
     let published = list_published_packages(&client, &base, token).await;
     assert_eq!(published.len(), 1);
     let selected = &published[0];

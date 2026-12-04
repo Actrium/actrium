@@ -1,0 +1,10 @@
+[Unit]
+Description=ASP workload %i
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/asp-agent workload --deployment %h/.local/share/asp/services/%i/deployment.json --state %h/.local/share/asp/services/%i
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+UMask=0077

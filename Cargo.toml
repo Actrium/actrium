@@ -15,6 +15,7 @@ members = [
     "crates/actr-platform-native",
     "crates/actr-pack",
     "crates/actr-hlc",
+    "crates/actr-service-provider",
     # === Keel ===
     "crates/keel-native-guest",
     # === Actrium applications ===

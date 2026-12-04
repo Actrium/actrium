@@ -6,6 +6,7 @@ import { Dashboard } from "./pages/Dashboard";
 import { AppDetails } from "./pages/AppDetails";
 import { ApplicationTemplates } from "./pages/ApplicationTemplates";
 import { Packages } from "./pages/Packages";
+import { AspService } from "./pages/services/AspService";
 import { RelayService } from "./pages/services/RelayService";
 import { Realms } from "./pages/Realms";
 import { Settings } from "./pages/Settings";
@@ -64,6 +65,7 @@ export function App() {
             <Route path="services/issuer" element={<IssuerService />} />
             <Route path="services/signer" element={<SignerService />} />
             <Route path="publishers" element={<PublisherRegistryPage />} />
+            <Route path="services/asp" element={<AspService />} />
           </Route>
           <Route path="*" element={<Navigate to="/admin" replace />} />
         </Routes>

@@ -258,6 +258,36 @@ impl PackageUploads {
         .map_err(internal)
     }
 
+    pub(super) async fn published_manifest(
+        &self,
+        digest: String,
+    ) -> Result<Option<(ActrPackageManifest, u64)>, ApiError> {
+        if !valid_digest(&digest) {
+            return Err(error(StatusCode::BAD_REQUEST, "Invalid release digest."));
+        }
+        let store = self.store.clone();
+        spawn_blocking(move || {
+            let index = match store.index(&digest) {
+                Ok(index) => index,
+                Err(PackError::IoError(error)) if error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            };
+            let file = match index.segments.as_slice() {
+                [segment] if segment.sha256 == digest => store.open_blob(segment)?,
+                _ => store.assemble_file(&index)?,
+            };
+            Ok(Some((
+                read_actr_package_file_manifest(&file)?,
+                index.archive_size,
+            )))
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)
+    }
+
     pub(super) async fn publish_signed(
         self: &Arc<Self>,
         file: File,

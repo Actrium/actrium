@@ -95,5 +95,9 @@ windows-sys = { version = "0.61.2", features = ["Win32_System_Performance"] }
 tokio.workspace = true
 
 [[example]]
+name = "asp_echo_oci"
+required-features = ["oci-guest"]
+
+[[example]]
 name = "oci_echo"
 required-features = ["oci-guest"]

@@ -1,0 +1,45 @@
+[package]
+name = "actr-service-provider"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+actr-config.workspace = true
+actr-pack.workspace = true
+actr-hyper.workspace = true
+actr-protocol.workspace = true
+anyhow.workspace = true
+argon2 = "0.5"
+axum.workspace = true
+base64.workspace = true
+clap.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
+hyper = "1"
+rcgen = { version = "0.14", features = ["x509-parser"] }
+reqwest = { workspace = true, features = ["rustls-tls", "stream"] }
+rusqlite.workspace = true
+rustls = { version = "0.23.27", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2.2"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle = "2"
+tempfile.workspace = true
+tokio.workspace = true
+tokio-util = { version = "0.7", features = ["io"] }
+time = "0.3"
+tower = { version = "0.5", features = ["util"] }
+tokio-rustls = { version = "0.26.2", default-features = false, features = ["ring", "tls12"] }
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+url = { workspace = true, features = ["serde"] }
+
+[lints]
+workspace = true

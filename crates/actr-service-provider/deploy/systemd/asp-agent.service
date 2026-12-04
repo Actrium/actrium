@@ -1,0 +1,13 @@
+[Unit]
+Description=ASP Agent for this VM
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/asp-agent run --config %h/.config/asp/agent.toml
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

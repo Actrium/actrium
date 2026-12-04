@@ -1,0 +1,134 @@
+use std::{fs, io::BufReader, net::SocketAddr, path::Path, sync::Arc, time::Duration};
+
+use anyhow::{Context, Result, ensure};
+use axum::{Router, body::Body, extract::Request};
+use rcgen::{
+    CertificateParams, CertificateSigningRequestParams, ExtendedKeyUsagePurpose, Issuer, KeyPair,
+    KeyUsagePurpose,
+};
+use rustls::pki_types::CertificateDer;
+use sha2::{Digest, Sha256};
+use tokio::{net::TcpListener, task::JoinSet};
+use tokio_util::sync::CancellationToken;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct PeerCertificate(pub Option<String>);
+
+pub fn digest(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+pub fn certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>> {
+    let values = rustls_pemfile::certs(&mut BufReader::new(fs::File::open(path)?))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    ensure!(!values.is_empty(), "no certificates in {}", path.display());
+    Ok(values)
+}
+
+pub fn new_client_certificate(
+    ca: &Path,
+    ca_key: &Path,
+    csr: &str,
+    pool_id: Uuid,
+) -> Result<(String, String)> {
+    let key = KeyPair::from_pem(&fs::read_to_string(ca_key)?)?;
+    let issuer = Issuer::from_ca_cert_pem(&fs::read_to_string(ca)?, key)?;
+    let mut request = CertificateSigningRequestParams::from_pem(csr)?;
+    let mut params = CertificateParams::default();
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, pool_id.to_string());
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.not_before = time::OffsetDateTime::now_utc() - time::Duration::minutes(5);
+    params.not_after = params.not_before + time::Duration::days(90);
+    request.params = params;
+    let certificate = request.signed_by(&issuer)?;
+    Ok((certificate.pem(), digest(certificate.der().as_ref())))
+}
+
+pub struct Listener {
+    socket: TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+}
+
+impl Listener {
+    pub async fn bind(
+        address: SocketAddr,
+        certificate: &Path,
+        key: &Path,
+        agent_ca: &Path,
+    ) -> Result<Self> {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut root = rustls::RootCertStore::empty();
+        for cert in certificates(agent_ca)? {
+            root.add(cert)?;
+        }
+        let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+            Arc::new(root),
+            provider.clone(),
+        )
+        .allow_unauthenticated()
+        .build()?;
+        let private_key = rustls_pemfile::private_key(&mut BufReader::new(fs::File::open(key)?))?
+            .context("server TLS file has no private key")?;
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(certificates(certificate)?, private_key)?;
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let socket = TcpListener::bind(address)
+            .await
+            .with_context(|| format!("bind ASP HTTPS listener at {address}"))?;
+        Ok(Self { socket, acceptor })
+    }
+
+    pub async fn serve(self, app: Router, cancel: CancellationToken) -> Result<()> {
+        let mut connections = JoinSet::new();
+        loop {
+            let (stream, _) = tokio::select! {
+                biased;
+                () = cancel.cancelled() => break,
+                _ = connections.join_next(), if !connections.is_empty() => continue,
+                result = self.socket.accept() => result?,
+            };
+            if connections.len() >= 128 {
+                continue;
+            }
+            let acceptor = self.acceptor.clone();
+            let app = app.clone();
+            connections.spawn(async move {
+                let Ok(Ok(stream)) =
+                    tokio::time::timeout(Duration::from_secs(10), acceptor.accept(stream)).await
+                else {
+                    return;
+                };
+                let fingerprint = stream
+                    .get_ref()
+                    .1
+                    .peer_certificates()
+                    .and_then(|chain| chain.first())
+                    .map(|cert| digest(cert.as_ref()));
+                let service = hyper_util::service::TowerToHyperService::new(tower::service_fn(
+                    move |mut request: Request<hyper::body::Incoming>| {
+                        let app = app.clone();
+                        request
+                            .extensions_mut()
+                            .insert(PeerCertificate(fingerprint.clone()));
+                        async move { app.oneshot(request.map(Body::new)).await }
+                    },
+                ));
+                let io = hyper_util::rt::TokioIo::new(stream);
+                let _ = hyper_util::server::conn::auto::Builder::new(
+                    hyper_util::rt::TokioExecutor::new(),
+                )
+                .serve_connection(io, service)
+                .await;
+            });
+        }
+        connections.shutdown().await;
+        Ok(())
+    }
+}
