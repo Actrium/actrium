@@ -55,7 +55,7 @@ try {
     Invoke-Checked $Cmake @('--build', $quick, '--config', 'Release', '--parallel', '4')
 
     $native = Join-Path $PSScriptRoot 'native'
-    foreach ($file in 'Transport.cpp', 'Transport.h', 'ActriumModules.cpp') {
+    foreach ($file in 'Transport.cpp', 'Transport.h', 'ActriumModules.cpp', 'GuestSvgProvider.cpp', 'GuestSvgProvider.h') {
         Copy-Item -LiteralPath (Join-Path $native $file) -Destination "windows/$name/$file" -Force
     }
     Copy-Item -LiteralPath (Join-Path $native 'Helper.cpp') -Destination "windows/$name/$name.cpp" -Force
@@ -76,6 +76,7 @@ try {
   <ItemGroup>
     <ClCompile Include="Transport.cpp" />
     <ClCompile Include="ActriumModules.cpp" />
+    <ClCompile Include="GuestSvgProvider.cpp" />
   </ItemGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -84,7 +85,7 @@ try {
       <AdditionalIncludeDirectories>$(ActriumQuickJs);$(ActriumRepo)\packages\keel\native\quickjs\src;$(ActriumRepo)\packages\keel\native\core\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>$(ActriumQuickJs)\Release\keel_sandbox.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>$(ActriumQuickJs)\Release\keel_sandbox.lib;shlwapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
 </Project>

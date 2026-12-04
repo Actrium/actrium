@@ -21,7 +21,7 @@ export function Svg(props: SvgProps) {
     return `<path ${markup}/>`;
   }).join('');
   const xml = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}">${artwork}</svg>`;
-  const uri = 'data:image/svg+xml;base64,' + encodeBase64(Uint8Array.from(xml, c => c.charCodeAt(0)));
+  const uri = 'actrium-svg:' + encodeBase64(Uint8Array.from(xml, c => c.charCodeAt(0)));
   return <Image source={{ uri, width, height }} style={[{ width, height }, svg.style]}
     testID={svg.testID} accessibilityLabel={svg.accessibilityLabel} resizeMode="contain" />;
 }
