@@ -87,12 +87,16 @@ impl Database {
                 | 21
                 | LORAN_SCHEMA_VERSION
         ) {
-            // Version 19 was also used before these tables and columns were renamed.
+            // Legacy databases can still report a supported schema version.
             let legacy_layout: bool = sqlx::query_scalar(
                 "SELECT EXISTS (
                      SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name IN
                          ('actoracl', 'issued_actor_identity', 'actor_instance_acl', 'revoked_actor')
                      UNION ALL SELECT 1 FROM pragma_table_info('realm_package_digest')
+                         WHERE name = 'actor_type'
+                     UNION ALL SELECT 1 FROM pragma_table_info('publisher_release')
+                         WHERE name = 'actor_type'
+                     UNION ALL SELECT 1 FROM pragma_table_info('publisher_signing_request')
                          WHERE name = 'actor_type'
                      UNION ALL SELECT 1 FROM pragma_table_info('issuer_renewal_token')
                          WHERE name = 'actor_id'
@@ -172,7 +176,7 @@ impl Database {
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS publisher_release (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                actor_type TEXT NOT NULL,
+                actr_type TEXT NOT NULL,
                 publisher TEXT NOT NULL,
                 runtime TEXT NOT NULL,
                 candidate_sha256 TEXT NOT NULL UNIQUE,
@@ -187,7 +191,7 @@ impl Database {
         .await?;
         sqlx::query(
             "CREATE UNIQUE INDEX IF NOT EXISTS publisher_release_version
-             ON publisher_release(actor_type) WHERE published_sha256 IS NOT NULL",
+             ON publisher_release(actr_type) WHERE published_sha256 IS NOT NULL",
         )
         .execute(&mut *tx)
         .await?;
@@ -195,7 +199,7 @@ impl Database {
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS publisher_signing_request (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                actor_type TEXT NOT NULL,
+                actr_type TEXT NOT NULL,
                 publisher TEXT NOT NULL,
                 runtime TEXT NOT NULL,
                 manifest_sha256 TEXT NOT NULL UNIQUE,
@@ -209,7 +213,7 @@ impl Database {
         .await?;
         sqlx::query(
             "CREATE UNIQUE INDEX IF NOT EXISTS publisher_signed_version
-             ON publisher_signing_request(actor_type) WHERE signature IS NOT NULL",
+             ON publisher_signing_request(actr_type) WHERE signature IS NOT NULL",
         )
         .execute(&mut *tx)
         .await?;
@@ -838,34 +842,54 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn preflight_rejects_legacy_actor_layout_at_the_current_schema_version() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("loran.db");
-        let mut connection = SqliteConnection::connect_with(
-            &SqliteConnectOptions::new()
-                .filename(&file)
-                .create_if_missing(true),
-        )
-        .await
-        .unwrap();
-        sqlx::query("PRAGMA user_version = 19")
-            .execute(&mut connection)
+    async fn preflight_rejects_legacy_actor_layouts() {
+        for (version, schema) in [
+            (
+                19,
+                "CREATE TABLE issuer_renewal_token (actor_id TEXT NOT NULL)",
+            ),
+            (
+                LORAN_SCHEMA_VERSION,
+                "CREATE TABLE publisher_release (actor_type TEXT NOT NULL)",
+            ),
+            (
+                LORAN_SCHEMA_VERSION,
+                "CREATE TABLE publisher_signing_request (actor_type TEXT NOT NULL)",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("loran.db");
+            let mut connection = SqliteConnection::connect_with(
+                &SqliteConnectOptions::new()
+                    .filename(&file)
+                    .create_if_missing(true),
+            )
             .await
             .unwrap();
-        sqlx::query("CREATE TABLE issuer_renewal_token (actor_id TEXT NOT NULL)")
-            .execute(&mut connection)
-            .await
-            .unwrap();
-        connection.close().await.unwrap();
-        let original = std::fs::read(&file).unwrap();
+            sqlx::QueryBuilder::<sqlx::Sqlite>::new("PRAGMA user_version = ")
+                .push(version)
+                .build()
+                .execute(&mut connection)
+                .await
+                .unwrap();
+            sqlx::query(schema).execute(&mut connection).await.unwrap();
+            connection.close().await.unwrap();
+            let original = std::fs::read(&file).unwrap();
 
-        let error = Database::check_existing_schema(dir.path())
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("legacy Actor database layout"));
-        assert_eq!(std::fs::read(&file).unwrap(), original);
-        let error = Database::new(dir.path()).await.err().unwrap();
-        assert!(error.to_string().contains("legacy Actor database layout"));
+            let error = Database::check_existing_schema(dir.path())
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("legacy Actor database layout"),
+                "{schema}: {error}"
+            );
+            assert_eq!(std::fs::read(&file).unwrap(), original);
+            let error = Database::new(dir.path()).await.err().unwrap();
+            assert!(
+                error.to_string().contains("legacy Actor database layout"),
+                "{schema}: {error}"
+            );
+        }
     }
 
     #[tokio::test]
