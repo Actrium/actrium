@@ -1,4 +1,14 @@
-pluginManagement { includeBuild("../node_modules/@react-native/gradle-plugin") }
+pluginManagement {
+  includeBuild("../node_modules/@react-native/gradle-plugin")
+  repositories {
+    google()
+    mavenCentral()
+    gradlePluginPortal()
+  }
+  plugins {
+    id("org.jetbrains.kotlinx.kover") version "0.9.1"
+  }
+}
 plugins { id("com.facebook.react.settings") }
 
 // Read node path from local.properties

@@ -2,7 +2,7 @@ package io.actrium.app.rust
 
 typealias ActiveTabInfo = uniffi.actrium_core.ActiveTabInfo
 typealias ActiveTabRowInfo = uniffi.actrium_core.ActiveTabRowInfo
-typealias ActrActorTypeInfo = uniffi.actrium_core.ActrActorTypeInfo
+typealias ActrTypeInfo = uniffi.actrium_core.ActrTypeInfo
 typealias ActrBridgeContractInfo = uniffi.actrium_core.ActrBridgeContractInfo
 typealias ActrPackageManifestInfo = uniffi.actrium_core.ActrPackageManifestInfo
 typealias ActrPackageVerificationException = uniffi.actrium_core.ActrPackageVerificationException
@@ -82,7 +82,7 @@ object ActriumCore {
     fun actrBridgeContract(): ActrBridgeContractInfo = uniffi.actrium_core.actrBridgeContract()
 
     @Throws(CoreException::class)
-    fun parseActrActorType(raw: String): ActrActorTypeInfo = uniffi.actrium_core.parseActrActorType(raw)
+    fun parseActrType(raw: String): ActrTypeInfo = uniffi.actrium_core.parseActrType(raw)
 
     fun appSourceTypeDownloaded(): String = uniffi.actrium_core.appSourceTypeDownloaded()
 
@@ -1037,8 +1037,8 @@ object ActriumCore {
     fun isAssetPath(path: String): Boolean = uniffi.actrium_core.isAssetPath(path)
 
     @Throws(CoreException::class)
-    fun createPackageIntegrityPlan(manifestJson: String): PackageIntegrityPlanInfo? =
-        uniffi.actrium_core.createActrIntegrityPlan(manifestJson)
+    fun createActrIntegrityPlan(manifestToml: String): PackageIntegrityPlanInfo? =
+        uniffi.actrium_core.createActrIntegrityPlan(manifestToml)
 
     fun normalizeIntegrityAlgorithm(raw: String): String? =
         uniffi.actrium_core.normalizeIntegrityAlgorithm(raw)

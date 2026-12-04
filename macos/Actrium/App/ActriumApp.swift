@@ -231,7 +231,7 @@ struct ActriumApp: App {
     }
 
     /// Start of the resolution from the command line parameter URL
-    static var launchURL: URL? = {
+    private static var launchURL: URL? = {
         let args = CommandLine.arguments
         NSLog("🚀 Actro: Command line args: \(args)")
         if let urlIndex = args.firstIndex(where: { $0 == "--url" || $0 == "-url" }),
@@ -245,24 +245,31 @@ struct ActriumApp: App {
         return nil
     }()
 
+    /// One-shot launch URL: only the first window to handle it may open it;
+    /// windows created later (⌘N, dock reopen) must stay on the Start Page.
+    static func consumeLaunchURL() -> URL? {
+        defer { launchURL = nil }
+        return launchURL
+    }
+
     /// Host-designated package allowed to use the legacy ACTR_CALL bridge.
     /// Supplied by the trusted launch configuration, never by package data.
-    static let launchLegacyActorBridgePackage: String? = {
+    static let launchLegacyActrBridgePackage: String? = {
         let args = CommandLine.arguments
         guard let packageIndex = args.firstIndex(where: {
-            $0 == "--legacy-actor-bridge-package"
+            $0 == "--legacy-actr-bridge-package"
         }), packageIndex + 1 < args.count else {
             return nil
         }
         let path = URL(fileURLWithPath: args[packageIndex + 1])
             .standardizedFileURL.path
-        NSLog("🚀 Actrium: Legacy actor bridge package: \(path)")
+        NSLog("🚀 Actrium: Legacy actr bridge package: \(path)")
         return path
     }()
 
     /// Whether `url` is the host-designated legacy ACTR_CALL package.
-    static func isLegacyActorBridgePackage(_ url: URL) -> Bool {
-        guard let trustedPath = launchLegacyActorBridgePackage else {
+    static func isLegacyActrBridgePackage(_ url: URL) -> Bool {
+        guard let trustedPath = launchLegacyActrBridgePackage else {
             return false
         }
         return url.standardizedFileURL.path == trustedPath
@@ -282,12 +289,14 @@ struct ActriumApp: App {
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .commands {
-            // New Window command
-            CommandGroup(before: .newItem) {
+            // New Window command. `replacing: .newItem` overrides the
+            // WindowGroup's auto-injected "New Window" item, which would
+            // otherwise open the hidden placeholder scene.
+            CommandGroup(replacing: .newItem) {
                 Button("New Window") {
                     openNewWindow()
                 }
-                .keyboardShortcut("n", modifiers: [.command, .shift])
+                .keyboardShortcut("n", modifiers: .command)
             }
 
             // History menu

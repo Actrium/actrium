@@ -1137,7 +1137,7 @@ external fun uniffi_actr_checksum_method_actrnode_start(
 ): Short
 external fun uniffi_actr_checksum_method_actrnode_with_actrium_service(
 ): Short
-external fun uniffi_actr_checksum_method_actrrefwrapper_actor_id(
+external fun uniffi_actr_checksum_method_actrrefwrapper_actr_id(
 ): Short
 external fun uniffi_actr_checksum_method_actrrefwrapper_attach_actrium(
 ): Short
@@ -1356,39 +1356,39 @@ external fun uniffi_actr_fn_free_actrlifecycleservice(`handle`: Long,uniffi_out_
 ): Unit
 external fun uniffi_actr_fn_constructor_actrlifecycleservice_open(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Long
-external fun uniffi_actr_fn_method_actrlifecycleservice_archive(`ptr`: Long,`actorId`: RustBuffer.ByValue,
+external fun uniffi_actr_fn_method_actrlifecycleservice_archive(`ptr`: Long,`actrId`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_method_actrlifecycleservice_attach_allowed(`ptr`: Long,`actorId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_method_actrlifecycleservice_attach_allowed(`ptr`: Long,`actrId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
 external fun uniffi_actr_fn_method_actrlifecycleservice_create(`ptr`: Long,`request`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_actr_fn_method_actrlifecycleservice_creation_intent(`ptr`: Long,`idempotencyKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-external fun uniffi_actr_fn_method_actrlifecycleservice_instance(`ptr`: Long,`actorId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_method_actrlifecycleservice_instance(`ptr`: Long,`actrId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-external fun uniffi_actr_fn_method_actrlifecycleservice_mark_running(`ptr`: Long,`actorId`: RustBuffer.ByValue,`runtimeInstanceId`: RustBuffer.ByValue,
+external fun uniffi_actr_fn_method_actrlifecycleservice_mark_running(`ptr`: Long,`actrId`: RustBuffer.ByValue,`runtimeInstanceId`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_method_actrlifecycleservice_migrate(`ptr`: Long,`actorId`: RustBuffer.ByValue,`placement`: RustBuffer.ByValue,
+external fun uniffi_actr_fn_method_actrlifecycleservice_migrate(`ptr`: Long,`actrId`: RustBuffer.ByValue,`placement`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_method_actrlifecycleservice_purge(`ptr`: Long,`actorId`: RustBuffer.ByValue,
+external fun uniffi_actr_fn_method_actrlifecycleservice_purge(`ptr`: Long,`actrId`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_actr_fn_method_actrlifecycleservice_recover(`ptr`: Long,
 ): Long
-external fun uniffi_actr_fn_method_actrlifecycleservice_restart(`ptr`: Long,`actorId`: RustBuffer.ByValue,
+external fun uniffi_actr_fn_method_actrlifecycleservice_restart(`ptr`: Long,`actrId`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_method_actrlifecycleservice_restore(`ptr`: Long,`actorId`: RustBuffer.ByValue,
+external fun uniffi_actr_fn_method_actrlifecycleservice_restore(`ptr`: Long,`actrId`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_method_actrlifecycleservice_resume(`ptr`: Long,`actorId`: RustBuffer.ByValue,
+external fun uniffi_actr_fn_method_actrlifecycleservice_resume(`ptr`: Long,`actrId`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_actr_fn_method_actrlifecycleservice_root(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-external fun uniffi_actr_fn_method_actrlifecycleservice_stop(`ptr`: Long,`actorId`: RustBuffer.ByValue,
+external fun uniffi_actr_fn_method_actrlifecycleservice_stop(`ptr`: Long,`actrId`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_method_actrlifecycleservice_suspend(`ptr`: Long,`actorId`: RustBuffer.ByValue,
+external fun uniffi_actr_fn_method_actrlifecycleservice_suspend(`ptr`: Long,`actrId`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_method_actrlifecycleservice_tombstone(`ptr`: Long,`actorId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_method_actrlifecycleservice_tombstone(`ptr`: Long,`actrId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-external fun uniffi_actr_fn_method_actrlifecycleservice_trash(`ptr`: Long,`actorId`: RustBuffer.ByValue,
+external fun uniffi_actr_fn_method_actrlifecycleservice_trash(`ptr`: Long,`actrId`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_actr_fn_clone_opusencoder(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Long
@@ -1422,19 +1422,19 @@ external fun uniffi_actr_fn_clone_actrnode(`handle`: Long,uniffi_out_err: Uniffi
 ): Long
 external fun uniffi_actr_fn_free_actrnode(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
-external fun uniffi_actr_fn_constructor_actrnode_new_from_front_with_membership(`configPath`: RustBuffer.ByValue,`frontArchive`: RustBuffer.ByValue,`serviceType`: RustBuffer.ByValue,`membership`: Long,`actorKeyNamespace`: RustBuffer.ByValue,
+external fun uniffi_actr_fn_constructor_actrnode_new_from_front_with_membership(`configPath`: RustBuffer.ByValue,`frontArchive`: RustBuffer.ByValue,`serviceType`: RustBuffer.ByValue,`membership`: Long,`actrKeyNamespace`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_actr_fn_constructor_actrnode_new_from_front_with_membership_and_events(`configPath`: RustBuffer.ByValue,`frontArchive`: RustBuffer.ByValue,`serviceType`: RustBuffer.ByValue,`membership`: Long,`events`: RustBuffer.ByValue,`listener`: Long,
 ): Long
-external fun uniffi_actr_fn_constructor_actrnode_new_from_linked_workload(`configPath`: RustBuffer.ByValue,`actorType`: RustBuffer.ByValue,`workload`: Long,`actorKeyNamespace`: RustBuffer.ByValue,
+external fun uniffi_actr_fn_constructor_actrnode_new_from_linked_workload(`configPath`: RustBuffer.ByValue,`actrType`: RustBuffer.ByValue,`workload`: Long,`actrKeyNamespace`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_constructor_actrnode_new_from_linked_workload_with_membership(`configPath`: RustBuffer.ByValue,`actorType`: RustBuffer.ByValue,`workload`: Long,`membership`: Long,`actorKeyNamespace`: RustBuffer.ByValue,
+external fun uniffi_actr_fn_constructor_actrnode_new_from_linked_workload_with_membership(`configPath`: RustBuffer.ByValue,`actrType`: RustBuffer.ByValue,`workload`: Long,`membership`: Long,`actrKeyNamespace`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_constructor_actrnode_new_from_package_file(`configPath`: RustBuffer.ByValue,`packagePath`: RustBuffer.ByValue,`actorKeyNamespace`: RustBuffer.ByValue,
+external fun uniffi_actr_fn_constructor_actrnode_new_from_package_file(`configPath`: RustBuffer.ByValue,`packagePath`: RustBuffer.ByValue,`actrKeyNamespace`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_constructor_actrnode_new_from_package_file_with_membership(`configPath`: RustBuffer.ByValue,`packagePath`: RustBuffer.ByValue,`membership`: Long,`observers`: RustBuffer.ByValue,`actorKeyNamespace`: RustBuffer.ByValue,
+external fun uniffi_actr_fn_constructor_actrnode_new_from_package_file_with_membership(`configPath`: RustBuffer.ByValue,`packagePath`: RustBuffer.ByValue,`membership`: Long,`observers`: RustBuffer.ByValue,`actrKeyNamespace`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_constructor_actrnode_new_from_package_file_with_observers(`configPath`: RustBuffer.ByValue,`packagePath`: RustBuffer.ByValue,`observers`: Long,`actorKeyNamespace`: RustBuffer.ByValue,
+external fun uniffi_actr_fn_constructor_actrnode_new_from_package_file_with_observers(`configPath`: RustBuffer.ByValue,`packagePath`: RustBuffer.ByValue,`observers`: Long,`actrKeyNamespace`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_actr_fn_method_actrnode_create_network_event_handle(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Long
@@ -1446,7 +1446,7 @@ external fun uniffi_actr_fn_clone_actrrefwrapper(`handle`: Long,uniffi_out_err: 
 ): Long
 external fun uniffi_actr_fn_free_actrrefwrapper(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
-external fun uniffi_actr_fn_method_actrrefwrapper_actor_id(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_method_actrrefwrapper_actr_id(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 external fun uniffi_actr_fn_method_actrrefwrapper_attach_actrium(`ptr`: Long,`service`: RustBuffer.ByValue,`params`: RustBuffer.ByValue,
 ): Long
@@ -1741,13 +1741,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actr_checksum_func_realm_key_sign() != 45437.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_func_resolve_manifest_dependency() != 47641.toShort()) {
+    if (lib.uniffi_actr_checksum_func_resolve_manifest_dependency() != 15404.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actr_checksum_func_resolve_manifest_dependency_alias_list() != 45756.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_func_resolve_manifest_package_actr_type() != 8884.toShort()) {
+    if (lib.uniffi_actr_checksum_func_resolve_manifest_package_actr_type() != 43162.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actr_checksum_func_verify_realm_front() != 50518.toShort()) {
@@ -1759,16 +1759,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actr_checksum_method_contextbridge_add_media_track() != 37665.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_contextbridge_call_raw() != 51062.toShort()) {
+    if (lib.uniffi_actr_checksum_method_contextbridge_call_raw() != 23857.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_contextbridge_caller_id() != 7075.toShort()) {
+    if (lib.uniffi_actr_checksum_method_contextbridge_caller_id() != 45220.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actr_checksum_method_contextbridge_claim_reply() != 7617.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_contextbridge_discover() != 2735.toShort()) {
+    if (lib.uniffi_actr_checksum_method_contextbridge_discover() != 4715.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actr_checksum_method_contextbridge_log() != 34242.toShort()) {
@@ -1792,19 +1792,19 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actr_checksum_method_contextbridge_request_id() != 61345.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_contextbridge_resolve_dependency() != 64130.toShort()) {
+    if (lib.uniffi_actr_checksum_method_contextbridge_resolve_dependency() != 33623.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_contextbridge_self_id() != 56416.toShort()) {
+    if (lib.uniffi_actr_checksum_method_contextbridge_self_id() != 28021.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_contextbridge_send_data_chunk() != 60974.toShort()) {
+    if (lib.uniffi_actr_checksum_method_contextbridge_send_data_chunk() != 56857.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actr_checksum_method_contextbridge_send_media_sample() != 63657.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_contextbridge_tell_raw() != 46175.toShort()) {
+    if (lib.uniffi_actr_checksum_method_contextbridge_tell_raw() != 2437.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actr_checksum_method_contextbridge_unregister_media_track() != 52187.toShort()) {
@@ -1813,10 +1813,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actr_checksum_method_contextbridge_unregister_stream() != 31891.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_archive() != 57156.toShort()) {
+    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_archive() != 27914.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_attach_allowed() != 26820.toShort()) {
+    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_attach_allowed() != 35322.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actr_checksum_method_actrlifecycleservice_create() != 55312.toShort()) {
@@ -1825,43 +1825,43 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actr_checksum_method_actrlifecycleservice_creation_intent() != 7748.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_instance() != 12377.toShort()) {
+    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_instance() != 6294.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_mark_running() != 62265.toShort()) {
+    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_mark_running() != 36797.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_migrate() != 15974.toShort()) {
+    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_migrate() != 29780.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_purge() != 63855.toShort()) {
+    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_purge() != 13084.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actr_checksum_method_actrlifecycleservice_recover() != 27030.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_restart() != 10859.toShort()) {
+    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_restart() != 16213.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_restore() != 5008.toShort()) {
+    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_restore() != 42018.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_resume() != 12178.toShort()) {
+    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_resume() != 54944.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actr_checksum_method_actrlifecycleservice_root() != 52816.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_stop() != 32735.toShort()) {
+    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_stop() != 28693.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_suspend() != 8886.toShort()) {
+    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_suspend() != 24760.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_tombstone() != 62616.toShort()) {
+    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_tombstone() != 13817.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_trash() != 41919.toShort()) {
+    if (lib.uniffi_actr_checksum_method_actrlifecycleservice_trash() != 12501.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actr_checksum_method_opusencoder_encode() != 35920.toShort()) {
@@ -1891,25 +1891,25 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actr_checksum_method_actrnode_create_network_event_handle() != 40057.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_actrnode_start() != 22494.toShort()) {
+    if (lib.uniffi_actr_checksum_method_actrnode_start() != 25697.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actr_checksum_method_actrnode_with_actrium_service() != 39896.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_actrrefwrapper_actor_id() != 23881.toShort()) {
+    if (lib.uniffi_actr_checksum_method_actrrefwrapper_actr_id() != 36924.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_actrrefwrapper_attach_actrium() != 42475.toShort()) {
+    if (lib.uniffi_actr_checksum_method_actrrefwrapper_attach_actrium() != 10500.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actr_checksum_method_actrrefwrapper_call() != 24018.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_actrrefwrapper_call_peer() != 59601.toShort()) {
+    if (lib.uniffi_actr_checksum_method_actrrefwrapper_call_peer() != 39278.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_actrrefwrapper_discover() != 21192.toShort()) {
+    if (lib.uniffi_actr_checksum_method_actrrefwrapper_discover() != 20387.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actr_checksum_method_actrrefwrapper_discover_service() != 45087.toShort()) {
@@ -1936,7 +1936,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actr_checksum_method_actrrefwrapper_resolve_dependency() != 33582.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_method_actrrefwrapper_send_data_chunk() != 35518.toShort()) {
+    if (lib.uniffi_actr_checksum_method_actrrefwrapper_send_data_chunk() != 30535.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actr_checksum_method_actrrefwrapper_set_service_event_peer() != 34626.toShort()) {
@@ -1996,25 +1996,25 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actr_checksum_constructor_realmmembership_new() != 44088.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_constructor_actrnode_new_from_front_with_membership() != 60300.toShort()) {
+    if (lib.uniffi_actr_checksum_constructor_actrnode_new_from_front_with_membership() != 35052.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_constructor_actrnode_new_from_front_with_membership_and_events() != 38520.toShort()) {
+    if (lib.uniffi_actr_checksum_constructor_actrnode_new_from_front_with_membership_and_events() != 18349.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_constructor_actrnode_new_from_linked_workload() != 347.toShort()) {
+    if (lib.uniffi_actr_checksum_constructor_actrnode_new_from_linked_workload() != 46236.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_constructor_actrnode_new_from_linked_workload_with_membership() != 41676.toShort()) {
+    if (lib.uniffi_actr_checksum_constructor_actrnode_new_from_linked_workload_with_membership() != 33642.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_constructor_actrnode_new_from_package_file() != 52998.toShort()) {
+    if (lib.uniffi_actr_checksum_constructor_actrnode_new_from_package_file() != 7549.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_constructor_actrnode_new_from_package_file_with_membership() != 60074.toShort()) {
+    if (lib.uniffi_actr_checksum_constructor_actrnode_new_from_package_file_with_membership() != 14929.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_constructor_actrnode_new_from_package_file_with_observers() != 4399.toShort()) {
+    if (lib.uniffi_actr_checksum_constructor_actrnode_new_from_package_file_with_observers() != 44671.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actr_checksum_constructor_actriumservicepolicies_allow_all() != 48957.toShort()) {
@@ -2765,12 +2765,12 @@ public interface ActrLifecycleServiceInterface {
     /**
      * Move a stopped instance to archived storage.
      */
-    suspend fun `archive`(`actorId`: kotlin.String): ServiceInstance
+    suspend fun `archive`(`actrId`: kotlin.String): ServiceInstance
     
     /**
      * Whether the instance is in a lifecycle state that allows Attach.
      */
-    fun `attachAllowed`(`actorId`: kotlin.String): kotlin.Boolean
+    fun `attachAllowed`(`actrId`: kotlin.String): kotlin.Boolean
     
     /**
      * Create or resume a service instance. Idempotent under the same
@@ -2786,23 +2786,23 @@ public interface ActrLifecycleServiceInterface {
     /**
      * Read the current persisted instance record, if any.
      */
-    fun `instance`(`actorId`: kotlin.String): ServiceInstance
+    fun `instance`(`actrId`: kotlin.String): ServiceInstance
     
     /**
      * Mark a pending start as Running only after the Host has successfully
      * started the workload with this exact runtime instance identity.
      */
-    suspend fun `markRunning`(`actorId`: kotlin.String, `runtimeInstanceId`: kotlin.String): ServiceInstance
+    suspend fun `markRunning`(`actrId`: kotlin.String, `runtimeInstanceId`: kotlin.String): ServiceInstance
     
     /**
      * Migrate a stopped/running instance to a new placement.
      */
-    suspend fun `migrate`(`actorId`: kotlin.String, `placement`: Placement): ServiceInstance
+    suspend fun `migrate`(`actrId`: kotlin.String, `placement`: Placement): ServiceInstance
     
     /**
      * Permanently delete an instance and write a tombstone.
      */
-    suspend fun `purge`(`actorId`: kotlin.String): InstanceTombstone
+    suspend fun `purge`(`actrId`: kotlin.String): InstanceTombstone
     
     /**
      * Recover transient state after a process crash.
@@ -2814,17 +2814,17 @@ public interface ActrLifecycleServiceInterface {
      * instance identity. This does not start a workload. After the Host has
      * started that exact runtime, call `mark_running` to commit Online state.
      */
-    suspend fun `restart`(`actorId`: kotlin.String): ServiceInstance
+    suspend fun `restart`(`actrId`: kotlin.String): ServiceInstance
     
     /**
      * Restore an archived or trashed instance to stopped.
      */
-    suspend fun `restore`(`actorId`: kotlin.String): ServiceInstance
+    suspend fun `restore`(`actrId`: kotlin.String): ServiceInstance
     
     /**
      * Resume a suspended instance.
      */
-    suspend fun `resume`(`actorId`: kotlin.String): ServiceInstance
+    suspend fun `resume`(`actrId`: kotlin.String): ServiceInstance
     
     /**
      * Absolute root path of this lifecycle manager.
@@ -2834,22 +2834,22 @@ public interface ActrLifecycleServiceInterface {
     /**
      * Transition a running/suspended instance to stopped.
      */
-    suspend fun `stop`(`actorId`: kotlin.String): ServiceInstance
+    suspend fun `stop`(`actrId`: kotlin.String): ServiceInstance
     
     /**
      * Pause a running instance without releasing identity.
      */
-    suspend fun `suspend`(`actorId`: kotlin.String): ServiceInstance
+    suspend fun `suspend`(`actrId`: kotlin.String): ServiceInstance
     
     /**
      * Read the tombstone record, if the instance was purged.
      */
-    fun `tombstone`(`actorId`: kotlin.String): InstanceTombstone?
+    fun `tombstone`(`actrId`: kotlin.String): InstanceTombstone?
     
     /**
      * Move a stopped/archived instance to trash.
      */
-    suspend fun `trash`(`actorId`: kotlin.String): ServiceInstance
+    suspend fun `trash`(`actrId`: kotlin.String): ServiceInstance
     
     companion object
 }
@@ -2959,12 +2959,12 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `archive`(`actorId`: kotlin.String) : ServiceInstance {
+    override suspend fun `archive`(`actrId`: kotlin.String) : ServiceInstance {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_actr_fn_method_actrlifecycleservice_archive(
                 uniffiHandle,
-                FfiConverterString.lower(`actorId`),
+                FfiConverterString.lower(`actrId`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -2981,13 +2981,13 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
     /**
      * Whether the instance is in a lifecycle state that allows Attach.
      */
-    @Throws(ActrException::class)override fun `attachAllowed`(`actorId`: kotlin.String): kotlin.Boolean {
+    @Throws(ActrException::class)override fun `attachAllowed`(`actrId`: kotlin.String): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     callWithHandle {
     uniffiRustCallWithError(ActrException) { _status ->
     UniffiLib.uniffi_actr_fn_method_actrlifecycleservice_attach_allowed(
         it,
-        FfiConverterString.lower(`actorId`),_status)
+        FfiConverterString.lower(`actrId`),_status)
 }
     }
     )
@@ -3040,13 +3040,13 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
     /**
      * Read the current persisted instance record, if any.
      */
-    @Throws(ActrException::class)override fun `instance`(`actorId`: kotlin.String): ServiceInstance {
+    @Throws(ActrException::class)override fun `instance`(`actrId`: kotlin.String): ServiceInstance {
             return FfiConverterTypeServiceInstance.lift(
     callWithHandle {
     uniffiRustCallWithError(ActrException) { _status ->
     UniffiLib.uniffi_actr_fn_method_actrlifecycleservice_instance(
         it,
-        FfiConverterString.lower(`actorId`),_status)
+        FfiConverterString.lower(`actrId`),_status)
 }
     }
     )
@@ -3060,12 +3060,12 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `markRunning`(`actorId`: kotlin.String, `runtimeInstanceId`: kotlin.String) : ServiceInstance {
+    override suspend fun `markRunning`(`actrId`: kotlin.String, `runtimeInstanceId`: kotlin.String) : ServiceInstance {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_actr_fn_method_actrlifecycleservice_mark_running(
                 uniffiHandle,
-                FfiConverterString.lower(`actorId`),FfiConverterString.lower(`runtimeInstanceId`),
+                FfiConverterString.lower(`actrId`),FfiConverterString.lower(`runtimeInstanceId`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -3084,12 +3084,12 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `migrate`(`actorId`: kotlin.String, `placement`: Placement) : ServiceInstance {
+    override suspend fun `migrate`(`actrId`: kotlin.String, `placement`: Placement) : ServiceInstance {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_actr_fn_method_actrlifecycleservice_migrate(
                 uniffiHandle,
-                FfiConverterString.lower(`actorId`),FfiConverterTypePlacement.lower(`placement`),
+                FfiConverterString.lower(`actrId`),FfiConverterTypePlacement.lower(`placement`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -3108,12 +3108,12 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `purge`(`actorId`: kotlin.String) : InstanceTombstone {
+    override suspend fun `purge`(`actrId`: kotlin.String) : InstanceTombstone {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_actr_fn_method_actrlifecycleservice_purge(
                 uniffiHandle,
-                FfiConverterString.lower(`actorId`),
+                FfiConverterString.lower(`actrId`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -3159,12 +3159,12 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `restart`(`actorId`: kotlin.String) : ServiceInstance {
+    override suspend fun `restart`(`actrId`: kotlin.String) : ServiceInstance {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_actr_fn_method_actrlifecycleservice_restart(
                 uniffiHandle,
-                FfiConverterString.lower(`actorId`),
+                FfiConverterString.lower(`actrId`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -3183,12 +3183,12 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `restore`(`actorId`: kotlin.String) : ServiceInstance {
+    override suspend fun `restore`(`actrId`: kotlin.String) : ServiceInstance {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_actr_fn_method_actrlifecycleservice_restore(
                 uniffiHandle,
-                FfiConverterString.lower(`actorId`),
+                FfiConverterString.lower(`actrId`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -3207,12 +3207,12 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `resume`(`actorId`: kotlin.String) : ServiceInstance {
+    override suspend fun `resume`(`actrId`: kotlin.String) : ServiceInstance {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_actr_fn_method_actrlifecycleservice_resume(
                 uniffiHandle,
-                FfiConverterString.lower(`actorId`),
+                FfiConverterString.lower(`actrId`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -3247,12 +3247,12 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `stop`(`actorId`: kotlin.String) : ServiceInstance {
+    override suspend fun `stop`(`actrId`: kotlin.String) : ServiceInstance {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_actr_fn_method_actrlifecycleservice_stop(
                 uniffiHandle,
-                FfiConverterString.lower(`actorId`),
+                FfiConverterString.lower(`actrId`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -3271,12 +3271,12 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `suspend`(`actorId`: kotlin.String) : ServiceInstance {
+    override suspend fun `suspend`(`actrId`: kotlin.String) : ServiceInstance {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_actr_fn_method_actrlifecycleservice_suspend(
                 uniffiHandle,
-                FfiConverterString.lower(`actorId`),
+                FfiConverterString.lower(`actrId`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -3293,13 +3293,13 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
     /**
      * Read the tombstone record, if the instance was purged.
      */
-    @Throws(ActrException::class)override fun `tombstone`(`actorId`: kotlin.String): InstanceTombstone? {
+    @Throws(ActrException::class)override fun `tombstone`(`actrId`: kotlin.String): InstanceTombstone? {
             return FfiConverterOptionalTypeInstanceTombstone.lift(
     callWithHandle {
     uniffiRustCallWithError(ActrException) { _status ->
     UniffiLib.uniffi_actr_fn_method_actrlifecycleservice_tombstone(
         it,
-        FfiConverterString.lower(`actorId`),_status)
+        FfiConverterString.lower(`actrId`),_status)
 }
     }
     )
@@ -3312,12 +3312,12 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `trash`(`actorId`: kotlin.String) : ServiceInstance {
+    override suspend fun `trash`(`actrId`: kotlin.String) : ServiceInstance {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_actr_fn_method_actrlifecycleservice_trash(
                 uniffiHandle,
-                FfiConverterString.lower(`actorId`),
+                FfiConverterString.lower(`actrId`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -3493,7 +3493,7 @@ public interface ActrNodeInterface {
     fun `createNetworkEventHandle`(): NetworkEventHandleWrapper
     
     /**
-     * Start the package-backed node and return a running actor reference.
+     * Start the package-backed node and return a running actr reference.
      */
     suspend fun `start`(): ActrRefWrapper
     
@@ -3629,7 +3629,7 @@ open class ActrNode: Disposable, AutoCloseable, ActrNodeInterface
 
     
     /**
-     * Start the package-backed node and return a running actor reference.
+     * Start the package-backed node and return a running actr reference.
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -3683,13 +3683,13 @@ open class ActrNode: Disposable, AutoCloseable, ActrNodeInterface
      * OS-managed Realm identity.
      *
      * The Guest is rendered by the platform Host; this node owns only the
-     * Front Actor identity, the network side, and the Actrium session client.
+     * Front Actr identity, the network side, and the Actrium session client.
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-     suspend fun `newFromFrontWithMembership`(`configPath`: kotlin.String, `frontArchive`: kotlin.ByteArray, `serviceType`: ActrType, `membership`: RealmMembership, `actorKeyNamespace`: kotlin.String?) : ActrNode {
+     suspend fun `newFromFrontWithMembership`(`configPath`: kotlin.String, `frontArchive`: kotlin.ByteArray, `serviceType`: ActrType, `membership`: RealmMembership, `actrKeyNamespace`: kotlin.String?) : ActrNode {
         return uniffiRustCallAsync(
-        UniffiLib.uniffi_actr_fn_constructor_actrnode_new_from_front_with_membership(FfiConverterString.lower(`configPath`),FfiConverterByteArray.lower(`frontArchive`),FfiConverterTypeActrType.lower(`serviceType`),FfiConverterTypeRealmMembership.lower(`membership`),FfiConverterOptionalString.lower(`actorKeyNamespace`),),
+        UniffiLib.uniffi_actr_fn_constructor_actrnode_new_from_front_with_membership(FfiConverterString.lower(`configPath`),FfiConverterByteArray.lower(`frontArchive`),FfiConverterTypeActrType.lower(`serviceType`),FfiConverterTypeRealmMembership.lower(`membership`),FfiConverterOptionalString.lower(`actrKeyNamespace`),),
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_u64(future, callback, continuation) },
         { future, continuation -> UniffiLib.ffi_actr_rust_future_complete_u64(future, continuation) },
         { future -> UniffiLib.ffi_actr_rust_future_free_u64(future) },
@@ -3704,7 +3704,7 @@ open class ActrNode: Disposable, AutoCloseable, ActrNodeInterface
     /**
      * Start a Realm Front and deliver declared Service business events to the
      * host. No Service peer is trusted until `set_service_event_peer` is called
-     * with the ActorId returned by discovery.
+     * with the ActrId returned by discovery.
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -3727,9 +3727,9 @@ open class ActrNode: Disposable, AutoCloseable, ActrNodeInterface
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-     suspend fun `newFromLinkedWorkload`(`configPath`: kotlin.String, `actorType`: ActrType, `workload`: DynamicWorkload, `actorKeyNamespace`: kotlin.String?) : ActrNode {
+     suspend fun `newFromLinkedWorkload`(`configPath`: kotlin.String, `actrType`: ActrType, `workload`: DynamicWorkload, `actrKeyNamespace`: kotlin.String?) : ActrNode {
         return uniffiRustCallAsync(
-        UniffiLib.uniffi_actr_fn_constructor_actrnode_new_from_linked_workload(FfiConverterString.lower(`configPath`),FfiConverterTypeActrType.lower(`actorType`),FfiConverterTypeDynamicWorkload.lower(`workload`),FfiConverterOptionalString.lower(`actorKeyNamespace`),),
+        UniffiLib.uniffi_actr_fn_constructor_actrnode_new_from_linked_workload(FfiConverterString.lower(`configPath`),FfiConverterTypeActrType.lower(`actrType`),FfiConverterTypeDynamicWorkload.lower(`workload`),FfiConverterOptionalString.lower(`actrKeyNamespace`),),
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_u64(future, callback, continuation) },
         { future, continuation -> UniffiLib.ffi_actr_rust_future_complete_u64(future, continuation) },
         { future -> UniffiLib.ffi_actr_rust_future_free_u64(future) },
@@ -3746,9 +3746,9 @@ open class ActrNode: Disposable, AutoCloseable, ActrNodeInterface
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-     suspend fun `newFromLinkedWorkloadWithMembership`(`configPath`: kotlin.String, `actorType`: ActrType, `workload`: DynamicWorkload, `membership`: RealmMembership, `actorKeyNamespace`: kotlin.String?) : ActrNode {
+     suspend fun `newFromLinkedWorkloadWithMembership`(`configPath`: kotlin.String, `actrType`: ActrType, `workload`: DynamicWorkload, `membership`: RealmMembership, `actrKeyNamespace`: kotlin.String?) : ActrNode {
         return uniffiRustCallAsync(
-        UniffiLib.uniffi_actr_fn_constructor_actrnode_new_from_linked_workload_with_membership(FfiConverterString.lower(`configPath`),FfiConverterTypeActrType.lower(`actorType`),FfiConverterTypeDynamicWorkload.lower(`workload`),FfiConverterTypeRealmMembership.lower(`membership`),FfiConverterOptionalString.lower(`actorKeyNamespace`),),
+        UniffiLib.uniffi_actr_fn_constructor_actrnode_new_from_linked_workload_with_membership(FfiConverterString.lower(`configPath`),FfiConverterTypeActrType.lower(`actrType`),FfiConverterTypeDynamicWorkload.lower(`workload`),FfiConverterTypeRealmMembership.lower(`membership`),FfiConverterOptionalString.lower(`actrKeyNamespace`),),
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_u64(future, callback, continuation) },
         { future, continuation -> UniffiLib.ffi_actr_rust_future_complete_u64(future, continuation) },
         { future -> UniffiLib.ffi_actr_rust_future_free_u64(future) },
@@ -3765,9 +3765,9 @@ open class ActrNode: Disposable, AutoCloseable, ActrNodeInterface
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-     suspend fun `newFromPackageFile`(`configPath`: kotlin.String, `packagePath`: kotlin.String, `actorKeyNamespace`: kotlin.String?) : ActrNode {
+     suspend fun `newFromPackageFile`(`configPath`: kotlin.String, `packagePath`: kotlin.String, `actrKeyNamespace`: kotlin.String?) : ActrNode {
         return uniffiRustCallAsync(
-        UniffiLib.uniffi_actr_fn_constructor_actrnode_new_from_package_file(FfiConverterString.lower(`configPath`),FfiConverterString.lower(`packagePath`),FfiConverterOptionalString.lower(`actorKeyNamespace`),),
+        UniffiLib.uniffi_actr_fn_constructor_actrnode_new_from_package_file(FfiConverterString.lower(`configPath`),FfiConverterString.lower(`packagePath`),FfiConverterOptionalString.lower(`actrKeyNamespace`),),
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_u64(future, callback, continuation) },
         { future, continuation -> UniffiLib.ffi_actr_rust_future_complete_u64(future, continuation) },
         { future -> UniffiLib.ffi_actr_rust_future_free_u64(future) },
@@ -3784,9 +3784,9 @@ open class ActrNode: Disposable, AutoCloseable, ActrNodeInterface
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-     suspend fun `newFromPackageFileWithMembership`(`configPath`: kotlin.String, `packagePath`: kotlin.String, `membership`: RealmMembership, `observers`: RuntimeObservers?, `actorKeyNamespace`: kotlin.String?) : ActrNode {
+     suspend fun `newFromPackageFileWithMembership`(`configPath`: kotlin.String, `packagePath`: kotlin.String, `membership`: RealmMembership, `observers`: RuntimeObservers?, `actrKeyNamespace`: kotlin.String?) : ActrNode {
         return uniffiRustCallAsync(
-        UniffiLib.uniffi_actr_fn_constructor_actrnode_new_from_package_file_with_membership(FfiConverterString.lower(`configPath`),FfiConverterString.lower(`packagePath`),FfiConverterTypeRealmMembership.lower(`membership`),FfiConverterOptionalTypeRuntimeObservers.lower(`observers`),FfiConverterOptionalString.lower(`actorKeyNamespace`),),
+        UniffiLib.uniffi_actr_fn_constructor_actrnode_new_from_package_file_with_membership(FfiConverterString.lower(`configPath`),FfiConverterString.lower(`packagePath`),FfiConverterTypeRealmMembership.lower(`membership`),FfiConverterOptionalTypeRuntimeObservers.lower(`observers`),FfiConverterOptionalString.lower(`actrKeyNamespace`),),
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_u64(future, callback, continuation) },
         { future, continuation -> UniffiLib.ffi_actr_rust_future_complete_u64(future, continuation) },
         { future -> UniffiLib.ffi_actr_rust_future_free_u64(future) },
@@ -3803,9 +3803,9 @@ open class ActrNode: Disposable, AutoCloseable, ActrNodeInterface
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-     suspend fun `newFromPackageFileWithObservers`(`configPath`: kotlin.String, `packagePath`: kotlin.String, `observers`: RuntimeObservers, `actorKeyNamespace`: kotlin.String?) : ActrNode {
+     suspend fun `newFromPackageFileWithObservers`(`configPath`: kotlin.String, `packagePath`: kotlin.String, `observers`: RuntimeObservers, `actrKeyNamespace`: kotlin.String?) : ActrNode {
         return uniffiRustCallAsync(
-        UniffiLib.uniffi_actr_fn_constructor_actrnode_new_from_package_file_with_observers(FfiConverterString.lower(`configPath`),FfiConverterString.lower(`packagePath`),FfiConverterTypeRuntimeObservers.lower(`observers`),FfiConverterOptionalString.lower(`actorKeyNamespace`),),
+        UniffiLib.uniffi_actr_fn_constructor_actrnode_new_from_package_file_with_observers(FfiConverterString.lower(`configPath`),FfiConverterString.lower(`packagePath`),FfiConverterTypeRuntimeObservers.lower(`observers`),FfiConverterOptionalString.lower(`actrKeyNamespace`),),
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_u64(future, callback, continuation) },
         { future, continuation -> UniffiLib.ffi_actr_rust_future_complete_u64(future, continuation) },
         { future -> UniffiLib.ffi_actr_rust_future_free_u64(future) },
@@ -4334,17 +4334,17 @@ public object FfiConverterTypeActrPeerSessionWrapper: FfiConverter<ActrPeerSessi
 
 
 /**
- * Wrapper for a running actor reference.
+ * Wrapper for a running actr reference.
  */
 public interface ActrRefWrapperInterface {
     
     /**
-     * Get the actor's ID.
+     * Get the actr's ID.
      */
-    fun `actorId`(): ActrId
+    fun `actrId`(): ActrId
     
     /**
-     * Attach to a peer Service over the verified Actor channel.
+     * Attach to a peer Service over the verified Actr channel.
      */
     suspend fun `attachActrium`(`service`: ActrId, `params`: ActriumAttachParams): ActrPeerSessionWrapper
     
@@ -4354,12 +4354,12 @@ public interface ActrRefWrapperInterface {
     suspend fun `call`(`routeKey`: kotlin.String, `payloadType`: PayloadType, `requestPayload`: kotlin.ByteArray, `timeoutMs`: kotlin.Long): kotlin.ByteArray
     
     /**
-     * Call a discovered remote actor using this node's authenticated identity.
+     * Call a discovered remote actr using this node's authenticated identity.
      */
     suspend fun `callPeer`(`target`: ActrId, `routeKey`: kotlin.String, `requestPayload`: kotlin.ByteArray, `timeoutMs`: kotlin.Long): kotlin.ByteArray
     
     /**
-     * Discover actors of the specified type.
+     * Discover actrs of the specified type.
      */
     suspend fun `discover`(`targetType`: ActrType, `count`: kotlin.UInt): List<ActrId>
     
@@ -4410,7 +4410,7 @@ public interface ActrRefWrapperInterface {
     suspend fun `resolveDependency`(`alias`: kotlin.String): ActrType
     
     /**
-     * Send a DataChunk to a discovered remote actor.
+     * Send a DataChunk to a discovered remote actr.
      */
     suspend fun `sendDataChunk`(`target`: ActrId, `chunk`: DataChunk, `payloadType`: PayloadType)
     
@@ -4457,7 +4457,7 @@ public interface ActrRefWrapperInterface {
 }
 
 /**
- * Wrapper for a running actor reference.
+ * Wrapper for a running actr reference.
  */
 open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
 {
@@ -4557,12 +4557,12 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
 
     
     /**
-     * Get the actor's ID.
-     */override fun `actorId`(): ActrId {
+     * Get the actr's ID.
+     */override fun `actrId`(): ActrId {
             return FfiConverterTypeActrId.lift(
     callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.uniffi_actr_fn_method_actrrefwrapper_actor_id(
+    UniffiLib.uniffi_actr_fn_method_actrrefwrapper_actr_id(
         it,
         _status)
 }
@@ -4573,7 +4573,7 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
 
     
     /**
-     * Attach to a peer Service over the verified Actor channel.
+     * Attach to a peer Service over the verified Actr channel.
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -4621,7 +4621,7 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
 
     
     /**
-     * Call a discovered remote actor using this node's authenticated identity.
+     * Call a discovered remote actr using this node's authenticated identity.
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -4645,7 +4645,7 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
 
     
     /**
-     * Discover actors of the specified type.
+     * Discover actrs of the specified type.
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -4860,7 +4860,7 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
 
     
     /**
-     * Send a DataChunk to a discovered remote actor.
+     * Send a DataChunk to a discovered remote actr.
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -5448,10 +5448,10 @@ public interface ContextBridgeInterface {
     suspend fun `addMediaTrack`(`target`: ActrId, `trackId`: kotlin.String, `codec`: kotlin.String, `mediaType`: kotlin.String)
     
     /**
-     * Call a remote actor via RPC (simplified for FFI)
+     * Call a remote actr via RPC (simplified for FFI)
      *
      * # Arguments
-     * - `target`: Target actor ID
+     * - `target`: Target actr ID
      * - `route_key`: RPC route key (e.g., "echo.EchoService.Echo")
      * - `payload_type`: Payload transmission type (RpcReliable, RpcSignal, etc.)
      * - `payload`: Request payload bytes (protobuf encoded)
@@ -5463,7 +5463,7 @@ public interface ContextBridgeInterface {
     suspend fun `callRaw`(`target`: ActrId, `routeKey`: kotlin.String, `payloadType`: PayloadType, `payload`: kotlin.ByteArray, `timeoutMs`: kotlin.Long): kotlin.ByteArray
     
     /**
-     * Caller actor ID when this context was created from an inbound actor call.
+     * Caller actr ID when this context was created from an inbound actr call.
      */
     fun `callerId`(): ActrId?
     
@@ -5478,13 +5478,13 @@ public interface ContextBridgeInterface {
     suspend fun `claimReply`()
     
     /**
-     * Discover an actor of the specified type
+     * Discover an actr of the specified type
      *
      * # Arguments
-     * - `target_type`: Actor type to discover (publisher + name)
+     * - `target_type`: Actr type to discover (publisher + name)
      *
      * # Returns
-     * The ActrId of a discovered actor
+     * The ActrId of a discovered actr
      */
     suspend fun `discover`(`targetType`: ActrType): ActrId
     
@@ -5529,20 +5529,20 @@ public interface ContextBridgeInterface {
     fun `requestId`(): kotlin.String
     
     /**
-     * Resolve a declared dependency alias to its canonical actor type.
+     * Resolve a declared dependency alias to its canonical actr type.
      */
     suspend fun `resolveDependency`(`alias`: kotlin.String): ActrType
     
     /**
-     * Current actor ID associated with this context.
+     * Current actr ID associated with this context.
      */
     fun `selfId`(): ActrId
     
     /**
-     * Send a DataChunk to a remote actor (Fast Path)
+     * Send a DataChunk to a remote actr (Fast Path)
      *
      * # Arguments
-     * - `target`: Target actor ID
+     * - `target`: Target actr ID
      * - `chunk`: DataChunk containing stream_id, sequence, payload, etc.
      * - `payload_type`: Stream lane selection for delivery guarantees.
      */
@@ -5554,10 +5554,10 @@ public interface ContextBridgeInterface {
     suspend fun `sendMediaSample`(`target`: ActrId, `trackId`: kotlin.String, `sample`: MediaSample)
     
     /**
-     * Send a one-way message to an actor (fire-and-forget)
+     * Send a one-way message to an actr (fire-and-forget)
      *
      * # Arguments
-     * - `target`: Target actor ID
+     * - `target`: Target actr ID
      * - `route_key`: RPC route key (e.g., "echo.EchoService.Echo")
      * - `payload_type`: Payload transmission type (RpcReliable, RpcSignal, etc.)
      * - `payload`: Message payload bytes (protobuf encoded)
@@ -5703,10 +5703,10 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
 
     
     /**
-     * Call a remote actor via RPC (simplified for FFI)
+     * Call a remote actr via RPC (simplified for FFI)
      *
      * # Arguments
-     * - `target`: Target actor ID
+     * - `target`: Target actr ID
      * - `route_key`: RPC route key (e.g., "echo.EchoService.Echo")
      * - `payload_type`: Payload transmission type (RpcReliable, RpcSignal, etc.)
      * - `payload`: Request payload bytes (protobuf encoded)
@@ -5737,7 +5737,7 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
 
     
     /**
-     * Caller actor ID when this context was created from an inbound actor call.
+     * Caller actr ID when this context was created from an inbound actr call.
      */override fun `callerId`(): ActrId? {
             return FfiConverterOptionalTypeActrId.lift(
     callWithHandle {
@@ -5783,13 +5783,13 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
 
     
     /**
-     * Discover an actor of the specified type
+     * Discover an actr of the specified type
      *
      * # Arguments
-     * - `target_type`: Actor type to discover (publisher + name)
+     * - `target_type`: Actr type to discover (publisher + name)
      *
      * # Returns
-     * The ActrId of a discovered actor
+     * The ActrId of a discovered actr
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -5974,7 +5974,7 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
 
     
     /**
-     * Resolve a declared dependency alias to its canonical actor type.
+     * Resolve a declared dependency alias to its canonical actr type.
      */
     @Throws(ActrException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -5998,7 +5998,7 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
 
     
     /**
-     * Current actor ID associated with this context.
+     * Current actr ID associated with this context.
      */override fun `selfId`(): ActrId {
             return FfiConverterTypeActrId.lift(
     callWithHandle {
@@ -6014,10 +6014,10 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
 
     
     /**
-     * Send a DataChunk to a remote actor (Fast Path)
+     * Send a DataChunk to a remote actr (Fast Path)
      *
      * # Arguments
-     * - `target`: Target actor ID
+     * - `target`: Target actr ID
      * - `chunk`: DataChunk containing stream_id, sequence, payload, etc.
      * - `payload_type`: Stream lane selection for delivery guarantees.
      */
@@ -6069,10 +6069,10 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
 
     
     /**
-     * Send a one-way message to an actor (fire-and-forget)
+     * Send a one-way message to an actr (fire-and-forget)
      *
      * # Arguments
-     * - `target`: Target actor ID
+     * - `target`: Target actr ID
      * - `route_key`: RPC route key (e.g., "echo.EchoService.Echo")
      * - `payload_type`: Payload transmission type (RpcReliable, RpcSignal, etc.)
      * - `payload`: Message payload bytes (protobuf encoded)
@@ -7820,10 +7820,10 @@ public object FfiConverterTypeRtcPeerStateSubscription: FfiConverter<RtcPeerStat
 /**
  * Runtime-only observers for package-backed hosts.
  *
- * Unlike [`DynamicWorkload`], this object does not represent actor business
+ * Unlike [`DynamicWorkload`], this object does not represent actr business
  * logic and does not need lifecycle or dispatch callbacks. Mobile shells use
  * it to observe transport readiness for UI state and intent retry decisions
- * while the package guest continues to own actor dispatch.
+ * while the package guest continues to own actr dispatch.
  */
 public interface RuntimeObserversInterface {
     
@@ -7833,10 +7833,10 @@ public interface RuntimeObserversInterface {
 /**
  * Runtime-only observers for package-backed hosts.
  *
- * Unlike [`DynamicWorkload`], this object does not represent actor business
+ * Unlike [`DynamicWorkload`], this object does not represent actr business
  * logic and does not need lifecycle or dispatch callbacks. Mobile shells use
  * it to observe transport readiness for UI state and intent retry decisions
- * while the package guest continues to own actor dispatch.
+ * while the package guest continues to own actr dispatch.
  */
 open class RuntimeObservers: Disposable, AutoCloseable, RuntimeObserversInterface
 {
@@ -7986,7 +7986,7 @@ public object FfiConverterTypeRuntimeObservers: FfiConverter<RuntimeObservers, L
 
 
 /**
- * Actor identifier (Realm name + Actor serial)
+ * Actr identifier (Realm name + Actr serial)
  */
 data class ActrId (
     /**
@@ -8030,7 +8030,7 @@ public object FfiConverterTypeActrId: FfiConverterRustBuffer<ActrId> {
 
 
 /**
- * Actor type (publisher + name + version)
+ * Actr type (publisher + name + version)
  */
 data class ActrType (
     var `publisher`: kotlin.String
@@ -8228,12 +8228,12 @@ public object FfiConverterTypeActriumRuntime: FfiConverterRustBuffer<ActriumRunt
  */
 data class ActriumServiceConfig (
     /**
-     * Leave empty to use the registered Node's own Actor identity. An empty
+     * Leave empty to use the registered Node's own Actr identity. An empty
      * route table on this peer-only path denies all inbound business RPCs.
      */
-    var `serviceActorId`: kotlin.String
+    var `serviceActrId`: kotlin.String
     , 
-    var `allowedFrontActorTypes`: List<kotlin.String>
+    var `allowedFrontActrTypes`: List<kotlin.String>
     , 
     var `program`: ProgramRelease
     , 
@@ -8292,8 +8292,8 @@ public object FfiConverterTypeActriumServiceConfig: FfiConverterRustBuffer<Actri
     }
 
     override fun allocationSize(value: ActriumServiceConfig) = (
-            FfiConverterString.allocationSize(value.`serviceActorId`) +
-            FfiConverterSequenceString.allocationSize(value.`allowedFrontActorTypes`) +
+            FfiConverterString.allocationSize(value.`serviceActrId`) +
+            FfiConverterSequenceString.allocationSize(value.`allowedFrontActrTypes`) +
             FfiConverterTypeProgramRelease.allocationSize(value.`program`) +
             FfiConverterByteArray.allocationSize(value.`packageDigest`) +
             FfiConverterByteArray.allocationSize(value.`guestDigest`) +
@@ -8308,8 +8308,8 @@ public object FfiConverterTypeActriumServiceConfig: FfiConverterRustBuffer<Actri
     )
 
     override fun write(value: ActriumServiceConfig, buf: ByteBuffer) {
-            FfiConverterString.write(value.`serviceActorId`, buf)
-            FfiConverterSequenceString.write(value.`allowedFrontActorTypes`, buf)
+            FfiConverterString.write(value.`serviceActrId`, buf)
+            FfiConverterSequenceString.write(value.`allowedFrontActrTypes`, buf)
             FfiConverterTypeProgramRelease.write(value.`program`, buf)
             FfiConverterByteArray.write(value.`packageDigest`, buf)
             FfiConverterByteArray.write(value.`guestDigest`, buf)
@@ -8585,7 +8585,7 @@ data class CreationIntent (
     , 
     var `stage`: CreationStage
     , 
-    var `resultActorId`: kotlin.String?
+    var `resultActrId`: kotlin.String?
     , 
     var `runtimeInstanceId`: kotlin.String?
     , 
@@ -8640,7 +8640,7 @@ public object FfiConverterTypeCreationIntent: FfiConverterRustBuffer<CreationInt
             FfiConverterOptionalString.allocationSize(value.`workspaceMetadataJson`) +
             FfiConverterSequenceString.allocationSize(value.`requestedPermissions`) +
             FfiConverterTypeCreationStage.allocationSize(value.`stage`) +
-            FfiConverterOptionalString.allocationSize(value.`resultActorId`) +
+            FfiConverterOptionalString.allocationSize(value.`resultActrId`) +
             FfiConverterOptionalString.allocationSize(value.`runtimeInstanceId`) +
             FfiConverterULong.allocationSize(value.`createdAtEpochSecs`) +
             FfiConverterULong.allocationSize(value.`updatedAtEpochSecs`)
@@ -8659,7 +8659,7 @@ public object FfiConverterTypeCreationIntent: FfiConverterRustBuffer<CreationInt
             FfiConverterOptionalString.write(value.`workspaceMetadataJson`, buf)
             FfiConverterSequenceString.write(value.`requestedPermissions`, buf)
             FfiConverterTypeCreationStage.write(value.`stage`, buf)
-            FfiConverterOptionalString.write(value.`resultActorId`, buf)
+            FfiConverterOptionalString.write(value.`resultActrId`, buf)
             FfiConverterOptionalString.write(value.`runtimeInstanceId`, buf)
             FfiConverterULong.write(value.`createdAtEpochSecs`, buf)
             FfiConverterULong.write(value.`updatedAtEpochSecs`, buf)
@@ -8856,9 +8856,9 @@ public object FfiConverterTypeErrorEventBridge: FfiConverterRustBuffer<ErrorEven
 data class InstanceTombstone (
     var `schemaVersion`: kotlin.UInt
     , 
-    var `actorId`: kotlin.String
+    var `actrId`: kotlin.String
     , 
-    var `actorIdHash`: kotlin.String
+    var `actrIdHash`: kotlin.String
     , 
     var `reason`: TombstoneReason
     , 
@@ -8889,16 +8889,16 @@ public object FfiConverterTypeInstanceTombstone: FfiConverterRustBuffer<Instance
 
     override fun allocationSize(value: InstanceTombstone) = (
             FfiConverterUInt.allocationSize(value.`schemaVersion`) +
-            FfiConverterString.allocationSize(value.`actorId`) +
-            FfiConverterString.allocationSize(value.`actorIdHash`) +
+            FfiConverterString.allocationSize(value.`actrId`) +
+            FfiConverterString.allocationSize(value.`actrIdHash`) +
             FfiConverterTypeTombstoneReason.allocationSize(value.`reason`) +
             FfiConverterULong.allocationSize(value.`createdAtEpochSecs`)
     )
 
     override fun write(value: InstanceTombstone, buf: ByteBuffer) {
             FfiConverterUInt.write(value.`schemaVersion`, buf)
-            FfiConverterString.write(value.`actorId`, buf)
-            FfiConverterString.write(value.`actorIdHash`, buf)
+            FfiConverterString.write(value.`actrId`, buf)
+            FfiConverterString.write(value.`actrIdHash`, buf)
             FfiConverterTypeTombstoneReason.write(value.`reason`, buf)
             FfiConverterULong.write(value.`createdAtEpochSecs`, buf)
     }
@@ -9408,9 +9408,9 @@ public object FfiConverterTypeServiceEventBridge: FfiConverterRustBuffer<Service
 data class ServiceInstance (
     var `schemaVersion`: kotlin.UInt
     , 
-    var `actorId`: kotlin.String
+    var `actrId`: kotlin.String
     , 
-    var `actorIdHash`: kotlin.String
+    var `actrIdHash`: kotlin.String
     , 
     var `programRelease`: ProgramRelease
     , 
@@ -9495,8 +9495,8 @@ public object FfiConverterTypeServiceInstance: FfiConverterRustBuffer<ServiceIns
 
     override fun allocationSize(value: ServiceInstance) = (
             FfiConverterUInt.allocationSize(value.`schemaVersion`) +
-            FfiConverterString.allocationSize(value.`actorId`) +
-            FfiConverterString.allocationSize(value.`actorIdHash`) +
+            FfiConverterString.allocationSize(value.`actrId`) +
+            FfiConverterString.allocationSize(value.`actrIdHash`) +
             FfiConverterTypeProgramRelease.allocationSize(value.`programRelease`) +
             FfiConverterString.allocationSize(value.`servicePackageDigest`) +
             FfiConverterString.allocationSize(value.`realmName`) +
@@ -9520,8 +9520,8 @@ public object FfiConverterTypeServiceInstance: FfiConverterRustBuffer<ServiceIns
 
     override fun write(value: ServiceInstance, buf: ByteBuffer) {
             FfiConverterUInt.write(value.`schemaVersion`, buf)
-            FfiConverterString.write(value.`actorId`, buf)
-            FfiConverterString.write(value.`actorIdHash`, buf)
+            FfiConverterString.write(value.`actrId`, buf)
+            FfiConverterString.write(value.`actrIdHash`, buf)
             FfiConverterTypeProgramRelease.write(value.`programRelease`, buf)
             FfiConverterString.write(value.`servicePackageDigest`, buf)
             FfiConverterString.write(value.`realmName`, buf)
@@ -11967,7 +11967,7 @@ public object FfiConverterTypeServiceEventListener: FfiConverterCallbackInterfac
 
 
 /**
- * Host callback for an Actor-bound Service reply stream.
+ * Host callback for an Actr-bound Service reply stream.
  */
 public interface ServiceReplyStreamCallback {
     
@@ -13811,7 +13811,7 @@ public object FfiConverterSequenceTypeWebRtcPeerStateBridge: FfiConverterRustBuf
          *
          * Parses the manifest, looks up the dependency by alias, and returns its
          * `actr_type` field as a structured `ActrType` record. This is the canonical
-         * way for linked-runtime hosts (iOS, Android) to discover which remote actor
+         * way for linked-runtime hosts (iOS, Android) to discover which remote actr
          * type a dependency resolves to, without hardcoding `"publisher/program@version"`
          * strings in application code.
          */
@@ -13849,7 +13849,7 @@ public object FfiConverterSequenceTypeWebRtcPeerStateBridge: FfiConverterRustBuf
          *
          * Parses the manifest and returns the `[package]` block's actr_type fields
          * as a structured `ActrType` record. Linked-runtime hosts (iOS, Android) use
-         * this to determine their own actor type without hardcoding
+         * this to determine their own actr type without hardcoding
          * `"publisher/program@version"` strings.
          */
     @Throws(ActrException::class) fun `resolveManifestPackageActrType`(`manifestPath`: kotlin.String): ActrType {
