@@ -1,26 +1,42 @@
 package io.actrium.app.home
 
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.Executors
+
 /**
  * Process-wide list of open guest tabs. Every guest the home page loads is a
  * tab (Safari model): navigation upserts a tab, the overview lists them, and
  * exactly one tab is active at a time. `activeTabId == null` means the user
  * asked for a fresh tab and the home page should show a blank content area.
  *
+ * Like macOS (BrowserDataRepository.saveSession), the session is persisted
+ * write-through as tab id/title/address plus the active tab — never package
+ * bytes. On launch the addresses are re-resolved through the normal verified
+ * navigation path, which restores the content.
+ *
  * Main-thread only: both HomeActivity and TabOverviewActivity touch it from
- * the UI thread.
+ * the UI thread. Only the file write is offloaded.
  */
 object GuestTabStore {
 
     /** Everything needed to (re)attach a tab's guest. Plain class: the byte
-     *  array makes a data class's structural equality meaningless. */
+     *  array makes a data class's structural equality meaningless.
+     *  fingerprint/packageBytes/profileJson are null for a tab restored from
+     *  disk whose address has not been re-resolved yet. */
     class GuestTab(
         val tabId: String,
         var title: String,
         val address: String,
-        val fingerprint: String,
-        val packageBytes: ByteArray,
-        val profileJson: String,
-    )
+        val fingerprint: String?,
+        val packageBytes: ByteArray?,
+        val profileJson: String?,
+    ) {
+        /** The guest payload is available to show without re-resolving. */
+        val isLoaded: Boolean get() = packageBytes != null && profileJson != null && fingerprint != null
+    }
 
     private val openTabs = mutableListOf<GuestTab>()
 
@@ -30,6 +46,39 @@ object GuestTabStore {
 
     var activeTabId: String? = null
         private set
+
+    private var sessionFile: File? = null
+    private val persistExecutor = Executors.newSingleThreadExecutor()
+
+    /** Loads the persisted session once per process. Later calls are no-ops
+     *  so activity recreation does not clobber live tabs. */
+    fun init(context: Context) {
+        if (sessionFile != null) return
+        val file = File(context.filesDir, SESSION_FILE_NAME)
+        sessionFile = file
+        if (!file.exists()) return
+        runCatching {
+            val json = JSONObject(file.readText())
+            val restored = mutableListOf<GuestTab>()
+            val array = json.optJSONArray("tabs") ?: JSONArray()
+            for (index in 0 until array.length()) {
+                val tab = array.getJSONObject(index)
+                restored += GuestTab(
+                    tabId = tab.getString("tabId"),
+                    title = tab.optString("title"),
+                    address = tab.getString("address"),
+                    fingerprint = null,
+                    packageBytes = null,
+                    profileJson = null,
+                )
+            }
+            openTabs.clear()
+            openTabs.addAll(restored)
+            activeTabId = json.optString("activeTabId").takeIf { id ->
+                id.isNotEmpty() && restored.any { it.tabId == id }
+            } ?: restored.firstOrNull()?.tabId
+        }
+    }
 
     fun tabs(): List<GuestTab> = openTabs.toList()
 
@@ -45,15 +94,20 @@ object GuestTabStore {
             openTabs.add(tab)
         }
         activeTabId = tab.tabId
+        persist()
     }
 
     /** null requests a blank new tab from the home page. */
     fun setActive(tabId: String?) {
         activeTabId = tabId?.takeIf { id -> openTabs.any { it.tabId == id } }
+        persist()
     }
 
     fun updateTitle(tabId: String, title: String) {
-        openTabs.firstOrNull { it.tabId == tabId }?.title = title
+        openTabs.firstOrNull { it.tabId == tabId }?.let {
+            it.title = title
+            persist()
+        }
     }
 
     /** Removes the tab and queues its renderer teardown. Closing the active
@@ -67,5 +121,32 @@ object GuestTabStore {
             activeTabId = openTabs.getOrNull(index)?.tabId
                 ?: openTabs.lastOrNull()?.tabId
         }
+        persist()
     }
+
+    /** Write-through snapshot of id/title/address + active tab (macOS
+     *  saveSession parity: content bytes are never persisted). */
+    private fun persist() {
+        val file = sessionFile ?: return
+        val snapshot = JSONObject()
+            .put("activeTabId", activeTabId ?: "")
+            .put(
+                "tabs",
+                JSONArray().apply {
+                    openTabs.forEach { tab ->
+                        put(
+                            JSONObject()
+                                .put("tabId", tab.tabId)
+                                .put("title", tab.title)
+                                .put("address", tab.address),
+                        )
+                    }
+                },
+            )
+        persistExecutor.execute {
+            runCatching { file.writeText(snapshot.toString()) }
+        }
+    }
+
+    private const val SESSION_FILE_NAME = "tab_session.json"
 }

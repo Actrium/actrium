@@ -167,6 +167,7 @@ class HomeActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        GuestTabStore.init(applicationContext)
         binding = ActivityHomeBinding.inflate(layoutInflater)
         setContentView(binding.root)
         configureKeyboardAvoidance()
@@ -214,7 +215,14 @@ class HomeActivity : AppCompatActivity() {
             }
         }
 
-        if (BuildConfig.DEBUG) {
+        val restoredActive = GuestTabStore.activeTab()
+        if (restoredActive != null) {
+            // Restart restore (macOS restoreSessionIfNeeded): the persisted
+            // session only carries addresses, so the active tab is
+            // re-resolved through the normal verified navigation path; the
+            // remaining tabs re-resolve lazily when switched to.
+            viewModel.submit(restoredActive.address)
+        } else if (BuildConfig.DEBUG) {
             openBundledGuestSmokeTest()
         }
     }
@@ -348,17 +356,23 @@ class HomeActivity : AppCompatActivity() {
                 }
             }
             active.tabId != guestSurfaceController.showingTabId -> {
-                guestSurfaceController.showGuest(
-                    tabId = active.tabId,
-                    fingerprint = active.fingerprint,
-                    packageBytes = active.packageBytes,
-                    profileJson = active.profileJson,
-                    // The renderer still holds this tab's guest when the slot
-                    // survived; reuseLoaded keeps that state instead of
-                    // reloading the package.
-                    reuseLoaded = true,
-                )
-                viewModel.displayAddress(active.address)
+                if (active.isLoaded) {
+                    guestSurfaceController.showGuest(
+                        tabId = active.tabId,
+                        fingerprint = active.fingerprint!!,
+                        packageBytes = active.packageBytes!!,
+                        profileJson = active.profileJson!!,
+                        // The renderer still holds this tab's guest when the slot
+                        // survived; reuseLoaded keeps that state instead of
+                        // reloading the package.
+                        reuseLoaded = true,
+                    )
+                    viewModel.displayAddress(active.address)
+                } else {
+                    // A tab restored from disk has no package yet: re-resolve
+                    // its address through the verified navigation path.
+                    viewModel.submit(active.address)
+                }
             }
         }
     }
