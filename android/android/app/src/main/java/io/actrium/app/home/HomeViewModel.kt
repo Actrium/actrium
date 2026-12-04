@@ -59,6 +59,8 @@ class HomeViewModel(
 
     fun submit(rawInput: String) = stateMachine.submit(rawInput)
 
+    fun setGuestTitle(tabId: String, title: String) = stateMachine.setGuestTitle(tabId, title)
+
     fun redeemInvite(address: String, code: String) = stateMachine.redeemInvite(address, code)
 
     companion object {

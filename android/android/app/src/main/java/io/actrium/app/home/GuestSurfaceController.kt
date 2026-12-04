@@ -42,6 +42,8 @@ class GuestSurfaceController(
         packageBytes: ByteArray,
         profileJson: String,
     ) {
+        val previousTabId = currentTabId
+        if (previousTabId != null && previousTabId != tabId) pool.closeTab(previousTabId)
         currentTabId = tabId
         surfaceView.visibility = View.VISIBLE
         surfaceView.requestFocus()

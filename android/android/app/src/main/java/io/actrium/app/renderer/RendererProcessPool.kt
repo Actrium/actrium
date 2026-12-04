@@ -15,7 +15,9 @@ import io.actrium.app.core.log.AppLog
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Host-side renderer process pool, mirroring the macOS RendererProcessPool:
@@ -31,18 +33,25 @@ import java.util.concurrent.TimeUnit
 class RendererProcessPool(
     private val context: Context,
     private val onRendererCrashed: (fingerprint: String, tabIds: Set<String>) -> Unit,
+    private val capabilityHandler: KeelCapabilityHandler,
+    private val onTabClosed: (tabId: String) -> Unit = {},
 ) {
 
     private val appContext = context.applicationContext
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val closed = AtomicBoolean(false)
 
     private class Slot(val serviceClass: Class<out RendererService>) {
+        @Volatile
         var service: IRendererService? = null
         var connection: ServiceConnection? = null
+
+        @Volatile
         var fingerprint: String? = null
         val tabIds = mutableSetOf<String>()
-        var binding = false
+        val tabProfiles = mutableMapOf<String, String?>()
+        val tabPackages = mutableMapOf<String, ByteArray>()
     }
 
     private val slots = listOf(
@@ -65,9 +74,11 @@ class RendererProcessPool(
         packageBytes: ByteArray? = null,
         profileJson: String? = null,
     ) {
-        executor.execute {
+        execute {
             try {
                 val slot = acquireSlot(tabId, fingerprint)
+                slot.tabProfiles[tabId] = profileJson
+                if (packageBytes != null) slot.tabPackages[tabId] = packageBytes
                 val service = slot.service ?: error("renderer slot unavailable")
                 val width = surfaceView.width.takeIf { it > 0 } ?: surfaceView.holder.surfaceFrame.width()
                 val height = surfaceView.height.takeIf { it > 0 } ?: surfaceView.holder.surfaceFrame.height()
@@ -114,44 +125,72 @@ class RendererProcessPool(
     }
 
     fun setViewport(tabId: String, width: Int, height: Int) {
-        executor.execute {
+        execute {
             val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
             runCatching { slot.service?.setViewport(tabId, width, height) }
         }
     }
 
     fun closeTab(tabId: String) {
-        executor.execute {
+        execute {
             val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
             runCatching { slot.service?.closeTab(tabId) }
             slot.tabIds.remove(tabId)
+            slot.tabProfiles.remove(tabId)
+            slot.tabPackages.remove(tabId)
+            onTabClosed(tabId)
+        }
+    }
+
+    fun emitGuestEvent(tabId: String, eventName: String, payloadJson: String) {
+        execute {
+            val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
+            val service = slot.service ?: return@execute
+            runCatching {
+                CapabilityPayloadIO.write(appContext.cacheDir, payloadJson).use { fd ->
+                    service.emitGuestEvent(tabId, eventName, fd)
+                }
+            }.onFailure { AppLog.e(TAG, it) { "failed to emit $eventName for $tabId" } }
         }
     }
 
     fun shutdown() {
-        executor.execute {
+        if (!closed.compareAndSet(false, true)) return
+        execute {
             slots.forEach { slot ->
                 slot.connection?.let { runCatching { appContext.unbindService(it) } }
                 slot.connection = null
                 slot.service = null
                 slot.fingerprint = null
                 slot.tabIds.clear()
+                slot.tabProfiles.clear()
+                slot.tabPackages.clear()
             }
         }
         executor.shutdown()
     }
 
-    // ---- slot management (pool executor only) ----
+    private fun execute(block: () -> Unit): Boolean {
+        return try {
+            executor.execute(block)
+            true
+        } catch (_: RejectedExecutionException) {
+            // The renderer process is being torn down and cannot accept more work.
+            false
+        }
+    }
+
+    // ---- slot management (pool executor only, except binding callbacks) ----
 
     private fun acquireSlot(tabId: String, fingerprint: String): Slot {
-        // Same tab re-attaching: reuse its slot.
-        slots.firstOrNull { tabId in it.tabIds }?.let { return it }
-        // Same fingerprint: share the process (site model).
+        slots.firstOrNull { tabId in it.tabIds }?.let { slot ->
+            require(slot.fingerprint == fingerprint) { "The tab identity does not match its renderer origin" }
+            return slot
+        }
         slots.firstOrNull { it.fingerprint == fingerprint && it.service != null }?.let { slot ->
             slot.tabIds += tabId
             return slot
         }
-        // Free slot.
         val slot = slots.firstOrNull { it.service == null && it.tabIds.isEmpty() }
             ?: evictIdleSlot(fingerprint)
         bindSlot(slot, fingerprint)
@@ -167,6 +206,8 @@ class RendererProcessPool(
         idle.connection = null
         idle.service = null
         idle.fingerprint = null
+        idle.tabProfiles.clear()
+        idle.tabPackages.clear()
         return idle
     }
 
@@ -175,49 +216,134 @@ class RendererProcessPool(
             slot.fingerprint = fingerprint
             return
         }
+        slot.connection?.let { runCatching { appContext.unbindService(it) } }
+        slot.connection = null
         val latch = CountDownLatch(1)
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-                slot.service = IRendererService.Stub.asInterface(binder)
-                slot.fingerprint = fingerprint
-                slot.binding = false
-                latch.countDown()
+                try {
+                    if (slot.connection !== this) return
+                    val service = IRendererService.Stub.asInterface(binder)
+                    service.registerHost(hostCallback(slot, service))
+                    slot.service = service
+                    slot.fingerprint = fingerprint
+                } catch (e: Exception) {
+                    AppLog.e(TAG, e) { "failed to initialize renderer callback ${slot.serviceClass.simpleName}" }
+                    slot.service = null
+                } finally {
+                    latch.countDown()
+                }
             }
 
             override fun onServiceDisconnected(name: ComponentName) {
-                handleProcessDeath(slot)
+                handleProcessDeath(slot, this)
             }
 
             override fun onBindingDied(name: ComponentName) {
-                handleProcessDeath(slot)
+                handleProcessDeath(slot, this)
             }
 
             override fun onNullBinding(name: ComponentName) {
-                slot.binding = false
                 latch.countDown()
             }
         }
-        slot.binding = true
         val intent = Intent(appContext, slot.serviceClass)
-        check(appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)) {
-            "bindService failed for ${slot.serviceClass.simpleName}"
-        }
         slot.connection = connection
-        check(latch.await(BIND_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-            "renderer process did not become ready in time"
+        try {
+            check(appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)) {
+                "bindService failed for ${slot.serviceClass.simpleName}"
+            }
+            check(latch.await(BIND_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                "renderer process did not become ready in time"
+            }
+            check(slot.service != null) { "renderer returned a null binding" }
+        } catch (e: Exception) {
+            if (slot.connection === connection) slot.connection = null
+            slot.service = null
+            slot.fingerprint = null
+            runCatching { appContext.unbindService(connection) }
+            throw e
         }
-        check(slot.service != null) { "renderer returned a null binding" }
     }
 
-    private fun handleProcessDeath(slot: Slot) {
-        val fingerprint = slot.fingerprint ?: return
-        val affectedTabs = slot.tabIds.toSet()
-        AppLog.e(TAG) { "renderer process died: $fingerprint, tabs=$affectedTabs" }
-        slot.service = null
-        slot.fingerprint = null
-        slot.tabIds.clear()
-        slot.connection = null
-        mainHandler.post { onRendererCrashed(fingerprint, affectedTabs) }
+    private fun hostCallback(slot: Slot, targetService: IRendererService) = object : IRendererHost.Stub() {
+        override fun onGuestReady(tabId: String) {
+            AppLog.i(TAG) { "guest ready: $tabId (${slot.fingerprint})" }
+        }
+
+        override fun onGuestError(tabId: String, message: String) {
+            AppLog.e(TAG) { "guest error: $tabId (${slot.fingerprint}): $message" }
+        }
+
+        override fun onCapabilityRequest(
+            tabId: String,
+            requestId: String,
+            moduleId: String,
+            method: String,
+            payloadFd: ParcelFileDescriptor?,
+        ) {
+            val responded = AtomicBoolean(false)
+            val completion: (KeelCapabilityResult) -> Unit = { result ->
+                if (responded.compareAndSet(false, true)) {
+                    completeCapability(targetService, requestId, result)
+                }
+            }
+            val accepted = execute request@{
+                val fingerprint = slot.fingerprint
+                if (payloadFd == null || fingerprint == null || tabId !in slot.tabIds) {
+                    payloadFd?.close()
+                    completion(KeelCapabilityResult.failure("The renderer origin is unavailable"))
+                    return@request
+                }
+                try {
+                    val request = KeelCapabilityRequest(
+                        tabId = tabId,
+                        fingerprint = fingerprint,
+                        profileJson = slot.tabProfiles[tabId],
+                        packageBytes = slot.tabPackages[tabId],
+                        moduleId = moduleId,
+                        method = method,
+                        payloadJson = CapabilityPayloadIO.read(payloadFd),
+                    )
+                    capabilityHandler.handle(request, completion)
+                } catch (e: Exception) {
+                    AppLog.e(TAG, e) { "capability dispatch failed: $moduleId.$method" }
+                    completion(KeelCapabilityResult.failure(e.message ?: "Capability dispatch failed"))
+                }
+            }
+            if (!accepted) payloadFd?.close()
+        }
+    }
+
+    private fun completeCapability(
+        targetService: IRendererService,
+        requestId: String,
+        result: KeelCapabilityResult,
+    ) {
+        execute {
+            runCatching {
+                CapabilityPayloadIO.write(appContext.cacheDir, result.payload).use { fd ->
+                    targetService.resolveCapability(requestId, result.success, fd)
+                }
+            }.onFailure { AppLog.e(TAG, it) { "failed to return capability result $requestId" } }
+        }
+    }
+
+    private fun handleProcessDeath(slot: Slot, connection: ServiceConnection) {
+        execute {
+            if (slot.connection !== connection) return@execute
+            val fingerprint = slot.fingerprint ?: return@execute
+            val affectedTabs = slot.tabIds.toSet()
+            AppLog.e(TAG) { "renderer process died: $fingerprint, tabs=$affectedTabs" }
+            slot.connection = null
+            slot.service = null
+            slot.fingerprint = null
+            slot.tabIds.clear()
+            slot.tabProfiles.clear()
+            slot.tabPackages.clear()
+            runCatching { appContext.unbindService(connection) }
+            mainHandler.post { onRendererCrashed(fingerprint, affectedTabs) }
+        }
     }
 
     companion object {

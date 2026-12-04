@@ -43,6 +43,8 @@ open class RendererService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val tabs = mutableMapOf<String, TabSurface>()
+
+    @Volatile
     private var host: IRendererHost? = null
 
     private data class TabSurface(
@@ -69,7 +71,7 @@ open class RendererService : Service() {
                 .getDisplay(Display.DEFAULT_DISPLAY)
             val displayContext = createDisplayContext(display)
             val scvh = SurfaceControlViewHost(displayContext, display, hostToken)
-            val view = buildGuestView(displayContext)
+            val view = buildGuestView(displayContext, tabId)
             scvh.setView(view, width, height)
             tabs[tabId] = TabSurface(scvh, view)
             AppLog.i(TAG) { "attachTab $tabId in pid=${Process.myPid()} (${config?.getString("fingerprint")})" }
@@ -81,7 +83,7 @@ open class RendererService : Service() {
             try {
                 val bytes = ParcelFileDescriptor.AutoCloseInputStream(packageFd).use { it.readBytes() }
                 val code = extractGuestBundle(bytes, profileJson)
-                RendererGuestHolder.setGuestCode(code)
+                RendererGuestHolder.setGuestCode(code, profileJson ?: "{}")
                 AppLog.i(TAG) { "guest bundle ready for $tabId: ${code.length} chars (pid=${Process.myPid()})" }
             } catch (e: Exception) {
                 AppLog.e(TAG, e) { "failed to load package for $tabId" }
@@ -104,11 +106,42 @@ open class RendererService : Service() {
         override fun registerHost(host: IRendererHost?) {
             this@RendererService.host = host
         }
+
+        override fun resolveCapability(requestId: String, success: Boolean, payloadFd: ParcelFileDescriptor?) {
+            payloadFd ?: return
+            try {
+                val payload = CapabilityPayloadIO.read(payloadFd)
+                RendererCapabilityDispatcher.resolve(requestId, success, payload)
+            } catch (e: Exception) {
+                AppLog.e(TAG, e) { "failed to read capability result $requestId" }
+            }
+        }
+
+        override fun emitGuestEvent(tabId: String, eventName: String, payloadFd: ParcelFileDescriptor?) {
+            payloadFd ?: return
+            try {
+                val payload = CapabilityPayloadIO.read(payloadFd)
+                mainHandler.post {
+                    if (tabId in tabs) RendererGuestEventEmitter.emit(eventName, payload)
+                }
+            } catch (e: Exception) {
+                AppLog.e(TAG, e) { "failed to deliver guest event $eventName" }
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        RendererCapabilityDispatcher.setTransport { tabId, requestId, moduleId, method, payloadFd ->
+            val currentHost = host ?: throw IllegalStateException("The host callback is not registered")
+            currentHost.onCapabilityRequest(tabId, requestId, moduleId, method, payloadFd)
+        }
     }
 
     override fun onBind(intent: Intent): IBinder = binder
 
     override fun onDestroy() {
+        RendererCapabilityDispatcher.setTransport(null)
         mainHandler.post {
             tabs.values.forEach { it.scvh.release() }
             tabs.clear()
@@ -119,7 +152,7 @@ open class RendererService : Service() {
     /** Starts this process's RN instance on the ActriumGuestHost component.
      *  The verified guest code is pulled by JS via RendererGuestModule once
      *  the bundle is up (loadPackage may land before or after RN is ready). */
-    private fun buildGuestView(context: Context): View {
+    private fun buildGuestView(context: Context, tabId: String): View {
         val reactRootView = ReactRootView(context)
         // ReactDelegate does this for Activity-hosted roots. A manually created
         // root defaults to Paper; in the app's bridgeless/Fabric runtime that
@@ -132,7 +165,12 @@ open class RendererService : Service() {
         // event. RN explicitly supports a null Activity here; without RESUMED,
         // JS executes but Fabric's frame/layout scheduling remains inactive.
         reactInstanceManager.onHostResume(null)
-        reactRootView.startReactApplication(reactInstanceManager, GUEST_COMPONENT_NAME, null)
+        val initialProps = Bundle().apply { putString("tabId", tabId) }
+        reactRootView.startReactApplication(
+            reactInstanceManager,
+            GUEST_COMPONENT_NAME,
+            initialProps,
+        )
         return reactRootView
     }
 

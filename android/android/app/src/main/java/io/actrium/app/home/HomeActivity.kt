@@ -1,6 +1,7 @@
 package io.actrium.app.home
 
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.util.TypedValue
@@ -12,6 +13,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.viewModels
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
@@ -26,7 +28,12 @@ import io.actrium.app.core.actr.RealmJoinService
 import io.actrium.app.core.log.AppLog
 import io.actrium.app.databinding.ActivityHomeBinding
 import io.actrium.app.renderer.RendererProcessPool
+import io.actrium.app.renderer.KeelCapabilityRequest
+import io.actrium.app.renderer.KeelCapabilityResult
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -48,14 +55,55 @@ import java.util.zip.ZipOutputStream
 class HomeActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityHomeBinding
-    private val rendererPool by lazy {
-        RendererProcessPool(applicationContext) { fingerprint, tabIds ->
-            presentError(
-                "Renderer Crashed",
-                "The renderer process for $fingerprint exited unexpectedly " +
-                    "(tabs: ${tabIds.joinToString()}). Reload the address to retry.",
-            )
+    private val guestFileImporter = GuestFileImportController(this)
+    private val guestSpeech = GuestSpeechController(this) { tabId, eventName, payload ->
+        rendererPool.emitGuestEvent(tabId, eventName, payload)
+    }
+    private val guestTts = GuestTtsController(this)
+    private val guestStorage: GuestLocalStorage by lazy { GuestLocalStorage(applicationContext) }
+    private val permissionController: GuestPermissionController by lazy { GuestPermissionController(this) }
+    private val realmServiceInvoker: RealmServiceInvoker by lazy {
+        RealmServiceInvoker(applicationContext) { tabId, eventName, payload ->
+            rendererPool.emitGuestEvent(tabId, eventName, payload)
         }
+    }
+    private val capabilityBroker: KeelCapabilityBroker by lazy {
+        KeelCapabilityBroker(
+            authorizer = permissionController,
+            onTabTitle = viewModel::setGuestTitle,
+            fileExporter = KeelCapabilityBroker.FileExporter(::saveGuestFile),
+            serviceInvoker = realmServiceInvoker,
+            clipboardWriter = KeelCapabilityBroker.ClipboardWriter { _, text, completion ->
+                runOnUiThread {
+                    try {
+                        val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Actrium Guest", text))
+                        completion(KeelCapabilityResult.success())
+                    } catch (e: Exception) {
+                        completion(KeelCapabilityResult.failure(e.message ?: "Could not write the clipboard"))
+                    }
+                }
+            },
+            localStorage = guestStorage,
+            fileImporter = guestFileImporter,
+            speechRecognizer = guestSpeech,
+            textToSpeech = guestTts,
+        )
+    }
+    private val rendererPool: RendererProcessPool by lazy {
+        RendererProcessPool(
+            context = applicationContext,
+            onRendererCrashed = { fingerprint, tabIds ->
+                closeGuestSessions(tabIds)
+                presentError(
+                    "Renderer Crashed",
+                    "The renderer process for $fingerprint exited unexpectedly " +
+                        "(tabs: ${tabIds.joinToString()}). Reload the address to retry.",
+                )
+            },
+            capabilityHandler = capabilityBroker,
+            onTabClosed = { tabId -> closeGuestSessions(setOf(tabId)) },
+        )
     }
     private lateinit var guestSurfaceController: GuestSurfaceController
     private val viewModel: HomeViewModel by viewModels {
@@ -67,6 +115,20 @@ class HomeActivity : AppCompatActivity() {
                 // Called on the state machine's IO dispatcher.
                 val profileJson = org.json.JSONObject()
                     .put("entry", resolved.verified.manifest.entry)
+                    .put("address", resolved.address)
+                    .put("realmName", resolved.realmName)
+                    .put("displayName", resolved.displayName)
+                    .put("issuerUrl", resolved.profile.issuerUrl)
+                    .put("providerId", resolved.profile.providerId)
+                    .put("frontType", resolved.profile.packageType)
+                    .put("serviceType", resolved.profile.serviceType)
+                    .put("verifiedProfileBody", resolved.verifiedProfileBody)
+                    .put(
+                        "trustedFrontKeyBase64",
+                        android.util.Base64.encodeToString(resolved.trustedKeyBytes, android.util.Base64.NO_WRAP),
+                    )
+                    .put("capabilities", resolved.verified.manifest.capabilities)
+                    .put("permissions", org.json.JSONArray(resolved.verified.manifest.permissions))
                     .toString()
                 runOnUiThread {
                     guestSurfaceController.showGuest(
@@ -81,6 +143,16 @@ class HomeActivity : AppCompatActivity() {
     }
     private var inviteDialog: AlertDialog? = null
     private var errorDialog: AlertDialog? = null
+    private var pendingExport: PendingExport? = null
+    private val exportDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("*/*"),
+        ::onExportDestination,
+    )
+
+    private data class PendingExport(
+        val bytes: ByteArray,
+        val completion: (KeelCapabilityResult) -> Unit,
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -155,6 +227,7 @@ class HomeActivity : AppCompatActivity() {
     private fun openBundledGuestSmokeTest() {
         try {
             val guestSource = assets.open("guest.js").use { it.readBytes() }
+            val capabilities = assets.open("guest-capabilities.json").bufferedReader().use { it.readText() }
             // Reuse the verified-package transport without making the renderer
             // accept unverified raw JavaScript in the production path.
             val output = ByteArrayOutputStream()
@@ -170,6 +243,13 @@ class HomeActivity : AppCompatActivity() {
                 packageBytes = output.toByteArray(),
                 profileJson = org.json.JSONObject()
                     .put("entry", "guest.bundle.js")
+                    .put("capabilities", capabilities)
+                    .put(
+                        "permissions",
+                        org.json.JSONArray(
+                            listOf("ui.render", "service.call", "host:tab.setTitle", "host:file-export.save"),
+                        ),
+                    )
                     .toString(),
             )
         } catch (e: Exception) {
@@ -178,13 +258,76 @@ class HomeActivity : AppCompatActivity() {
         }
     }
 
+    private fun saveGuestFile(
+        request: KeelCapabilityRequest,
+        name: String,
+        bytes: ByteArray,
+        completion: (KeelCapabilityResult) -> Unit,
+    ) {
+        if (pendingExport != null) {
+            completion(KeelCapabilityResult.failure("Another file export is already in progress"))
+            return
+        }
+        AppLog.i(TAG) { "guest ${request.tabId} requested a file export: $name (${bytes.size} bytes)" }
+        pendingExport = PendingExport(bytes, completion)
+        try {
+            exportDocumentLauncher.launch(name)
+        } catch (e: Exception) {
+            pendingExport = null
+            completion(KeelCapabilityResult.failure(e.message ?: "Could not open the file picker"))
+        }
+    }
+
+    private fun onExportDestination(uri: Uri?) {
+        val pending = pendingExport ?: return
+        pendingExport = null
+        if (uri == null) {
+            pending.completion(KeelCapabilityResult.success(JSONObject().put("saved", false).toString()))
+            return
+        }
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    contentResolver.openOutputStream(uri, "wt")?.use { output ->
+                        output.write(pending.bytes)
+                    } ?: error("Could not open the export destination")
+                }
+                val result = JSONObject().put("saved", true).toString()
+                pending.completion(KeelCapabilityResult.success(result))
+            } catch (e: Exception) {
+                AppLog.e(TAG, e) { "failed to write the guest export" }
+                pending.completion(
+                    KeelCapabilityResult.failure(e.message ?: "Could not write the exported file"),
+                )
+            }
+        }
+    }
+
     override fun onDestroy() {
+        pendingExport?.completion?.invoke(KeelCapabilityResult.failure("The browser closed"))
+        pendingExport = null
+        permissionController.dispose()
+        realmServiceInvoker.close()
+        guestFileImporter.close()
+        guestSpeech.close()
+        guestTts.close()
+        guestStorage.close()
         inviteDialog?.dismiss()
         inviteDialog = null
         errorDialog?.dismiss()
         errorDialog = null
         rendererPool.shutdown()
         super.onDestroy()
+    }
+
+    private fun closeGuestSessions(tabIds: Set<String>) {
+        realmServiceInvoker.closeTabs(tabIds)
+        tabIds.forEach { tabId ->
+            guestFileImporter.closeTab(tabId)
+            guestSpeech.closeTab(tabId)
+            guestTts.closeTab(tabId)
+            permissionController.clearTab(tabId)
+        }
     }
 
     private fun performEffect(effect: HomeEffect) {

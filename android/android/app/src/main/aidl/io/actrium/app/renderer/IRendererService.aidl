@@ -33,4 +33,11 @@ interface IRendererService {
     void closeTab(String tabId);
 
     void registerHost(IRendererHost host);
+
+    /** Resolves a pending renderer Promise. The fd contains UTF-8 JSON on
+     *  success or a UTF-8 error message on failure and is closed by renderer. */
+    void resolveCapability(String requestId, boolean success, in ParcelFileDescriptor payloadFd);
+
+    /** Emits an origin-scoped asynchronous event to renderer JS. */
+    void emitGuestEvent(String tabId, String eventName, in ParcelFileDescriptor payloadFd);
 }

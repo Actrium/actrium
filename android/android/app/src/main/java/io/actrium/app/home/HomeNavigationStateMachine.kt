@@ -59,6 +59,7 @@ enum class ErrorReason {
 data class HomeUiState(
     val addressBarText: String = "",
     val loading: Boolean = false,
+    val guestTitles: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -96,6 +97,10 @@ class HomeNavigationStateMachine(
 
     private val _requests = MutableSharedFlow<NavigationRequest>(extraBufferCapacity = 8)
     val requests: Flow<NavigationRequest> = _requests
+
+    fun setGuestTitle(tabId: String, title: String) {
+        _state.update { state -> state.copy(guestTitles = state.guestTitles + (tabId to title)) }
+    }
 
     /** Address-bar GO. Routable input is normalized into the bar. */
     fun submit(rawInput: String) {
