@@ -65,7 +65,7 @@ exclude = [
 [workspace.package]
 version = "0.10.7"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.97.1"
 license = "Apache-2.0"
 repository = "https://github.com/Actrium/actrium"
 authors = ["Actr Contributors"]
@@ -172,34 +172,16 @@ rand = "0.8"
 rusqlite = { version = "0.41.1", default-features = false, features = ["bundled", "cache", "fallible_uint", "serde_json"] }
 
 # === WASM Runtime ===
-# Pinned to 48.0.10 for Component Model host execution (Rust >= 1.95).
-# This includes the Windows WASI filesystem fix for RUSTSEC-2026-0587,
-# the fixes for RUSTSEC-2026-0566 through RUSTSEC-2026-0573, and the earlier
-# 48.x sandbox and host-panic fixes.
-#
-# The `async` feature powers the host-side wasmtime fibers we rely on
-# (`instantiate_async` / `call_async`); `component-model-async` stays enabled
-# as forward wiring for the M4 async world (the host still runs the 0.1.0
-# synchronous WIT world with a `&mut Store` serial dispatch here).
-#
-# NB (M3): guest components are now lifted *synchronously* (wit-bindgen 0.58
-# with `async: true` removed). wasmtime's embedded wasmparser rejects the
-# async canonical option on sync WIT function types (unchanged in 48 —
-# crates/actr-hyper/tests/legacy_package_rejection.rs gates this), so old
-# async-lift `.actr` binaries no longer load; WasmHost::compile maps that
-# error to a rebuild-with-current-SDK diagnostic.
-#
-# `default-features = false` keeps the feature set minimal: 48's default
-# additions (gc-*, wat, profiling, parallel-compilation, pooling-allocator,
-# wit-parser, ...) are not pulled in and are not needed.
-wasmtime = { version = "=48.0.10", default-features = false, features = [
+# Keep Wasmtime and WASI on the same release. The host uses Component Model
+# async for concurrent guest calls. Enable only the engine features it needs.
+wasmtime = { version = "=51.0.0", default-features = false, features = [
     "runtime",
     "cranelift",
     "component-model",
     "component-model-async",
     "async",
 ] }
-wasmtime-wasi = "=48.0.10"
+wasmtime-wasi = "=51.0.0"
 
 # === Networking ===
 tokio-tungstenite = { version = "0.28.0", features = [

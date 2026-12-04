@@ -100,7 +100,7 @@ alongside its manifest referencing the matching released binary.
 ## Build (maintainers)
 
 Prerequisites:
-- Rust 1.95+
+- Rust 1.97.1+
 - Xcode Command Line Tools
 - UniFFI CLI: `cargo install uniffi --features "cli"`
 

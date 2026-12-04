@@ -2,6 +2,7 @@
 name = "blocked-client"
 version = "0.2.1"
 edition = "2021"
+rust-version.workspace = true
 
 [[bin]]
 name = "blocked-client"

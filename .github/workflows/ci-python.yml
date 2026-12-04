@@ -21,7 +21,7 @@ jobs:
       - name: Prepare Linux build space
         uses: ./.github/actions/prepare-linux-build
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.97.1
         with:
           targets: wasm32-wasip2,wasm32-unknown-unknown
       - name: Install protoc

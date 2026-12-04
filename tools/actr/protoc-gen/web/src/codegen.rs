@@ -681,7 +681,7 @@ fn gen_wasm_cargo_toml(pkg_name: &str) -> String {
 name = "{pkg_name}"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "{rust_version}"
 
 [workspace]
 
@@ -706,7 +706,8 @@ bytes = "1.0"
 log = "0.4"
 wasm-logger = "0.2"
 console_error_panic_hook = "0.1"
-"#
+"#,
+        rust_version = env!("CARGO_PKG_RUST_VERSION"),
     )
 }
 

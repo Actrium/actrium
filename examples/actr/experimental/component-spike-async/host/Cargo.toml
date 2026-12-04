@@ -2,7 +2,7 @@
 name = "spike-host-async"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.95"
+rust-version = "1.97.1"
 publish = false
 
 # Mark as an independent workspace so the repo-root workspace does not absorb this crate.
@@ -12,14 +12,14 @@ publish = false
 # Match the patched Component Model runtime used by the main workspace.
 # `component-model-async` pulls in the async ABI handling for components compiled
 # against WIT `async func` signatures.
-wasmtime = { version = "=48.0.10", features = [
+wasmtime = { version = "=51.0.0", features = [
     "component-model",
     "component-model-async",
     "async",
     "runtime",
     "cranelift",
 ] }
-wasmtime-wasi = "=48.0.10"
+wasmtime-wasi = "=51.0.0"
 anyhow = "1"
 tokio = { version = "1", features = ["full"] }
 

@@ -2,6 +2,7 @@
 name = "mutil_server"
 version = "0.2.1"
 edition = "2021"
+rust-version.workspace = true
 
 [[bin]]
 name = "mutil_server"

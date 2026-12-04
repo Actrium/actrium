@@ -7,7 +7,7 @@ This example packages the Swift microphone sender and the Rust receiver in one p
 
 ## Prerequisites
 
-- Rust toolchain
+- Rust 1.97.1 or later
 - Swift 6 toolchain / Xcode command line tools
 - Microphone permission on macOS
 
