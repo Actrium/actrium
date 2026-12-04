@@ -48,6 +48,15 @@ history and bookmarks from the WinForms menu.
 
 ## Signed Guest acceptance
 
+On the current Windows workspace, Git Bash can launch the portable build
+with the prepared signed Guest and its isolated test profile.
+
+```sh
+sh scripts/actrium/run-windows.sh
+```
+
+Pass the output directory as the first argument to test another portable build.
+
 Open the Realm link in the address bar, or paste its invite into the address
 bar when the device has yet to join. This requires a reachable signed Profile
 and an active Service. To exercise a Guest locally, open its signed archive
