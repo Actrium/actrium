@@ -203,6 +203,12 @@ private:
   void checkException();
   void installConsole();
 
+  // Logs promise rejections that have no rejection handler, which are
+  // otherwise silently dropped (e.g. a discarded async function result).
+  static void rejectionTracker(JSContext *ctx, JSValueConst promise,
+                               JSValueConst reason, JS_BOOL isHandled,
+                               void *opaque);
+
   static JSValue hostFunctionCallback(JSContext *ctx, JSValueConst this_val,
                                       int argc, JSValueConst *argv, int magic,
                                       JSValue *func_data);

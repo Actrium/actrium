@@ -175,6 +175,11 @@ QuickJSSandboxContext::QuickJSSandboxContext(
     throw jsi::JSError(hostRuntime, "Failed to create QuickJS context");
   }
 
+  // Surface unhandled promise rejections instead of dropping them silently.
+  JS_SetHostPromiseRejectionTracker(qjsRuntime_,
+                                    &QuickJSSandboxContext::rejectionTracker,
+                                    this);
+
   // Register the class for HostFunctionData
   ensureClassRegistered();
 
@@ -217,6 +222,9 @@ void QuickJSSandboxContext::dispose() {
   if (disposed_)
     return;
   disposed_ = true;
+
+  // Stop rejection callbacks before this context (the tracker opaque) dies.
+  JS_SetHostPromiseRejectionTracker(qjsRuntime_, nullptr, nullptr);
 
   // Drop outstanding guest resolving functions before their context dies.
   for (auto &weakBridge : promiseBridges_) {
@@ -347,6 +355,55 @@ void QuickJSSandboxContext::installConsole() {
   JSValue result = JS_Eval(qjsContext_, consoleScript, strlen(consoleScript),
                            "<console>", JS_EVAL_TYPE_GLOBAL);
   JS_FreeValue(qjsContext_, result);
+}
+
+void QuickJSSandboxContext::rejectionTracker(JSContext *ctx,
+                                             JSValueConst /*promise*/,
+                                             JSValueConst reason,
+                                             JS_BOOL isHandled, void *opaque) {
+  auto *self = static_cast<QuickJSSandboxContext *>(opaque);
+  if (!self || self->disposed_ || !self->hostRuntime_ || isHandled) {
+    return;
+  }
+
+  // Read only plain data properties: running guest getters or toString here
+  // would re-enter the sandbox from inside a QuickJS internal callback.
+  std::string message;
+  auto appendProp = [&](const char *prop) {
+    JSValue value = JS_GetPropertyStr(ctx, reason, prop);
+    if (JS_IsString(value)) {
+      const char *str = JS_ToCString(ctx, value);
+      if (str) {
+        if (!message.empty())
+          message += "\n";
+        message += str;
+        JS_FreeCString(ctx, str);
+      }
+    }
+    JS_FreeValue(ctx, value);
+  };
+  if (JS_IsObject(reason)) {
+    appendProp("message");
+    appendProp("stack");
+    if (message.empty())
+      message = "<object rejection without message>";
+  } else {
+    const char *str = JS_ToCString(ctx, reason);
+    message = str ? str : "<unprintable rejection>";
+    if (str)
+      JS_FreeCString(ctx, str);
+  }
+
+  try {
+    auto &rt = *self->hostRuntime_;
+    auto consoleObj = rt.global().getPropertyAsObject(rt, "console");
+    auto warnFn = consoleObj.getPropertyAsFunction(rt, "warn");
+    warnFn.call(rt,
+                jsi::String::createFromUtf8(
+                    rt, "[keel:qjs] Unhandled promise rejection: " + message));
+  } catch (...) {
+    // Never propagate logging failures into QuickJS internals.
+  }
 }
 
 void QuickJSSandboxContext::checkException() {
