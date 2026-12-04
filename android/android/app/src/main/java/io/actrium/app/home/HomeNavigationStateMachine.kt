@@ -102,6 +102,12 @@ class HomeNavigationStateMachine(
         _state.update { state -> state.copy(guestTitles = state.guestTitles + (tabId to title)) }
     }
 
+    /** Sets the bar text without navigating — used when the shell switches
+     *  tabs or clears it for a fresh tab. */
+    fun displayAddress(text: String) {
+        _state.update { it.copy(addressBarText = text) }
+    }
+
     /** Address-bar GO. Routable input is normalized into the bar. */
     fun submit(rawInput: String) {
         when (val entry = AddressEntry.parse(rawInput) ?: return) {

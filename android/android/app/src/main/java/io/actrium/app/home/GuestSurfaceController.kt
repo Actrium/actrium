@@ -17,9 +17,12 @@ class GuestSurfaceController(
     private val pool: RendererProcessPool,
 ) : SurfaceHolder.Callback {
 
+    /** The tab currently shown in the content area; null when blank. */
+    var showingTabId: String? = null
+        private set
+
     private var surfaceReady = false
     private var pendingAttach: (() -> Unit)? = null
-    private var currentTabId: String? = null
 
     init {
         surfaceView.holder.addCallback(this)
@@ -35,24 +38,37 @@ class GuestSurfaceController(
 
     /** Shows the tab's renderer in the content area, attaching once the
      *  surface is ready (a just-created SurfaceView has no surface yet).
-     *  The verified package bytes travel with the attach. */
+     *  The verified package bytes travel with the attach. Other tabs stay
+     *  loaded in their renderer slots — closing a tab is the overview's job.
+     *
+     *  [reuseLoaded] has the pool keep the renderer's live guest state
+     *  instead of re-feeding the package (used when switching tabs). */
     fun showGuest(
         tabId: String,
         fingerprint: String,
         packageBytes: ByteArray,
         profileJson: String,
+        reuseLoaded: Boolean = false,
     ) {
-        val previousTabId = currentTabId
-        if (previousTabId != null && previousTabId != tabId) pool.closeTab(previousTabId)
-        currentTabId = tabId
+        showingTabId = tabId
         surfaceView.visibility = View.VISIBLE
         surfaceView.requestFocus()
-        val attach = { pool.attach(tabId, fingerprint, surfaceView, packageBytes, profileJson) }
+        val attach = {
+            pool.attach(tabId, fingerprint, surfaceView, packageBytes, profileJson, reuseLoaded)
+        }
         if (surfaceReady) {
             attach()
         } else {
             pendingAttach = attach
         }
+    }
+
+    /** Hides the content area for a fresh (blank) tab. The renderer sessions
+     *  of other tabs keep running; the next showGuest replaces the surface. */
+    fun showBlank() {
+        showingTabId = null
+        pendingAttach = null
+        surfaceView.visibility = View.GONE
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
@@ -62,7 +78,7 @@ class GuestSurfaceController(
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        currentTabId?.let { pool.setViewport(it, width, height) }
+        showingTabId?.let { pool.setViewport(it, width, height) }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {

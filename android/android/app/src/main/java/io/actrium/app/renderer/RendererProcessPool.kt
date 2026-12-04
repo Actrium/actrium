@@ -66,6 +66,10 @@ class RendererProcessPool(
      * SurfacePackage into [surfaceView], then feeds the verified package to
      * the renderer. Blocking work happens on the pool executor; SurfaceView
      * mutation happens on the main thread.
+     *
+     * With [reuseLoaded] the feed is skipped when the slot still holds this
+     * tab's package — the renderer keeps the guest's live state, so switching
+     * back to a tab restores it instantly instead of reloading.
      */
     fun attach(
         tabId: String,
@@ -73,9 +77,14 @@ class RendererProcessPool(
         surfaceView: SurfaceView,
         packageBytes: ByteArray? = null,
         profileJson: String? = null,
+        reuseLoaded: Boolean = false,
     ) {
         execute {
             try {
+                // The check runs on the pool executor, so the slot maps are
+                // stable while deciding whether a re-feed is needed.
+                val alreadyLoaded = reuseLoaded &&
+                    slots.any { tabId in it.tabIds && it.tabPackages.containsKey(tabId) }
                 val slot = acquireSlot(tabId, fingerprint)
                 slot.tabProfiles[tabId] = profileJson
                 if (packageBytes != null) slot.tabPackages[tabId] = packageBytes
@@ -98,7 +107,7 @@ class RendererProcessPool(
                     surfaceView.setChildSurfacePackage(surfacePackage)
                     AppLog.i(TAG) { "embedded tab $tabId ($fingerprint) into host surface" }
                 }
-                if (packageBytes != null) {
+                if (packageBytes != null && !alreadyLoaded) {
                     feedPackage(service, tabId, packageBytes, profileJson)
                 }
             } catch (e: Exception) {

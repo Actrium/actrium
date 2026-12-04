@@ -16,4 +16,10 @@
     <string name="home_address_hint">Search or enter actr:// address</string>
     <string name="home_favorite">Favorite</string>
     <string name="home_tabs">Tabs</string>
+    <string name="tab_overview_search">Search tabs</string>
+    <string name="tab_overview_more">More options</string>
+    <string name="tab_overview_new_tab">New tab</string>
+    <string name="tab_overview_recently_visited">Recently Visited</string>
+    <string name="tab_overview_favorites">Favorites</string>
+    <string name="tab_overview_done">Done</string>
 </resources>

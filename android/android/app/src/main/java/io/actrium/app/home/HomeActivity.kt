@@ -131,6 +131,16 @@ class HomeActivity : AppCompatActivity() {
                     .put("permissions", org.json.JSONArray(resolved.verified.manifest.permissions))
                     .toString()
                 runOnUiThread {
+                    GuestTabStore.upsert(
+                        GuestTabStore.GuestTab(
+                            tabId = resolved.realmName,
+                            title = resolved.displayName,
+                            address = resolved.address,
+                            fingerprint = resolved.publisherDomain,
+                            packageBytes = resolved.archiveBytes,
+                            profileJson = profileJson,
+                        ),
+                    )
                     guestSurfaceController.showGuest(
                         tabId = resolved.realmName,
                         fingerprint = resolved.publisherDomain,
@@ -143,6 +153,7 @@ class HomeActivity : AppCompatActivity() {
     }
     private var inviteDialog: AlertDialog? = null
     private var errorDialog: AlertDialog? = null
+    private var awaitingOverviewResult = false
     private var pendingExport: PendingExport? = null
     private val exportDocumentLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("*/*"),
@@ -173,7 +184,8 @@ class HomeActivity : AppCompatActivity() {
 
         binding.ivBack.setOnClickListener { onBackRequested() }
         binding.ivTabs.setOnClickListener {
-            AppLog.i(TAG) { "TODO: show tab overview" }
+            awaitingOverviewResult = true
+            startActivity(android.content.Intent(this, TabOverviewActivity::class.java))
         }
         binding.ivStar.setOnClickListener { toggleFavorite() }
         binding.etAddress.setOnEditorActionListener { _, actionId, _ ->
@@ -192,6 +204,9 @@ class HomeActivity : AppCompatActivity() {
                         if (binding.etAddress.text.toString() != state.addressBarText) {
                             binding.etAddress.setText(state.addressBarText)
                             binding.etAddress.setSelection(state.addressBarText.length)
+                        }
+                        state.guestTitles.forEach { (tabId, title) ->
+                            GuestTabStore.updateTitle(tabId, title)
                         }
                     }
                 }
@@ -237,6 +252,8 @@ class HomeActivity : AppCompatActivity() {
                 zip.closeEntry()
             }
             AppLog.i(TAG) { "loading bundled guest smoke test (${guestSource.size} bytes)" }
+            // The smoke test is a throwaway dev surface, not a tab: it stays
+            // out of GuestTabStore so the overview only lists real guests.
             guestSurfaceController.showGuest(
                 tabId = "local-guest-smoke-test",
                 fingerprint = "local.guest.smoke-test",
@@ -299,6 +316,49 @@ class HomeActivity : AppCompatActivity() {
                 pending.completion(
                     KeelCapabilityResult.failure(e.message ?: "Could not write the exported file"),
                 )
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Only reconcile after a trip to the tab overview: on a plain launch
+        // the store is empty and applying it would blank the smoke test.
+        if (awaitingOverviewResult) {
+            awaitingOverviewResult = false
+            applyOverviewChanges()
+        }
+    }
+
+    /** Applies what the tab overview changed while this activity was stopped:
+     *  renderer teardown for closed tabs, then showing whichever tab the
+     *  store says is active (or a blank content area for a fresh tab). */
+    private fun applyOverviewChanges() {
+        GuestTabStore.pendingRendererClose.toList().forEach { tabId ->
+            GuestTabStore.pendingRendererClose.remove(tabId)
+            rendererPool.closeTab(tabId)
+        }
+        val active = GuestTabStore.activeTab()
+        when {
+            active == null -> {
+                if (guestSurfaceController.showingTabId != null) {
+                    guestSurfaceController.showBlank()
+                    viewModel.displayAddress("")
+                    binding.etAddress.requestFocus()
+                }
+            }
+            active.tabId != guestSurfaceController.showingTabId -> {
+                guestSurfaceController.showGuest(
+                    tabId = active.tabId,
+                    fingerprint = active.fingerprint,
+                    packageBytes = active.packageBytes,
+                    profileJson = active.profileJson,
+                    // The renderer still holds this tab's guest when the slot
+                    // survived; reuseLoaded keeps that state instead of
+                    // reloading the package.
+                    reuseLoaded = true,
+                )
+                viewModel.displayAddress(active.address)
             }
         }
     }
