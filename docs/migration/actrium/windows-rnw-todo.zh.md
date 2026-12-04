@@ -112,7 +112,7 @@ RNW 0.79.5 Fabric/Hermes 原生探针已嵌入 WinForms。两轮测试把 RNW UI
 
 WinForms 管理 Tab、验包结果、平台权限和 Service 会话。Helper 用 Tab ID 和加载代次定位 Guest，启动消息与 HWND 挂接消息分开。`IActrTabPresentation` 管理 HWND、大小、可见性和焦点。
 
-DeepSeek Chat 0.0.18 的原始签名包曾在实验构建中打开聊天输入框，自动化验证了中文文本写入与读回。该包将语音识别和朗读设为签名必需能力，这两项暂缓后，正式构建会保留必需能力检查。当前验证使用不依赖这两项的签名包。
+DeepSeek Chat 的原始签名包声明了语音识别和朗读。Windows 仍验证签名权限和 Guest linkage，语音的原生可用性在实际调用时检查。两项能力暂缓期间，调用会返回错误并在该标签页显示短提示，页面可以正常打开。
 
 Windows Host 接入文件选择与保存、剪贴板、包内图片、外壳标签页标题和原生菜单，用户授权按当前 Tab 保存。Markdown 支持标题、列表、表格和代码，图表代码块显示源码。SVG 使用 RNW 的 Fabric 实现。实机已验证签名包图片与 SVG 渲染、原生菜单选择回写和文件授权提示。中文 IME 候选窗待手工验收。
 
@@ -120,7 +120,7 @@ Windows Host 接入文件选择与保存、剪贴板、包内图片、外壳标�
 
 - [x] 在 `windows/` 增加 RN Tab、Helper、Windows Host bundle 和承载组件。普通网页保持现有 WebView2 路径。Host 通过异步 IPC 把已验证启动描述提交给 Helper，按 Tab 和代次挂载视图与 Guest。能力调用回主进程，Realm 凭据与信任状态由主进程管理。Guest 声明存储时，先完成现有存储授权和启动准备再激活。
 - [x] 在承载组件内处理 HWND 发布、所属 PID 校验、尺寸、可见性、焦点、关闭和句柄重建。把 WebView2 专用命令和 RN Tab 生命周期接到各自入口，历史和书签继续按系统页路径打开与恢复。
-- [x] 接入本阶段 Windows 组件、签名包内图片和非语音 Host 原生模块。注册并启动 `RuntimeApp`，验证签名 manifest 与 Guest linkage 一致。将首屏、超时和失败原因反馈到 Tab。签名包声明为可选的朗读不可用时，页面仍可打开。 [RuntimeApp 注册](../../../packages/actrium/index-system.tsx#L340) · [macOS Guest 入口解析](../../../macos/ActriumViewService/ActriumServiceViewController.swift#L1930)
+- [x] 接入本阶段 Windows 组件、签名包内图片和非语音 Host 原生模块。注册并启动 `RuntimeApp`，验证签名 manifest 与 Guest linkage 一致。将首屏、超时和失败原因反馈到 Tab。语音识别和朗读在调用时检查可用性。 [RuntimeApp 注册](../../../packages/actrium/index-system.tsx#L340) · [macOS Guest 入口解析](../../../macos/ActriumViewService/ActriumServiceViewController.swift#L1930)
 - [x] 准备可重复的实机操作步骤，包括打开本地签名归档和真实 Realm Front、查看 Helper PID，以及通过测试入口让 Helper 保持运行但暂停 UI 线程。让你能分别操作切 Tab、关故障页和地址栏收焦。
 
 **交付状态**为真实签名 Front 可以通过 RNW 子 HWND 挂入 WinForms，网页、历史与书签按既有路径打开，实机验收步骤可复现。中文输入和 Helper UI 卡死期间的操作结果由你实测确认，保留实测发现的限制。

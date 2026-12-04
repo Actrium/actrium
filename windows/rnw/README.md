@@ -77,8 +77,9 @@ save dialog prompt for the active tab. Check packaged images and the
 dynamic tab title. Windows uses its Fabric SVG renderer and renders Markdown
 headings, lists, tables, and code. Diagram fences appear as source.
 
-Speech playback and recognition are deferred. DeepSeek Chat 0.0.18
-requires both in its signed manifest and is unavailable in this build.
+Speech playback and recognition are deferred. Signed Guests that declare
+these capabilities can open. A call to unavailable playback or recognition
+shows a short notice in the tab and reports the error to the Guest.
 
 Open a second tab of the same signed package, then one with a different
 fingerprint. The [group smoke test](../tests/rnw/smoke/README.md) reports the

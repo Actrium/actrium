@@ -225,6 +225,13 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   const [content, setContent] = React.useState<React.ReactElement | null>(null);
   const [error, setError] = React.useState<{ code: string; detail?: string } | null>(null);
   const [preview, setPreview] = React.useState<{ fileId: string; uri: string } | null>(null);
+  const [voiceNotice, setVoiceNotice] = React.useState<{ message: string } | null>(null);
+  React.useEffect(() => {
+    if (!voiceNotice) return;
+    const timer = setTimeout(() => setVoiceNotice(null), 4000);
+    return () => clearTimeout(timer);
+  }, [voiceNotice]);
+
   const didRender = content !== null;
   React.useEffect(() => {
     if (error) {
@@ -287,6 +294,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     setError(null);
     setContent(null);
     setPreview(null);
+    setVoiceNotice(null);
 
     const fail = (code: string, diagnostic: unknown, detail?: string) => {
       logToNative(`[StandaloneGuestApp] ${code}: ${String(diagnostic)}`);
@@ -412,10 +420,6 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       return;
     }
     const speechAvailable = isGuestSpeechAvailable();
-    if (requiresModule('host:speech') && !speechAvailable) {
-      failMissingFeature('Speech recognition is unavailable.');
-      return;
-    }
     const ttsBridge = (nativeModules?.GuestTTS ?? NativeModules.GuestTTS) as GuestTTSBridge | undefined;
     const ttsLinked = v1?.ok && v1.linkage.links.some(([id]) => id === 'host:tts');
     const reportTTSCleanupError = () => {
@@ -430,10 +434,6 @@ export const StandaloneGuestApp: React.FC<Props> = ({
           onCleanupError: reportTTSCleanupError,
         })
       : undefined;
-    if (requiresModule('host:tts') && !ttsAvailable) {
-      failMissingFeature('Text-to-speech is unavailable.');
-      return;
-    }
     const streamBridge = !tab.serviceCallUrl && !legacyEchoTab ? serviceBridge : undefined;
     const serviceStreams = streamBridge?.subscribeServiceStream && streamBridge?.unsubscribeServiceEvents
       ? new NativeServiceStreams(tab.id, streamBridge, (handler) => {
@@ -500,6 +500,9 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         if (!disposed) await stopSpeech();
       } : undefined,
       tts,
+      onVoiceUnavailable: (message) => {
+        if (!disposed) setVoiceNotice({ message });
+      },
     });
     // Expose exactly the verified method and component set to this Guest Engine.
     const linked = v1?.ok ? v1 : undefined;
@@ -676,6 +679,18 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         </NativeView>
       )}
       {preview ? <CachedImagePreview key={preview.uri} uri={preview.uri} close={() => setPreview(null)} /> : null}
+      {voiceNotice && (
+        <NativeView pointerEvents="none" style={{
+          position: 'absolute', bottom: 24, left: 16, right: 16, alignItems: 'center',
+        }}>
+          <NativeText accessibilityLiveRegion="polite" style={{
+            color: '#fff', backgroundColor: '#25272c', borderRadius: 6,
+            paddingHorizontal: 12, paddingVertical: 8, fontSize: 13,
+          }}>
+            {voiceNotice.message}
+          </NativeText>
+        </NativeView>
+      )}
     </>
   );
   return Supramark && !nativeModules?.Clipboard ? (
