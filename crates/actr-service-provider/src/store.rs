@@ -58,6 +58,8 @@ pub struct Service {
 pub struct Application {
     #[serde(default)]
     pub signed_profile: Option<String>,
+    #[serde(default)]
+    pub generate_peer_acl: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependencies: BTreeMap<String, Uuid>,
 }
@@ -468,6 +470,7 @@ impl Store {
                 service.pool_id = Some(input.pool_id);
                 service.application = Some(Application {
                     signed_profile: Some(input.realm_profile.clone()),
+                    generate_peer_acl: true,
                     dependencies: placement.dependencies,
                 });
                 check_pool(tx, input.pool_id, &service)?;

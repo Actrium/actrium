@@ -183,6 +183,10 @@ pub struct Deployment {
     pub service_href: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependencies: BTreeMap<String, actr_protocol::managed_egress::ManagedActrBinding>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub public_https: BTreeMap<String, String>,
+    #[serde(default)]
+    pub generate_peer_acl: bool,
     pub open_join: bool,
     pub profile_sequence: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

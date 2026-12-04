@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     fs,
     net::IpAddr,
     path::{Path, PathBuf},
@@ -225,6 +226,37 @@ fn private_write(path: &Path, contents: &[u8]) -> Result<()> {
     tmp.as_file().sync_all()?;
     tmp.persist(path)?;
     fs::File::open(directory)?.sync_all()?;
+    Ok(())
+}
+
+fn restore_private_key_permissions(directory: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Some volume mounts widen access to files that already exist. Restore
+    // private modes before Hyper reads the existing managed client keys.
+    let metadata = match fs::symlink_metadata(directory) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(metadata.is_dir(), "managed key storage must be a directory");
+    fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(stem) = name.to_str().and_then(|name| name.strip_suffix(".json")) else {
+            continue;
+        };
+        if stem.len() != 64 || !stem.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            continue;
+        }
+        ensure!(
+            entry.file_type()?.is_file(),
+            "managed key must be a regular file"
+        );
+        let file = fs::File::open(entry.path())?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
     Ok(())
 }
 
@@ -802,7 +834,7 @@ async fn kubernetes(config: &Config, task: &Task) -> Result<Option<String>> {
     {"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":name,"labels":labels},"spec":{
         "replicas":1,"serviceName":name,"selector":{"matchLabels":labels},"template":{
             "metadata":{"labels":labels,"annotations":{"actrium.io/restart":generation}},
-                "spec":{"automountServiceAccountToken":false,"hostAliases":config.workload_host_aliases,"nodeSelector":{"kubernetes.io/arch":architecture},"securityContext":{"runAsNonRoot":true,"runAsUser":10001,"fsGroup":10001},
+                "spec":{"automountServiceAccountToken":false,"hostAliases":config.workload_host_aliases,"nodeSelector":{"kubernetes.io/arch":architecture},"securityContext":{"runAsNonRoot":true,"runAsUser":10001,"fsGroup":10001,"fsGroupChangePolicy":"OnRootMismatch"},
                 "containers":[{"name":"workload","image":image,"command":["/usr/local/bin/asp-agent"],"args":["workload","--deployment","/config/deployment.json","--state","/state"],
                     "securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
                     "resources":{"requests":{"cpu":format!("{}m",profile.cpu_millis),"memory":profile.memory_bytes.to_string()},"limits":{"cpu":format!("{}m",profile.cpu_millis),"memory":profile.memory_bytes.to_string()}},
@@ -892,6 +924,11 @@ async fn workload(
     actr: &Path,
     source: &Path,
 ) -> Result<()> {
+    let mut acl = None;
+    ensure!(
+        !deployment.generate_peer_acl || deployment.realm_profile.is_some(),
+        "peer ACL generation requires a signed Realm Profile"
+    );
     if let Some(document) = &deployment.realm_profile {
         use actr_protocol::realm_profile::{MembershipMode, RealmProfile, RealmStatus};
         // The mutually authenticated ASP verified the signature before persisting this task.
@@ -907,16 +944,33 @@ async fn workload(
             .as_ref()
             .context("signed Realm Profile has no packages")?;
         let service = &deployment.package.service;
-        let package = selection
+        let (reference, package) = selection
             .packages
             .iter()
             .filter(|(reference, _)| **reference != selection.front_package)
-            .map(|(_, package)| package)
-            .find(|package| {
+            .find(|(_, package)| {
                 package.fixed_digest() == Some(service.sha256.as_str())
                     && package.r#type == service.actor_type
             })
             .context("signed Realm Profile does not select this Service")?;
+        if deployment.generate_peer_acl {
+            let peers: BTreeSet<_> = selection
+                .packages
+                .iter()
+                .filter(|(peer, entry)| {
+                    *peer != reference
+                        && (package.dependencies.values().any(|target| target == *peer)
+                            || entry
+                                .dependencies
+                                .values()
+                                .any(|target| target == reference))
+                })
+                .map(|(_, entry)| &entry.r#type)
+                .collect();
+            acl = Some(json!({"rules": peers.into_iter().map(|peer| {
+                json!({"permission":"allow","type":peer,"realm":"self"})
+            }).collect::<Vec<_>>() }));
+        }
         ensure!(
             package.dependencies.len() == deployment.dependencies.len()
                 && package.dependencies.iter().all(|(alias, reference)| {
@@ -994,6 +1048,9 @@ async fn workload(
         "discovery":{"visible":true},
         "trust":[{"kind":"static","pubkey_b64":deployment.package.service.public_key}]
     });
+    if let Some(acl) = acl {
+        config["acl"] = acl;
+    }
     if deployment.package.profile == "actr.component/1" {
         let data = state.join("workload-data");
         fs::create_dir_all(&data)?;
@@ -1052,12 +1109,16 @@ async fn workload(
             realm: deployment.realm,
             source_sha256: deployment.package.service.sha256,
             dependencies: deployment.dependencies,
+            public_https: deployment.public_https,
         };
         let path = state.join("managed-egress.json");
         private_write(&path, &serde_json::to_vec(&egress)?)?;
         runtime.arg("--managed-egress-file").arg(path);
     }
+    let hyper = state.join("hyper");
+    restore_private_key_permissions(&hyper.join("storage/actr-keys"))?;
     if deployment.open_join {
+        restore_private_key_permissions(&hyper.join("open-service-clients"))?;
         runtime.arg("--open-join");
     }
     let mut child = runtime.spawn()?;

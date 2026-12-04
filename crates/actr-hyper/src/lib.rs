@@ -1640,7 +1640,15 @@ impl Node<Attached> {
         issuer_endpoint: &str,
         open_service: bool,
     ) -> HyperResult<Node<Registered>> {
-        let service_spec = self.derived_service_spec()?;
+        let mut service_spec = self.derived_service_spec()?;
+        if let Some(spec) = service_spec.as_mut()
+            && let Some(published_at) = spec.published_at
+        {
+            spec.published_at = Some(managed_service_published_at(
+                &self.hyper.config.data_dir,
+                published_at,
+            )?);
+        }
         self.register_with_inner(issuer_endpoint, service_spec, open_service, true)
             .await
     }
@@ -2799,6 +2807,38 @@ fn ensure_v2_dynclib_cache_file(path: &Path, binary: &[u8]) -> HyperResult<()> {
     Err(HyperError::Runtime(
         "native cache does not match the verified package".into(),
     ))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn managed_service_published_at(data_dir: &std::path::Path, initial: i64) -> HyperResult<i64> {
+    use std::io::Write;
+
+    // The Issuer's managed receipt binds the registration body, including
+    // ServiceSpec. Reuse the first publication time on transport retries and
+    // across process restarts.
+    let path = data_dir.join("managed-service-published-at");
+    let resolve = || -> std::io::Result<i64> {
+        if !path.try_exists()? {
+            let mut staged = tempfile::NamedTempFile::new_in(data_dir)?;
+            writeln!(staged, "{initial}")?;
+            staged.as_file().sync_all()?;
+            match staged.persist_noclobber(&path) {
+                Ok(_) => std::fs::File::open(data_dir)?.sync_all()?,
+                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.error),
+            }
+        }
+        std::fs::read_to_string(&path)?
+            .trim()
+            .parse()
+            .map_err(std::io::Error::other)
+    };
+    resolve().map_err(|error| {
+        HyperError::Storage(format!(
+            "invalid managed Service publication time at {}: {error}",
+            path.display()
+        ))
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]

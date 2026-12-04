@@ -1,6 +1,6 @@
 //! Configuration for the ASP listener hosted by Loran.
 
-use std::{net::SocketAddr, path::PathBuf};
+use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -21,6 +21,9 @@ pub struct AspServiceConfig {
     pub loran_password_file: PathBuf,
     pub loran_ca: Option<PathBuf>,
     pub realm_signing_keys: PathBuf,
+    /// Exact Service digest to allowed public HTTPS aliases and URLs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub public_https: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl AspServiceConfig {
@@ -39,6 +42,34 @@ impl AspServiceConfig {
                     && url.password().is_none()
             }) {
                 errors.push(format!("services.asp.{name} must be an HTTPS origin"));
+            }
+        }
+        for (digest, terminals) in &self.public_https {
+            if digest.len() != 64
+                || !digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            {
+                errors.push(
+                    "services.asp.public_https keys must be lowercase SHA-256 digests".into(),
+                );
+            }
+            for (alias, address) in terminals {
+                if alias.is_empty()
+                    || alias.trim() != alias
+                    || !Url::parse(address).is_ok_and(|url| {
+                        url.scheme() == "https"
+                            && matches!(url.host(), Some(url::Host::Domain(_)))
+                            && url.port_or_known_default() == Some(443)
+                            && url.fragment().is_none()
+                            && url.username().is_empty()
+                            && url.password().is_none()
+                    })
+                {
+                    errors.push(format!(
+                        "invalid public HTTPS grant for Service {digest}, alias {alias}"
+                    ));
+                }
             }
         }
         if self.listen.port() == 0 {

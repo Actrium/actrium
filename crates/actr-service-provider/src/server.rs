@@ -49,6 +49,7 @@ pub struct Config {
     pub loran_password_file: PathBuf,
     pub loran_ca: Option<PathBuf>,
     pub realm_signing_keys: PathBuf,
+    pub public_https: BTreeMap<String, BTreeMap<String, String>>,
     pub realm_domain: String,
 }
 
@@ -81,6 +82,7 @@ struct App {
     agent_ca: PathBuf,
     agent_ca_key: PathBuf,
     dispatch_token: String,
+    public_https: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 #[derive(Default)]
@@ -156,6 +158,7 @@ impl Server {
             agent_ca: config.agent_ca.clone(),
             agent_ca_key: config.agent_ca_key,
             dispatch_token: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
+            public_https: config.public_https,
         });
         let listener = Listener::bind(
             config.listen,
@@ -309,6 +312,11 @@ async fn reconcile(state: Shared) {
                             &state.store,
                             &state.catalog,
                             bindings,
+                            state
+                                .public_https
+                                .get(&service.package.service.sha256)
+                                .cloned()
+                                .unwrap_or_default(),
                         )
                         .await;
                     let saved = match result {

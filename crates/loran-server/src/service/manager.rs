@@ -744,6 +744,7 @@ impl ServiceManager {
             loran_password_file: asp.loran_password_file.clone(),
             loran_ca: asp.loran_ca.clone(),
             realm_signing_keys: asp.realm_signing_keys.clone(),
+            public_https: asp.public_https.clone(),
             realm_domain,
         };
         Server::bind(config)

@@ -141,11 +141,23 @@ Realm, Issuer, and signaling endpoint from it. Invite-only Service
 credentials travel in a separate field.
 
 The Agent starts the selected Service package. Actrium loads the Front
-identified by the Profile. Managed WASM Services use their signed egress
-contracts and the deployed dependency Actr IDs to authorize outbound calls
-within the Realm. Loran uses the signed outbound dependencies for discovery
-and WebRTC signaling, subject to explicit Realm policies. Managed dependency
-grants cover Actr calls. They do not grant external HTTPS terminals.
+identified by the Profile. For newly created managed Applications, each
+Service's runtime ACL allows same-Realm peers at both ends of every direct
+dependency edge. Managed WASM Services use their signed egress contracts
+and the assigned dependency Actr IDs to constrain outbound business calls.
+
+Operators can grant an exact public HTTPS GET terminal already declared by
+the signed Service package. Set the source package digest, terminal alias
+and exact URL in Loran configuration. For example, the published Notes
+Search Notebook release declares the Japan Meteorological Agency forecast.
+
+```toml
+[services.asp.public_https."3edefb4d2bd49edd39bf475938c61579c12137c1e5811e03b74951bae6917e56"]
+tokyo-weather = "https://www.jma.go.jp/bosai/forecast/data/forecast/130000.json"
+```
+
+Each deployment snapshots the approved terminals. The runtime checks the
+signed contract and enforces the public network and response size limits.
 
 Once the Service is running and its deployment matches the current Realm
 Profile, use **Open in Actrium** on the application page. For an invite-only

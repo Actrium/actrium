@@ -181,6 +181,7 @@ impl Loran {
             String,
             actr_protocol::managed_egress::ManagedActrBinding,
         >,
+        public_https: std::collections::BTreeMap<String, String>,
     ) -> Result<(Deployment, Option<RealmClientKeyFile>)> {
         let realm = service.realm.as_deref().context("missing intended Realm")?;
         let token = self.token().await?;
@@ -332,6 +333,11 @@ impl Loran {
                     .collect(),
                 service_href: package.href.clone(),
                 dependencies,
+                public_https,
+                generate_peer_acl: service
+                    .application
+                    .as_ref()
+                    .is_some_and(|app| app.generate_peer_acl),
                 open_join: open,
                 profile_sequence: profile.sequence,
                 realm_profile: Some(signed_profile),

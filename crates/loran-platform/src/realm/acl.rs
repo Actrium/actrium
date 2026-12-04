@@ -450,12 +450,21 @@ impl ActrAcl {
         actr: &ActrId,
         acl: &Acl,
     ) -> Result<(), RealmError> {
-        sqlx::query("INSERT INTO actr_instance_acl (realm, serial_number, acl) VALUES (?, ?, ?)")
-            .bind(&actr.realm)
-            .bind(actr.serial_number as i64)
-            .bind(acl.encode_to_vec())
-            .execute(&mut **tx)
-            .await?;
+        let saved = sqlx::query(
+            "INSERT INTO actr_instance_acl (realm, serial_number, acl) VALUES (?, ?, ?)
+             ON CONFLICT (realm, serial_number) DO UPDATE SET acl = excluded.acl
+             WHERE actr_instance_acl.acl = excluded.acl",
+        )
+        .bind(&actr.realm)
+        .bind(actr.serial_number as i64)
+        .bind(acl.encode_to_vec())
+        .execute(&mut **tx)
+        .await?;
+        if saved.rows_affected() == 0 {
+            return Err(RealmError::Conflict(
+                "Actr already has a different instance ACL".into(),
+            ));
+        }
         Ok(())
     }
 
