@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "GuestSvgProvider.h"
 #include "Transport.h"
 
 #include <memory>
@@ -138,6 +139,7 @@ class View {
 struct PackageProvider : winrt::implements<PackageProvider, rn::IReactPackageProvider> {
   void CreatePackage(rn::IReactPackageBuilder const& builder) noexcept {
     AddAttributedModules(builder, true);
+    RegisterGuestSvgProvider(builder);
   }
 };
 
