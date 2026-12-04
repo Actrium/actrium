@@ -1580,6 +1580,11 @@ internal sealed partial class MainForm : Form
         SyncActiveTabUi(replaceAddressInput: true);
         SyncFullScreenState(tab);
         SyncSidebar();
+        if (tab.DeferredActrError is { } status)
+        {
+            tab.DeferredActrError = null;
+            ShowPinnedStatus(status);
+        }
     }
 
     private void NavigateInitialDocument(BrowserTab tab, string? initialAddress)
@@ -1757,6 +1762,12 @@ internal sealed partial class MainForm : Form
         if (NavigationPolicy.IsBookmarksAddress(activeTab.Address))
         {
             NavigateBookmarksDocument(activeTab);
+            return;
+        }
+
+        if (activeTab.IsShowingErrorPage && TryGetActrFile(activeTab.Address, out var package))
+        {
+            _ = VerifyLocalActrPackageAsync(package, activeTab);
             return;
         }
 
@@ -2270,13 +2281,18 @@ internal sealed partial class MainForm : Form
         tab.CancelRealmNavigation();
         using var cancellation = new CancellationTokenSource();
         tab.RealmNavigation = cancellation;
+        var address = displayAddress;
         FormClosedEventHandler onClosed = (_, _) => cancellation.Cancel();
         FormClosed += onClosed;
         bool IsCurrent() => !IsDisposed && !Disposing && tabs.Contains(tab) && tab.RealmNavigation == cancellation;
         try
         {
+            address ??= new Uri(Path.GetFullPath(path)).AbsoluteUri;
             if (activeTab == tab)
+            {
+                statusOverlay.HidePinnedStatus();
                 ShowTransientStatus(BrowserStrings.Get("status.actr.verifying"));
+            }
             var loader = new ActrPackageLoader(
                 WindowsAppPaths.GetLocalAppDataRoot(), isPrivateWindow ? userDataFolder : null);
             var launch = await loader.OpenLocalAsync(path, cancellation.Token);
@@ -2290,18 +2306,17 @@ internal sealed partial class MainForm : Form
                 launch.Dispose();
                 return;
             }
-            var address = displayAddress ?? new Uri(Path.GetFullPath(path)).AbsoluteUri;
             await PresentActrAsync(tab, address, launch, IsCurrent, cancellation.Token);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
-            or InvalidOperationException or PlatformNotSupportedException or System.Text.DecoderFallbackException
+            or InvalidOperationException or NotSupportedException or ArgumentException
             or TypeInitializationException)
         {
-            if (!cancellation.IsCancellationRequested && activeTab == tab)
-                ShowTransientStatus(BrowserStrings.Format("status.actr.loadFailed", error.Message));
+            if (IsCurrent())
+                ShowActrNavigationError(tab, address, BrowserStrings.Format("status.actr.loadFailed", error.Message));
         }
         finally
         {
@@ -2696,6 +2711,7 @@ internal sealed partial class MainForm : Form
             }
             if (activeTab == tab)
             {
+                statusOverlay.HidePinnedStatus();
                 SyncActiveTabUi(replaceAddressInput: true);
                 ShowTransientStatus(BrowserStrings.Get("status.actr.discoveringRealm"));
             }
@@ -2724,19 +2740,19 @@ internal sealed partial class MainForm : Form
 #if ACTRIUM_RUNTIME_BINDINGS
             await VerifyRealmFrontForTabAsync(tab, root, realm, IsCurrent, navigation.Token);
 #else
-            ShowRealmNavigationError(tab, address.Address, BrowserStrings.Get("status.actr.bindingsUnavailable"));
+            ShowActrNavigationError(tab, address.Address, BrowserStrings.Get("status.actr.bindingsUnavailable"));
 #endif
         }
         catch (OperationCanceledException)
         {
             if (IsCurrent())
-                ShowRealmNavigationError(tab, tab.PendingRealmAddress, BrowserStrings.Get("status.actr.realmDiscoveryTimedOut"));
+                ShowActrNavigationError(tab, tab.PendingRealmAddress, BrowserStrings.Get("status.actr.realmDiscoveryTimedOut"));
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
             or InvalidOperationException or TypeInitializationException or System.Text.Json.JsonException)
         {
             if (IsCurrent())
-                ShowRealmNavigationError(tab, tab.PendingRealmAddress, error.Message);
+                ShowActrNavigationError(tab, tab.PendingRealmAddress, error.Message);
         }
         finally
         {
@@ -2761,7 +2777,7 @@ internal sealed partial class MainForm : Form
         if (ActrRealmFrontLoader.LocalPolicy(realm) is not null)
         {
             if (activeTab != tab)
-                return;
+                throw new InvalidDataException("This Realm requires a local ACTR package. Reload the tab to choose the file.");
             using var dialog = new OpenFileDialog
             {
                 CheckFileExists = true,
@@ -2794,12 +2810,12 @@ internal sealed partial class MainForm : Form
         var address = ActrAddressInput.GetPendingAddress(input);
         if (activeTab == tab)
             toolbar.SetAddress(address, replaceInput: true);
-        ShowRealmNavigationError(tab, address, BrowserStrings.Get("status.actr.bindingsUnavailable"));
+        ShowActrNavigationError(tab, address, BrowserStrings.Get("status.actr.bindingsUnavailable"));
         return Task.CompletedTask;
     }
 #endif
 
-    private void ShowRealmNavigationError(BrowserTab tab, string? address, string status)
+    private void ShowActrNavigationError(BrowserTab tab, string? address, string status)
     {
         if (!string.IsNullOrEmpty(address) && tab.ActrContent?.Address != address && tab.WebView.CoreWebView2 is not null)
         {
@@ -2808,7 +2824,11 @@ internal sealed partial class MainForm : Form
         }
         else if (activeTab == tab)
         {
-            ShowTransientStatus(status);
+            ShowPinnedStatus(status);
+        }
+        else
+        {
+            tab.DeferredActrError = status;
         }
     }
 

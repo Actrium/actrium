@@ -114,7 +114,14 @@ internal sealed class ActrRealmAddress(
         }
         catch (CoreException error)
         {
-            throw new InvalidDataException("The ACTR Realm address is invalid.", error);
+            throw new InvalidDataException(error switch
+            {
+                CoreException.UriDomainInvalid => "The domain in the address is not a valid Realm domain.",
+                CoreException.UriLabelInvalid => "The address is missing a valid Realm or Actor identifier.",
+                CoreException.UriLegacyForm => "This ACTR address uses an outdated format.",
+                CoreException.UriLocalRealmForeign => "This local Realm belongs to a different Actrium installation.",
+                _ => "The ACTR Realm address is invalid.",
+            }, error);
         }
     }
 

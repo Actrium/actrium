@@ -22,28 +22,44 @@ internal sealed class ActrRealmFrontLoader(string root, string? packageRoot = nu
     public async Task<VerifiedRealmFront> OpenAsync(DiscoveredRealm realm, string? localFile = null,
         CancellationToken cancellation = default)
     {
+        RequireCurrentRealm(realm, cancellation);
+        var publisher = await LoadPublisherAsync(realm, cancellation).ConfigureAwait(false);
+        var localPolicy = LocalPolicy(realm);
+        var archive = localPolicy is null
+            ? await FetchFixedArchiveAsync(realm.Profile, cancellation).ConfigureAwait(false)
+            : await ReadSelectedArchiveAsync(localFile, cancellation).ConfigureAwait(false);
+        return PrepareVerifiedFront(realm, publisher, archive, localPolicy, cancellation);
+    }
+
+    private async Task<PublisherProfileInfo> LoadPublisherAsync(DiscoveredRealm realm, CancellationToken cancellation)
+    {
         try
         {
-            RequireCurrentRealm(realm, cancellation);
             var publisherDomain = Core.ParseActrActorType(realm.Profile.packageType).publisher;
             var publisherUrl = new Uri($"https://{publisherDomain}/.well-known/actr");
             var descriptor = await discovery.FetchAsync(publisherUrl, cancellation).ConfigureAwait(false);
-            var publisher = trust.UseLock(() =>
+            return trust.UseLock(() =>
             {
                 RequireCurrentRealm(realm, cancellation);
                 using var storage = OpenPublisherStore();
                 return storage.AcceptPublisherProfile(descriptor, publisherDomain, null, null).profile;
             });
-            var localPolicy = LocalPolicy(realm);
-            var archive = localPolicy is null
-                ? await FetchFixedArchiveAsync(realm.Profile, cancellation).ConfigureAwait(false)
-                : await ReadSelectedArchiveAsync(localFile, cancellation).ConfigureAwait(false);
-            return PrepareVerifiedFront(realm, publisher, archive, localPolicy, cancellation);
         }
-        catch (Exception error) when (error is CoreException or GuestLocalStorageException or ActrException
-            or HttpRequestException or System.Text.DecoderFallbackException)
+        catch (Exception error) when (ActrRealmDiscovery.IsDownloadFailure(error, cancellation))
         {
-            throw new InvalidDataException("Could not verify the Publisher or the Realm Front selection.", error);
+            throw ActrRealmDiscovery.DownloadFailure("The Publisher profile", error);
+        }
+        catch (GuestLocalStorageException.IdentityChanged error)
+        {
+            throw new InvalidDataException("The Publisher identity changed without a trusted link to its previous identity.", error);
+        }
+        catch (GuestLocalStorageException.DatabaseFailure error)
+        {
+            throw new InvalidDataException("The saved Publisher trust information could not be updated.", error);
+        }
+        catch (Exception error) when (error is CoreException or GuestLocalStorageException)
+        {
+            throw new InvalidDataException("The Publisher profile could not be verified.", error);
         }
     }
 
@@ -90,7 +106,15 @@ internal sealed class ActrRealmFrontLoader(string root, string? packageRoot = nu
                 verificationError = error;
                 continue;
             }
-            var service = Runtime.VerifyRealmFront(archive, key, realm.Profile.packageType, realm.Profile.serviceType);
+            ActrType service;
+            try
+            {
+                service = Runtime.VerifyRealmFront(archive, key, realm.Profile.packageType, realm.Profile.serviceType);
+            }
+            catch (ActrException error)
+            {
+                throw new InvalidDataException("The application package does not match the Realm's signed Front and Service selection.", error);
+            }
             var identity = publisher.storageIdentity ?? throw new InvalidDataException("Publisher storage identity is missing.");
             var launch = packages.PrepareLaunch(archive, verified, key, cancellation);
             var front = new VerifiedRealmFront(launch, service, identity, publisher.domain, signingKey, localPolicy);
@@ -107,7 +131,9 @@ internal sealed class ActrRealmFrontLoader(string root, string? packageRoot = nu
                 throw;
             }
         }
-        throw new InvalidDataException("The Realm Front is not signed by a currently trusted Publisher key.", verificationError);
+        if (verificationError is null)
+            throw new InvalidDataException("The Publisher has no trusted signing key allowed for this Realm Front.");
+        throw new InvalidDataException($"The Realm application package could not be verified. {verificationError.Message}", verificationError);
     }
 
     private async Task<byte[]> FetchFixedArchiveAsync(RealmProfileInfo profile, CancellationToken cancellation)
@@ -126,8 +152,16 @@ internal sealed class ActrRealmFrontLoader(string root, string? packageRoot = nu
         {
             // A missing or unusable cache entry is replaced with a freshly verified download.
         }
-        var remote = await discovery.FetchBytesAsync(new Uri(profile.packageHref),
-            ActrPackageLoader.MaximumArchiveBytes, cancellation).ConfigureAwait(false);
+        byte[] remote;
+        try
+        {
+            remote = await discovery.FetchBytesAsync(new Uri(profile.packageHref),
+                ActrPackageLoader.MaximumArchiveBytes, cancellation).ConfigureAwait(false);
+        }
+        catch (Exception error) when (ActrRealmDiscovery.IsDownloadFailure(error, cancellation))
+        {
+            throw ActrRealmDiscovery.DownloadFailure("The Realm application package", error);
+        }
         if (ActrPackageLoader.ArchiveDigest(remote) != digest)
             throw new InvalidDataException("The Front download does not match the signed Realm digest.");
         return remote;

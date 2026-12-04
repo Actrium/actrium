@@ -120,7 +120,7 @@ internal sealed class ActrPackageLoader
             }
             return PrepareLaunch(archive, verified, key, cancellation);
         }
-        throw new InvalidDataException("The ACTR package failed signature or file integrity verification.", verificationError);
+        throw new InvalidDataException($"The ACTR package did not pass verification. {verificationError?.Message}", verificationError);
     }
 
     private byte[][] LoadTrustedKeys()
