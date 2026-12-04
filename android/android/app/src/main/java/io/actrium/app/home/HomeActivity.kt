@@ -186,7 +186,9 @@ class HomeActivity : AppCompatActivity() {
         binding.ivBack.setOnClickListener { onBackRequested() }
         binding.ivTabs.setOnClickListener {
             awaitingOverviewResult = true
-            startActivity(android.content.Intent(this, TabOverviewActivity::class.java))
+            captureSnapshotThen {
+                startActivity(android.content.Intent(this, TabOverviewActivity::class.java))
+            }
         }
         binding.ivStar.setOnClickListener { toggleFavorite() }
         binding.etAddress.setOnEditorActionListener { _, actionId, _ ->
@@ -280,6 +282,34 @@ class HomeActivity : AppCompatActivity() {
         } catch (e: Exception) {
             AppLog.e(TAG, e) { "failed to load bundled guest smoke test" }
             presentError("Local Guest Error", e.message ?: "Failed to load the bundled guest")
+        }
+    }
+
+    /** Grabs a thumbnail of the visible guest for the tab overview, then runs
+     *  [next] (starting the overview). PixelCopy cannot see the renderer
+     *  process's embedded surface (black / ERROR_SOURCE_NO_DATA), so the
+     *  renderer draws its own view hierarchy into a PNG and ships it back.
+     *  A timeout keeps the overview reachable when the renderer is stuck. */
+    private fun captureSnapshotThen(next: () -> Unit) {
+        val tabId = guestSurfaceController.showingTabId
+        if (tabId == null) {
+            next()
+            return
+        }
+        val proceeded = java.util.concurrent.atomic.AtomicBoolean(false)
+        val proceed = {
+            if (proceeded.compareAndSet(false, true)) next()
+        }
+        binding.root.postDelayed(proceed, SNAPSHOT_TIMEOUT_MS)
+        guestSurfaceController.captureSnapshot(tabId, SNAPSHOT_MAX_WIDTH) { bytes ->
+            val bitmap = bytes?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+            if (bitmap != null) {
+                GuestTabStore.setSnapshot(tabId, bitmap)
+            } else {
+                AppLog.w(TAG) { "guest snapshot for $tabId unavailable" }
+            }
+            binding.root.removeCallbacks(proceed)
+            proceed()
         }
     }
 
@@ -526,5 +556,7 @@ class HomeActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "HomeActivity"
+        private const val SNAPSHOT_MAX_WIDTH = 540
+        private const val SNAPSHOT_TIMEOUT_MS = 1000L
     }
 }
