@@ -9,13 +9,22 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content">
 
-        <!-- clipToOutline clips future snapshot content to the rounded card. -->
+        <!-- clipToOutline clips the snapshot to the rounded card. -->
         <FrameLayout
             android:id="@+id/cardThumbnail"
             android:layout_width="match_parent"
             android:layout_height="280dp"
             android:background="@drawable/bg_tab_overview_card_dark"
-            android:clipToOutline="true" />
+            android:clipToOutline="true">
+
+            <ImageView
+                android:id="@+id/ivSnapshot"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="@null"
+                android:scaleType="centerCrop"
+                android:visibility="gone" />
+        </FrameLayout>
 
         <ImageView
             android:id="@+id/btnClose"

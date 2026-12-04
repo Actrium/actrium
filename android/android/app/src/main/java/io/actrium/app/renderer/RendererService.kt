@@ -96,6 +96,43 @@ open class RendererService : Service() {
             mainHandler.post { tabs[tabId]?.scvh?.relayout(width, height) }
         }
 
+        override fun captureTab(tabId: String, maxWidth: Int): ParcelFileDescriptor? =
+            runOnMainAndWait {
+                val view = tabs[tabId]?.view ?: return@runOnMainAndWait null
+                val width = view.width
+                val height = view.height
+                if (width <= 0 || height <= 0) return@runOnMainAndWait null
+                val full = android.graphics.Bitmap.createBitmap(
+                    width,
+                    height,
+                    android.graphics.Bitmap.Config.ARGB_8888,
+                )
+                view.draw(android.graphics.Canvas(full))
+                val scale = minOf(1f, maxWidth.toFloat() / width)
+                val thumbnail = if (scale < 1f) {
+                    android.graphics.Bitmap.createScaledBitmap(
+                        full,
+                        (width * scale).toInt().coerceAtLeast(1),
+                        (height * scale).toInt().coerceAtLeast(1),
+                        true,
+                    ).also { full.recycle() }
+                } else {
+                    full
+                }
+                val temp = File.createTempFile("tab-snapshot", ".png", cacheDir)
+                try {
+                    temp.outputStream().use {
+                        thumbnail.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                    }
+                    thumbnail.recycle()
+                    ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY)
+                        .also { temp.delete() }
+                } catch (e: Exception) {
+                    temp.delete()
+                    throw e
+                }
+            }
+
         override fun closeTab(tabId: String) {
             mainHandler.post {
                 tabs.remove(tabId)?.scvh?.release()

@@ -1,6 +1,7 @@
 package io.actrium.app.home
 
 import android.content.Context
+import android.graphics.Bitmap
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -39,6 +40,11 @@ object GuestTabStore {
     }
 
     private val openTabs = mutableListOf<GuestTab>()
+
+    /** In-memory content thumbnails keyed by tabId (macOS
+     *  TabSnapshotCacheManager parity: never persisted, so tabs restored
+     *  from disk show the placeholder card until they render again). */
+    private val snapshots = mutableMapOf<String, Bitmap>()
 
     /** Tabs closed from the overview whose renderer sessions still need to be
      *  torn down by HomeActivity (the renderer pool lives there). */
@@ -84,6 +90,16 @@ object GuestTabStore {
 
     fun activeTab(): GuestTab? = openTabs.firstOrNull { it.tabId == activeTabId }
 
+    fun snapshot(tabId: String): Bitmap? = snapshots[tabId]
+
+    /** Stores the thumbnail only for a known tab; an untracked surface (the
+     *  debug smoke test) never enters the overview. */
+    fun setSnapshot(tabId: String, bitmap: Bitmap) {
+        if (openTabs.any { it.tabId == tabId }) {
+            snapshots[tabId] = bitmap
+        }
+    }
+
     /** Adds the tab or replaces the payload of an existing one (same tabId),
      *  keeping its position, and makes it active. */
     fun upsert(tab: GuestTab) {
@@ -117,6 +133,7 @@ object GuestTabStore {
         if (index < 0) return
         openTabs.removeAt(index)
         pendingRendererClose += tabId
+        snapshots.remove(tabId)
         if (activeTabId == tabId) {
             activeTabId = openTabs.getOrNull(index)?.tabId
                 ?: openTabs.lastOrNull()?.tabId

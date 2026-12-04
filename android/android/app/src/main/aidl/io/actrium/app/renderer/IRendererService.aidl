@@ -30,6 +30,15 @@ interface IRendererService {
 
     void setViewport(String tabId, int width, int height);
 
+    /**
+     * Renders the tab's view hierarchy into a PNG thumbnail, downscaled to
+     * at most maxWidth pixels wide. The host cannot screenshot the embedded
+     * surface (PixelCopy misses cross-process child surfaces), so the
+     * renderer draws its own view. Returns an fd with the PNG bytes (closed
+     * by the host), or null when the tab is unknown or has no size yet.
+     */
+    ParcelFileDescriptor captureTab(String tabId, int maxWidth);
+
     void closeTab(String tabId);
 
     void registerHost(IRendererHost host);

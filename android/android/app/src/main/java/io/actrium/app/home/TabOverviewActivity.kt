@@ -3,6 +3,7 @@ package io.actrium.app.home
 import android.graphics.Color
 import android.os.Bundle
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
@@ -154,8 +155,17 @@ class TabOverviewActivity : AppCompatActivity() {
 
             fun bind(tab: GuestTabStore.GuestTab) {
                 itemBinding.tvTitle.text = tab.title
-                // Real page snapshots come later; every tab gets the dark card.
-                itemBinding.cardThumbnail.setBackgroundResource(R.drawable.bg_tab_overview_card_dark)
+                // Real guest content captured by HomeActivity before opening
+                // the overview; tabs without one (restored from disk, never
+                // shown) keep the dark placeholder card.
+                val snapshot = GuestTabStore.snapshot(tab.tabId)
+                if (snapshot != null) {
+                    itemBinding.ivSnapshot.setImageBitmap(snapshot)
+                    itemBinding.ivSnapshot.visibility = View.VISIBLE
+                } else {
+                    itemBinding.ivSnapshot.setImageDrawable(null)
+                    itemBinding.ivSnapshot.visibility = View.GONE
+                }
             }
         }
 

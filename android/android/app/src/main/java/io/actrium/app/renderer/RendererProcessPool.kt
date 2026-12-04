@@ -140,6 +140,23 @@ class RendererProcessPool(
         }
     }
 
+    /** Has the renderer draw the tab's view into a PNG thumbnail. The
+     *  callback fires on the main thread with the PNG bytes, or null when
+     *  the tab is gone or the capture failed. */
+    fun captureSnapshot(tabId: String, maxWidth: Int, callback: (ByteArray?) -> Unit) {
+        execute {
+            val service = slots.firstOrNull { tabId in it.tabIds }?.service
+            val bytes = service?.let {
+                runCatching {
+                    it.captureTab(tabId, maxWidth)?.use { fd ->
+                        ParcelFileDescriptor.AutoCloseInputStream(fd).use { stream -> stream.readBytes() }
+                    }
+                }.onFailure { e -> AppLog.w(TAG, e) { "failed to capture tab $tabId" } }.getOrNull()
+            }
+            mainHandler.post { callback(bytes) }
+        }
+    }
+
     fun closeTab(tabId: String) {
         execute {
             val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute

@@ -71,6 +71,12 @@ class GuestSurfaceController(
         surfaceView.visibility = View.GONE
     }
 
+    /** PNG thumbnail of the tab's guest, drawn by the renderer itself. The
+     *  callback fires on the main thread; bytes are null on failure. */
+    fun captureSnapshot(tabId: String, maxWidth: Int, callback: (ByteArray?) -> Unit) {
+        pool.captureSnapshot(tabId, maxWidth, callback)
+    }
+
     override fun surfaceCreated(holder: SurfaceHolder) {
         surfaceReady = true
         pendingAttach?.invoke()
