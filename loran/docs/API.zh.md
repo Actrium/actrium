@@ -319,13 +319,16 @@ nonce-auth request message；`Sign` 的认证 payload 同时绑定 protocol、`k
 Realm 以 Realm 名寻址，`@` 编码为 `%40`：
 
 - `GET /admin/api/realms`、`POST /admin/api/realms`：列出；创建（body
-  带 `realm`、可选的 `enabled`、`expires_at` 和 `display_name`，以及与 `create_realm` 相同的三个选包字段。
+  可带 `realm`、`enabled`、`expires_at` 和 `display_name`，以及与 `create_realm` 相同的三个选包字段。
+  省略 `realm` 时由 Loran 生成实例 ID。
+  `template_id` 查询 Loran 的应用模板，调用方也可随自己的选包结果提供 `application_template_id`。
+  选用了 Loran 模板时，以该模板的 ID 为准。首份 Profile 在 `realm.application_template_id` 中记录模板 ID。
   响应一次性返回 `owner_invite` 与 `owner_invite_expires_at`，运营者经带外渠道交给 owner）。Loran
   是 Actr Facility Provider（启用 authority 与带 Signer 的 Issuer）时只创建其 Actr Facility Provider 域名下的
   Realm：先建为 `pending`（`pending_ttl_secs` 后过期），Loran 签发首份 Realm Profile 后转为
   `active`，签发失败则丢弃该 `pending` 行；其他域名的
   Realm 由持有方以 Realm 管理请求创建。Loran 不是 Actr Facility Provider 时创建没有 Realm Profile 的
-  `active` Realm，不接受包选择与 `display_name`；
+  `active` Realm，不接受包选择、`display_name` 与 `application_template_id`；
 - `POST /admin/api/realms/{realm}/owner-invite`：为 `active` Realm 签发新的 owner 邀请（owner
   恢复），响应 `{"success", "realm", "owner_invite", "expires_at"}`，此前未用的 owner 邀请失效。只用于
   Actr Facility Provider 域名下的 Realm 与没有 Realm Profile 的 Realm，其他 Realm 由持有方

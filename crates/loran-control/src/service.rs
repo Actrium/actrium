@@ -952,9 +952,12 @@ impl AdminApiService {
                         .unwrap_or_default()
                 ));
             }
-            None if profile.selection.is_some() || profile.display_name.is_some() => {
+            None if profile.selection.is_some()
+                || profile.display_name.is_some()
+                || profile.application_template_id.is_some() =>
+            {
                 return failed(
-                    "package selection and display_name belong to a Loran-signed Realm Profile, \
+                    "package selection, display_name and application_template_id belong to a Loran-signed Realm Profile, \
                      which only Realms under the Provider domain have"
                         .to_string(),
                 );
@@ -1095,9 +1098,8 @@ impl AdminApiService {
 
     /// Create a realm and return its owner invite once.
     ///
-    /// `profile` carries the package and display name of the first Realm
-    /// Profile, required and allowed only for Realms under the Provider
-    /// domain. As Actr Facility Provider, Loran creates no Realm elsewhere.
+    /// `profile` supplies the package selection and optional metadata for
+    /// the first Realm Profile of a Realm under the Provider domain.
     pub async fn create_realm_with_invite_direct(
         &self,
         req: CreateRealmRequest,

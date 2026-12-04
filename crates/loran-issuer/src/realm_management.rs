@@ -216,6 +216,7 @@ async fn draft_profile(
             name,
             accepted.sequence + 1,
             &accepted.realm.display_name,
+            accepted.realm.application_template_id.as_deref(),
             accepted.selection.clone(),
             false,
         )
@@ -375,7 +376,7 @@ async fn create_realm(
     };
 
     let draft = profiles
-        .draft(name, 1, realm_id(name), Some(selection), false)
+        .draft(name, 1, realm_id(name), None, Some(selection), false)
         .await?;
     Ok(json!({
         "realm": name,
@@ -423,7 +424,7 @@ async fn publish_profile(
         // An active Realm Profile names exactly this Actr Facility Provider's Issuer,
         // the Realm's issuer key and this Actr Facility Provider's endpoints.
         let expected = profiles
-            .draft(name, profile.sequence, "", None, false)
+            .draft(name, profile.sequence, "", None, None, false)
             .await?;
         let named = |member: &str, value: Value| expected[member] == value;
         if !named("issuer", json!(profile.issuer)) || !named("provider", json!(profile.provider)) {

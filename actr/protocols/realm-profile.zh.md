@@ -92,6 +92,7 @@ Realm Profile 是 UTF-8 JSON object，member 名使用 snake_case。
 | `sequence` | Realm Profile sequence：非负整数，该 Realm 每发布一次 Realm Profile 都递增。 |
 | `realm.name` | Realm 名，**MUST** 与正在解析的名称一致。 |
 | `realm.display_name` | 人类可读名称，不是标识符。 |
+| `realm.application_template_id` | 可选。创建 Realm 时所用应用目录中的模板 ID。 |
 | `realm.status` | `active` 或 `retired`。 |
 | `primary_package` | `packages` 中的一个引用名，指定本实例的默认主 Service 包。 |
 | `front_package` | `packages` 中本实例选用的 Front 包引用名。 |
@@ -109,6 +110,8 @@ Realm Profile 是 UTF-8 JSON object，member 名使用 snake_case。
 | `policy` | `membership` 为 `invite-only`（默认）或 `open`。可选正整数 `open_joins_per_minute` 和 `max_members` 分别限制免邀请加入频率和成员总数。 |
 | `issued_at` | Realm Profile 的签署时间（RFC 3339），仅供参考；Realm Profile 不过期。 |
 | `signature` | Realm 签名 key 的 detached 签名。 |
+
+填写 `realm.application_template_id` 时，**MUST** 以 ASCII 字母或数字开头，最多 64 个字符，可包含 ASCII 字母、数字、点、下划线和连字符。该字段纳入 Profile 签名，后续重签 **SHOULD** 沿用原值。Actr Host 依据签名后的包清单和引用选择包。
 
 所有端点 **MUST** 包含非空 host。每个 `packages[ref].href` 和 `issuer.url` **MUST** 使用 HTTPS。
 `provider.signaling[].url` **MUST** 使用 WSS。每个 `provider.ice[].urls` 列表
@@ -344,7 +347,7 @@ Authority Discovery 第 4.3 节）接受以下 Realm 管理请求：
 | `publish_profile` | 在 `profile` 中提交已签名的 Realm Profile：首次提交激活 pending Realm，响应一次性携带 owner 邀请（`owner_invite`）；之后提交 sequence 更高的版本即更新（含退役）。 |
 | `reissue_owner_invite` | 签发新的 owner 邀请（响应 `owner_invite`），并使该 Realm 此前未用的 owner 邀请失效；用于 owner 丢失全部客户端时的恢复（Actr Realm Membership 第 5 节）。 |
 | `get_admission` | 由 Realm 域签名查询指定 Realm 的加入策略、活跃成员数、实际成员上限和每分钟免邀请加入上限。 |
-| `draft_profile` | 对 AFP 域外的 Realm，返回 `sequence` 加一的草稿。未签名草稿沿用已接受的包选择、`display_name` 和 `policy`，使用 AFP 当前的 `issuer` 和 `provider`（§6.1）。发布须单独执行。 |
+| `draft_profile` | 对 AFP 域外的 Realm，返回 `sequence` 加一的草稿。未签名草稿沿用已接受的包选择、`display_name`、已有的 `application_template_id` 和 `policy`，使用 AFP 当前的 `issuer` 和 `provider`（§6.1）。发布须单独执行。 |
 
 Realm 管理请求只用于 Actr Facility Provider 域名以外的 Realm（第 7.3 节）。每个请求都是 Actr 管理信封：
 下述 payload 加上该 Realm 域名一把 `active` Realm 签名 key 的签名。

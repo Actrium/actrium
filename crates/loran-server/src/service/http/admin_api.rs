@@ -1,4 +1,4 @@
-use actr_protocol::realm_profile::RealmPackageSelection;
+use actr_protocol::realm_profile::{RealmPackageSelection, check_application_template_id};
 use axum::{
     Json, Router,
     extract::{ConnectInfo, Path, Query, State},
@@ -314,6 +314,8 @@ struct CreateRealmBody {
     )]
     selection: Option<RealmPackageSelection>,
     template_id: Option<String>,
+    /// Template ID from a caller's catalog when it supplies the package selection.
+    application_template_id: Option<String>,
     #[serde(default)]
     display_name: Option<String>,
 }
@@ -330,17 +332,25 @@ async fn create_realm(
         return realm_writes_disabled_response();
     }
 
-    let selection = match body.template_id.as_deref() {
+    let (selection, application_template_id) = match body.template_id.as_deref() {
         Some(id) => {
             match application_templates::find(platform::storage::db::get_database().get_pool(), id)
                 .await
             {
-                Ok(template) => body.selection.or(Some(template.selection)),
+                Ok(template) => (
+                    body.selection.or(Some(template.selection)),
+                    Some(template.id),
+                ),
                 Err(error) => return error.into_response(),
             }
         }
-        None => body.selection,
+        None => (body.selection, body.application_template_id),
     };
+    if let Some(id) = &application_template_id
+        && let Err(message) = check_application_template_id(id)
+    {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": message }))).into_response();
+    }
     let req = CreateRealmRequest {
         realm: body
             .realm
@@ -354,6 +364,7 @@ async fn create_realm(
         policy: body.policy,
         selection,
         display_name: body.display_name,
+        application_template_id,
         ..Default::default()
     };
     match state

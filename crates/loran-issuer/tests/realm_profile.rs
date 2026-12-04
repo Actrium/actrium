@@ -153,6 +153,7 @@ async fn signs_verifiable_profiles_for_the_provider_domain() {
             &name,
             ProfileChange {
                 selection: Some(selection()),
+                application_template_id: Some("notes".into()),
                 ..Default::default()
             },
         )
@@ -164,6 +165,10 @@ async fn signs_verifiable_profiles_for_the_provider_domain() {
     let first = RealmProfile::verify(record.document.as_bytes(), &name, &keys).unwrap();
     assert_eq!(first.sequence, 1);
     assert_eq!(first.realm.display_name, "k7m2q9xh");
+    assert_eq!(
+        first.realm.application_template_id.as_deref(),
+        Some("notes")
+    );
     assert_eq!(first.selection, Some(selection()));
     assert_eq!(first.provider.id, PROVIDER);
     assert_eq!(
@@ -203,6 +208,10 @@ async fn signs_verifiable_profiles_for_the_provider_domain() {
         (2, "Notes")
     );
     assert_eq!(second.selection, Some(selection()));
+    assert_eq!(
+        second.realm.application_template_id,
+        first.realm.application_template_id
+    );
     assert_eq!(second.issuer.keys, first.issuer.keys);
 
     let realm = profiles
@@ -465,7 +474,11 @@ async fn accept(name: &str, document: &[u8], member: &Value) {
 /// The `issuer` member Loran expects in the Realm's Profile: its Issuer and
 /// the Realm's issuer key.
 async fn issuer_of(profiles: &RealmProfiles, name: &str) -> Value {
-    profiles.draft(name, 0, "", None, false).await.unwrap()["issuer"].clone()
+    profiles
+        .draft(name, 0, "", None, None, false)
+        .await
+        .unwrap()["issuer"]
+        .clone()
 }
 
 type Documents = HashMap<String, Vec<u8>>;
@@ -1245,6 +1258,7 @@ mod management {
         // The first Profile activates the Realm and returns the owner invite once.
         let mut profile = draft.clone();
         profile["realm"]["display_name"] = "Team notes".into();
+        profile["realm"]["application_template_id"] = "team-notes".into();
         let activated = send(publish(name, "n-4", profile.clone(), &acme))
             .await
             .unwrap();
@@ -1290,6 +1304,7 @@ mod management {
         assert_eq!(rotated["packages"]["ui"]["type"], "acme.com/notes-ui@2.0.0");
         assert_eq!(rotated["front_package"], "ui");
         assert_eq!(rotated["realm"]["display_name"], "Team notes");
+        assert_eq!(rotated["realm"]["application_template_id"], "team-notes");
         assert_eq!(rotated["issuer"]["keys"].as_array().unwrap().len(), 2);
         let now = chrono::Utc::now().timestamp();
         let later = now + issuer::realm_profile::PREPUBLISH_SECS + 1;

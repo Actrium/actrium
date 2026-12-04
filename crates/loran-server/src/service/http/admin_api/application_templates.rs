@@ -1,7 +1,7 @@
 //! Operator-managed templates use the Realm package-selection contract.
 
 use super::{AdminApiState, realm_writes_disabled_error};
-use actr_protocol::realm_profile::RealmPackageSelection;
+use actr_protocol::realm_profile::{RealmPackageSelection, check_application_template_id};
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 #[derive(Debug, Serialize)]
 pub(super) struct ApplicationTemplate {
-    id: String,
+    pub(super) id: String,
     name: String,
     pub(super) selection: RealmPackageSelection,
 }
@@ -32,19 +32,7 @@ struct ApplicationTemplateInput {
 
 impl ApplicationTemplate {
     fn validate(&mut self) -> Result<(), String> {
-        if self.id.len() > 64
-            || !self
-                .id
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_alphanumeric)
-            || !self
-                .id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-        {
-            return Err("Template ID must start with a letter or digit and use at most 64 letters, digits, dots, underscores, or hyphens.".into());
-        }
+        check_application_template_id(&self.id)?;
         if self.name.chars().any(char::is_control) {
             return Err("Template name cannot contain control characters.".into());
         }

@@ -117,6 +117,7 @@ A Realm Profile is a UTF-8 JSON object. Member names use snake_case.
 | `sequence` | Realm Profile sequence: a non-negative integer that increases with every Realm Profile published for this Realm. |
 | `realm.name` | The Realm name. It **MUST** equal the name being resolved. |
 | `realm.display_name` | Human-readable title. It is not an identifier. |
+| `realm.application_template_id` | Optional ID in the application catalog used to create this Realm. |
 | `realm.status` | `active` or `retired`. |
 | `primary_package` | A key in `packages` selecting the instance's default Service package. |
 | `front_package` | A key in `packages` selecting the Front for this instance. |
@@ -134,6 +135,8 @@ A Realm Profile is a UTF-8 JSON object. Member names use snake_case.
 | `policy` | `membership` is `invite-only` (default) or `open`. Optional positive integers `open_joins_per_minute` and `max_members` limit admissions. See [Realm Membership](realm-membership.md#41-redemption). |
 | `issued_at` | RFC 3339 time the Realm Profile was signed. It is informational; Realm Profiles do not expire. |
 | `signature` | Detached signature by a Realm signing key. |
+
+When present, `realm.application_template_id` **MUST** start with an ASCII letter or digit and contain at most 64 ASCII letters, digits, dots, underscores or hyphens. The ID is part of the signed Profile and Profile writers **SHOULD** retain it on later revisions. Hosts use the signed `packages` and selectors to resolve packages.
 
 Every endpoint **MUST** contain a nonempty host. Each `packages[ref].href` and `issuer.url` **MUST** use HTTPS.
 `provider.signaling[].url` **MUST** use WSS. Each
@@ -444,7 +447,7 @@ Discovery, Section 4.3):
 | `publish_profile` | Submit a signed Realm Profile in `profile`. The first submission activates the pending Realm and the response carries an owner invite (`owner_invite`) once; later submissions with a higher sequence are updates (including retirement). |
 | `reissue_owner_invite` | Issue a new owner invite (response `owner_invite`) and invalidate the Realm's earlier unused owner invites; used to recover when the owner has lost all its clients (Actr Realm Membership, Section 5). |
 | `get_admission` | A domain-signed request for one Realm returns its policy, active-member count, effective member cap and invite-free joins per minute. |
-| `draft_profile` | For Realms outside the AFP domain, return a draft at the accepted sequence plus one. The unsigned draft retains the accepted selection, `display_name` and `policy`, and uses the AFP's current `issuer` and `provider` (Section 6.1). Publication is a separate operation. |
+| `draft_profile` | For Realms outside the AFP domain, return a draft at the accepted sequence plus one. The unsigned draft retains the accepted selection, `display_name`, `application_template_id` if present, and `policy`, and uses the AFP's current `issuer` and `provider` (Section 6.1). Publication is a separate operation. |
 
 Realm management requests are used only for Realms outside the Actr Facility
 Provider's domain (Section 7.3). Each request is an Actr management envelope:

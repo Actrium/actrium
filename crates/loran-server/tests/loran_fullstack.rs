@@ -2443,6 +2443,7 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     let created = create({
         let mut body = create_body(name);
         body["display_name"] = json!("Notes");
+        body["application_template_id"] = json!("console-notes");
         body
     })
     .await
@@ -2459,6 +2460,10 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     let first = RealmProfile::verify(&body, name, &keys).expect("verifies");
     assert_eq!(first.sequence, 1);
     assert_eq!(first.realm.display_name, "Notes");
+    assert_eq!(
+        first.realm.application_template_id.as_deref(),
+        Some("console-notes")
+    );
     assert_eq!(first.provider.id, "localhost");
     assert!(first.issuer.url.starts_with("https://"));
     assert!(
@@ -2530,6 +2535,10 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     let last = RealmProfile::verify(&body, name, &keys).expect("verifies");
     first.check_successor(&last).expect("successor");
     assert_eq!(last.realm.status, RealmStatus::Retired);
+    assert_eq!(
+        last.realm.application_template_id,
+        first.realm.application_template_id
+    );
 
     harness.shutdown();
 }
@@ -6792,6 +6801,10 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     assert_eq!(
         profile["profile"]["packages"],
         template["selection"]["packages"]
+    );
+    assert_eq!(
+        profile["profile"]["realm"]["application_template_id"],
+        template_id
     );
     harness.shutdown();
 }
