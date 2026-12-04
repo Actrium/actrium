@@ -44,7 +44,7 @@ struct PublisherStorageIdentityTests {
     @Test func queuedGuestRequestObservesPublisherRevocationFromAnotherConnection() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let database = GuestStorageDatabase(profileDirectory: directory)
+        let database = GuestStorageDatabase(profileDirectory: directory, keychain: InMemoryGuestStorageKeychain())
         let accepted = try await database.acceptPublisherProfile(
             body: PublisherStorageFixture.profile(rotated: false), domain: "publisher.example"
         )

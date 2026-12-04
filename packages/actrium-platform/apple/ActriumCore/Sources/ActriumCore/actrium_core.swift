@@ -662,6 +662,16 @@ public convenience init(path: String) {
     }
 
 
+public static func newEncryptedSplit(path: String, publisher: GuestLocalStorage, key: Data)throws  -> GuestLocalStorage  {
+    return try  FfiConverterTypeGuestLocalStorage_lift(try rustCallWithError(FfiConverterTypeGuestLocalStorageError_lift) {
+    uniffi_actrium_core_fn_constructor_guestlocalstorage_new_encrypted_split(
+        FfiConverterString.lower(path),
+        FfiConverterTypeGuestLocalStorage_lower(publisher),
+        FfiConverterData.lower(key),$0
+    )
+})
+}
+
 public static func newSplit(path: String, publisher: GuestLocalStorage) -> GuestLocalStorage  {
     return try!  FfiConverterTypeGuestLocalStorage_lift(try! rustCall() {
     uniffi_actrium_core_fn_constructor_guestlocalstorage_new_split(
@@ -8262,6 +8272,10 @@ public enum GuestLocalStorageError: Swift.Error {
 
     case ExpiredBeforeStart(message: String)
 
+    case EncryptionUnavailable(message: String)
+
+    case DatabaseUnlockFailed(message: String)
+
 }
 
 
@@ -8318,6 +8332,14 @@ public struct FfiConverterTypeGuestLocalStorageError: FfiConverterRustBuffer {
             message: try FfiConverterString.read(from: &buf)
         )
 
+        case 11: return .EncryptionUnavailable(
+            message: try FfiConverterString.read(from: &buf)
+        )
+
+        case 12: return .DatabaseUnlockFailed(
+            message: try FfiConverterString.read(from: &buf)
+        )
+
 
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -8349,6 +8371,10 @@ public struct FfiConverterTypeGuestLocalStorageError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(9))
         case .ExpiredBeforeStart(_ /* message is ignored*/):
             writeInt(&buf, Int32(10))
+        case .EncryptionUnavailable(_ /* message is ignored*/):
+            writeInt(&buf, Int32(11))
+        case .DatabaseUnlockFailed(_ /* message is ignored*/):
+            writeInt(&buf, Int32(12))
 
 
         }
@@ -12791,6 +12817,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_actrium_core_checksum_constructor_guestlocalstorage_new() != 18051) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_actrium_core_checksum_constructor_guestlocalstorage_new_encrypted_split() != 31397) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_actrium_core_checksum_constructor_guestlocalstorage_new_split() != 32500) {
