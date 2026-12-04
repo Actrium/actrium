@@ -1,5 +1,10 @@
 use super::*;
 
+/// Whether the Host's running state is verified independently of the Hyper's own
+/// report. Reserved for a future Host evidence key; `false` keeps `CONTROLLED`
+/// (deep green) unreachable.
+const HOST_RUNTIME_VERIFIED: bool = false;
+
 pub(super) async fn init(pool: &SqlitePool) -> sqlx::Result<()> {
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS verifier_actr_state (
@@ -108,6 +113,8 @@ pub(super) async fn submit(
     let context = server
         .context(&mut tx, &caller, &evidence.policy_digest)
         .await?;
+    // Reject evidence that contradicts the signed package before registering it.
+    let package_verified = package::check(server, &context, &caller, &evidence)?;
     let now = now_ms();
     let mut write_pending = true;
     if let Some(current) = load(&mut tx, &caller.id).await? {
@@ -147,7 +154,12 @@ pub(super) async fn submit(
     }
     tx.commit().await?;
 
-    let (result, findings) = context.policy.evaluate(&evidence);
+    // No independent Host evidence exists yet, so a clean package check is
+    // only ever a PRECHECK_CONTROLLED (light green) conclusion.
+    let (result, findings) =
+        context
+            .policy
+            .evaluate(&evidence, package_verified, HOST_RUNTIME_VERIFIED);
     let issued = now_ms();
     let claims = AssuranceClaims {
         layout_version: LAYOUT_VERSION,

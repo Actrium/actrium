@@ -128,7 +128,7 @@ test('a late round from another source cannot color the current nodes', async ()
   await press('Realm Tabs');
   await press('Second app');
   await act(async () => resolveOld());
-  expect(texts()).not.toContain('Permission precheck passed');
+  expect(texts()).not.toContain('Package precheck passed (Host unverified)');
   expect(texts()).toContain('Permission precheck failed');
 });
 
@@ -141,7 +141,7 @@ test('expiry retracts color and closes open node details', async () => {
   await act(async () => {
     jest.advanceTimersByTime(1_000);
   });
-  expect(texts()).not.toContain('Permission precheck passed');
+  expect(texts()).not.toContain('Package precheck passed (Host unverified)');
   expect(texts()).not.toContain('Actr assurance');
   expect(texts()).toContain('The signed conclusion has expired');
 });
@@ -171,7 +171,39 @@ test('a reconnection invalidates colors and details on the next poll', async () 
     jest.advanceTimersByTime(10_000);
   });
   expect(queryCount).toBe(2);
-  expect(texts()).not.toContain('Permission precheck passed');
+  expect(texts()).not.toContain('Package precheck passed (Host unverified)');
   expect(texts()).not.toContain('Actr assurance');
   expect(texts()).toContain('The Service connection changed. Refresh the graph.');
+});
+
+test('distinguishes verified green from package precheck green and explains unverified findings', async () => {
+  await show(async scope => {
+    const validUntilMs = Date.now() + 5_000;
+    return {
+      source: scope,
+      reviewId: 'review-' + scope.discoveryId,
+      application: { status: 'PRECHECK_GREEN', validUntilMs },
+      rows: [
+        {
+          actrId: 'front-' + scope.sourceTabId,
+          status: 'PRECHECK_GREEN',
+          validUntilMs,
+          stateDigestHex: 'front-digest',
+          findings: [{ code: 'UNVERIFIED_HOST_EVIDENCE', result: 'PRECHECK_CONTROLLED' }],
+        },
+        {
+          actrId: 'service-' + scope.sourceTabId,
+          status: 'VERIFIED_GREEN',
+          validUntilMs,
+          stateDigestHex: 'service-digest',
+          findings: [],
+        },
+      ],
+    };
+  });
+  await press('First app');
+  expect(texts()).toContain('Package precheck passed (Host unverified)');
+  expect(texts()).toContain('Verified controlled');
+  await press('Details');
+  expect(texts()).toContain('Package declarations passed precheck; Host runtime was not independently verified');
 });

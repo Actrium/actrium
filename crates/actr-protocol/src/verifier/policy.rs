@@ -1,5 +1,6 @@
 use super::{
     AssuranceResult, Finding, SubmitActrStateEvidenceRequest, decode_digest, hash_json, nonempty,
+    weaker_result,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -251,12 +252,34 @@ impl LoadedPolicy {
         })
     }
 
+    /// The Host capability catalog matching a reported Host build, if deployed.
+    pub fn catalog(
+        &self,
+        profile: &str,
+        build_digest: &[u8],
+        catalog_digest: &[u8],
+    ) -> Option<&HostCapabilityCatalog> {
+        let (build, catalog) = (hex::encode(build_digest), hex::encode(catalog_digest));
+        self.hosts
+            .iter()
+            .find(|(_, policy)| host_key(policy) == (profile, build.as_str(), catalog.as_str()))
+            .map(|(manifest, _)| &manifest.catalog)
+    }
+
     /// Evaluate claims from a single validated snapshot.
+    ///
+    /// `package_verified` means the reported artifact is a signed package the
+    /// Verifier holds and the evidence agrees with it. `host_verified` means the
+    /// running Host was independently verified. Without both, a clean result is
+    /// never `CONTROLLED`: an unverified package is at most `UNKNOWN`, and an
+    /// unverified Host is at most `PRECHECK_CONTROLLED`.
     pub fn evaluate(
         &self,
         evidence: &SubmitActrStateEvidenceRequest,
+        package_verified: bool,
+        host_verified: bool,
     ) -> (AssuranceResult, Vec<Finding>) {
-        use AssuranceResult::{Controlled, Uncontrolled, Unknown};
+        use AssuranceResult::{Controlled, PrecheckControlled, Uncontrolled, Unknown};
         let unknown = |code| (Unknown, vec![finding(code, Unknown, None)]);
         let (Some(workload), Some(capabilities), Some(host)) =
             (&evidence.workload, &evidence.capabilities, &evidence.host)
@@ -291,12 +314,24 @@ impl LoadedPolicy {
                 }
                 None => ("UNCLASSIFIED_CAPABILITY", Unknown),
             };
-            result = result.max(outcome);
+            result = weaker_result(result, outcome);
             findings.push(finding(code, outcome, Some(name.clone())));
         }
         if workload.profile == KEEL_PROFILE && !capabilities.components.is_empty() {
             result = Uncontrolled;
             findings.push(finding("UI_OUTPUT", Uncontrolled, None));
+        }
+        if !package_verified {
+            result = weaker_result(result, Unknown);
+            findings.push(finding("UNVERIFIED_PACKAGE_ARTIFACT", Unknown, None));
+        }
+        if result == Controlled && !host_verified {
+            result = PrecheckControlled;
+            findings.push(finding(
+                "UNVERIFIED_HOST_EVIDENCE",
+                PrecheckControlled,
+                None,
+            ));
         }
         (result, findings)
     }
@@ -308,6 +343,21 @@ fn finding(code: &str, result: AssuranceResult, capability_id: Option<String>) -
         result: result as i32,
         capability_id,
     }
+}
+
+/// Components declared by a Keel Guest's signed capability list, sorted and
+/// deduplicated. Hyper and the Verifier share this parser so both read the same
+/// signed bytes the same way.
+pub fn parse_keel_components(raw: &[u8]) -> Option<Vec<String>> {
+    #[derive(Deserialize)]
+    struct Components {
+        components: Vec<String>,
+    }
+    let value = crate::signed_json::parse(raw).ok()?;
+    let mut components = serde_json::from_value::<Components>(value).ok()?.components;
+    components.sort();
+    components.dedup();
+    Some(components)
 }
 
 /// Project the published catalog into the signed facts. Required declarations win

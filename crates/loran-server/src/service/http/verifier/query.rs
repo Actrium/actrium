@@ -259,7 +259,7 @@ pub(super) async fn application(
                 actr_assurance_signature: assurance.signature,
             });
             not_after_ms = not_after_ms.min(claims.not_after_ms);
-            result = result.max(claims.result);
+            result = weaker_result_value(result, claims.result).map_err(|_| Error::Invalid)?;
         }
         let issued_at_ms = now_ms();
         if issued_at_ms >= not_after_ms {

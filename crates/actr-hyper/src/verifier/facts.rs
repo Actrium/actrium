@@ -217,13 +217,7 @@ pub(crate) fn keel_components(
     manifest: &actr_pack::ActrPackageManifest,
     archive: &[u8],
 ) -> Option<Vec<String>> {
-    #[derive(serde::Deserialize)]
-    struct Components {
-        components: Vec<String>,
-    }
     let path = manifest.workload.keel.as_ref()?.capabilities.as_deref()?;
     let raw = manifest.read_declared_file(archive, path, 64 * 1024).ok()?;
-    let value = actr_protocol::signed_json::parse(&raw).ok()?;
-    let parsed: Components = serde_json::from_value(value).ok()?;
-    Some(parsed.components)
+    parse_keel_components(&raw)
 }

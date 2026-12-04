@@ -296,6 +296,34 @@ pub fn evidence_digest(evidence: &SubmitActrStateEvidenceRequest) -> Result<[u8;
     )
 }
 
+/// Strength of a result: lower is stronger. The wire values are not ordered by
+/// strength, so never compare them directly.
+///
+/// `CONTROLLED` (deep green) < `PRECHECK_CONTROLLED` (light green) <
+/// `UNKNOWN` < `UNCONTROLLED`.
+fn result_weakness(result: AssuranceResult) -> u8 {
+    match result {
+        AssuranceResult::Controlled => 0,
+        AssuranceResult::PrecheckControlled => 1,
+        AssuranceResult::Unknown | AssuranceResult::Unspecified => 2,
+        AssuranceResult::Uncontrolled => 3,
+    }
+}
+
+/// The weaker of two results. An unspecified result counts as `UNKNOWN`.
+pub fn weaker_result(a: AssuranceResult, b: AssuranceResult) -> AssuranceResult {
+    if result_weakness(b) > result_weakness(a) {
+        b
+    } else {
+        a
+    }
+}
+
+/// [`weaker_result`] over wire values. Rejects values outside the enumeration.
+pub fn weaker_result_value(a: i32, b: i32) -> Result<i32, String> {
+    Ok(weaker_result(assurance_result(a)?, assurance_result(b)?) as i32)
+}
+
 fn assurance_result(value: i32) -> Result<AssuranceResult, String> {
     AssuranceResult::try_from(value)
         .ok()
@@ -447,7 +475,7 @@ pub fn verify_application_assurance<'a>(
     )?;
     let front_claims = verify_actr_assurance(&binding.config, front, front_id, now)?;
     let service_claims = verify_actr_assurance(&binding.config, service, service_id, now)?;
-    if claims.result != front_claims.result.max(service_claims.result)
+    if claims.result != weaker_result_value(front_claims.result, service_claims.result)?
         || claims.not_after_ms != front_claims.not_after_ms.min(service_claims.not_after_ms)
         || claims.issued_at_ms < front_claims.issued_at_ms.max(service_claims.issued_at_ms)
     {

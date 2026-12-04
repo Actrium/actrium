@@ -157,7 +157,7 @@ fn verifies_both_signatures_and_binds_the_application_to_current_members() {
         }
     };
     let binding = VerifierBinding {
-        config,
+        config: config.clone(),
         profile_sequence: 3,
     };
     let verify = |app: &ApplicationAssurance, front: &ActrAssurance, now| {
@@ -184,7 +184,241 @@ fn verifies_both_signatures_and_binds_the_application_to_current_members() {
     let mut wrong_result = claim.clone();
     wrong_result.result = AssuranceResult::Controlled as i32;
     assert!(!verify(&sign(wrong_result), &front, 10_101));
-    let mut wrong_expiry = claim;
+    let mut wrong_expiry = claim.clone();
     wrong_expiry.not_after_ms = 10_201;
     assert!(!verify(&sign(wrong_expiry), &front, 10_101));
+
+    // Weakest-result aggregation across deep green (CONTROLLED), light green
+    // (PRECHECK_CONTROLLED), UNKNOWN and UNCONTROLLED. Note that
+    // PRECHECK_CONTROLLED has wire value 4 > UNCONTROLLED (3), so wire-value
+    // `.max()` would produce the wrong answer.
+    let precheck_front = node(ids[0], AssuranceResult::PrecheckControlled as i32, 10_200);
+    let controlled_service = node(ids[1], AssuranceResult::Controlled as i32, 10_300);
+    let make_app =
+        |front_node: &ActrAssurance, service_node: &ActrAssurance, result: AssuranceResult| {
+            let claims = ApplicationAssuranceClaims {
+                realm: "realm@example.com".into(),
+                profile_sequence: 3,
+                front_actr_id: ids[0].into(),
+                service_actr_id: ids[1].into(),
+                policy_digest: binding.config.policy_bytes().unwrap().to_vec().into(),
+                members: [front_node, service_node]
+                    .into_iter()
+                    .map(|node| {
+                        let state = node.claims.as_ref().unwrap().subject.as_ref().unwrap();
+                        ApplicationAssuranceMember {
+                            actr_id: state.actr_id.clone(),
+                            actr_state_digest: state.actr_state_digest.clone(),
+                            actr_assurance_signature: node.signature.clone(),
+                        }
+                    })
+                    .collect(),
+                result: result as i32,
+                issued_at_ms: 10_100,
+                not_after_ms: 10_200,
+            };
+            sign(claims)
+        };
+    // CONTROLLED + PRECHECK_CONTROLLED => PRECHECK_CONTROLLED (never CONTROLLED)
+    assert!(
+        verify_application_assurance(
+            &binding,
+            &make_app(
+                &precheck_front,
+                &controlled_service,
+                AssuranceResult::PrecheckControlled
+            ),
+            ids[0],
+            ids[1],
+            &precheck_front,
+            &controlled_service,
+            10_101,
+        )
+        .is_ok()
+    );
+    assert!(
+        verify_application_assurance(
+            &binding,
+            &make_app(
+                &precheck_front,
+                &controlled_service,
+                AssuranceResult::Controlled
+            ),
+            ids[0],
+            ids[1],
+            &precheck_front,
+            &controlled_service,
+            10_101,
+        )
+        .is_err()
+    );
+    // PRECHECK_CONTROLLED + UNCONTROLLED => UNCONTROLLED (never PRECHECK_CONTROLLED)
+    assert!(
+        verify_application_assurance(
+            &binding,
+            &make_app(&precheck_front, &service, AssuranceResult::Uncontrolled),
+            ids[0],
+            ids[1],
+            &precheck_front,
+            &service,
+            10_101,
+        )
+        .is_ok()
+    );
+    assert!(
+        verify_application_assurance(
+            &binding,
+            &make_app(
+                &precheck_front,
+                &service,
+                AssuranceResult::PrecheckControlled
+            ),
+            ids[0],
+            ids[1],
+            &precheck_front,
+            &service,
+            10_101,
+        )
+        .is_err()
+    );
+    // PRECHECK_CONTROLLED + UNKNOWN => UNKNOWN
+    let unknown_service = node(ids[1], AssuranceResult::Unknown as i32, 10_300);
+    assert!(
+        verify_application_assurance(
+            &binding,
+            &make_app(&precheck_front, &unknown_service, AssuranceResult::Unknown),
+            ids[0],
+            ids[1],
+            &precheck_front,
+            &unknown_service,
+            10_101,
+        )
+        .is_ok()
+    );
+    assert!(
+        verify_application_assurance(
+            &binding,
+            &make_app(
+                &precheck_front,
+                &unknown_service,
+                AssuranceResult::PrecheckControlled
+            ),
+            ids[0],
+            ids[1],
+            &precheck_front,
+            &unknown_service,
+            10_101,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn weaker_result_orders_deep_green_light_green_unknown_and_red() {
+    use AssuranceResult::*;
+    let order = [Controlled, PrecheckControlled, Unknown, Uncontrolled];
+    for (i, a) in order.iter().enumerate() {
+        for (j, b) in order.iter().enumerate() {
+            let expected = order[i.max(j)];
+            assert_eq!(weaker_result(*a, *b), expected, "{a:?} vs {b:?}");
+            assert_eq!(
+                weaker_result_value(*a as i32, *b as i32).unwrap(),
+                expected as i32
+            );
+        }
+    }
+    assert!(weaker_result_value(Unspecified as i32, Controlled as i32).is_err());
+}
+
+#[test]
+fn policy_evaluate_separates_verified_controlled_precheck_controlled_and_unverified_package() {
+    let manifest = HostManifest {
+        workload_profile: WASM_PROFILE.into(),
+        artifacts: [(
+            "actr".into(),
+            HostArtifact::File {
+                sha256: "11".repeat(32),
+            },
+        )]
+        .into(),
+        catalog: HostCapabilityCatalog {
+            capabilities: [("actr.receive".into(), true), ("net.https".into(), true)].into(),
+            aliases: Default::default(),
+            components: vec![],
+        },
+    };
+    let policy = PrecheckPolicy {
+        assurance_ttl_ms: "30000".into(),
+        host_catalogs: vec![HostPolicy {
+            workload_profile: WASM_PROFILE.into(),
+            host_build_digest: hex::encode(manifest.build_digest()),
+            catalog_digest: hex::encode(manifest.catalog_digest()),
+            capability_classes: [
+                ("actr.receive".into(), CapabilityClass::NoEgress),
+                ("net.https".into(), CapabilityClass::PossibleEgress),
+            ]
+            .into(),
+        }],
+    };
+    let loaded = LoadedPolicy::new(&policy, vec![manifest.clone()]).unwrap();
+    let make_evidence = |capability: &str| SubmitActrStateEvidenceRequest {
+        layout_version: LAYOUT_VERSION,
+        workload: Some(WorkloadFacts {
+            profile: WASM_PROFILE.into(),
+            artifact_digest: vec![7; 32].into(),
+            ..Default::default()
+        }),
+        capabilities: Some(CapabilityFacts {
+            catalog_digest: Some(manifest.catalog_digest().to_vec().into()),
+            requested_capabilities: vec![RequestedCapability {
+                capability_id: capability.into(),
+                optional_request: false,
+            }],
+            components: vec![],
+        }),
+        host: Some(HostFacts {
+            host_build_digest: Some(manifest.build_digest().to_vec().into()),
+            isolation_profile: "wasm".into(),
+            debug_enabled: None,
+        }),
+        ..Default::default()
+    };
+
+    let clean = make_evidence("actr.receive");
+    // Verified package + verified Host => CONTROLLED (deep green)
+    let (result, findings) = loaded.evaluate(&clean, true, true);
+    assert_eq!(result, AssuranceResult::Controlled);
+    assert!(findings.is_empty());
+
+    // Verified package + unverified Host => PRECHECK_CONTROLLED (light green)
+    let (result, findings) = loaded.evaluate(&clean, true, false);
+    assert_eq!(result, AssuranceResult::PrecheckControlled);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].code, "UNVERIFIED_HOST_EVIDENCE");
+    assert_eq!(
+        findings[0].result,
+        AssuranceResult::PrecheckControlled as i32
+    );
+
+    // Unverified package + clean declarations => UNKNOWN (never green)
+    for host_verified in [false, true] {
+        let (result, findings) = loaded.evaluate(&clean, false, host_verified);
+        assert_eq!(result, AssuranceResult::Unknown);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.code == "UNVERIFIED_PACKAGE_ARTIFACT")
+        );
+    }
+
+    // Unverified package + red capability => UNCONTROLLED (red still wins)
+    let red = make_evidence("net.https");
+    let (result, findings) = loaded.evaluate(&red, false, false);
+    assert_eq!(result, AssuranceResult::Uncontrolled);
+    assert!(findings.iter().any(|f| f.code == "POSSIBLE_EGRESS"));
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.code == "UNVERIFIED_PACKAGE_ARTIFACT")
+    );
 }

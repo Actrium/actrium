@@ -7,55 +7,126 @@ use serial_test::serial;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const REALM: &str = "precheck@localhost";
+const RED_REALM: &str = "red-check@localhost";
 const OTHER_REALM: &str = "other-check@localhost";
 const FRONT: &str = "precheck-front";
 const SERVICE: &str = "precheck-service";
+const HTTPS_SERVICE: &str = "precheck-https-service";
+const UI_FRONT: &str = "precheck-ui-front";
 const PUBLISHER: &str = "example.test";
 
-fn signed_archive(front: bool, signer: &SigningKey) -> Vec<u8> {
-    let program = if front { FRONT } else { SERVICE };
+fn signed_front_archive(
+    program: &str,
+    service_program: &str,
+    capabilities: &[&str],
+    components: &[&str],
+    signer: &SigningKey,
+) -> Vec<u8> {
     let mut manifest = ActrPackageManifest::from_toml(include_str!(
         "../../../actr-pack/tests/fixtures/registration-v2.toml"
     ))
     .unwrap();
     manifest.actr.publisher = PUBLISHER.into();
     manifest.actr.name = program.into();
+    manifest.workload.profile = KEEL_PROFILE.into();
+    manifest.workload.entry = "workload/guest.js".into();
+    manifest.workload.keel = Some(actr_pack::actr_package::KeelGuestDescriptor {
+        runtime: "js".into(),
+        guest_api: KEEL_PROFILE.into(),
+        capabilities: Some("workload/capabilities.json".into()),
+        contract: None,
+    });
+    manifest.host.profile = "actr.host/1".into();
+    manifest.host.required_capabilities = capabilities.iter().map(|c| (*c).into()).collect();
+    manifest.files[0].path = manifest.workload.entry.clone();
+    manifest.files[0].media_type = "application/javascript".into();
+    let mut caps_file = manifest.files[0].clone();
+    caps_file.path = "workload/capabilities.json".into();
+    caps_file.role = "profile".into();
+    caps_file.media_type = "application/json".into();
+    manifest.files.push(caps_file);
+    let mut contract_file = manifest.files[0].clone();
+    contract_file.path = "contracts/ping.proto".into();
+    contract_file.role = "contract".into();
+    contract_file.media_type = "text/x-protobuf".into();
+    manifest.files.push(contract_file);
+    manifest.dependencies.insert(
+        "service".into(),
+        actr_pack::actr_package::ActrDependency {
+            actr: format!("{PUBLISHER}/{service_program}"),
+            version: "^1.0.0".into(),
+            contract: Some("contracts/ping.proto".into()),
+            required: true,
+        },
+    );
     let mut payloads = std::collections::BTreeMap::new();
-    if front {
-        manifest.workload.profile = KEEL_PROFILE.into();
-        manifest.workload.entry = "workload/guest.js".into();
-        manifest.workload.keel = Some(actr_pack::actr_package::KeelGuestDescriptor {
-            runtime: "js".into(),
-            guest_api: KEEL_PROFILE.into(),
-            capabilities: None,
-            contract: None,
-        });
-        manifest.host.profile = "actr.host/1".into();
-        manifest.files[0].path = manifest.workload.entry.clone();
-        manifest.files[0].media_type = "application/javascript".into();
-        let mut contract_file = manifest.files[0].clone();
-        contract_file.path = "contracts/ping.proto".into();
-        contract_file.role = "contract".into();
-        contract_file.media_type = "text/x-protobuf".into();
-        manifest.files.push(contract_file);
-        manifest.dependencies.insert(
-            "service".into(),
-            actr_pack::actr_package::ActrDependency {
-                actr: format!("{PUBLISHER}/{SERVICE}"),
-                version: "^1.0.0".into(),
-                contract: Some("contracts/ping.proto".into()),
-                required: true,
-            },
-        );
-        payloads.insert("contracts/ping.proto".into(), b"syntax = \"proto3\"; package check; message Ping { string text = 1; } service Echo { rpc Ping(Ping) returns (Ping); }".to_vec());
+    payloads.insert(
+        "contracts/ping.proto".into(),
+        b"syntax = \"proto3\"; package check; message Ping { string text = 1; } service Echo { rpc Ping(Ping) returns (Ping); }".to_vec(),
+    );
+    payloads.insert(
+        "workload/capabilities.json".into(),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "keelApi": "1.0",
+            "guestEntry": "workload/guest.js",
+            "imports": [],
+            "components": components,
+        }))
+        .unwrap(),
+    );
+    payloads.insert(
+        manifest.workload.entry.clone(),
+        b"module.exports = {};".to_vec(),
+    );
+    pack_actr_package(&ActrPackOptions {
+        manifest,
+        signing_key: signer.clone(),
+        payloads,
+    })
+    .unwrap()
+}
+
+fn signed_service_archive(program: &str, capabilities: &[&str], signer: &SigningKey) -> Vec<u8> {
+    let mut manifest = ActrPackageManifest::from_toml(include_str!(
+        "../../../actr-pack/tests/fixtures/registration-v2.toml"
+    ))
+    .unwrap();
+    manifest.actr.publisher = PUBLISHER.into();
+    manifest.actr.name = program.into();
+    manifest.host.required_capabilities = capabilities.iter().map(|c| (*c).into()).collect();
+    let mut payloads = std::collections::BTreeMap::new();
+    payloads.insert(
+        manifest.workload.entry.clone(),
+        include_bytes!("../../../actr-hyper/tests/fixtures/v1_synclift_guest.wasm").to_vec(),
+    );
+    if capabilities.contains(&"net.https") {
+        let actr_type = manifest.actr_type();
+        let mut privacy_file = manifest.files[0].clone();
+        privacy_file.path = "contracts/privacy.toml".into();
+        privacy_file.role = "contract".into();
+        privacy_file.media_type = "application/toml".into();
+        manifest.files.push(privacy_file);
         payloads.insert(
-            manifest.workload.entry.clone(),
-            b"module.exports = {};".to_vec(),
-        );
-    } else {
-        payloads.insert(
-            manifest.workload.entry.clone(),
-            include_bytes!("../../../actr-hyper/tests/fixtures/v1_synclift_guest.wasm").to_vec(),
+            "contracts/privacy.toml".into(),
+            format!(
+                r#"
+[privacy_contract]
+schema_version = 1
+release_id = {actr_type:?}
+[[privacy_contract.actr_role]]
+role = "service"
+actr_type = {actr_type:?}
+[[privacy_contract.terminal]]
+alias = "external-api"
+source = "service"
+url = "https://api.example.test/v1/echo"
+method = "POST"
+required = true
+data_classes = ["public"]
+"#
+            )
+            .into_bytes(),
         );
     }
     pack_actr_package(&ActrPackOptions {
@@ -193,7 +264,8 @@ impl Reporter {
         archive: &[u8],
         host: &HostManifest,
         rules: &PrecheckPolicy,
-        capability: &str,
+        capabilities: &[&str],
+        components: &[&str],
     ) -> SubmitActrStateEvidenceRequest {
         let claims = IdentityClaims::decode(self.identity.credential.claims.clone()).unwrap();
         let mut evidence = SubmitActrStateEvidenceRequest {
@@ -207,16 +279,20 @@ impl Reporter {
             layout_version: LAYOUT_VERSION,
             workload: Some(WorkloadFacts {
                 profile: host.workload_profile.clone(),
+                version: Some("1.0.0".into()),
                 artifact_digest: hash_bytes(archive).to_vec().into(),
-                ..Default::default()
+                host_api: Some("^1.0.0".into()),
             }),
             capabilities: Some(CapabilityFacts {
                 catalog_digest: Some(host.catalog_digest().to_vec().into()),
-                components: vec![],
-                requested_capabilities: vec![RequestedCapability {
-                    capability_id: capability.into(),
-                    optional_request: false,
-                }],
+                components: components.iter().map(|c| (*c).into()).collect(),
+                requested_capabilities: capabilities
+                    .iter()
+                    .map(|capability| RequestedCapability {
+                        capability_id: (*capability).into(),
+                        optional_request: false,
+                    })
+                    .collect(),
             }),
             host: Some(HostFacts {
                 host_build_digest: Some(host.build_digest().to_vec().into()),
@@ -351,8 +427,12 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             })
             .collect(),
     };
-    let front_archive = signed_archive(true, &key);
-    let service_archive = signed_archive(false, &key);
+    let front_archive = signed_front_archive(FRONT, SERVICE, &["service.call"], &[], &key);
+    let service_archive = signed_service_archive(SERVICE, &["actr.receive"], &key);
+    let https_service_archive =
+        signed_service_archive(HTTPS_SERVICE, &["actr.receive", "net.https"], &key);
+    let ui_front_archive =
+        signed_front_archive(UI_FRONT, HTTPS_SERVICE, &["service.call"], &["Text"], &key);
     let signer_link = SignerLink::new().await;
     let harness = LoranHarness::start_configured(DEFAULT_TOKEN_TTL, None, false, true, false, None, |dir, config, _| {
         fs::write(dir.join("rules.json"), serde_json::to_vec(&rules).unwrap()).unwrap();
@@ -363,13 +443,20 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         signer_link.target.store(signer_port, Ordering::Release);
         let mut file = fs::OpenOptions::new().append(true).open(config).unwrap();
         writeln!(file, "\n[services.issuer.dependencies.signer]\nendpoint = \"http://{}\"\ntimeout_seconds = 1\nenable_tls = false", signer_link.address).unwrap();
-        for (program, archive) in [(FRONT, &front_archive), (SERVICE, &service_archive)] {
+        for (program, archive) in [
+            (FRONT, &front_archive),
+            (SERVICE, &service_archive),
+            (HTTPS_SERVICE, &https_service_archive),
+            (UI_FRONT, &ui_front_archive),
+        ] {
             let path = dir.join(format!("{program}.actr"));
             fs::write(&path, archive).unwrap();
             writeln!(file, "\n[[services.packages.artifacts]]\npath = {:?}\npublisher_public_key = {:?}",
                 path, base64::engine::general_purpose::STANDARD.encode(key.verifying_key().as_bytes())).unwrap();
         }
-        writeln!(file, "\n[services.verifier.realms.\"{REALM}\"]\nrules_file = \"rules.json\"\nhost_manifest_files = [\"keel.json\", \"wasm.json\"]").unwrap();
+        for realm in [REALM, RED_REALM] {
+            writeln!(file, "\n[services.verifier.realms.\"{realm}\"]\nrules_file = \"rules.json\"\nhost_manifest_files = [\"keel.json\", \"wasm.json\"]").unwrap();
+        }
     }).await;
     let base = harness.base_url();
     let client = test_http_client();
@@ -461,9 +548,18 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         profile_sequence: profile.sequence,
     };
 
-    let front_evidence = front.evidence(1, &front_archive, &keel, &rules, "service.call");
-    let mut service_evidence = service.evidence(1, &service_archive, &wasm, &rules, "actr.receive");
+    let front_evidence = front.evidence(1, &front_archive, &keel, &rules, &["service.call"], &[]);
+    let mut service_evidence =
+        service.evidence(1, &service_archive, &wasm, &rules, &["actr.receive"], &[]);
     let front_ok = front.submit(&front_evidence).await;
+    assert_eq!(
+        front_ok.claims.as_ref().unwrap().result,
+        AssuranceResult::PrecheckControlled as i32
+    );
+    assert_eq!(
+        front_ok.claims.as_ref().unwrap().findings[0].code,
+        "UNVERIFIED_HOST_EVIDENCE"
+    );
     let mut request = GetApplicationAssuranceRequest {
         policy_digest: rules.digest().to_vec().into(),
         service_actr_id: Some(service.id()),
@@ -508,7 +604,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         now_ms(),
     )
     .unwrap();
-    assert_eq!(claims.result, AssuranceResult::Controlled as i32);
+    assert_eq!(claims.result, AssuranceResult::PrecheckControlled as i32);
     assert_eq!(
         claims.not_after_ms,
         front_ok
@@ -552,43 +648,221 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     )
     .await;
 
-    service_evidence
+    // Tampered evidence contradicting the verified signed package must be rejected
+    // with 400 EVIDENCE_INVALID even at a higher revision.
+    let mut tampered = service_evidence.clone();
+    tampered.state.as_mut().unwrap().revision = 2;
+    tampered
         .capabilities
         .as_mut()
         .unwrap()
         .requested_capabilities[0]
         .capability_id = "net.https".into();
-    refresh_digest(&mut service_evidence);
+    refresh_digest(&mut tampered);
     rejected(
         service
-            .post(
-                STATE_PATH,
-                service.wrap(STATE_PATH, service_evidence.clone()),
-            )
+            .post(STATE_PATH, service.wrap(STATE_PATH, tampered))
             .await,
         StatusCode::BAD_REQUEST,
         "EVIDENCE_INVALID",
     )
     .await;
-    service_evidence.state.as_mut().unwrap().revision += 1;
-    refresh_digest(&mut service_evidence);
-    let red = service.submit(&service_evidence).await;
-    let result = batch(&front, &request).await;
-    let Some(Application(app)) = result.application_outcome else {
-        panic!("{result:?}")
+    // Omitting a declared capability from a verified package is also rejected.
+    let mut omitted = service_evidence.clone();
+    omitted.state.as_mut().unwrap().revision = 2;
+    omitted
+        .capabilities
+        .as_mut()
+        .unwrap()
+        .requested_capabilities
+        .clear();
+    refresh_digest(&mut omitted);
+    rejected(
+        service
+            .post(STATE_PATH, service.wrap(STATE_PATH, omitted))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "EVIDENCE_INVALID",
+    )
+    .await;
+    // Cross-package substitution (Service claiming Front's hosted artifact) is rejected.
+    let mut substituted = service_evidence.clone();
+    substituted.state.as_mut().unwrap().revision = 2;
+    substituted.workload.as_mut().unwrap().profile = KEEL_PROFILE.into();
+    substituted.workload.as_mut().unwrap().artifact_digest =
+        hash_bytes(&front_archive).to_vec().into();
+    substituted.capabilities.as_mut().unwrap().catalog_digest =
+        Some(keel.catalog_digest().to_vec().into());
+    substituted
+        .capabilities
+        .as_mut()
+        .unwrap()
+        .requested_capabilities[0]
+        .capability_id = "service.call".into();
+    substituted.host.as_mut().unwrap().host_build_digest =
+        Some(keel.build_digest().to_vec().into());
+    refresh_digest(&mut substituted);
+    rejected(
+        service
+            .post(STATE_PATH, service.wrap(STATE_PATH, substituted))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "EVIDENCE_INVALID",
+    )
+    .await;
+    // Fabricating Keel components on a verified Front package is rejected.
+    let mut fake_ui = front_evidence.clone();
+    fake_ui.state.as_mut().unwrap().revision = 2;
+    fake_ui.capabilities.as_mut().unwrap().components = vec!["Text".into()];
+    refresh_digest(&mut fake_ui);
+    rejected(
+        front
+            .post(STATE_PATH, front.wrap(STATE_PATH, fake_ui))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "EVIDENCE_INVALID",
+    )
+    .await;
+
+    // A hosted Realm whose verified packages declare net.https / UI_OUTPUT gets
+    // signed UNCONTROLLED conclusions, and omitting net.https or Text is rejected.
+    let red_created = create_provider_realm_with(&client, &base, token, json!({
+        "realm": RED_REALM, "front_package": "front", "primary_package": "service", "packages": {
+            "front": selected(UI_FRONT, &ui_front_archive),
+            "service": selected(HTTPS_SERVICE, &https_service_archive),
+        }
+    })).await;
+    let red_label = "red-verifier-owner";
+    let (status, _) = join(
+        &base,
+        RED_REALM,
+        red_created["owner_invite"].as_str().unwrap(),
+        red_label,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let red_front =
+        Reporter::register(&harness, RED_REALM, &ui_front_archive, &key, red_label).await;
+    let red_service =
+        Reporter::register(&harness, RED_REALM, &https_service_archive, &key, red_label).await;
+    let red_raw = client
+        .get(format!("{base}/actr/realms/localhost/red-check"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let red_profile = RealmProfile::verify(&red_raw, RED_REALM, &keys).unwrap();
+    let red_binding = VerifierBinding {
+        config: red_profile.verifier.unwrap(),
+        profile_sequence: red_profile.sequence,
     };
-    let claims = verify_application_assurance(
-        &binding,
-        &app,
-        &front.id(),
-        &service.id(),
-        &front_ok,
-        &red,
+    // Compromised Hyper trying to hide net.https on https_service_archive => 400 EVIDENCE_INVALID
+    let lying_service = red_service.evidence(
+        1,
+        &https_service_archive,
+        &wasm,
+        &rules,
+        &["actr.receive"],
+        &[],
+    );
+    rejected(
+        red_service
+            .post(STATE_PATH, red_service.wrap(STATE_PATH, lying_service))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "EVIDENCE_INVALID",
+    )
+    .await;
+    // Compromised Hyper trying to hide Text component on ui_front_archive => 400 EVIDENCE_INVALID
+    let lying_front =
+        red_front.evidence(1, &ui_front_archive, &keel, &rules, &["service.call"], &[]);
+    rejected(
+        red_front
+            .post(STATE_PATH, red_front.wrap(STATE_PATH, lying_front))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "EVIDENCE_INVALID",
+    )
+    .await;
+    let red_front_ok = red_front
+        .submit(&red_front.evidence(
+            1,
+            &ui_front_archive,
+            &keel,
+            &rules,
+            &["service.call"],
+            &["Text"],
+        ))
+        .await;
+    let red_service_ok = red_service
+        .submit(&red_service.evidence(
+            1,
+            &https_service_archive,
+            &wasm,
+            &rules,
+            &["actr.receive", "net.https"],
+            &[],
+        ))
+        .await;
+    assert_eq!(
+        red_front_ok.claims.as_ref().unwrap().findings[0].code,
+        "UI_OUTPUT"
+    );
+    assert_eq!(
+        red_service_ok.claims.as_ref().unwrap().findings[0].code,
+        "POSSIBLE_EGRESS"
+    );
+    let red_batch = batch(
+        &red_front,
+        &GetApplicationAssuranceRequest {
+            policy_digest: rules.digest().to_vec().into(),
+            service_actr_id: Some(red_service.id()),
+            profile_sequence: red_profile.sequence,
+            ..Default::default()
+        },
+    )
+    .await;
+    let Some(Application(red_app)) = red_batch.application_outcome else {
+        panic!("{red_batch:?}")
+    };
+    let red_app_claims = verify_application_assurance(
+        &red_binding,
+        &red_app,
+        &red_front.id(),
+        &red_service.id(),
+        &red_front_ok,
+        &red_service_ok,
         now_ms(),
     )
     .unwrap();
-    assert_eq!(claims.result, AssuranceResult::Uncontrolled as i32);
-    assert_eq!(red.claims.unwrap().findings[0].code, "POSSIBLE_EGRESS");
+    assert_eq!(red_app_claims.result, AssuranceResult::Uncontrolled as i32);
+
+    // Same revision with a different digest is rejected with 400 EVIDENCE_INVALID.
+    let mut same_rev_diff = service_evidence.clone();
+    same_rev_diff.host.as_mut().unwrap().debug_enabled = Some(false);
+    refresh_digest(&mut same_rev_diff);
+    rejected(
+        service
+            .post(STATE_PATH, service.wrap(STATE_PATH, same_rev_diff))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "EVIDENCE_INVALID",
+    )
+    .await;
+
+    // Higher revision with updated Host fact succeeds, and older revision is rejected.
+    service_evidence.state.as_mut().unwrap().revision = 2;
+    service_evidence.host.as_mut().unwrap().debug_enabled = Some(false);
+    refresh_digest(&mut service_evidence);
+    let rev2 = service.submit(&service_evidence).await;
+    assert_eq!(
+        rev2.claims.as_ref().unwrap().result,
+        AssuranceResult::PrecheckControlled as i32
+    );
     rejected(
         service
             .post(STATE_PATH, service.wrap(STATE_PATH, original.clone()))
@@ -599,7 +873,8 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     .await;
 
     let mut pending = service_evidence.clone();
-    pending.state.as_mut().unwrap().revision += 1;
+    pending.state.as_mut().unwrap().revision = 3;
+    pending.host.as_mut().unwrap().debug_enabled = Some(true);
     refresh_digest(&mut pending);
     signer_link.set_online(false);
     rejected(
@@ -646,7 +921,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     assert_eq!(detail.layout_version, Some(LAYOUT_VERSION));
     assert_eq!(
         detail.capabilities.unwrap().requested_capabilities[0].capability_id,
-        "net.https"
+        "actr.receive"
     );
     let nonexistent = format!("9.{OTHER_REALM}");
     let foreign = GetApplicationAssuranceRequest {
@@ -787,10 +1062,21 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     )
     .await;
 
+    // Unhosted / unverified artifact digest cannot earn PRECHECK_CONTROLLED
+    // (clean caps => UNKNOWN + UNVERIFIED_PACKAGE_ARTIFACT; red still wins).
     let mut report = front_evidence;
+    report.workload.as_mut().unwrap().artifact_digest = vec![0xee; 32].into();
     for (revision, capability, components, profile, expected, reason) in [
         (
             2,
+            "service.call",
+            vec![],
+            KEEL_PROFILE,
+            AssuranceResult::Unknown,
+            "UNVERIFIED_PACKAGE_ARTIFACT",
+        ),
+        (
+            3,
             "service.tell",
             vec![],
             KEEL_PROFILE,
@@ -798,7 +1084,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             "UNIMPLEMENTED_HOST_CAPABILITY",
         ),
         (
-            3,
+            4,
             "service.call",
             vec!["Text".into()],
             KEEL_PROFILE,
@@ -806,7 +1092,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             "UI_OUTPUT",
         ),
         (
-            4,
+            5,
             "unknown.method",
             vec![],
             KEEL_PROFILE,
@@ -814,7 +1100,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             "UNCLASSIFIED_CAPABILITY",
         ),
         (
-            5,
+            6,
             "service.call",
             vec![],
             LINKED_PROFILE,
@@ -830,7 +1116,11 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         refresh_digest(&mut report);
         let claims = front.submit(&report).await.claims.unwrap();
         assert_eq!(claims.result, expected as i32);
-        assert_eq!(claims.findings[0].code, reason);
+        assert!(
+            claims.findings.iter().any(|finding| finding.code == reason),
+            "expected {reason} in {:?}",
+            claims.findings
+        );
     }
     harness.shutdown();
 }

@@ -145,7 +145,8 @@ function DependencyGraph(graph: GraphContent & GraphAssurance) {
 }
 
 const assuranceAppearance = {
-  PRECHECK_GREEN: { label: 'Permission precheck passed', color: '#b8ebc6', backgroundColor: '#263e35' },
+  VERIFIED_GREEN: { label: 'Verified controlled', color: '#e6fff0', backgroundColor: '#145c38' },
+  PRECHECK_GREEN: { label: 'Package precheck passed (Host unverified)', color: '#b8ebc6', backgroundColor: '#263e35' },
   PRECHECK_YELLOW: { label: 'Native workload', color: '#f2d98e', backgroundColor: '#493f28' },
   PRECHECK_RED: { label: 'Permission precheck failed', color: '#ffc3be', backgroundColor: '#503035' },
   UNVERIFIED: { label: 'Pending verification', color: '#c5cddb', backgroundColor: '#343b47' },

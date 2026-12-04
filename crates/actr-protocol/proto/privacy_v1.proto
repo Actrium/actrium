@@ -11,9 +11,13 @@ message VerifierHttpsRequest {
 
 enum AssuranceResult {
   ASSURANCE_RESULT_UNSPECIFIED = 0;
+  // The signed package and the running Host were both verified (deep green).
   CONTROLLED = 1;
   UNKNOWN = 2;
   UNCONTROLLED = 3;
+  // The signed `.actr` package declares no egress, but the Host's running state
+  // was not independently verified (light green). Weaker than CONTROLLED.
+  PRECHECK_CONTROLLED = 4;
 }
 
 message ActrStateRef {

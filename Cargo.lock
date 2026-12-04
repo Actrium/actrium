@@ -3664,6 +3664,7 @@ name = "loran-packages"
 version = "0.10.7"
 dependencies = [
  "actr-pack",
+ "actr-protocol",
  "axum",
  "base64 0.22.1",
  "ed25519-dalek",

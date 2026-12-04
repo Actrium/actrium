@@ -23,6 +23,7 @@ use platform::{
 use sqlx::{SqliteConnection, SqlitePool};
 use std::{path::Path, sync::Arc, time::Duration};
 
+mod package;
 mod query;
 mod state;
 

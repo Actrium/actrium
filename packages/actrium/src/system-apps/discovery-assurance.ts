@@ -8,8 +8,12 @@ export type AssuranceScope = {
   discoveryId: string;
 };
 
-export type AssuranceStatus = 'PRECHECK_GREEN' | 'PRECHECK_YELLOW' | 'PRECHECK_RED' | 'UNVERIFIED';
-export type Finding = { code: string; result: 'CONTROLLED' | 'UNKNOWN' | 'UNCONTROLLED'; capabilityId?: string };
+export type AssuranceStatus = 'VERIFIED_GREEN' | 'PRECHECK_GREEN' | 'PRECHECK_YELLOW' | 'PRECHECK_RED' | 'UNVERIFIED';
+export type Finding = {
+  code: string;
+  result: 'CONTROLLED' | 'PRECHECK_CONTROLLED' | 'UNKNOWN' | 'UNCONTROLLED';
+  capabilityId?: string;
+};
 export type Health = { status: AssuranceStatus; unavailableCode?: string; validUntilMs?: number | null };
 export type NodeHealth = Health & { actrId: string; stateDigestHex?: string | null; findings: Finding[] };
 export type AssuranceReview = {
@@ -46,6 +50,8 @@ export const assuranceReasons: Record<string, string> = {
   POSSIBLE_EGRESS: 'Capability may send data outside the Actr system',
   UI_OUTPUT: 'Keel declares interface output',
   UNCLASSIFIED_CAPABILITY: 'Capability has no classification',
+  UNVERIFIED_PACKAGE_ARTIFACT: 'Signed package artifact is not available to the Verifier',
+  UNVERIFIED_HOST_EVIDENCE: 'Package declarations passed precheck; Host runtime was not independently verified',
   EVIDENCE_UNAVAILABLE: 'This Actr has not reported evidence',
   EVIDENCE_INVALID: 'Actr evidence could not be verified',
   ASSURANCE_PENDING: 'Waiting for a signed conclusion',

@@ -3,6 +3,7 @@ use super::*;
 #[derive(Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 enum ViewStatus {
+    VerifiedGreen,
     PrecheckGreen,
     PrecheckYellow,
     PrecheckRed,
@@ -11,7 +12,8 @@ enum ViewStatus {
 
 fn status(result: i32, native: bool) -> ViewStatus {
     match AssuranceResult::try_from(result) {
-        Ok(AssuranceResult::Controlled) => ViewStatus::PrecheckGreen,
+        Ok(AssuranceResult::Controlled) => ViewStatus::VerifiedGreen,
+        Ok(AssuranceResult::PrecheckControlled) => ViewStatus::PrecheckGreen,
         Ok(AssuranceResult::Uncontrolled) => ViewStatus::PrecheckRed,
         Ok(AssuranceResult::Unknown) if native => ViewStatus::PrecheckYellow,
         _ => ViewStatus::Unverified,
@@ -246,7 +248,9 @@ impl ActrRef {
                             rows.get(*id).is_some_and(|row| {
                                 matches!(
                                     row.health.status,
-                                    ViewStatus::PrecheckGreen | ViewStatus::PrecheckYellow
+                                    ViewStatus::VerifiedGreen
+                                        | ViewStatus::PrecheckGreen
+                                        | ViewStatus::PrecheckYellow
                                 )
                             })
                         }) {
