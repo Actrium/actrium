@@ -46,7 +46,7 @@ pub struct JoinArgs {
     /// Key file to write the new Realm client key to
     #[arg(long, short = 'o', value_name = "FILE")]
     pub output: PathBuf,
-    /// Issuer URL, for a Realm without a App Profile. Otherwise the
+    /// Issuer URL, for a Realm without an App Profile. Otherwise the
     /// Issuer and Actr Facility Provider come from the App Profile, verified with
     /// the `realm_signing_keys` of `https://<domain>/.well-known/actr`.
     #[arg(long, value_name = "URL")]
@@ -168,7 +168,7 @@ fn new_nonce() -> String {
 }
 
 /// `host[:port]` of `url`, lowercase: the Actr Facility Provider ID a Realm without
-/// a App Profile is addressed by.
+/// an App Profile is addressed by.
 fn url_authority(url: &str) -> Result<String> {
     let parsed = url::Url::parse(url).with_context(|| format!("Invalid Issuer URL: {url}"))?;
     let host = parsed
@@ -291,7 +291,7 @@ where
     F: Fn(String) -> Fut,
     Fut: Future<Output = Result<Vec<u8>>>,
 {
-    const HINT: &str = "a Realm without a App Profile is joined with --issuer";
+    const HINT: &str = "a Realm without an App Profile is joined with --issuer";
     let uri = parse_realm_name(realm)?;
     let url = uri
         .discovery_url()
@@ -1191,7 +1191,7 @@ mod tests {
         })
     }
 
-    /// A App Profile of `REALM` naming `issuer` and `provider`, signed by
+    /// An App Profile of `REALM` naming `issuer` and `provider`, signed by
     /// `key` as `rs-1`.
     fn profile(key: &SigningKey, sequence: u64, issuer: &str, provider: &str) -> Value {
         let mut profile = serde_json::json!({

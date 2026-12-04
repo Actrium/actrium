@@ -278,7 +278,7 @@ fn from_membership(error: membership::MembershipError) -> ErrorResponse {
 }
 
 /// The Actr Facility Provider ID a request for `realm` may name: this Actr Facility
-/// Provider's, or for a Realm without a App Profile (served by a Loran
+/// Provider's, or for a Realm without an App Profile (served by a Loran
 /// that is no Actr Facility Provider) the authority of the Issuer URL, the request's
 /// `Host`.
 pub(crate) async fn expected_provider_id(

@@ -308,12 +308,12 @@ try {
     assert.equal(afterCutover.sequence, localProfile.sequence + 1);
     assert.deepEqual(selectionOf(afterCutover), target);
     await modal.getByRole("status").filter({ hasText: "Published Profile " + afterCutover.sequence + "." }).waitFor();
-    await modal.getByText(app + " · Profile " + afterCutover.sequence, { exact: true }).waitFor();
+    await modal.getByText("App ID " + app + " · Profile " + afterCutover.sequence, { exact: true }).waitFor();
     await modal.getByRole("alert").filter({ hasText: "Package details may be out of date." }).waitFor();
     assert(failedRefreshes > 0);
     assert(await button("Update packages").isDisabled());
     assert(await button("Rollback").isDisabled());
-    await page.getByText("Provider localhost · Sequence " + afterCutover.sequence, { exact: true }).waitFor();
+    await page.getByText("Sequence · " + afterCutover.sequence, { exact: true }).waitFor();
     pass("A successful release and its sequence survive a failed package refresh, and stale edits are blocked");
   } finally {
     await page.unroute(url(activeRelease), failRefresh);

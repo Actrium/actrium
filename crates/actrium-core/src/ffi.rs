@@ -1133,7 +1133,7 @@ fn encode_key_pins(outcome: KeyPinOutcome) -> Result<String, CoreError> {
     serde_json::to_string(&pins).map_err(|e| CoreError::AuthorityDescriptorInvalid(e.to_string()))
 }
 
-/// Validate a App Profile response for `realm_name` and extract the
+/// Validate an App Profile response for `realm_name` and extract the
 /// package selection.
 pub fn accept_app_profile(
     body: String,

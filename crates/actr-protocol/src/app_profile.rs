@@ -1,6 +1,6 @@
 //! App Profile (`actr/protocols/realm-profile.md`).
 //!
-//! A App Profile is a signed public document naming the packages a Realm
+//! An App Profile is a signed public document naming the packages a Realm
 //! runs and the Issuer and Actr Facility Provider that serve it. It is signed by a
 //! Realm signing key listed in the domain's `realm_signing_keys` member.
 
@@ -28,7 +28,7 @@ pub const APP_PROFILE_PROTOCOL: &str = "actr-realm-profile/1";
 /// Most keys `issuer.keys` lists.
 pub const MAX_ISSUER_KEYS: usize = 3;
 
-/// The credential `key_id` a App Profile issuer key id names: its decimal
+/// The credential `key_id` an App Profile issuer key id names: its decimal
 /// form without leading zeros.
 pub fn parse_issuer_key_id(id: &str) -> Option<u32> {
     if id.is_empty()
@@ -416,7 +416,7 @@ impl AppProfileError {
     }
 }
 
-/// Parses a Realm name that can have a App Profile. Local Realms have none.
+/// Parses a Realm name that can have an App Profile. Local Realms have none.
 fn parse_realm_name(name: &str) -> Result<ActrUri, String> {
     let uri = crate::uri::parse_realm_name(name).map_err(|error| error.to_string())?;
     if uri.is_local() {
@@ -451,7 +451,7 @@ pub fn app_profile_urls(
 }
 
 impl AppProfile {
-    /// Parses and verifies a App Profile document for `realm_name`
+    /// Parses and verifies an App Profile document for `realm_name`
     /// (sections 4 and 5, checks 1 and 2).
     ///
     /// `keys` is the domain's accepted `realm_signing_keys` member; its own

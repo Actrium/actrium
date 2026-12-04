@@ -56,7 +56,7 @@ pub enum AppCommand {
     CheckSelection(CheckArgs),
     /// Sign an application creation request for an external domain.
     CreateRequest(CreateRequestArgs),
-    /// Sign a App Profile (the draft from `create_realm`, or the current
+    /// Sign an App Profile (the draft from `create_realm`, or the current
     /// one to update) into a `publish_profile` request.
     SignProfile(SignProfileArgs),
     /// Sign an application retirement request.

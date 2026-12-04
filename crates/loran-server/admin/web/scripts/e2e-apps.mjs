@@ -224,10 +224,11 @@ try {
   });
   await step("Create suspended App with a signed three-package profile, then resume", async () => {
     await button("Create app").click();
-    await page.getByPlaceholder("realm-id@example.com").fill(realm);
+    const appId = page.getByLabel("App ID", { exact: true });
+    await appId.fill(realm);
     await page
       .locator("form")
-      .filter({ has: page.getByPlaceholder("realm-id@example.com") })
+      .filter({ has: appId })
       .locator("input[type=text]")
       .nth(1)
       .fill(appName);
@@ -477,7 +478,9 @@ try {
       assert(failedReads > 0);
       assert(await page.getByRole("heading", { name: "Application", exact: true }).isVisible());
       assert(await page.getByRole("heading", { name: "App Profile", exact: true }).isVisible());
-      assert(await page.getByText(/^Provider .+ · Sequence \d+$/).isVisible());
+      assert(await page.getByText(/^Sequence · \d+$/).isVisible());
+      await page.getByText("Network details", { exact: true }).click();
+      assert(await page.getByText("AFP · " + provider, { exact: true }).isVisible());
       assert(await page.getByText("Invitation required", { exact: true }).isVisible());
       assert(await viewerRow.isVisible());
       assert.equal(await ownerSection.getByLabel("Owner device invite").count(), 0);

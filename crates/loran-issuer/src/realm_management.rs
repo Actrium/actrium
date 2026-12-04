@@ -301,7 +301,7 @@ pub(crate) fn publisher_from_descriptor(
         .ok_or_else(|| format!("{domain} publishes no publisher member"))
 }
 
-/// The domain of a normalized Realm name that has a App Profile.
+/// The domain of a normalized Realm name that has an App Profile.
 fn realm_domain(name: &str) -> Result<String, ManagementError> {
     let uri = actr_protocol::uri::parse_realm_name(name)
         .map_err(|error| ManagementError::Invalid(format!("realm: {error}")))?;

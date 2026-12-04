@@ -1037,12 +1037,12 @@ impl AdminApiService {
         platform::recording::info!("Create managed realm request received: realm={}", req.realm);
 
         // As Actr Facility Provider, Loran creates Realms only under its Provider
-        // domain, with a App Profile package that this request lacks.
+        // domain, with an App Profile package that this request lacks.
         if self.app_profiles.is_some() && Realm::get(&req.realm).await.ok().flatten().is_none() {
             return Ok(CreateRealmResponse {
                 success: false,
                 error_message: Some(
-                    "a new Realm needs a App Profile: create Realms under the Provider \
+                    "a new Realm needs an App Profile: create Realms under the Provider \
                      domain through the admin API; other domains use Realm management requests"
                         .to_string(),
                 ),
@@ -1220,7 +1220,7 @@ impl AdminApiService {
 
     /// Issue a new owner invite for an active Realm (owner recovery),
     /// revoking its unused owner invites. Only for Realms under the Provider
-    /// domain and Realms without a App Profile; the Realm signing key
+    /// domain and Realms without an App Profile; the Realm signing key
     /// holder recovers the others (`FailedPrecondition`).
     pub async fn issue_owner_invite_direct(&self, realm: &str) -> GrpcResult<IssuedInvite> {
         let has_profile = AppProfileRecord::get(realm)

@@ -556,7 +556,7 @@ Actr Registry 的持久元数据在 Signaling 自己的缓存库 `signaling_cach
   管理 token 及其 admin 路由与认证已删除。Actr Host 以 `deployment.realm_client_key`（`actr app join`
   写出的 key 文件，含 `realm`、`provider_id`、`issuer`、`key_id` 与密钥，权限 0600；Unix 上组或其他用户
   可访问的 key 文件被拒绝加载，提示 `chmod 600`，Android、iOS 除外）为每个
-  `/register`、`/reissue`、`/renew` 请求新签证明；`actr realm` 提供 `join`、`invite`、`members`、
+  `/register`、`/reissue`、`/renew` 请求新签证明；`actr app` 提供 `join`、`invite`、`members`、
   `revoke-invite`、`revoke-client`、`remove-member`、`set-role`、`transfer-owner`、`leave`（请求有连接与总
   超时、不跟随重定向）。`join` 不给 `--issuer` 时取 `https://<domain>/.well-known/actr` 的
   `realm_signing_keys`，从 `realms` 位置取 Realm Profile 并验证（公开文档只走 HTTPS、上限 64 KiB），用其 `issuer.url` 与 `provider.id`；邀请内嵌的

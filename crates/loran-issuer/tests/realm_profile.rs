@@ -399,7 +399,7 @@ impl Domain {
         .unwrap()
     }
 
-    /// A App Profile naming `issuer` (see [`issuer_of`]).
+    /// An App Profile naming `issuer` (see [`issuer_of`]).
     fn profile(
         &self,
         name: &str,

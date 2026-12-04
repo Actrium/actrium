@@ -9020,7 +9020,7 @@ public object FfiConverterSequenceTypeRuntimeTabInfo: FfiConverterRustBuffer<Lis
     }
 }
         /**
-         * Validate a App Profile response for `realm_name` and extract the
+         * Validate an App Profile response for `realm_name` and extract the
          * package target.
          *
          * `body` is the raw JSON text as received; `signing_keys_json` is the

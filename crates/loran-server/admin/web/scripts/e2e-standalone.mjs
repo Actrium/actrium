@@ -56,7 +56,7 @@ try {
   console.log("PASS missing verifier disables only package verification");
 
   await button(app).click();
-  await page.getByText("This app has no signed Realm Profile.", { exact: true }).waitFor();
+  await page.getByText("This app has no signed App Profile.", { exact: true }).waitFor();
   await button("Recover Owner").click();
   await button("Recover Owner", page.getByRole("dialog", { name: "Recover Owner" })).click();
   await page.locator(".fixed code").filter({ hasText: /^ri_/ }).waitFor();

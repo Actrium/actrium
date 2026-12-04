@@ -144,7 +144,7 @@ try {
       const appAddresses = summary.locator("..");
       await summary.click();
       await appAddresses.getByLabel("App", {exact:true}).selectOption(realm);
-      await appAddresses.getByText("Realm Profile · revision " + profile.sequence, {exact:true}).waitFor();
+      await appAddresses.getByText("App Profile · revision " + profile.sequence, {exact:true}).waitFor();
       const urls = name === "Issuer" ? [profile.issuer.url] : name === "Signaling" ? profile.provider.signaling.map(s => s.url) :
         iceUrls(profile.provider.ice.flatMap(s => s.urls), name.toLowerCase());
       assert.deepEqual(await appAddresses.locator("code").allTextContents(), urls);

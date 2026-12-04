@@ -5878,7 +5878,7 @@ async fn admin_api_manages_many_realms_by_name() {
         members["members"][0]["clients"][0]["key_id"],
         joined["key_id"]
     );
-    // A Realm with a App Profile its domain's key holder signs is not the
+    // A Realm with an App Profile its domain's key holder signs is not the
     // operator's to recover.
     // (TEST_REALM has none, so the operator issues its owner invites.)
     let test_realm_invite = client
@@ -5888,7 +5888,7 @@ async fn admin_api_manages_many_realms_by_name() {
         .bearer_auth(token)
         .send()
         .await
-        .expect("owner invite without a App Profile");
+        .expect("owner invite without an App Profile");
     assert_eq!(test_realm_invite.status(), reqwest::StatusCode::OK);
 
     let register = |name: &'static str| {

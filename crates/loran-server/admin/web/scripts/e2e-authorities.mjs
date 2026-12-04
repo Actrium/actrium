@@ -37,7 +37,7 @@ async function request(path, body, status, method = body ? "POST" : "GET") {
 }
 function cli(...args) {
   return JSON.parse(
-    execFileSync(process.env.LORAN_ADMIN_ACTR_BIN, ["realm", ...args], { encoding: "utf8", cwd: temp }),
+    execFileSync(process.env.LORAN_ADMIN_ACTR_BIN, args, { encoding: "utf8", cwd: temp }),
   );
 }
 async function step(name, fn) {
@@ -59,9 +59,9 @@ try {
       if (relay.config.public_url) await page.getByText(relay.config.public_url, { exact: true }).waitFor();
     }
     const id = "readonly-" + randomUUID().slice(0, 8) + "@localhost",
-      route = "realms/" + encodeURIComponent(id);
+      route = "apps/" + encodeURIComponent(id);
     for (const [path, body, method] of [
-      ["realms", { realm: id, ...selection }],
+      ["apps", { realm: id, ...selection }],
       [route, { enabled: false }, "PUT"],
       [route + "/owner-invite", {}],
       [route + "/retire", {}],
@@ -73,19 +73,19 @@ try {
       ["apps/check-selection", selection],
     ])
       await request(path, body, 403, method);
-    assert(!(await request("realms", null, 200)).realms.find((app) => app.realm === id));
+    assert(!(await request("apps", null, 200)).realms.find((app) => app.realm === id));
   });
   await login(process.env.LORAN_ADMIN_DOMAIN_FIXTURE_URL);
   const domain = "tenant.realm-e2e.test",
     realm = "signed-" + randomUUID().slice(0, 8) + "@" + domain;
-  const route = "realms/" + encodeURIComponent(realm),
+  const route = "apps/" + encodeURIComponent(realm),
     docs = process.env.LORAN_ADMIN_DOMAIN_DOCUMENTS;
   const key = join(temp, "holder.json"),
     packages = join(temp, "selection.json"),
     draft = join(temp, "draft.json"),
     profile = join(temp, "profile.json");
   await writeFile(packages, JSON.stringify(selection));
-  const keys = cli("keygen", "--key-id", "admin-e2e-holder", "--output", key);
+  const keys = cli("realm", "keygen", "--key-id", "admin-e2e-holder", "--output", key);
   const descriptor = {
     version: 1,
     authority: "actr://" + domain,
@@ -103,10 +103,11 @@ try {
   }
   await publish();
   const signed = cli(
+    "app",
     "create-request",
     "--key",
     key,
-    "--realm",
+    "--app",
     realm,
     "--provider",
     "localhost",
@@ -131,7 +132,7 @@ try {
     },
   );
   await step("Holder-signed profile activates the external app, recovers its Owner and retires it", async () => {
-    const activation = cli("sign-profile", "--key", key, "--selection", packages, draft);
+    const activation = cli("app", "sign-profile", "--key", key, "--selection", packages, draft);
     const publishUrl = "https://" + domain + "/realms/" + realm.split("@")[0];
     published[publishUrl] = activation.profile;
     await publish();
@@ -141,10 +142,10 @@ try {
     const view = await request(route + "/profile", null, 200);
     assert.equal(view.profile.realm.name, realm);
     await writeFile(profile, JSON.stringify(view.profile));
-    const recover = cli("reissue-request", "--key", key, "--realm", realm, "--provider", "localhost");
+    const recover = cli("app", "reissue-request", "--key", key, "--app", realm, "--provider", "localhost");
     const recovery = await request(route + "/signed-management", recover, 200);
     assert(recovery.owner_invite.startsWith("ri_"));
-    const retire = cli("retire", "--key", key, profile);
+    const retire = cli("app", "retire-request", "--key", key, profile);
     published[publishUrl] = retire.profile;
     await publish();
     assert.equal((await request(route + "/signed-management", retire, 200)).status, "retired");

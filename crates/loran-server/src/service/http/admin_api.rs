@@ -474,7 +474,7 @@ async fn confirm_publisher_identity(
 }
 
 /// A new owner invite for an active Realm under the Provider domain or
-/// without a App Profile (owner recovery); earlier unused owner invites
+/// without an App Profile (owner recovery); earlier unused owner invites
 /// stop working.
 async fn issue_app_owner_invite(
     State(state): State<Arc<AdminApiState>>,

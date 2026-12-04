@@ -315,10 +315,11 @@ nonce-auth request message；`Sign` 的认证 payload 同时绑定 protocol、`k
 - `POST /admin/api/auth/login`
 - 其余 `/admin/api/**` 需要 `Authorization: Bearer <JWT>`（管理员登录所得），其他 token 为 `401`。
 
-实例运营者可创建多个 Realm，数量受 `[realm] max_realms` 限制（不计已退役的）。
-Realm 以 Realm 名寻址，`@` 编码为 `%40`：
+应用管理的主路径为 `/admin/api/apps`，既有的 `/admin/api/realms` 应用管理路径仍兼容。
+App ID 使用完整 Realm 名，路径中的 `@` 编码为 `%40`。
+实例运营者可创建多个应用，底层 Realm 数量受 `[realm] max_realms` 限制（不计已退役的）。
 
-- `GET /admin/api/realms`、`POST /admin/api/realms`：列出；创建（body
+- `GET /admin/api/apps`、`POST /admin/api/apps`：列出、创建应用（body
   带 `realm`、可选的 `enabled`、`expires_at` 和 `display_name`，以及与 `create_realm` 相同的三个选包字段。
   响应一次性返回 `owner_invite` 与 `owner_invite_expires_at`，运营者经带外渠道交给 owner）。Loran
   是 Actr Facility Provider（启用 authority 与带 Signer 的 Issuer）时只创建其 Actr Facility Provider 域名下的
@@ -326,22 +327,22 @@ Realm 以 Realm 名寻址，`@` 编码为 `%40`：
   `active`，签发失败则丢弃该 `pending` 行；其他域名的
   Realm 由持有方以 Realm 管理请求创建。Loran 不是 Actr Facility Provider 时创建没有 Realm Profile 的
   `active` Realm，不接受包选择与 `display_name`；
-- `POST /admin/api/realms/{realm}/owner-invite`：为 `active` Realm 签发新的 owner 邀请（owner
+- `POST /admin/api/apps/{app_id}/owner-invite`：为 `active` 应用签发新的 owner 邀请（owner
   恢复），响应 `{"success", "realm", "owner_invite", "expires_at"}`，此前未用的 owner 邀请失效。只用于
   Actr Facility Provider 域名下的 Realm 与没有 Realm Profile 的 Realm，其他 Realm 由持有方
   `reissue_owner_invite`（`409`）；Realm 不是 `active` 时 `400`；
-- `GET /admin/api/realms/{realm}/members`：只读的成员、客户端（key id、公钥、名称、登记 / 最近使用 /
+- `GET /admin/api/apps/{app_id}/members`：只读的成员、客户端（key id、公钥、名称、登记 / 最近使用 /
   撤销时间）与未用邀请，供支持与滥用排查；运营者处置滥用用停用或退役，不直接改成员；
-- `GET /admin/api/realms/{realm}/profile`：已接受的 Realm Profile（原样 JSON），没有则 `404`；
-- `GET /admin/api/realms/{realm}/packages` 读取当前包表、Profile 序号和可回滚的上一份包表。`PUT` 提交完整
+- `GET /admin/api/apps/{app_id}/profile`：已接受的 App Profile（原样签名 JSON），没有则 `404`；
+- `GET /admin/api/apps/{app_id}/packages` 读取当前包表、Profile 序号和可回滚的上一份包表。`PUT` 提交完整
   `selection`，以及 `operation.expected_sequence`、`operation.operation_id`。后台和当前签名 Profile 比较，
   相同配置返回 `changed: false`，变更包表时校验归档、依赖及 RPC 契约。回滚通过 `operation.rollback: true`
   提交上一份包表，走同样的校验。此入口用于 Loran 签名的 Realm。部署时将 `LORAN_PACKAGE_VERIFIER` 指向
   支持 `app check-selection --trust-dir` 的 `actr` 可执行文件。Owner 和 Admin 的包发布共用该校验器，
   Publisher 信任记录保存在 `sqlite_path/realm-package-trust`。部署时可用
   `actr app check-selection --probe-realm` 检查 Service 是否就绪。
-- `GET`/`PUT /admin/api/realms/{realm}`：读取；`PUT` 只收 `enabled` 与 `expires_at`，
-  `enabled = false` 即停用、`true` 即恢复，Realm 名不可修改；
+- `GET`/`PUT /admin/api/apps/{app_id}`：读取应用，`PUT` 只收 `enabled` 与 `expires_at`，
+  `enabled = false` 即暂停应用访问、`true` 即恢复，App ID 固定；
 - `POST /admin/api/realms/{realm}/issuer-key/rotate`：开始轮换该 `active` Realm 的 issuer key
   （Realm Profile §6.1），响应 `{"success", "realm", "key_id"}`。新 key 先在 Signer 中生成并
   列入 Realm Profile（Actr Facility Provider 域名下的 Realm 由 Loran 立即签新 Realm Profile；其他域名
@@ -350,7 +351,7 @@ Realm 以 Realm 名寻址，`@` 编码为 `%40`：
   在 Signer 中退役。并发轮换只有一个能列出新 key，另一个（以及与 Realm 退役竞态的轮换）把刚在
   Signer 中生成的 key 当即退役（此时 Signer 不可用则只记日志，key 留在 Signer 中但不被列出、不签发）。Realm 不是 `active`、已有待切换的 key 或仍列着 3 把 key 时返回 `400`，
   Loran 不是 Actr Facility Provider 时返回 `503`。Actr Facility Provider 域名下的 Realm 每 90 天自动轮换；
-- `POST /admin/api/realms/{realm}/retire`：退役。单一事务中删除该 Realm 的连接 ACL、待连接
+- `POST /admin/api/apps/{app_id}/retire`：退役应用。单一事务中删除该 Realm 的连接 ACL、待连接
   注册、邀请、renewal token 与 `/renew`、`/reissue` 的 attempt 记录，保留已签发身份登记、撤销表、
   成员与 Realm 客户端 key；`realm` 行以 `retired` 状态永久保留，
   作为 Actr Facility Provider tombstone，Realm 名不复用。没有硬删除。Actr Facility Provider 域名下的 Realm 由

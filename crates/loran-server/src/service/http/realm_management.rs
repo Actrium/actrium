@@ -70,7 +70,7 @@ pub fn router(profiles: Arc<AppProfiles>, config: RealmConfig) -> Router {
     });
     Router::new()
         .route("/actr/realm-management", post(post_request))
-        // Room for a App Profile of up to 64 KiB and the envelope.
+        // Room for an App Profile of up to 64 KiB and the envelope.
         .layer(DefaultBodyLimit::max(128 * 1024))
         .layer(issuer::ratelimit::ip_rate_limiter())
         .with_state(state)
