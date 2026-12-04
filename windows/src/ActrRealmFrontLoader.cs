@@ -35,7 +35,7 @@ internal sealed class ActrRealmFrontLoader(string root, string? packageRoot = nu
     {
         try
         {
-            var publisherDomain = Core.ParseActrActorType(realm.Profile.packageType).publisher;
+            var publisherDomain = Core.ParseActrType(realm.Profile.packageType).publisher;
             var publisherUrl = new Uri($"https://{publisherDomain}/.well-known/actr");
             var descriptor = await discovery.FetchAsync(publisherUrl, cancellation).ConfigureAwait(false);
             return trust.UseLock(() =>
