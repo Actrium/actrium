@@ -113,7 +113,7 @@ function PublishedPackagePicker({ items, label, onPick }: {
   onPick: (item: PublishedPackage) => void;
 }) {
   const [query, setQuery] = useState("");
-  const matching = items.filter((item) => item.actor_type.toLowerCase().includes(query.trim().toLowerCase()));
+  const matching = items.filter((item) => item.actr_type.toLowerCase().includes(query.trim().toLowerCase()));
   const input = "w-full rounded-lg border border-gray-300 px-3 py-2 text-sm";
 
   if (items.length === 0) return null;
@@ -127,7 +127,7 @@ function PublishedPackagePicker({ items, label, onPick }: {
           if (item) onPick(item);
         }}>
         <option value="" disabled>{matching.length ? "Select published package" : "No matching packages"}</option>
-        {matching.map((item) => <option key={item.sha256} value={item.sha256}>{item.actor_type}</option>)}
+        {matching.map((item) => <option key={item.sha256} value={item.sha256}>{item.actr_type}</option>)}
       </select>
     </div>
   );
@@ -188,7 +188,7 @@ export function PackageSelectionFields({ selection, setSelection, required, disa
   const frontPackages = published.filter((item) => item.runtime === "keel.guest/1");
 
   function pickPackage(ref: string, item: PublishedPackage) {
-    const { href, sha256, actor_type: type } = item;
+    const { href, sha256, actr_type: type } = item;
     setSelection((current) => ({
       ...current,
       packages: { ...current.packages, [ref]: { ...current.packages[ref], href, sha256, type } },
