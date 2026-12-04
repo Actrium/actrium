@@ -283,9 +283,9 @@ PY
     front_href="https://packages.realm-e2e.test/${front_hash}.actr"
     jq -n --arg href "$package_href" --arg sha "$package_hash" --arg type "$package_type" \
         --arg fh "$front_href" --arg fs "$front_hash" --arg ft "$PUBLISHER/EchoFront@1.0.0" \
-        '{primary_package:"service",front_package:"front",packages:{service:{href:$href,sha256:$sha,type:$type},front:{href:$fh,sha256:$fs,type:$ft}}}' >"$selection"
+        '{application_template_id:"echo",primary_package:"service",front_package:"front",packages:{service:{href:$href,sha256:$sha,type:$type},front:{href:$fh,sha256:$fs,type:$ft}}}' >"$selection"
     if [ "$REALM_MODE" = provider ]; then
-        jq --arg realm "$REALM" '. + {realm:$realm,application_template_id:"echo"}' "$selection" >"$RUN_DIR/create-body.json"
+        jq --arg realm "$REALM" '. + {realm:$realm}' "$selection" >"$RUN_DIR/create-body.json"
         realm_curl --fail-with-body -sS -X POST "$base/admin/api/realms" \
             -H "Authorization: Bearer ${ADMIN_TOKEN}" -H 'Content-Type: application/json' \
             --data-binary "@$RUN_DIR/create-body.json" >"$create"
@@ -318,7 +318,7 @@ PY
             "$base/actr/realm-management" -H 'Content-Type: application/json' \
             --data-binary "@$RUN_DIR/create-request.json")"
         [ "$status" = 400 ] || fail "Replayed creation was accepted: $status"
-        run_actr realm sign-profile --key "$RUN_DIR/domain-key.json" --selection "$selection" --application-template-id echo "$create" \
+        run_actr realm sign-profile --key "$RUN_DIR/domain-key.json" --selection "$selection" "$create" \
             >"$RUN_DIR/publish-request.json"
         jq '.profile' "$RUN_DIR/publish-request.json" >"$profile"
         publish_realm_document "https://$REALM_DOMAIN/realms/${REALM%@*}" "$profile"

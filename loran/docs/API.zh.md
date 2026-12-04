@@ -81,7 +81,8 @@ descriptor，按 key pin 接受 `realm_signing_keys`（Actr Authority Discovery 
   `pending`，在 Signer 中生成该 Realm 的首把 issuer key `issuer:<realm>`，响应
   `{"realm", "status": "pending", "pending_expires_at", "profile"}`，`profile` 是 `sequence = 1`、
   指明本 Actr Facility Provider 的 Issuer、issuer key 与端点的未签名草稿。持有方签名前填写
-  `realm.application_template_id`。以
+  `realm.application_template_id`。首次签名时，`actr realm sign-profile --selection` 从选包 JSON 的顶层读取
+  `application_template_id`。以
   `(realm, requester)` 幂等（`requester` 缺省为空）：同一请求方重试 `pending` Realm 再次返回
   `profile`，对 `active` Realm 只返回 `{"realm", "status": "active"}`；其他请求方或已退役 Realm
   返回 `409`。
