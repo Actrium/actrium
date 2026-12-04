@@ -79,6 +79,7 @@ fn ice_servers(config: &LoranConfig) -> Vec<IceServer> {
 /// authority is enabled and the Issuer has a Signer.
 pub async fn build_realm_profiles(
     config: &LoranConfig,
+    config_path: Option<&std::path::Path>,
 ) -> anyhow::Result<Option<Arc<RealmProfiles>>> {
     if !config.authority.enabled || !config.is_issuer_enabled() {
         return Ok(None);
@@ -96,6 +97,20 @@ pub async fn build_realm_profiles(
         .provider_id()
         .map_err(|error| anyhow::anyhow!(error))?;
     let (origin, signaling_href) = advertised(config)?;
+    let verifier = config
+        .services
+        .verifier
+        .as_ref()
+        .filter(|verifier| !verifier.realms.is_empty())
+        .map(|verifier| {
+            let directory = config_path
+                .and_then(std::path::Path::parent)
+                .unwrap_or_else(|| std::path::Path::new("."));
+            Arc::new(verifier.load(
+                directory,
+                format!("{origin}{}", actr_protocol::verifier::VERIFIER_PATH),
+            ))
+        });
 
     let mut signaling = Vec::new();
     if config.is_signaling_enabled() {
@@ -120,22 +135,25 @@ pub async fn build_realm_profiles(
     let signer = create_signer_client(&signer_config, &config.loran_shared_key)
         .await
         .map_err(|error| anyhow::anyhow!("Signer client: {error}"))?;
-    Ok(Some(Arc::new(RealmProfiles::new(
-        ProviderEndpoints {
-            provider_id,
-            issuer_url: format!("{origin}/issuer"),
-            signaling,
-            ice,
-            realms_base: format!("{origin}/actr/realms/"),
-        },
-        signer,
-        config
-            .services
-            .issuer
-            .as_ref()
-            .map_or(3600, |issuer| issuer.server.token_ttl_secs),
-        config.sqlite_path.clone(),
-    ))))
+    Ok(Some(Arc::new(
+        RealmProfiles::new(
+            ProviderEndpoints {
+                provider_id,
+                issuer_url: format!("{origin}/issuer"),
+                signaling,
+                ice,
+                realms_base: format!("{origin}/actr/realms/"),
+            },
+            signer,
+            config
+                .services
+                .issuer
+                .as_ref()
+                .map_or(3600, |issuer| issuer.server.token_ttl_secs),
+            config.sqlite_path.clone(),
+        )
+        .with_verifier(verifier),
+    )))
 }
 
 async fn authority_composition(
@@ -317,8 +335,12 @@ pub async fn build_authority_router(
     config: &LoranConfig,
     profiles: Option<Arc<RealmProfiles>>,
 ) -> anyhow::Result<Router> {
-    let (state, packages) = authority_composition(config, profiles).await?;
+    let (state, packages) = authority_composition(config, profiles.clone()).await?;
     let mut router = super::admin_api::packages::distribution_router(config);
+    if let Some(profiles) = profiles {
+        router = router
+            .merge(super::verifier::router(profiles, packages.clone(), &config.sqlite_path).await?);
+    }
     if let Some(packages) = packages {
         platform::recording::info!("Adding Actr package hosting routes");
         for href in packages.artifact_hrefs() {
@@ -581,7 +603,7 @@ mod tests {
         let mut config = provider_config(&artifact);
         config.authority.links = vec!["/i/".to_string()];
 
-        let profiles = build_realm_profiles(&config).await.unwrap();
+        let profiles = build_realm_profiles(&config, None).await.unwrap();
         assert!(profiles.is_some());
         let (state, _) = authority_composition(&config, profiles.clone())
             .await
@@ -614,7 +636,7 @@ mod tests {
         assert!(state.descriptor.service("realm-management").is_none());
         assert!(state.profiles.is_none());
         assert!(
-            build_realm_profiles(&test_config(&artifact))
+            build_realm_profiles(&test_config(&artifact), None)
                 .await
                 .unwrap()
                 .is_none()
@@ -720,7 +742,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .endpoint = "http://127.0.0.1:1".to_string();
-        let profiles = build_realm_profiles(&config).await.unwrap();
+        let profiles = build_realm_profiles(&config, None).await.unwrap();
         let app = build_authority_router(&config, profiles).await.unwrap();
 
         let response = app

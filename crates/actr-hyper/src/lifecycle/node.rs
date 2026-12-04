@@ -5448,6 +5448,7 @@ impl Inner {
             task_handles: Mutex::new(task_handles),
             rtc_manager: rtc_manager.clone(),
             actr_signer,
+            verifier: std::sync::OnceLock::new(),
             peer_runtime,
         });
 

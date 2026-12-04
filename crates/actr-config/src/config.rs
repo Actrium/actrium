@@ -60,6 +60,9 @@ pub struct RuntimeConfig {
     /// Issuer HTTP endpoint
     pub issuer_endpoint: String,
 
+    /// Trusted Host projection of the Realm Verifier and Profile sequence.
+    pub verifier: Option<actr_protocol::verifier::VerifierBinding>,
+
     // ── Optional runtime fields ──
     /// Realm client key file (`actr realm join`) that signs the Issuer
     /// requests' `x-actr-client-proof`
@@ -676,6 +679,7 @@ mod tests {
             signaling_url: Url::parse("ws://localhost:8081").unwrap(),
             realm: "k7m2q9xh@example.com".to_string(),
             issuer_endpoint: "http://localhost:8081/issuer".to_string(),
+            verifier: None,
             realm_client_key: None,
             visible_in_discovery: true,
             acl: None,

@@ -3664,6 +3664,7 @@ name = "loran-packages"
 version = "0.10.7"
 dependencies = [
  "actr-pack",
+ "actr-protocol",
  "axum",
  "base64 0.22.1",
  "ed25519-dalek",
@@ -3858,6 +3859,7 @@ dependencies = [
  "rcgen",
  "reqwest 0.12.28",
  "rustls",
+ "semver",
  "serde",
  "serde_json",
  "serial_test",

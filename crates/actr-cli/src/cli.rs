@@ -101,6 +101,8 @@ pub enum Commands {
     Realm(RealmArgs),
     /// Publisher Profile keys and signed domain metadata
     Publisher(PublisherArgs),
+    /// Generate Realm Verifier deployment inputs
+    Verifier(crate::commands::verifier::VerifierArgs),
 
     // ── meta ──
     /// Manage project configuration
@@ -134,6 +136,7 @@ impl Commands {
             Commands::Dlq(c) => c,
             Commands::Realm(c) => c,
             Commands::Publisher(c) => c,
+            Commands::Verifier(c) => c,
             Commands::Config(c) => c,
             Commands::Version(c) => c,
             Commands::Completion(c) => c,

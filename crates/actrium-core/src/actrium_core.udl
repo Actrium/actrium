@@ -1110,6 +1110,12 @@ dictionary RealmPackageInfo {
     LocalRealmFront? local_path;
 };
 
+dictionary RealmVerifierInfo {
+    string url;
+    string public_key;
+    string policy_digest;
+};
+
 dictionary RealmProfileInfo {
     /// Canonical Realm name `<realm_id>@<domain>`.
     string realm_name;
@@ -1135,6 +1141,7 @@ dictionary RealmProfileInfo {
     string issuer_url;
     /// Actr Facility Provider ID; a membership client binds to it.
     string provider_id;
+    RealmVerifierInfo? verifier;
 };
 
 dictionary RealmAuthorityAcceptance {

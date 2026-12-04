@@ -268,6 +268,19 @@ export function expandCapabilityName(name: string): FrontCapability[] {
   return [];
 }
 
+/** All noncanonical names accepted by the runtime, with their method expansions. */
+export function capabilityAliases(): Record<string, FrontCapability[]> {
+  const names = new Set([
+    ...Object.keys(LEGACY_CAPABILITY_ALIASES),
+    ...Object.keys(CAPABILITIES_BY_MODULE),
+    ...CONTRACT_MODULE_TO_CAPABILITY_MODULE.keys(),
+    ...CONTRACT_CAPABILITY_TO_CAPABILITY.keys(),
+  ]);
+  return Object.fromEntries(Array.from(names).filter(name => !hasOwn(FRONT_CAPABILITY_SPECS, name))
+    .map(name => [name, Array.from(new Set(expandCapabilityName(name))).sort()])
+    .filter(([, expansion]) => expansion.length > 0));
+}
+
 export function expandCapabilitySet(
   values: Iterable<string>
 ): Set<FrontCapability> {

@@ -851,6 +851,13 @@ pub struct RealmPackageInfo {
     pub local_path: Option<LocalRealmFront>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RealmVerifierInfo {
+    pub url: String,
+    pub public_key: String,
+    pub policy_digest: String,
+}
+
 /// A verified Realm Profile: the package selection and endpoints that feed
 /// package acquisition.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -878,6 +885,7 @@ pub struct RealmProfileInfo {
     pub issuer_url: String,
     /// Actr Facility Provider ID; a membership client binds to it.
     pub provider_id: String,
+    pub verifier: Option<RealmVerifierInfo>,
 }
 
 /// The Realm name carried by a `ri_` invite text.
@@ -1302,6 +1310,11 @@ fn realm_profile_info(profile: &RealmProfile) -> Result<RealmProfileInfo, CoreEr
         service_type: service.r#type.clone(),
         issuer_url: profile.issuer.url.clone(),
         provider_id: profile.provider.id.clone(),
+        verifier: profile.verifier.as_ref().map(|verifier| RealmVerifierInfo {
+            url: verifier.url.clone(),
+            public_key: verifier.public_key.clone(),
+            policy_digest: verifier.policy_digest.clone(),
+        }),
     })
 }
 

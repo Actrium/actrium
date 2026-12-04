@@ -1,3 +1,6 @@
+#[path = "support/verifier.rs"]
+mod verifier;
+
 use actr_protocol::acl_rule::{Permission, SourceRealm};
 use actr_protocol::actr_key_proof::{ActrKeyProofOperation, sign_actr_key_proof};
 use actr_protocol::{
@@ -85,6 +88,27 @@ impl LoranHarness {
         packages: bool,
         package_publisher: Option<&str>,
     ) -> Self {
+        Self::start_configured(
+            token_ttl,
+            limits,
+            relay,
+            tls,
+            packages,
+            package_publisher,
+            |_, _, _| {},
+        )
+        .await
+    }
+
+    async fn start_configured(
+        token_ttl: u64,
+        limits: Option<&str>,
+        relay: bool,
+        tls: bool,
+        packages: bool,
+        package_publisher: Option<&str>,
+        configure: impl FnOnce(&Path, &Path, u16),
+    ) -> Self {
         let tmp = tempfile::tempdir().expect("temp dir");
         let port = choose_port();
         let (config_path, signer_port) = write_fullstack_config(tmp.path(), port, token_ttl);
@@ -135,6 +159,7 @@ impl LoranHarness {
             )
             .unwrap();
         }
+        configure(tmp.path(), &config_path, port);
         let log_path = tmp.path().join("loran_fullstack.log");
         let data_dir = tmp.path().join("data");
         ensure_realm(&data_dir, TEST_REALM).await;

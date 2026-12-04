@@ -149,7 +149,7 @@ struct URLParsingTests {
             packageHref: "https://example.test/front.actr", packageSha256: "",
             packageType: "example.test/front@1.0.0", serviceHref: "https://example.test/service.actr",
             serviceSha256: "", serviceType: "example.test/service@1.0.0",
-            issuerUrl: "https://example.test/issuer", providerId: "example.test"
+            issuerUrl: "https://example.test/issuer", providerId: "example.test", verifier: nil
         )
         let body = Data(#"{"provider":{"signaling":[{"url":"wss://example.test","priority":0}],"ice":[]}}"#.utf8)
         return try RealmServiceBinding(

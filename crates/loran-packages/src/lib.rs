@@ -7,7 +7,8 @@
 
 use actr_pack::oci::delta::{Index, MAX_ARCHIVE_BYTES, Store, copy_verified};
 use actr_pack::oci::{CONTAINER_PROFILE, OciArchive, OciLimits};
-use actr_pack::{read_actr_package_file_manifest, verify_actr_package_file};
+use actr_pack::{ActrPackageManifest, read_actr_package_file_manifest, verify_actr_package_file};
+use actr_protocol::verifier::{KEEL_PROFILE, parse_keel_components};
 use axum::{
     Json, Router,
     body::Body,
@@ -64,7 +65,12 @@ pub struct PackageDistributor {
 struct Artifact {
     path: PathBuf,
     size: u64,
+    manifest: Arc<ActrPackageManifest>,
+    /// Components declared by a verified Keel Guest's signed capability list.
+    components: Option<Arc<[String]>>,
 }
+
+const KEEL_CAPABILITIES_MAX_BYTES: usize = 64 * 1024;
 
 fn copy_and_hash(input: File, size: u64, mut output: impl Write) -> io::Result<Option<String>> {
     let mut input = input.take(size.saturating_add(1));
@@ -86,7 +92,10 @@ fn copy_and_hash(input: File, size: u64, mut output: impl Write) -> io::Result<O
     Ok((remaining == 0).then(|| hex::encode(hash.finalize())))
 }
 
-fn verify_artifact(mut file: File, size: u64, key: &str) -> Option<String> {
+/// A verified archive's whole-file digest, manifest and Keel components.
+type VerifiedArtifact = (String, ActrPackageManifest, Option<Vec<String>>);
+
+fn verify_artifact(mut file: File, size: u64, key: &str) -> Option<VerifiedArtifact> {
     let raw: [u8; 32] = STANDARD.decode(key).ok()?.try_into().ok()?;
     let key = VerifyingKey::from_bytes(&raw).ok()?;
     let manifest = read_actr_package_file_manifest(&file).ok()?;
@@ -100,14 +109,35 @@ fn verify_artifact(mut file: File, size: u64, key: &str) -> Option<String> {
             .ok()?
             .verify(&key, None)
             .ok()?;
-        return Some(hex::encode(verified.archive_digest()));
+        return Some((
+            hex::encode(verified.archive_digest()),
+            verified.manifest().clone(),
+            None,
+        ));
     }
 
     let mut snapshot = tempfile::tempfile().ok()?;
     let digest = copy_and_hash(file, size, &mut snapshot).ok()??;
     snapshot.rewind().ok()?;
-    verify_actr_package_file(&snapshot, &key, MAX_ARCHIVE_BYTES as usize).ok()?;
-    Some(digest)
+    let verified = verify_actr_package_file(&snapshot, &key, MAX_ARCHIVE_BYTES as usize).ok()?;
+    // Read from the same verified snapshot, never from the original file.
+    let components = (verified.manifest.workload.profile == KEEL_PROFILE)
+        .then(|| {
+            let path = verified
+                .manifest
+                .workload
+                .keel
+                .as_ref()?
+                .capabilities
+                .as_deref()?;
+            let raw = verified
+                .manifest
+                .read_declared_file_from(&snapshot, path, KEEL_CAPABILITIES_MAX_BYTES)
+                .ok()?;
+            parse_keel_components(&raw)
+        })
+        .flatten();
+    Some((digest, verified.manifest, components))
 }
 
 #[derive(Debug)]
@@ -179,8 +209,17 @@ impl PackageDistributor {
             if !metadata.is_file() || !(1..=MAX_ARCHIVE_BYTES).contains(&size) {
                 return Err(invalid());
             }
-            let digest = verify_artifact(file, size, key).ok_or_else(invalid)?;
-            indexed.insert(digest, Artifact { path, size });
+            let (digest, manifest, components) =
+                verify_artifact(file, size, key).ok_or_else(invalid)?;
+            indexed.insert(
+                digest,
+                Artifact {
+                    path,
+                    size,
+                    manifest: Arc::new(manifest),
+                    components: components.map(Into::into),
+                },
+            );
         }
 
         Ok(Self {
@@ -189,6 +228,23 @@ impl PackageDistributor {
             store: None,
             downloads: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_DOWNLOADS)),
         })
+    }
+
+    /// Manifest from the verified configured archive with this whole-file digest.
+    pub fn verified_manifest(&self, sha256: &str) -> Option<&ActrPackageManifest> {
+        self.verified_package(sha256).map(|(manifest, _)| manifest)
+    }
+
+    /// Manifest and, for a Keel Guest, the components declared by its signed
+    /// capability list, from the verified configured archive with this
+    /// whole-file digest. `None` components mean the list was not readable.
+    pub fn verified_package(
+        &self,
+        sha256: &str,
+    ) -> Option<(&ActrPackageManifest, Option<&[String]>)> {
+        self.artifacts
+            .get(sha256)
+            .map(|artifact| (artifact.manifest.as_ref(), artifact.components.as_deref()))
     }
 
     pub fn with_store(mut self, directory: PathBuf) -> Self {
@@ -633,5 +689,59 @@ mod tests {
                 Err(PackageDistributorError::InvalidArtifact(_))
             ));
         }
+    }
+
+    #[test]
+    fn caches_keel_components_from_verified_package() {
+        let directory = tempfile::tempdir().unwrap();
+        let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+        let publisher = STANDARD.encode(key.verifying_key().to_bytes());
+
+        let mut manifest = actr_pack::ActrPackageManifest::from_toml(include_str!(
+            "../../actr-pack/tests/fixtures/registration-v2.toml"
+        ))
+        .unwrap();
+        manifest.workload.profile = KEEL_PROFILE.into();
+        manifest.workload.entry = "workload/guest.js".into();
+        manifest.workload.keel = Some(actr_pack::actr_package::KeelGuestDescriptor {
+            runtime: "js".into(),
+            guest_api: KEEL_PROFILE.into(),
+            capabilities: Some("workload/capabilities.json".into()),
+            contract: None,
+        });
+        manifest.files[0].path = manifest.workload.entry.clone();
+        manifest.files[0].media_type = "application/javascript".into();
+        let mut caps_file = manifest.files[0].clone();
+        caps_file.path = "workload/capabilities.json".into();
+        caps_file.role = "profile".into();
+        caps_file.media_type = "application/json".into();
+        manifest.files.push(caps_file);
+        let bytes = actr_pack::pack_actr_package(&actr_pack::ActrPackOptions {
+            manifest,
+            signing_key: key.clone(),
+            payloads: [
+                ("workload/guest.js".into(), b"module.exports = {};".to_vec()),
+                (
+                    "workload/capabilities.json".into(),
+                    br#"{"schemaVersion":1,"keelApi":"1.0","guestEntry":"workload/guest.js","imports":[],"components":["Text","Button","Text"]}"#.to_vec(),
+                ),
+            ]
+            .into(),
+        })
+        .unwrap();
+        let sha256 = hex::encode(Sha256::digest(&bytes));
+        let artifact = directory.path().join("front.actr");
+        std::fs::write(&artifact, &bytes).unwrap();
+        let distributor = PackageDistributor::new(
+            Url::parse("https://packages.example/actr/packages").unwrap(),
+            [(artifact, publisher.as_str())],
+        )
+        .unwrap();
+        let (parsed, components) = distributor.verified_package(&sha256).unwrap();
+        assert_eq!(parsed.workload.profile, KEEL_PROFILE);
+        assert_eq!(
+            components,
+            Some(&["Button".to_string(), "Text".to_string()][..])
+        );
     }
 }
