@@ -320,8 +320,9 @@ App ID 使用完整 Realm 名，路径中的 `@` 编码为 `%40`。
 实例运营者可创建多个应用，底层 Realm 数量受 `[realm] max_realms` 限制（不计已退役的）。
 
 - `GET /admin/api/apps`：列出应用，响应含 `apps` 和 `total_count`，每项用 `app_id` 标识。
-- `POST /admin/api/apps`：创建应用，请求带 `app_id`、可选的 `enabled`、`expires_at` 和 `display_name`，
-  以及与 `create_realm` 相同的三个选包字段。响应含 `app`，一次性返回 `owner_invite` 与
+- `POST /admin/api/apps`：创建应用。请求可指定 `app_id`、`enabled`、`expires_at` 和 `display_name`，
+  以及与 `create_realm` 相同的三个选包字段。省略 `app_id` 时由 Loran 分配 `app-<uuid>@<domain>`。
+  响应含 `app`，一次性返回 `owner_invite` 与
   `owner_invite_expires_at`，运营者经带外渠道交给 owner。Loran
   是 Actr Facility Provider（启用 authority 与带 Signer 的 Issuer）时只创建其 Actr Facility Provider 域名下的
   Realm：先建为 `pending`（`pending_ttl_secs` 后过期），Loran 签发首份 Realm Profile 后转为

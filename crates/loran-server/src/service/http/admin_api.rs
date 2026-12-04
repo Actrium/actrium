@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::sync::Arc;
+use uuid::Uuid;
 
 mod app_members;
 mod app_profiles;
@@ -45,6 +46,7 @@ pub struct AdminApiState {
     pub(super) relay: Value,
     pub(super) access: Value,
     pub(super) provider: Option<String>,
+    pub(super) app_domain: String,
     pub(super) package_verifier: tokio::sync::OnceCell<Option<std::ffi::OsString>>,
     pub(super) package_uploads: Option<Arc<package_upload::PackageUploads>>,
     pub(super) package_catalog: Option<Arc<packages::PackageCatalog>>,
@@ -297,8 +299,9 @@ async fn list_apps(State(state): State<Arc<AdminApiState>>) -> impl IntoResponse
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CreateAppBody {
-    app_id: String,
+    app_id: Option<String>,
     policy: Option<platform::realm::RealmPolicy>,
     #[serde(default = "default_true")]
     enabled: bool,
@@ -340,7 +343,9 @@ async fn create_app(
         None => body.selection,
     };
     let req = CreateRealmRequest {
-        realm: body.app_id,
+        realm: body
+            .app_id
+            .unwrap_or_else(|| format!("app-{}@{}", Uuid::new_v4().simple(), state.app_domain)),
         enabled: body.enabled,
         credential: dummy_credential(),
         expires_at: body.expires_at,

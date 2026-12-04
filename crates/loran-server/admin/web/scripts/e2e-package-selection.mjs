@@ -2,7 +2,7 @@
 // Intercepts archive verification only to compare its payload; App creation and
 // signed Profile readback use the real AFP.
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 
@@ -31,11 +31,10 @@ try {
   const apiGet = (path) => page.request.get(url(path), { headers: { authorization: "Bearer " + token } });
   const caps = await (await apiGet("/admin/api/capabilities")).json();
   assert(caps.provider_id && caps.package_verifier_available);
-  const realm = "packages-e2e-" + randomUUID().slice(0, 8) + "@" + caps.provider_id;
 
   await page.goto(url("/admin/apps"));
   await button("Create app").click();
-  await field("App ID").fill(realm);
+  assert.equal(await field("App ID").count(), 0);
   for (let i = 0; i < 3; i++) await button("Add Service package").click();
   await button("Remove Service package service-4").click();
   assert.equal(await field("service package service-4 href").count(), 0);
@@ -112,6 +111,8 @@ try {
   await button("Next").click();
   const response = await created;
   assert.equal(response.status(), 201, "Real AFP must create the App");
+  const realm = (await response.json()).app.app_id;
+  assert(realm.endsWith("@" + caps.provider_id));
   assert.deepEqual(checks, [changed, changed]);
   assert.deepEqual(selectionOf(response.request().postDataJSON()), changed);
   const profileResponse = await apiGet("/admin/api/apps/" + encodeURIComponent(realm) + "/profile");

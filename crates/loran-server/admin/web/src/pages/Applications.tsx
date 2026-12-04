@@ -4,7 +4,7 @@ import { api, type AdminCapabilities, type AppInfo } from "../lib/api";
 import { AppTable } from "../components/apps/AppTable";
 import { SignedAppRequest } from "../components/apps/SignedAppRequest";
 import { AppForm } from "../components/apps/AppForm";
-import { ServicePageLayout } from "../components/layout/ServicePageLayout";
+import { ApplicationPublisherLayout } from "../components/layout/ApplicationPublisherLayout";
 import { IdentityReview } from "../components/identity/IdentityReview";
 import { managementButton } from "../components/ui/ManagementControls";
 
@@ -24,9 +24,8 @@ export function Applications() {
     refresh().catch((e) => setError(e.message));
   }, [refresh]);
   return (
-    <ServicePageLayout
-      title="Applications"
-      description="Applications managed by this Loran node."
+    <ApplicationPublisherLayout
+      description="Applications hosted by this node. Each App ID is its full Realm name."
       headerActions={
         <button
           disabled={!caps?.realm_writes_enabled}
@@ -67,6 +66,6 @@ export function Applications() {
           }}
         />
       )}
-    </ServicePageLayout>
+    </ApplicationPublisherLayout>
   );
 }

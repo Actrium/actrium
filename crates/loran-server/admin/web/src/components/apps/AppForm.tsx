@@ -7,7 +7,7 @@ import { PackageCheck } from "./PackageCheck";
 import { emptyPackageSelection, PackageSelectionFields, parseSelection, validLocalFrontPath } from "./PackageSelectionFields";
 import { RealmAdmissionFields } from "./AppAdmission";
 
-interface RealmFormProps {
+interface AppFormProps {
   onSubmit: (data: Parameters<typeof api.createApp>[0]) => Promise<AppMutationResponse>;
   onClose: () => void;
   provider?: string | null;
@@ -17,13 +17,11 @@ interface RealmFormProps {
 }
 
 /**
- * Creates a Realm. A Realm name is fixed at creation and never reused. A
- * Realm under the Provider domain gets a Loran-signed App Profile, which
- * names its Service and Front packages.
+ * Loran assigns the App ID and signs the first App Profile for an app under
+ * the Provider domain. The Profile names its Service and Front packages.
  */
-export function AppForm({ onSubmit, onClose, onRefresh, provider, limit, packageVerifierAvailable }: RealmFormProps) {
+export function AppForm({ onSubmit, onClose, onRefresh, provider, limit, packageVerifierAvailable }: AppFormProps) {
   const [policy, setPolicy] = useState<AppJoinPolicy>({ membership: "invite-only" });
-  const [name, setName] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [selection, setSelection] = useState<PackageSelection>(emptyPackageSelection);
   const [templates, setTemplates] = useState<ApplicationTemplate[]>([]);
@@ -96,31 +94,26 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, limit, package
     setLoading(true);
 
     try {
-      if (provider && name.split("@")[1] !== provider)
-        throw Error(
-          "Create an app under " + provider + " here. For another domain use External domain · signed requests.",
-        );
       if (!activeSelection) throw Error(jsonSelection?.error ?? "Invalid package selection.");
       if (!advanced && front.local_path && !validLocalFrontPath(front.href)) {
         throw Error("Enter a safe absolute .actr path or a file name.");
       }
       const resp = await onSubmit({
-        app_id: name,
         policy,
         enabled: false,
         ...(displayName ? { display_name: displayName } : {}),
         ...(templateId ? { template_id: templateId } : {}),
         ...((advanced || selectingPackages) ? activeSelection : {}),
       });
-      if (!resp.success) throw Error(resp.error_message || "App creation failed");
-      setCreatedAppId(resp.app?.app_id ?? name);
+      if (!resp.success || !resp.app?.app_id) throw Error(resp.error_message || "App creation failed");
+      setCreatedAppId(resp.app.app_id);
       if (resp.owner_invite) {
         setOwnerInvite(resp.owner_invite);
         setInviteExpiresAt(resp.owner_invite_expires_at ?? null);
       }
       setStep("success");
       if (provider && !templateId && saveAsTemplate) {
-        const requested = { id: name.split("@")[0], name: templateName, selection: activeSelection };
+        const requested = { name: templateName, selection: activeSelection };
         setTemplateResult({ message: "Saving template..." });
         void api.saveApplicationTemplate(requested).then(() => {
           setTemplateResult({ message: "Application template saved." });
@@ -285,25 +278,6 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, limit, package
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">App ID</label>
-            <input
-              type="text"
-              aria-label="App ID"
-              value={name}
-              onChange={(e) => setName(e.target.value.trim())}
-              placeholder="my-app@example.com"
-              title="<realm_id>@<domain>"
-              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 disabled:bg-gray-50 disabled:text-gray-500 font-mono"
-              required
-              autoFocus
-            />
-            <p className="mt-1 text-xs text-gray-500">
-              Use {provider ? "an ID ending in @" + provider : "name@domain"}. The App ID stays fixed,
-              including after retirement.
-            </p>
-          </div>
-
-          <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">
               Display Name <span className="font-normal text-gray-400">(optional)</span>
             </label>
@@ -312,6 +286,7 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, limit, package
               aria-label="Display name"
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
+              autoFocus
               className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
             />
           </div>

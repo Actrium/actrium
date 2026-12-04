@@ -13,13 +13,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
 use std::sync::Arc;
+use uuid::Uuid;
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Serialize)]
 pub(super) struct ApplicationTemplate {
     id: String,
     name: String,
     pub(super) selection: AppPackageSelection,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApplicationTemplateInput {
+    id: Option<String>,
+    name: String,
+    selection: AppPackageSelection,
 }
 
 impl ApplicationTemplate {
@@ -112,11 +120,20 @@ async fn list() -> Result<Json<Vec<ApplicationTemplate>>, ApiError> {
 
 async fn create(
     State(state): State<Arc<AdminApiState>>,
-    Json(mut template): Json<ApplicationTemplate>,
+    Json(ApplicationTemplateInput {
+        id,
+        name,
+        selection,
+    }): Json<ApplicationTemplateInput>,
 ) -> Result<(StatusCode, Json<ApplicationTemplate>), ApiError> {
     if !state.realm_writes_enabled {
         return Err(realm_writes_disabled_error());
     }
+    let mut template = ApplicationTemplate {
+        id: id.unwrap_or_else(|| format!("tpl-{}", Uuid::new_v4().simple())),
+        name,
+        selection,
+    };
     template
         .validate()
         .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
@@ -143,17 +160,22 @@ async fn create(
 async fn update(
     State(state): State<Arc<AdminApiState>>,
     Path(id): Path<String>,
-    Json(mut template): Json<ApplicationTemplate>,
+    Json(input): Json<ApplicationTemplateInput>,
 ) -> Result<Json<ApplicationTemplate>, ApiError> {
     if !state.realm_writes_enabled {
         return Err(realm_writes_disabled_error());
     }
-    if id != template.id {
+    if input.id.as_ref().is_some_and(|input_id| input_id != &id) {
         return Err(error(
             StatusCode::BAD_REQUEST,
             "Template ID cannot be changed.",
         ));
     }
+    let mut template = ApplicationTemplate {
+        id,
+        name: input.name,
+        selection: input.selection,
+    };
     template
         .validate()
         .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
@@ -162,7 +184,7 @@ async fn update(
         sqlx::query("UPDATE application_template SET name = ?, selection = ? WHERE id = ?")
             .bind(&template.name)
             .bind(selection)
-            .bind(&id)
+            .bind(&template.id)
             .execute(get_database().get_pool())
             .await
             .map_err(database_error)?;

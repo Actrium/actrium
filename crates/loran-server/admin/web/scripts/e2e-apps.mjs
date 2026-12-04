@@ -219,19 +219,12 @@ try {
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
     provider = capabilities.provider_id;
-    realm = "admin-e2e-" + randomUUID().slice(0, 8) + "@" + provider;
-    appName = "Local acceptance " + realm.split("@")[0];
+    appName = "Local acceptance " + randomUUID().slice(0, 8);
   });
   await step("Create suspended App with a signed three-package profile, then resume", async () => {
     await button("Create app").click();
-    const appId = page.getByLabel("App ID", { exact: true });
-    await appId.fill(realm);
-    await page
-      .locator("form")
-      .filter({ has: appId })
-      .locator("input[type=text]")
-      .nth(1)
-      .fill(appName);
+    assert.equal(await page.getByLabel("App ID", { exact: true }).count(), 0);
+    await page.getByLabel("Display name", { exact: true }).fill(appName);
     await page.getByLabel("Edit complete package selection").check();
     await page.getByLabel(/Package selection JSON/).fill(JSON.stringify(selection));
     const creation = page.waitForResponse(
@@ -239,12 +232,15 @@ try {
     );
     await button("Next").click();
     const creationResponse = await creation;
+    const created = await creationResponse.json();
     if (!creationResponse.ok()) {
-      const body = await creationResponse.json();
       throw Error(
-        "Create app: " + (body.error_message || body.error || body.message || creationResponse.status()),
+        "Create app: " + (created.error_message || created.error || created.message || creationResponse.status()),
       );
     }
+    realm = created.app.app_id;
+    assert.match(realm.split("@")[0], /^app-[a-f0-9]{32}$/);
+    assert(realm.endsWith("@" + provider));
     const first = page.locator("code").filter({ hasText: /^ri_/ }).first();
     await first.waitFor();
     ownerInvite = await first.innerText();
@@ -344,21 +340,25 @@ try {
     assert.equal(joined.role, "viewer");
     await membership(owner, "remove_member", { member_id: joined.member_id });
   });
-  const other = realm.replace("admin-e2e-", "isolated-");
-  const otherName = "Open admission " + other.split("@")[0];
+  const otherName = "Open admission " + randomUUID().slice(0, 8);
   const otherOwner = device();
+  let other;
   let openProfile;
   await step("Create an open App in the browser with independent membership and a signed admission policy", async () => {
     await page.goto(url("/admin/apps"));
     await button("Create app").click();
-    await page.getByLabel("App ID", { exact: true }).fill(other);
+    assert.equal(await page.getByLabel("App ID", { exact: true }).count(), 0);
     await page.getByLabel("Display name", { exact: true }).fill(otherName);
     await page.getByRole("combobox", { name: "Membership", exact: true }).selectOption("open");
     await page.getByLabel("Invite-free joins per minute", { exact: true }).fill("1");
     await page.getByLabel("Member limit", { exact: true }).fill("4");
     await page.getByLabel("Edit complete package selection").check();
     await page.getByLabel(/Package selection JSON/).fill(JSON.stringify(selection));
+    const creation = page.waitForResponse((r) => r.url() === url("/admin/api/apps") && r.request().method() === "POST");
     await button("Next").click();
+    const created = await creation;
+    assert.equal(created.status(), 201);
+    other = (await created.json()).app.app_id;
     const code = page.locator("code").filter({ hasText: /^ri_/ }).first();
     await code.waitFor();
     const otherInvite = await code.innerText();

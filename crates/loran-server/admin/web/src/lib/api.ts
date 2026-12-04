@@ -175,6 +175,7 @@ export interface ApplicationTemplate {
   name: string;
   selection: PackageSelection;
 }
+export type ApplicationTemplateInput = Omit<ApplicationTemplate, "id">;
 
 export interface PublisherRelease {
   id: number;
@@ -332,7 +333,7 @@ export const api = {
   listApps: () => request<AppsResponse>("/apps"),
 
   listApplicationTemplates: () => request<ApplicationTemplate[]>("/application-templates"),
-  saveApplicationTemplate: (template: ApplicationTemplate, existingId?: string) =>
+  saveApplicationTemplate: (template: ApplicationTemplateInput, existingId?: string) =>
     request<ApplicationTemplate>(
       existingId ? `/application-templates/${encodeURIComponent(existingId)}` : "/application-templates",
       { method: existingId ? "PUT" : "POST", body: JSON.stringify(template) },
@@ -357,7 +358,7 @@ export const api = {
 
   /** An app under the Provider domain needs the Service and Front selection of its first App Profile. */
   createApp: (data: {
-    app_id: string;
+    app_id?: string;
     policy?: AppJoinPolicy;
     enabled?: boolean;
     display_name?: string;
