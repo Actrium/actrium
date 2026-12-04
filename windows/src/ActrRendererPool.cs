@@ -64,7 +64,22 @@ internal sealed class ActrRendererView(ActrRendererProcess process, string id, A
     public Task<JsonElement> SendAsync<T>(string type, T? data, CancellationToken cancellation = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref closed) != 0, this);
-        return process.CommandAsync(type, Id, data, cancellation);
+        return cancellation.CanBeCanceled
+            ? process.CommandAsync(type, Id, data, cancellation)
+            : SendWithDeadlineAsync(type, data);
+    }
+
+    private async Task<JsonElement> SendWithDeadlineAsync<T>(string type, T? data)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            return await process.CommandAsync(type, Id, data, timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException error) when (timeout.IsCancellationRequested)
+        {
+            throw new IOException($"The Windows RNW Helper did not respond to '{type}' within 5 seconds.", error);
+        }
     }
 
     public Task PublishAsync(string kind, object value) => process.PublishAsync(Id, kind, value);

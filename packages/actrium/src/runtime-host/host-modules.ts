@@ -110,7 +110,7 @@ export function createHostModules(options: {
   trackServiceEventSubscription?: (cleanup: () => void) => () => void;
   writeClipboardText: (text: string) => Promise<void>;
   /** Runtime tab title update, analogous to `document.title`. */
-  setTabTitle?: (title: string) => void;
+  setTabTitle?: (title: string) => void | Promise<void>;
   localStorage?: LocalStorageCall;
   pickFiles?: (input: FileImportPickInput) => Promise<FileImportPickOutput>;
   saveFile?: HostModules['host:file-export']['save'];
@@ -296,7 +296,7 @@ export function createHostModules(options: {
         if (!options.setTabTitle) {
           throw new Error('The host tab title module is unavailable.');
         }
-        options.setTabTitle(input.title);
+        await options.setTabTitle(input.title);
       },
     },
     'host:local-storage': {

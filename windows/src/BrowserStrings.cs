@@ -156,7 +156,7 @@ internal static class BrowserStrings
             ["status.fileOpenRejected"] = "Selected file cannot be opened",
             ["status.actr.verifying"] = "Verifying ACTR package...",
             ["status.actr.verified"] = "Verified ACTR package: {0}",
-            ["status.actr.loadFailed"] = "ACTR package verification failed: {0}",
+            ["status.actr.loadFailed"] = "Could not open the ACTR package. {0}",
             ["status.actr.discoveringRealm"] = "Discovering ACTR Realm...",
             ["status.actr.realmVerified"] = "Verified ACTR Realm: {0}",
             ["status.actr.frontVerified"] = "Verified ACTR Realm package: {0}",

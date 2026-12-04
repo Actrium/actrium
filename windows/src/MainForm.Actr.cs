@@ -4,12 +4,20 @@ namespace Actrium.Windows;
 
 internal sealed partial class MainForm
 {
+    private void FocusActiveContent()
+    {
+        if (activeTab?.ActrContent is { } renderer)
+            renderer.Presentation.RequestFocus();
+        else
+            activeTab?.WebView.Focus();
+    }
+
     private void ShowWebContent(BrowserTab tab)
     {
         if (tab.ActrContent is not { } renderer)
             return;
         tab.ActrContent = null;
-        renderer.Presentation.SetActive(false);
+        renderer.SetActive(false);
         renderer.Dispose();
         if (activeTab == tab)
         {
@@ -21,7 +29,8 @@ internal sealed partial class MainForm
     private async Task PresentActrAsync(BrowserTab tab, string address, VerifiedActrLaunch package,
         Func<bool> isCurrent, CancellationToken cancellation,
         Func<JsonElement, CancellationToken, Task<object?>>? receive = null, Func<ValueTask>? close = null,
-        Action<Func<string, object, Task>>? bindPublisher = null, string? publisherIdentity = null)
+        Action<Func<string, object, Task>>? bindPublisher = null, string? publisherIdentity = null,
+        Action? commitVerifiedFront = null)
     {
         var presentation = new ActrChildWindowPresentation();
         ActrTabSession? session = null;
@@ -35,7 +44,15 @@ internal sealed partial class MainForm
                 root, isPrivateWindow ? userDataFolder : null, package, publisherIdentity), cancellation);
             if (!isCurrent())
                 return;
-            session = new ActrTabSession(presentation, package, address, receive, close, storage);
+            var windowsHost = new ActrWindowsHost(this, presentation.Content, package, profile,
+                () => activeTab == tab && session is not null && tab.ActrContent == session, UpdateTitle);
+            session = new ActrTabSession(presentation, package, address,
+                (request, token) => DispatchActrHostAsync(windowsHost, receive, request, token),
+                async () =>
+                {
+                    try { windowsHost.Dispose(); }
+                    finally { if (close is not null) await close(); }
+                }, storage, windowsHost.Deactivate);
             bindPublisher?.Invoke(session.PublishAsync);
             presentation.Content.Dock = DockStyle.Fill;
             webViewHost.Controls.Add(presentation.Content);
@@ -43,6 +60,7 @@ internal sealed partial class MainForm
             await session.StartAsync(tab.Id, ++tab.ActrGeneration, profile, cancellation);
             if (!isCurrent())
                 return;
+            commitVerifiedFront?.Invoke();
 
             var previous = tab.ActrContent;
             tab.ActrContent = session;
@@ -57,7 +75,7 @@ internal sealed partial class MainForm
                 webViewHost.Controls.Remove(tab.WebView);
             else
             {
-                previous.Presentation.SetActive(false);
+                previous.SetActive(false);
                 previous.Dispose();
             }
             if (activeTab == tab)
@@ -67,12 +85,24 @@ internal sealed partial class MainForm
             }
             else
             {
-                presentation.SetActive(false);
+                session.SetActive(false);
             }
             SyncActiveTabUi();
             SyncSidebar();
             if (session.RendererStopped is { } stopped)
                 _ = WatchActrRendererAsync(tab, session, stopped);
+
+            void UpdateTitle(string title)
+            {
+                if (session is null || (!isCurrent() && tab.ActrContent != session))
+                    throw new InvalidOperationException("The ACTR tab title session has ended.");
+                session.SetTitle(title);
+                if (tab.ActrContent != session)
+                    return;
+                tab.Title = session.Title;
+                SyncActiveTabUi();
+                SyncSidebar();
+            }
         }
         finally
         {
@@ -86,6 +116,16 @@ internal sealed partial class MainForm
                     await close();
             }
         }
+    }
+
+    private static Task<object?> DispatchActrHostAsync(ActrWindowsHost windowsHost,
+        Func<JsonElement, CancellationToken, Task<object?>>? receive, JsonElement request, CancellationToken cancellation)
+    {
+        var method = request.GetProperty("method").GetString();
+        if (windowsHost.Handles(method))
+            return windowsHost.ReceiveAsync(method!, request.GetProperty("payload"), cancellation);
+        return receive?.Invoke(request, cancellation)
+            ?? Task.FromException<object?>(new InvalidOperationException("The ACTR tab has no Service session."));
     }
 
     private async Task WatchActrRendererAsync(BrowserTab tab, ActrTabSession session, Task<string> stopped)

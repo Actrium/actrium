@@ -7,16 +7,18 @@ internal sealed class ActrTabSession : IDisposable
 {
     private readonly CancellationTokenSource lifetime = new();
     private readonly TaskCompletionSource firstFrame = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<string> guestFailed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Func<JsonElement, CancellationToken, Task<object?>>? broker;
     private readonly Func<ValueTask>? closeBroker;
     private readonly ActrTabStorage? storage;
+    private readonly Action? deactivate;
     private ActrRendererView? renderer;
     private string title;
     private int disposed;
 
     public ActrTabSession(IActrTabPresentation presentation, VerifiedActrLaunch package, string address,
         Func<JsonElement, CancellationToken, Task<object?>>? broker = null, Func<ValueTask>? closeBroker = null,
-        ActrTabStorage? storage = null)
+        ActrTabStorage? storage = null, Action? deactivate = null)
     {
         Presentation = presentation;
         Package = package;
@@ -25,6 +27,7 @@ internal sealed class ActrTabSession : IDisposable
         this.broker = broker;
         this.closeBroker = closeBroker;
         this.storage = storage;
+        this.deactivate = deactivate;
     }
 
     public IActrTabPresentation Presentation { get; }
@@ -34,6 +37,14 @@ internal sealed class ActrTabSession : IDisposable
     public int? RendererPid => renderer?.ProcessId;
     public Task<string>? RendererStopped { get; private set; }
 
+    public void SetTitle(string value) => title = string.IsNullOrWhiteSpace(value) ? Package.Title : value.Trim();
+
+    public void SetActive(bool active)
+    {
+        if (!active) deactivate?.Invoke();
+        Presentation.SetActive(active);
+    }
+
     public async Task StartAsync(Guid tabId, long generation, string profile, CancellationToken cancellation)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, cancellation);
@@ -42,20 +53,28 @@ internal sealed class ActrTabSession : IDisposable
         renderer = view;
         RendererStopped = ObservePresentationAsync(view.Stopped);
         var props = BuildProps(view.Id, tabId, generation);
-        await view.SendAsync("open", new { props }, deadline.Token);
-        await Presentation.AttachAsync(view, deadline.Token);
-        Presentation.SetActive(true);
-        var completed = await Task.WhenAny(firstFrame.Task, view.Stopped).WaitAsync(deadline.Token);
-        if (completed == view.Stopped)
-            throw new IOException(await view.Stopped);
-        await firstFrame.Task;
+        try
+        {
+            await view.SendAsync("open", new { props }, deadline.Token);
+            await Presentation.AttachAsync(view, deadline.Token);
+            Presentation.SetActive(true);
+            var completed = await Task.WhenAny(firstFrame.Task, view.Stopped).WaitAsync(deadline.Token);
+            if (completed == view.Stopped)
+                throw new IOException(await view.Stopped);
+            await firstFrame.Task;
+        }
+        catch (OperationCanceledException error) when (!lifetime.IsCancellationRequested && !cancellation.IsCancellationRequested)
+        {
+            throw new IOException("The ACTR renderer did not produce a first frame within 30 seconds.", error);
+        }
     }
 
     private async Task<string> ObservePresentationAsync(Task<string> stopped)
     {
         try
         {
-            var ended = await Task.WhenAny(stopped, Presentation.Failed).WaitAsync(lifetime.Token).ConfigureAwait(false);
+            var ended = await Task.WhenAny(stopped, Presentation.Failed, guestFailed.Task)
+                .WaitAsync(lifetime.Token).ConfigureAwait(false);
             return await ended.ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
@@ -70,16 +89,17 @@ internal sealed class ActrTabSession : IDisposable
         var slash = type.IndexOf('/');
         var at = type.LastIndexOf('@');
         var majorVersion = int.Parse(type[(at + 1)..].Split('.')[0], CultureInfo.InvariantCulture);
+        var declarations = Package.RequiredCapabilities.Concat(Package.OptionalCapabilities).ToArray();
         var snapshot = JsonSerializer.Serialize(new
         {
             schemaVersion = 1,
             revision = 1,
             subject = new { publisher = type[..slash], program = type[(slash + 1)..at], majorVersion, packageDigest = Package.Digest },
             audience = "third_party",
-            declaredCapabilities = Package.RequiredCapabilities,
+            declaredCapabilities = declarations,
             grants = new Dictionary<string, string>(),
             platform = new Dictionary<string, string>(),
-            session = new { generation, state = "active", allowedCapabilities = Package.RequiredCapabilities },
+            session = new { generation, state = "active", allowedCapabilities = declarations },
         });
         return new
         {
@@ -96,6 +116,7 @@ internal sealed class ActrTabSession : IDisposable
                 capabilitySnapshotJSON = snapshot,
                 localStorageDocumentId = storage?.DocumentId,
                 permissions = Package.RequiredCapabilities,
+                optionalPermissions = Package.OptionalCapabilities,
                 backgroundColor = "#ffffff",
             },
         };
@@ -109,7 +130,11 @@ internal sealed class ActrTabSession : IDisposable
         if (method == "loaded")
         {
             if (request.TryGetProperty("error", out var error))
-                firstFrame.TrySetException(new InvalidOperationException(error.GetString()));
+            {
+                var reason = error.GetString() ?? "The ACTR Guest failed.";
+                if (!firstFrame.TrySetException(new InvalidOperationException(reason)) && firstFrame.Task.IsCompletedSuccessfully)
+                    guestFailed.TrySetResult(reason);
+            }
             else
                 firstFrame.TrySetResult();
             return null;
@@ -138,13 +163,19 @@ internal sealed class ActrTabSession : IDisposable
         {
             if (renderer is not null)
                 await renderer.DisposeAsync();
-            if (closeBroker is not null)
-                await closeBroker();
         }
         finally
         {
-            Presentation.Dispose();
-            Package.Dispose();
+            try
+            {
+                if (closeBroker is not null)
+                    await closeBroker();
+            }
+            finally
+            {
+                Presentation.Dispose();
+                Package.Dispose();
+            }
         }
     }
 }

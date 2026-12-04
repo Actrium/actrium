@@ -25,7 +25,8 @@ internal sealed class ActrTabStorage
     public static ActrTabStorage? Prepare(string root, string? privateRoot, VerifiedActrLaunch package, string? publisherIdentity)
     {
 #if ACTRIUM_CORE_BINDINGS
-        if (!package.RequiredCapabilities.Any(value => value == "host:local-storage"
+        var permissions = package.RequiredCapabilities.Concat(package.OptionalCapabilities).ToArray();
+        if (!permissions.Any(value => value == "host:local-storage"
             || value.StartsWith("host:local-storage.", StringComparison.Ordinal)))
             return null;
         var program = package.ActorType[..package.ActorType.LastIndexOf('@')];
@@ -40,7 +41,7 @@ internal sealed class ActrTabStorage
         {
             origin = $"publisher:{publisherIdentity}:{program}";
         }
-        return new ActrTabStorage(database, origin, package.RequiredCapabilities);
+        return new ActrTabStorage(database, origin, permissions);
 #else
         return null;
 #endif

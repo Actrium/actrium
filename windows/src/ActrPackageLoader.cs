@@ -17,6 +17,12 @@ internal sealed record VerifiedActrLaunch(
     IReadOnlyList<string> RequiredCapabilities, string? CapabilityManifest, string GuestScript,
     string? CapabilityManifestJson, string SigningPublicKey) : IDisposable
 {
+    public IReadOnlyList<string> OptionalCapabilities { get; init; } = Array.Empty<string>();
+
+    public bool Declares(string capability) =>
+        RequiredCapabilities.Contains(capability, StringComparer.Ordinal)
+        || OptionalCapabilities.Contains(capability, StringComparer.Ordinal);
+
     public void Dispose()
     {
         if (Directory.Exists(ContentRoot))
@@ -159,8 +165,12 @@ internal sealed class ActrPackageLoader
             cancellation.ThrowIfCancellationRequested();
             return new VerifiedActrLaunch(actorType, verified.manifest.name, verified.manifest.entry, fingerprint,
                 signerKeyId, digest, archivePath, stage, Array.AsReadOnly(verified.manifest.permissions),
-                verified.manifest.capabilities, guest, ReadCapabilityManifest(archive, verified.manifest.capabilities),
-                Convert.ToBase64String(trustedKey));
+                verified.manifest.capabilities, guest, ReadPackageText(archive, verified.manifest.capabilities),
+                Convert.ToBase64String(trustedKey))
+            {
+                OptionalCapabilities = Array.AsReadOnly(Core.ActrPackageOptionalCapabilities(
+                    ReadPackageText(archive, "manifest.toml")!)),
+            };
         }
         catch
         {
@@ -169,14 +179,14 @@ internal sealed class ActrPackageLoader
         }
     }
 
-    private static string? ReadCapabilityManifest(byte[] archive, string? entry)
+    private static string? ReadPackageText(byte[] archive, string? entry)
     {
         if (entry is null)
             return null;
         using var zip = new ZipArchive(new MemoryStream(archive), ZipArchiveMode.Read);
-        var manifest = zip.GetEntry(entry) ?? throw new InvalidDataException("The signed Guest capability manifest is missing.");
+        var manifest = zip.GetEntry(entry) ?? throw new InvalidDataException("The signed ACTR package document is missing.");
         if (manifest.Length > 1024 * 1024)
-            throw new InvalidDataException("The signed Guest capability manifest exceeds the size limit.");
+            throw new InvalidDataException("The signed ACTR package document exceeds the size limit.");
         using var reader = new StreamReader(manifest.Open(), GuestEncoding);
         return reader.ReadToEnd();
     }

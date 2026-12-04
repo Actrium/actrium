@@ -520,13 +520,8 @@ internal sealed partial class MainForm : Form
     /// </summary>
     private void ExecuteCommand(BrowserMenuCommand command, string? argument = null)
     {
-        if (activeTab?.ActrContent is { } actr)
+        if (activeTab?.ActrContent is not null)
         {
-            if (command == BrowserMenuCommand.Reload)
-            {
-                NavigateAddress(actr.Address);
-                return;
-            }
             if (command is BrowserMenuCommand.Back or BrowserMenuCommand.Forward or BrowserMenuCommand.Find
                 or BrowserMenuCommand.FindNext or BrowserMenuCommand.FindPrevious or BrowserMenuCommand.Print
                 or BrowserMenuCommand.SavePdf or BrowserMenuCommand.DevTools or BrowserMenuCommand.ZoomIn
@@ -1554,7 +1549,7 @@ internal sealed partial class MainForm : Form
         if (activeTab is BrowserTab outgoingTab)
         {
             if (outgoingTab.ActrContent is { } actr)
-                actr.Presentation.SetActive(false);
+                actr.SetActive(false);
             else
             {
                 _ = CaptureTabSnapshotAsync(outgoingTab);
@@ -1565,7 +1560,7 @@ internal sealed partial class MainForm : Form
         if (tab.ActrContent is { } incomingActr)
         {
             incomingActr.Presentation.Content.BringToFront();
-            incomingActr.Presentation.SetActive(true);
+            incomingActr.SetActive(true);
         }
         else
         {
@@ -1702,6 +1697,11 @@ internal sealed partial class MainForm : Form
 
     private void ReloadOrStopActiveTab()
     {
+        if (activeTab?.ActrContent is not null)
+        {
+            ReloadActiveTab();
+            return;
+        }
         if (activeTab?.WebView.CoreWebView2 is null)
         {
             return;
@@ -1718,6 +1718,14 @@ internal sealed partial class MainForm : Form
 
     private void ReloadActiveTab()
     {
+        if (activeTab?.ActrContent is { } actr)
+        {
+            if (TryGetActrFile(actr.Address, out _))
+                _ = VerifyLocalActrPackageAsync(actr.Package.ArchivePath, activeTab, actr.Address, actr.Package.Digest);
+            else
+                NavigateAddress(actr.Address);
+            return;
+        }
         if (activeTab?.WebView.CoreWebView2 is null)
         {
             return;
@@ -2449,7 +2457,7 @@ internal sealed partial class MainForm : Form
     private void CloseFindBar()
     {
         findBar.Visible = false;
-        activeTab?.WebView.Focus();
+        FocusActiveContent();
     }
 
     private void SyncFullScreenState(BrowserTab tab)
@@ -2547,7 +2555,7 @@ internal sealed partial class MainForm : Form
         TopMost = true;
         isFullScreen = true;
         ResumeLayout(performLayout: true);
-        activeTab?.WebView.Focus();
+        FocusActiveContent();
     }
 
     private void ExitFullScreenMode()
@@ -2574,7 +2582,7 @@ internal sealed partial class MainForm : Form
         }
         else
         {
-            activeTab?.WebView.Focus();
+            FocusActiveContent();
         }
 
         SyncActiveTabUi();
@@ -2648,7 +2656,7 @@ internal sealed partial class MainForm : Form
         // page. While the address box keeps focus, SetAddress preserves
         // the user's typing, so without this hand-off a later tab switch
         // would keep showing the stale typed address.
-        activeTab.WebView.Focus();
+        FocusActiveContent();
     }
 
 #if ACTRIUM_CORE_BINDINGS
@@ -2731,8 +2739,8 @@ internal sealed partial class MainForm : Form
         }
         var service = new ActrTabService(root, realm, front);
         await PresentActrAsync(tab, realm.Address, front.Launch,
-            () => isCurrent() && loader.IsCurrent(realm, front), cancellation, service.ReceiveAsync, service.DisposeAsync,
-            service.BindPublisher, front.PublisherIdentity);
+            isCurrent, cancellation, service.ReceiveAsync, service.DisposeAsync, service.BindPublisher,
+            front.PublisherIdentity, () => loader.CommitInstalledProfile(realm, front, remember: !isPrivateWindow));
     }
 #endif
 #else
@@ -3027,7 +3035,7 @@ internal sealed partial class MainForm : Form
 
         overviewPanel.Visible = false;
         toolbar.SetOverviewActive(false);
-        activeTab?.WebView.Focus();
+        FocusActiveContent();
     }
 
     private HostBridgeActions CreateHostBridgeActions()
