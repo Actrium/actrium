@@ -165,10 +165,7 @@ async fn signs_verifiable_profiles_for_the_provider_domain() {
     let first = RealmProfile::verify(record.document.as_bytes(), &name, &keys).unwrap();
     assert_eq!(first.sequence, 1);
     assert_eq!(first.realm.display_name, "k7m2q9xh");
-    assert_eq!(
-        first.realm.application_template_id.as_deref(),
-        Some("notes")
-    );
+    assert_eq!(first.realm.application_template_id, "notes");
     assert_eq!(first.selection, Some(selection()));
     assert_eq!(first.provider.id, PROVIDER);
     assert_eq!(
@@ -242,6 +239,7 @@ async fn signs_verifiable_profiles_for_the_provider_domain() {
                 "other@acme.com",
                 ProfileChange {
                     selection: Some(selection()),
+                    application_template_id: Some("notes".into()),
                     ..Default::default()
                 }
             )
@@ -301,6 +299,7 @@ async fn stores_an_owner_update_only_for_the_current_owner() {
             &name,
             ProfileChange {
                 selection: Some(selection()),
+                application_template_id: Some("notes".into()),
                 ..Default::default()
             },
         )
@@ -426,7 +425,7 @@ impl Domain {
         let mut profile = json!({
             "schema": "actr.realm/v1",
             "sequence": sequence,
-            "realm": { "name": name, "display_name": "Acme", "status": status },
+            "realm": { "name": name, "display_name": "Acme", "status": status, "application_template_id": "notes" },
             "issuer": issuer,
             "provider": { "id": PROVIDER, "signaling": [], "ice": [] },
             "policy": { "membership": "invite-only" },
@@ -508,6 +507,7 @@ async fn rotates_the_issuer_keys_of_provider_domain_realms() {
             &name,
             ProfileChange {
                 selection: Some(selection()),
+                application_template_id: Some("notes".into()),
                 ..Default::default()
             },
         )
@@ -604,6 +604,7 @@ async fn lists_a_next_issuer_key_whose_profile_was_not_signed() {
             &name,
             ProfileChange {
                 selection: Some(selection()),
+                application_template_id: Some("notes".into()),
                 ..Default::default()
             },
         )
@@ -1150,13 +1151,15 @@ mod management {
             Err(ManagementError::Conflict(_))
         ));
         let mut draft = created["profile"].clone();
-        draft["policy"] = json!({"membership":"invite-only"});
+        draft["realm"]["application_template_id"] = "notes".into();
+        let mut changed = draft.clone();
+        changed["policy"] = json!({"membership":"invite-only"});
         assert!(matches!(
             send(
                 &profiles,
                 &config,
                 &descriptor,
-                &publish(name, "changed-profile", draft, &domain)
+                &publish(name, "changed-profile", changed, &domain)
             )
             .await,
             Err(ManagementError::Conflict(_))
@@ -1165,7 +1168,7 @@ mod management {
             &profiles,
             &config,
             &descriptor,
-            &publish(name, "open-profile", created["profile"].clone(), &domain),
+            &publish(name, "open-profile", draft, &domain),
         )
         .await
         .unwrap();
@@ -1246,18 +1249,22 @@ mod management {
         assert_eq!(retry["profile"]["issuer"], draft["issuer"]);
         assert_eq!(retry["profile"]["packages"], draft["packages"]);
         let mut mismatched = draft.clone();
+        mismatched["realm"]["application_template_id"] = "team-notes".into();
         mismatched["packages"]["ui"]["href"] = "https://cdn.example/alternate-ui.actr".into();
-        assert!(
-            send(publish(name, "wrong-initial-selection", mismatched, &acme))
-                .await
-                .is_err()
-        );
+        assert!(matches!(
+            send(publish(name, "wrong-initial-selection", mismatched, &acme)).await,
+            Err(ManagementError::Conflict(_))
+        ));
         let other = send(signed(&create(name, "n-3", Some("m-2")), &acme, "rs-1")).await;
         assert!(matches!(other, Err(ManagementError::Conflict(_))));
 
         // The first Profile activates the Realm and returns the owner invite once.
         let mut profile = draft.clone();
         profile["realm"]["display_name"] = "Team notes".into();
+        assert!(matches!(
+            send(publish(name, "missing-template-id", profile.clone(), &acme)).await,
+            Err(ManagementError::Invalid(_))
+        ));
         profile["realm"]["application_template_id"] = "team-notes".into();
         let activated = send(publish(name, "n-4", profile.clone(), &acme))
             .await
@@ -1429,6 +1436,7 @@ mod management {
             .await
             .unwrap();
         let mut foreign = created["profile"].clone();
+        foreign["realm"]["application_template_id"] = "notes".into();
         foreign["issuer"]["keys"][0]["public_key"] = BASE64
             .encode(SigningKey::from_bytes(&[7; 32]).verifying_key().to_bytes())
             .into();
@@ -1592,6 +1600,7 @@ async fn rotation_republishes_after_interrupted_switch() {
             &name,
             ProfileChange {
                 selection: Some(selection()),
+                application_template_id: Some("notes".into()),
                 ..Default::default()
             },
         )
@@ -1655,6 +1664,7 @@ async fn rotation_republishes_after_interrupted_removal() {
             &name,
             ProfileChange {
                 selection: Some(selection()),
+                application_template_id: Some("notes".into()),
                 ..Default::default()
             },
         )

@@ -80,7 +80,8 @@ descriptor，按 key pin 接受 `realm_signing_keys`（Actr Authority Discovery 
 - `create_realm` 携带 `primary_package`、`front_package` 和完整 `packages`。两个引用指向不同的 Service 和 Front 条目，每项给出 HTTPS `href`、整包 `sha256` 和精确 Actr `type`。建为
   `pending`，在 Signer 中生成该 Realm 的首把 issuer key `issuer:<realm>`，响应
   `{"realm", "status": "pending", "pending_expires_at", "profile"}`，`profile` 是 `sequence = 1`、
-  指明本 Actr Facility Provider 的 Issuer、issuer key 与端点的未签名首份 Realm Profile。以
+  指明本 Actr Facility Provider 的 Issuer、issuer key 与端点的未签名草稿。持有方签名前填写
+  `realm.application_template_id`。以
   `(realm, requester)` 幂等（`requester` 缺省为空）：同一请求方重试 `pending` Realm 再次返回
   `profile`，对 `active` Realm 只返回 `{"realm", "status": "active"}`；其他请求方或已退役 Realm
   返回 `409`。
@@ -92,7 +93,7 @@ descriptor，按 key pin 接受 `realm_signing_keys`（Actr Authority Discovery 
 - `reissue_owner_invite`：为 `active` Realm 签发新的 owner 邀请（`{"realm", "owner_invite",
   "expires_at"}`，有效 7 天），此前未用的 owner 邀请立即失效；用于 owner 丢失全部客户端时的恢复。
 - `draft_profile`：`active` 且有已接受 Realm Profile 的 Realm，返回 `{"realm", "profile"}`：
-  下一份未签名 Realm Profile（`sequence` 为已接受值加一，`display_name`、完整选包配置与 `policy`
+  下一份未签名 Realm Profile（`sequence` 为已接受值加一，`display_name`、`application_template_id`、完整选包配置与 `policy`
   取自已接受的 Realm Profile，`issuer` 与 `provider` 为 Loran 当前值，含轮换中的 issuer key）。
   不改变 Realm；持有方签名后以 `publish_profile` 提交。
 - `register_publisher`（Actr Authority Discovery §4.5）：以 `publisher`（规范化 Publisher 域名）
@@ -321,8 +322,9 @@ Realm 以 Realm 名寻址，`@` 编码为 `%40`：
 - `GET /admin/api/realms`、`POST /admin/api/realms`：列出；创建（body
   可带 `realm`、`enabled`、`expires_at` 和 `display_name`，以及与 `create_realm` 相同的三个选包字段。
   省略 `realm` 时由 Loran 生成实例 ID。
-  `template_id` 查询 Loran 的应用模板，调用方也可随自己的选包结果提供 `application_template_id`。
-  选用了 Loran 模板时，以该模板的 ID 为准。首份 Profile 在 `realm.application_template_id` 中记录模板 ID。
+  签发 Profile 时必须提供 `template_id` 或 `application_template_id`。`template_id` 查询 Loran 的应用模板，
+  `application_template_id` 随调用方的选包结果提交。选用了 Loran 模板时，以该模板的 ID 为准。
+  首份 Profile 在 `realm.application_template_id` 中记录模板 ID。
   响应一次性返回 `owner_invite` 与 `owner_invite_expires_at`，运营者经带外渠道交给 owner）。Loran
   是 Actr Facility Provider（启用 authority 与带 Signer 的 Issuer）时只创建其 Actr Facility Provider 域名下的
   Realm：先建为 `pending`（`pending_ttl_secs` 后过期），Loran 签发首份 Realm Profile 后转为

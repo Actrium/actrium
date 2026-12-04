@@ -126,7 +126,8 @@
       "required": [
         "name",
         "display_name",
-        "status"
+        "status",
+        "application_template_id"
       ],
       "properties": {
         "name": {

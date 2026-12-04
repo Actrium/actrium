@@ -937,6 +937,11 @@ impl AdminApiService {
                         profiles.provider_id()
                     ));
                 }
+                if profile.application_template_id.is_none() {
+                    return failed(
+                        "A Realm Profile requires template_id or application_template_id".into(),
+                    );
+                }
                 if profiles.signing_keys().is_none() {
                     return Err(Status::unavailable("Realm signing key is not ready"));
                 }

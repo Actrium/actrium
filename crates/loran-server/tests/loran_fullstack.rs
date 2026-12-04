@@ -2437,6 +2437,15 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     // domains get no Loran-signed Profile.
     let missing = create(json!({ "realm": name })).await.expect("create");
     assert_eq!(missing.status(), reqwest::StatusCode::BAD_REQUEST);
+    let mut missing_template = package_selection("acme.com/notes@1.0.0");
+    missing_template["realm"] = json!(name);
+    for body in [missing_template.clone(), {
+        missing_template["application_template_id"] = Value::Null;
+        missing_template
+    }] {
+        let response = create(body).await.expect("create without template ID");
+        assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    }
     let foreign = create(create_body(SECOND_REALM)).await.expect("create");
     assert_eq!(foreign.status(), reqwest::StatusCode::BAD_REQUEST);
 
@@ -2460,10 +2469,7 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     let first = RealmProfile::verify(&body, name, &keys).expect("verifies");
     assert_eq!(first.sequence, 1);
     assert_eq!(first.realm.display_name, "Notes");
-    assert_eq!(
-        first.realm.application_template_id.as_deref(),
-        Some("console-notes")
-    );
+    assert_eq!(first.realm.application_template_id, "console-notes");
     assert_eq!(first.provider.id, "localhost");
     assert!(first.issuer.url.starts_with("https://"));
     assert!(
@@ -6218,6 +6224,7 @@ fn package_selection(service_type: &str) -> Value {
 fn create_body(realm: &str) -> Value {
     let mut body = package_selection("acme.com/notes@1.0.0");
     body["realm"] = json!(realm);
+    body["application_template_id"] = json!("notes");
     body
 }
 

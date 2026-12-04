@@ -76,8 +76,7 @@ pub struct RealmInfo {
     pub display_name: String,
     pub status: RealmStatus,
     /// ID in the application catalog used to create this Realm.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub application_template_id: Option<String>,
+    pub application_template_id: String,
 }
 
 pub fn check_application_template_id(id: &str) -> Result<(), &'static str> {
@@ -643,9 +642,7 @@ impl RealmProfile {
                 self.realm.name
             ));
         }
-        if let Some(id) = &self.realm.application_template_id {
-            check_application_template_id(id)?;
-        }
+        check_application_template_id(&self.realm.application_template_id)?;
         if self.selection.is_none()
             && self.stored_primary.is_none()
             && self.realm.status == RealmStatus::Active
@@ -886,7 +883,7 @@ mod tests {
         json!({
             "schema": "actr.realm/v1",
             "sequence": sequence,
-            "realm": { "name": NAME, "display_name": "Acme Notes", "status": "active" },
+            "realm": { "name": NAME, "display_name": "Acme Notes", "status": "active", "application_template_id": "notes" },
             "primary_package": "service",
             "front_package": "ui",
             "packages": {

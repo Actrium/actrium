@@ -107,6 +107,7 @@ try {
   await toggle.check();
   await verify();
   await toggle.uncheck();
+  await field("Template name").fill("Package selection test");
   const created = page.waitForResponse((r) => r.url() === url("/admin/api/realms") && r.request().method() === "POST");
   await button("Next").click();
   const response = await created;
@@ -119,6 +120,8 @@ try {
   assert.equal(profileResponse.status(), 200);
   const { profile } = await profileResponse.json();
   assert(profile.signature, "Realm Profile is signed");
+  assert.match(profile.realm.application_template_id, /^tpl-/);
+  assert.equal(profile.realm.application_template_id, response.request().postDataJSON().template_id);
   assert.deepEqual(selectionOf(profile), changed);
   await button("Keep suspended for now").click();
   console.log("PASS both verification modes and Next send the same selection; signed Profile retains it");

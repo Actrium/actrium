@@ -75,7 +75,8 @@ Use a JSON file with `primary_package`, `front_package` and the complete `packag
 actr realm create-request --key realm-key.json --realm echo@realm.example \
   --provider afp.example --selection selection.json > create-request.json
 # POST the request to the AFP's realm-management endpoint and save the reply.
-actr realm sign-profile --key realm-key.json --selection selection.json draft-reply.json > publish-request.json
+actr realm sign-profile --key realm-key.json --selection selection.json \
+  --application-template-id echo draft-reply.json > publish-request.json
 # POST publish-request.json to the same endpoint.
 actr realm fetch-packages --realm echo@realm.example --output ./echo-cache
 ```

@@ -345,15 +345,18 @@ impl RealmProfiles {
             .unwrap_or_else(|| realm.split('@').next().unwrap_or_default().to_string());
         let application_template_id = previous
             .as_ref()
-            .and_then(|profile| profile.realm.application_template_id.as_deref())
-            .or(change.application_template_id.as_deref());
+            .map(|profile| profile.realm.application_template_id.as_str())
+            .or(change.application_template_id.as_deref())
+            .ok_or_else(|| {
+                ProfileError::Invalid("Realm Profile requires an application template ID".into())
+            })?;
         let sequence = previous.as_ref().map_or(1, |p| p.sequence + 1);
         let mut document = self
             .draft(
                 realm,
                 sequence,
                 &display_name,
-                application_template_id,
+                Some(application_template_id),
                 selection,
                 change.retire,
             )

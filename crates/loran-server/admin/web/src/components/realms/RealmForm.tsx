@@ -28,9 +28,7 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, limit, packa
   const [templates, setTemplates] = useState<ApplicationTemplate[]>([]);
   const [templateId, setTemplateId] = useState("");
   const [templateError, setTemplateError] = useState("");
-  const [saveAsTemplate, setSaveAsTemplate] = useState(false);
   const [templateName, setTemplateName] = useState("");
-  const [templateResult, setTemplateResult] = useState<{ message: string; failed?: boolean }>();
   const [advanced, setAdvanced] = useState(false);
   const [selectionText, setSelectionText] = useState("");
   const jsonSelection = advanced ? parseSelection(selectionText) : null;
@@ -99,11 +97,18 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, limit, packa
       if (!advanced && front.local_path && !validLocalFrontPath(front.href)) {
         throw Error("Enter a safe absolute .actr path or a file name.");
       }
+      let selectedTemplateId = templateId;
+      if (provider && !selectedTemplateId) {
+        const savedTemplate = await api.saveApplicationTemplate({ name: templateName, selection: activeSelection });
+        setTemplates((existing) => [...existing, savedTemplate]);
+        setTemplateId(savedTemplate.id);
+        selectedTemplateId = savedTemplate.id;
+      }
       const resp = await onSubmit({
         policy,
         enabled: false,
         ...(displayName ? { display_name: displayName } : {}),
-        ...(templateId ? { template_id: templateId } : {}),
+        ...(selectedTemplateId ? { template_id: selectedTemplateId } : {}),
         ...((advanced || selectingPackages) ? activeSelection : {}),
       });
       if (!resp.success || !resp.realm?.realm) throw Error(resp.error_message || "App creation failed");
@@ -113,15 +118,6 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, limit, packa
         setInviteExpiresAt(resp.owner_invite_expires_at ?? null);
       }
       setStep("success");
-      if (provider && !templateId && saveAsTemplate) {
-        const requested = { name: templateName, selection: activeSelection };
-        setTemplateResult({ message: "Saving template..." });
-        void api.saveApplicationTemplate(requested).then(() => {
-          setTemplateResult({ message: "Application template saved." });
-        }).catch((err) => {
-          setTemplateResult({ message: "Application template could not be saved. " + err.message, failed: true });
-        });
-      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Operation failed");
     } finally {
@@ -160,12 +156,6 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, limit, packa
     }
   }
 
-  const templateStatus = templateResult && (
-    <p role={templateResult.failed ? "alert" : "status"} className={templateResult.failed ? "text-sm text-red-700" : "text-sm text-gray-600"}>
-      {templateResult.message}
-    </p>
-  );
-
   if (step === "success" && !ownerInvite) {
     return (
       <div role="dialog" className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
@@ -174,7 +164,6 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, limit, packa
           <p className="text-sm">
             {createdRealm} is suspended. Open the app to review its status and use Owner recovery if needed.
           </p>
-          {templateStatus}
           <button type="button" onClick={onClose} className="rounded border px-3 py-2">
             Close
           </button>
@@ -195,7 +184,6 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, limit, packa
           </div>
 
           <div className="space-y-6">
-            {templateStatus}
             <div className="rounded-lg bg-amber-50 border border-amber-200 p-4">
               <div className="flex items-start gap-3">
                 <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
@@ -307,7 +295,7 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, limit, packa
                   disabled={loading}
                   onChange={(event) => chooseTemplate(event.target.value)}
                 >
-                  <option value="">Select packages directly</option>
+                  <option value="">Create template from selected packages</option>
                   {templates.map((template) => <option value={template.id} key={template.id}>{template.name}</option>)}
                 </select>
               </label>
@@ -354,19 +342,11 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, limit, packa
               A signed App needs one main Service and one Front.
             </p>
             {provider && !templateId && (
-              <>
-                <label className="flex items-center gap-2 text-sm">
-                  <input type="checkbox" checked={saveAsTemplate} onChange={(event) => setSaveAsTemplate(event.target.checked)} />
-                  Save as application template
-                </label>
-                {saveAsTemplate && (
-                  <label className="grid gap-1 text-sm">
-                    Template name
-                    <input className="rounded-lg border border-gray-300 px-3 py-2" value={templateName}
-                      onChange={(event) => setTemplateName(event.target.value)} maxLength={64} required />
-                  </label>
-                )}
-              </>
+              <label className="grid gap-1 text-sm">
+                Template name
+                <input className="rounded-lg border border-gray-300 px-3 py-2" value={templateName}
+                  onChange={(event) => setTemplateName(event.target.value)} maxLength={64} required disabled={loading} />
+              </label>
             )}
           </div>
 

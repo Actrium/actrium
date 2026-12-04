@@ -4,7 +4,8 @@
   "realm": {
     "name": "echo@realm.example",
     "display_name": "Echo",
-    "status": "active"
+    "status": "active",
+    "application_template_id": "echo"
   },
   "primary_package": "echo",
   "front_package": "ui",
@@ -62,6 +63,6 @@
   "signature": {
     "key_id": "rs-demo-minimal-1",
     "algorithm": "Ed25519",
-    "value": "FoqYHyzErsRTxTkWwQjQkvoWxtDVNUrC0rNqA5FmrOdltriAoK44nrNxKh8ZteNIImrwB+yB3japM3RLTGmkBA=="
+    "value": "9JE5dEAq0q/jRFD2j2nhj3AhKGmLbN0m3+HLlluNRqgUyX/ufUfKraPpAjENfkWAFFCWHWcrxQgP7uIvsRbQBw=="
   }
 }

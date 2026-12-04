@@ -21,7 +21,7 @@
 use actr_protocol::realm_management::{ManagementOp, ManagementRequest};
 use actr_protocol::realm_profile::{
     MAX_REALM_PROFILE_BYTES, MembershipMode, RealmPackageSelection, RealmPolicy, RealmProfile,
-    sign_document,
+    check_application_template_id, sign_document,
 };
 use actr_protocol::{KeyStatus, RealmSigningKey, RealmSigningKeys, SIGNATURE_ALGORITHM};
 use anyhow::{Context, Result, bail};
@@ -148,11 +148,14 @@ pub struct SignProfileArgs {
     /// New display name
     #[arg(long, value_name = "NAME")]
     pub display_name: Option<String>,
+    /// Application template ID for the first activation.
+    #[arg(long, value_name = "ID")]
+    pub application_template_id: Option<String>,
     /// Expected selection for first activation, or a complete replacement for an update
     #[arg(long, value_name = "FILE")]
     pub selection: Option<PathBuf>,
     /// Operation ID (32 lowercase hex digits) for a conditional Front-only publish.
-    #[arg(long, requires = "selection", conflicts_with = "display_name")]
+    #[arg(long, requires = "selection", conflicts_with_all = ["display_name", "application_template_id"])]
     pub front_operation: Option<String>,
 }
 
@@ -256,7 +259,13 @@ impl Command for RealmArgs {
                         operation_id,
                     )?
                 } else {
-                    sign_profile(&args.key, profile, args.display_name.as_deref(), selection)?
+                    sign_profile(
+                        &args.key,
+                        profile,
+                        args.display_name.as_deref(),
+                        selection,
+                        args.application_template_id.as_deref(),
+                    )?
                 }
             }
             RealmCommand::Retire(args) => retire(&args.key, read_profile(&args.profile)?)?,
@@ -474,6 +483,7 @@ fn sign_profile(
     mut profile: Value,
     display_name: Option<&str>,
     selection: Option<RealmPackageSelection>,
+    application_template_id: Option<&str>,
 ) -> Result<Value> {
     if profile.get("signature").is_some() {
         let sequence = profile["sequence"]
@@ -488,6 +498,10 @@ fn sign_profile(
         profile["realm"]["display_name"] = name.into();
     }
     if profile["sequence"] == 1 && profile.get("signature").is_none() {
+        let id = application_template_id
+            .context("first activation requires --application-template-id")?;
+        check_application_template_id(id).map_err(anyhow::Error::msg)?;
+        profile["realm"]["application_template_id"] = id.into();
         let expected = selection
             .as_ref()
             .context("first activation requires --selection to check the draft")?;
@@ -496,6 +510,8 @@ fn sign_profile(
             expected == &drafted,
             "first draft differs from the requested package selection"
         );
+    } else if application_template_id.is_some() {
+        bail!("--application-template-id is only used for first activation");
     }
     if let Some(selection) = selection {
         selection.check().map_err(anyhow::Error::msg)?;
@@ -562,7 +578,7 @@ fn sign_front_profile(
         rollback: false,
     };
     update.check().map_err(anyhow::Error::msg)?;
-    let signed = sign_profile(key_path, profile, None, Some(selection))?;
+    let signed = sign_profile(key_path, profile, None, Some(selection), None)?;
     let mut request = new_request(
         ManagementOp::PublishFrontProfile,
         &previous.realm.name,
@@ -586,7 +602,7 @@ fn retire(key_path: &Path, mut profile: Value) -> Result<Value> {
             members.remove(field);
         }
     }
-    sign_profile(key_path, profile, None, None)
+    sign_profile(key_path, profile, None, None, None)
 }
 
 #[cfg(test)]
@@ -635,8 +651,25 @@ mod tests {
         let reply_path = dir.path().join("reply.json");
         std::fs::write(&reply_path, reply.to_string()).unwrap();
         let profile = read_profile(&reply_path).unwrap();
-        let expected = serde_json::from_value(profile.clone()).unwrap();
-        let request = sign_profile(&key_path, profile, Some("Notes"), Some(expected)).unwrap();
+        let expected: RealmPackageSelection = serde_json::from_value(profile.clone()).unwrap();
+        assert!(
+            sign_profile(
+                &key_path,
+                profile.clone(),
+                None,
+                Some(expected.clone()),
+                None
+            )
+            .is_err()
+        );
+        let request = sign_profile(
+            &key_path,
+            profile,
+            Some("Notes"),
+            Some(expected),
+            Some("notes"),
+        )
+        .unwrap();
 
         let parsed = ManagementRequest::parse(request.to_string().as_bytes()).unwrap();
         parsed.verify(&keys.keys).unwrap();
@@ -649,6 +682,7 @@ mod tests {
             (first.sequence, first.realm.display_name.as_str()),
             (1, "Notes")
         );
+        assert_eq!(first.realm.application_template_id, "notes");
 
         // Retiring the signed Profile moves to the next sequence.
         let request = retire(&key_path, signed).unwrap();
@@ -661,6 +695,10 @@ mod tests {
         .unwrap();
         first.check_successor(&last).unwrap();
         assert_eq!(last.sequence, 2);
+        assert_eq!(
+            last.realm.application_template_id,
+            first.realm.application_template_id
+        );
         assert!(last.selection.is_none());
 
         // The key file is not overwritten by accident.

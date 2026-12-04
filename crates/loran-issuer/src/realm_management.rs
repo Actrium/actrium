@@ -216,7 +216,7 @@ async fn draft_profile(
             name,
             accepted.sequence + 1,
             &accepted.realm.display_name,
-            accepted.realm.application_template_id.as_deref(),
+            Some(&accepted.realm.application_template_id),
             accepted.selection.clone(),
             false,
         )
