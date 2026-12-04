@@ -561,9 +561,6 @@
       "actro.host.response": 1,
       "actro.host.selectTab": 1
     },
-    "windows/src/MainForm.cs": {
-      "actro://home": 1
-    },
     "windows/src/NavigationPolicy.cs": {
       "actro://bookmarks": 1,
       "actro://history": 1,
@@ -592,7 +589,7 @@
       "actro://HOME": 2,
       "actro://bookmarks": 1,
       "actro://history": 1,
-      "actro://home": 4,
+      "actro://home": 3,
       "configureActroBrowserSyncRoot": 2
     },
     "crates/actr-protocol/src/uri.rs": {

@@ -9,12 +9,13 @@ var tests = new (string Name, Func<Task> Run)[]
 {
     ("round trips a bounded renderer message and detects EOF", async () =>
     {
+        const string utf8Text = "\u4F60\u597D\nACTR";
         using var stream = new MemoryStream();
-        await ActrRendererProtocol.WriteAsync(stream, new { type = "open", text = "你好\nACTR" });
+        await ActrRendererProtocol.WriteAsync(stream, new { type = "open", text = utf8Text });
         stream.Position = 0;
         using var message = await ActrRendererProtocol.ReadAsync(stream);
         AssertEqual("open", message!.RootElement.GetProperty("type").GetString());
-        AssertEqual("你好\nACTR", message.RootElement.GetProperty("text").GetString());
+        AssertEqual(utf8Text, message.RootElement.GetProperty("text").GetString());
         AssertTrue(await ActrRendererProtocol.ReadAsync(stream) is null);
     }),
     ("rejects an invalid renderer frame size before reading its body", async () =>
@@ -4424,8 +4425,8 @@ static HostBridgeDispatcher CreateDispatcher(
                 var tab = new HostTabPayload("active", "Active", request.Url ?? request.Address ?? "", true, false, false, false);
                 return Task.FromResult(tab);
             },
-            () => new HostTabsPayload("active", [new HostTabPayload("active", "Active", "actro://home", true, false, false, false)]),
-            () => new HostTabPayload("active", "Active", "actro://home", true, false, false, false),
+            () => new HostTabsPayload("active", [new HostTabPayload("active", "Active", NavigationPolicy.HomeAddress, true, false, false, false)]),
+            () => new HostTabPayload("active", "Active", NavigationPolicy.HomeAddress, true, false, false, false),
             removeBookmarkAsync ?? (_ => Task.FromResult(false)),
             removeHistoryEntryAsync ?? (_ => Task.FromResult(false))));
 }

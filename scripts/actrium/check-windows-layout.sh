@@ -1352,7 +1352,7 @@ check_pattern_in_each_file \
   windows/src/MainForm.cs
 
 missing_home_document_policy_symbols=()
-for home_document_symbol in BuildDocument Title ActriumCoreStatus; do
+for home_document_symbol in BuildDocument Title BrowserBookmarkItemSnapshot BrowserHistoryItemSnapshot; do
   if ! rg -q "$home_document_symbol" windows/src/BrowserHomeDocumentPolicy.cs; then
     missing_home_document_policy_symbols+=("$home_document_symbol")
   fi

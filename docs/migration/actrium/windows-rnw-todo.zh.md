@@ -12,7 +12,7 @@ Windows 继续用 WinForms 承载浏览器窗口，普通网页走 WebView2。�
 
 ## 浏览器系统页面
 
-历史和书签沿用 Windows 当前的 `actro://history`、`actro://bookmarks`、数据存储和 WebView2 页面。在拆分 Tab 内容承载时，参考 macOS 的系统页路由与 Tab 行为，检查现有入口、链接打开及关闭重开。ACTR 发现页暂缓；直接输入 `actr://` 所需的 Realm 发现、Profile 和邀请码仍属于加载链路。 [Windows 系统页入口](../../../windows/src/NavigationPolicy.cs#L5) · [Windows 页面实现](../../../windows/src/MainForm.cs#L1608) · [macOS 系统页路由](../../../macos/Actrium/Models/Tab.swift#L60)
+历史和书签沿用 Windows 当前的系统页路由、数据存储和 WebView2 页面。在拆分 Tab 内容承载时，参考 macOS 的系统页路由与 Tab 行为，检查现有入口、链接打开及关闭重开。ACTR 发现页暂缓；直接输入 `actr://` 所需的 Realm 发现、Profile 和邀请码仍属于加载链路。 [Windows 系统页入口](../../../windows/src/NavigationPolicy.cs#L5) · [Windows 页面实现](../../../windows/src/MainForm.cs#L1608) · [macOS 系统页路由](../../../macos/Actrium/Models/Tab.swift#L60)
 
 ## 迁移前基线
 
@@ -79,7 +79,7 @@ macOS 主进程还持有 Service 绑定与 Renderer 的对应关系。Service �
 
 Windows 地址栏已接入 `actr://` 和 `ri_`，会先清掉输入框里的邀请码再开始发现。Authority 和 Profile 使用共享 Rust 校验与持久化 pins。已验证 HTTPS 跳转约束、Realm 不匹配、签名键撤销后的可信回退、退役与取消。启用 libactr 绑定后，设备密钥用 DPAPI 按安装和 Realm 保存，回环 Issuer 验证了成员查询、开放加入和邀请码兑换。公开 Realm 的端到端准入仍需可用的测试 Profile 和 Issuer。
 
-提交地址后，Windows 在当前 Tab 的地址栏立即显示去掉邀请码的目标。首次打开 Realm 失败会保留该地址并显示错误页，刷新可重试。全新启动和新建标签页打开 `about:blank` Start Page，地址栏留空，旧会话里的 `actro://home` 仍可恢复。
+提交地址后，Windows 在当前 Tab 的地址栏立即显示去掉邀请码的目标。首次打开 Realm 失败会保留该地址并显示错误页，刷新可重试。全新启动和新建标签页打开 `about:blank` Start Page，地址栏留空，旧会话的起始页仍可恢复。
 
 - [x] 先做 `actr://`、地址栏 `ri_` 和链接内邀请码的入口分流。保存干净地址，邀请码仅用于准入操作。用已有 Rust 解析、HTTPS 有界获取、Authority pins 和 Profile 更新规则实现发现，保留 macOS 的取消、吊销、退役、回退和加载代次检查。
 - [x] 实现 Windows 的每安装、每 Realm 设备身份存储，复用 `libactr` 的 Ed25519 机制及 `RealmMembership`。Windows 用受保护存储接替 Keychain，兑换前持久化身份，重启或结果不确定时沿用同一把钥匙。身份损坏走明确错误或恢复流程。
