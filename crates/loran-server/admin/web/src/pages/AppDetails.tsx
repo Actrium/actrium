@@ -74,15 +74,15 @@ function DetailsPage({ id }: { id: string }) {
   const receiptKey = "loran-admin:invite:" + id;
   const [pendingInvite, setPendingInvite] = useState(() => readPendingInvite(receiptKey));
   const refresh = useCallback(async () => {
-    const [app, profile, members, device, capabilities] = await Promise.all([
+    const [{ app }, profile, members, device, capabilities] = await Promise.all([
       api.getApp(id),
       api.appProfile(id),
       api.listAppMembers(id),
       api.managementClient(id).catch(() => null),
       api.getCapabilities(),
     ]);
-    if (!app.realm) throw Error("App not found");
-    setData({ app: app.realm, profile: profile.profile, members, device, capabilities });
+    if (!app) throw Error("App not found");
+    setData({ app, profile: profile.profile, members, device, capabilities });
   }, [id]);
   useEffect(() => {
     void refresh().catch((e) => setError(e.message));
@@ -469,7 +469,7 @@ function DetailsPage({ id }: { id: string }) {
                 <p className="text-sm">Sequence · {data.profile.sequence}</p>
                 <details className="space-y-1 text-sm">
                   <summary className="cursor-pointer font-medium">Network details</summary>
-                  <p>Realm name · <code>{data.app.realm}</code></p>
+                  <p>Realm name · <code>{data.profile.realm.name}</code></p>
                   <p>AFP · {data.profile.provider.id}</p>
                   <p>Issuer · {data.profile.issuer?.url || "—"}</p>
                   {data.profile.issuer?.keys?.length ? (

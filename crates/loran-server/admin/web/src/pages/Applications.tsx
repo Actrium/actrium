@@ -16,7 +16,7 @@ export function Applications() {
   const [showForm, setShowForm] = useState(false);
   const refresh = useCallback(async () => {
     const [list, capabilities] = await Promise.all([api.listApps(), api.getCapabilities()]);
-    setApps(list.realms);
+    setApps(list.apps);
     setCaps(capabilities);
     setError("");
   }, []);

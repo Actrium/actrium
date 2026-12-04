@@ -47,7 +47,7 @@ export function EditAppAdmission({ app, limit, onClose, onSaved }: {
     e.preventDefault();
     setSaving(true);
     try {
-      await api.setAppJoinPolicy(app.realm, policy);
+      await api.setAppJoinPolicy(app.app_id, policy);
       onSaved();
       onClose();
     } catch (err) {
@@ -60,7 +60,7 @@ export function EditAppAdmission({ app, limit, onClose, onSaved }: {
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
       <form role="dialog" aria-modal="true" aria-label="Edit join policy" onSubmit={save}
         className="w-full max-w-md space-y-4 rounded-xl bg-white p-6 shadow-xl">
-        <h2 className="text-lg font-semibold text-gray-900">Join policy for {app.display_name || app.realm}</h2>
+        <h2 className="text-lg font-semibold text-gray-900">Join policy for {app.display_name || app.app_id}</h2>
         <RealmAdmissionFields policy={policy} limit={limit} onChange={setPolicy} />
         {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
         <div className="flex justify-end gap-3">

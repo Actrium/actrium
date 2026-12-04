@@ -65,7 +65,7 @@ try {
   await button("Retire app", page.getByRole("dialog", { name: "Retire app" })).click();
   await page.getByText("Access · Retired", { exact: true }).waitFor();
   const retired = await get("/admin/api/apps/" + encodeURIComponent(app));
-  assert.equal((await retired.json()).realm.status, "retired");
+  assert.equal((await retired.json()).app.status, "retired");
   console.log("PASS unsigned App can recover Owner and retire from its details");
 
   const discovery = await (await get("/relay/config")).json();

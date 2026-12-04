@@ -61,7 +61,7 @@ try {
     const id = "readonly-" + randomUUID().slice(0, 8) + "@localhost",
       route = "apps/" + encodeURIComponent(id);
     for (const [path, body, method] of [
-      ["apps", { realm: id, ...selection }],
+      ["apps", { app_id: id, ...selection }],
       [route, { enabled: false }, "PUT"],
       [route + "/owner-invite", {}],
       [route + "/retire", {}],
@@ -73,7 +73,7 @@ try {
       ["apps/check-selection", selection],
     ])
       await request(path, body, 403, method);
-    assert(!(await request("apps", null, 200)).realms.find((app) => app.realm === id));
+    assert(!(await request("apps", null, 200)).apps.find((app) => app.app_id === id));
   });
   await login(process.env.LORAN_ADMIN_DOMAIN_FIXTURE_URL);
   const domain = "tenant.realm-e2e.test",

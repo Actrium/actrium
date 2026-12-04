@@ -114,7 +114,7 @@ try {
   const appName = "Review style App";
   const realm = "review-style-" + randomUUID().slice(0, 8) + "@localhost";
   assert.equal((await api("/admin/api/apps", "POST", {
-    realm, enabled: true, display_name: appName, ...selection,
+    app_id: realm, enabled: true, display_name: appName, ...selection,
   })).status(), 201);
   const unauthorized = await api(registryApi + fixture.id + "/suspend", "POST", undefined, false);
   assert.equal(unauthorized.status(), 401);

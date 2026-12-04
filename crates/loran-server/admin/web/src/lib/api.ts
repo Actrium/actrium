@@ -96,7 +96,7 @@ export interface AppInfo {
   active_members: number;
   effective_max_members: number;
   admission_writable: boolean;
-  realm: string;
+  app_id: string;
   /** false = suspended by the operator */
   enabled: boolean;
   created_at: number;
@@ -107,15 +107,15 @@ export interface AppInfo {
 
 export interface AppsResponse {
   success: boolean;
-  realms: AppInfo[];
+  apps: AppInfo[];
   total_count: number;
 }
 
 export interface AppMutationResponse {
   success: boolean;
   error_message: string | null;
-  realm?: AppInfo | null;
-  /** The owner invite of a created Realm, returned once. */
+  app?: AppInfo | null;
+  /** The owner invite of a created app, returned once. */
   owner_invite?: string | null;
   /** RFC 3339. */
   owner_invite_expires_at?: string | null;
@@ -123,7 +123,7 @@ export interface AppMutationResponse {
 
 export interface OwnerInviteResponse {
   success: boolean;
-  realm: string;
+  app_id: string;
   owner_invite: string;
   /** RFC 3339. */
   expires_at: string;
@@ -357,7 +357,7 @@ export const api = {
 
   /** An app under the Provider domain needs the Service and Front selection of its first App Profile. */
   createApp: (data: {
-    realm: string;
+    app_id: string;
     policy?: AppJoinPolicy;
     enabled?: boolean;
     display_name?: string;
@@ -372,7 +372,7 @@ export const api = {
     }),
 
   getApp: (appId: string) =>
-    request<{ success: boolean; realm: AppInfo | null }>(
+    request<{ success: boolean; app: AppInfo | null }>(
       `/apps/${encodeURIComponent(appId)}`,
     ),
 

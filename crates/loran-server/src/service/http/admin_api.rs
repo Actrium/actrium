@@ -5,7 +5,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{any, get, post, put},
 };
 use issuer::app_profile::ProfileChange;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
@@ -273,11 +273,11 @@ async fn list_apps(State(state): State<Arc<AdminApiState>>) -> impl IntoResponse
                 }
             };
             let names: std::collections::HashMap<_, _> = names.into_iter().collect();
-            let realms: Vec<Value> = resp
+            let apps: Vec<Value> = resp
                 .realms
                 .iter()
                 .map(|realm| {
-                    let mut row = realm_info_to_json(realm);
+                    let mut row = app_info_to_json(realm);
                     row["display_name"] = json!(names.get(&realm.realm));
                     row
                 })
@@ -286,7 +286,7 @@ async fn list_apps(State(state): State<Arc<AdminApiState>>) -> impl IntoResponse
                 StatusCode::OK,
                 Json(json!({
                     "success": true,
-                    "realms": realms,
+                    "apps": apps,
                     "total_count": resp.total_count,
                 })),
             )
@@ -298,7 +298,7 @@ async fn list_apps(State(state): State<Arc<AdminApiState>>) -> impl IntoResponse
 
 #[derive(Deserialize)]
 struct CreateAppBody {
-    realm: String,
+    app_id: String,
     policy: Option<platform::realm::RealmPolicy>,
     #[serde(default = "default_true")]
     enabled: bool,
@@ -340,7 +340,7 @@ async fn create_app(
         None => body.selection,
     };
     let req = CreateRealmRequest {
-        realm: body.realm,
+        realm: body.app_id,
         enabled: body.enabled,
         credential: dummy_credential(),
         expires_at: body.expires_at,
@@ -370,7 +370,7 @@ async fn create_app(
                 Json(json!({
                     "success": resp.success,
                     "error_message": resp.error_message,
-                    "realm": resp.realm.as_ref().map(realm_info_to_json),
+                    "app": resp.realm.as_ref().map(app_info_to_json),
                     "owner_invite": owner_invite.as_ref().map(|invite| &invite.invite),
                     "owner_invite_expires_at": owner_invite
                         .as_ref()
@@ -478,19 +478,19 @@ async fn confirm_publisher_identity(
 /// stop working.
 async fn issue_app_owner_invite(
     State(state): State<Arc<AdminApiState>>,
-    Path(realm): Path<String>,
+    Path(app_id): Path<String>,
 ) -> impl IntoResponse {
     if !state.realm_writes_enabled {
         return realm_writes_disabled_response();
     }
 
-    match state.service.issue_owner_invite_direct(&realm).await {
+    match state.service.issue_owner_invite_direct(&app_id).await {
         Ok(invite) => (
             StatusCode::OK,
             [(header::CACHE_CONTROL, "no-store")],
             Json(json!({
                 "success": true,
-                "realm": realm,
+                "app_id": app_id,
                 "owner_invite": invite.invite,
                 "expires_at": platform::realm::membership::rfc3339(invite.expires_at),
             })),
@@ -554,7 +554,7 @@ async fn get_app(
                 Json(json!({
                     "success": resp.success,
                     "error_message": resp.error_message,
-                    "realm": resp.realm.as_ref().map(realm_info_to_json),
+                    "app": resp.realm.as_ref().map(app_info_to_json),
                 })),
             )
                 .into_response()
@@ -582,7 +582,7 @@ async fn set_app_join_policy(
     }
     match state.service.set_realm_policy_direct(&realm, policy).await {
         Ok(info) => {
-            Json(json!({ "success": true, "realm": realm_info_to_json(&info) })).into_response()
+            Json(json!({ "success": true, "app": app_info_to_json(&info) })).into_response()
         }
         Err(status) => grpc_status_to_response(status),
     }
@@ -616,7 +616,7 @@ async fn update_app(
                 Json(json!({
                     "success": resp.success,
                     "error_message": resp.error_message,
-                    "realm": resp.realm.as_ref().map(realm_info_to_json),
+                    "app": resp.realm.as_ref().map(app_info_to_json),
                 })),
             )
                 .into_response()
@@ -645,7 +645,7 @@ async fn retire_app(
                 Json(json!({
                     "success": resp.success,
                     "error_message": resp.error_message,
-                    "realm": resp.realm.as_ref().map(realm_info_to_json),
+                    "app": resp.realm.as_ref().map(app_info_to_json),
                 })),
             )
                 .into_response()
@@ -1127,43 +1127,55 @@ async fn serve_spa() -> impl IntoResponse {
 
 // ── Router builder ─────────────────────────────────────────────
 
-fn app_routes(base: &str) -> Router<Arc<AdminApiState>> {
-    let app = format!("{base}/{{app_id}}");
+fn app_routes() -> Router<Arc<AdminApiState>> {
     Router::new()
-        .route(base, get(list_apps).post(create_app))
-        .route(&app, get(get_app).put(update_app))
+        .route("/admin/api/apps", get(list_apps).post(create_app))
+        .route("/admin/api/apps/{app_id}", get(get_app).put(update_app))
         .route(
-            &format!("{app}/packages"),
+            "/admin/api/apps/check-selection",
+            post(app_profiles::check_selection),
+        )
+        .route(
+            "/admin/api/apps/{app_id}/packages",
             get(package_release::current).put(package_release::submit),
         )
-        .route(&format!("{app}/admission"), put(set_app_join_policy))
-        .route(&format!("{app}/retire"), post(retire_app))
-        .route(&format!("{app}/profile"), get(get_app_profile))
-        .route(&format!("{app}/owner-invite"), post(issue_app_owner_invite))
-        .route(&format!("{app}/members"), get(list_app_members))
         .route(
-            &format!("{app}/management-client"),
+            "/admin/api/apps/{app_id}/admission",
+            put(set_app_join_policy),
+        )
+        .route("/admin/api/apps/{app_id}/retire", post(retire_app))
+        .route("/admin/api/apps/{app_id}/profile", get(get_app_profile))
+        .route(
+            "/admin/api/apps/{app_id}/owner-invite",
+            post(issue_app_owner_invite),
+        )
+        .route("/admin/api/apps/{app_id}/members", get(list_app_members))
+        .route(
+            "/admin/api/apps/{app_id}/management-client",
             get(app_members::status).post(app_members::attach),
         )
         .route(
-            &format!("{app}/signed-management"),
+            "/admin/api/apps/{app_id}/signed-management",
             post(app_profiles::submit_signed),
         )
-        .route(&format!("{app}/member-actions"), post(app_members::action))
         .route(
-            &format!("{app}/owner-device/join"),
+            "/admin/api/apps/{app_id}/member-actions",
+            post(app_members::action),
+        )
+        .route(
+            "/admin/api/apps/{app_id}/owner-device/join",
             post(app_members::join_owner_device),
         )
         .route(
-            &format!("{app}/owner-device/status/{{key_id}}"),
+            "/admin/api/apps/{app_id}/owner-device/status/{key_id}",
             get(app_members::owner_device_status),
         )
         .route(
-            &format!("{app}/owner-device/invites"),
+            "/admin/api/apps/{app_id}/owner-device/invites",
             post(app_members::issue_owner_device).delete(app_members::ack_owner_device),
         )
         .route(
-            &format!("{app}/operations/{{id}}/reveal"),
+            "/admin/api/apps/{app_id}/operations/{id}/reveal",
             post(app_members::reveal).delete(app_members::dismiss),
         )
 }
@@ -1173,9 +1185,7 @@ pub fn build_admin_api_router(
     publisher_registry_router: Option<Router>,
 ) -> Router {
     let authed_api = Router::new()
-        .merge(app_routes("/admin/api/apps"))
-        // Keep the existing paths and JSON payloads for deployed Admin clients.
-        .merge(app_routes("/admin/api/realms"))
+        .merge(app_routes())
         .merge(application_templates::routes())
         .merge(package_upload::routes())
         .merge(packages::routes())
@@ -1189,10 +1199,6 @@ pub fn build_admin_api_router(
         .route(
             "/admin/api/realms/{realm}/issuer-key/rotate",
             post(rotate_realm_issuer_key),
-        )
-        .route(
-            "/admin/api/apps/check-selection",
-            post(app_profiles::check_selection),
         )
         .route(
             "/admin/api/identity/realm-domains/{domain}",
@@ -1253,6 +1259,10 @@ pub fn build_admin_api_router(
     // ADM-09: Attach hardening response headers (CSP, nosniff, no-referrer) to
     // the whole Admin UI tree.
     let spa = Router::new()
+        .route(
+            "/admin/api/{*path}",
+            any(|| async { StatusCode::NOT_FOUND }),
+        )
         .route("/admin/{*path}", get(serve_spa))
         .route("/admin", get(serve_spa))
         .layer(middleware::from_fn(admin_security_headers));
@@ -1352,9 +1362,9 @@ fn realm_writes_disabled_error() -> (StatusCode, Json<Value>) {
     )
 }
 
-fn realm_info_to_json(info: &RealmInfo) -> Value {
+fn app_info_to_json(info: &RealmInfo) -> Value {
     json!({
-        "realm": info.realm,
+        "app_id": info.realm,
         "enabled": info.enabled,
         "created_at": info.created_at,
         "updated_at": info.updated_at,

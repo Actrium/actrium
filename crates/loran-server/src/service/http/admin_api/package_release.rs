@@ -35,15 +35,21 @@ pub(super) async fn current(
 
 pub(super) async fn submit(
     State(state): State<Arc<AdminApiState>>,
-    Path(realm): Path<String>,
+    Path(app_id): Path<String>,
     peer: ConnectInfo<SocketAddr>,
     Json(request): Json<ReleaseRequest>,
 ) -> Response {
     if !state.realm_writes_enabled {
         return realm_writes_disabled_response();
     }
-    match release(&state, &realm, peer, request).await {
-        Ok(result) => Json(result).into_response(),
+    match release(&state, &app_id, peer, request).await {
+        Ok(mut result) => {
+            if let Some(fields) = result.as_object_mut() {
+                fields.remove("realm");
+                fields.insert("app_id".into(), json!(app_id));
+            }
+            Json(result).into_response()
+        }
         Err(response) => *response,
     }
 }

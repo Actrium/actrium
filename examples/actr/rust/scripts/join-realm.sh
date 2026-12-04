@@ -9,7 +9,7 @@
 # Point `deployment.realm_client_key` of every actr.toml at its key file.
 #
 # Development only: a real deployment creates the Realm with the admin API
-# (`POST /admin/api/realms`, which returns the owner invite).
+# (`POST /admin/api/apps`, which returns the owner invite).
 
 set -euo pipefail
 

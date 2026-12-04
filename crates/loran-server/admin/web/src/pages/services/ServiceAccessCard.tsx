@@ -174,7 +174,7 @@ function PublishedAddresses({ service, currentUrls }: { service: ProfileService;
   const [profile, setProfile] = useState<AppProfile | null | undefined>();
   useEffect(() => {
     let active = true;
-    api.listApps().then(r => { if (active) setApps(r.realms); }, e => { if (active) setError(e.message); });
+    api.listApps().then(r => { if (active) setApps(r.apps); }, e => { if (active) setError(e.message); });
     return () => { active = false; };
   }, []);
   useEffect(() => {
@@ -192,7 +192,7 @@ function PublishedAddresses({ service, currentUrls }: { service: ProfileService;
       <select id={appSelectId} className="max-w-full rounded border border-gray-200 px-2 py-1 text-sm" value={app}
         onChange={e => { setProfile(undefined); setError(""); setApp(e.target.value); }}>
         <option value="">Select an App</option>
-        {apps.map(a => <option key={a.realm} value={a.realm}>{a.realm}</option>)}
+        {apps.map(a => <option key={a.app_id} value={a.app_id}>{a.app_id}</option>)}
       </select>
     </div>
     {error ? <p role="alert">{error}</p> : app && (profile === undefined ? "Loading profile…" :

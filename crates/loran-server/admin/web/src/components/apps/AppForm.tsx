@@ -46,7 +46,7 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, limit, package
   const [step, setStep] = useState<"input" | "success">("input");
   const [ownerInvite, setOwnerInvite] = useState<string | null>(null);
   const [inviteExpiresAt, setInviteExpiresAt] = useState<string | null>(null);
-  const [createdRealm, setCreatedRealm] = useState<string | null>(null);
+  const [createdAppId, setCreatedAppId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!provider) return;
@@ -105,7 +105,7 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, limit, package
         throw Error("Enter a safe absolute .actr path or a file name.");
       }
       const resp = await onSubmit({
-        realm: name,
+        app_id: name,
         policy,
         enabled: false,
         ...(displayName ? { display_name: displayName } : {}),
@@ -113,7 +113,7 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, limit, package
         ...((advanced || selectingPackages) ? activeSelection : {}),
       });
       if (!resp.success) throw Error(resp.error_message || "App creation failed");
-      setCreatedRealm(resp.realm?.realm ?? name);
+      setCreatedAppId(resp.app?.app_id ?? name);
       if (resp.owner_invite) {
         setOwnerInvite(resp.owner_invite);
         setInviteExpiresAt(resp.owner_invite_expires_at ?? null);
@@ -136,10 +136,10 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, limit, package
   }
 
   async function handleEnableAccess() {
-    if (!createdRealm) return;
+    if (!createdAppId) return;
     setLoading(true);
     try {
-      await api.updateApp(createdRealm, { enabled: true });
+      await api.updateApp(createdAppId, { enabled: true });
       if (onRefresh) onRefresh();
       onClose();
     } catch {
@@ -150,12 +150,12 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, limit, package
   }
 
   function handleDownload() {
-    if (!ownerInvite || !createdRealm) return;
+    if (!ownerInvite || !createdAppId) return;
     const blob = new Blob([ownerInvite], { type: "text/plain" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `realm-${createdRealm}-owner-invite.txt`;
+    a.download = `realm-${createdAppId}-owner-invite.txt`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -178,7 +178,7 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, limit, package
         <div className="max-w-md space-y-4 rounded-xl bg-white p-6">
           <h2 className="font-semibold">App created. Owner invite unavailable.</h2>
           <p className="text-sm">
-            {createdRealm} has access paused. Open the app to recover its Owner invite.
+            {createdAppId} has access paused. Open the app to recover its Owner invite.
           </p>
           {templateStatus}
           <button type="button" onClick={onClose} className="rounded border px-3 py-2">
@@ -189,7 +189,7 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, limit, package
     );
   }
 
-  if (step === "success" && ownerInvite && createdRealm) {
+  if (step === "success" && ownerInvite && createdAppId) {
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
         <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-6 shadow-xl">
@@ -218,7 +218,7 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, limit, package
             <div className="space-y-3">
               <div>
                 <label className="text-xs font-medium text-gray-500 uppercase">App ID</label>
-                <p className="text-sm font-mono text-gray-900">{createdRealm}</p>
+                <p className="text-sm font-mono text-gray-900">{createdAppId}</p>
               </div>
               <div>
                 <label className="text-xs font-medium text-gray-500 uppercase">Owner Invite</label>

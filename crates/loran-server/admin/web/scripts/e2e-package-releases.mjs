@@ -193,7 +193,7 @@ try {
 
   const app = "p1-cutover-" + randomUUID().slice(0, 8) + "@localhost";
   const created = await http("/admin/api/apps", "POST", {
-    realm: app, enabled: true, display_name: "P1 Service cutover", ...initial,
+    app_id: app, enabled: true, display_name: "P1 Service cutover", ...initial,
   }, 201);
   const baseline = await profileOf(app);
   const originalKey = join(root, app + ".owner");
@@ -203,6 +203,7 @@ try {
   joinRealm(probeInvite.invite, probeKey, "Independent readiness check");
   const activeRelease = apiPath(app, "/packages");
   const unchanged = await http(activeRelease, "PUT", releaseBody(initial, baseline));
+  assert.equal(unchanged.app_id, app);
   assert.equal(unchanged.changed, false);
   assert.equal(unchanged.sequence, baseline.sequence);
   await http(activeRelease, "PUT", releaseBody(target, baseline), 409);
@@ -303,7 +304,9 @@ try {
       { timeout: 310_000 },
     );
     await button("Update packages").click();
-    assert.equal((await result).status(), 200);
+    const published = await result;
+    assert.equal(published.status(), 200);
+    assert.equal((await published.json()).app_id, app);
     afterCutover = await profileOf(app);
     assert.equal(afterCutover.sequence, localProfile.sequence + 1);
     assert.deepEqual(selectionOf(afterCutover), target);

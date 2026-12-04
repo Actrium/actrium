@@ -17,13 +17,13 @@ export function AppTable({ apps, onOpen }: { apps: AppInfo[]; onOpen: (id: strin
         {apps.map((app) => {
           const status = appAccessStatus(app);
           return (
-            <tr key={app.realm} className={managementRow}>
+            <tr key={app.app_id} className={managementRow}>
               <td className={managementCell}>
-                <button type="button" onClick={() => onOpen(app.realm)} className="flex min-h-9 items-center whitespace-nowrap text-left font-medium text-blue-700 hover:underline">
-                  {app.display_name || app.realm}
+                <button type="button" onClick={() => onOpen(app.app_id)} className="flex min-h-9 items-center whitespace-nowrap text-left font-medium text-blue-700 hover:underline">
+                  {app.display_name || app.app_id}
                 </button>
               </td>
-              <td className={managementCell + " font-mono text-xs"}>{app.realm}</td>
+              <td className={managementCell + " font-mono text-xs"}>{app.app_id}</td>
               <td className={managementCell}><ManagementStatus tone={tones[status]}>{status}</ManagementStatus></td>
               <td className={managementCell + " whitespace-nowrap"}>{app.policy.membership === "open" ? "Open" : "Invitation required"}</td>
               <td className={managementCell + " whitespace-nowrap tabular-nums"}>{app.active_members} / {app.effective_max_members}</td>

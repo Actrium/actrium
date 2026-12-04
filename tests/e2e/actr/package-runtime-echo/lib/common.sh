@@ -334,13 +334,13 @@ ensure_realm() {
     local realm="${REALM_NAME_PREFIX:-e2e}-${RUN_ID}@e2e.test"
     curl -fsS \
         -X POST \
-        "http://127.0.0.1:${HTTP_PORT}/admin/api/realms" \
+        "http://127.0.0.1:${HTTP_PORT}/admin/api/apps" \
         -H "Authorization: Bearer ${ADMIN_TOKEN}" \
         -H 'Content-Type: application/json' \
-        -d "{\"realm\":\"${realm}\",\"enabled\":true,\"expires_at\":0}" \
+        -d "{\"app_id\":\"${realm}\",\"enabled\":true,\"expires_at\":0}" \
         >"$create_file"
 
-    REALM="$(json_field "$create_file" '.realm.realm')"
+    REALM="$(json_field "$create_file" '.app.app_id')"
     local owner_invite
     owner_invite="$(json_field "$create_file" '.owner_invite')"
 

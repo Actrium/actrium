@@ -285,11 +285,11 @@ PY
         --arg fh "$front_href" --arg fs "$front_hash" --arg ft "$PUBLISHER/EchoFront@1.0.0" \
         '{primary_package:"service",front_package:"front",packages:{service:{href:$href,sha256:$sha,type:$type},front:{href:$fh,sha256:$fs,type:$ft}}}' >"$selection"
     if [ "$REALM_MODE" = provider ]; then
-        jq --arg realm "$REALM" '. + {realm:$realm}' "$selection" >"$RUN_DIR/create-body.json"
-        realm_curl --fail-with-body -sS -X POST "$base/admin/api/realms" \
+        jq --arg app_id "$REALM" '. + {app_id:$app_id}' "$selection" >"$RUN_DIR/create-body.json"
+        realm_curl --fail-with-body -sS -X POST "$base/admin/api/apps" \
             -H "Authorization: Bearer ${ADMIN_TOKEN}" -H 'Content-Type: application/json' \
             --data-binary "@$RUN_DIR/create-body.json" >"$create"
-        jq -e '.realm.status == "active" and (.owner_invite | startswith("ri_"))' "$create" >/dev/null
+        jq -e '.app.status == "active" and (.owner_invite | startswith("ri_"))' "$create" >/dev/null
         realm_curl -fsS "$base/actr/realms/$REALM_DOMAIN/${REALM%@*}" >"$profile"
         realm_curl -fsS "$base/.well-known/actr" >"$descriptor"
         # Public document transport maps HTTPS virtual URLs to these bytes.
@@ -488,7 +488,7 @@ PY
 retire_profile_realm() {
     local base="${HTTP_BASE}" profile="$RUN_DIR/retired-profile.json"
     if [ "$REALM_MODE" = provider ]; then
-        realm_curl --fail-with-body -sS -X POST "$base/admin/api/realms/${REALM}/retire" \
+        realm_curl --fail-with-body -sS -X POST "$base/admin/api/apps/${REALM}/retire" \
             -H "Authorization: Bearer ${ADMIN_TOKEN}" >"$RUN_DIR/retired.json"
         realm_curl -fsS "$base/actr/realms/$REALM_DOMAIN/${REALM%@*}" >"$profile"
     else

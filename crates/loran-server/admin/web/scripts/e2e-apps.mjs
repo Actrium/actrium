@@ -103,7 +103,7 @@ const owner = device(),
 async function membership(client, op, fields = {}, expected = 200, id = realm) {
   const envelope = {
     op,
-    realm: id,
+    app_id: id,
     provider_id: provider,
     nonce: randomUUID(),
     issued_at: now(),
@@ -202,14 +202,14 @@ async function stun(port) {
 try {
   await step("Browser login, protected API and legacy Apps link", async () => {
     await http("/admin/api/capabilities", null, false, 401);
-    await page.goto(url("/admin/realms"));
+    await page.goto(url("/admin/apps"));
     await page
       .locator('input[type="password"]')
       .fill((await readFile(process.env.LORAN_ADMIN_PASSWORD_FILE, "utf8")).trim());
     await page.locator('button[type="submit"]').click();
     await page.waitForFunction(() => Boolean(localStorage.getItem("loran_admin_token")));
     bearer = await page.evaluate(() => localStorage.getItem("loran_admin_token"));
-    await page.goto(url("/admin/realms"));
+    await page.goto(url("/admin/apps"));
     await page.waitForURL("**/admin/apps");
     const capabilities = await http("/admin/api/capabilities", null, true);
     assert(capabilities.realm_writes_enabled);
@@ -249,8 +249,8 @@ try {
     await first.waitFor();
     ownerInvite = await first.innerText();
     const before = await http(endpoint(realm), null, true);
-    assert.equal(before.realm.enabled, false);
-    assert.equal(before.realm.policy.membership, "invite-only");
+    assert.equal(before.app.enabled, false);
+    assert.equal(before.app.policy.membership, "invite-only");
     await button("I have saved the invite, enable app access").click();
     await button(appName).click();
     await page.getByRole("heading", { name: appName, exact: true }).waitFor();
@@ -384,10 +384,10 @@ try {
     const revoked = await grant();
     await membership(otherOwner, "revoke_invite", { invite_id: revoked.invite_id }, 200, other);
     await http(endpoint(other, "/management-client"), { invite: revoked.invite }, true, 409);
-    assert.equal((await http(endpoint(other), null, true)).realm.active_members, 1);
+    assert.equal((await http(endpoint(other), null, true)).app.active_members, 1);
     const active = await grant();
     assert((await http(endpoint(other, "/management-client"), { invite: active.invite }, true)).connected);
-    assert.equal((await http(endpoint(other), null, true)).realm.active_members, 1);
+    assert.equal((await http(endpoint(other), null, true)).app.active_members, 1);
   });
   let unusedInvite;
   const lastEditor = device();
@@ -407,7 +407,7 @@ try {
     await joinWithoutInvite(device(), other, { status: 429, error: "quota" });
     unusedInvite = (await invite()).invite;
     await join(lastEditor, unusedInvite, { status: 429, error: "quota" }, other);
-    const app = (await http(endpoint(other), null, true)).realm;
+    const app = (await http(endpoint(other), null, true)).app;
     assert.equal(app.active_members, 4);
     assert.equal(app.effective_max_members, 4);
   });
@@ -554,7 +554,7 @@ try {
   await step("Retire app permanently and read back its profile", async () => {
     await uiAction(button("Retire app"), "Retire app");
     const current = await http(endpoint(realm), null, true);
-    assert.equal(current.realm.status, "retired");
+    assert.equal(current.app.status, "retired");
     assert.equal((await http(endpoint(realm, "/profile"), null, true)).profile.realm.status, "retired");
   });
   await step("Dashboard, architecture, WSS Relay, actual network listeners and UDP STUN", async () => {
