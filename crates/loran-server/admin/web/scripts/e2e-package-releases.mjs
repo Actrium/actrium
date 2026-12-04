@@ -125,7 +125,6 @@ async function configureProbe(app, probeKey, route) {
   await writeFile(join(dir, "request.bin"), Buffer.from([10, 5, 114, 101, 97, 100, 121]), { mode: 0o600 });
 }
 async function createLocalApp(rebuild) {
-  const name = "p1-" + (rebuild ? "rebuild-" : "fixed-") + randomUUID().slice(0, 8) + "@localhost";
   const localPath = rebuild ? "echo-front.actr" : join(root, "Front files", "echo-front.actr");
   if (!rebuild) {
     await mkdir(join(root, "Front files"), { recursive: true });
@@ -133,7 +132,6 @@ async function createLocalApp(rebuild) {
   }
   await page.goto(url("/admin/apps"));
   await button("Create app").click();
-  await field("App ID").fill(name);
   for (const key of ["href", "sha256", "type"]) {
     await field("service " + key).fill(initial.packages.service[key]);
   }
@@ -163,7 +161,9 @@ async function createLocalApp(rebuild) {
   const created = page.waitForResponse((response) => response.url() === url("/admin/api/realms") &&
     response.request().method() === "POST");
   await button("Next").click();
-  assert.equal((await created).status(), 201);
+  const response = await created;
+  assert.equal(response.status(), 201);
+  const name = (await response.json()).realm.realm;
   await button("Keep suspended for now").click();
   const appProfile = await profileOf(name);
   assert.deepEqual(selectionOf(appProfile), expected);

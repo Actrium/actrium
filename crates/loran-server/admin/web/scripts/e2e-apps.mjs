@@ -343,21 +343,25 @@ try {
     assert.equal(joined.role, "viewer");
     await membership(owner, "remove_member", { member_id: joined.member_id });
   });
-  const other = realm.replace("admin-e2e-", "isolated-");
-  const otherName = "Open admission " + other.split("@")[0];
+  const otherName = "Open admission " + realm.replace("admin-e2e-", "isolated-").split("@")[0];
   const otherOwner = device();
+  let other;
   let openProfile;
   await step("Create an open App in the browser with independent membership and a signed admission policy", async () => {
     await page.goto(url("/admin/apps"));
     await button("Create app").click();
-    await page.getByLabel("App ID", { exact: true }).fill(other);
+    assert.equal(await page.getByLabel("App ID", { exact: true }).count(), 0);
     await page.getByLabel("Display name", { exact: true }).fill(otherName);
     await page.getByRole("combobox", { name: "Membership", exact: true }).selectOption("open");
     await page.getByLabel("Invite-free joins per minute", { exact: true }).fill("1");
     await page.getByLabel("Member limit", { exact: true }).fill("4");
     await page.getByLabel("Edit complete package selection").check();
     await page.getByLabel(/Package selection JSON/).fill(JSON.stringify(selection));
+    const creation = page.waitForResponse((r) => r.url() === url("/admin/api/realms") && r.request().method() === "POST");
     await button("Next").click();
+    const created = await creation;
+    assert.equal(created.status(), 201);
+    other = (await created.json()).realm.realm;
     const code = page.locator("code").filter({ hasText: /^ri_/ }).first();
     await code.waitFor();
     const otherInvite = await code.innerText();

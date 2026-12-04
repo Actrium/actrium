@@ -6719,11 +6719,11 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         "href": selected["href"],
         "sha256": selected["sha256"],
     });
-    let template = json!({ "id": "echo-chat", "name": "Echo Chat", "selection": selection });
-    let created: Value = client
+    let template_input = json!({ "name": "Echo Chat", "selection": selection });
+    let template: Value = client
         .post(&templates)
         .bearer_auth(token)
-        .json(&template)
+        .json(&template_input)
         .send()
         .await
         .unwrap()
@@ -6732,7 +6732,10 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         .json()
         .await
         .unwrap();
-    assert_eq!(created, template);
+    assert_eq!(template["name"], template_input["name"]);
+    assert_eq!(template["selection"], template_input["selection"]);
+    let template_id = template["id"].as_str().unwrap();
+    assert!(Uuid::parse_str(template_id.strip_prefix("tpl-").unwrap()).is_ok());
     assert_eq!(
         client
             .post(&templates)
@@ -6744,20 +6747,39 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             .status(),
         StatusCode::CONFLICT
     );
+    let renamed: Value = client
+        .put(format!("{templates}/{template_id}"))
+        .bearer_auth(token)
+        .json(&json!({
+            "name": "Echo Chat Template",
+            "selection": template["selection"],
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(renamed["id"], template_id);
+    assert_eq!(renamed["name"], "Echo Chat Template");
     let app = create_provider_realm_with(
         &client,
         &base,
         token,
         json!({
-            "realm": "using-template@localhost", "template_id": "echo-chat",
+            "template_id": template_id,
         }),
     )
     .await;
     assert!(app["owner_invite"].is_string());
+    let app_id = app["realm"]["realm"].as_str().unwrap();
+    let realm = actr_protocol::uri::parse_realm_name(app_id).unwrap();
+    assert_eq!(realm.domain(), "localhost");
+    assert!(Uuid::parse_str(realm.realm_id().unwrap().strip_prefix("app-").unwrap()).is_ok());
     let profile: Value = client
-        .get(format!(
-            "{base}/admin/api/realms/using-template%40localhost/profile"
-        ))
+        .get(format!("{base}/admin/api/realms/{app_id}/profile"))
         .bearer_auth(token)
         .send()
         .await

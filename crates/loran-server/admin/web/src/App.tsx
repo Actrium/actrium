@@ -47,8 +47,9 @@ export function App() {
             <Route index element={<Dashboard />} />
             <Route path="realms" element={<Navigate to="/admin/apps" replace />} />
             <Route path="apps" element={<Realms />} />
+            <Route path="apps/templates" element={<ApplicationTemplates />} />
             <Route path="apps/:realm" element={<AppDetails />} />
-            <Route path="application-templates" element={<ApplicationTemplates />} />
+            <Route path="application-templates" element={<Navigate to="/admin/apps/templates" replace />} />
             <Route path="packages" element={<Packages />} />
             <Route path="services/relay" element={<RelayService />} />
             <Route path="config" element={<ConfigEditor />} />
