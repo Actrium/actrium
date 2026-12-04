@@ -46,16 +46,18 @@ credentials. For manual acceptance, add a trusted public key and open a
 signed Guest package. Use its input field to test Chinese IME. Verify
 history and bookmarks from the WinForms menu.
 
-## Signed Guest acceptance
+## Launch from Git Bash
 
-On the current Windows workspace, Git Bash can launch the portable build
-with the prepared signed Guest and its isolated test profile.
+Launch the local portable build with the normal Windows profile. Actrium
+restores the previous session when available and otherwise opens the Start Page.
 
 ```sh
 sh scripts/actrium/run-windows.sh
 ```
 
-Pass the output directory as the first argument to test another portable build.
+Pass the output directory as the first argument to launch another portable build.
+
+## Signed Guest acceptance
 
 Open the Realm link in the address bar, or paste its invite into the address
 bar when the device has yet to join. This requires a reachable signed Profile
