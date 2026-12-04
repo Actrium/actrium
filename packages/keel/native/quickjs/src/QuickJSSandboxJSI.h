@@ -8,6 +8,7 @@
 #include <quickjs.h>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #ifdef KEEL_QJS_DEBUG
 #include "devtools/CdpDebuggable.h"  // keel::devtools::ICdpDebuggable (capability seam)
@@ -152,6 +153,15 @@ private:
   std::recursive_mutex mutex_;
 
   // Callback storage for functions passed from host
+  // Shared ownership of one guest Promise's resolving functions. The native
+  // side releases both entries as soon as the Promise settles or is disposed.
+  struct PromiseBridge;
+  std::vector<std::weak_ptr<PromiseBridge>> promiseBridges_;
+  // Captured while the realm is pristine so tenant code cannot replace the
+  // Error constructors used to rebuild host rejection reasons.
+  JSValue errorFactory_;
+
+  // Callback storage for functions passed from host
   struct HostFunctionData {
     QuickJSSandboxContext *self;
     std::shared_ptr<jsi::Function> func;
@@ -166,9 +176,29 @@ private:
   static void hostFunctionDataFinalizer(JSRuntime *rt, JSValue val);
   void ensureClassRegistered();
 
-  JSValue jsiToQJS(jsi::Runtime &rt, const jsi::Value &value, int depth = 0);
+  JSValue jsiToQJS(jsi::Runtime &rt, const jsi::Value &value, int depth = 0,
+                   bool unwrapThenables = true);
   jsi::Value qjsToJSI(jsi::Runtime &rt, JSValue value, int depth = 0);
   JSValue wrapFunctionForSandbox(jsi::Runtime &rt, jsi::Function &&func);
+  JSValue createPromise(jsi::Runtime &rt,
+                        std::shared_ptr<PromiseBridge> &bridgeOut);
+  JSValue makeHostPromise(jsi::Runtime &rt, jsi::Object &&obj,
+                          jsi::Function &&then);
+  JSValue makeRejectedPromise(jsi::Runtime &rt, const jsi::JSError &error);
+  jsi::Value makeSettlementProxy(jsi::Runtime &rt,
+                                 const std::shared_ptr<PromiseBridge> &bridge,
+                                 bool isReject);
+  bool beginSettlement(const std::shared_ptr<PromiseBridge> &bridge,
+                       JSValue &resolveOut, JSValue &rejectOut);
+  void settlePromise(jsi::Runtime &rt,
+                     const std::shared_ptr<PromiseBridge> &bridge,
+                     bool isReject, const jsi::Value *value,
+                     const jsi::JSError *error);
+  JSValue sandboxRejectionReason(jsi::Runtime &rt,
+                                 const jsi::JSError &error);
+  JSValue makeSandboxError(jsi::Runtime &rt, const jsi::Object &obj);
+  JSValue makeGuestError(const std::string &message);
+  void drainPendingJobs();
 
   void checkException();
   void installConsole();

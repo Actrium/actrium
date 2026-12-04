@@ -382,6 +382,85 @@
     console.log(`  ⚠ Promise tests skipped: ${e.message}`);
   }
 
+  // 24b. Host Promise and thenable conversion
+  console.log('\n24b. Host Promise and thenable conversion');
+  var thenableCalls = 0;
+  var hostThenable = {
+    value: 42,
+    then: function (onFulfilled) {
+      thenableCalls++;
+      onFulfilled(this.value);
+    },
+  };
+  ctx.inject('hostThenable', hostThenable);
+  assert(
+    ctx.eval('hostThenable instanceof Promise') === true,
+    'Host thenable becomes a real Guest Promise'
+  );
+  ctx.eval('globalThis.thenableValue = null; hostThenable.then(function(v) { thenableValue = v; });');
+  assert(ctx.eval('thenableValue') === 42, 'Host thenable delivers its fulfilled value');
+  assert(thenableCalls === 1, 'Host thenable keeps its original receiver');
+
+  var throwingThenable = {
+    then: function () {
+      throw new Error('thenable-boom');
+    },
+  };
+  ctx.inject('throwingThenable', throwingThenable);
+  assert(
+    ctx.eval('throwingThenable instanceof Promise') === true,
+    'Throwing host thenable still becomes a Guest Promise'
+  );
+  ctx.eval(
+    'globalThis.thenableRejection = null; ' +
+      'throwingThenable.catch(function(e) { thenableRejection = e; });'
+  );
+  assert(
+    ctx.eval('thenableRejection instanceof Error') === true,
+    'Throwing thenable rejects with a Guest Error'
+  );
+  assert(
+    ctx.eval('thenableRejection.message') === 'thenable-boom',
+    'Throwing thenable preserves the rejection message'
+  );
+
+  var hostRejection = {
+    then: function (onFulfilled, onRejected) {
+      onRejected(Object.assign(new TypeError('host-boom'), { code: 'E_HOST' }));
+    },
+  };
+  ctx.inject('hostRejection', hostRejection);
+  ctx.eval(
+    'globalThis.hostRejectionResult = null; ' +
+      'hostRejection.catch(function(e) { hostRejectionResult = e; });'
+  );
+  assert(
+    ctx.eval('hostRejectionResult instanceof TypeError') === true,
+    'Host rejection keeps its Error subtype'
+  );
+  assert(
+    ctx.eval('hostRejectionResult.message') === 'host-boom',
+    'Host rejection keeps its message'
+  );
+  assert(
+    ctx.eval('hostRejectionResult.code') === 'E_HOST',
+    'Host rejection keeps custom error fields'
+  );
+
+  var settleThenThrow = {
+    then: function (onFulfilled) {
+      onFulfilled(7);
+      throw new Error('late-boom');
+    },
+  };
+  ctx.inject('settleThenThrow', settleThenThrow);
+  ctx.eval(
+    'globalThis.settledValue = null; globalThis.settledRejection = null;' +
+      'settleThenThrow.then(function(v) { settledValue = v; }, function(e) { settledRejection = e; });'
+  );
+  assert(ctx.eval('settledValue') === 7, 'First settlement wins when then settles then throws');
+  assert(ctx.eval('settledRejection') === null, 'Late throw after settlement is ignored');
+
   // 25. JSON serialization
   console.log('\n25. JSON Serialization');
   var jsonObj = { name: 'test', count: 42, active: true, items: [1, 2, 3] };
