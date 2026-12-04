@@ -34,8 +34,15 @@ internal sealed class ActrTabStorage
         var database = DatabasePath(privateRoot ?? root);
         if (publisherIdentity is not null && privateRoot is null)
         {
-            using var resolver = new GuestLocalStorage(database);
-            origin = resolver.ResolveSignedOrigin(origin, publisherIdentity, null);
+            try
+            {
+                using var resolver = new GuestLocalStorage(database);
+                origin = resolver.ResolveSignedOrigin(origin, publisherIdentity, null);
+            }
+            catch (GuestLocalStorageException error)
+            {
+                throw new InvalidDataException("The application storage could not be prepared for the verified Publisher.", error);
+            }
         }
         else if (publisherIdentity is not null)
         {

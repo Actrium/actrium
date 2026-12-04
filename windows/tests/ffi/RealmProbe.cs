@@ -67,8 +67,13 @@ internal static class RealmProbe
         CoreProbe.Equal(false, result.IsOpen);
         CoreProbe.Equal(true, discovery.IsCurrent(result));
         CoreProbe.Equal("https://realm.example/realm/echo", handler.LastAddress);
+        handler.NotFoundPath = "/.well-known/actr";
+        await RejectAsync(() => discovery.LoadProfileAsync(link), "The Realm Authority server returned HTTP 404.");
+        handler.NotFoundPath = "/realm/echo";
+        await RejectAsync(() => discovery.LoadProfileAsync(link), "The Realm Profile server returned HTTP 404.");
+        handler.NotFoundPath = null;
         var mismatch = discovery.ParseAddress("actr://realm.example/other");
-        await RejectAsync(() => discovery.LoadProfileAsync(mismatch));
+        await RejectAsync(() => discovery.LoadProfileAsync(mismatch), "The Realm Profile could not be verified.");
         handler.InsecureRedirect = true;
         await RejectAsync(() => discovery.LoadProfileAsync(link));
         using var cancel = new CancellationTokenSource();
@@ -84,14 +89,16 @@ internal static class RealmProbe
         throw new InvalidOperationException("Cancelled discovery completed.");
     }
 
-    private static async Task RejectAsync(Func<Task<DiscoveredRealm>> attempt)
+    private static async Task RejectAsync(Func<Task<DiscoveredRealm>> attempt, string? expectedMessage = null)
     {
         try
         {
             await attempt();
         }
-        catch (InvalidDataException)
+        catch (InvalidDataException error)
         {
+            if (expectedMessage is not null)
+                CoreProbe.Equal(expectedMessage, error.Message);
             return;
         }
         throw new InvalidOperationException("Invalid discovery input produced a usable profile.");
@@ -100,6 +107,7 @@ internal static class RealmProbe
     private sealed class DocumentHandler(string authority, string profile) : HttpMessageHandler
     {
         public string? LastAddress { get; private set; }
+        public string? NotFoundPath { get; set; }
         public bool InsecureRedirect { get; set; }
         public string Authority { get; set; } = authority;
         public string Profile { get; set; } = profile;
@@ -108,6 +116,8 @@ internal static class RealmProbe
         {
             var address = request.RequestUri!;
             LastAddress = address.AbsoluteUri;
+            if (address.AbsolutePath == NotFoundPath)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
             if (InsecureRedirect)
             {
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Redirect)

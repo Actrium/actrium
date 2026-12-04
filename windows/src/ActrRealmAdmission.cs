@@ -130,7 +130,11 @@ internal sealed class ActrRealmAdmission(string root)
     private static InvalidDataException AdmissionError(RealmMembershipException error) => error switch
     {
         RealmMembershipException.Uncertain => new InvalidDataException("The Realm Issuer did not confirm the result. Retry with the same invite.", error),
-        RealmMembershipException.Rejected rejection => new InvalidDataException($"The Realm Issuer refused admission ({rejection.code}).", error),
+        RealmMembershipException.Rejected { code: "invite_used" } => new InvalidDataException("This Realm invite has already been used.", error),
+        RealmMembershipException.Rejected { code: "invite_expired" } => new InvalidDataException("This Realm invite has expired.", error),
+        RealmMembershipException.Rejected { code: "invite_revoked" } => new InvalidDataException("This Realm invite has been revoked.", error),
+        RealmMembershipException.Rejected { code: "invite_realm_mismatch" } => new InvalidDataException("This invite belongs to a different Realm.", error),
+        RealmMembershipException.Rejected rejection => new InvalidDataException($"The Realm Issuer refused admission (HTTP {rejection.status}).", error),
         _ => new InvalidDataException("The ACTR Realm membership request failed.", error),
     };
 }

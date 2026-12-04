@@ -32,10 +32,16 @@ internal static class RealmFrontProbe
             CoreProbe.Equal(first.Launch.Fingerprint, warm.Launch.Fingerprint);
             CoreProbe.Equal(1, endpoint.ArchiveDownloads);
 
+            endpoint.Publisher = "profile.json";
+            await RejectAsync(() => loader.OpenAsync(realm), "The Publisher profile could not be verified.");
+            endpoint.Publisher = "publisher-next.json";
             await File.WriteAllTextAsync(first.Launch.ArchivePath, "bad cache");
+            endpoint.ArchiveMissing = true;
+            await RejectAsync(() => loader.OpenAsync(realm), "The Realm application package server returned HTTP 404.");
+            endpoint.ArchiveMissing = false;
             endpoint.WrongArchive = true;
-            await RejectAsync(() => loader.OpenAsync(realm));
-            CoreProbe.Equal(2, endpoint.ArchiveDownloads);
+            await RejectAsync(() => loader.OpenAsync(realm), "The Front download does not match the signed Realm digest.");
+            CoreProbe.Equal(3, endpoint.ArchiveDownloads);
             endpoint.WrongArchive = false;
             endpoint.Publisher = "publisher-revoked.json";
             await RejectAsync(() => loader.OpenAsync(realm));
@@ -131,14 +137,16 @@ internal static class RealmFrontProbe
         Console.WriteLine("[ok] local Realm Front file grant and active rebuild key requirement");
     }
 
-    private static async Task RejectAsync(Func<Task<VerifiedRealmFront>> open)
+    private static async Task RejectAsync(Func<Task<VerifiedRealmFront>> open, string? expectedMessage = null)
     {
         try
         {
             using var unexpected = await open();
         }
-        catch (InvalidDataException)
+        catch (InvalidDataException error)
         {
+            if (expectedMessage is not null)
+                CoreProbe.Equal(expectedMessage, error.Message);
             return;
         }
         throw new InvalidOperationException("An unauthorized Realm Front produced a launch description.");
@@ -149,6 +157,7 @@ internal static class RealmFrontProbe
         public string Publisher { get; set; } = "publisher.json";
         public string Profile { get; set; } = "profile.json";
         public int ArchiveDownloads { get; private set; }
+        public bool ArchiveMissing { get; set; }
         public bool WrongArchive { get; set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -159,6 +168,8 @@ internal static class RealmFrontProbe
                 : archive ? "echo-front.zip" : Publisher;
             if (archive)
                 ArchiveDownloads++;
+            if (archive && ArchiveMissing)
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
             var bytes = archive && WrongArchive
                 ? "wrong archive"u8.ToArray()
                 : await File.ReadAllBytesAsync(Path.Combine(fixtures, name), cancellationToken);

@@ -22,27 +22,56 @@ internal sealed class ActrRealmDiscovery(string root, HttpClient? client = null)
 
     public async Task<DiscoveredRealm> LoadProfileAsync(ActrRealmAddress address, CancellationToken cancellation = default)
     {
+        var authority = await LoadAuthorityAsync(address, cancellation).ConfigureAwait(false);
+        var endpoint = new UriBuilder(authority.descriptor.realmsHref);
+        endpoint.Path = endpoint.Path.TrimEnd('/') + "/" + Uri.EscapeDataString(address.RealmId);
+
         try
         {
-            var body = await FetchAsync(address.DiscoveryUri, cancellation).ConfigureAwait(false);
-            var authority = trust.AcceptAuthority(address, body, cancellation);
-            var endpoint = new UriBuilder(authority.descriptor.realmsHref);
-            endpoint.Path = endpoint.Path.TrimEnd('/') + "/" + Uri.EscapeDataString(address.RealmId);
             return await LoadTrustedProfileAsync(address, authority, endpoint.Uri, cancellation).ConfigureAwait(false);
         }
         catch (CoreException.RealmRetired error)
         {
             throw new InvalidDataException("This Realm has been retired.", error);
         }
-        catch (HttpRequestException error) when (error.StatusCode is { } status)
+        catch (CoreException error)
         {
-            throw new InvalidDataException($"The Realm Authority or Profile server returned HTTP {(int)status}.", error);
+            throw new InvalidDataException("The Realm Profile could not be verified.", error);
         }
-        catch (Exception error) when (error is CoreException or HttpRequestException or DecoderFallbackException)
+        catch (Exception error) when (IsDownloadFailure(error, cancellation))
         {
-            throw new InvalidDataException("Could not verify the Realm Authority or Profile.", error);
+            throw DownloadFailure("The Realm Profile", error);
         }
     }
+
+    private async Task<RealmAuthorityAcceptance> LoadAuthorityAsync(ActrRealmAddress address, CancellationToken cancellation)
+    {
+        try
+        {
+            var body = await FetchAsync(address.DiscoveryUri, cancellation).ConfigureAwait(false);
+            return trust.AcceptAuthority(address, body, cancellation);
+        }
+        catch (CoreException error)
+        {
+            throw new InvalidDataException("The Realm Authority information could not be verified.", error);
+        }
+        catch (Exception error) when (IsDownloadFailure(error, cancellation))
+        {
+            throw DownloadFailure("The Realm Authority", error);
+        }
+    }
+
+    internal static bool IsDownloadFailure(Exception error, CancellationToken cancellation) =>
+        error is HttpRequestException or DecoderFallbackException
+        || error is OperationCanceledException && !cancellation.IsCancellationRequested;
+
+    internal static InvalidDataException DownloadFailure(string subject, Exception error) => new(error switch
+    {
+        HttpRequestException { StatusCode: { } status } => $"{subject} server returned HTTP {(int)status}.",
+        OperationCanceledException => $"{subject} request timed out.",
+        DecoderFallbackException => $"{subject} response is not valid UTF-8.",
+        _ => $"{subject} could not be downloaded.",
+    }, error);
 
     private async Task<DiscoveredRealm> LoadTrustedProfileAsync(ActrRealmAddress address, RealmAuthorityAcceptance authority,
         Uri endpoint, CancellationToken cancellation)
