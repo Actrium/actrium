@@ -19,6 +19,12 @@ module.exports = mergeConfig(defaults, {
       if (platform === 'windows' && (name === 'react-native' || name.startsWith('react-native/'))) {
         return context.resolveRequest(context, name.replace(/^react-native/, 'react-native-windows'), platform);
       }
+      if (platform === 'windows' && name === './guest-markdown-renderer') {
+        return { type: 'sourceFile', filePath: path.join(root, 'windows/rnw/GuestMarkdown.jsx') };
+      }
+      if (platform === 'windows' && name === './guest-svg-renderer') {
+        return { type: 'sourceFile', filePath: path.join(root, 'windows/rnw/GuestSvg.tsx') };
+      }
       return shared.resolver.resolveRequest(context, name, platform);
     },
   },
