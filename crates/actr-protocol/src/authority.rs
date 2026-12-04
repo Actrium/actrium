@@ -135,8 +135,7 @@ const CORE_RELATIONS: &[&str] = &[
     "discovery",
     "ice-config",
     "contracts",
-    "realm",
-    "realms",
+    crate::app_profile::APP_PROFILE_RELATION,
     "realm-management",
 ];
 
@@ -844,17 +843,7 @@ impl AuthorityDescriptor {
     }
 
     pub fn service(&self, relation: &str) -> Option<&ServiceLink> {
-        self.services
-            .iter()
-            .find(|service| service.rel == relation)
-            .or_else(|| {
-                let alias = match relation {
-                    "realm" => "realms",
-                    "realms" => "realm",
-                    _ => return None,
-                };
-                self.services.iter().find(|service| service.rel == alias)
-            })
+        self.services.iter().find(|service| service.rel == relation)
     }
 
     pub fn require_service(
@@ -1038,8 +1027,11 @@ mod tests {
         let uri = "actr://example.com".parse::<ActrUri>().unwrap();
         let mut descriptor = descriptor("actr://example.com");
         descriptor.services.push(
-            ServiceLink::new("realms", "https://realms.example/actr")
-                .with_protocol("actr-realm-profile/1"),
+            ServiceLink::new(
+                crate::app_profile::APP_PROFILE_RELATION,
+                "https://apps.example/actr",
+            )
+            .with_protocol(crate::app_profile::APP_PROFILE_PROTOCOL),
         );
         descriptor.services.push(
             ServiceLink::new("realm-management", "https://realms.example/actr/manage")

@@ -5290,9 +5290,9 @@ public object FfiConverterTypeAsrSegmentInfo: FfiConverterRustBuffer<AsrSegmentI
  */
 data class AuthorityDiscoveryInfo (
     /**
-     * Realms service href; App Profile GETs append `/<realm_id>`.
+     * Apps service href; App Profile GETs append `/<app_id>`.
      */
-    var `realmsHref`: kotlin.String,
+    var `appsHref`: kotlin.String,
     /**
      * Sequence of the accepted `realm_signing_keys` member.
      */
@@ -5321,14 +5321,14 @@ public object FfiConverterTypeAuthorityDiscoveryInfo: FfiConverterRustBuffer<Aut
     }
 
     override fun allocationSize(value: AuthorityDiscoveryInfo) = (
-            FfiConverterString.allocationSize(value.`realmsHref`) +
+            FfiConverterString.allocationSize(value.`appsHref`) +
             FfiConverterULong.allocationSize(value.`keysSequence`) +
             FfiConverterSequenceTypeRealmSigningKeyInfo.allocationSize(value.`signingKeys`) +
             FfiConverterString.allocationSize(value.`signingKeysJson`)
     )
 
     override fun write(value: AuthorityDiscoveryInfo, buf: ByteBuffer) {
-            FfiConverterString.write(value.`realmsHref`, buf)
+            FfiConverterString.write(value.`appsHref`, buf)
             FfiConverterULong.write(value.`keysSequence`, buf)
             FfiConverterSequenceTypeRealmSigningKeyInfo.write(value.`signingKeys`, buf)
             FfiConverterString.write(value.`signingKeysJson`, buf)

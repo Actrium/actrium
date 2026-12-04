@@ -38,7 +38,7 @@ async fn upgraded_service_needs_owner_acl_before_it_becomes_a_rollback_target() 
     sign_document(&mut member, KEY_ID, &key);
     let (keys, _) = RealmSigningKeys::accept(&member, None)?;
     let mut initial: Value = serde_json::from_slice(include_bytes!(
-        "../../../actr/protocols/examples/realm-profile.json"
+        "../../../actr/protocols/examples/app-profile.json"
     ))?;
     initial["sequence"] = 1.into();
     sign_document(&mut initial, KEY_ID, &key);

@@ -262,7 +262,7 @@ async fn list_apps(State(state): State<Arc<AdminApiState>>) -> impl IntoResponse
     match state.service.list_realms_direct().await {
         Ok(resp) => {
             let names: Vec<(String, Option<String>)> = match sqlx::query_as(
-                "SELECT realm, json_extract(document, '$.realm.display_name') FROM realm_profile",
+                "SELECT realm, json_extract(document, '$.app.display_name') FROM realm_profile",
             )
             .fetch_all(platform::storage::db::get_database().get_pool())
             .await

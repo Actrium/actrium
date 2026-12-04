@@ -1,4 +1,4 @@
-//! Realm management requests (`actr/protocols/realm-profile.md` section 8)
+//! Realm management requests (`actr/protocols/app-profile.md` section 8)
 //! for Realms of other domains: `create_realm`, `publish_profile`,
 //! `reissue_owner_invite` and `draft_profile`, each an Actr management
 //! envelope signed by an `active` Realm signing key of the Realm's domain.
@@ -10,7 +10,7 @@
 //! Realms under the Provider domain are created by the operator and managed
 //! by their owner with membership requests (`update_realm`).
 
-use actr_protocol::app_profile::{AppProfile, RealmStatus as ProfileStatus};
+use actr_protocol::app_profile::{AppProfile, AppStatus as ProfileStatus};
 use actr_protocol::realm_management::{ManagementOp, ManagementRequest};
 use actr_protocol::uri::ActrUri;
 use actr_protocol::{AuthorityDescriptor, PublisherProfile};
@@ -215,7 +215,7 @@ async fn draft_profile(
         .draft(
             name,
             accepted.sequence + 1,
-            &accepted.realm.display_name,
+            &accepted.app.display_name,
             accepted.selection.clone(),
             false,
         )
@@ -419,7 +419,7 @@ async fn publish_profile(
             return Ok(receipt.reply(name, update)?);
         }
     }
-    if profile.realm.status == ProfileStatus::Active {
+    if profile.app.status == ProfileStatus::Active {
         // An active App Profile names exactly this Actr Facility Provider's Issuer,
         // the Realm's issuer key and this Actr Facility Provider's endpoints.
         let expected = profiles
@@ -457,7 +457,7 @@ async fn publish_profile(
         let previous = previous.as_ref().ok_or_else(|| {
             ManagementError::Conflict("Front update needs an accepted Profile baseline".into())
         })?;
-        if profile.realm.display_name != previous.realm.display_name
+        if profile.app.display_name != previous.app.display_name
             || profile.policy != previous.policy
         {
             return Err(ManagementError::Invalid(

@@ -1,5 +1,5 @@
 //! `POST /actr/realm-management`: Realm management requests
-//! (`actr/protocols/realm-profile.md` section 8).
+//! (`actr/protocols/app-profile.md` section 8).
 //!
 //! The Realm domain's authority descriptor is fetched before any signature
 //! is checked, so requests are limited per source address, and fetches per

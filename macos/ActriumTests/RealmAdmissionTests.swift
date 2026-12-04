@@ -78,7 +78,7 @@ final class RealmAdmissionTests: XCTestCase {
         let original = try profile(membership: "open", signer: signer)
         preferences.set([
             "documents": [String(decoding: original.0, as: UTF8.self)], "signingKeys": original.1
-        ], forKey: "actr.acceptedAppProfile.\(realmName)")
+        ], forKey: "actr.acceptedAppProfile.v1.\(realmName)")
 
         let localKeyId = try XCTUnwrap(packageKey(signer.publicKey.rawRepresentation, status: "active")["id"])
         let alternate = try profile(
@@ -163,7 +163,7 @@ final class RealmAdmissionTests: XCTestCase {
         let legacy = try makePreferences()
         legacy.set([
             "body": String(decoding: retired.0, as: UTF8.self), "signingKeys": firstKeys.signingKeysJson
-        ], forKey: "actr.acceptedAppProfile.\(realmName)")
+        ], forKey: "actr.acceptedAppProfile.v1.\(realmName)")
         let migrated = try acceptAuthority(updated, preferences: legacy)
         XCTAssertEqual(
             try accept((rollback.0, migrated.signingKeysJson), preferences: legacy).info.sequence,
@@ -202,7 +202,7 @@ final class RealmAdmissionTests: XCTestCase {
             fetchRealmDocument: { url, _ in
                 if url.host == "publisher.example" { throw CancellationError() }
                 if url.path == "/.well-known/actr" { return Data(updated.utf8) }
-                XCTAssertEqual(url.path, "/realm/echo")
+                XCTAssertEqual(url.path, "/apps/echo")
                 XCTAssertNil(otherWindow.currentTab?.guestScript, "The other window must stop before the Profile fetch")
                 XCTAssertEqual(trustedWindow.currentTab?.guestScript, "installed Front")
                 failedProfileFetches += 1
@@ -422,8 +422,8 @@ final class RealmAdmissionTests: XCTestCase {
         )
         let secondProfile = try profile(membership: "invite-only", signer: signer, realm: "echo-second@realm.example")
         let profiles = [
-            "/realm/echo": try profile(membership: "invite-only", signer: signer).0,
-            "/realm/echo-second": secondProfile.0
+            "/apps/echo": try profile(membership: "invite-only", signer: signer).0,
+            "/apps/echo-second": secondProfile.0
         ]
         var profileRequests: [String] = []
         let destination = BrowserViewModel(
@@ -456,18 +456,18 @@ final class RealmAdmissionTests: XCTestCase {
         destination.currentTabId = first.id
         try await waitForInvite()
         XCTAssertEqual(destination.pendingInviteRedeem?.tabId, first.id)
-        XCTAssertEqual(profileRequests, ["/realm/echo"])
+        XCTAssertEqual(profileRequests, ["/apps/echo"])
 
         destination.switchToTab(id: second.id)
         try await waitForInvite()
         XCTAssertEqual(destination.pendingInviteRedeem?.tabId, second.id)
-        XCTAssertEqual(profileRequests, ["/realm/echo", "/realm/echo-second"])
+        XCTAssertEqual(profileRequests, ["/apps/echo", "/apps/echo-second"])
         destination.cancelInviteRedeem(try XCTUnwrap(destination.pendingInviteRedeem))
 
         destination.switchToTab(id: first.id)
         try await waitForInvite()
         XCTAssertEqual(destination.pendingInviteRedeem?.tabId, first.id)
-        XCTAssertEqual(profileRequests, ["/realm/echo", "/realm/echo-second", "/realm/echo"])
+        XCTAssertEqual(profileRequests, ["/apps/echo", "/apps/echo-second", "/apps/echo"])
         destination.cancelInviteRedeem(try XCTUnwrap(destination.pendingInviteRedeem))
     }
 
@@ -486,7 +486,7 @@ final class RealmAdmissionTests: XCTestCase {
         let (body, _) = try profile(membership: "invite-only", signer: signer, localFrontKeyId: keyId)
         let documents = [
             "realm.example/.well-known/actr": Data(descriptor.utf8),
-            "realm.example/realm/echo": body,
+            "realm.example/apps/echo": body,
             "publisher.example/.well-known/actr": Data(publisher.utf8)
         ]
 
@@ -530,7 +530,7 @@ final class RealmAdmissionTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertEqual(requests, [
-            "realm.example/.well-known/actr", "realm.example/realm/echo", "publisher.example/.well-known/actr"
+            "realm.example/.well-known/actr", "realm.example/apps/echo", "publisher.example/.well-known/actr"
         ])
         XCTAssertEqual(prompts, 1)
         XCTAssertNil(viewModel.pendingInviteRedeem)
@@ -694,7 +694,7 @@ final class RealmAdmissionTests: XCTestCase {
         let descriptor = try JSONSerialization.data(withJSONObject: [
             "version": 1, "authority": "actr://realm.example",
             "services": [[
-                "rel": "realms", "href": "https://realm.example/realm", "protocol": "actr-realm-profile/1"
+                "rel": "apps", "href": "https://realm.example/apps", "protocol": "actr-app-profile/1"
             ]],
             "realm_signing_keys": try JSONSerialization.jsonObject(with: signedKeys)
         ])
@@ -774,9 +774,9 @@ final class RealmAdmissionTests: XCTestCase {
             front["local_path"] = ["signing_key_id": localFrontKeyId, "allow_rebuild": true] as [String: Any]
         }
         let body = try sign([
-            "schema": "actr.realm/v1",
+            "schema": "actr.app/v1",
             "sequence": sequence,
-            "realm": ["name": realm ?? realmName, "display_name": "Echo", "status": status],
+            "app": ["name": realm ?? realmName, "display_name": "Echo", "status": status],
             "primary_package": "service",
             "front_package": "front",
             "packages": [

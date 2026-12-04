@@ -1,12 +1,12 @@
-//! Accepted App Profiles (`actr/protocols/realm-profile.md`).
+//! Accepted App Profiles (`actr/protocols/app-profile.md`).
 //!
 //! Each Realm keeps its latest accepted App Profile verbatim, so the served
 //! bytes are the signed bytes. A retired Profile stays as served proof that
 //! the Realm is gone.
 
 use actr_protocol::app_profile::{
-    AppPackageSelection, AppProfile, AppProfileError, AppProfilePackage, FrontUpdate,
-    PackageSelectionChange, RealmStatus,
+    APP_PROFILE_SCHEMA, AppPackageSelection, AppProfile, AppProfileError, AppProfilePackage,
+    AppStatus, FrontUpdate, PackageSelectionChange,
 };
 use actr_protocol::{ActrId, RealmSigningKeys};
 use chrono::Utc;
@@ -248,6 +248,18 @@ impl AppProfileRecord {
         .await?)
     }
 
+    /// Return the signed document published by the current App Profile protocol.
+    pub async fn get_document(realm: &str) -> Result<Option<String>, RealmError> {
+        Ok(sqlx::query_scalar(
+            "SELECT document FROM realm_profile
+             WHERE realm = ? AND json_extract(document, '$.schema') = ?",
+        )
+        .bind(realm)
+        .bind(APP_PROFILE_SCHEMA)
+        .fetch_optional(get_database().get_pool())
+        .await?)
+    }
+
     /// Verify the stored document again under the domain's `keys`.
     pub fn verify(&self, keys: &RealmSigningKeys) -> Result<AppProfile, AppProfileError> {
         AppProfile::verify(self.document.as_bytes(), &self.realm, keys)
@@ -383,7 +395,7 @@ impl AppProfileRecord {
         release: PackageRelease<'_>,
     ) -> Result<AppPackageReleaseRecord, RealmError> {
         let update = release.update();
-        let realm = &profile.realm.name;
+        let realm = &profile.app.name;
         let selection = profile.selection.as_ref().ok_or_else(|| {
             RealmError::Conflict("a package release needs an active selection".into())
         })?;
@@ -416,7 +428,7 @@ impl AppProfileRecord {
         owner: Option<&Signer>,
         write: ProfileWrite<'_>,
     ) -> Result<(Realm, bool, Option<IssuedInvite>), RealmError> {
-        let name = profile.realm.name.as_str();
+        let name = profile.app.name.as_str();
         let now = Utc::now().timestamp();
         let mut tx = get_database()
             .get_pool()
@@ -436,7 +448,7 @@ impl AppProfileRecord {
             let update = release.update();
             update.check().map_err(RealmError::Conflict)?;
             if current.status != super::model::RealmStatus::Active
-                || profile.realm.status != RealmStatus::Active
+                || profile.app.status != AppStatus::Active
                 || profile.sequence != update.expected_sequence + 1
             {
                 return Err(RealmError::Conflict(
@@ -561,7 +573,7 @@ impl AppProfileRecord {
         }
 
         if current.status == super::model::RealmStatus::Pending
-            && profile.realm.status == RealmStatus::Active
+            && profile.app.status == AppStatus::Active
         {
             if current.policy != profile.policy {
                 return Err(RealmError::Conflict(
@@ -645,9 +657,9 @@ impl AppProfileRecord {
 
         let mut activated = false;
         let mut owner_invite = None;
-        match profile.realm.status {
-            RealmStatus::Retired => retire_in(&mut tx, name, now).await?,
-            RealmStatus::Active => {
+        match profile.app.status {
+            AppStatus::Retired => retire_in(&mut tx, name, now).await?,
+            AppStatus::Active => {
                 Realm::store_policy(&mut tx, name, profile.policy).await?;
                 super::issuer_key::RealmIssuerKey::mark_published(&mut tx, profile, now).await?;
                 activated = sqlx::query(
@@ -698,9 +710,9 @@ mod tests {
 
     fn document(sequence: u64, status: &str, key: &SigningKey) -> String {
         let mut profile = json!({
-            "schema": "actr.realm/v1",
+            "schema": "actr.app/v1",
             "sequence": sequence,
-            "realm": { "name": NAME, "display_name": "Notes", "status": status },
+            "app": { "name": NAME, "display_name": "Notes", "status": status },
             "issuer": { "url": "https://provider.example/issuer", "keys": [{
                 "id": "7", "algorithm": "Ed25519", "status": "active",
                 "public_key": BASE64.encode([2u8; 32]),
@@ -1055,7 +1067,7 @@ mod tests {
         ));
         let stored: Value =
             serde_json::from_str(&AppProfileRecord::get(NAME).await?.unwrap().document)?;
-        assert_eq!(stored["realm"]["status"], "retired");
+        assert_eq!(stored["app"]["status"], "retired");
         Ok(())
     }
 }

@@ -6,7 +6,7 @@ import Foundation
 enum AppProfileStore {
     static let didRetire = Notification.Name("ActriumRealmDidRetire")
     static let didUpdateAuthorityKeys = Notification.Name("ActriumRealmAuthorityKeysUpdated")
-    private static let realmKeyPrefix = "actr.acceptedAppProfile."
+    private static let realmKeyPrefix = "actr.acceptedAppProfile.v1."
 
     struct AcceptedRealm {
         let info: AppProfileInfo

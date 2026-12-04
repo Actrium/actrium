@@ -73,7 +73,7 @@ actr publisher register --key publisher-profile-key.json \
 Pass the full Realm name (`<realm_id>@<domain>`) as the App ID. Use
 `actr realm keygen` to generate the Realm domain signing key.
 
-Use a JSON file with `primary_package`, `front_package` and the complete `packages` map. The [signed Echo example](../../actr/protocols/examples/realm-profile.json) shows the two references and archive fields. Replace its example addresses and digests with the ones supplied by your Publishers.
+Use a JSON file with `primary_package`, `front_package` and the complete `packages` map. The [signed Echo example](../../actr/protocols/examples/app-profile.json) shows the two references and archive fields. Replace its example addresses and digests with the ones supplied by your Publishers.
 
 ```sh
 actr app create-request --key realm-key.json --app echo@realm.example \

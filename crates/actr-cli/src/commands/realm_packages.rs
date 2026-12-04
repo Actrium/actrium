@@ -12,7 +12,7 @@ use actr_pack::{
 };
 use actr_protocol::{
     AuthorityDescriptor, KeyPinOutcome, KeyPins, PublisherKeys, RealmSigningKeys,
-    app_profile::{AppPackageSelection, AppProfile, AppProfilePackage, RealmStatus},
+    app_profile::{AppPackageSelection, AppProfile, AppProfilePackage, AppStatus},
     uri::{ActrUri, is_forbidden_address},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -82,7 +82,7 @@ pub struct CheckArgs {
 struct Cache {
     realm: String,
     realm_keys: Option<KeyPins>,
-    profile: Option<String>,
+    app_profile_v1: Option<String>,
     publishers: BTreeMap<String, KeyPins>,
     digests: BTreeMap<String, String>,
 }
@@ -412,7 +412,7 @@ impl Cache {
         pins: KeyPins,
         path: &Path,
     ) -> Result<()> {
-        if let Some(old) = &self.profile {
+        if let Some(old) = &self.app_profile_v1 {
             // Removing a Realm signing key also removes the baseline it signed.
             let value = actr_protocol::signed_json::parse(old.as_bytes())?;
             if keys
@@ -428,7 +428,7 @@ impl Cache {
         }
         self.pin_package_digests(next)?;
         self.realm_keys = Some(pins);
-        self.profile = Some(std::str::from_utf8(next.document())?.to_owned());
+        self.app_profile_v1 = Some(std::str::from_utf8(next.document())?.to_owned());
         write_atomic(path, &serde_json::to_vec(self)?)
     }
 }
@@ -492,7 +492,7 @@ where
     )
     .await?;
     cache.accept_profile(&profile, &keys, pins, &path)?;
-    if profile.realm.status == RealmStatus::Retired {
+    if profile.app.status == AppStatus::Retired {
         bail!("Realm {} is retired", args.realm);
     }
     let selection = profile
@@ -594,10 +594,7 @@ where
     if let Some((realm, probe)) = args.probe_realm.as_ref().zip(probe) {
         let (profile, _, _) =
             resolve_profile(realm, None, |url| get(url, DOCUMENT_LIMIT), None).await?;
-        ensure!(
-            profile.realm.status == RealmStatus::Active,
-            "Realm is retired"
-        );
+        ensure!(profile.app.status == AppStatus::Active, "Realm is retired");
         probe.check_ready(&profile, &selection, &result).await?;
     }
     result["selection"] = serde_json::to_value(&selection)?;

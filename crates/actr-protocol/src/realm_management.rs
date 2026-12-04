@@ -1,4 +1,4 @@
-//! Realm management requests (`actr/protocols/realm-profile.md` section 8).
+//! Realm management requests (`actr/protocols/app-profile.md` section 8).
 //!
 //! A request is an Actr management envelope: the payload members plus a
 //! `signature` member, a detached Ed25519 signature by an `active` Realm

@@ -47,7 +47,7 @@ async fn upgrading_v10_preserves_the_digest_when_a_package_version_returns() -> 
     sign_document(&mut member, KEY_ID, &key);
     let (keys, _) = RealmSigningKeys::accept(&member, None)?;
     let original: Value = serde_json::from_slice(include_bytes!(
-        "../../../actr/protocols/examples/realm-profile.json"
+        "../../../actr/protocols/examples/app-profile.json"
     ))?;
     let mut legacy = original.clone();
     let fields = legacy.as_object_mut().unwrap();

@@ -1,6 +1,8 @@
 //! Public Actr authority bootstrap for the Loran service composition.
 
-use actr_protocol::app_profile::{APP_PROFILE_PROTOCOL, IceEndpoint, SignalingEndpoint};
+use actr_protocol::app_profile::{
+    APP_PROFILE_PROTOCOL, APP_PROFILE_RELATION, IceEndpoint, SignalingEndpoint,
+};
 use actr_protocol::realm_management::REALM_MANAGEMENT_PROTOCOL;
 use actr_protocol::{
     AUTHORITY_DESCRIPTOR_VERSION, AuthorityDescriptor, ICE_CONFIG_PROTOCOL, IceConfiguration,
@@ -126,7 +128,7 @@ pub async fn build_realm_profiles(
             issuer_url: format!("{origin}/issuer"),
             signaling,
             ice,
-            realms_base: format!("{origin}/actr/realms/"),
+            apps_base: format!("{origin}/actr/apps/"),
         },
         signer,
         config
@@ -209,7 +211,7 @@ async fn authority_composition(
     if profiles.is_some() {
         let domain = parsed_authority.domain();
         services.push(
-            ServiceLink::new("realms", format!("{origin}/actr/realms/{domain}"))
+            ServiceLink::new(APP_PROFILE_RELATION, format!("{origin}/actr/apps/{domain}"))
                 .with_protocol(APP_PROFILE_PROTOCOL),
         );
         services.push(
@@ -282,27 +284,27 @@ async fn get_ice_config(State(state): State<Arc<AuthorityState>>) -> impl IntoRe
     )
 }
 
-/// `GET /actr/realms/{domain}/{realm_id}`: the accepted App Profile of an
+/// `GET /actr/apps/{domain}/{app_id}`: the accepted App Profile of an
 /// active or retired Realm, served as signed. Unknown and pending Realms are
 /// `404`.
-async fn get_app_profile(Path((domain, realm_id)): Path<(String, String)>) -> Response {
-    let name = format!("{realm_id}@{domain}");
+async fn get_app_profile(Path((domain, app_id)): Path<(String, String)>) -> Response {
+    let name = format!("{app_id}@{domain}");
     let found = match Realm::get(&name).await {
         Ok(Some(realm)) if realm.status != RealmStatus::Pending => {
-            AppProfileRecord::get(&name).await
+            AppProfileRecord::get_document(&name).await
         }
         Ok(_) => Ok(None),
         Err(error) => Err(error),
     };
     let cors = (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
     match found {
-        Ok(Some(record)) => (
+        Ok(Some(document)) => (
             [
                 (header::CONTENT_TYPE, "application/json"),
                 (header::CACHE_CONTROL, "public, max-age=300"),
                 cors,
             ],
-            record.document,
+            document,
         )
             .into_response(),
         Ok(None) => ([cors], StatusCode::NOT_FOUND).into_response(),
@@ -336,7 +338,7 @@ pub async fn build_authority_router(
             .route("/.well-known/actr", get(get_descriptor))
             .route("/actr/ice-config", get(get_ice_config));
         if profiles.is_some() {
-            routes = routes.route("/actr/realms/{domain}/{realm_id}", get(get_app_profile));
+            routes = routes.route("/actr/apps/{domain}/{app_id}", get(get_app_profile));
         }
         router = router.merge(routes.with_state(Arc::new(state)));
         if let Some(profiles) = profiles {
@@ -575,7 +577,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn actr_facility_provider_publishes_realm_relations_and_links() {
+    async fn actr_facility_provider_publishes_app_profile_and_realm_management_links() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
         let mut config = provider_config(&artifact);
@@ -587,9 +589,12 @@ mod tests {
             .await
             .unwrap();
         let state = state.unwrap();
-        let realms = state.descriptor.require_service("realms").unwrap();
-        assert_eq!(realms.href, "http://localhost:8081/actr/realms/localhost");
-        assert_eq!(realms.protocol.as_deref(), Some("actr-realm-profile/1"));
+        let apps = state
+            .descriptor
+            .require_service(APP_PROFILE_RELATION)
+            .unwrap();
+        assert_eq!(apps.href, "http://localhost:8081/actr/apps/localhost");
+        assert_eq!(apps.protocol.as_deref(), Some(APP_PROFILE_PROTOCOL));
         let management = state
             .descriptor
             .require_service("realm-management")
@@ -610,7 +615,7 @@ mod tests {
             .await
             .unwrap();
         let state = state.unwrap();
-        assert!(state.descriptor.service("realms").is_none());
+        assert!(state.descriptor.service(APP_PROFILE_RELATION).is_none());
         assert!(state.descriptor.service("realm-management").is_none());
         assert!(state.profiles.is_none());
         assert!(

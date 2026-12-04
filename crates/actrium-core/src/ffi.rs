@@ -1,4 +1,6 @@
-use actr_protocol::app_profile::{AppProfile, AppProfileError, RealmStatus};
+use actr_protocol::app_profile::{
+    APP_PROFILE_PROTOCOL, APP_PROFILE_RELATION, AppProfile, AppProfileError, AppStatus,
+};
 use actr_protocol::authority::{
     AuthorityDescriptor, AuthorityDescriptorError, KeyPinOutcome, KeyPins, KeyStatus,
     MAX_SIGNING_KEYS, PinnedKey, PinnedStatus, RealmSigningKeys,
@@ -797,11 +799,11 @@ pub struct RealmSigningKeyInfo {
 }
 
 /// Validated authority descriptor for a Realm domain: the trusted realm
-/// signing keys and the realms service location that feeds App Profile
+/// signing keys and the apps service location that feeds App Profile
 /// discovery.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthorityDiscoveryInfo {
-    pub realms_href: String,
+    pub apps_href: String,
     /// Sequence of the accepted `realm_signing_keys` member.
     pub keys_sequence: u64,
     pub signing_keys: Vec<RealmSigningKeyInfo>,
@@ -1031,9 +1033,14 @@ pub fn accept_realm_authority(
         .map_err(|error| invalid(format!("invalid discovery domain: {error}")))?;
     descriptor.validate_for(&requested)?;
 
-    let realms_href = descriptor
-        .require_service("realms")
-        .map_err(CoreError::from)?
+    let apps_href = descriptor
+        .services
+        .iter()
+        .find(|link| {
+            link.rel == APP_PROFILE_RELATION
+                && link.protocol.as_deref() == Some(APP_PROFILE_PROTOCOL)
+        })
+        .ok_or_else(|| invalid("descriptor carries no compatible App Profile location".into()))?
         .href
         .clone();
 
@@ -1059,7 +1066,7 @@ pub fn accept_realm_authority(
             invalid(format!("cannot serialize Realm signing key pins: {error}"))
         })?,
         descriptor: AuthorityDiscoveryInfo {
-            realms_href,
+            apps_href,
             keys_sequence: keys.sequence,
             signing_keys_json: serde_json::to_string(&keys)
                 .map_err(|error| invalid(format!("cannot serialize signing keys: {error}")))?,
@@ -1141,8 +1148,8 @@ pub fn accept_app_profile(
     signing_keys_json: String,
 ) -> Result<AppProfileInfo, CoreError> {
     let profile = verify_app_profile(&body, &realm_name, &signing_keys_json)?.0;
-    if profile.realm.status != RealmStatus::Active {
-        return Err(CoreError::RealmRetired(profile.realm.name.clone()));
+    if profile.app.status != AppStatus::Active {
+        return Err(CoreError::RealmRetired(profile.app.name.clone()));
     }
     app_profile_info(&profile)
 }
@@ -1243,7 +1250,7 @@ fn app_profile_acceptance(
     body: String,
     verified: RealmBaselines,
 ) -> Result<AppProfileAcceptance, CoreError> {
-    let info = (profile.realm.status == RealmStatus::Active)
+    let info = (profile.app.status == AppStatus::Active)
         .then(|| app_profile_info(profile))
         .transpose()?;
     Ok(AppProfileAcceptance {
@@ -1266,8 +1273,8 @@ fn app_profile_info(profile: &AppProfile) -> Result<AppProfileInfo, CoreError> {
         .map_err(|error| CoreError::AppProfileInvalid(format!("package selection: {error}")))?;
 
     Ok(AppProfileInfo {
-        realm_name: profile.realm.name.clone(),
-        display_name: profile.realm.display_name.clone(),
+        realm_name: profile.app.name.clone(),
+        display_name: profile.app.display_name.clone(),
         status: "active".to_string(),
         sequence: profile.sequence,
         primary_package: selection.primary_package.clone(),
@@ -1475,7 +1482,7 @@ pub fn accept_app_profile_update(
         BTreeMap::new()
     };
     let (profile, service_selection_key, front_selection_key) =
-        if candidate.realm.status == RealmStatus::Active {
+        if candidate.app.status == AppStatus::Active {
             let selection = candidate
                 .selection
                 .as_ref()
@@ -5936,13 +5943,13 @@ mod tests {
         }]});
         sign_document(&mut keys, "realm-test", &key);
         let vectors: Value = serde_json::from_str(include_str!(
-            "../../../contracts/actr/test-vectors/realm-profile.json"
+            "../../../contracts/actr/test-vectors/app-profile.json"
         ))
         .unwrap();
         let mut first = vectors["profiles"]["active"]["document"].clone();
         first["sequence"] = json!(1);
         sign_document(&mut first, "realm-test", &key);
-        let realm = first["realm"]["name"].as_str().unwrap().to_owned();
+        let realm = first["app"]["name"].as_str().unwrap().to_owned();
         let accept = |document: &Value, state| {
             accept_app_profile_update(
                 document.to_string(),
@@ -6022,11 +6029,11 @@ mod tests {
             panic!("the initial authority must be accepted")
         };
         let vectors: Value = serde_json::from_str(include_str!(
-            "../../../contracts/actr/test-vectors/realm-profile.json"
+            "../../../contracts/actr/test-vectors/app-profile.json"
         ))
         .unwrap();
         let mut profile = vectors["profiles"]["active"]["document"].clone();
-        let realm = profile["realm"]["name"].as_str().unwrap().to_owned();
+        let realm = profile["app"]["name"].as_str().unwrap().to_owned();
         let accept = |document: &Value, keys: &Value, pins: &KeyPins, state| {
             accept_app_profile_update(
                 document.to_string(),
@@ -6161,7 +6168,7 @@ mod tests {
         })
         .unwrap();
         let mut document: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../contracts/actr/test-vectors/realm-profile.json"
+            "../../../contracts/actr/test-vectors/app-profile.json"
         ))
         .unwrap();
         document = document["profiles"]["active"]["document"].clone();
@@ -6175,7 +6182,7 @@ mod tests {
         actr_protocol::app_profile::sign_document(&mut keys, "realm-test", &key);
         let profile = accept_app_profile(
             document.to_string(),
-            document["realm"]["name"].as_str().unwrap().into(),
+            document["app"]["name"].as_str().unwrap().into(),
             keys.to_string(),
         )
         .unwrap();
@@ -6296,7 +6303,7 @@ mod tests {
         };
 
         let vectors: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../contracts/actr/test-vectors/realm-profile.json"
+            "../../../contracts/actr/test-vectors/app-profile.json"
         ))
         .unwrap();
         let mut keys = json!({
@@ -6321,7 +6328,7 @@ mod tests {
             actr_protocol::app_profile::sign_document(&mut document, "realm-test", &key);
             accept_app_profile(
                 document.to_string(),
-                document["realm"]["name"].as_str().unwrap().into(),
+                document["app"]["name"].as_str().unwrap().into(),
                 keys.to_string(),
             )
             .unwrap()

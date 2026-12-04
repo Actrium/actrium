@@ -5,7 +5,7 @@
 //! key file; the other commands sign a membership request with that key and
 //! send it to `<issuer>/membership`. Replies are printed as JSON.
 
-use actr_protocol::app_profile::{AppProfile, MembershipMode, RealmStatus, app_profile_urls};
+use actr_protocol::app_profile::{AppProfile, AppStatus, MembershipMode, app_profile_urls};
 use actr_protocol::realm_membership::{
     MembershipOp, MembershipRequest, RealmClientKeyFile, RealmInvite, Role,
 };
@@ -259,9 +259,9 @@ async fn fetch_public(client: &reqwest::Client, url: String) -> Result<Vec<u8>> 
     Ok(body)
 }
 
-/// The App Profile of `realm` (`realm-profile.md` sections 3 and 5): the
+/// The App Profile of `realm` (`app-profile.md` sections 3 and 5): the
 /// domain's `realm_signing_keys` from `https://<domain>/.well-known/actr`,
-/// then the first App Profile from its `realms` links that verifies with
+/// then the first App Profile from its `apps` links that verifies with
 /// them. `embedded`, an invite's App Profile, counts only if it verifies
 /// with the same keys; if both do, the higher sequence is taken, and it must
 /// be a valid successor of the other.
@@ -275,7 +275,7 @@ where
     Fut: Future<Output = Result<Vec<u8>>>,
 {
     let (profile, _, _) = resolve_profile(realm, embedded, fetch, None).await?;
-    if profile.realm.status == RealmStatus::Retired {
+    if profile.app.status == AppStatus::Retired {
         bail!("Realm {realm} is retired");
     }
     Ok(profile)
@@ -485,7 +485,7 @@ pub(super) async fn join_open_service(
     })
     .await?;
     ensure!(
-        profile.realm.status == RealmStatus::Active
+        profile.app.status == AppStatus::Active
             && profile.policy.membership == MembershipMode::Open,
         "the verified Profile does not allow Open Join"
     );
@@ -1149,7 +1149,8 @@ mod tests {
         let mut invite = RealmInvite::new(REALM, &URL_SAFE_NO_PAD.encode([2u8; 32]));
         // Unverified: its issuer and provider must not be used.
         invite.profile = Some(serde_json::json!({
-            "realm": { "name": REALM },
+            "schema": actr_protocol::app_profile::APP_PROFILE_SCHEMA,
+            "app": { "name": REALM },
             "provider": { "id": "evil.example" },
             "issuer": { "url": "http://127.0.0.1:9/issuer" },
         }));
@@ -1168,8 +1169,8 @@ mod tests {
     }
 
     /// A Realm signing key's self-signed `realm_signing_keys` member in an
-    /// authority descriptor of `acme.com` whose `realms` link is
-    /// `https://acme.com/actr/realms/`.
+    /// authority descriptor of `acme.com` whose `apps` link is
+    /// `https://acme.com/actr/apps/`.
     fn descriptor(key: &SigningKey) -> Value {
         let mut member = serde_json::json!({
             "sequence": 1,
@@ -1183,9 +1184,9 @@ mod tests {
             "version": 1,
             "authority": "actr://acme.com",
             "services": [{
-                "rel": "realms",
-                "href": "https://acme.com/actr/realms/",
-                "protocol": "actr-realm-profile/1",
+                "rel": "apps",
+                "href": "https://acme.com/actr/apps/",
+                "protocol": "actr-app-profile/1",
             }],
             "realm_signing_keys": member,
         })
@@ -1195,9 +1196,9 @@ mod tests {
     /// `key` as `rs-1`.
     fn profile(key: &SigningKey, sequence: u64, issuer: &str, provider: &str) -> Value {
         let mut profile = serde_json::json!({
-            "schema": "actr.realm/v1",
+            "schema": "actr.app/v1",
             "sequence": sequence,
-            "realm": { "name": REALM, "display_name": "Notes", "status": "active" },
+            "app": { "name": REALM, "display_name": "Notes", "status": "active" },
             "primary_package": "service",
             "front_package": "ui",
             "packages": {
@@ -1239,7 +1240,7 @@ mod tests {
                     get(move || async move { Json(descriptor) }),
                 )
                 .route(
-                    "/actr/realms/k7m2q9xh",
+                    "/actr/apps/k7m2q9xh",
                     get(move || async move {
                         served.map(Json).ok_or(axum::http::StatusCode::NOT_FOUND)
                     }),

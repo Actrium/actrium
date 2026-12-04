@@ -10,14 +10,14 @@ use serde_json::{Value, json};
 
 fn vectors() -> Value {
     serde_json::from_str(include_str!(
-        "../../../contracts/actr/test-vectors/realm-profile.json"
+        "../../../contracts/actr/test-vectors/app-profile.json"
     ))
     .unwrap()
 }
 
 fn schema() -> jsonschema::Validator {
     let schema: Value = serde_json::from_str(include_str!(
-        "../../../contracts/actr/realm-profile.schema.json"
+        "../../../contracts/actr/app-profile.schema.json"
     ))
     .unwrap();
     assert!(jsonschema::meta::is_valid(&schema));
@@ -208,7 +208,7 @@ fn endpoint_vectors_match_schema_and_signed_verification() {
         );
         assert_eq!(result.is_ok(), valid, "{name}: {result:?}");
         if let Err(error) = result {
-            assert_eq!(error.code(), "REALM_PROFILE_INVALID", "{name}: {error}");
+            assert_eq!(error.code(), "APP_PROFILE_INVALID", "{name}: {error}");
             assert!(
                 error
                     .to_string()
@@ -279,12 +279,12 @@ fn credential_key_ids_resolve_active_and_retired_issuer_keys() {
 
 #[test]
 fn published_echo_example_selects_service_and_front() {
-    let bytes = include_bytes!("../../../actr/protocols/examples/realm-profile.json");
+    let bytes = include_bytes!("../../../actr/protocols/examples/app-profile.json");
     let key = actr_protocol::RealmSigningKey {
         id: "rs-demo-minimal-1".into(),
         algorithm: "Ed25519".into(),
         status: actr_protocol::KeyStatus::Active,
-        public_key: "MwhxEhQQQtS1V6jX0bfHvy+wPND44QXNlEFg9frdHlc=".into(),
+        public_key: "7pOk9m+NFrgZu5vrn/zN/NwUEuh/7moyTCqZoeDmcUg=".into(),
     };
     // As in a host with a preconfigured Realm trust root.
     let mut trusted = keys(&vectors(), "initial");

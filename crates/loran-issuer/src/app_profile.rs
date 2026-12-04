@@ -1,5 +1,5 @@
 //! App Profiles of the Realms this Loran serves as Actr Facility Provider
-//! (`actr/protocols/realm-profile.md`).
+//! (`actr/protocols/app-profile.md`).
 //!
 //! For its own Provider domain Loran holds the Realm signing key in the
 //! Signer (`realm-signing:<domain>`) and signs the Profiles itself. For other
@@ -12,9 +12,9 @@
 //! last credential it signed has expired.
 
 use actr_protocol::app_profile::{
-    ActrFacilityProvider, AppPackageSelection, AppProfile, AppProfileError, IceEndpoint, IssuerKey,
-    RealmIssuer, RealmPolicy, RealmStatus as ProfileStatus, SignalingEndpoint, app_profile_urls,
-    jcs,
+    ActrFacilityProvider, AppPackageSelection, AppProfile, AppProfileError,
+    AppStatus as ProfileStatus, IceEndpoint, IssuerKey, RealmIssuer, RealmPolicy,
+    SignalingEndpoint, app_profile_urls, jcs,
 };
 use actr_protocol::{
     AuthorityDescriptor, DetachedSignature, KeyStatus, RealmSigningKey, RealmSigningKeys,
@@ -130,8 +130,8 @@ pub struct ProviderEndpoints {
     pub issuer_url: String,
     pub signaling: Vec<SignalingEndpoint>,
     pub ice: Vec<IceEndpoint>,
-    /// `realms` location Loran serves, `<origin>/actr/realms/`.
-    pub realms_base: String,
+    /// `apps` location Loran serves, `<origin>/actr/apps/`.
+    pub apps_base: String,
 }
 
 /// What a newly signed App Profile changes; unset members keep their
@@ -338,7 +338,7 @@ impl AppProfiles {
         };
         let display_name = change
             .display_name
-            .or_else(|| previous.as_ref().map(|p| p.realm.display_name.clone()))
+            .or_else(|| previous.as_ref().map(|p| p.app.display_name.clone()))
             .unwrap_or_else(|| realm.split('@').next().unwrap_or_default().to_string());
         let sequence = previous.as_ref().map_or(1, |p| p.sequence + 1);
         let mut document = self
@@ -406,7 +406,7 @@ impl AppProfiles {
         let mut document = json!({
             "schema": actr_protocol::app_profile::APP_PROFILE_SCHEMA,
             "sequence": sequence,
-            "realm": {
+            "app": {
                 "name": realm,
                 "display_name": display_name,
                 "status": if retire { "retired" } else { "active" },
@@ -433,7 +433,7 @@ impl AppProfiles {
 
     /// Refresh the Realms of other domains that have an accepted Profile:
     /// accept each domain's current `realm_signing_keys` under its pin, then
-    /// take a newer Profile from the domain's `realms` locations.
+    /// take a newer Profile from the domain's `apps` locations.
     ///
     /// A Profile whose signing key the domain removed is dropped as a
     /// baseline; without a replacement the Realm is suspended.
@@ -523,7 +523,7 @@ impl AppProfiles {
         let mut fetched = None;
         for url in app_profile_urls(descriptor, realm)? {
             // Loran already holds what it serves itself.
-            if url.starts_with(&self.endpoints.realms_base) {
+            if url.starts_with(&self.endpoints.apps_base) {
                 continue;
             }
             let document = match fetch(url.clone()).await {
@@ -573,7 +573,7 @@ impl AppProfiles {
         profile: &AppProfile,
         digest: &str,
     ) -> Result<(), ProfileError> {
-        if profile.realm.status != ProfileStatus::Active {
+        if profile.app.status != ProfileStatus::Active {
             return Ok(());
         }
         let public_key = current_issuer_key(&self.signer, realm).await?.public_key;

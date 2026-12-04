@@ -62,7 +62,7 @@ try {
   });
   if (realm) {
     const [id, domain] = realm.split("@");
-    const response = await page.request.get(origin + "/actr/realms/" + encodeURIComponent(domain) + "/" + encodeURIComponent(id));
+    const response = await page.request.get(origin + "/actr/apps/" + encodeURIComponent(domain) + "/" + encodeURIComponent(id));
     assert.equal(response.status(), 200, "Public Realm Profile");
     profile = await response.json();
   }

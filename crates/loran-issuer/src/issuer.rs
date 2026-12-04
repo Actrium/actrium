@@ -13,7 +13,7 @@
 //! Each Realm's credentials are signed with that Realm's current issuer key
 //! in the Signer ([`AIdIssuer::realm_key`]; the first is `issuer:<realm>`),
 //! one of the keys its App Profile lists under `issuer.keys`. The keys
-//! rotate as `realm-profile.md` section 6.1 describes; the private keys never
+//! rotate as `app-profile.md` section 6.1 describes; the private keys never
 //! leave the Signer, which signs through its Sign RPC. Verifiers cache the
 //! verifying keys under `(realm, key_id)`. When a Realm is retired its keys
 //! are retired in the Signer and never sign again.
@@ -989,7 +989,7 @@ impl AIdIssuer {
         ))
     }
 
-    /// The Realm's current issuer key (`realm-profile.md` section 6.1),
+    /// The Realm's current issuer key (`app-profile.md` section 6.1),
     /// created in the Signer on first use. Its verifying key is written to
     /// the credential validator's cache under the Realm, so it verifies only
     /// that Realm's credentials.

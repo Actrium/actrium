@@ -13,7 +13,7 @@ use std::{cell::RefCell, collections::HashMap};
 mod front_e2e;
 
 const REALM: &str = "echo@realm.example";
-const REALM_URL: &str = "https://realm.example/realms/echo";
+const REALM_URL: &str = "https://realm.example/apps/echo";
 const PROTO: &[u8] = b"syntax = \"proto3\"; package echo; service Echo {}";
 const OTHER_PROTO: &[u8] = b"syntax = \"proto3\"; package other; service Other {}";
 const FRONT_CONTRACT: &str = "contracts/service.proto";
@@ -169,14 +169,14 @@ fn fixture_with_publisher(front_proto: &[u8], pk: &SigningKey) -> (Documents, Si
     let (front, fb) = package(KEEL_GUEST_PROFILE_V1, front_proto, pk, None);
     let mut realm_keys = json!({"sequence":1,"keys":[key("realm-test",&rk)]});
     sign_document(&mut realm_keys, "realm-test", &rk);
-    let rd = json!({"version":1,"authority":"actr://realm.example","services":[{"rel":"realms","href":"https://realm.example/realms","protocol":"actr-realm-profile/1"}],"realm_signing_keys":realm_keys});
+    let rd = json!({"version":1,"authority":"actr://realm.example","services":[{"rel":"apps","href":"https://realm.example/apps","protocol":"actr-app-profile/1"}],"realm_signing_keys":realm_keys});
     let now = chrono::Utc::now();
     let mut publisher = json!({"schema":"actr.publisher/v1","domain":"publisher.example","sequence":1,
         "profile_signing_keys":[key("pub-root",&root)],"keys":[key(&actr_protocol::package_key_id(pk.verifying_key().as_bytes()),pk)],
         "profile_issued_at":(now-chrono::Duration::hours(1)).to_rfc3339(),"profile_expires_at":(now+chrono::Duration::days(1)).to_rfc3339()});
     sign_document(&mut publisher, "pub-root", &root);
     let pd = json!({"version":1,"authority":"actr://publisher.example","services":[{"rel":"contracts","href":"https://publisher.example/contracts"}],"publisher":publisher});
-    let mut p = json!({"schema":"actr.realm/v1","sequence":1,"realm":{"name":REALM,"display_name":"Echo","status":"active"},
+    let mut p = json!({"schema":"actr.app/v1","sequence":1,"app":{"name":REALM,"display_name":"Echo","status":"active"},
        "primary_package":"svc","front_package":"view","packages":{"svc":service,"view":front},
        "issuer":{"url":"https://afp.example/issuer","keys":[key("1",&rk)]},"provider":{"id":"afp.example","ice":[],"signaling":[]},
        "policy":{"membership":"invite-only"},"issued_at":"2026-01-01T00:00:00Z"});

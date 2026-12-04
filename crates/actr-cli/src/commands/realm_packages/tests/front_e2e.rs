@@ -418,7 +418,7 @@ fn front_config(
             "edition = 1\n[signaling]\nurl = {}\n[issuer_endpoint]\nurl = {}\n[deployment]\nrealm = {}\nrealm_client_key = {}\n[hyper]\ndata_dir = {}\n[discovery]\nvisible = false\n[webrtc]\nforce_relay = true\nstun_urls = {}\nturn_urls = {}\n[[acl.rules]]\npermission = \"allow\"\ntype = {}\nrealm = \"self\"\n[[trust]]\nkind = \"static\"\npubkey_b64 = {}\n",
             quote(&signaling.url),
             quote(&profile.issuer.url),
-            quote(&profile.realm.name),
+            quote(&profile.app.name),
             quote(front_key.to_str().context("non-UTF-8 Front key path")?),
             quote(directory.to_str().context("non-UTF-8 runtime directory")?),
             serde_json::to_string(&ice_urls("stun"))?,

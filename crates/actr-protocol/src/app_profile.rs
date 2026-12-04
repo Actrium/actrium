@@ -1,4 +1,4 @@
-//! App Profile (`actr/protocols/realm-profile.md`).
+//! App Profile (`actr/protocols/app-profile.md`).
 //!
 //! An App Profile is a signed public document naming the packages a Realm
 //! runs and the Issuer and Actr Facility Provider that serve it. It is signed by a
@@ -22,8 +22,9 @@ mod selection;
 pub use selection::{AppPackageSelection, FrontUpdate, PackageSelectionChange};
 pub const MAX_APP_PROFILE_BYTES: usize = 64 * 1024;
 
-pub const APP_PROFILE_SCHEMA: &str = "actr.realm/v1";
-pub const APP_PROFILE_PROTOCOL: &str = "actr-realm-profile/1";
+pub const APP_PROFILE_SCHEMA: &str = "actr.app/v1";
+pub const APP_PROFILE_RELATION: &str = "apps";
+pub const APP_PROFILE_PROTOCOL: &str = "actr-app-profile/1";
 
 /// Most keys `issuer.keys` lists.
 pub const MAX_ISSUER_KEYS: usize = 3;
@@ -47,8 +48,8 @@ pub(crate) const MAX_EXACT_INTEGER: u64 = (1 << 53) - 1;
 pub struct AppProfile {
     pub schema: String,
     pub sequence: u64,
-    pub realm: RealmInfo,
-    /// Required when `realm.status` is `active`.
+    pub app: AppInfo,
+    /// Required when `app.status` is `active`.
     #[serde(
         flatten,
         deserialize_with = "AppPackageSelection::deserialize_optional"
@@ -71,15 +72,15 @@ pub struct AppProfile {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RealmInfo {
+pub struct AppInfo {
     pub name: String,
     pub display_name: String,
-    pub status: RealmStatus,
+    pub status: AppStatus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum RealmStatus {
+pub enum AppStatus {
     Active,
     Retired,
 }
@@ -397,7 +398,7 @@ pub enum AppProfileError {
     Retired(String),
     #[error("invalid realm_signing_keys: {0}")]
     KeysInvalid(String),
-    /// No `realms` location produced a valid App Profile.
+    /// No `apps` location produced a valid App Profile.
     #[error("App Profile unavailable: {0}")]
     Unavailable(String),
 }
@@ -406,12 +407,12 @@ impl AppProfileError {
     /// Stable error code for logs, tests, and developer tools.
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Invalid(_) => "REALM_PROFILE_INVALID",
-            Self::Rollback { .. } => "REALM_PROFILE_ROLLBACK",
+            Self::Invalid(_) => "APP_PROFILE_INVALID",
+            Self::Rollback { .. } => "APP_PROFILE_ROLLBACK",
             Self::ProviderMismatch { .. } => "ACTR_FACILITY_PROVIDER_MISMATCH",
             Self::Retired(_) => "REALM_RETIRED",
             Self::KeysInvalid(_) => "REALM_KEYS_INVALID",
-            Self::Unavailable(_) => "REALM_PROFILE_UNAVAILABLE",
+            Self::Unavailable(_) => "APP_PROFILE_UNAVAILABLE",
         }
     }
 }
@@ -425,27 +426,27 @@ fn parse_realm_name(name: &str) -> Result<ActrUri, String> {
     Ok(uri)
 }
 
-/// App Profile URLs for `realm_name`, in document order (section 3): each
-/// `realms` or legacy `realm` link with protocol `actr-realm-profile/1`, a trailing `/` removed,
-/// followed by `/<realm_id>`. Links with a query or fragment are skipped.
+/// App Profile URLs for `realm_name`, in document order (section 3). Each `apps`
+/// link uses protocol `actr-app-profile/1` and appends the local App ID to the
+/// advertised prefix. Links with a query or fragment are skipped.
 pub fn app_profile_urls(
     descriptor: &AuthorityDescriptor,
     realm_name: &str,
 ) -> Result<Vec<String>, AppProfileError> {
     let uri = parse_realm_name(realm_name).map_err(AppProfileError::Invalid)?;
-    let realm_id = uri.realm_id().unwrap_or_default();
+    let app_id = uri.realm_id().unwrap_or_default();
     Ok(descriptor
         .services
         .iter()
         .filter(|link| {
-            matches!(link.rel.as_str(), "realms" | "realm")
+            link.rel == APP_PROFILE_RELATION
                 && link.protocol.as_deref() == Some(APP_PROFILE_PROTOCOL)
                 && link.href.starts_with("https://")
                 && !link.href.contains(['?', '#'])
         })
         .map(|link| {
             let href = link.href.strip_suffix('/').unwrap_or(&link.href);
-            format!("{href}/{realm_id}")
+            format!("{href}/{app_id}")
         })
         .collect())
 }
@@ -524,7 +525,7 @@ impl AppProfile {
             .map_err(|error| invalid(format!("malformed document: {error}")))?;
         if stored
             && profile.selection.is_none()
-            && profile.realm.status == RealmStatus::Active
+            && profile.app.status == AppStatus::Active
             && let Some(archive) = value.get("package")
         {
             let package: AppProfilePackage =
@@ -563,7 +564,7 @@ impl AppProfile {
     /// Checks a verified `candidate` against the accepted App Profile of the
     /// same Realm (section 5, check 3). Both must come from [`Self::verify`].
     pub fn check_successor(&self, candidate: &Self) -> Result<(), AppProfileError> {
-        if self.realm.name != candidate.realm.name {
+        if self.app.name != candidate.app.name {
             return Err(AppProfileError::Invalid(
                 "successor belongs to another Realm".into(),
             ));
@@ -583,8 +584,8 @@ impl AppProfile {
                 candidate: candidate.provider.id.clone(),
             });
         }
-        if self.realm.status == RealmStatus::Retired {
-            return Err(AppProfileError::Retired(self.realm.name.clone()));
+        if self.app.status == AppStatus::Retired {
+            return Err(AppProfileError::Retired(self.app.name.clone()));
         }
         if let (Some(previous), Some(next)) = (&self.selection, &candidate.selection) {
             previous
@@ -619,15 +620,15 @@ impl AppProfile {
             return Err(format!("sequence {} exceeds 2^53 - 1", self.sequence));
         }
         let expected = parse_realm_name(realm_name)?.realm_name();
-        if Some(&self.realm.name) != expected.as_ref() {
+        if Some(&self.app.name) != expected.as_ref() {
             return Err(format!(
-                "realm.name '{}' does not match '{realm_name}'",
-                self.realm.name
+                "app.name '{}' does not match '{realm_name}'",
+                self.app.name
             ));
         }
         if self.selection.is_none()
             && self.stored_primary.is_none()
-            && self.realm.status == RealmStatus::Active
+            && self.app.status == AppStatus::Active
         {
             return Err("active Realm needs primary_package, front_package and packages".into());
         }
@@ -863,9 +864,9 @@ mod tests {
 
     fn unsigned(sequence: u64) -> Value {
         json!({
-            "schema": "actr.realm/v1",
+            "schema": "actr.app/v1",
             "sequence": sequence,
-            "realm": { "name": NAME, "display_name": "Acme Notes", "status": "active" },
+            "app": { "name": NAME, "display_name": "Acme Notes", "status": "active" },
             "primary_package": "service",
             "front_package": "ui",
             "packages": {
@@ -917,7 +918,23 @@ mod tests {
         let profile = AppProfile::verify(&sign(unsigned(31), "rs-1", &key), NAME, &keys).unwrap();
         assert_eq!(profile.sequence, 31);
         assert_eq!(profile.provider.id, "provider.example");
-        assert_eq!(profile.realm.status, RealmStatus::Active);
+        assert_eq!(profile.app.status, AppStatus::Active);
+    }
+
+    #[test]
+    fn rejects_legacy_profile_schema_and_field() {
+        let key = signing_key();
+        let keys = keys(&[("rs-1", &key, KeyStatus::Active)]);
+        let mut old_schema = unsigned(1);
+        old_schema["schema"] = json!("actr.realm/v1");
+        let mut old_field = unsigned(1);
+        let app = old_field.as_object_mut().unwrap().remove("app").unwrap();
+        old_field["realm"] = app;
+
+        for document in [old_schema, old_field] {
+            let error = AppProfile::verify(&sign(document, "rs-1", &key), NAME, &keys).unwrap_err();
+            assert_eq!(error.code(), "APP_PROFILE_INVALID");
+        }
     }
 
     #[test]
@@ -947,13 +964,13 @@ mod tests {
             tamper(&mut tampered);
             let error = AppProfile::verify(&serde_json::to_vec(&tampered).unwrap(), NAME, &keys)
                 .unwrap_err();
-            assert_eq!(error.code(), "REALM_PROFILE_INVALID", "{error}");
+            assert_eq!(error.code(), "APP_PROFILE_INVALID", "{error}");
         }
 
         document["signature"]["value"] = json!(BASE64.encode([0u8; 64]));
         let error =
             AppProfile::verify(&serde_json::to_vec(&document).unwrap(), NAME, &keys).unwrap_err();
-        assert_eq!(error.code(), "REALM_PROFILE_INVALID");
+        assert_eq!(error.code(), "APP_PROFILE_INVALID");
     }
 
     #[test]
@@ -966,7 +983,7 @@ mod tests {
             sign(unsigned(1), "rs-1", &other),
         ] {
             let error = AppProfile::verify(&document, NAME, &keys).unwrap_err();
-            assert_eq!(error.code(), "REALM_PROFILE_INVALID");
+            assert_eq!(error.code(), "APP_PROFILE_INVALID");
         }
     }
 
@@ -977,9 +994,9 @@ mod tests {
         type Mutate = fn(&mut Value);
         let cases: Vec<(&str, Mutate)> = vec![
             ("schema", |p| p["schema"] = json!("actr.realm/v2")),
-            ("name", |p| p["realm"]["name"] = json!("other@acme.com")),
+            ("name", |p| p["app"]["name"] = json!("other@acme.com")),
             ("name form", |p| {
-                p["realm"]["name"] = json!("k7m2q9xh@ACME.com")
+                p["app"]["name"] = json!("k7m2q9xh@ACME.com")
             }),
             ("package", |p| {
                 p.as_object_mut().unwrap().remove("packages");
@@ -1000,7 +1017,7 @@ mod tests {
                 p["provider"]["id"] = json!("Provider.example")
             }),
             ("issued_at", |p| p["issued_at"] = json!("yesterday")),
-            ("status", |p| p["realm"]["status"] = json!("pending")),
+            ("status", |p| p["app"]["status"] = json!("pending")),
             ("sequence", |p| p["sequence"] = json!(-1)),
             ("sequence range", |p| p["sequence"] = json!(1u64 << 53)),
             ("issuer key id", |p| {
@@ -1032,7 +1049,7 @@ mod tests {
             let mut profile = unsigned(1);
             mutate(&mut profile);
             let error = AppProfile::verify(&sign(profile, "rs-1", &key), NAME, &keys).unwrap_err();
-            assert_eq!(error.code(), "REALM_PROFILE_INVALID", "{label}: {error}");
+            assert_eq!(error.code(), "APP_PROFILE_INVALID", "{label}: {error}");
         }
     }
 
@@ -1061,12 +1078,12 @@ mod tests {
         let key = signing_key();
         let keys = keys(&[("rs-1", &key, KeyStatus::Active)]);
         let mut profile = unsigned(2);
-        profile["realm"]["status"] = json!("retired");
+        profile["app"]["status"] = json!("retired");
         for field in ["primary_package", "front_package", "packages"] {
             profile.as_object_mut().unwrap().remove(field);
         }
         let profile = AppProfile::verify(&sign(profile, "rs-1", &key), NAME, &keys).unwrap();
-        assert_eq!(profile.realm.status, RealmStatus::Retired);
+        assert_eq!(profile.app.status, AppStatus::Retired);
     }
 
     #[test]
@@ -1083,7 +1100,7 @@ mod tests {
             "k7m2q9xh@ACME.com",
         ] {
             let error = AppProfile::verify(&document, name, &keys_ok).unwrap_err();
-            assert_eq!(error.code(), "REALM_PROFILE_INVALID", "{name}");
+            assert_eq!(error.code(), "APP_PROFILE_INVALID", "{name}");
         }
         let local = format!("h3x8p2wq@{}.actr.alt", "a".repeat(26));
         assert!(AppProfile::verify(&document, &local, &keys_ok).is_err());
@@ -1106,21 +1123,21 @@ mod tests {
         assert!(accepted.check_successor(&verify(unsigned(31))).is_ok());
 
         let error = accepted.check_successor(&verify(unsigned(30))).unwrap_err();
-        assert_eq!(error.code(), "REALM_PROFILE_ROLLBACK");
+        assert_eq!(error.code(), "APP_PROFILE_ROLLBACK");
 
         let mut same_sequence = unsigned(31);
-        same_sequence["realm"]["display_name"] = json!("Changed");
+        same_sequence["app"]["display_name"] = json!("Changed");
         let error = accepted
             .check_successor(&verify(same_sequence))
             .unwrap_err();
-        assert_eq!(error.code(), "REALM_PROFILE_ROLLBACK");
+        assert_eq!(error.code(), "APP_PROFILE_ROLLBACK");
 
         let mut same_sequence = unsigned(31);
         same_sequence["x-extension"] = json!("changed");
         let error = accepted
             .check_successor(&verify(same_sequence))
             .unwrap_err();
-        assert_eq!(error.code(), "REALM_PROFILE_ROLLBACK");
+        assert_eq!(error.code(), "APP_PROFILE_ROLLBACK");
 
         let mut moved = unsigned(32);
         moved["provider"]["id"] = json!("other.example");
@@ -1128,7 +1145,7 @@ mod tests {
         assert_eq!(error.code(), "ACTR_FACILITY_PROVIDER_MISMATCH");
 
         let mut retired = unsigned(33);
-        retired["realm"]["status"] = json!("retired");
+        retired["app"]["status"] = json!("retired");
         let retired = verify(retired);
         assert!(accepted.check_successor(&retired).is_ok());
         let error = retired.check_successor(&verify(unsigned(34))).unwrap_err();
@@ -1151,7 +1168,7 @@ mod tests {
             assert!(verify(v).is_err());
         }
         let mut partial = unsigned(2);
-        partial["realm"]["status"] = "retired".into();
+        partial["app"]["status"] = "retired".into();
         partial.as_object_mut().unwrap().remove("front_package");
         assert!(verify(partial).is_err());
         let mut changed = unsigned(2);
@@ -1224,7 +1241,7 @@ mod tests {
             AppProfile::verify(&sign(changed.clone(), "rs-1", &key), NAME, &keys).unwrap();
         assert_eq!(
             previous.check_successor(&candidate).unwrap_err().code(),
-            "REALM_PROFILE_ROLLBACK"
+            "APP_PROFILE_ROLLBACK"
         );
         changed["sequence"] = json!(2);
         let candidate = AppProfile::verify(&sign(changed, "rs-1", &key), NAME, &keys).unwrap();
@@ -1264,14 +1281,14 @@ mod tests {
             version: 1,
             authority: "actr://acme.com".into(),
             services: vec![
-                ServiceLink::new("realms", "https://acme.com/realms/")
+                ServiceLink::new(APP_PROFILE_RELATION, "https://acme.com/apps/")
                     .with_protocol(APP_PROFILE_PROTOCOL),
-                ServiceLink::new("realms", "https://acme.com/double//")
+                ServiceLink::new(APP_PROFILE_RELATION, "https://acme.com/double//")
                     .with_protocol(APP_PROFILE_PROTOCOL),
-                ServiceLink::new("realms", "https://p.example:8443/r?x=1")
+                ServiceLink::new(APP_PROFILE_RELATION, "https://p.example:8443/r?x=1")
                     .with_protocol(APP_PROFILE_PROTOCOL),
-                ServiceLink::new("realms", "https://other.example/r"),
-                ServiceLink::new("realms", "https://p.example:8443/r")
+                ServiceLink::new(APP_PROFILE_RELATION, "https://other.example/r"),
+                ServiceLink::new(APP_PROFILE_RELATION, "https://p.example:8443/r")
                     .with_protocol(APP_PROFILE_PROTOCOL),
             ],
             links: None,
@@ -1281,24 +1298,27 @@ mod tests {
         assert_eq!(
             app_profile_urls(&descriptor, NAME).unwrap(),
             vec![
-                "https://acme.com/realms/k7m2q9xh",
+                "https://acme.com/apps/k7m2q9xh",
                 "https://acme.com/double//k7m2q9xh",
                 "https://p.example:8443/r/k7m2q9xh"
             ]
         );
+        for rel in ["realm", "realms"] {
+            descriptor.services = vec![
+                ServiceLink::new(rel, "https://acme.com/apps/").with_protocol(APP_PROFILE_PROTOCOL),
+            ];
+            assert!(
+                descriptor
+                    .validate_for(&parse_realm_name(NAME).unwrap())
+                    .is_err()
+            );
+            assert!(descriptor.require_service(APP_PROFILE_RELATION).is_err());
+            assert!(app_profile_urls(&descriptor, NAME).unwrap().is_empty());
+        }
         descriptor.services = vec![
-            ServiceLink::new("realm", "https://acme.com/realm/")
-                .with_protocol(APP_PROFILE_PROTOCOL),
+            ServiceLink::new(APP_PROFILE_RELATION, "https://acme.com/apps/")
+                .with_protocol("actr-realm-profile/1"),
         ];
-        descriptor
-            .validate_for(&parse_realm_name(NAME).unwrap())
-            .unwrap();
-        assert_eq!(descriptor.require_service("realms").unwrap().rel, "realm");
-        assert_eq!(
-            app_profile_urls(&descriptor, NAME).unwrap(),
-            vec!["https://acme.com/realm/k7m2q9xh"]
-        );
-        descriptor.services.clear();
         assert!(app_profile_urls(&descriptor, NAME).unwrap().is_empty());
     }
 

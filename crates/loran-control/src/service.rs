@@ -1249,7 +1249,7 @@ impl AdminApiService {
             .map_err(|err| Status::internal(format!("Failed to list members: {err}")))
     }
 
-    /// Start rotating `realm`'s issuer key (`realm-profile.md` section 6.1);
+    /// Start rotating `realm`'s issuer key (`app-profile.md` section 6.1);
     /// returns the new key id. Only when this Loran is an Actr Facility Provider.
     pub async fn rotate_realm_issuer_key_direct(&self, realm: &str) -> GrpcResult<u32> {
         let Some(profiles) = &self.app_profiles else {
@@ -1272,9 +1272,8 @@ impl AdminApiService {
 
     /// The accepted App Profile document of `realm`, as signed.
     pub async fn get_app_profile_direct(&self, realm: &str) -> GrpcResult<Option<String>> {
-        AppProfileRecord::get(realm)
+        AppProfileRecord::get_document(realm)
             .await
-            .map(|record| record.map(|record| record.document))
             .map_err(|e| Status::internal(format!("Failed to load App Profile: {e}")))
     }
 

@@ -2333,12 +2333,10 @@ async fn authority_descriptor_publishes_signed_realm_signing_keys() {
         .validate_for(&authority)
         .expect("valid descriptor");
 
-    let realms = descriptor.require_service("realms").expect("realms");
-    assert!(
-        realms.href.ends_with("/actr/realms/localhost"),
-        "{}",
-        realms.href
-    );
+    let apps = descriptor.require_service("apps").expect("apps");
+    assert!(apps.href.ends_with("/actr/apps/localhost"), "{}", apps.href);
+    assert_eq!(apps.protocol.as_deref(), Some("actr-app-profile/1"));
+    assert!(descriptor.service("realms").is_none());
     let management = descriptor
         .require_service("realm-management")
         .expect("realm-management");
@@ -2388,13 +2386,13 @@ async fn authority_descriptor_publishes_signed_realm_signing_keys() {
 #[tokio::test]
 #[serial]
 async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
-    use actr_protocol::app_profile::{AppProfile, RealmStatus};
+    use actr_protocol::app_profile::{AppProfile, AppStatus};
 
     let harness = LoranHarness::start_tls(DEFAULT_TOKEN_TTL).await;
     let client = test_http_client();
     let base = harness.base_url();
     let name = "k7m2q9xh@localhost";
-    let public_url = format!("{base}/actr/realms/localhost/k7m2q9xh");
+    let public_url = format!("{base}/actr/apps/localhost/k7m2q9xh");
 
     // The Realm signing key is generated at startup, possibly after health.
     let mut descriptor = client.get(format!("{base}/.well-known/actr")).send().await;
@@ -2467,7 +2465,7 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     let body = response.bytes().await.expect("profile body");
     let first = AppProfile::verify(&body, name, &keys).expect("verifies");
     assert_eq!(first.sequence, 1);
-    assert_eq!(first.realm.display_name, "Notes");
+    assert_eq!(first.app.display_name, "Notes");
     assert_eq!(first.provider.id, "localhost");
     assert!(first.issuer.url.starts_with("https://"));
     assert!(
@@ -2501,6 +2499,14 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
         .await
         .expect("admin profile json");
     assert_eq!(admin["profile"]["sequence"], 1);
+    assert_eq!(admin["profile"]["app"]["name"], name);
+    assert!(admin["profile"].get("realm").is_none());
+    let old_public = client
+        .get(format!("{base}/actr/realms/localhost/k7m2q9xh"))
+        .send()
+        .await
+        .expect("removed public Profile route");
+    assert_eq!(old_public.status(), reqwest::StatusCode::NOT_FOUND);
     for (method, path) in [
         (reqwest::Method::GET, "realms"),
         (reqwest::Method::POST, "realms"),
@@ -2524,7 +2530,7 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     ensure_realm(&harness.data_dir, SECOND_REALM).await;
     for path in ["localhost/missing", "acme.com/second"] {
         let response = client
-            .get(format!("{base}/actr/realms/{path}"))
+            .get(format!("{base}/actr/apps/{path}"))
             .send()
             .await
             .expect("profile");
@@ -2549,7 +2555,7 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
         .expect("profile body");
     let last = AppProfile::verify(&body, name, &keys).expect("verifies");
     first.check_successor(&last).expect("successor");
-    assert_eq!(last.realm.status, RealmStatus::Retired);
+    assert_eq!(last.app.status, AppStatus::Retired);
 
     harness.shutdown();
 }

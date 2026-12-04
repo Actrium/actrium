@@ -1907,10 +1907,10 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 else { return }
                 navigationNonce = refreshed.reloadNonce
                 let activeKeys = descriptor.signingKeys.filter { $0.status == "active" }
-                logger.notice("🌐 [navigateCurrentTab] Authority accepted for \(domain): realms=\(descriptor.realmsHref), keys sequence=\(descriptor.keysSequence), active keys=\(activeKeys.count)")
+                logger.notice("🌐 [navigateCurrentTab] Authority accepted for \(domain): apps=\(descriptor.appsHref), keys sequence=\(descriptor.keysSequence), active keys=\(activeKeys.count)")
 
-                // App Profile discovery: GET <realms_href>/<realm_id>.
-                var profilePath = descriptor.realmsHref
+                // App Profile discovery: GET <apps_href>/<app_id>.
+                var profilePath = descriptor.appsHref
                 if profilePath.hasSuffix("/") { profilePath.removeLast() }
                 profilePath += "/\(realmId)"
                 guard let profileURL = URL(string: profilePath) else {
@@ -1919,7 +1919,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                         userInfo: [NSLocalizedDescriptionKey: String(
                             format: NSLocalizedString(
                                 "The App Profile location '%@' is invalid.",
-                                comment: "Actr realm profile URL error"),
+                                comment: "Actr app profile URL error"),
                             profilePath)])
                 }
                 let savedInstalledProfile = try? readRealmTrust(.installedProfile, name: installedProfileName)

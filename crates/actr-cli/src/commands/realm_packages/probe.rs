@@ -67,7 +67,7 @@ impl ServiceProbe {
         let node = Node::from_config_file(&self.probe_config).await?;
         let config = node.runtime_config();
         ensure!(
-            config.realm == profile.realm.name
+            config.realm == profile.app.name
                 && config.issuer_endpoint == profile.issuer.url
                 && profile.provider.signaling.iter().any(|endpoint| {
                     url::Url::parse(&endpoint.url).is_ok_and(|url| url == config.signaling_url)

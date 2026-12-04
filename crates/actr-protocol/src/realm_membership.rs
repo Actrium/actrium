@@ -3,7 +3,7 @@
 //! `x-actr-client-proof` header.
 //!
 //! Membership requests and client proofs are Actr management envelopes
-//! (`realm-profile.md` section 8) signed by a Realm client key: the members
+//! (`app-profile.md` section 8) signed by a Realm client key: the members
 //! plus a detached Ed25519 `signature` over the RFC 8785 JCS form of the
 //! envelope without `signature`.
 
@@ -132,10 +132,13 @@ impl RealmInvite {
         }
         check_realm_name(&invite.realm)?;
         invite_secret_bytes(&invite.secret)?;
-        if let Some(profile) = &invite.profile
-            && profile["realm"]["name"].as_str() != Some(invite.realm.as_str())
-        {
-            return Err(invalid("the embedded App Profile names another Realm"));
+        if let Some(profile) = &invite.profile {
+            if profile["schema"].as_str() != Some(crate::app_profile::APP_PROFILE_SCHEMA) {
+                return Err(invalid("unsupported embedded App Profile schema"));
+            }
+            if profile["app"]["name"].as_str() != Some(invite.realm.as_str()) {
+                return Err(invalid("the embedded App Profile names another App"));
+            }
         }
         Ok(invite)
     }
@@ -719,7 +722,7 @@ mod tests {
         assert_eq!(RealmInvite::decode(&text).unwrap(), invite);
 
         let mut other = invite.clone();
-        other.profile = Some(serde_json::json!({ "realm": { "name": "x@acme.com" } }));
+        other.profile = Some(serde_json::json!({ "app": { "name": "x@acme.com" } }));
         assert!(RealmInvite::decode(&other.encode()).is_err());
         other.realm = "k7m2q9xh@ACME.com".into();
         other.profile = None;

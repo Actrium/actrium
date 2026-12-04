@@ -3,7 +3,7 @@
 //! `check_successor`).
 
 use actr_protocol::app_profile::{
-    AppPackageSelection, AppProfile, IceEndpoint, RealmStatus as ProfileStatus, SignalingEndpoint,
+    AppPackageSelection, AppProfile, AppStatus as ProfileStatus, IceEndpoint, SignalingEndpoint,
     jcs,
 };
 use actr_protocol::realm_membership::{RealmInvite, Role, client_key_id, invite_secret_hash};
@@ -109,7 +109,7 @@ async fn setup() -> (Arc<AppProfiles>, TempDir) {
                 urls: vec!["turn:198.51.100.1:3478".to_string()],
                 credential_audience: Some("actr.turn".to_string()),
             }],
-            realms_base: format!("https://{PROVIDER}/actr/realms/"),
+            apps_base: format!("https://{PROVIDER}/actr/apps/"),
         },
         signer,
         3600,
@@ -163,7 +163,7 @@ async fn signs_verifiable_profiles_for_the_provider_domain() {
     let record = AppProfileRecord::get(&name).await.unwrap().unwrap();
     let first = AppProfile::verify(record.document.as_bytes(), &name, &keys).unwrap();
     assert_eq!(first.sequence, 1);
-    assert_eq!(first.realm.display_name, "k7m2q9xh");
+    assert_eq!(first.app.display_name, "k7m2q9xh");
     assert_eq!(first.selection, Some(selection()));
     assert_eq!(first.provider.id, PROVIDER);
     assert_eq!(
@@ -199,7 +199,7 @@ async fn signs_verifiable_profiles_for_the_provider_domain() {
     let second = AppProfile::verify(record.document.as_bytes(), &name, &keys).unwrap();
     first.check_successor(&second).unwrap();
     assert_eq!(
-        (second.sequence, second.realm.display_name.as_str()),
+        (second.sequence, second.app.display_name.as_str()),
         (2, "Notes")
     );
     assert_eq!(second.selection, Some(selection()));
@@ -219,7 +219,7 @@ async fn signs_verifiable_profiles_for_the_provider_domain() {
     let record = AppProfileRecord::get(&name).await.unwrap().unwrap();
     let retired = AppProfile::verify(record.document.as_bytes(), &name, &keys).unwrap();
     second.check_successor(&retired).unwrap();
-    assert_eq!(retired.realm.status, ProfileStatus::Retired);
+    assert_eq!(retired.app.status, ProfileStatus::Retired);
     assert!(matches!(
         profiles.issue(&name, ProfileChange::default()).await,
         Err(ProfileError::Realm(RealmError::Retired))
@@ -390,9 +390,9 @@ impl Domain {
             "version": 1,
             "authority": "actr://acme.com",
             "services": [{
-                "rel": "realms",
-                "href": "https://acme.com/realms/",
-                "protocol": "actr-realm-profile/1"
+                "rel": "apps",
+                "href": "https://acme.com/apps/",
+                "protocol": "actr-app-profile/1"
             }],
             "realm_signing_keys": member,
         }))
@@ -409,9 +409,9 @@ impl Domain {
         issuer: &Value,
     ) -> Vec<u8> {
         let mut profile = json!({
-            "schema": "actr.realm/v1",
+            "schema": "actr.app/v1",
             "sequence": sequence,
-            "realm": { "name": name, "display_name": "Acme", "status": status },
+            "app": { "name": name, "display_name": "Acme", "status": status },
             "issuer": issuer,
             "provider": { "id": PROVIDER, "signaling": [], "ice": [] },
             "policy": { "membership": "invite-only" },
@@ -726,9 +726,9 @@ async fn refreshes_other_domains_profiles_under_the_key_pin() {
     successor["packages"][&front]["type"] = "acme.com/notes-ui@2.0.0".into();
     successor.as_object_mut().unwrap().remove("signature");
     let switched = serde_json::to_vec(&acme.sign(successor, "rs-1")).unwrap();
-    documents.insert("https://acme.com/realms/one".into(), switched.clone());
+    documents.insert("https://acme.com/apps/one".into(), switched.clone());
     documents.insert(
-        "https://acme.com/realms/two".into(),
+        "https://acme.com/apps/two".into(),
         acme.profile(two, 4, "active", "rs-1", &issuer[two]),
     );
     refresh(&profiles, &documents).await;
@@ -743,7 +743,7 @@ async fn refreshes_other_domains_profiles_under_the_key_pin() {
 
     // A retired Profile retires the Realm.
     documents.insert(
-        "https://acme.com/realms/one".into(),
+        "https://acme.com/apps/one".into(),
         acme.profile(one, 3, "retired", "rs-1", &issuer[one]),
     );
     refresh(&profiles, &documents).await;
@@ -765,7 +765,7 @@ async fn refreshes_other_domains_profiles_under_the_key_pin() {
         serde_json::from_slice(&acme.profile(two, 1, "active", "rs-2", &issuer[two])).unwrap();
     replacement.as_object_mut().unwrap().remove("signature");
     replacement["packages"][&primary]["type"] = "acme.com/notes-next@1.0.0".into();
-    let profile_url = "https://acme.com/realms/two";
+    let profile_url = "https://acme.com/apps/two";
     let service_only = serde_json::to_vec(&acme.sign(replacement.clone(), "rs-2")).unwrap();
     let current_keys: RealmSigningKeys = serde_json::from_value(rotated_member).unwrap();
     AppProfile::verify(&service_only, two, &current_keys).unwrap();
@@ -790,7 +790,7 @@ async fn refreshes_other_domains_profiles_under_the_key_pin() {
         keys: vec![("rs-2", SigningKey::from_bytes(&[9; 32]))],
     };
     documents.insert(
-        "https://acme.com/realms/two".into(),
+        "https://acme.com/apps/two".into(),
         stranger.profile(two, 9, "active", "rs-2", &issuer[two]),
     );
     documents.insert(
@@ -827,7 +827,7 @@ async fn refreshes_other_domains_profiles_under_the_key_pin() {
     let mut other_issuer = issuer[two].clone();
     other_issuer["keys"][0]["public_key"] = BASE64.encode([7u8; 32]).into();
     documents.insert(
-        "https://acme.com/realms/two".into(),
+        "https://acme.com/apps/two".into(),
         acme.profile(two, 2, "active", "rs-2", &other_issuer),
     );
     refresh(&profiles, &documents).await;
@@ -866,7 +866,7 @@ async fn stale_external_refresh_leaves_a_concurrently_replaced_profile_enabled()
     let replacement_text = std::str::from_utf8(&replacement).unwrap();
     let accepted = AppProfile::verify(&replacement, realm, &keys).unwrap();
     let fetched = acme.profile(realm, 3, "active", "rs-2", &issuer);
-    let profile_url = "https://acme.com/realms/refresh-race";
+    let profile_url = "https://acme.com/apps/refresh-race";
     profiles
         .refresh(|url| {
             let descriptor = &descriptor;
@@ -1230,7 +1230,7 @@ mod management {
 
         // The first Profile activates the Realm and returns the owner invite once.
         let mut profile = draft.clone();
-        profile["realm"]["display_name"] = "Team notes".into();
+        profile["app"]["display_name"] = "Team notes".into();
         let activated = send(publish(name, "n-4", profile.clone(), &acme))
             .await
             .unwrap();
@@ -1275,7 +1275,7 @@ mod management {
         assert_eq!(rotated["sequence"], 3);
         assert_eq!(rotated["packages"]["ui"]["type"], "acme.com/notes-ui@2.0.0");
         assert_eq!(rotated["front_package"], "ui");
-        assert_eq!(rotated["realm"]["display_name"], "Team notes");
+        assert_eq!(rotated["app"]["display_name"], "Team notes");
         assert_eq!(rotated["issuer"]["keys"].as_array().unwrap().len(), 2);
         let now = chrono::Utc::now().timestamp();
         let later = now + issuer::app_profile::PREPUBLISH_SECS + 1;
@@ -1332,7 +1332,7 @@ mod management {
         // A retired Profile retires the Realm; the name is never reused.
         let mut retired = profile.clone();
         retired["sequence"] = 4.into();
-        retired["realm"]["status"] = "retired".into();
+        retired["app"]["status"] = "retired".into();
         retired["issuer"] = drafted["profile"]["issuer"].clone();
         let done = send(publish(name, "n-10", retired, &acme)).await.unwrap();
         assert_eq!(done["status"], "retired");

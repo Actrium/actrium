@@ -144,7 +144,7 @@
                 "discovery",
                 "ice-config",
                 "contracts",
-                "realms",
+                "apps",
                 "realm-management"
               ]
             },

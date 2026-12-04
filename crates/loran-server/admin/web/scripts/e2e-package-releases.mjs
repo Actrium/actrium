@@ -167,7 +167,7 @@ async function createLocalApp(rebuild) {
   await button("Keep access paused").click();
   const appProfile = await profileOf(name);
   assert.deepEqual(selectionOf(appProfile), expected);
-  const publicProfile = signed(await http("/actr/realms/localhost/" + name.split("@")[0]));
+  const publicProfile = signed(await http("/actr/apps/localhost/" + name.split("@")[0]));
   assert.deepEqual(publicProfile, appProfile);
   await page.goto(url("/admin/apps/" + encodeURIComponent(name)));
   await page.getByText(/^\s*front\s+\(Front\)/).click();
@@ -326,7 +326,7 @@ try {
   await button("Save signed profile").click();
   await page.getByRole("heading", { name: draftName, exact: true, level: 1 }).waitFor();
   const renamed = await profileOf(app);
-  assert.equal(renamed.realm.display_name, draftName);
+  assert.equal(renamed.app.display_name, draftName);
   assert.equal(renamed.sequence, afterCutover.sequence + 1);
   assert(await button("Save signed profile").isDisabled());
   pass("Publishing packages preserves the name draft, and saving it updates the signed Profile");
@@ -356,7 +356,7 @@ try {
   const restoredLocal = await profileOf(app);
   assert.equal(restoredLocal.sequence, latest.sequence + 1);
   assert.deepEqual(selectionOf(restoredLocal), local);
-  assert.equal(restoredLocal.realm.display_name, updatedName);
+  assert.equal(restoredLocal.app.display_name, updatedName);
   await modal.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("heading", { name: updatedName, exact: true, level: 1 }).waitFor();
   assert.equal(await name.inputValue(), updatedName);

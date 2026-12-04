@@ -90,7 +90,7 @@ try {
     version: 1,
     authority: "actr://" + domain,
     realm_signing_keys: keys,
-    services: [{ rel: "realms", href: "https://" + domain + "/realms", protocol: "actr-realm-profile/1" }],
+    services: [{ rel: "apps", href: "https://" + domain + "/apps", protocol: "actr-app-profile/1" }],
   };
   const published = JSON.parse(await readFile(docs, "utf8"));
   const descriptorUrl = "https://" + domain + "/.well-known/actr";
@@ -133,14 +133,14 @@ try {
   );
   await step("Holder-signed profile activates the external app, recovers its Owner and retires it", async () => {
     const activation = cli("app", "sign-profile", "--key", key, "--selection", packages, draft);
-    const publishUrl = "https://" + domain + "/realms/" + realm.split("@")[0];
+    const publishUrl = "https://" + domain + "/apps/" + realm.split("@")[0];
     published[publishUrl] = activation.profile;
     await publish();
     const success = await request(route + "/signed-management", activation, 200);
     assert.equal(success.status, "active");
     assert(success.owner_invite.startsWith("ri_"));
     const view = await request(route + "/profile", null, 200);
-    assert.equal(view.profile.realm.name, realm);
+    assert.equal(view.profile.app.name, realm);
     await writeFile(profile, JSON.stringify(view.profile));
     const recover = cli("app", "reissue-request", "--key", key, "--app", realm, "--provider", "localhost");
     const recovery = await request(route + "/signed-management", recover, 200);

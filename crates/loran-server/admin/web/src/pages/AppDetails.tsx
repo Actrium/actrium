@@ -141,7 +141,7 @@ function DetailsPage({ id }: { id: string }) {
   const canManageLifecycle = Boolean(data && (ownDomain || data.profile === null));
   return (
     <ServicePageLayout
-      title={data?.profile?.realm.display_name || data?.app.display_name || id}
+      title={data?.profile?.app.display_name || data?.app.display_name || id}
       description={
         <span>
           App ID <code>{id}</code>
@@ -469,7 +469,7 @@ function DetailsPage({ id }: { id: string }) {
                 <p className="text-sm">Sequence · {data.profile.sequence}</p>
                 <details className="space-y-1 text-sm">
                   <summary className="cursor-pointer font-medium">Network details</summary>
-                  <p>Realm name · <code>{data.profile.realm.name}</code></p>
+                  <p>App ID · <code>{data.profile.app.name}</code></p>
                   <p>AFP · {data.profile.provider.id}</p>
                   <p>Issuer · {data.profile.issuer?.url || "—"}</p>
                   {data.profile.issuer?.keys?.length ? (

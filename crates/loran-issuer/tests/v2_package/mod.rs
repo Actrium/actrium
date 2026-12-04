@@ -709,10 +709,10 @@ async fn reissue_accepts_a_migrated_single_package_profile() {
 
     // Model the accepted document retained by the v10 migration for this Actr.
     let mut legacy: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../actr/protocols/examples/realm-profile.json"
+        "../../../../actr/protocols/examples/app-profile.json"
     ))
     .unwrap();
-    legacy["realm"]["name"] = realm.into();
+    legacy["app"]["name"] = realm.into();
     let fields = legacy.as_object_mut().unwrap();
     fields.remove("primary_package");
     fields.remove("front_package");

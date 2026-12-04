@@ -125,7 +125,7 @@ struct PublisherStorageIdentityTests {
         let publisher = acceptance.profile
         #expect(publisher.packageSigningKeys.count == 2)
         let profile = try ActriumCore.acceptAppProfile(
-            body: fixture.realm_profile, realmName: fixture.realm_name, signingKeysJson: fixture.realm_keys
+            body: fixture.app_profile, realmName: fixture.realm_name, signingKeysJson: fixture.realm_keys
         )
         let keys = publisher.fixedArchiveVerificationKeys
         #expect(keys.first != fixture.signer)
@@ -157,7 +157,7 @@ struct PublisherStorageIdentityTests {
 private struct PackageFixture: Decodable {
     let archive: Data
     let realm_name: String
-    let realm_profile: String
+    let app_profile: String
     let realm_keys: String
     let publisher: String
     let signer: Data

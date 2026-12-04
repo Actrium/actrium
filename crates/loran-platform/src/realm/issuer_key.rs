@@ -1,5 +1,5 @@
 //! Realm issuer keys this Actr Facility Provider holds in the Signer
-//! (`actr/protocols/realm-profile.md` section 6.1).
+//! (`actr/protocols/app-profile.md` section 6.1).
 //!
 //! A Realm has one `current` key that signs Actr credentials. Rotation adds
 //! a `next` key, listed as `active` in the App Profile while the current
@@ -145,7 +145,7 @@ impl RealmIssuerKey {
         let next: Option<(i64, String)> = sqlx::query_as(
             "SELECT key_id, public_key FROM realm_issuer_key WHERE realm = ? AND state = 'next'",
         )
-        .bind(&profile.realm.name)
+        .bind(&profile.app.name)
         .fetch_optional(&mut *tx)
         .await?;
         if let Some((key_id, public_key)) = next
@@ -157,7 +157,7 @@ impl RealmIssuerKey {
                 "UPDATE realm_issuer_key SET published_at = NULL
                  WHERE realm = ? AND state = 'next'",
             )
-            .bind(&profile.realm.name)
+            .bind(&profile.app.name)
             .execute(&mut *tx)
             .await?;
         }
@@ -173,7 +173,7 @@ impl RealmIssuerKey {
                  WHERE realm = ? AND key_id = ? AND public_key = ? AND published_at IS NULL",
             )
             .bind(now)
-            .bind(&profile.realm.name)
+            .bind(&profile.app.name)
             .bind(key_id as i64)
             .bind(&key.public_key)
             .execute(&mut *tx)
@@ -210,8 +210,8 @@ impl RealmIssuerKey {
         .await?;
         let profile: AppProfile = serde_json::from_str(&document.ok_or_else(conflict)?)
             .map_err(|error| RealmError::ParseError(error.to_string()))?;
-        if profile.realm.name != realm
-            || profile.realm.status != actr_protocol::app_profile::RealmStatus::Active
+        if profile.app.name != realm
+            || profile.app.status != actr_protocol::app_profile::AppStatus::Active
             || !profile.issuer_key(self.key_id).is_some_and(|key| {
                 key.status == KeyStatus::Active && key.public_key == self.public_key
             })

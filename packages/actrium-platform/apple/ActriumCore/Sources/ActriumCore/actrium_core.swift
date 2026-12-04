@@ -2830,9 +2830,9 @@ public func FfiConverterTypeAsrSegmentInfo_lower(_ value: AsrSegmentInfo) -> Rus
  */
 public struct AuthorityDiscoveryInfo {
     /**
-     * Realms service href; App Profile GETs append `/<realm_id>`.
+     * Apps service href; App Profile GETs append `/<app_id>`.
      */
-    public var realmsHref: String
+    public var appsHref: String
     /**
      * Sequence of the accepted `realm_signing_keys` member.
      */
@@ -2847,15 +2847,15 @@ public struct AuthorityDiscoveryInfo {
     // declare one manually.
     public init(
         /**
-         * Realms service href; App Profile GETs append `/<realm_id>`.
-         */realmsHref: String,
+         * Apps service href; App Profile GETs append `/<app_id>`.
+         */appsHref: String,
         /**
          * Sequence of the accepted `realm_signing_keys` member.
          */keysSequence: UInt64, signingKeys: [RealmSigningKeyInfo],
         /**
          * The accepted member serialized; pass back to `accept_app_profile`.
          */signingKeysJson: String) {
-        self.realmsHref = realmsHref
+        self.appsHref = appsHref
         self.keysSequence = keysSequence
         self.signingKeys = signingKeys
         self.signingKeysJson = signingKeysJson
@@ -2869,7 +2869,7 @@ extension AuthorityDiscoveryInfo: Sendable {}
 
 extension AuthorityDiscoveryInfo: Equatable, Hashable {
     public static func ==(lhs: AuthorityDiscoveryInfo, rhs: AuthorityDiscoveryInfo) -> Bool {
-        if lhs.realmsHref != rhs.realmsHref {
+        if lhs.appsHref != rhs.appsHref {
             return false
         }
         if lhs.keysSequence != rhs.keysSequence {
@@ -2885,7 +2885,7 @@ extension AuthorityDiscoveryInfo: Equatable, Hashable {
     }
 
     public func hash(into hasher: inout Hasher) {
-        hasher.combine(realmsHref)
+        hasher.combine(appsHref)
         hasher.combine(keysSequence)
         hasher.combine(signingKeys)
         hasher.combine(signingKeysJson)
@@ -2901,7 +2901,7 @@ public struct FfiConverterTypeAuthorityDiscoveryInfo: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AuthorityDiscoveryInfo {
         return
             try AuthorityDiscoveryInfo(
-                realmsHref: FfiConverterString.read(from: &buf),
+                appsHref: FfiConverterString.read(from: &buf),
                 keysSequence: FfiConverterUInt64.read(from: &buf),
                 signingKeys: FfiConverterSequenceTypeRealmSigningKeyInfo.read(from: &buf),
                 signingKeysJson: FfiConverterString.read(from: &buf)
@@ -2909,7 +2909,7 @@ public struct FfiConverterTypeAuthorityDiscoveryInfo: FfiConverterRustBuffer {
     }
 
     public static func write(_ value: AuthorityDiscoveryInfo, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.realmsHref, into: &buf)
+        FfiConverterString.write(value.appsHref, into: &buf)
         FfiConverterUInt64.write(value.keysSequence, into: &buf)
         FfiConverterSequenceTypeRealmSigningKeyInfo.write(value.signingKeys, into: &buf)
         FfiConverterString.write(value.signingKeysJson, into: &buf)

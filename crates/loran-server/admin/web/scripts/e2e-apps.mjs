@@ -252,7 +252,7 @@ try {
     await page.getByRole("heading", { name: appName, exact: true }).waitFor();
     assert.equal(decodeURIComponent(new URL(page.url()).pathname), "/admin/apps/" + realm);
     const { profile } = await http(endpoint(realm, "/profile"), null, true);
-    assert.equal(profile.realm.name, realm);
+    assert.equal(profile.app.name, realm);
     assert.equal(profile.primary_package, "core");
     assert.equal(profile.front_package, "ui");
     assert.deepEqual(Object.keys(profile.packages).sort(), ["core", "extra", "ui"]);
@@ -324,7 +324,7 @@ try {
     await button("Save signed profile").click();
     await page.getByRole("heading", { name: nextName, exact: true }).waitFor();
     const profile = (await http(endpoint(realm, "/profile"), null, true)).profile;
-    assert.equal(profile.realm.name, realm);
+    assert.equal(profile.app.name, realm);
     assert(profile.sequence > current.sequence);
     assert.deepEqual(profile.packages, current.packages);
   });
@@ -555,7 +555,7 @@ try {
     await uiAction(button("Retire app"), "Retire app");
     const current = await http(endpoint(realm), null, true);
     assert.equal(current.app.status, "retired");
-    assert.equal((await http(endpoint(realm, "/profile"), null, true)).profile.realm.status, "retired");
+    assert.equal((await http(endpoint(realm, "/profile"), null, true)).profile.app.status, "retired");
   });
   await step("Dashboard, architecture, WSS Relay, actual network listeners and UDP STUN", async () => {
     await page.goto(url("/admin"));

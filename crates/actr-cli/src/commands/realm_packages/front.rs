@@ -136,10 +136,7 @@ where
         profile.provider.id == provider,
         "App Profile names a different Provider"
     );
-    ensure!(
-        profile.realm.status == RealmStatus::Active,
-        "Realm is retired"
-    );
+    ensure!(profile.app.status == AppStatus::Active, "Realm is retired");
     let current = profile
         .selection
         .as_ref()

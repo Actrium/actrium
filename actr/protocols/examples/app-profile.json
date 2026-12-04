@@ -1,7 +1,7 @@
 {
-  "schema": "actr.realm/v1",
+  "schema": "actr.app/v1",
   "sequence": 1,
-  "realm": {
+  "app": {
     "name": "echo@realm.example",
     "display_name": "Echo",
     "status": "active"
@@ -62,6 +62,6 @@
   "signature": {
     "key_id": "rs-demo-minimal-1",
     "algorithm": "Ed25519",
-    "value": "FoqYHyzErsRTxTkWwQjQkvoWxtDVNUrC0rNqA5FmrOdltriAoK44nrNxKh8ZteNIImrwB+yB3japM3RLTGmkBA=="
+    "value": "p+jQNxAOo4OfQFgPRCG00+E5Kl7ox+GUWS/RLMP9WpI1MHW3uK106uXjmrXfiSSyzfNB/YD2+UrytO+dvTb2Bg=="
   }
 }

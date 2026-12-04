@@ -17,11 +17,11 @@ Run the fixture-backed parser and conversion assertions with:
 cargo test -p actr-protocol --lib uri::tests::actr_serial_contract_is_consistent --locked
 ```
 
-## Realm Profile
+## App Profile
 
-[`realm-profile.schema.json`](realm-profile.schema.json) describes the public
-`actr.realm/v1` document from
-[`realm-profile.md`](../../actr/protocols/realm-profile.md), sections 4-6.
+[`app-profile.schema.json`](app-profile.schema.json) describes the public
+`actr.app/v1` document from
+[`app-profile.md`](../../actr/protocols/app-profile.md), sections 4-6.
 Use a JSON Schema Draft 2020-12 validator with format assertions enabled.
 Active Profiles require `primary_package`, `front_package` and a map of 2–32 packages. Retired Profiles may omit all three. The verifier resolves the two distinct keys, checks their Actr types, and enforces the 64 KiB document limit and unique JSON members.
 Each package may carry `dependencies`, a map from its manifest's dependency aliases
@@ -49,7 +49,7 @@ fragments. Their scheme-specific schema deliberately does not use generic
 The protocol verifier checks these endpoint constraints even when callers
 do not run the JSON Schema validator.
 
-[`test-vectors/realm-profile.json`](test-vectors/realm-profile.json) is a shared
+[`test-vectors/app-profile.json`](test-vectors/app-profile.json) is a shared
 fixture for implementations in any language:
 
 - `key_sets` contains separately acquired, self-signed Realm signing-key lists.

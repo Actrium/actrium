@@ -203,7 +203,7 @@ enum RealmJoinService {
 
         // 3. App Profile: verify it with the keys accepted in step 2 and
         //    learn the membership endpoints (issuer, provider id).
-        var profilePath = descriptor.realmsHref
+        var profilePath = descriptor.appsHref
         if profilePath.hasSuffix("/") { profilePath.removeLast() }
         profilePath += "/\(realmId)"
         guard let profileURL = URL(string: profilePath) else {

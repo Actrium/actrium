@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use actr_protocol::app_profile::{
-    AppPackageSelection, AppProfile, MAX_APP_PROFILE_BYTES, MembershipMode, RealmPolicy,
-    sign_document,
+    APP_PROFILE_SCHEMA, AppPackageSelection, AppProfile, MAX_APP_PROFILE_BYTES, MembershipMode,
+    RealmPolicy, sign_document,
 };
 use actr_protocol::realm_management::ManagementOp;
 use anyhow::{Context, Result, bail};
@@ -249,8 +249,8 @@ fn read_profile(path: &Path) -> Result<Value> {
     {
         value = profile.take();
     }
-    if value.get("schema").and_then(Value::as_str) != Some("actr.realm/v1") {
-        bail!("not an actr.realm/v1 App Profile");
+    if value.get("schema").and_then(Value::as_str) != Some(APP_PROFILE_SCHEMA) {
+        bail!("not an {APP_PROFILE_SCHEMA} App Profile");
     }
     Ok(value)
 }
@@ -274,7 +274,7 @@ fn sign_profile(
             .into();
     }
     if let Some(name) = display_name {
-        profile["realm"]["display_name"] = name.into();
+        profile["app"]["display_name"] = name.into();
     }
     if profile["sequence"] == 1 && profile.get("signature").is_none() {
         let expected = selection
@@ -300,7 +300,7 @@ fn sign_profile(
         .into();
 
     let (key_id, key) = RealmKeyFile::load(key_path)?;
-    let realm = profile["realm"]["name"]
+    let realm = profile["app"]["name"]
         .as_str()
         .context("App Profile has no realm.name")?
         .to_string();
@@ -354,7 +354,7 @@ fn sign_front_profile(
     let signed = sign_profile(key_path, profile, None, Some(selection))?;
     let mut request = new_request(
         ManagementOp::PublishFrontProfile,
-        &previous.realm.name,
+        &previous.app.name,
         &previous.provider.id,
     );
     request.profile = Some(signed["profile"].clone());
@@ -369,7 +369,7 @@ fn retire_request(key_path: &Path, mut profile: Value) -> Result<Value> {
     if profile.get("signature").is_none() {
         bail!("retire-request needs the current signed App Profile");
     }
-    profile["realm"]["status"] = "retired".into();
+    profile["app"]["status"] = "retired".into();
     if let Value::Object(members) = &mut profile {
         for field in ["primary_package", "front_package", "packages", "package"] {
             members.remove(field);
@@ -390,9 +390,9 @@ mod tests {
 
     fn draft() -> Value {
         json!({
-            "schema": "actr.realm/v1",
+            "schema": "actr.app/v1",
             "sequence": 1,
-            "realm": { "name": "k7m2q9xh@acme.com", "display_name": "k7m2q9xh", "status": "active" },
+            "app": { "name": "k7m2q9xh@acme.com", "display_name": "k7m2q9xh", "status": "active" },
             "primary_package": "service",
             "front_package": "ui",
             "packages": {
@@ -440,7 +440,7 @@ mod tests {
         let first =
             AppProfile::verify(signed.to_string().as_bytes(), "k7m2q9xh@acme.com", &keys).unwrap();
         assert_eq!(
-            (first.sequence, first.realm.display_name.as_str()),
+            (first.sequence, first.app.display_name.as_str()),
             (1, "Notes")
         );
 
