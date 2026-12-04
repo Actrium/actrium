@@ -700,7 +700,7 @@ mod tests {
         let mut profile = json!({
             "schema": "actr.realm/v1",
             "sequence": sequence,
-            "realm": { "name": NAME, "display_name": "Notes", "status": status },
+            "realm": { "name": NAME, "display_name": "Notes", "status": status, "application_template_id": "notes" },
             "issuer": { "url": "https://provider.example/issuer", "keys": [{
                 "id": "7", "algorithm": "Ed25519", "status": "active",
                 "public_key": BASE64.encode([2u8; 32]),

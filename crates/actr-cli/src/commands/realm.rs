@@ -21,7 +21,7 @@
 use actr_protocol::realm_management::{ManagementOp, ManagementRequest};
 use actr_protocol::realm_profile::{
     MAX_REALM_PROFILE_BYTES, MembershipMode, RealmPackageSelection, RealmPolicy, RealmProfile,
-    sign_document,
+    check_application_template_id, sign_document,
 };
 use actr_protocol::{KeyStatus, RealmSigningKey, RealmSigningKeys, SIGNATURE_ALGORITHM};
 use anyhow::{Context, Result, bail};
@@ -148,7 +148,7 @@ pub struct SignProfileArgs {
     /// New display name
     #[arg(long, value_name = "NAME")]
     pub display_name: Option<String>,
-    /// Expected selection for first activation, or a complete replacement for an update
+    /// Package selection JSON. First activation also requires application_template_id in the file.
     #[arg(long, value_name = "FILE")]
     pub selection: Option<PathBuf>,
     /// Operation ID (32 lowercase hex digits) for a conditional Front-only publish.
@@ -246,7 +246,11 @@ impl Command for RealmArgs {
                 request.sign(&key_id, &key)
             }
             RealmCommand::SignProfile(args) => {
-                let selection = args.selection.as_deref().map(read_selection).transpose()?;
+                let selection = args
+                    .selection
+                    .as_deref()
+                    .map(read_selection_file)
+                    .transpose()?;
                 let profile = read_profile(&args.profile)?;
                 if let Some(operation_id) = &args.front_operation {
                     sign_front_profile(
@@ -431,21 +435,31 @@ async fn realm_management_endpoint(provider: &str) -> Result<String> {
     Ok(descriptor.require_service("realm-management")?.href.clone())
 }
 
-/// The Realm Profile in `path`, or the `profile` member of a `create_realm`
-/// reply.
+#[derive(Deserialize)]
+struct SelectionFile {
+    /// Template ID supplied by the Realm domain holder at first activation.
+    application_template_id: Option<String>,
+    #[serde(flatten)]
+    selection: RealmPackageSelection,
+}
+
 pub(super) fn read_selection(path: &Path) -> Result<RealmPackageSelection> {
+    Ok(read_selection_file(path)?.selection)
+}
+
+fn read_selection_file(path: &Path) -> Result<SelectionFile> {
     let bytes =
         std::fs::read(path).with_context(|| format!("read selection {}", path.display()))?;
     anyhow::ensure!(
         bytes.len() <= MAX_REALM_PROFILE_BYTES,
         "package selection exceeds 64 KiB"
     );
-    let selection: RealmPackageSelection =
-        serde_json::from_value(actr_protocol::signed_json::parse(&bytes)?)?;
-    selection.check().map_err(anyhow::Error::msg)?;
-    Ok(selection)
+    let input: SelectionFile = serde_json::from_value(actr_protocol::signed_json::parse(&bytes)?)?;
+    input.selection.check().map_err(anyhow::Error::msg)?;
+    Ok(input)
 }
 
+/// The Realm Profile in `path`, or the `profile` member of a `create_realm` reply.
 fn read_profile(path: &Path) -> Result<Value> {
     let text = if path == Path::new("-") {
         std::io::read_to_string(std::io::stdin())?
@@ -473,7 +487,7 @@ fn sign_profile(
     key_path: &Path,
     mut profile: Value,
     display_name: Option<&str>,
-    selection: Option<RealmPackageSelection>,
+    selection: Option<SelectionFile>,
 ) -> Result<Value> {
     if profile.get("signature").is_some() {
         let sequence = profile["sequence"]
@@ -491,13 +505,19 @@ fn sign_profile(
         let expected = selection
             .as_ref()
             .context("first activation requires --selection to check the draft")?;
+        let id = expected
+            .application_template_id
+            .as_deref()
+            .context("first activation requires application_template_id in the --selection JSON")?;
+        check_application_template_id(id).map_err(anyhow::Error::msg)?;
         let drafted: RealmPackageSelection = serde_json::from_value(profile.clone())?;
         anyhow::ensure!(
-            expected == &drafted,
+            expected.selection == drafted,
             "first draft differs from the requested package selection"
         );
+        profile["realm"]["application_template_id"] = id.into();
     }
-    if let Some(selection) = selection {
+    if let Some(SelectionFile { selection, .. }) = selection {
         selection.check().map_err(anyhow::Error::msg)?;
         if let Some(fields) = profile.as_object_mut() {
             fields.remove("package");
@@ -537,7 +557,7 @@ fn sign_profile(
 fn sign_front_profile(
     key_path: &Path,
     profile: Value,
-    selection: RealmPackageSelection,
+    selection: SelectionFile,
     operation_id: &str,
 ) -> Result<Value> {
     use actr_protocol::realm_profile::FrontUpdate;
@@ -551,10 +571,10 @@ fn sign_front_profile(
         .as_ref()
         .context("Profile has no selection")?;
     previous_selection
-        .check_unchanged_service(&selection)
+        .check_unchanged_service(&selection.selection)
         .map_err(anyhow::Error::msg)?;
     previous_selection
-        .check_successor(&selection)
+        .check_successor(&selection.selection)
         .map_err(anyhow::Error::msg)?;
     let update = FrontUpdate {
         operation_id: operation_id.to_owned(),
@@ -635,8 +655,36 @@ mod tests {
         let reply_path = dir.path().join("reply.json");
         std::fs::write(&reply_path, reply.to_string()).unwrap();
         let profile = read_profile(&reply_path).unwrap();
-        let expected = serde_json::from_value(profile.clone()).unwrap();
-        let request = sign_profile(&key_path, profile, Some("Notes"), Some(expected)).unwrap();
+        let expected: RealmPackageSelection = serde_json::from_value(profile.clone()).unwrap();
+        let selection_path = dir.path().join("selection.json");
+        let mut selection_json = serde_json::to_value(&expected).unwrap();
+        for (id, error) in [
+            (None, "application_template_id in the --selection JSON"),
+            (
+                Some(Value::Null),
+                "application_template_id in the --selection JSON",
+            ),
+            (Some(json!("invalid/id")), "Template ID must start"),
+        ] {
+            if let Some(id) = id {
+                selection_json["application_template_id"] = id;
+            }
+            std::fs::write(&selection_path, selection_json.to_string()).unwrap();
+            let selection = read_selection_file(&selection_path).unwrap();
+            let rejected =
+                sign_profile(&key_path, profile.clone(), None, Some(selection)).unwrap_err();
+            assert!(rejected.to_string().contains(error), "{rejected:#}");
+        }
+        selection_json["application_template_id"] = json!("notes");
+        std::fs::write(&selection_path, selection_json.to_string()).unwrap();
+        assert_eq!(read_selection(&selection_path).unwrap(), expected);
+        let request = sign_profile(
+            &key_path,
+            profile,
+            Some("Notes"),
+            Some(read_selection_file(&selection_path).unwrap()),
+        )
+        .unwrap();
 
         let parsed = ManagementRequest::parse(request.to_string().as_bytes()).unwrap();
         parsed.verify(&keys.keys).unwrap();
@@ -649,9 +697,26 @@ mod tests {
             (first.sequence, first.realm.display_name.as_str()),
             (1, "Notes")
         );
+        assert_eq!(first.realm.application_template_id, "notes");
+
+        selection_json["application_template_id"] = json!("other-template");
+        std::fs::write(&selection_path, selection_json.to_string()).unwrap();
+        let updated = sign_profile(
+            &key_path,
+            signed,
+            None,
+            Some(read_selection_file(&selection_path).unwrap()),
+        )
+        .unwrap()["profile"]
+            .clone();
+        let second =
+            RealmProfile::verify(updated.to_string().as_bytes(), "k7m2q9xh@acme.com", &keys)
+                .unwrap();
+        first.check_successor(&second).unwrap();
+        assert_eq!(second.realm.application_template_id, "notes");
 
         // Retiring the signed Profile moves to the next sequence.
-        let request = retire(&key_path, signed).unwrap();
+        let request = retire(&key_path, updated).unwrap();
         let parsed = ManagementRequest::parse(request.to_string().as_bytes()).unwrap();
         let last = RealmProfile::verify(
             parsed.profile.unwrap().to_string().as_bytes(),
@@ -659,8 +724,12 @@ mod tests {
             &keys,
         )
         .unwrap();
-        first.check_successor(&last).unwrap();
-        assert_eq!(last.sequence, 2);
+        second.check_successor(&last).unwrap();
+        assert_eq!(last.sequence, 3);
+        assert_eq!(
+            last.realm.application_template_id,
+            first.realm.application_template_id
+        );
         assert!(last.selection.is_none());
 
         // The key file is not overwritten by accident.

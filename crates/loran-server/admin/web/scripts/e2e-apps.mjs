@@ -219,18 +219,12 @@ try {
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
     provider = capabilities.provider_id;
-    realm = "admin-e2e-" + randomUUID().slice(0, 8) + "@" + provider;
-    appName = "Local acceptance " + realm.split("@")[0];
+    appName = "Local acceptance " + randomUUID().slice(0, 8);
   });
   await step("Create suspended App with a signed three-package profile, then resume", async () => {
     await button("Create app").click();
-    await page.getByPlaceholder("realm-id@example.com").fill(realm);
-    await page
-      .locator("form")
-      .filter({ has: page.getByPlaceholder("realm-id@example.com") })
-      .locator("input[type=text]")
-      .nth(1)
-      .fill(appName);
+    await page.getByLabel("Display name", { exact: true }).fill(appName);
+    await page.getByLabel("Template name", { exact: true }).fill(appName);
     await page.getByLabel("Edit complete package selection").check();
     await page.getByLabel(/Package selection JSON/).fill(JSON.stringify(selection));
     const creation = page.waitForResponse(
@@ -244,6 +238,8 @@ try {
         "Create app: " + (body.error_message || body.error || body.message || creationResponse.status()),
       );
     }
+    realm = (await creationResponse.json()).realm.realm;
+    assert(realm.endsWith("@" + provider));
     const first = page.locator("code").filter({ hasText: /^ri_/ }).first();
     await first.waitFor();
     ownerInvite = await first.innerText();
@@ -256,6 +252,7 @@ try {
     assert.equal(decodeURIComponent(new URL(page.url()).pathname), "/admin/apps/" + realm);
     const { profile } = await http(endpoint(realm, "/profile"), null, true);
     assert.equal(profile.realm.name, realm);
+    assert.equal(profile.realm.application_template_id, creationResponse.request().postDataJSON().template_id);
     assert.equal(profile.primary_package, "core");
     assert.equal(profile.front_package, "ui");
     assert.deepEqual(Object.keys(profile.packages).sort(), ["core", "extra", "ui"]);
@@ -343,7 +340,7 @@ try {
     assert.equal(joined.role, "viewer");
     await membership(owner, "remove_member", { member_id: joined.member_id });
   });
-  const otherName = "Open admission " + realm.replace("admin-e2e-", "isolated-").split("@")[0];
+  const otherName = "Open admission " + realm.split("@")[0];
   const otherOwner = device();
   let other;
   let openProfile;
@@ -352,6 +349,7 @@ try {
     await button("Create app").click();
     assert.equal(await page.getByLabel("App ID", { exact: true }).count(), 0);
     await page.getByLabel("Display name", { exact: true }).fill(otherName);
+    await page.getByLabel("Template name", { exact: true }).fill(otherName);
     await page.getByRole("combobox", { name: "Membership", exact: true }).selectOption("open");
     await page.getByLabel("Invite-free joins per minute", { exact: true }).fill("1");
     await page.getByLabel("Member limit", { exact: true }).fill("4");
