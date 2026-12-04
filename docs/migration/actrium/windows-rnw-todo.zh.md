@@ -14,7 +14,7 @@ Windows 继续用 WinForms 承载浏览器窗口，普通网页走 WebView2。�
 
 历史和书签沿用 Windows 当前的 `actro://history`、`actro://bookmarks`、数据存储和 WebView2 页面。在拆分 Tab 内容承载时，参考 macOS 的系统页路由与 Tab 行为，检查现有入口、链接打开及关闭重开。ACTR 发现页暂缓；直接输入 `actr://` 所需的 Realm 发现、Profile 和邀请码仍属于加载链路。 [Windows 系统页入口](../../../windows/src/NavigationPolicy.cs#L5) · [Windows 页面实现](../../../windows/src/MainForm.cs#L1608) · [macOS 系统页路由](../../../macos/Actrium/Models/Tab.swift#L60)
 
-## 当前现状
+## 迁移前基线
 
 - **WinForms** 在 .NET 8 上运行，启用了 PerMonitorV2。`BrowserTab` 固定持有 WebView2，`MainForm` 的激活、关闭和导航直接操作它。会话快照目前记录网页标题、地址和 Tab ID。Windows 需要补 ACTR 入口、RN Tab 承载和可恢复的启动描述。 [项目配置](../../../windows/Actrium.Windows.csproj) · [BrowserTab](../../../windows/src/BrowserTab.cs) · [MainForm](../../../windows/src/MainForm.cs#L1180) · [会话存储](../../../windows/src/BrowserSessionStore.cs)
 - **Windows 已有部分所需的 FFI 二进制。** 对工作区的 `windows/native/actrium_core.dll` 用 `dumpbin /exports` 核对，找到了 `parse_actr_uri`、`decode_actr_invite`、`accept_realm_authority`、`accept_realm_profile_update`、`accept_realm_package_publisher`、三种包验证入口和 `stable_content_fingerprint` 对应的 UniFFI 导出。当前 Windows 的 `ActriumCore.cs` 主要绑定浏览器 C ABI。上面的导出已确认存在，.NET 8 能否按正确的签名调用并读回结果在批次 0 验证。 [ActriumCore UniFFI 定义](../../../crates/actrium-core/src/actrium_core.udl) · [Windows P/Invoke](../../../windows/src/ActriumCore.cs)
@@ -57,21 +57,21 @@ macOS 主进程还持有 Service 绑定与 Renderer 的对应关系。Service �
 
 已实测 .NET 8 调用从同一提交编译的 `actrium_core.dll` 和 `actr.dll`。Core 探针通过 URI、邀请码、Authority、Profile、Publisher 轮换及 Front 验包；libactr 探针通过第二层 Front 校验、签名回调、回环成员查询和异步节点错误返回。生成两套绑定分别需要回移 UniFFI C# 的数组和异步回调修复。公开 Echo 的 Profile 发现地址返回 HTTP 404，验包已改用仓库构建的 Echo Guest 和本地签名测试材料验证。
 
-共享 `RuntimeApp` 已用 RN `0.79.6` 与 RNW `0.79.5` 编译 Windows Release JS bundle，源码映射只有一份 React。原生 Fabric、QuickJS JSI 和运行中的 Echo Service 仍待验证。复现步骤见 [Windows ACTR baseline](../../../windows/tests/ffi/README.md)。
+共享 `RuntimeApp` 已用 RN `0.79.6` 和 RNW `0.79.5` 编译 Windows Release JS bundle，源码映射只有一份 React。Fabric 和 QuickJS JSI 已在真实 WinForms 子窗口运行。在线 Echo Service 待验证。复现步骤见 [Windows ACTR baseline](../../../windows/tests/ffi/README.md)。
 
-- [ ] 在 `windows/` 建最小 .NET 8 验证入口，实际调用现有 `actrium_core.dll` 的 URI、Profile、Publisher 和归档验证函数，核对数据与错误返回。探明 `libactr` 的 Windows 构建和部署方式，再验证 `RealmKeySigner` 回调、`RealmMembership` 和异步节点调用。确认绑定生成、所有权和取消行为，记录现有导出无法消费时的具体缺口。
-- [ ] 用仓库 Windows Keel 示例核对构建条件，用 `RN 0.79.6 + RNW 0.79.5` 编译 Release Host bundle，核对 Metro 的 Windows 解析、React 单实例、Fabric 和所需原生模块。如果原生依赖卡住，记录兼容缺口后再选 Helper 版本。
-- [ ] 准备真实签名 Echo Front、对应 Profile、测试信任材料和 Service，另备篡改包、签名错误、Realm 不匹配和 Publisher 轮换样例。记录现有 WinForms/WebView2 基线。以 macOS 的准入、归档和 Publisher 测试作对照。 [Echo](../../../examples/actrium/echo/README.md) · [Realm 准入测试](../../../macos/ActriumTests/RealmAdmissionTests.swift) · [归档测试](../../../macos/ActriumTests/ActrPackagePipelineTests.swift)
-- [ ] 基于实机验收所选的真实 Front，记录其打开入口、组件、Host 链接模块和远端 Service 依赖。
+- [x] 在 `windows/` 建最小 .NET 8 验证入口，实际调用现有 `actrium_core.dll` 的 URI、Profile、Publisher 和归档验证函数，核对数据与错误返回。探明 `libactr` 的 Windows 构建和部署方式，再验证 `RealmKeySigner` 回调、`RealmMembership` 和异步节点调用。确认绑定生成、所有权和取消行为，记录现有导出无法消费时的具体缺口。
+- [x] 用仓库 Windows Keel 示例核对构建条件，用 `RN 0.79.6 + RNW 0.79.5` 编译 Release Host bundle，核对 Metro 的 Windows 解析、React 单实例、Fabric 和所需原生模块。如果原生依赖卡住，记录兼容缺口后再选 Helper 版本。
+- [x] 准备签名 Echo Front、回环 Profile、测试信任材料、篡改包、签名错误、Realm 不匹配和 Publisher 轮换样例。记录 WinForms/WebView2 基线，对照 macOS 的准入、归档和 Publisher 测试。 [Echo](../../../examples/actrium/echo/README.md) · [Realm 准入测试](../../../macos/ActriumTests/RealmAdmissionTests.swift) · [归档测试](../../../macos/ActriumTests/ActrPackagePipelineTests.swift)
+- [x] 基于实机验收所选的真实 Front，记录其打开入口、组件、Host 链接模块和远端 Service 依赖。
 
 **通过条件**为 Windows 上实际跨 FFI 读回正确结果与结构化错误，明确两套 DLL 如何放入本地运行包，并能复现 RNW 与签名 Echo 的测试材料。
 
 ### 批次 1 · 直接打开签名归档
 
-已接入 WinForms 的「打开文件」入口。启用 Core C# 绑定的构建从用户数据根的 `trusted-keys.json` 读取可信公钥，验包后按 SHA-256 缓存归档，并从同一份已验证内容解包，生成包含 Guest 入口、签名键和脚本指纹的启动描述。命令行探针已用构建出的 Echo Guest 验证该流程、缓存复验和 Windows 路径约束。当前入口显示验证结果，Guest 显示在批次 5 接入。
+已接入 WinForms 的「打开文件」入口。启用 Core C# 绑定的构建从用户数据根的 `trusted-keys.json` 读取可信公钥，验包后按 SHA-256 缓存归档，并从同一份已验证内容解包，生成包含 Guest 入口、签名键和脚本指纹的启动描述。命令行探针覆盖缓存复验和 Windows 路径约束。实验构建曾从该入口打开 DeepSeek Chat 的原始签名包。
 
-- [ ] 在 WinForms 加入受控的本地 `.actr` 打开入口和验包服务。沿用 macOS 已配置可信键及归档验证规则，通过已有 Rust 能力取得签名、manifest、入口、权限、资产和 Guest 内容。按摘要缓存，暂存解包并验证逐文件完整性，成功后才提交；路径处理按 Windows 文件系统约束落实。
-- [ ] 生成与显示方式无关的已验证启动描述，包含包引用、Guest 入口、资源和签名身份。先给无 UI 用例使用，再交 RNW。确保持有的是固定的已验证内容，替换原文件或重开缓存时仍按相应规则校验。
+- [x] 在 WinForms 加入受控的本地 `.actr` 打开入口和验包服务。沿用 macOS 已配置可信键及归档验证规则，通过已有 Rust 能力取得签名、manifest、入口、权限、资产和 Guest 内容。按摘要缓存，暂存解包并验证逐文件完整性，成功后才提交；路径处理按 Windows 文件系统约束落实。
+- [x] 生成与显示方式无关的已验证启动描述，包含包引用、Guest 入口、资源和签名身份。先给无 UI 用例使用，再交 RNW。确保持有的是固定的已验证内容，替换原文件或重开缓存时仍按相应规则校验。
 
 **通过条件**为真实签名 Front 在无 RNW 的情况下产出正确启动描述；错误签名、篡改资源及解包路径越界样例在主进程失败。普通网页导航仍通过现有验证。
 
@@ -79,9 +79,9 @@ macOS 主进程还持有 Service 绑定与 Renderer 的对应关系。Service �
 
 Windows 地址栏已接入 `actr://` 和 `ri_`，会先清掉输入框里的邀请码再开始发现。Authority 和 Profile 使用共享 Rust 校验与持久化 pins。已验证 HTTPS 跳转约束、Realm 不匹配、签名键撤销后的可信回退、退役与取消。启用 libactr 绑定后，设备密钥用 DPAPI 按安装和 Realm 保存，回环 Issuer 验证了成员查询、开放加入和邀请码兑换。公开 Realm 的端到端准入仍需可用的测试 Profile 和 Issuer。
 
-- [ ] 先做 `actr://`、地址栏 `ri_` 和链接内邀请码的入口分流。保存干净地址，邀请码仅用于准入操作。用已有 Rust 解析、HTTPS 有界获取、Authority pins 和 Profile 更新规则实现发现，保留 macOS 的取消、吊销、退役、回退和加载代次检查。
-- [ ] 实现 Windows 的每安装、每 Realm 设备身份存储，复用 `libactr` 的 Ed25519 机制及 `RealmMembership`。Windows 用受保护存储接替 Keychain，兑换前持久化身份，重启或结果不确定时沿用同一把钥匙。身份损坏走明确错误或恢复流程。
-- [ ] 按已验证 Profile 执行开放加入、已有成员检查或邀请码兑换。沿用显式邀请码、随链接携带的邀请码、跨 Tab 排队与去重的语义。处理缺码提示、已用、到期、撤销、Realm 不匹配和结果不确定。导航取消只阻止旧页面提交，保留 Issuer 已确认的入会结果。 [邀请码导航回归](../../../macos/ActriumTests/RealmNavigationTests.swift#L1393) · [设备身份测试](../../../packages/actr-swift/Tests/ActrTests/RealmIdentityStoreTests.swift)
+- [x] 先做 `actr://`、地址栏 `ri_` 和链接内邀请码的入口分流。保存干净地址，邀请码仅用于准入操作。用已有 Rust 解析、HTTPS 有界获取、Authority pins 和 Profile 更新规则实现发现，保留 macOS 的取消、吊销、退役、回退和加载代次检查。
+- [x] 实现 Windows 的每安装、每 Realm 设备身份存储，复用 `libactr` 的 Ed25519 机制及 `RealmMembership`。Windows 用受保护存储接替 Keychain，兑换前持久化身份，重启或结果不确定时沿用同一把钥匙。身份损坏走明确错误或恢复流程。
+- [x] 按已验证 Profile 执行开放加入、已有成员检查或邀请码兑换。沿用显式邀请码、随链接携带的邀请码、跨 Tab 排队与去重的语义。处理缺码提示、已用、到期、撤销、Realm 不匹配和结果不确定。导航取消只阻止旧页面提交，保留 Issuer 已确认的入会结果。 [邀请码导航回归](../../../macos/ActriumTests/RealmNavigationTests.swift#L1393) · [设备身份测试](../../../packages/actr-swift/Tests/ActrTests/RealmIdentityStoreTests.swift)
 
 **通过条件**为开放和邀请码 Realm 都能取得与 macOS 一致的准入结果；无权访问时不会进入 Publisher 和 Front 阶段；邀请码不出现在地址、历史、恢复记录或日志里。
 
@@ -89,9 +89,9 @@ Windows 地址栏已接入 `actr://` 和 `ri_`，会先清掉输入框里的邀�
 
 已接入 Rust `GuestLocalStorage` 的 Publisher 信任和签名身份，缓存命中也会按当前 Realm Profile 与 Publisher 键验包。签名 Echo Guest 探针已验证下载摘要、两套 FFI 的 Front 校验、热缓存、密钥撤销和本地文件授权，也验证了已退休的键不能用于本地重建。真实 Service 会话以及激活标签页时保存的安装选择在后续阶段接入。
 
-- [ ] 准入后按 Profile 中的 Front 类型找到 Publisher，沿用信任连续性、密钥状态和 `GuestLocalStorage` 的 Publisher 身份历史。同一 Publisher 的更新和 Front 提交按 macOS 的顺序协调，提交前再次核对当前批准键。
-- [ ] 按 Profile 选中目标归档。缓存与下载走同一套校验，先核对摘要与 Publisher，再调用 `verifyRealmFrontPackage` 和 `verifyRealmFront`，使用批次 1 的归档缓存与启动描述。Profile 授权的本地 Front 沿 macOS 的实际分支，先处理文件授权、签名键及重建策略，再调用这两个校验入口并绑定选中的 Service。另有 `verifyLocalRealmFrontPackage` 用于同时提供 Front 和 Service 归档的用例。 [本地 Front 验证](../../../macos/Actrium/Views/MainContentView/BrowserViewModel.swift#L2274) · [双归档接口](../../../crates/actrium-core/src/ffi.rs#L1752) · [Publisher 并发验收](../../../macos/ActriumTests/PublisherTrustOrderingTests.swift) · [本地 Front 验收](../../../macos/ActriumTests/LocalRealmFrontEchoTests.swift)
-- [ ] 在激活前确认 Authority、当前 Profile、Publisher 键和 Tab 加载代次仍有效。保留已安装选择供刷新和恢复使用，失败时回收候选资源并保持原页面一致。
+- [x] 准入后按 Profile 中的 Front 类型找到 Publisher，沿用信任连续性、密钥状态和 `GuestLocalStorage` 的 Publisher 身份历史。Publisher 更新和安装提交使用同一个 Windows 信任存储锁。提交前再次核对当前批准键。
+- [x] 按 Profile 选中目标归档。缓存与下载走同一套校验，先核对摘要与 Publisher，再调用 `verifyRealmFrontPackage` 和 `verifyRealmFront`，使用批次 1 的归档缓存与启动描述。Profile 授权的本地 Front 沿 macOS 的实际分支，先处理文件授权、签名键及重建策略，再调用这两个校验入口并绑定选中的 Service。另有 `verifyLocalRealmFrontPackage` 用于同时提供 Front 和 Service 归档的用例。 [本地 Front 验证](../../../macos/Actrium/Views/MainContentView/BrowserViewModel.swift#L2274) · [双归档接口](../../../crates/actrium-core/src/ffi.rs#L1752) · [Publisher 并发验收](../../../macos/ActriumTests/PublisherTrustOrderingTests.swift) · [本地 Front 验收](../../../macos/ActriumTests/LocalRealmFrontEchoTests.swift)
+- [x] 在激活前确认 Authority、当前 Profile、Publisher 键和 Tab 加载代次仍有效。普通窗口保存已安装的签名 Profile 供恢复使用，隐私窗口仍复验但不保存安装选择。失败时回收候选资源并保持原页面一致。Realm 授权的本地文件仍由用户在该 Tab 选择。
 
 **通过条件**为真实 Echo Realm 能产出已验包的 Front，热缓存、摘要错误、错误 Publisher、密钥轮换与撤销、更新竞态均有测试。Renderer 获得的包引用对应本次验过的内容。
 
@@ -99,8 +99,8 @@ Windows 地址栏已接入 `actr://` 和 `ri_`，会先清掉输入框里的邀�
 
 无 UI 探针已使用同一台 Windows 的 DPAPI Realm 身份验证用户提供的 DeepSeek Chat 0.0.18。实际跑通入会、Front 验包、Service 发现、`preparePeerRpc` 和 `callPeer`，用随机、未注册的流 ID 调用 `CancelStream`，Service 返回未取消任何流。实际会话也验证了回复流注册和释放。已接入按签名权限管理的可靠分片上传，离线探针验证了权限和限额。真实文件上传、回复分片收取和 Renderer 标签页接入仍待验收。
 
-- [ ] 先用无 UI 的 Windows 用例跑通 Service。签名清单声明 Service RPC 或事件时才创建绑定，复用 `actriumSessionMetadataForFront`、`newFromFrontWithMembershipAndEvents` 和现有成员身份。按已验证 Profile 配置 Issuer、Signaling 和 ICE，启动节点、发现指定 Service，并走 macOS 当前的 `preparePeerRpc → callPeer`。默认沿用当前关闭 Attach 的行为。
-- [ ] 将调用、事件、回复流和上传接口按已声明能力接入主进程。复用路由、限额、超时与目标 peer 检查，按 Tab 管理订阅和权限。关闭、替换或重建时清理旧节点、订阅和请求，保留对发现变化与重连的处理。 [Service 路由与生命周期](../../../macos/Actrium/Models/RealmServiceBinding.swift) · [Service 生命周期测试](../../../macos/ActriumTests/RealmServiceBindingLifecycleTests.swift)
+- [x] 先用无 UI 的 Windows 用例跑通 Service。签名清单声明 Service RPC 或事件时才创建绑定，复用 `actriumSessionMetadataForFront`、`newFromFrontWithMembershipAndEvents` 和现有成员身份。按已验证 Profile 配置 Issuer、Signaling 和 ICE，启动节点、发现指定 Service，并走 macOS 当前的 `preparePeerRpc → callPeer`。默认沿用当前关闭 Attach 的行为。
+- [x] 将调用、事件、回复流和上传接口按已声明能力接入主进程。复用路由、限额、超时与目标 peer 检查，按 Tab 管理订阅和权限。关闭、替换或重建时清理旧节点、订阅和请求，保留对发现变化与重连的处理。 [Service 路由与生命周期](../../../macos/Actrium/Models/RealmServiceBinding.swift) · [Service 生命周期测试](../../../macos/ActriumTests/RealmServiceBindingLifecycleTests.swift)
 
 **通过条件**为取得真实 Echo 响应，未声明路由被拦截，超时以及关闭后的回复都正确处理。声明事件或流的真实包按产品范围复验，纯渲染 Front 能独立加载。
 
@@ -108,12 +108,18 @@ Windows 地址栏已接入 `actr://` 和 `ri_`，会先清掉输入框里的邀�
 
 RNW 0.79.5 Fabric/Hermes 原生探针已嵌入 WinForms。两轮测试把 RNW UI 线程暂停 1.8 秒，地址栏收焦从 9 ms 延长到 1817–1823 ms，隐藏面板和解除子窗口挂接也都等到 RNW 恢复才返回。Windows 跨线程设置父子 HWND 时会自动关联两边的输入队列。子窗口方案未通过主窗口响应性验收。复现方法见 [RNW child-window responsiveness probe](../../../windows/tests/rnw/hwnd/README.md)。
 
-按当前范围继续实现子窗口。WinForms 保持 Tab、验包结果、平台权限和 Service 会话的归属。Helper 用 Tab ID 和加载代次定位 Guest，启动消息与 HWND 挂接消息分开。`IActrTabPresentation` 承载组件管理 HWND、大小、可见性和焦点。正式 WinForms 客户端已从文件入口打开签名 Keel V1 测试包，并收到 Helper 的真实首屏确认。中文 IME 和真实目标应用的完整 Host 能力仍待验收。
+WinForms 管理 Tab、验包结果、平台权限和 Service 会话。Helper 用 Tab ID 和加载代次定位 Guest，启动消息与 HWND 挂接消息分开。`IActrTabPresentation` 管理 HWND、大小、可见性和焦点。
 
-- [ ] 在 `windows/` 增加 RN Tab、Helper、Windows Host bundle 和承载组件。普通网页保持现有 WebView2 路径。Host 通过异步 IPC 把已验证启动描述提交给 Helper，按 Tab 和代次挂载视图与 Guest。能力调用回主进程，Realm 凭据与信任状态由主进程管理。Guest 声明存储时，先完成现有存储授权和启动准备再激活。
-- [ ] 在承载组件内处理 HWND 发布、所属 PID 校验、尺寸、可见性、焦点、关闭和句柄重建。把 WebView2 专用命令和 RN Tab 生命周期接到各自入口，历史和书签继续按系统页路径打开与恢复。
-- [ ] 按批次 0 的目标应用清单补齐 Windows 组件、包内资源解析和 Host 原生模块。注册并启动 `RuntimeApp`，验证签名 manifest 与 Guest linkage 一致。将 Guest 首屏、超时和具体失败原因反馈到 Tab，覆盖必需能力缺失与可选能力降级。 [RuntimeApp 注册](../../../packages/actrium/index-system.tsx#L340) · [macOS Guest 入口解析](../../../macos/ActriumViewService/ActriumServiceViewController.swift#L1930)
-- [ ] 准备可重复的实机操作步骤，包括打开本地签名归档和真实 Realm Front、查看 Helper PID，以及通过测试入口让 Helper 保持运行但暂停 UI 线程。让你能分别操作切 Tab、关故障页和地址栏收焦。
+DeepSeek Chat 0.0.18 的原始签名包曾在实验构建中打开聊天输入框，自动化验证了中文文本写入与读回。该包将语音识别和朗读设为签名必需能力，这两项暂缓后，正式构建会保留必需能力检查。当前验证使用不依赖这两项的签名包。
+
+Windows Host 接入文件选择与保存、剪贴板、包内图片、外壳标签页标题和原生菜单，用户授权按当前 Tab 保存。Markdown 支持标题、列表、表格和代码，图表代码块显示源码。SVG 使用 RNW 的 Fabric 实现。实机已验证签名包图片与 SVG 渲染、原生菜单选择回写和文件授权提示。中文 IME 候选窗待手工验收。
+
+2026-12-03 复验用户提供的 Realm 时，Authority 可访问，签名 Profile 地址返回 HTTP 404，在线入会和标签页 Service 验收待 Profile 恢复。这次本地归档验证沿用实际已缓存的原始签名包和发布方公钥。
+
+- [x] 在 `windows/` 增加 RN Tab、Helper、Windows Host bundle 和承载组件。普通网页保持现有 WebView2 路径。Host 通过异步 IPC 把已验证启动描述提交给 Helper，按 Tab 和代次挂载视图与 Guest。能力调用回主进程，Realm 凭据与信任状态由主进程管理。Guest 声明存储时，先完成现有存储授权和启动准备再激活。
+- [x] 在承载组件内处理 HWND 发布、所属 PID 校验、尺寸、可见性、焦点、关闭和句柄重建。把 WebView2 专用命令和 RN Tab 生命周期接到各自入口，历史和书签继续按系统页路径打开与恢复。
+- [x] 接入本阶段 Windows 组件、签名包内图片和非语音 Host 原生模块。注册并启动 `RuntimeApp`，验证签名 manifest 与 Guest linkage 一致。将首屏、超时和失败原因反馈到 Tab。签名包声明为可选的朗读不可用时，页面仍可打开。 [RuntimeApp 注册](../../../packages/actrium/index-system.tsx#L340) · [macOS Guest 入口解析](../../../macos/ActriumViewService/ActriumServiceViewController.swift#L1930)
+- [x] 准备可重复的实机操作步骤，包括打开本地签名归档和真实 Realm Front、查看 Helper PID，以及通过测试入口让 Helper 保持运行但暂停 UI 线程。让你能分别操作切 Tab、关故障页和地址栏收焦。
 
 **交付状态**为真实签名 Front 可以通过 RNW 子 HWND 挂入 WinForms，网页、历史与书签按既有路径打开，实机验收步骤可复现。中文输入和 Helper UI 卡死期间的操作结果由你实测确认，保留实测发现的限制。
 
@@ -123,19 +129,27 @@ RNW 0.79.5 Fabric/Hermes 原生探针已嵌入 WinForms。两轮测试把 RNW UI
 
 WinForms 重建父 HWND 后，探针已验证 Y1 在原 Helper 中重新挂接到新父窗口。已挂接的本地 ACTR Tab 发生 Helper 故障时，从原来验过的摘要缓存重建，并用原摘要约束此次重新验包。
 
-- [ ] 复用 `Tab.bundleFingerprint` 的脚本内容哈希和同组分配规则。同组共用 Helper、每 Tab 独立 Guest 和视图，处理并发打开、单页退出、最后一页关闭与空闲回收。向实机验收提供 Tab 与 Helper PID 的对应关系。
-- [ ] 区分进程退出、IPC 失联、Helper UI 假死和单 Guest 假死。用主进程保存的启动描述重建受影响 Tab，在回调、挂接、重开和回复时核对 Tab 与代次。升级快照与最近关闭记录，兼容旧网页记录，恢复时重走所需的信任与会话检查。
-- [ ] 对照 macOS Publisher 存储身份和 `GuestLocalStorage` 完成持久化。按签名应用身份保留版本更新的数据连续性，写清跨 Realm、跨账号和隐私窗口的共享边界。Service 会话、授权和未完成操作按 Tab 管理。 [macOS 进程池](../../../macos/Actrium/MultiProcess/RendererProcessPool.swift#L274) · [存储准备](../../../macos/Actrium/MultiProcess/RendererLocalStorage.swift) · [存储激活测试](../../../macos/ActriumTests/RealmStorageActivationTests.swift)
+普通窗口按同一安装下签名应用及其 Publisher 存储身份共享本地数据。切换 Realm 或 Realm 账号继续读取同一份本地数据。隐私窗口使用单独的临时存储目录。Service 会话、用户授权和附件缓存的范围是单个 Tab，关闭或重建后旧会话失效。
+
+- [x] 复用 `Tab.bundleFingerprint` 的脚本内容哈希和同组分配规则。同组共用 Helper、每 Tab 独立 Guest 和视图，处理并发打开、单页退出、最后一页关闭与空闲回收。向实机验收提供 Tab 与 Helper PID 的对应关系。
+- [x] 分别处理 Helper 退出、IPC 失联、窗口命令超时和 Guest 报错。重建时复用 Tab ID，增加代次，核对挂接和回调。会话和最近关闭记录兼容旧网页记录，恢复时重新验包和建立会话。
+- [x] 对照 macOS Publisher 存储身份和 `GuestLocalStorage` 完成持久化。按签名应用身份保留版本更新的数据连续性，写清跨 Realm、跨账号和隐私窗口的共享边界。Service 会话、授权和未完成操作按 Tab 管理。 [macOS 进程池](../../../macos/Actrium/MultiProcess/RendererProcessPool.swift#L274) · [存储准备](../../../macos/Actrium/MultiProcess/RendererLocalStorage.swift) · [存储激活测试](../../../macos/ActriumTests/RealmStorageActivationTests.swift)
 
 **验收要点**为 X1 和 X2 同 PID、Y1 独立 PID；同一个 Front 在不同 Realm 的请求分别到各自 Service。结束 X 组 Helper 后 Y1 继续使用，X 组可挂回原 Tab；重建后旧回调无效，数据按约定隔离或共享。
 
 ### 批次 7 · 本地打包脚本
 
-`windows/packaging/package-rnw.ps1` 已产出本地便携目录，包含 WinForms、自包含 .NET、两套 ACTR DLL、RNW Helper 和离线 Host bundle。从目录直接启动 `Actrium.exe` 已验证签名 Guest 首屏，也验证了正常退出后重开能恢复该 ACTR 标签页。打包与手工验收见 [Windows RNW 构建说明](../../../windows/rnw/README.md)。DeepSeek Chat 在 Windows 的完整界面仍依赖尚未接齐的 Supramark、SVG、原生菜单、文件选择及语音能力。
+`windows/packaging/package-rnw.ps1` 已产出本地便携目录，包含 WinForms、自包含 .NET、两套 ACTR DLL、RNW Helper 和离线 Host bundle。签名测试包已在便携版验证首屏、正常退出后的标签页恢复和本地数据读回。打包与手工验收见 [Windows RNW 构建说明](../../../windows/rnw/README.md)。
 
-- [ ] 在 `windows/packaging/` 提供一个 PowerShell 脚本，输出供本地验收的可运行目录。脚本把 WinForms 主程序、RNW Helper、离线 Host bundle 及所选运行方式需要的原生 DLL 和运行依赖放到约定位置，并输出产物和启动方式。
-- [ ] 检查产物齐全并可直接启动，打包说明给出脚本参数及运行前置条件。验收用真实 `.actr` 包及操作步骤随交付说明提供。
+- [x] 在 `windows/packaging/` 提供一个 PowerShell 脚本，输出供本地验收的可运行目录。脚本把 WinForms 主程序、RNW Helper、离线 Host bundle 及所选运行方式需要的原生 DLL 和运行依赖放到约定位置，并输出产物和启动方式。
+- [x] 检查产物齐全并可直接启动，打包说明给出脚本参数及运行前置条件。验收用真实 `.actr` 包及操作步骤随交付说明提供。
 
 **交付状态**为一个可重复执行的 Windows 本地打包脚本及可启动的产物目录，供你进行实机验收。
 
-**暂缓范围**为离屏渲染、ACTR 发现页和发布工程，包括安装器、CI 发布与分发。当前阶段固定验证图中的 Windows 子窗口方案及两条共用规则。
+**暂缓范围**为离屏渲染、在线 Realm 端到端验收、语音播放、语音转文本、ACTR 发现页和发布工程，包括安装器、CI 发布与分发。当前阶段验证 Windows 子窗口和本地签名 Guest。
+
+## 待实机验收
+
+- [ ] 在线 Echo、DeepSeek Chat 和跨 Realm 的 Service 路由、消息流与附件上传，等测试 Realm 恢复后验证。
+- [ ] 验证中文 IME 候选窗、跨屏操作和允许文件授权后的选择及保存。本地自动化已验证中文文本读写、包内图片渲染、动态标题、原生菜单选项回传、可选能力降级、文件授权提示及重开后的持久化。
+- [ ] Helper UI 线程持续挂起时从主窗口切 Tab、关闭故障页并取回焦点。跨进程 HWND 的输入队列限制仍见批次 5 探针。

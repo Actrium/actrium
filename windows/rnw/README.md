@@ -45,3 +45,32 @@ WebView2 Runtime. The folder includes no signing keys or preset Realm
 credentials. For manual acceptance, add a trusted public key and open a
 signed Guest package. Use its input field to test Chinese IME. Verify
 history and bookmarks from the WinForms menu.
+
+## Signed Guest acceptance
+
+Open the Realm link in the address bar, or paste its invite into the address
+bar when the device has yet to join. This requires a reachable signed Profile
+and an active Service. To exercise a Guest locally, open its signed archive
+with **Open File**. Place the verified Publisher package key
+in an isolated profile's `trusted-keys.json`; the local file route does not
+create a Realm Service session.
+
+```powershell
+& '<portable-output>/Actrium.exe' --user-data-root '<absolute-test-profile>'
+Get-Process ActriumRnwHelper | Select-Object Id, Path
+```
+
+For a signed package with these capabilities, use the Chinese IME in its
+input, open the native menus and check that the clipboard, file picker and
+save dialog prompt for the active tab. Check packaged images and the
+dynamic tab title. Windows uses its Fabric SVG renderer and renders Markdown
+headings, lists, tables, and code. Diagram fences appear as source.
+
+Speech playback and recognition are deferred. DeepSeek Chat 0.0.18
+requires both in its signed manifest and is unavailable in this build.
+
+Open a second tab of the same signed package, then one with a different
+fingerprint. The [group smoke test](../tests/rnw/smoke/README.md) reports the
+Tab-to-PID mapping and verifies reattachment and recovery. The
+[suspension probe](../tests/rnw/hwnd/README.md) keeps the Helper process
+alive while pausing its UI thread so focus and recovery can be checked.
