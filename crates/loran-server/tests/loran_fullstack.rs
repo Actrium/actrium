@@ -405,7 +405,7 @@ async fn admin_http_upload_serves_only_verified_packages_and_reuses_segments() {
     assert_eq!(downloaded.as_ref(), next.as_slice());
     let packages_list = list_published_packages(&client, &base, token).await;
     let cli_package = json!({
-        "actor_type": "v2-publisher.example/echo@1.0.1",
+        "actr_type": "v2-publisher.example/echo@1.0.1",
         "runtime": "actr.native/1",
         "href": receipt["href"],
         "sha256": receipt["sha256"],
@@ -6654,7 +6654,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     let published = list_published_packages(&client, &base, token).await;
     assert_eq!(published.len(), 1);
     let selected = &published[0];
-    assert_eq!(selected["actor_type"], manifest.actr_type());
+    assert_eq!(selected["actr_type"], manifest.actr_type());
     assert_eq!(selected["runtime"], manifest.workload.profile);
     assert_eq!(selected["sha256"], digest);
     assert_eq!(
@@ -6714,7 +6714,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 
     let mut selection = package_selection("acme.com/notes@1.0.0");
     selection["packages"]["ui"] = json!({
-        "type": selected["actor_type"],
+        "type": selected["actr_type"],
         "href": selected["href"],
         "sha256": selected["sha256"],
     });

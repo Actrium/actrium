@@ -178,7 +178,7 @@ export interface ApplicationTemplate {
 
 export interface PublisherRelease {
   id: number;
-  actor_type: string;
+  actr_type: string;
   publisher: string;
   runtime: string;
   manifest_sha256: string;
@@ -188,7 +188,7 @@ export interface PublisherRelease {
   package_href: string | null;
 }
 export interface PublishedPackage {
-  actor_type: string;
+  actr_type: string;
   runtime: string;
   sha256: string;
   href: string;
