@@ -127,7 +127,7 @@ class HomeActivity : AppCompatActivity() {
                         "trustedFrontKeyBase64",
                         android.util.Base64.encodeToString(resolved.trustedKeyBytes, android.util.Base64.NO_WRAP),
                     )
-                    .put("capabilities", resolved.verified.manifest.capabilities)
+                    .put("capabilities", resolved.capabilitiesJson)
                     .put("permissions", org.json.JSONArray(resolved.verified.manifest.permissions))
                     .toString()
                 runOnUiThread {

@@ -15,6 +15,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.zip.ZipInputStream
 
 /**
  * The actr:// Realm discovery and verification funnel, mirroring the macOS
@@ -36,7 +37,7 @@ import java.security.MessageDigest
  *
  * Not covered here (by design, matches the Android phase plan):
  *  - local Realm instance addresses (`isLocal`),
- *  - the actr-ffi `verifyRealmFront` actor-type recheck, which belongs to the
+ *  - the actr-ffi `verifyRealmFront` actr-type recheck, which belongs to the
  *    KeelHost loading step,
  *  - the renderer-refresh state of macOS's acceptRealmProfileUpdate (front /
  *    installed-profile selection), which only matters once a Front is running.
@@ -57,6 +58,7 @@ class RealmFrontResolver(context: Context) {
         val profile: RealmProfileInfo,
         val publisherDomain: String,
         val verified: VerifiedActrPackageInfo,
+        val capabilitiesJson: String,
         val trustedKeyId: String,
         val trustedKeyBytes: ByteArray,
         val verifiedProfileBody: String,
@@ -255,6 +257,7 @@ class RealmFrontResolver(context: Context) {
             profile = profile,
             publisherDomain = publisher.domain,
             verified = verified,
+            capabilitiesJson = readCapabilities(archive, verified.manifest.capabilities),
             trustedKeyId = trustedKeyId ?: "",
             trustedKeyBytes = trustedKeyBytes
                 ?: throw RealmFlowException("The verified Front signing key is unavailable"),
@@ -264,6 +267,26 @@ class RealmFrontResolver(context: Context) {
             joinResult = joinResult,
             usedProfileFallback = usedFallback,
         )
+    }
+
+    private fun readCapabilities(archive: ByteArray, entryName: String?): String {
+        if (entryName.isNullOrBlank()) {
+            throw RealmFlowException("The Keel guest package does not declare a capability manifest")
+        }
+        ZipInputStream(archive.inputStream()).use { input ->
+            while (true) {
+                val entry = input.nextEntry ?: break
+                if (entry.name != entryName) continue
+                val source = String(input.readBytes(), Charsets.UTF_8)
+                try {
+                    JSONObject(source)
+                } catch (e: Exception) {
+                    throw RealmFlowException("The capability manifest is not a valid JSON object", e)
+                }
+                return source
+            }
+        }
+        throw RealmFlowException("The capability manifest is missing from the verified Front package: $entryName")
     }
 
     // ---- signer revocation (macOS reconcileRevokedSigners) ----

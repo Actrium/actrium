@@ -465,7 +465,7 @@ class RealmServiceInvoker(
         val profile = JSONObject(request.profileJson ?: error("The verified Realm metadata is unavailable"))
         val archive = request.packageBytes ?: error("The verified Front archive is unavailable")
         val connection = Connection(profile)
-        val serviceType = actorType(profile.getString("serviceType"))
+        val serviceType = actrType(profile.getString("serviceType"))
         val capabilities = JSONObject(profile.getString("capabilities"))
         val serviceCapabilities = capabilities.getJSONObject("hostModules")
             .optJSONObject("service") ?: capabilities.getJSONObject("hostModules").getJSONObject("host:service")
@@ -553,12 +553,12 @@ class RealmServiceInvoker(
         """.trimIndent()
     }
 
-    private fun actorType(value: String): ActrType {
+    private fun actrType(value: String): ActrType {
         val publisher = value.substringBefore('/')
         val name = value.substringAfter('/').substringBefore('@')
         val version = value.substringAfter('@')
         require(publisher.isNotEmpty() && name.isNotEmpty() && version.isNotEmpty()) {
-            "The verified Service actor type is invalid"
+            "The verified Service actr type is invalid"
         }
         return ActrType(publisher, name, version)
     }
