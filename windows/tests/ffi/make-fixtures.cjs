@@ -57,7 +57,7 @@ function write(name, value) {
     : JSON.stringify(value));
 }
 
-const guest = guestPath ? readFileSync(guestPath) : Buffer.from('globalThis.echo = "你好";\n');
+const guest = guestPath ? readFileSync(guestPath) : Buffer.from('globalThis.echo = "\u4F60\u597D";\n');
 const capabilities = guestPath && !capabilityPath ? '["actor.call", "ui.render"]' : '["ui.render"]';
 const contract = Buffer.from(`syntax = "proto3";
 package echo;

@@ -893,7 +893,7 @@ if ! rg -q 'BrowserAddressInputPolicy.TryResolveAddressInput' windows/src/MainFo
   print_failure "Windows address bar does not resolve user input through the address input policy"
 fi
 
-for home_document_symbol in BuildDocument Title ActriumCoreStatus; do
+for home_document_symbol in BuildDocument Title BrowserBookmarkItemSnapshot BrowserHistoryItemSnapshot; do
   if ! rg -q "$home_document_symbol" windows/src/BrowserHomeDocumentPolicy.cs; then
     print_failure "Windows home document policy is missing symbol: $home_document_symbol"
   fi
