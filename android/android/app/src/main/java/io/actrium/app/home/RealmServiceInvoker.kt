@@ -525,7 +525,31 @@ class RealmServiceInvoker(
         serviceType: ActrType,
         profile: JSONObject,
     ): String {
-        fun literal(value: String) = JSONObject.quote(value)
+        // TOML basic-string quoting. JSONObject.quote must not be used here:
+        // it emits JSON escapes such as "\/" for forward slashes, which are
+        // invalid TOML and make the runtime config unparseable.
+        fun literal(value: String): String {
+            val out = StringBuilder(value.length + 2)
+            out.append('"')
+            for (c in value) {
+                when (c) {
+                    '\\' -> out.append("\\\\")
+                    '"' -> out.append("\\\"")
+                    '\b' -> out.append("\\b")
+                    '\t' -> out.append("\\t")
+                    '\n' -> out.append("\\n")
+                    '\u000C' -> out.append("\\f")
+                    '\r' -> out.append("\\r")
+                    else -> if (c < ' ' || c == '\u007F') {
+                        out.append(String.format("\\u%04X", c.code))
+                    } else {
+                        out.append(c)
+                    }
+                }
+            }
+            out.append('"')
+            return out.toString()
+        }
         fun array(values: List<String>) = values.joinToString(", ", "[", "]") { literal(it) }
         val type = "${serviceType.publisher}/${serviceType.name}@${serviceType.version}"
         return """
