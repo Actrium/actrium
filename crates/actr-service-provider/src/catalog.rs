@@ -28,7 +28,7 @@ impl Catalog {
             ensure!(
                 matches!(
                     package.profile.as_str(),
-                    "actr.component/1" | "actr.container/1"
+                    "actr.component/1" | "actr.container/1" | "actr.native/1"
                 ),
                 "unsupported Service profile"
             );

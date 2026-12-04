@@ -25,6 +25,11 @@ use uuid::Uuid;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(180);
 // Allow for scheduling and pulling the image before the runtime starts.
 const ROLLOUT_TIMEOUT: Duration = Duration::from_secs(240);
+const OCI_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(1200);
+const OCI_READINESS_TIMEOUT: Duration = Duration::from_secs(600);
+const OCI_ROLLOUT_TIMEOUT: Duration = Duration::from_secs(
+    OCI_DOWNLOAD_TIMEOUT.as_secs() + OCI_READINESS_TIMEOUT.as_secs() + ROLLOUT_TIMEOUT.as_secs(),
+);
 
 #[derive(Parser)]
 struct Cli {
@@ -63,11 +68,20 @@ struct Config {
     runtime_image: Option<String>,
     reclaim_verifier: Option<PathBuf>,
     oci_template: Option<PathBuf>,
+    kubernetes_oci: Option<KubernetesOci>,
     kubectl: Option<PathBuf>,
     #[serde(default)]
     workload_host_aliases: Vec<HostAlias>,
     #[serde(default = "systemctl")]
     systemctl: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct KubernetesOci {
+    image: String,
+    node_hostname: String,
+    apparmor_profile: String,
+    bootstrap_config_map: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -121,6 +135,7 @@ async fn capacity(config: &Config) -> Result<Capacity> {
         capacity.architecture.as_str()
     };
     let mut observed = KubernetesCapacity::default();
+    let mut oci_node_ready = false;
     for node in nodes["items"]
         .as_array()
         .context("missing Kubernetes nodes")?
@@ -175,10 +190,19 @@ async fn capacity(config: &Config) -> Result<Capacity> {
             .any(|taint| matches!(taint["effect"].as_str(), Some("NoSchedule" | "NoExecute")));
         if architecture == arch && !tainted && node["spec"]["unschedulable"] != true {
             add_node(&mut observed.eligible, millis, bytes);
+            if let Some(oci) = &config.kubernetes_oci {
+                oci_node_ready |=
+                    node["metadata"]["labels"]["kubernetes.io/hostname"] == oci.node_hostname;
+            }
         }
     }
     capacity.cpu_millis = capacity.cpu_millis.min(observed.eligible.cpu_millis);
     capacity.memory_bytes = capacity.memory_bytes.min(observed.eligible.memory_bytes);
+    if !oci_node_ready {
+        capacity
+            .profiles
+            .retain(|profile| profile != "actr.container/1");
+    }
     capacity.kubernetes = Some(observed);
     Ok(capacity)
 }
@@ -374,7 +398,20 @@ async fn run(config: Config) -> Result<()> {
             .oci_template
             .as_ref()
             .context("OCI requires a locally provisioned host configuration")?;
-        let _: toml::Table = toml::from_str(&fs::read_to_string(template)?)?;
+        oci_configuration(template, &"0".repeat(64))?;
+        if config.capacity.backend == Backend::Kubernetes {
+            let oci = config
+                .kubernetes_oci
+                .as_ref()
+                .context("Kubernetes OCI requires a runtime image, node, AppArmor profile and bootstrap ConfigMap")?;
+            ensure!(
+                !oci.image.is_empty()
+                    && !oci.node_hostname.is_empty()
+                    && !oci.apparmor_profile.is_empty()
+                    && !oci.bootstrap_config_map.is_empty(),
+                "Kubernetes OCI settings must not be empty"
+            );
+        }
     }
     let (pool_id, client) = loop {
         match join(&config).await {
@@ -566,8 +603,13 @@ fn read_actor_id(state: &Path) -> Result<String> {
     Ok(actor.trim().into())
 }
 
-async fn await_vm(state: &Path) -> Result<Option<String>> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+async fn await_vm(state: &Path, profile: &str) -> Result<Option<String>> {
+    let delay = if profile == "actr.container/1" {
+        OCI_ROLLOUT_TIMEOUT
+    } else {
+        Duration::from_secs(120)
+    };
+    let deadline = tokio::time::Instant::now() + delay;
     loop {
         if let Ok(actor) = read_actor_id(state) {
             return Ok(Some(actor));
@@ -622,7 +664,7 @@ async fn vm(config: &Config, task: &Task) -> Result<Option<String>> {
                 "start"
             };
             command(&config.systemctl, &["--user", action, &unit], None).await?;
-            await_vm(&directory).await
+            await_vm(&directory, &task.deployment.package.profile).await
         }
         Action::Stop | Action::Delete => {
             command(&config.systemctl, &["--user", "stop", &unit], None).await?;
@@ -647,16 +689,20 @@ async fn vm(config: &Config, task: &Task) -> Result<Option<String>> {
 }
 
 async fn kube(config: &Config, args: &[&str], input: Option<Vec<u8>>) -> Result<Vec<u8>> {
+    kube_with_timeout(config, args, input, COMMAND_TIMEOUT).await
+}
+
+async fn kube_with_timeout(
+    config: &Config,
+    args: &[&str],
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+) -> Result<Vec<u8>> {
     let path = config
         .kubectl
         .as_deref()
         .unwrap_or_else(|| Path::new("/usr/local/bin/kubectl"));
     let namespace = config.namespace.as_deref().context("missing Namespace")?;
-    let timeout = if args.first() == Some(&"rollout") {
-        ROLLOUT_TIMEOUT + Duration::from_secs(30)
-    } else {
-        COMMAND_TIMEOUT
-    };
     let request_timeout = format!("--request-timeout={}s", timeout.as_secs() - 20);
     let mut command_args = vec!["--namespace", namespace, &request_timeout];
     command_args.extend_from_slice(args);
@@ -820,12 +866,64 @@ async fn kubernetes(config: &Config, task: &Task) -> Result<Option<String>> {
     if let Some(key) = task.realm_client.as_ref() {
         configuration["realm-client.json"] = serde_json::to_string(key)?.into();
     }
-    if profile.package.profile == "actr.container/1" {
+    let is_oci = profile.package.profile == "actr.container/1";
+    if is_oci {
         let source = config
             .oci_template
             .as_ref()
             .context("missing OCI host configuration")?;
         configuration["oci-host.toml"] = fs::read_to_string(source)?.into();
+    }
+    let mut pod_spec = json!({
+        "automountServiceAccountToken": false,
+        "hostAliases": config.workload_host_aliases,
+        "nodeSelector": {"kubernetes.io/arch": architecture},
+        "securityContext": {"runAsNonRoot": true, "runAsUser": 10001, "fsGroup": 10001, "fsGroupChangePolicy": "OnRootMismatch"},
+        "containers": [{
+            "name": "workload", "image": image, "command": ["/usr/local/bin/asp-agent"],
+            "args": ["workload", "--deployment", "/config/deployment.json", "--state", "/state"],
+            "securityContext": {"allowPrivilegeEscalation": false, "capabilities": {"drop": ["ALL"]}},
+            "resources": {
+                "requests": {"cpu": format!("{}m", profile.cpu_millis), "memory": profile.memory_bytes.to_string()},
+                "limits": {"cpu": format!("{}m", profile.cpu_millis), "memory": profile.memory_bytes.to_string()}
+            },
+            "readinessProbe": {"exec": {"command": ["/usr/local/bin/asp-agent", "ready", "--state", "/state"]}},
+            "volumeMounts": [
+                {"name": "state", "mountPath": "/state"}, {"name": "config", "mountPath": "/config", "readOnly": true}
+            ]
+        }],
+        "volumes": [
+            {"name": "state", "persistentVolumeClaim": {"claimName": name}},
+            {"name": "config", "secret": {"secretName": name, "defaultMode": 288}}
+        ]
+    });
+    if is_oci {
+        let oci = config
+            .kubernetes_oci
+            .as_ref()
+            .context("missing Kubernetes OCI configuration")?;
+        pod_spec["nodeSelector"]["kubernetes.io/hostname"] = json!(oci.node_hostname);
+        pod_spec["securityContext"]["runAsNonRoot"] = json!(false);
+        pod_spec["securityContext"]["runAsUser"] = json!(0);
+        let workload = &mut pod_spec["containers"][0];
+        workload["image"] = json!(oci.image);
+        workload["command"] = json!(["/bin/sh", "/oci-bootstrap/bootstrap.sh"]);
+        workload["args"] = json!(["/config/deployment.json", "/state"]);
+        workload["securityContext"] = json!({
+            "allowPrivilegeEscalation": false,
+            "capabilities": {"drop": ["ALL"], "add": ["SYS_ADMIN", "CHOWN", "SETUID", "SETGID", "SETPCAP", "DAC_OVERRIDE"]},
+            "appArmorProfile": {"type": "Localhost", "localhostProfile": oci.apparmor_profile},
+            "seccompProfile": {"type": "Unconfined"}
+        });
+        workload["volumeMounts"]
+            .as_array_mut()
+            .context("missing volume mounts")?
+            .push(
+                json!({"name": "oci-bootstrap", "mountPath": "/oci-bootstrap", "readOnly": true}),
+            );
+        pod_spec["volumes"].as_array_mut().context("missing volumes")?.push(
+            json!({"name": "oci-bootstrap", "configMap": {"name": oci.bootstrap_config_map, "items": [{"key": "bootstrap.sh", "path": "bootstrap.sh"}]}}),
+        );
     }
     let objects = json!({"apiVersion":"v1","kind":"List","items":[
     {"apiVersion":"v1","kind":"Service","metadata":{"name":name,"labels":labels},"spec":{"clusterIP":"None","selector":labels,"ports":[{"name":"placeholder","port":9}]}},
@@ -834,13 +932,7 @@ async fn kubernetes(config: &Config, task: &Task) -> Result<Option<String>> {
     {"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":name,"labels":labels},"spec":{
         "replicas":1,"serviceName":name,"selector":{"matchLabels":labels},"template":{
             "metadata":{"labels":labels,"annotations":{"actrium.io/restart":generation}},
-                "spec":{"automountServiceAccountToken":false,"hostAliases":config.workload_host_aliases,"nodeSelector":{"kubernetes.io/arch":architecture},"securityContext":{"runAsNonRoot":true,"runAsUser":10001,"fsGroup":10001,"fsGroupChangePolicy":"OnRootMismatch"},
-                "containers":[{"name":"workload","image":image,"command":["/usr/local/bin/asp-agent"],"args":["workload","--deployment","/config/deployment.json","--state","/state"],
-                    "securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
-                    "resources":{"requests":{"cpu":format!("{}m",profile.cpu_millis),"memory":profile.memory_bytes.to_string()},"limits":{"cpu":format!("{}m",profile.cpu_millis),"memory":profile.memory_bytes.to_string()}},
-                    "readinessProbe":{"exec":{"command":["/usr/local/bin/asp-agent","ready","--state","/state"]}},
-                    "volumeMounts":[{"name":"state","mountPath":"/state"},{"name":"config","mountPath":"/config","readOnly":true}]}],
-                "volumes":[{"name":"state","persistentVolumeClaim":{"claimName":name}},{"name":"config","secret":{"secretName":name,"defaultMode":288}}]}
+            "spec": pod_spec
         }}}]});
     kube(
         config,
@@ -848,15 +940,21 @@ async fn kubernetes(config: &Config, task: &Task) -> Result<Option<String>> {
         Some(serde_json::to_vec(&objects)?),
     )
     .await?;
-    kube(
+    let rollout = if is_oci {
+        OCI_ROLLOUT_TIMEOUT
+    } else {
+        ROLLOUT_TIMEOUT
+    };
+    kube_with_timeout(
         config,
         &[
             "rollout",
             "status",
             &format!("statefulset/{name}"),
-            &format!("--timeout={}s", ROLLOUT_TIMEOUT.as_secs()),
+            &format!("--timeout={}s", rollout.as_secs()),
         ],
         None,
+        rollout + Duration::from_secs(30),
     )
     .await?;
     let logs = kube(
@@ -897,13 +995,24 @@ async fn kubernetes(config: &Config, task: &Task) -> Result<Option<String>> {
     Ok(Some(actor))
 }
 
-async fn download(client: &Client, href: &str, path: &Path, limit: u64) -> Result<()> {
+async fn download(
+    client: &Client,
+    href: &str,
+    path: &Path,
+    limit: u64,
+    timeout: Duration,
+) -> Result<()> {
     let url = Url::parse(href)?;
     ensure!(
         url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
         "package href must use credential-free HTTPS"
     );
-    let mut response = client.get(url).send().await?.error_for_status()?;
+    let mut response = client
+        .get(url)
+        .timeout(timeout)
+        .send()
+        .await?
+        .error_for_status()?;
     let directory = path.parent().context("invalid package location")?;
     let staged = tempfile::NamedTempFile::new_in(directory)?;
     let mut file = tokio::fs::File::from_std(staged.reopen()?);
@@ -916,6 +1025,16 @@ async fn download(client: &Client, href: &str, path: &Path, limit: u64) -> Resul
     file.sync_all().await?;
     staged.persist(path)?;
     Ok(())
+}
+
+fn oci_configuration(
+    path: &Path,
+    package_sha256: &str,
+) -> Result<(toml::Table, actr_config::OciRuntimeConfig)> {
+    let mut template: toml::Table = toml::from_str(&fs::read_to_string(path)?)?;
+    template.insert("package-sha256".into(), package_sha256.into());
+    let config = toml::Value::Table(template.clone()).try_into()?;
+    Ok((template, config))
 }
 
 async fn workload(
@@ -1017,10 +1136,10 @@ async fn workload(
     let client = https(None, None)?;
     let package_path = state.join("echo.actr");
     let limit = actr_pack::DEFAULT_MAX_VERIFIED_ENTRY_BYTES as u64;
-    let service_limit = if deployment.package.profile == "actr.container/1" {
-        deployment.storage_bytes
+    let (service_limit, download_timeout) = if deployment.package.profile == "actr.container/1" {
+        (deployment.storage_bytes, OCI_DOWNLOAD_TIMEOUT)
     } else {
-        limit
+        (limit, Duration::from_secs(30))
     };
     if !package_path.exists() {
         download(
@@ -1028,6 +1147,7 @@ async fn workload(
             &deployment.service_href,
             &package_path,
             service_limit,
+            download_timeout,
         )
         .await?;
     }
@@ -1075,22 +1195,21 @@ async fn workload(
         } else {
             source.join("oci-host.toml")
         };
-        let mut oci: toml::Table = toml::from_str(&fs::read_to_string(source)?)?;
-        oci.insert(
-            "package-sha256".into(),
-            deployment.package.service.sha256.clone().into(),
-        );
-        oci.insert("state-dir".into(), "oci-state".into());
-        oci.insert("image-dir".into(), "oci-images".into());
-        oci.insert(
+        let (mut template, oci) = oci_configuration(&source, &deployment.package.service.sha256)?;
+        template.insert(
             "memory-limit-bytes".into(),
-            i64::try_from(deployment.memory_bytes)?.into(),
+            oci.memory_limit_bytes
+                .min(i64::try_from(deployment.memory_bytes)?)
+                .into(),
         );
-        if let Some(data) = oci.get_mut("data").and_then(toml::Value::as_table_mut) {
-            data.insert("path".into(), "oci-data".into());
-            fs::create_dir_all(state.join("oci-data"))?;
+        template.insert(
+            "max-package-bytes".into(),
+            i64::try_from(oci.max_package_bytes.min(deployment.storage_bytes))?.into(),
+        );
+        if let Some(data) = &oci.data {
+            fs::create_dir_all(state.join(&data.path))?;
         }
-        config["oci"] = serde_json::to_value(oci)?;
+        config["hyper"]["oci"] = serde_json::to_value(template)?;
     }
     let config_path = state.join("actr.toml");
     private_write(&config_path, toml::to_string(&config)?.as_bytes())?;
@@ -1122,7 +1241,12 @@ async fn workload(
         runtime.arg("--open-join");
     }
     let mut child = runtime.spawn()?;
-    let start = tokio::time::Instant::now() + Duration::from_secs(115);
+    let timeout = if deployment.package.profile == "actr.container/1" {
+        OCI_READINESS_TIMEOUT
+    } else {
+        Duration::from_secs(115)
+    };
+    let start = tokio::time::Instant::now() + timeout;
     loop {
         if let Ok(actor_id) = read_actor_id(state) {
             println!("ASP_ACTOR_READY {actor_id}");

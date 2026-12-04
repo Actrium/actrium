@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::{
     catalog::{Catalog, validate_digest, verify_front_selection},
-    protocol::{Artifact, Deployment, Package, PublishedRelease, StartPublished},
+    protocol::{Artifact, Deployment, Package, PublishedRelease, Resources, StartPublished},
     store::{Service, Store},
 };
 
@@ -111,7 +111,7 @@ impl Loran {
         ensure!(
             matches!(
                 service.profile.as_str(),
-                "actr.component/1" | "actr.container/1"
+                "actr.component/1" | "actr.container/1" | "actr.native/1"
             ),
             "selected release is not a supported Service"
         );
@@ -319,6 +319,7 @@ impl Loran {
             .into_iter()
             .min_by_key(|endpoint| endpoint.priority)
             .context("Realm Profile has no signaling endpoint")?;
+        let resources = Resources::for_profile(&service.package.profile);
         Ok((
             Deployment {
                 package: service.package.clone(),
@@ -341,9 +342,9 @@ impl Loran {
                 open_join: open,
                 profile_sequence: profile.sequence,
                 realm_profile: Some(signed_profile),
-                cpu_millis: 250,
-                memory_bytes: 128 * 1024 * 1024,
-                storage_bytes: 1024 * 1024 * 1024,
+                cpu_millis: resources.cpu_millis,
+                memory_bytes: resources.memory_bytes,
+                storage_bytes: resources.storage_bytes,
             },
             realm_client,
         ))

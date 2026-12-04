@@ -478,6 +478,7 @@ dependencies = [
 name = "actr-service-provider"
 version = "0.10.7"
 dependencies = [
+ "actr-config",
  "actr-hyper",
  "actr-pack",
  "actr-protocol",

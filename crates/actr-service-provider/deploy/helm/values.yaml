@@ -13,3 +13,7 @@ architecture: aarch64
 scheduleOnControlPlane: false
 workloadHostAliases: []
 ociConfigMap: ""
+ociRuntimeImage: ""
+ociNodeHostname: ""
+ociAppArmorProfile: ""
+nativeEnabled: false

@@ -53,7 +53,7 @@ function human(value) {
 }
 
 function profile(value) {
-  return {"actr.component/1": "WASM Component", "actr.container/1": "OCI"}[value] || value;
+  return {"actr.component/1": "WASM Component", "actr.container/1": "OCI", "actr.native/1": "Native"}[value] || value;
 }
 
 function backend(value) {

@@ -105,13 +105,20 @@ data:
     namespace = {{ .Release.Namespace | quote }}
     runtime_image = {{ .Values.runtimeImage | quote }}
     reclaim_verifier = "/verifier/verify"
+    {{- if .Values.ociConfigMap }}
+    oci_template = "/oci/oci-host.toml"
+    {{- end }}
     {{- range .Values.workloadHostAliases }}
     [[workload_host_aliases]]
     ip = {{ .ip | quote }}
     hostnames = {{ .hostnames | toJson }}
     {{- end }}
     {{- if .Values.ociConfigMap }}
-    oci_template = "/oci/oci-host.toml"
+    [kubernetes_oci]
+    image = {{ required "ociRuntimeImage is required when ociConfigMap is set" .Values.ociRuntimeImage | quote }}
+    node_hostname = {{ required "ociNodeHostname is required when ociConfigMap is set" .Values.ociNodeHostname | quote }}
+    apparmor_profile = {{ required "ociAppArmorProfile is required when ociConfigMap is set" .Values.ociAppArmorProfile | quote }}
+    bootstrap_config_map = {{ .Values.ociConfigMap | quote }}
     {{- end }}
     [capacity]
     backend = "kubernetes"
@@ -119,7 +126,7 @@ data:
     cpu_millis = {{ .Values.cpuMillis | int64 }}
     memory_bytes = {{ .Values.memoryBytes | int64 }}
     storage_bytes = {{ .Values.storageBytes | int64 }}
-    profiles = [ "actr.component/1"{{ if .Values.ociConfigMap }}, "actr.container/1"{{ end }} ]
+    profiles = [ "actr.component/1"{{ if .Values.nativeEnabled }}, "actr.native/1"{{ end }}{{ if .Values.ociConfigMap }}, "actr.container/1"{{ end }} ]
     storage_class = {{ $class | quote }}
 ---
 apiVersion: apps/v1

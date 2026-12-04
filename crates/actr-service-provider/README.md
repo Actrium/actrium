@@ -80,8 +80,16 @@ provide the Loran admin password for ASP's Realm API calls. The optional
 with `asp-password-hash`, which reads the password on standard input. Keep the
 keys and password file private to the Loran runtime user.
 
-Place the Linux binaries `asp-agent` and `actr` in `deploy/dist`. For the
-Agent image, also supply a `kubectl` compatible with the managed cluster. Use
+Place the Linux binaries `asp-agent` and `actr` in `deploy/dist`. Build the Workload
+CLI on Linux with the features required by the image:
+
+```sh
+cargo build --locked -p actr-cli --bin actr --features wasm-engine,dynclib-engine
+```
+
+For an OCI Workload image, also enable `oci-engine` and run `actr oci doctor`
+with the host configuration after bootstrapping the selected node. For the
+Agent image, supply a `kubectl` compatible with the managed cluster. Use
 `deploy` as the Docker build context and select the `agent` or `workload` target.
 
 ## Enroll a resource pool
@@ -101,13 +109,31 @@ Agent image, also supply a `kubectl` compatible with the managed cluster. Use
 4. Approve the connected pool in ASP. Keep Agent state on a persistent volume
    or directory to preserve the pool identity and operation journal.
 
-The capacity in Agent settings is the administrator's allocatable budget
-for that pool. Kubernetes makes the final node scheduling decision. For OCI,
-provision the Hyper supervisor, rootless Syd, bubblewrap, umoci, policy and
-delegated cgroup support, and supply a compatible host configuration via
-`oci_template` or the Helm `ociConfigMap`. The default container image is
-for WASM. OCI requires an image and node configuration supporting the OCI
-runtime on the selected host.
+The capacity in Agent settings is the administrator's placement budget for
+that pool. ASP reserves CPU, memory and storage per Service profile.
+Kubernetes makes the final scheduling decision.
+
+- WASM Component is available on the standard Workload image. To advertise
+  Native, build the standard Workload image with an `actr` binary that enables
+  `dynclib-engine`, and set `nativeEnabled=true`. Publish Native packages for
+  the pool's architecture and the Workload image's host ABI. Native executes
+  inside the same non-root Pod boundary as WASM, with no ServiceAccount token.
+- To advertise Actor Container, set `ociConfigMap`, `ociRuntimeImage`,
+  `ociNodeHostname` and `ociAppArmorProfile`. Provision the selected node for
+  rootless Syd and delegated cgroup v2. The OCI image must provide
+  `asp-agent`, an OCI-enabled `actr`, the Hyper supervisor, Syd, bubblewrap,
+  umoci and the host policy. The ConfigMap contains `oci-host.toml` (the
+  contents of `[hyper.oci]`, with the package digest supplied at launch)
+  and `bootstrap.sh`. The trusted bootstrap receives the deployment JSON
+  path and persistent state path as its two arguments. It must establish
+  the cgroups and bounded image filesystem, then drop privileges before
+  executing `asp-agent workload`. The sample in
+  `deploy/kubernetes-oci-bootstrap.sh` uses `/tmp/asp-oci/runtime` for OCI
+  state, a bounded tmpfs at `/tmp/asp-oci/images`, and a cgroup parent at
+  `/sys/fs/cgroup/asp-delegate`. Set those paths in the host TOML when
+  using the sample. The OCI profile is advertised while its
+  configured node is Ready and schedulable. For a VM, provision OCI host
+  prerequisites and set `oci_template` to the corresponding TOML file.
 
 ## Use an actr publisher
 

@@ -64,7 +64,7 @@ export function PublishedServices() {
     return () => controller.abort();
   }, [refresh]);
 
-  const services = releases.filter(({ runtime }) => runtime === "actr.component/1" || runtime === "actr.container/1");
+  const services = releases.filter(({ runtime }) => ["actr.component/1", "actr.container/1", "actr.native/1"].includes(runtime));
   async function prepare(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting) return;

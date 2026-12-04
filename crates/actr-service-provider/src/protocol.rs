@@ -43,6 +43,48 @@ pub struct NodeResources {
     pub memory_bytes: u64,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Resources {
+    pub cpu_millis: u64,
+    pub memory_bytes: u64,
+    pub storage_bytes: u64,
+}
+
+impl Resources {
+    pub fn for_profile(profile: &str) -> Self {
+        let (cpu_millis, memory_mib, storage_gib) = match profile {
+            "actr.container/1" => (2000, 4096, 2),
+            "actr.native/1" => (500, 256, 1),
+            _ => (250, 128, 1),
+        };
+        Self {
+            cpu_millis,
+            memory_bytes: memory_mib * 1024 * 1024,
+            storage_bytes: storage_gib * 1024 * 1024 * 1024,
+        }
+    }
+
+    pub fn from_deployment(deployment: &Deployment) -> Self {
+        Self {
+            cpu_millis: deployment.cpu_millis,
+            memory_bytes: deployment.memory_bytes,
+            storage_bytes: deployment.storage_bytes,
+        }
+    }
+
+    pub fn reserve(&mut self, other: Self) {
+        self.cpu_millis = self.cpu_millis.saturating_add(other.cpu_millis);
+        self.memory_bytes = self.memory_bytes.saturating_add(other.memory_bytes);
+        self.storage_bytes = self.storage_bytes.saturating_add(other.storage_bytes);
+    }
+
+    pub fn fits(self, capacity: &Capacity) -> bool {
+        self.cpu_millis <= capacity.cpu_millis
+            && self.memory_bytes <= capacity.memory_bytes
+            && self.storage_bytes <= capacity.storage_bytes
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Artifact {
     pub sha256: String,

@@ -87,7 +87,7 @@ impl Release {
     fn is_service(&self) -> bool {
         matches!(
             self.profile.as_str(),
-            "actr.component/1" | "actr.container/1"
+            "actr.component/1" | "actr.container/1" | "actr.native/1"
         )
     }
 

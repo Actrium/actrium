@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    protocol::{Action, Artifact, Capacity, Deployment, Package, Phase, Report, Task},
+    protocol::{Action, Artifact, Capacity, Deployment, Package, Phase, Report, Resources, Task},
     publishers::{Publisher, PublisherSummary},
 };
 
@@ -776,19 +776,22 @@ fn check_pool(tx: &Transaction<'_>, pool: Uuid, selected: &Service) -> Result<()
     }
     let mut query = tx.prepare("SELECT document FROM services WHERE id <> ?1")?;
     let rows = query.query_map([selected.id.to_string()], |row| row.get::<_, String>(0))?;
-    let mut allocated = 0u64;
+    let budget = |service: &Service| {
+        service.deployment.as_ref().map_or_else(
+            || Resources::for_profile(&service.package.profile),
+            Resources::from_deployment,
+        )
+    };
+    let mut allocated = budget(selected);
     for row in rows {
         let mut service = serde_json::from_str(&row?)?;
         expire(&mut service);
         if service.pool_id == Some(pool) && service.state != "deleted" {
-            allocated += 1;
+            allocated.reserve(budget(&service));
         }
     }
-    let available = (capacity.cpu_millis / 250)
-        .min(capacity.memory_bytes / (128 * 1024 * 1024))
-        .min(capacity.storage_bytes / (1024 * 1024 * 1024));
     ensure!(
-        allocated < available,
+        allocated.fits(&capacity),
         "resource pool has no unreserved Service capacity"
     );
     Ok(())
@@ -1106,6 +1109,56 @@ fn realm_has_other_services(tx: &Transaction<'_>, service: &Service) -> Result<b
 mod tests {
     use super::*;
     use crate::protocol::{Artifact, Backend, StartPublished};
+
+    #[test]
+    fn mixed_profiles_share_the_pool_budget() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(&directory.path().join("asp.db"))?;
+        let pool_id = Uuid::new_v4();
+        let capacity = Capacity {
+            backend: Backend::Kubernetes,
+            architecture: "x86_64".into(),
+            cpu_millis: 4000,
+            memory_bytes: 4 * 1024 * 1024 * 1024,
+            storage_bytes: 10 * 1024 * 1024 * 1024,
+            profiles: vec!["actr.native/1".into(), "actr.container/1".into()],
+            storage_class: Some("test".into()),
+            kubernetes: None,
+        };
+        let package = |profile: &str| Package {
+            name: profile.into(),
+            profile: profile.into(),
+            service: Artifact {
+                sha256: "a".repeat(64),
+                actor_type: "publisher.example/service@1.0.0".into(),
+                public_key: String::new(),
+                key_id: String::new(),
+            },
+            front: None,
+            publisher_id: None,
+        };
+        store.tx(|tx| {
+            tx.execute(
+                "INSERT INTO pools VALUES (?1,'Test pool','test-certificate',1,?2,?3)",
+                params![
+                    pool_id.to_string(),
+                    serde_json::to_string(&capacity)?,
+                    now()
+                ],
+            )?;
+            let container = insert_service(tx, package("actr.container/1"), "OCI".into())?;
+            check_pool(tx, pool_id, &container)?;
+            let mut native = insert_service(tx, package("actr.native/1"), "Native".into())?;
+            native.pool_id = Some(pool_id);
+            native.state = "reserved".into();
+            save_service(tx, &native)?;
+            assert!(check_pool(tx, pool_id, &container).is_err());
+
+            native.lease_until = Some(0);
+            save_service(tx, &native)?;
+            check_pool(tx, pool_id, &container)
+        })
+    }
 
     #[test]
     fn publisher_deployment_records_one_operation_and_rolls_back_an_invalid_pool() -> Result<()> {
