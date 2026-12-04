@@ -3,24 +3,31 @@
  *
  * The host process verifies the .actr package (four-layer funnel), ships the
  * bytes over Binder, and the renderer extracts guest.bundle.js into
- * RendererGuestModule. This component pulls that verified source and renders
- * it through keel's sandboxed EngineView.
+ * RendererGuestModule. This component verifies the signed v1 capability
+ * manifest again and exposes the same Host contract used by macOS.
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import { AppRegistry, NativeModules, StyleSheet, Text, View } from 'react-native';
+import {
+  AppRegistry,
+  NativeEventEmitter,
+  NativeModules,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { Engine } from 'keel';
-import { defineKeelContract, implementHostModules, rpc } from 'keel/contract';
 import { DefaultComponents, EngineView } from 'keel/host/preset';
-import { readV1Linkage } from 'keel/v1';
+import { createHostModules } from './actrium-runtime/src/runtime-host/host-modules';
+import { bindV1HostModules, verifyV1RuntimeGuest } from './actrium-runtime/src/runtime-host/v1-guest';
+import { createNativeServiceEventSource } from './actrium-runtime/src/runtime-host/service-events';
+import { NativeServiceStreams } from './actrium-runtime/src/runtime-host/service-streams';
+import { GuestTTS } from './actrium-runtime/src/runtime-host/guest-tts';
+import { Svg } from './actrium-runtime/src/runtime-host/guest-svg-renderer.rnsvg';
 
 const { RendererGuestModule, KeelSandboxNative } = NativeModules;
 
 // Android does not auto-install the sandbox JSI globals (unlike the iOS
-// constructor swizzle). KeelSandboxNativeModule.initialize() explicitly
-// expects the JS entry point to call installEngine(), which injects the
-// selected sandbox's JSI global into this runtime. It is a blocking synchronous
-// method, so the global exists before any Engine is constructed. Safe to call
-// again if the bundle reloads.
+// constructor swizzle). Install QuickJS before constructing any Engine.
 if (KeelSandboxNative) {
   try {
     const installed = KeelSandboxNative.installEngine('quickjs');
@@ -32,56 +39,152 @@ if (KeelSandboxNative) {
   console.error('[ActriumGuestHost] KeelSandboxNative module is missing');
 }
 
+const rendererEvents = RendererGuestModule ? new NativeEventEmitter(RendererGuestModule) : null;
+const speechSessions = new Map();
+const revocationListeners = new Map();
+let speechSessionSequence = 0;
+
+rendererEvents?.addListener('guestSpeechEvent', (raw) => {
+  const event = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  const session = speechSessions.get(event.sessionId);
+  if (!session || session.tabId !== event.tabId) return;
+  if (event.type === 'interim') session.onInterim?.({ text: event.text ?? '' });
+  if (event.type === 'state') session.onState?.({ state: event.state });
+});
+
+rendererEvents?.addListener('capabilityRevoked', (raw) => {
+  const event = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  for (const listener of revocationListeners.get(event.capability) ?? []) listener();
+});
+
 const MAX_PULL_ATTEMPTS = 20;
 const PULL_INTERVAL_MS = 300;
 
-/** Minimal debug capabilities for rendering the bundled ds-demo smoke test.
- *  The fixed-route echo service mirrors its protobuf payload, which is exactly
- *  EchoService's contract. Other capabilities stay explicit and fail when an
- *  unsupported method is actually invoked; the production capability broker
- *  will replace this debug adapter. */
-function createDebugHostCapabilities(source) {
-  const linkage = readV1Linkage(source);
-  const moduleSpecs = {};
-  const implementations = {};
-
-  for (const [moduleId, exportName] of linkage.links) {
-    if (!moduleId.startsWith('host:') || !exportName) continue;
-    moduleSpecs[moduleId] ??= {};
-    implementations[moduleId] ??= {};
-    moduleSpecs[moduleId][exportName] = rpc();
-
-    if (moduleId.startsWith('host:service/') && exportName === 'call') {
-      implementations[moduleId][exportName] = async (input) => ({
-        payloadBase64: input?.payloadBase64 ?? '',
-      });
-    } else if (moduleId === 'host:tab' && exportName === 'setTitle') {
-      implementations[moduleId][exportName] = async (input) => {
-        console.log(`[ActriumGuestHost] debug guest title: ${input?.title ?? ''}`);
-      };
-    } else if (moduleId === 'host:file-export' && exportName === 'save') {
-      implementations[moduleId][exportName] = async (input) => {
-        console.log(`[ActriumGuestHost] debug guest export: ${input?.name ?? ''}`);
-        return { uri: 'debug://local-guest-export' };
-      };
-    } else {
-      implementations[moduleId][exportName] = async () => {
-        throw new Error(`Debug host method not implemented: ${moduleId}.${exportName}`);
-      };
-    }
-  }
-
-  const contract = defineKeelContract({
-    version: '1',
-    hostModules: moduleSpecs,
-    guestExports: {},
-  });
-  return { contract, hostModules: implementHostModules(contract, implementations) };
+/** Sends a sandbox capability invocation through the verified tab's renderer
+ *  channel. The host resolves the origin from tabId; JS cannot choose it. */
+async function invokeHostCapability(tabId, moduleId, exportName, input) {
+  if (!RendererGuestModule) throw new Error('RendererGuestModule is unavailable');
+  const resultJson = await RendererGuestModule.invokeCapability(
+    tabId,
+    moduleId,
+    exportName,
+    JSON.stringify(input ?? null),
+  );
+  return JSON.parse(resultJson);
 }
 
-// The generic preset intentionally has no demo-specific controls. These small
-// placeholders keep the smoke-test layout visible without pretending to be the
-// final Menu/Select/Svg host implementations.
+function onCapabilityRevoked(capability, listener) {
+  const listeners = revocationListeners.get(capability) ?? new Set();
+  listeners.add(listener);
+  revocationListeners.set(capability, listeners);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) revocationListeners.delete(capability);
+  };
+}
+
+function nativeServiceEmitter() {
+  return {
+    addListener: (_eventName, listener) => rendererEvents.addListener('realmServiceEvent', (raw) => {
+      listener(typeof raw === 'string' ? JSON.parse(raw) : raw);
+    }),
+  };
+}
+
+/** Native adapters shared with the macOS Host implementation. Each operation
+ *  crosses the origin-scoped broker; no guest capability is implemented by a
+ *  local echo or a synthetic success response. */
+function createAndroidHostAdapters(tabId, profile) {
+  const invoke = (moduleId, method, input) => invokeHostCapability(tabId, moduleId, method, input);
+  const authorizeCapability = (capability) => invoke('host:authorization', 'authorize', { capability });
+  const streamSubscriptions = new Map();
+  const serviceBridge = {
+    subscribeServiceEvents: async (ownerTabId, events) => {
+      const result = await invoke('host:service', 'subscribeEvents', { events });
+      return result.subscriptionId;
+    },
+    unsubscribeServiceEvents: (_ownerTabId, subscriptionId) => {
+      const streamId = streamSubscriptions.get(subscriptionId);
+      streamSubscriptions.delete(subscriptionId);
+      const request = streamId
+        ? invoke('host:service-stream', 'unregister', { streamId })
+        : invoke('host:service', 'unsubscribeEvents', { subscriptionId });
+      void request.catch((error) => {
+        console.warn('[ActriumGuestHost] Service unsubscribe failed', error);
+      });
+    },
+    subscribeServiceStream: async (_ownerTabId, streamId) => {
+      const result = await invoke('host:service-stream', 'register', { streamId });
+      streamSubscriptions.set(result.subscriptionId, streamId);
+      return result.subscriptionId;
+    },
+  };
+  const events = JSON.parse(profile.capabilities).hostModules?.service?.events ?? [];
+  const serviceEventSource = events.length
+    ? createNativeServiceEventSource(serviceBridge, tabId, events, nativeServiceEmitter)
+    : undefined;
+  const serviceStreams = new NativeServiceStreams(
+    tabId,
+    serviceBridge,
+    (listener) => {
+      const subscription = nativeServiceEmitter().addListener('realmServiceEvent', listener);
+      return () => subscription.remove();
+    },
+  );
+  const tts = new GuestTTS({
+    bridge: {
+      speak: (sessionId, text, locale, voice) =>
+        invoke('host:tts', 'speak', { sessionId, text, locale, voice }),
+      stop: (sessionId) => invoke('host:tts', 'stop', { sessionId }),
+    },
+    authorize: authorizeCapability,
+    onRevoked: onCapabilityRevoked,
+    onCleanupError: (error) => console.warn('[ActriumGuestHost] TTS cleanup failed', error),
+  });
+
+  return {
+    adapters: {
+      hasServiceCapability: profile.permissions.includes('service.call'),
+      hasServiceOnCapability: profile.permissions.includes('service.on'),
+      callActor: (request) => invoke('host:service', 'call', request),
+      serviceEventSource,
+      serviceStreams,
+      sendServiceUpload: (input) => invoke('host:service-stream', 'send', input),
+      closeServiceUpload: (input) => invoke('host:service-stream', 'closeUpload', input),
+      authorizeCapability,
+      onCapabilityRevoked,
+      writeClipboardText: async (text) => invoke('host:clipboard', 'writeText', { text }),
+      setTabTitle: (title) => {
+        void invoke('host:tab', 'setTitle', { title }).catch((error) => {
+          console.warn('[ActriumGuestHost] Tab title update failed', error);
+        });
+      },
+      localStorage: (operation, input) => invoke('host:local-storage', operation, input),
+      pickFiles: (input) => invoke('host:file-import', 'pick', input),
+      saveFile: (input) => invoke('host:file-export', 'save', input),
+      openFilePreview: async (fileId) => invoke('host:file-import', 'openPreview', { fileId }),
+      releaseCachedFile: async (fileId) => invoke('host:file-import', 'release', { fileId }),
+      recognizeSpeech: (input, onInterim, onState) => {
+        speechSessionSequence += 1;
+        const sessionId = `android-speech-${speechSessionSequence}`;
+        speechSessions.set(sessionId, { tabId, onInterim, onState });
+        return invoke('host:speech', 'recognize', { ...input, sessionId }).finally(() => {
+          speechSessions.delete(sessionId);
+        });
+      },
+      stopSpeech: () => invoke('host:speech', 'stop', {}),
+      tts,
+    },
+    cleanup: () => {
+      serviceStreams.dispose();
+      speechSessions.clear();
+      void tts.dispose();
+    },
+  };
+}
+
+// Menu and Select still need an Android popup presenter. Keeping them separate
+// from the Host RPC adapter makes that UI dependency explicit.
 function SmokeTestMenu({ children, style }) {
   return <View style={style}>{children}</View>;
 }
@@ -97,50 +200,99 @@ function SmokeTestSelect({ options = [], value, style }) {
   );
 }
 
-function SmokeTestSvg({ width = 0, height = 0, style }) {
-  return <View style={[{ width, height }, style]} />;
+function registeredComponents(manifest) {
+  const available = {
+    View: DefaultComponents.View,
+    Text: DefaultComponents.Text,
+    ScrollView: DefaultComponents.ScrollView,
+    TextInput: DefaultComponents.TextInput,
+    Button: DefaultComponents.Button,
+    FlatList: DefaultComponents.FlatList,
+    Switch: DefaultComponents.Switch,
+    Menu: SmokeTestMenu,
+    Select: SmokeTestSelect,
+    Svg,
+  };
+  const selected = {};
+  for (const name of manifest.components) {
+    if (name === 'ImageAsset') {
+      selected.Image = DefaultComponents.Image;
+      selected.ImageAsset = DefaultComponents.Image;
+    } else if (available[name]) {
+      selected[name] = available[name];
+    }
+  }
+  return selected;
 }
 
-function ActriumGuestHost() {
+function ActriumGuestHost({ tabId }) {
   const [source, setSource] = useState(null);
+  const [profile, setProfile] = useState(null);
   const [error, setError] = useState(null);
 
-  const engine = useMemo(() => {
-    if (!source) return null;
-    const capabilities = createDebugHostCapabilities(source);
-    // QuickJS is keel's cross-platform native backend. Explicit selection keeps
-    // DefaultProvider from choosing Hermes merely because both JSI bindings were
-    // installed by a previous bundle version.
-    const nextEngine = new Engine({
+  const verification = useMemo(() => {
+    if (!source || !profile) return null;
+    if (typeof profile.capabilities !== 'string' || !Array.isArray(profile.permissions)) {
+      return { ok: false, details: ['The package has no valid capability metadata.'] };
+    }
+    return verifyV1RuntimeGuest(source, profile.capabilities, profile.permissions);
+  }, [source, profile]);
+
+  const engineBundle = useMemo(() => {
+    if (!source || !profile || !verification?.ok) return null;
+    const native = createAndroidHostAdapters(tabId, profile);
+    const subscriptions = new Set();
+    const hostModules = createHostModules({
+      ...native.adapters,
+      trackServiceEventSubscription: (cleanup) => {
+        subscriptions.add(cleanup);
+        return () => subscriptions.delete(cleanup);
+      },
+    });
+    const engine = new Engine({
       sandbox: 'quickjs',
       debug: __DEV__,
-      ...capabilities,
+      ...bindV1HostModules(
+        verification.linkage,
+        hostModules,
+        native.adapters.authorizeCapability,
+      ),
+      requireWhitelist: verification.manifest.imports.filter((id) => !id.startsWith('host:')),
+      restrictToRegisteredComponents: true,
+      textNodeRenderer: DefaultComponents.Text,
     });
-    nextEngine.register({
-      ...DefaultComponents,
-      Menu: SmokeTestMenu,
-      Select: SmokeTestSelect,
-      Svg: SmokeTestSvg,
-    });
-    return nextEngine;
-  }, [source]);
+    engine.register(registeredComponents(verification.manifest));
+    return {
+      engine,
+      cleanup: () => {
+        for (const cleanup of subscriptions) cleanup();
+        subscriptions.clear();
+        native.cleanup();
+      },
+    };
+  }, [source, profile, tabId, verification]);
+
+  useEffect(() => () => engineBundle?.cleanup(), [engineBundle]);
 
   useEffect(() => {
     let mounted = true;
     let attempts = 0;
-
     const pull = () => {
       if (!mounted || !RendererGuestModule) return;
-      RendererGuestModule.getGuestCode()
-        .then((code) => {
-          if (mounted) setSource(code);
+      Promise.all([
+        RendererGuestModule.getGuestCode(),
+        RendererGuestModule.getGuestProfile(),
+      ])
+        .then(([code, profileJson]) => {
+          if (!mounted) return;
+          setSource(code);
+          setProfile(JSON.parse(profileJson));
         })
         .catch((e) => {
           attempts += 1;
           if (attempts >= MAX_PULL_ATTEMPTS) {
             if (mounted) setError(String(e));
           } else {
-            // loadPackage may land after the RN bundle is up; poll briefly.
             setTimeout(pull, PULL_INTERVAL_MS);
           }
         });
@@ -151,16 +303,18 @@ function ActriumGuestHost() {
     };
   }, []);
 
-  if (error) {
+  const verificationError = verification && !verification.ok
+    ? `Capability manifest verification failed: ${verification.details.join(' ')}`
+    : null;
+  const displayError = error ?? verificationError;
+  if (displayError) {
     return (
       <View style={styles.center}>
-        <Text style={styles.errorText}>{error}</Text>
+        <Text style={styles.errorText}>{displayError}</Text>
       </View>
     );
   }
-  if (!source || !engine) {
-    return <View style={styles.blank} />;
-  }
+  if (!source || !profile || !engineBundle) return <View style={styles.blank} />;
   return (
     <View
       style={styles.blank}
@@ -170,7 +324,7 @@ function ActriumGuestHost() {
       }}
     >
       <EngineView
-        engine={engine}
+        engine={engineBundle.engine}
         source={source}
         style={styles.blank}
         onLoad={() => console.log('[ActriumGuestHost] guest loaded')}

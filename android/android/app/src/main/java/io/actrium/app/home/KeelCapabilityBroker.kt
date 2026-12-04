@@ -1,0 +1,326 @@
+package io.actrium.app.home
+
+import android.util.Base64
+import io.actrium.app.renderer.KeelCapabilityHandler
+import io.actrium.app.renderer.KeelCapabilityRequest
+import io.actrium.app.renderer.KeelCapabilityResult
+import org.json.JSONObject
+
+/** Routes Keel's public v1 modules to native shell facilities. */
+class KeelCapabilityBroker(
+    private val authorizer: GuestPermissionController,
+    private val onTabTitle: (tabId: String, title: String) -> Unit,
+    private val fileExporter: FileExporter,
+    private val serviceInvoker: ServiceInvoker,
+    private val clipboardWriter: ClipboardWriter,
+    private val localStorage: LocalStorage,
+    private val fileImporter: FileImporter,
+    private val speechRecognizer: SpeechRecognizer,
+    private val textToSpeech: TextToSpeech,
+) : KeelCapabilityHandler {
+
+    fun interface FileExporter {
+        fun save(
+            request: KeelCapabilityRequest,
+            name: String,
+            bytes: ByteArray,
+            completion: (KeelCapabilityResult) -> Unit,
+        )
+    }
+
+    fun interface ClipboardWriter {
+        fun write(request: KeelCapabilityRequest, text: String, completion: (KeelCapabilityResult) -> Unit)
+    }
+
+    fun interface LocalStorage {
+        fun perform(
+            request: KeelCapabilityRequest,
+            operation: String,
+            input: JSONObject,
+            completion: (KeelCapabilityResult) -> Unit,
+        )
+    }
+
+    interface FileImporter {
+        fun pick(request: KeelCapabilityRequest, input: JSONObject, completion: (KeelCapabilityResult) -> Unit)
+        fun openPreview(request: KeelCapabilityRequest, fileId: String, completion: (KeelCapabilityResult) -> Unit)
+        fun release(request: KeelCapabilityRequest, fileId: String, completion: (KeelCapabilityResult) -> Unit)
+    }
+
+    interface SpeechRecognizer {
+        fun recognize(
+            request: KeelCapabilityRequest,
+            sessionId: String,
+            locale: String?,
+            continuous: Boolean,
+            completion: (KeelCapabilityResult) -> Unit,
+        )
+
+        fun stop(request: KeelCapabilityRequest, completion: (KeelCapabilityResult) -> Unit)
+    }
+
+    interface TextToSpeech {
+        fun speak(
+            request: KeelCapabilityRequest,
+            sessionId: String,
+            text: String,
+            locale: String?,
+            voice: String,
+            completion: (KeelCapabilityResult) -> Unit,
+        )
+
+        fun stop(request: KeelCapabilityRequest, sessionId: String, completion: (KeelCapabilityResult) -> Unit)
+    }
+
+    interface ServiceInvoker {
+        fun invoke(
+            request: KeelCapabilityRequest,
+            route: String,
+            operation: String,
+            payloadBase64: String,
+            timeoutMs: Long,
+            uploadId: String?,
+            completion: (KeelCapabilityResult) -> Unit,
+        )
+
+        fun subscribeEvents(
+            request: KeelCapabilityRequest,
+            events: List<String>,
+            completion: (KeelCapabilityResult) -> Unit,
+        )
+
+        fun unsubscribeEvents(
+            request: KeelCapabilityRequest,
+            subscriptionId: String,
+            completion: (KeelCapabilityResult) -> Unit,
+        )
+
+        fun registerStream(
+            request: KeelCapabilityRequest,
+            streamId: String,
+            completion: (KeelCapabilityResult) -> Unit,
+        )
+
+        fun unregisterStream(
+            request: KeelCapabilityRequest,
+            streamId: String,
+            completion: (KeelCapabilityResult) -> Unit,
+        )
+
+        fun sendUpload(
+            request: KeelCapabilityRequest,
+            uploadId: String,
+            streamId: String,
+            chunkSize: Int,
+            payloadBase64: String,
+            completion: (KeelCapabilityResult) -> Unit,
+        )
+
+        fun closeUpload(
+            request: KeelCapabilityRequest,
+            uploadId: String,
+            completion: (KeelCapabilityResult) -> Unit,
+        )
+    }
+
+    override fun handle(
+        request: KeelCapabilityRequest,
+        completion: (KeelCapabilityResult) -> Unit,
+    ) {
+        val input = lazy { JSONObject(request.payloadJson) }
+        if (request.moduleId == "host:authorization" && request.method == "authorize") {
+            try {
+                authorizer.authorize(request, input.value.getString("capability"), completion)
+            } catch (e: Exception) {
+                completion(KeelCapabilityResult.failure(e.message ?: "Invalid authorization input"))
+            }
+            return
+        }
+        val capability = requiredCapability(request)
+        if (capability == null) {
+            completion(
+                KeelCapabilityResult.failure(
+                    "Unsupported Keel capability: ${request.moduleId}.${request.method}",
+                ),
+            )
+            return
+        }
+        authorizer.authorize(request, capability) { authorization ->
+            if (!authorization.success) {
+                completion(authorization)
+                return@authorize
+            }
+            try {
+                dispatch(request, input.value, completion)
+            } catch (e: Exception) {
+                completion(KeelCapabilityResult.failure(e.message ?: "Invalid capability input"))
+            }
+        }
+    }
+
+    private fun requiredCapability(request: KeelCapabilityRequest): String? = when {
+        request.moduleId == "host:service" || request.moduleId.startsWith(SERVICE_PREFIX) -> when (request.method) {
+            "call" -> "service.call"
+            "subscribeEvents", "unsubscribeEvents" -> "service.on"
+            else -> null
+        }
+        request.moduleId == "host:service-stream" -> when (request.method) {
+            "register", "unregister", "onChunk", "send", "closeUpload" ->
+                "${request.moduleId}.${request.method}"
+            else -> null
+        }
+        request.moduleId == "host:clipboard" && request.method == "writeText" -> "host:clipboard.write"
+        request.moduleId == "host:tab" && request.method == "setTitle" -> "host:tab.setTitle"
+        request.moduleId == "host:local-storage" && request.method in LOCAL_STORAGE_METHODS ->
+            "${request.moduleId}.${request.method}"
+        request.moduleId == "host:speech" && request.method in setOf("recognize", "stop") ->
+            "${request.moduleId}.${request.method}"
+        request.moduleId == "host:tts" && request.method in setOf("speak", "stop") ->
+            "${request.moduleId}.${request.method}"
+        request.moduleId == "host:file-import" && request.method in setOf("pick", "openPreview", "release") ->
+            "${request.moduleId}.${request.method}"
+        request.moduleId == "host:file-export" && request.method == "save" -> "host:file-export.save"
+        else -> null
+    }
+
+    private fun dispatch(
+        request: KeelCapabilityRequest,
+        input: JSONObject,
+        completion: (KeelCapabilityResult) -> Unit,
+    ) {
+        when {
+            request.moduleId == "host:tab" && request.method == "setTitle" -> {
+                val title = input.getString("title")
+                require(title.toByteArray(Charsets.UTF_8).size <= 256) { "The tab title is too long" }
+                onTabTitle(request.tabId, title)
+                completion(KeelCapabilityResult.success())
+            }
+            request.moduleId == "host:file-export" && request.method == "save" -> {
+                val name = input.getString("name")
+                val nameBytes = name.toByteArray(Charsets.UTF_8)
+                require(nameBytes.size in 1..255 && name != "." && name != ".." &&
+                    name.none { it == '/' || it == '\\' || it.isISOControl() }) {
+                    "The export name is invalid"
+                }
+                val bytes = Base64.decode(input.getString("base64"), Base64.DEFAULT)
+                require(bytes.size <= MAX_FILE_BYTES) { "The export exceeds the 7 MiB limit" }
+                fileExporter.save(request, name, bytes, completion)
+            }
+            request.moduleId == "host:clipboard" && request.method == "writeText" -> {
+                clipboardWriter.write(request, input.getString("text"), completion)
+            }
+            request.moduleId == "host:local-storage" && request.method in LOCAL_STORAGE_METHODS -> {
+                localStorage.perform(request, request.method, input, completion)
+            }
+            request.moduleId == "host:file-import" && request.method == "pick" -> {
+                fileImporter.pick(request, input, completion)
+            }
+            request.moduleId == "host:file-import" && request.method == "openPreview" -> {
+                fileImporter.openPreview(request, input.getString("fileId"), completion)
+            }
+            request.moduleId == "host:file-import" && request.method == "release" -> {
+                fileImporter.release(request, input.getString("fileId"), completion)
+            }
+            request.moduleId == "host:speech" && request.method == "recognize" -> {
+                speechRecognizer.recognize(
+                    request,
+                    input.getString("sessionId"),
+                    if (input.has("locale") && !input.isNull("locale")) input.getString("locale") else null,
+                    input.optBoolean("continuous", false),
+                    completion,
+                )
+            }
+            request.moduleId == "host:speech" && request.method == "stop" -> {
+                speechRecognizer.stop(request, completion)
+            }
+            request.moduleId == "host:tts" && request.method == "speak" -> {
+                textToSpeech.speak(
+                    request,
+                    input.getString("sessionId"),
+                    input.getString("text"),
+                    if (input.has("locale") && !input.isNull("locale")) input.getString("locale") else null,
+                    input.optString("voice", "system"),
+                    completion,
+                )
+            }
+            request.moduleId == "host:tts" && request.method == "stop" -> {
+                textToSpeech.stop(request, input.getString("sessionId"), completion)
+            }
+            request.moduleId == "host:service" && request.method == "subscribeEvents" -> {
+                val values = input.getJSONArray("events")
+                val events = (0 until values.length()).map { values.getString(it) }
+                serviceInvoker.subscribeEvents(request, events, completion)
+            }
+            request.moduleId == "host:service" && request.method == "unsubscribeEvents" -> {
+                serviceInvoker.unsubscribeEvents(request, input.getString("subscriptionId"), completion)
+            }
+            request.moduleId == "host:service-stream" && request.method == "register" -> {
+                serviceInvoker.registerStream(request, input.getString("streamId"), completion)
+            }
+            request.moduleId == "host:service-stream" && request.method == "unregister" -> {
+                serviceInvoker.unregisterStream(request, input.getString("streamId"), completion)
+            }
+            request.moduleId == "host:service-stream" && request.method == "send" -> {
+                serviceInvoker.sendUpload(
+                    request,
+                    input.getString("uploadId"),
+                    input.getString("streamId"),
+                    input.getInt("chunkSize"),
+                    input.getString("payloadBase64"),
+                    completion,
+                )
+            }
+            request.moduleId == "host:service-stream" && request.method == "closeUpload" -> {
+                serviceInvoker.closeUpload(request, input.getString("uploadId"), completion)
+            }
+            (request.moduleId == "host:service" || request.moduleId.startsWith(SERVICE_PREFIX)) &&
+                request.method == "call" -> {
+                val route = if (request.moduleId.startsWith(SERVICE_PREFIX)) {
+                    decodeServiceRoute(request.moduleId)
+                } else {
+                    input.getString("route")
+                }
+                val timeoutMs = input.optLong("timeoutMs", DEFAULT_SERVICE_TIMEOUT_MS)
+                require(timeoutMs > 0 && timeoutMs <= MAX_SERVICE_TIMEOUT_MS) { "Invalid Service timeout" }
+                val upload = input.optJSONObject("upload")
+                val operation = upload?.optString("action") ?: "call"
+                require(operation in setOf("call", "open", "continue")) { "Invalid Service upload action" }
+                serviceInvoker.invoke(
+                    request = request,
+                    route = route,
+                    operation = operation,
+                    payloadBase64 = input.getString("payloadBase64"),
+                    timeoutMs = timeoutMs,
+                    uploadId = upload?.optString("uploadId")?.takeIf { it.isNotEmpty() },
+                    completion = completion,
+                )
+            }
+            else -> completion(
+                KeelCapabilityResult.failure(
+                    "The Android host method is not available yet: ${request.moduleId}.${request.method}",
+                ),
+            )
+        }
+    }
+
+    private fun decodeServiceRoute(moduleId: String): String {
+        val encoded = moduleId.removePrefix(SERVICE_PREFIX)
+        require(encoded.isNotEmpty() && encoded.length % 2 == 0 && encoded.all { it in HEX }) {
+            "Invalid fixed Service route"
+        }
+        val bytes = encoded.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        return String(bytes, Charsets.UTF_8).also { route ->
+            require(SERVICE_ROUTE.matches(route)) { "Invalid fixed Service route" }
+        }
+    }
+
+    companion object {
+        private const val SERVICE_PREFIX = "host:service/"
+        private const val HEX = "0123456789abcdef"
+        private const val DEFAULT_SERVICE_TIMEOUT_MS = 30_000L
+        private const val MAX_SERVICE_TIMEOUT_MS = 300_000L
+        private const val MAX_FILE_BYTES = 7 * 1024 * 1024
+        private val LOCAL_STORAGE_METHODS = setOf("getItem", "setItem", "removeItem", "replaceItems")
+        private val SERVICE_ROUTE = Regex("[A-Za-z_][A-Za-z0-9_-]*(\\.[A-Za-z_][A-Za-z0-9_-]*)+")
+    }
+}

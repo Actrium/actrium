@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "keelApi": "1.0",
+  "guestEntry": "workload/guest.js",
+  "imports": [
+    "host:file-export",
+    "host:service",
+    "host:tab",
+    "keel/guest",
+    "react",
+    "react/jsx-runtime"
+  ],
+  "hostModules": {
+    "file-export": {
+      "rpc": [
+        "save"
+      ]
+    },
+    "service": {
+      "rpc": [
+        "echo.EchoService.Echo"
+      ]
+    },
+    "tab": {
+      "rpc": [
+        "setTitle"
+      ]
+    }
+  },
+  "components": [
+    "Button",
+    "Menu",
+    "ScrollView",
+    "Select",
+    "Svg",
+    "Text",
+    "TextInput",
+    "View"
+  ]
+}

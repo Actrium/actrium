@@ -58,6 +58,8 @@ class RealmFrontResolver(context: Context) {
         val publisherDomain: String,
         val verified: VerifiedActrPackageInfo,
         val trustedKeyId: String,
+        val trustedKeyBytes: ByteArray,
+        val verifiedProfileBody: String,
         val sha256Hex: String,
         val archiveBytes: ByteArray,
         /** Non-null when this navigation redeemed an invite. */
@@ -229,11 +231,13 @@ class RealmFrontResolver(context: Context) {
         onProgress("Verifying the Front package (${publisherKeys.size} candidate keys)…")
         var verified: VerifiedActrPackageInfo? = null
         var trustedKeyId: String? = null
+        var trustedKeyBytes: ByteArray? = null
         var lastError: ActrPackageVerificationException? = null
         for (key in publisherKeys) {
             try {
                 verified = ActriumCore.verifyRealmFrontPackage(archive, key.bytes, profile)
                 trustedKeyId = key.id
+                trustedKeyBytes = key.bytes
                 break
             } catch (e: ActrPackageVerificationException) {
                 lastError = e
@@ -252,6 +256,9 @@ class RealmFrontResolver(context: Context) {
             publisherDomain = publisher.domain,
             verified = verified,
             trustedKeyId = trustedKeyId ?: "",
+            trustedKeyBytes = trustedKeyBytes
+                ?: throw RealmFlowException("The verified Front signing key is unavailable"),
+            verifiedProfileBody = acceptance.body,
             sha256Hex = actualDigest,
             archiveBytes = archive,
             joinResult = joinResult,
