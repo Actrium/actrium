@@ -11,6 +11,7 @@ import {
   AppRegistry,
   NativeEventEmitter,
   NativeModules,
+  Pressable,
   StyleSheet,
   Text,
   View,
@@ -200,13 +201,48 @@ function SmokeTestSelect({ options = [], value, style }) {
   );
 }
 
+// Mirrors the macOS GuestButton in StandaloneGuestApp.tsx: a Pressable that
+// renders children when provided (guests nest Svg icons inside Buttons),
+// falling back to the title text. The keel preset Button wraps RN Button and
+// drops children, so it cannot be used here.
+function GuestButton({
+  title,
+  onPress,
+  color = '#2563eb',
+  disabled = false,
+  style,
+  children,
+  accessibilityLabel,
+  testID,
+}) {
+  return (
+    <Pressable
+      accessibilityRole='button'
+      accessibilityLabel={accessibilityLabel ?? title}
+      testID={testID}
+      disabled={disabled}
+      onPress={() => onPress?.()}
+      style={({ pressed }) => [{
+        alignItems: 'center',
+        backgroundColor: disabled ? '#31527f' : color,
+        borderRadius: 10,
+        padding: 14,
+      }, style, pressed && { opacity: 0.8 }]}
+    >
+      {children ?? <Text style={{ color: '#ffffff', fontSize: 16, fontWeight: '600' }}>
+        {title}
+      </Text>}
+    </Pressable>
+  );
+}
+
 function registeredComponents(manifest) {
   const available = {
     View: DefaultComponents.View,
     Text: DefaultComponents.Text,
     ScrollView: DefaultComponents.ScrollView,
     TextInput: DefaultComponents.TextInput,
-    Button: DefaultComponents.Button,
+    Button: GuestButton,
     FlatList: DefaultComponents.FlatList,
     Switch: DefaultComponents.Switch,
     Menu: SmokeTestMenu,
