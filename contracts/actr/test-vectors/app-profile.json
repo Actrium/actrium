@@ -1,5 +1,5 @@
 {
-  "description": "Actr Realm Profile interoperability vectors, actr/protocols/realm-profile.md sections 4-6. Signatures generated independently with Python cryptography and public RFC 8032 section 7.1 test keys. No deployment secrets. JCS inputs use integer and exactly representable 1.5 numbers.",
+  "description": "Actr App Profile interoperability vectors, actr/protocols/realm-profile.md sections 4-6. Signatures generated independently with Python cryptography and public RFC 8032 section 7.1 test keys. No deployment secrets. JCS inputs use integer and exactly representable 1.5 numbers.",
   "realm": "k7m2q9xh@acme.com",
   "key_sets": {
     "initial": {
@@ -69,9 +69,9 @@
   "profiles": {
     "active": {
       "document": {
-        "schema": "actr.realm/v1",
+        "schema": "actr.app/v1",
         "sequence": 31,
-        "realm": {
+        "app": {
           "name": "k7m2q9xh@acme.com",
           "display_name": "Acme Notes",
           "status": "active",
@@ -154,27 +154,27 @@
         },
         "issued_at": "2026-07-29T00:00:00Z",
         "x-extension": {
-          "\ue000": "BMP",
-          "\ud83d\ude00": "astral",
+          "": "BMP",
+          "😀": "astral",
           "numbers": [
             1,
             1.5
           ],
-          "text": "caf\u00e9"
+          "text": "café"
         },
         "signature": {
           "key_id": "rs-a",
           "algorithm": "Ed25519",
-          "value": "UIovNxL+4ypXf4mNxYX7Af2QcK2nAPIxxMofAm6DHSeDLSNkomcl9hhgLdzKybOZpJHS+WdSD9bbAYp57InsAg=="
+          "value": "tbyfRNfSUYPQUI7LEUGx9S6mvGhon1ip4r2pQ4qHFKdYQa2ORtdAR7v08mwDOc+wvWkTETNAu/BEY1xJ82wLBg=="
         }
       },
-      "jcs": "{\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"realm\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.realm/v1\",\"sequence\":31,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"caf\u00e9\",\"\ud83d\ude00\":\"astral\",\"\ue000\":\"BMP\"}}"
+      "jcs": "{\"app\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.app/v1\",\"sequence\":31,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"café\",\"😀\":\"astral\",\"\":\"BMP\"}}"
     },
     "successor": {
       "document": {
-        "schema": "actr.realm/v1",
+        "schema": "actr.app/v1",
         "sequence": 32,
-        "realm": {
+        "app": {
           "name": "k7m2q9xh@acme.com",
           "display_name": "Updated Notes",
           "status": "active",
@@ -257,27 +257,27 @@
         },
         "issued_at": "2026-07-29T00:00:00Z",
         "x-extension": {
-          "\ue000": "BMP",
-          "\ud83d\ude00": "astral",
+          "": "BMP",
+          "😀": "astral",
           "numbers": [
             1,
             1.5
           ],
-          "text": "caf\u00e9"
+          "text": "café"
         },
         "signature": {
           "key_id": "rs-a",
           "algorithm": "Ed25519",
-          "value": "8C+NarETv5jpCtSHFz/TtVS4y2xvfsF2Afb57dkHwk+kwv45mirMsT/28KCpYi+exyoItQ4w+076MoxTwI6PBA=="
+          "value": "RM8bVXWbjHdr6u7qxCepjtjf9GBUBq45JiaKaslmIoEizOXmd8u5mL8hBVwKMDP4uaaX0vDy5YCftUv983TfDA=="
         }
       },
-      "jcs": "{\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"realm\":{\"display_name\":\"Updated Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.realm/v1\",\"sequence\":32,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"caf\u00e9\",\"\ud83d\ude00\":\"astral\",\"\ue000\":\"BMP\"}}"
+      "jcs": "{\"app\":{\"display_name\":\"Updated Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.app/v1\",\"sequence\":32,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"café\",\"😀\":\"astral\",\"\":\"BMP\"}}"
     },
     "same_sequence_changed": {
       "document": {
-        "schema": "actr.realm/v1",
+        "schema": "actr.app/v1",
         "sequence": 31,
-        "realm": {
+        "app": {
           "name": "k7m2q9xh@acme.com",
           "display_name": "Changed without a new sequence",
           "status": "active",
@@ -360,27 +360,27 @@
         },
         "issued_at": "2026-07-29T00:00:00Z",
         "x-extension": {
-          "\ue000": "BMP",
-          "\ud83d\ude00": "astral",
+          "": "BMP",
+          "😀": "astral",
           "numbers": [
             1,
             1.5
           ],
-          "text": "caf\u00e9"
+          "text": "café"
         },
         "signature": {
           "key_id": "rs-a",
           "algorithm": "Ed25519",
-          "value": "sD4mxrJa8/FgWh1YsQkEA9gZ/JoE/fL43wyso7wupNqHF2/iavJHvDf2MRSdX8U2m1c2te/ZGlmNEv431Y64BA=="
+          "value": "fd2E8bSW+Q9Ep+tXqrzdTz1DW5XjrwpqiZ9elmaWLEzfEs+u9QDsO8+/Le6o56kryqeb3u6q44HCw7w2UF8oAg=="
         }
       },
-      "jcs": "{\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"realm\":{\"display_name\":\"Changed without a new sequence\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.realm/v1\",\"sequence\":31,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"caf\u00e9\",\"\ud83d\ude00\":\"astral\",\"\ue000\":\"BMP\"}}"
+      "jcs": "{\"app\":{\"display_name\":\"Changed without a new sequence\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.app/v1\",\"sequence\":31,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"café\",\"😀\":\"astral\",\"\":\"BMP\"}}"
     },
     "provider_changed": {
       "document": {
-        "schema": "actr.realm/v1",
+        "schema": "actr.app/v1",
         "sequence": 32,
-        "realm": {
+        "app": {
           "name": "k7m2q9xh@acme.com",
           "display_name": "Acme Notes",
           "status": "active",
@@ -463,27 +463,27 @@
         },
         "issued_at": "2026-07-29T00:00:00Z",
         "x-extension": {
-          "\ue000": "BMP",
-          "\ud83d\ude00": "astral",
+          "": "BMP",
+          "😀": "astral",
           "numbers": [
             1,
             1.5
           ],
-          "text": "caf\u00e9"
+          "text": "café"
         },
         "signature": {
           "key_id": "rs-a",
           "algorithm": "Ed25519",
-          "value": "rt1KJGptziADliEEFBN4AoGU+uAVlrNNkiHAzMykWudH4h8pM7l1hhrwkkAT3w6fAbn2W3bLntZzD3/7V0zMDg=="
+          "value": "benDDPxXoDiy5stx6HW/cKQU4Uy9RVfVsdW12DDf+bunNprox4bvbPBCz1OXpeYzjPziL5c9M2IC1sd4WJ8sBQ=="
         }
       },
-      "jcs": "{\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"other.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"realm\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.realm/v1\",\"sequence\":32,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"caf\u00e9\",\"\ud83d\ude00\":\"astral\",\"\ue000\":\"BMP\"}}"
+      "jcs": "{\"app\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"other.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.app/v1\",\"sequence\":32,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"café\",\"😀\":\"astral\",\"\":\"BMP\"}}"
     },
     "retired": {
       "document": {
-        "schema": "actr.realm/v1",
+        "schema": "actr.app/v1",
         "sequence": 33,
-        "realm": {
+        "app": {
           "name": "k7m2q9xh@acme.com",
           "display_name": "Acme Notes",
           "status": "retired",
@@ -549,27 +549,27 @@
         },
         "issued_at": "2026-07-29T00:00:00Z",
         "x-extension": {
-          "\ue000": "BMP",
-          "\ud83d\ude00": "astral",
+          "": "BMP",
+          "😀": "astral",
           "numbers": [
             1,
             1.5
           ],
-          "text": "caf\u00e9"
+          "text": "café"
         },
         "signature": {
           "key_id": "rs-a",
           "algorithm": "Ed25519",
-          "value": "fLd+XcyASoIgIuwjRDAgOFMSje2SJKlekR/Gq4mb99+u1aTKPpUhohMeacxnPZN3rYXn+mYGgwGoSvULZg42CA=="
+          "value": "K7QZ1On40gtgk2LGoYdAhNWnoTYE8dGhANy8kqfc5TIO2Z1dY+YXMG/aLDPOaZTobwJi50KsHgQohLtQXSsOAQ=="
         }
       },
-      "jcs": "{\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"realm\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"retired\",\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.realm/v1\",\"sequence\":33,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"caf\u00e9\",\"\ud83d\ude00\":\"astral\",\"\ue000\":\"BMP\"}}"
+      "jcs": "{\"app\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"retired\",\"x-extension\":{\"enabled\":true}},\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.app/v1\",\"sequence\":33,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"café\",\"😀\":\"astral\",\"\":\"BMP\"}}"
     },
     "retired_with_selection": {
       "document": {
-        "schema": "actr.realm/v1",
+        "schema": "actr.app/v1",
         "sequence": 33,
-        "realm": {
+        "app": {
           "name": "k7m2q9xh@acme.com",
           "display_name": "Acme Notes",
           "status": "retired",
@@ -652,27 +652,27 @@
         },
         "issued_at": "2026-07-29T00:00:00Z",
         "x-extension": {
-          "\ue000": "BMP",
-          "\ud83d\ude00": "astral",
+          "": "BMP",
+          "😀": "astral",
           "numbers": [
             1,
             1.5
           ],
-          "text": "caf\u00e9"
+          "text": "café"
         },
         "signature": {
           "key_id": "rs-a",
           "algorithm": "Ed25519",
-          "value": "VL+NUGXjs7XitY+P09GkQugu/b8TRvgwx+w6UZryPKx0AnYXM8fs+ekqzAEGtNCkVPsdAzeq3t5EI+i9q2VSAA=="
+          "value": "YqvmW5LAYcWMCGiFzHPBe2j3Z5tUJncPQzytErGWpYpiiwlD3wg+yhm383WPBsg4LiTl2fi6f9pIuBhfEWM7Bw=="
         }
       },
-      "jcs": "{\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"realm\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"retired\",\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.realm/v1\",\"sequence\":33,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"caf\u00e9\",\"\ud83d\ude00\":\"astral\",\"\ue000\":\"BMP\"}}"
+      "jcs": "{\"app\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"retired\",\"x-extension\":{\"enabled\":true}},\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.app/v1\",\"sequence\":33,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"café\",\"😀\":\"astral\",\"\":\"BMP\"}}"
     },
     "retired_null_selection": {
       "document": {
-        "schema": "actr.realm/v1",
+        "schema": "actr.app/v1",
         "sequence": 33,
-        "realm": {
+        "app": {
           "name": "k7m2q9xh@acme.com",
           "display_name": "Acme Notes",
           "status": "retired",
@@ -739,27 +739,27 @@
         },
         "issued_at": "2026-07-29T00:00:00Z",
         "x-extension": {
-          "\ue000": "BMP",
-          "\ud83d\ude00": "astral",
+          "": "BMP",
+          "😀": "astral",
           "numbers": [
             1,
             1.5
           ],
-          "text": "caf\u00e9"
+          "text": "café"
         },
         "signature": {
           "key_id": "rs-a",
           "algorithm": "Ed25519",
-          "value": "tNXaeXPPnvOVbiYU6zEpIYkJjzcTGDLM/nIzz30CQuLFv6quVYjK3hD/LLTHs0D1oc3lBmm9v+gqVzBgmr6mDg=="
+          "value": "PxJAsG6b4KzX/d49DNTNqSXCSqHYU3G2ERiGyiR0Zvd7CSOiovanJHOgNlF5zjr28GZeD1SkloK8cpA+8/1fBQ=="
         }
       },
-      "jcs": "{\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":null,\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"realm\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"retired\",\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.realm/v1\",\"sequence\":33,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"caf\u00e9\",\"\ud83d\ude00\":\"astral\",\"\ue000\":\"BMP\"}}"
+      "jcs": "{\"app\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"retired\",\"x-extension\":{\"enabled\":true}},\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":null,\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.app/v1\",\"sequence\":33,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"café\",\"😀\":\"astral\",\"\":\"BMP\"}}"
     },
     "rollback": {
       "document": {
-        "schema": "actr.realm/v1",
+        "schema": "actr.app/v1",
         "sequence": 30,
-        "realm": {
+        "app": {
           "name": "k7m2q9xh@acme.com",
           "display_name": "Acme Notes",
           "status": "active",
@@ -842,27 +842,27 @@
         },
         "issued_at": "2026-07-29T00:00:00Z",
         "x-extension": {
-          "\ue000": "BMP",
-          "\ud83d\ude00": "astral",
+          "": "BMP",
+          "😀": "astral",
           "numbers": [
             1,
             1.5
           ],
-          "text": "caf\u00e9"
+          "text": "café"
         },
         "signature": {
           "key_id": "rs-a",
           "algorithm": "Ed25519",
-          "value": "pt5T14aPNRTClNOJ+wRD6bjKX3AMruuae8iji1x0HmzkHb56X7SoBafoypVrA73BcTQWu83IenfPbsqsdy2RDQ=="
+          "value": "Sc21NaRdcv19hN76o+LZdNWoqmPc7psBJI17zdADrGCKJoVKR6mqpRCindV892xRFUtkL6ASfEF0F0dCxjYdDA=="
         }
       },
-      "jcs": "{\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"realm\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.realm/v1\",\"sequence\":30,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"caf\u00e9\",\"\ud83d\ude00\":\"astral\",\"\ue000\":\"BMP\"}}"
+      "jcs": "{\"app\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.app/v1\",\"sequence\":30,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"café\",\"😀\":\"astral\",\"\":\"BMP\"}}"
     },
     "zero_sequence": {
       "document": {
-        "schema": "actr.realm/v1",
+        "schema": "actr.app/v1",
         "sequence": 0,
-        "realm": {
+        "app": {
           "name": "k7m2q9xh@acme.com",
           "display_name": "Acme Notes",
           "status": "active",
@@ -945,27 +945,27 @@
         },
         "issued_at": "2026-07-29T00:00:00Z",
         "x-extension": {
-          "\ue000": "BMP",
-          "\ud83d\ude00": "astral",
+          "": "BMP",
+          "😀": "astral",
           "numbers": [
             1,
             1.5
           ],
-          "text": "caf\u00e9"
+          "text": "café"
         },
         "signature": {
           "key_id": "rs-a",
           "algorithm": "Ed25519",
-          "value": "0dpp/NLBZakucALyGdziuf9eMI1/9pUXd2bIj3Fi6p57RjWoimMLv6AmsOA/drimS7U6eDago40jG8LOKfm7Ag=="
+          "value": "Bi1XaAme+TC82fPxcmCg5oV/MVYovc9JldMjP7YyL4qPjFNtDC9+cNeqhridiTJzk0nyXFk7mmWlwbw7JuXpDA=="
         }
       },
-      "jcs": "{\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"realm\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.realm/v1\",\"sequence\":0,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"caf\u00e9\",\"\ud83d\ude00\":\"astral\",\"\ue000\":\"BMP\"}}"
+      "jcs": "{\"app\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.app/v1\",\"sequence\":0,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"café\",\"😀\":\"astral\",\"\":\"BMP\"}}"
     },
     "max_sequence": {
       "document": {
-        "schema": "actr.realm/v1",
+        "schema": "actr.app/v1",
         "sequence": 9007199254740991,
-        "realm": {
+        "app": {
           "name": "k7m2q9xh@acme.com",
           "display_name": "Acme Notes",
           "status": "active",
@@ -1048,27 +1048,27 @@
         },
         "issued_at": "2026-07-29T00:00:00Z",
         "x-extension": {
-          "\ue000": "BMP",
-          "\ud83d\ude00": "astral",
+          "": "BMP",
+          "😀": "astral",
           "numbers": [
             1,
             1.5
           ],
-          "text": "caf\u00e9"
+          "text": "café"
         },
         "signature": {
           "key_id": "rs-a",
           "algorithm": "Ed25519",
-          "value": "NiEjxPeLlKTTC8lACsoDfaSR4ww7tpm7zEKaI05JYYRCR8ZgPVobeWNS8if5DLznSDO4QBEKi9pAzXmtL3saAQ=="
+          "value": "XpqO23HrfkoyvvTAiFHotBPqgjZ0kak45sKToKdTajzBWxKtIP1QfjpJeKYGRX71INX6qw87hTsP1IPTm4+mBA=="
         }
       },
-      "jcs": "{\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":4294967295,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"realm\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.realm/v1\",\"sequence\":9007199254740991,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"caf\u00e9\",\"\ud83d\ude00\":\"astral\",\"\ue000\":\"BMP\"}}"
+      "jcs": "{\"app\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":4294967295,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.app/v1\",\"sequence\":9007199254740991,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"café\",\"😀\":\"astral\",\"\":\"BMP\"}}"
     },
     "issuer_rotation": {
       "document": {
-        "schema": "actr.realm/v1",
+        "schema": "actr.app/v1",
         "sequence": 32,
-        "realm": {
+        "app": {
           "name": "k7m2q9xh@acme.com",
           "display_name": "Acme Notes",
           "status": "active",
@@ -1160,27 +1160,27 @@
         },
         "issued_at": "2026-07-29T00:00:00Z",
         "x-extension": {
-          "\ue000": "BMP",
-          "\ud83d\ude00": "astral",
+          "": "BMP",
+          "😀": "astral",
           "numbers": [
             1,
             1.5
           ],
-          "text": "caf\u00e9"
+          "text": "café"
         },
         "signature": {
           "key_id": "rs-a",
           "algorithm": "Ed25519",
-          "value": "iGPjg3vBOFo9CimVpcuy9pdYxIV5KgpMmoayNWaSQTetffEuhyU2YbXXyI0ght1C+UUMfy3CsxD+rQ2UgDXqAQ=="
+          "value": "BBeODx4IYXnDKsZ+rcfvaNFqsFZSj6eG+KKZ0DKQycO6g+RPZu4NLT1D7ZRR98ADuZcMiKsLDz77WTKoBkEeCg=="
         }
       },
-      "jcs": "{\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"retired\"},{\"algorithm\":\"Ed25519\",\"id\":\"0\",\"public_key\":\"11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\",\"status\":\"active\"},{\"algorithm\":\"Ed25519\",\"id\":\"4294967295\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"retired\"}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"realm\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.realm/v1\",\"sequence\":32,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"caf\u00e9\",\"\ud83d\ude00\":\"astral\",\"\ue000\":\"BMP\"}}"
+      "jcs": "{\"app\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"retired\"},{\"algorithm\":\"Ed25519\",\"id\":\"0\",\"public_key\":\"11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\",\"status\":\"active\"},{\"algorithm\":\"Ed25519\",\"id\":\"4294967295\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"retired\"}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.app/v1\",\"sequence\":32,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"café\",\"😀\":\"astral\",\"\":\"BMP\"}}"
     },
     "unlisted_signer": {
       "document": {
-        "schema": "actr.realm/v1",
+        "schema": "actr.app/v1",
         "sequence": 31,
-        "realm": {
+        "app": {
           "name": "k7m2q9xh@acme.com",
           "display_name": "Acme Notes",
           "status": "active",
@@ -1263,27 +1263,27 @@
         },
         "issued_at": "2026-07-29T00:00:00Z",
         "x-extension": {
-          "\ue000": "BMP",
-          "\ud83d\ude00": "astral",
+          "": "BMP",
+          "😀": "astral",
           "numbers": [
             1,
             1.5
           ],
-          "text": "caf\u00e9"
+          "text": "café"
         },
         "signature": {
           "key_id": "rs-unknown",
           "algorithm": "Ed25519",
-          "value": "kBf5aGBkTG3+V+PQzcYCmuyOmYSpjuAeo2dX6E5pmblERN8aNB/VzXU5cdKvhxls9jO4Q4krEpQPjU37MD7DBw=="
+          "value": "j0vWqzH9aydWNMldqSwe9b71Q8wCT/N/EchZDgOwOzMUOccZbv0hPvpZ8yFTxtPugFmUyZvZCJO8iy4fe9VnCw=="
         }
       },
-      "jcs": "{\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"realm\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.realm/v1\",\"sequence\":31,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"caf\u00e9\",\"\ud83d\ude00\":\"astral\",\"\ue000\":\"BMP\"}}"
+      "jcs": "{\"app\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.app/v1\",\"sequence\":31,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"café\",\"😀\":\"astral\",\"\":\"BMP\"}}"
     },
     "invalid_issuer_id": {
       "document": {
-        "schema": "actr.realm/v1",
+        "schema": "actr.app/v1",
         "sequence": 31,
-        "realm": {
+        "app": {
           "name": "k7m2q9xh@acme.com",
           "display_name": "Acme Notes",
           "status": "active",
@@ -1366,27 +1366,27 @@
         },
         "issued_at": "2026-07-29T00:00:00Z",
         "x-extension": {
-          "\ue000": "BMP",
-          "\ud83d\ude00": "astral",
+          "": "BMP",
+          "😀": "astral",
           "numbers": [
             1,
             1.5
           ],
-          "text": "caf\u00e9"
+          "text": "café"
         },
         "signature": {
           "key_id": "rs-a",
           "algorithm": "Ed25519",
-          "value": "94zab3L6CyrjGFlipzWT5IrOiJNSNc4sEWGoM8+3KiTlQS48t8MpHImc+jFC/p3CvoSdkyJ9Czl0Xd+b6mswAQ=="
+          "value": "0YDkg3XbD2sDg46jysB7AhIp37jZGFMaLyaLZ7ZYt3SO82Iu7AFfhnmEAS15Wq/VACvQQF8s9ZzFEBkY/lg2Bg=="
         }
       },
-      "jcs": "{\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"4294967296\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"realm\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.realm/v1\",\"sequence\":31,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"caf\u00e9\",\"\ud83d\ude00\":\"astral\",\"\ue000\":\"BMP\"}}"
+      "jcs": "{\"app\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"4294967296\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.app/v1\",\"sequence\":31,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"café\",\"😀\":\"astral\",\"\":\"BMP\"}}"
     },
     "duplicate_issuer_id": {
       "document": {
-        "schema": "actr.realm/v1",
+        "schema": "actr.app/v1",
         "sequence": 31,
-        "realm": {
+        "app": {
           "name": "k7m2q9xh@acme.com",
           "display_name": "Acme Notes",
           "status": "active",
@@ -1472,27 +1472,27 @@
         },
         "issued_at": "2026-07-29T00:00:00Z",
         "x-extension": {
-          "\ue000": "BMP",
-          "\ud83d\ude00": "astral",
+          "": "BMP",
+          "😀": "astral",
           "numbers": [
             1,
             1.5
           ],
-          "text": "caf\u00e9"
+          "text": "café"
         },
         "signature": {
           "key_id": "rs-a",
           "algorithm": "Ed25519",
-          "value": "1pKkXp1uaTH1HUnMS55Fdk1tNBRIdjdCnbS/mI53wLEZOE2HWcNdHXaNWCxgkk8FT2X3HQ/8j5j8FLe5BAQtBg=="
+          "value": "KPETqp+F4/Rem1pKQwRRdKGHmiOOVaWoDEf/DNzROe2maQ4Il8Ve50n6HJqvk3KxZ4TcLEYbCvQNwIGE9chLBg=="
         }
       },
-      "jcs": "{\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\",\"status\":\"active\"},{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"retired\"}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"realm\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.realm/v1\",\"sequence\":31,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"caf\u00e9\",\"\ud83d\ude00\":\"astral\",\"\ue000\":\"BMP\"}}"
+      "jcs": "{\"app\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\",\"status\":\"active\"},{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"retired\"}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.app/v1\",\"sequence\":31,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"café\",\"😀\":\"astral\",\"\":\"BMP\"}}"
     },
     "invalid_issuer_key": {
       "document": {
-        "schema": "actr.realm/v1",
+        "schema": "actr.app/v1",
         "sequence": 31,
-        "realm": {
+        "app": {
           "name": "k7m2q9xh@acme.com",
           "display_name": "Acme Notes",
           "status": "active",
@@ -1575,27 +1575,27 @@
         },
         "issued_at": "2026-07-29T00:00:00Z",
         "x-extension": {
-          "\ue000": "BMP",
-          "\ud83d\ude00": "astral",
+          "": "BMP",
+          "😀": "astral",
           "numbers": [
             1,
             1.5
           ],
-          "text": "caf\u00e9"
+          "text": "café"
         },
         "signature": {
           "key_id": "rs-a",
           "algorithm": "Ed25519",
-          "value": "alvxHgonNB0Y3nprX+8/iW7V8QMReNSBsNhZ4fLCmpfq+dR8SRYunXNt06KoXEfycfjkv3/lsprXc9yy65EqAg=="
+          "value": "ZB39436Dn8LSsZdhUulL/v/UyBzgWvpEPYuvGMtp8CkUePc+k5HecJohBme/8+hb9G2ygmwYRgjuZQH9WF9/Dg=="
         }
       },
-      "jcs": "{\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"not-base64\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"realm\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.realm/v1\",\"sequence\":31,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"caf\u00e9\",\"\ud83d\ude00\":\"astral\",\"\ue000\":\"BMP\"}}"
+      "jcs": "{\"app\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"not-base64\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.app/v1\",\"sequence\":31,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"café\",\"😀\":\"astral\",\"\":\"BMP\"}}"
     },
     "invalid_sequence": {
       "document": {
-        "schema": "actr.realm/v1",
+        "schema": "actr.app/v1",
         "sequence": 9007199254740992,
-        "realm": {
+        "app": {
           "name": "k7m2q9xh@acme.com",
           "display_name": "Acme Notes",
           "status": "active",
@@ -1678,27 +1678,27 @@
         },
         "issued_at": "2026-07-29T00:00:00Z",
         "x-extension": {
-          "\ue000": "BMP",
-          "\ud83d\ude00": "astral",
+          "": "BMP",
+          "😀": "astral",
           "numbers": [
             1,
             1.5
           ],
-          "text": "caf\u00e9"
+          "text": "café"
         },
         "signature": {
           "key_id": "rs-a",
           "algorithm": "Ed25519",
-          "value": "NJpjPTloRzqEdKd9qilmtaegStCoYzO+MJ/JG7nnhd0mlNKGTXJ39hEEIFVP7i/thDhGCKaibXUeU+ydt4GVAA=="
+          "value": "7DyKOjMwUc9y0eJbD/BEAMNhk42jcBlQ7T1jhUmhR+CxsdD08OUMUYlvgMKj66EEZz+R4RFvl5fHCoBtgg3CCw=="
         }
       },
-      "jcs": "{\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"realm\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.realm/v1\",\"sequence\":9007199254740992,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"caf\u00e9\",\"\ud83d\ude00\":\"astral\",\"\ue000\":\"BMP\"}}"
+      "jcs": "{\"app\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.app/v1\",\"sequence\":9007199254740992,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"café\",\"😀\":\"astral\",\"\":\"BMP\"}}"
     },
     "tampered_extension": {
       "document": {
-        "schema": "actr.realm/v1",
+        "schema": "actr.app/v1",
         "sequence": 31,
-        "realm": {
+        "app": {
           "name": "k7m2q9xh@acme.com",
           "display_name": "Acme Notes",
           "status": "active",
@@ -1781,8 +1781,8 @@
         },
         "issued_at": "2026-07-29T00:00:00Z",
         "x-extension": {
-          "\ue000": "BMP",
-          "\ud83d\ude00": "astral",
+          "": "BMP",
+          "😀": "astral",
           "numbers": [
             1,
             1.5
@@ -1792,16 +1792,16 @@
         "signature": {
           "key_id": "rs-a",
           "algorithm": "Ed25519",
-          "value": "kBf5aGBkTG3+V+PQzcYCmuyOmYSpjuAeo2dX6E5pmblERN8aNB/VzXU5cdKvhxls9jO4Q4krEpQPjU37MD7DBw=="
+          "value": "hkoNfVoXsuoDR9dI43k9A84syWf1S27XP5VaY0zk1kogkovsfzXgvVYIrYGbzsiSaWE9/bMSZJLiib9aW5lvBA=="
         }
       },
-      "jcs": "{\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"realm\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.realm/v1\",\"sequence\":31,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"tampered\",\"\ud83d\ude00\":\"astral\",\"\ue000\":\"BMP\"}}"
+      "jcs": "{\"app\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.app/v1\",\"sequence\":31,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"tampered\",\"😀\":\"astral\",\"\":\"BMP\"}}"
     },
     "invalid_signature": {
       "document": {
-        "schema": "actr.realm/v1",
+        "schema": "actr.app/v1",
         "sequence": 31,
-        "realm": {
+        "app": {
           "name": "k7m2q9xh@acme.com",
           "display_name": "Acme Notes",
           "status": "active",
@@ -1884,13 +1884,13 @@
         },
         "issued_at": "2026-07-29T00:00:00Z",
         "x-extension": {
-          "\ue000": "BMP",
-          "\ud83d\ude00": "astral",
+          "": "BMP",
+          "😀": "astral",
           "numbers": [
             1,
             1.5
           ],
-          "text": "caf\u00e9"
+          "text": "café"
         },
         "signature": {
           "key_id": "rs-a",
@@ -1898,7 +1898,7 @@
           "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
         }
       },
-      "jcs": "{\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"realm\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.realm/v1\",\"sequence\":31,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"caf\u00e9\",\"\ud83d\ude00\":\"astral\",\"\ue000\":\"BMP\"}}"
+      "jcs": "{\"app\":{\"display_name\":\"Acme Notes\",\"name\":\"k7m2q9xh@acme.com\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}},\"front_package\":\"ui\",\"issued_at\":\"2026-07-29T00:00:00Z\",\"issuer\":{\"keys\":[{\"algorithm\":\"Ed25519\",\"id\":\"7\",\"public_key\":\"PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"status\":\"active\",\"x-extension\":{\"enabled\":true}}],\"url\":\"https://identity.provider.example/realms/acme.com/k7m2q9xh\",\"x-extension\":{\"enabled\":true}},\"packages\":{\"notes\":{\"href\":\"https://cdn.notes.example/team-notes-1.4.2.actr\",\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"type\":\"notes.example/team-notes@1.4.2\",\"x-extension\":{\"enabled\":true}},\"ui\":{\"href\":\"https://cdn.notes.example/team-notes-front-1.4.2.actr\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"type\":\"notes.example/team-notes-front@1.4.2\"}},\"policy\":{\"membership\":\"invite-only\",\"x-extension\":{\"enabled\":true}},\"primary_package\":\"notes\",\"provider\":{\"ice\":[{\"urls\":[\"stun:stun.provider.example:3478\"],\"x-extension\":{\"enabled\":true}},{\"credential_audience\":\"turn-pool-1\",\"urls\":[\"turns:turn.provider.example:5349\"]}],\"id\":\"provider.example\",\"signaling\":[{\"control_plane_id\":\"provider.example/v1\",\"priority\":10,\"ticket_audience\":\"signal-a\",\"url\":\"wss://signal.provider.example/ws\",\"x-extension\":{\"enabled\":true}}],\"x-extension\":{\"enabled\":true}},\"schema\":\"actr.app/v1\",\"sequence\":31,\"x-extension\":{\"numbers\":[1,1.5],\"text\":\"café\",\"😀\":\"astral\",\"\":\"BMP\"}}"
     }
   },
   "verification_cases": [
@@ -1949,7 +1949,7 @@
       "profile": "retired_null_selection",
       "keys": "initial",
       "schema_valid": false,
-      "result": "REALM_PROFILE_INVALID"
+      "result": "APP_PROFILE_INVALID"
     },
     {
       "name": "rollback",
@@ -1984,49 +1984,49 @@
       "profile": "unlisted_signer",
       "keys": "initial",
       "schema_valid": true,
-      "result": "REALM_PROFILE_INVALID"
+      "result": "APP_PROFILE_INVALID"
     },
     {
       "name": "invalid_issuer_id",
       "profile": "invalid_issuer_id",
       "keys": "initial",
       "schema_valid": true,
-      "result": "REALM_PROFILE_INVALID"
+      "result": "APP_PROFILE_INVALID"
     },
     {
       "name": "duplicate_issuer_id",
       "profile": "duplicate_issuer_id",
       "keys": "initial",
       "schema_valid": true,
-      "result": "REALM_PROFILE_INVALID"
+      "result": "APP_PROFILE_INVALID"
     },
     {
       "name": "invalid_issuer_key",
       "profile": "invalid_issuer_key",
       "keys": "initial",
       "schema_valid": false,
-      "result": "REALM_PROFILE_INVALID"
+      "result": "APP_PROFILE_INVALID"
     },
     {
       "name": "invalid_sequence",
       "profile": "invalid_sequence",
       "keys": "initial",
       "schema_valid": false,
-      "result": "REALM_PROFILE_INVALID"
+      "result": "APP_PROFILE_INVALID"
     },
     {
       "name": "tampered_extension",
       "profile": "tampered_extension",
       "keys": "initial",
       "schema_valid": true,
-      "result": "REALM_PROFILE_INVALID"
+      "result": "APP_PROFILE_INVALID"
     },
     {
       "name": "invalid_signature",
       "profile": "invalid_signature",
       "keys": "initial",
       "schema_valid": true,
-      "result": "REALM_PROFILE_INVALID"
+      "result": "APP_PROFILE_INVALID"
     },
     {
       "name": "retired listed signing key still verifies",
@@ -2040,7 +2040,7 @@
       "profile": "active",
       "keys": "removed_signer",
       "schema_valid": true,
-      "result": "REALM_PROFILE_INVALID"
+      "result": "APP_PROFILE_INVALID"
     },
     {
       "name": "requested Realm differs",
@@ -2048,7 +2048,7 @@
       "keys": "initial",
       "realm": "other@acme.com",
       "schema_valid": true,
-      "result": "REALM_PROFILE_INVALID"
+      "result": "APP_PROFILE_INVALID"
     },
     {
       "name": "local Realm has no Profile",
@@ -2056,7 +2056,7 @@
       "keys": "initial",
       "realm": "notes@aaaaaaaaaaaaaaaaaaaaaaaaaa.actr.alt",
       "schema_valid": true,
-      "result": "REALM_PROFILE_INVALID"
+      "result": "APP_PROFILE_INVALID"
     }
   ],
   "successor_cases": [
@@ -2076,13 +2076,13 @@
       "name": "rollback",
       "accepted": "active",
       "candidate": "rollback",
-      "result": "REALM_PROFILE_ROLLBACK"
+      "result": "APP_PROFILE_ROLLBACK"
     },
     {
       "name": "same sequence with different signed content",
       "accepted": "active",
       "candidate": "same_sequence_changed",
-      "result": "REALM_PROFILE_ROLLBACK"
+      "result": "APP_PROFILE_ROLLBACK"
     },
     {
       "name": "provider cannot change",
@@ -2113,9 +2113,9 @@
     "profile": "issuer_rotation",
     "cases": {
       "0": "active",
+      "1": null,
       "7": "retired",
-      "4294967295": "retired",
-      "1": null
+      "4294967295": "retired"
     }
   },
   "schema_cases": [
@@ -2138,11 +2138,11 @@
       "valid": false
     },
     {
-      "name": "missing realm",
+      "name": "missing app",
       "profile": "active",
       "set": {},
       "remove": [
-        "/realm"
+        "/app"
       ],
       "valid": false
     },
@@ -2204,7 +2204,7 @@
       "name": "wrong schema",
       "profile": "active",
       "set": {
-        "/schema": "actr.realm/v2"
+        "/schema": "actr.app/v2"
       },
       "remove": [],
       "valid": false
@@ -2237,10 +2237,10 @@
       "valid": false
     },
     {
-      "name": "bad Realm status",
+      "name": "bad App status",
       "profile": "active",
       "set": {
-        "/realm/status": "pending"
+        "/app/status": "pending"
       },
       "remove": [],
       "valid": false
@@ -2249,7 +2249,7 @@
       "name": "local Realm name",
       "profile": "active",
       "set": {
-        "/realm/name": "notes@aaaaaaaaaaaaaaaaaaaaaaaaaa.actr.alt"
+        "/app/name": "notes@aaaaaaaaaaaaaaaaaaaaaaaaaa.actr.alt"
       },
       "remove": [],
       "valid": false
@@ -2258,7 +2258,7 @@
       "name": "uppercase Realm name",
       "profile": "active",
       "set": {
-        "/realm/name": "notes@ACME.com"
+        "/app/name": "notes@ACME.com"
       },
       "remove": [],
       "valid": false
@@ -2267,7 +2267,7 @@
       "name": "Realm name newline",
       "profile": "active",
       "set": {
-        "/realm/name": "notes@acme.com\n"
+        "/app/name": "notes@acme.com\n"
       },
       "remove": [],
       "valid": false
@@ -2276,7 +2276,7 @@
       "name": "actr ID is not a Realm",
       "profile": "active",
       "set": {
-        "/realm/name": "2af01.notes@acme.com"
+        "/app/name": "2af01.notes@acme.com"
       },
       "remove": [],
       "valid": false
@@ -2520,7 +2520,7 @@
       "name": "retired without package",
       "profile": "active",
       "set": {
-        "/realm/status": "retired"
+        "/app/status": "retired"
       },
       "remove": [
         "/primary_package",
@@ -2533,7 +2533,7 @@
       "name": "retired with null selection",
       "profile": "active",
       "set": {
-        "/realm/status": "retired",
+        "/app/status": "retired",
         "/packages": null
       },
       "remove": [],

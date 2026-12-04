@@ -1,11 +1,11 @@
 //! `contracts/actr/test-vectors/realm-membership.json`
 //! (`actr/protocols/realm-membership.md`).
 
+use actr_protocol::app_profile::jcs;
 use actr_protocol::realm_membership::{
     ClientProof, MembershipRequest, ProofOp, RealmInvite, client_key_id, decode_public_key,
     invite_id, invite_secret_hash,
 };
-use actr_protocol::realm_profile::jcs;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use chrono::{DateTime, Utc};

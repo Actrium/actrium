@@ -1,7 +1,7 @@
 //! Operator-managed templates use the Realm package-selection contract.
 
 use super::{AdminApiState, realm_writes_disabled_error};
-use actr_protocol::realm_profile::RealmPackageSelection;
+use actr_protocol::app_profile::AppPackageSelection;
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -19,7 +19,7 @@ use uuid::Uuid;
 pub(super) struct ApplicationTemplate {
     id: String,
     name: String,
-    pub(super) selection: RealmPackageSelection,
+    pub(super) selection: AppPackageSelection,
 }
 
 #[derive(Deserialize)]
@@ -27,7 +27,7 @@ pub(super) struct ApplicationTemplate {
 struct ApplicationTemplateInput {
     id: Option<String>,
     name: String,
-    selection: RealmPackageSelection,
+    selection: AppPackageSelection,
 }
 
 impl ApplicationTemplate {

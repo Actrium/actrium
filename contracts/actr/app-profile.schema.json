@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Actr Realm Profile",
-  "description": "Public actr.realm/v1 document (actr/protocols/realm-profile.md). Structural validation is not signature verification, domain trust, Realm-name binding, or successor acceptance. Unknown members remain allowed and are covered by the signature. Enable format assertions when validating.",
+  "title": "Actr App Profile",
+  "description": "Public actr.app/v1 document (actr/protocols/app-profile.md). Structural validation is not signature verification, domain trust, App ID binding, or successor acceptance. Unknown members remain allowed and are covered by the signature. Enable format assertions when validating.",
   "type": "object",
   "required": [
     "schema",
     "sequence",
-    "realm",
+    "app",
     "issuer",
     "provider",
     "policy",
@@ -15,15 +15,15 @@
   ],
   "properties": {
     "schema": {
-      "const": "actr.realm/v1"
+      "const": "actr.app/v1"
     },
     "sequence": {
       "type": "integer",
       "minimum": 0,
       "maximum": 9007199254740991
     },
-    "realm": {
-      "$ref": "#/$defs/realm"
+    "app": {
+      "$ref": "#/$defs/app"
     },
     "issuer": {
       "$ref": "#/$defs/issuer"
@@ -91,7 +91,7 @@
     {
       "if": {
         "properties": {
-          "realm": {
+          "app": {
             "properties": {
               "status": {
                 "const": "active"
@@ -121,7 +121,7 @@
         "pattern": "(?:^|\\.)actr\\.alt$|[^a-z0-9.-]"
       }
     },
-    "realm": {
+    "app": {
       "type": "object",
       "required": [
         "name",
@@ -130,7 +130,7 @@
       ],
       "properties": {
         "name": {
-          "description": "Network Realm name; local .actr.alt Realms have no Profile. The verifier must bind this to the requested Realm.",
+          "description": "Full App ID in name@domain form. A local .actr.alt Realm has no published App Profile. The verifier must bind this to the requested App ID.",
           "type": "string",
           "maxLength": 317,
           "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",

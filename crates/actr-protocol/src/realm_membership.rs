@@ -3,13 +3,13 @@
 //! `x-actr-client-proof` header.
 //!
 //! Membership requests and client proofs are Actr management envelopes
-//! (`realm-profile.md` section 8) signed by a Realm client key: the members
+//! (`app-profile.md` section 8) signed by a Realm client key: the members
 //! plus a detached Ed25519 `signature` over the RFC 8785 JCS form of the
 //! envelope without `signature`.
 
+use crate::app_profile::{AppPackageSelection, jcs, sign_document, verify_signature};
 use crate::authority::{DetachedSignature, KeyStatus, RealmSigningKey, SIGNATURE_ALGORITHM};
 use crate::realm_management::check_window;
-use crate::realm_profile::{RealmPackageSelection, jcs, sign_document, verify_signature};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
@@ -90,7 +90,7 @@ pub struct RealmInvite {
     pub realm: String,
     /// 32 random bytes, base64url without padding.
     pub secret: String,
-    /// Optional embedded Realm Profile; verified like a fetched one.
+    /// Optional embedded App Profile; verified like a fetched one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<Value>,
 }
@@ -132,10 +132,13 @@ impl RealmInvite {
         }
         check_realm_name(&invite.realm)?;
         invite_secret_bytes(&invite.secret)?;
-        if let Some(profile) = &invite.profile
-            && profile["realm"]["name"].as_str() != Some(invite.realm.as_str())
-        {
-            return Err(invalid("the embedded Realm Profile names another Realm"));
+        if let Some(profile) = &invite.profile {
+            if profile["schema"].as_str() != Some(crate::app_profile::APP_PROFILE_SCHEMA) {
+                return Err(invalid("unsupported embedded App Profile schema"));
+            }
+            if profile["app"]["name"].as_str() != Some(invite.realm.as_str()) {
+                return Err(invalid("the embedded App Profile names another App"));
+            }
         }
         Ok(invite)
     }
@@ -246,14 +249,14 @@ pub struct MembershipRequest {
     /// `update_realm`.
     #[serde(
         flatten,
-        deserialize_with = "RealmPackageSelection::deserialize_optional"
+        deserialize_with = "AppPackageSelection::deserialize_optional"
     )]
-    pub selection: Option<RealmPackageSelection>,
+    pub selection: Option<AppPackageSelection>,
     /// Conditional publication and receipt for a Front-only change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub front_update: Option<crate::realm_profile::FrontUpdate>,
+    pub front_update: Option<crate::app_profile::FrontUpdate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub service_update: Option<crate::realm_profile::FrontUpdate>,
+    pub service_update: Option<crate::app_profile::FrontUpdate>,
     /// `update_realm`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
@@ -569,7 +572,7 @@ impl ClientProof {
 }
 
 /// A Realm client key as a file (JSON, readable only by its owner): what
-/// `actr realm join` writes and an Actr Host signs its client proofs and
+/// `actr app join` writes and an Actr Host signs its client proofs and
 /// membership requests with.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RealmClientKeyFile {
@@ -719,7 +722,7 @@ mod tests {
         assert_eq!(RealmInvite::decode(&text).unwrap(), invite);
 
         let mut other = invite.clone();
-        other.profile = Some(serde_json::json!({ "realm": { "name": "x@acme.com" } }));
+        other.profile = Some(serde_json::json!({ "app": { "name": "x@acme.com" } }));
         assert!(RealmInvite::decode(&other.encode()).is_err());
         other.realm = "k7m2q9xh@ACME.com".into();
         other.profile = None;

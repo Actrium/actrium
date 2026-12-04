@@ -61,32 +61,36 @@ printed Profile.
 The Profile key file also works with the existing Publisher registration tool:
 
 ```sh
-actr realm register-publisher --key publisher-profile-key.json \
+actr publisher register --key publisher-profile-key.json \
   --publisher apps.example.com --provider infra.example.com
 ```
 
 ---
 
-## Realm package selection
+## Application package selection
 
-Use a JSON file with `primary_package`, `front_package` and the complete `packages` map. The [signed Echo example](../../actr/protocols/examples/realm-profile.json) shows the two references and archive fields. Replace its example addresses and digests with the ones supplied by your Publishers.
+`actr app` manages applications, their members, and their signed App Profiles.
+Pass the full Realm name (`<realm_id>@<domain>`) as the App ID. Use
+`actr realm keygen` to generate the Realm domain signing key.
+
+Use a JSON file with `primary_package`, `front_package` and the complete `packages` map. The [signed Echo example](../../actr/protocols/examples/app-profile.json) shows the two references and archive fields. Replace its example addresses and digests with the ones supplied by your Publishers.
 
 ```sh
-actr realm create-request --key realm-key.json --realm echo@realm.example \
+actr app create-request --key realm-key.json --app echo@realm.example \
   --provider afp.example --selection selection.json > create-request.json
 # POST the request to the AFP's realm-management endpoint and save the reply.
-actr realm sign-profile --key realm-key.json --selection selection.json draft-reply.json > publish-request.json
+actr app sign-profile --key realm-key.json --selection selection.json draft-reply.json > publish-request.json
 # POST publish-request.json to the same endpoint.
-actr realm fetch-packages --realm echo@realm.example --output ./echo-cache
+actr app fetch-packages --app echo@realm.example --output ./echo-cache
 ```
 
-`fetch-packages` verifies the signed Profile, the downloadable archives, and the RPC contract of a downloadable Front and its Service. Its JSON output gives the verified archive paths. For a local Front, the command verifies its declaration and Publisher key and returns `"front": null`. Reuse the same directory to retain trust and version pins. Add `--package <reference>` for a selected auxiliary. For Provider-domain Realms, an owner can replace the complete selection with `actr realm update --key client.json --selection selection.json`.
+`fetch-packages` verifies the signed Profile, the downloadable archives, and the RPC contract of a downloadable Front and its Service. Its JSON output gives the verified archive paths. For a local Front, the command verifies its declaration and Publisher key and returns `"front": null`. Reuse the same directory to retain trust and version pins. Add `--package <reference>` for a selected auxiliary. For Provider-domain Realms, an owner can replace the complete selection with `actr app update --key client.json --selection selection.json`.
 
 For package releases under the Provider's domain, use the same output directory for the update and rollback.
 
 ```sh
-actr realm update --key client.json --selection selection.json --output ./echo-cache
-actr realm update --rollback --key client.json --output ./echo-cache
+actr app update --key client.json --selection selection.json --output ./echo-cache
+actr app update --rollback --key client.json --output ./echo-cache
 ```
 
 The CLI compares the complete selection with the signed Profile and applies the same package verification used by `fetch-packages`. Both updates and rollback support local Front declarations. An identical selection keeps the current sequence. Rollback republishes the previous selection at a higher Profile sequence. If publication times out, retry the same command and selection to recover the recorded result.
@@ -96,7 +100,7 @@ For another Realm domain, the signing key holder runs `check-selection` before `
 For an optional deployment check, start the candidate with `actr run` in the target Realm, using the verified archive and an Owner key. Keep the previous instance available for existing clients and rollback.
 
 ```sh
-actr realm check-selection --selection next-selection.json --output ./realm-cache \
+actr app check-selection --selection next-selection.json --output ./realm-cache \
   --probe-realm echo@afp.example --probe-config probe-next.toml \
   --probe-route example.Health.Ready
 ```
@@ -106,7 +110,7 @@ Use a read-only RPC that succeeds when the Service is ready. Pass `--probe-reque
 ## Browser Host Realm client key
 
 Run `actr run --web -c actr.toml`, open its local page, choose the authorized
-Realm client key JSON file written by `actr realm join`, then select **Start
+Realm client key JSON file written by `actr app join`, then select **Start
 Actr**. The file must name the configured Realm and Issuer. The page passes
 the key directly to its Service Worker before initialization; the worker
 validates it and stores it in its scoped browser secret store. The page shows
@@ -144,10 +148,9 @@ Groups are named after **what the subcommand operates on**:
 - `pkg` — a local `.actr` package file (sign, verify, keygen)
 - `registry` — the remote registry / Issuer (discover, fingerprint)
 - `dlq` — the Dead Letter Queue
-- `realm` — a Realm signing key (keygen, and signed Realm management requests),
-  and a member's Realm client key (join, invite, members, …)
-- `publisher profile` — a Publisher Profile signing key and the signed
-  `publisher` member of a domain's authority descriptor
+- `app` — application membership, selected packages and signed App Profile requests
+- `realm` — a Realm domain signing key
+- `publisher` — a Publisher Profile signing key, signed domain metadata and registration
 
 **Do not** group by workflow phase (`build`, `release`, `ops`, etc.) — those
 names rot as the workflow evolves.

@@ -11,7 +11,7 @@ export function AppProfileEditor({
   disabled: boolean;
   onSave: (change: MemberAction) => Promise<void>;
 }) {
-  const publishedName = profile.realm.display_name;
+  const publishedName = profile.app.display_name;
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState("");
   const name = draft ?? publishedName;
