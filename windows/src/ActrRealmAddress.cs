@@ -1,5 +1,5 @@
-#if ACTRIUM_CORE_BINDINGS
 using System.Text.Json;
+#if ACTRIUM_CORE_BINDINGS
 using uniffi.actrium_core;
 using Core = uniffi.actrium_core.ActriumCoreMethods;
 #endif
@@ -15,6 +15,15 @@ internal static class ActrAddressInput
             || span.StartsWith("ri_", StringComparison.Ordinal);
     }
 
+    public static string GetPendingAddress(string input)
+    {
+        var text = input.Trim();
+        if (text.Length > 8192 || !text.StartsWith("actr://", StringComparison.OrdinalIgnoreCase))
+            return string.Empty;
+        var (address, _) = StripInvite(text, extractInvite: false);
+        return TryGetRestoreAddress(address, out _) ? address : string.Empty;
+    }
+
     public static bool TryGetRestoreAddress(string address, out string restored)
     {
         restored = "";
@@ -26,56 +35,7 @@ internal static class ActrAddressInput
             restored = uri.GetLeftPart(UriPartial.Path);
         return restored.Length is > 0 and <= 8192;
     }
-}
-
-#if ACTRIUM_CORE_BINDINGS
-internal sealed class ActrRealmAddress(
-    string address, string domain, string realmId, Uri discoveryUri, string? invite, bool explicitInvite)
-{
-    public string Address { get; } = address;
-    public string Domain { get; } = domain;
-    public string RealmId { get; } = realmId;
-    public Uri DiscoveryUri { get; } = discoveryUri;
-    public string? Invite { get; } = invite;
-    public bool ExplicitInvite { get; } = explicitInvite;
-    public string RealmName => $"{RealmId}@{Domain}";
-
-    public override string ToString() => Address;
-
-    public static ActrRealmAddress Parse(string input, string installationId)
-    {
-        var text = input.Trim();
-        var explicitInvite = text.StartsWith("ri_", StringComparison.Ordinal);
-        var (address, invite) = explicitInvite ? (AddressFromInvite(text), text) : StripInvite(text);
-        try
-        {
-            var parsed = Core.ParseActrUri(address, installationId);
-            if (parsed.isLocal || parsed.realmId is null || parsed.discoveryUrl is null)
-                throw new InvalidDataException("Enter an ACTR Realm address.");
-            return new ActrRealmAddress(address, parsed.domain, parsed.realmId,
-                new Uri(parsed.discoveryUrl), invite, explicitInvite);
-        }
-        catch (CoreException error)
-        {
-            throw new InvalidDataException("The ACTR Realm address is invalid.", error);
-        }
-    }
-
-    private static string AddressFromInvite(string invite)
-    {
-        try
-        {
-            var name = Core.DecodeActrInvite(invite).realmName;
-            var at = name.IndexOf('@');
-            return $"actr://{name[(at + 1)..]}/{name[..at]}";
-        }
-        catch (CoreException)
-        {
-            throw new InvalidDataException("The Realm invite code is invalid.");
-        }
-    }
-
-    private static (string Address, string? Invite) StripInvite(string address)
+    internal static (string Address, string? Invite) StripInvite(string address, bool extractInvite = true)
     {
         var fragmentIndex = address.IndexOf('#');
         var queryEnd = fragmentIndex < 0 ? address.Length : fragmentIndex;
@@ -95,7 +55,7 @@ internal sealed class ActrRealmAddress(
                 remaining.Add(entry);
                 continue;
             }
-            if (!foundArgs && separator >= 0)
+            if (extractInvite && !foundArgs && separator >= 0)
                 invite = ReadInvite(Uri.UnescapeDataString(entry[(separator + 1)..]));
             foundArgs = true;
         }
@@ -122,6 +82,54 @@ internal sealed class ActrRealmAddress(
             return null;
         }
         return null;
+    }
+}
+
+#if ACTRIUM_CORE_BINDINGS
+internal sealed class ActrRealmAddress(
+    string address, string domain, string realmId, Uri discoveryUri, string? invite, bool explicitInvite)
+{
+    public string Address { get; } = address;
+    public string Domain { get; } = domain;
+    public string RealmId { get; } = realmId;
+    public Uri DiscoveryUri { get; } = discoveryUri;
+    public string? Invite { get; } = invite;
+    public bool ExplicitInvite { get; } = explicitInvite;
+    public string RealmName => $"{RealmId}@{Domain}";
+
+    public override string ToString() => Address;
+
+    public static ActrRealmAddress Parse(string input, string installationId)
+    {
+        var text = input.Trim();
+        var explicitInvite = text.StartsWith("ri_", StringComparison.Ordinal);
+        var (address, invite) = explicitInvite ? (AddressFromInvite(text), text) : ActrAddressInput.StripInvite(text);
+        try
+        {
+            var parsed = Core.ParseActrUri(address, installationId);
+            if (parsed.isLocal || parsed.realmId is null || parsed.discoveryUrl is null)
+                throw new InvalidDataException("Enter an ACTR Realm address.");
+            return new ActrRealmAddress(address, parsed.domain, parsed.realmId,
+                new Uri(parsed.discoveryUrl), invite, explicitInvite);
+        }
+        catch (CoreException error)
+        {
+            throw new InvalidDataException("The ACTR Realm address is invalid.", error);
+        }
+    }
+
+    private static string AddressFromInvite(string invite)
+    {
+        try
+        {
+            var name = Core.DecodeActrInvite(invite).realmName;
+            var at = name.IndexOf('@');
+            return $"actr://{name[(at + 1)..]}/{name[..at]}";
+        }
+        catch (CoreException)
+        {
+            throw new InvalidDataException("The Realm invite code is invalid.");
+        }
     }
 }
 #endif

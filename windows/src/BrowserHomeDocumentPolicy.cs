@@ -4,28 +4,34 @@ namespace Actrium.Windows;
 
 internal static class BrowserHomeDocumentPolicy
 {
-    public const string Title = "Actrium";
+    public const string Title = "Start Page";
 
-    public static string BuildDocument(ActriumCoreStatus coreStatus)
+    public static string BuildDocument(
+        IReadOnlyList<BrowserBookmarkItemSnapshot> bookmarks,
+        IReadOnlyList<BrowserHistoryItemSnapshot> history)
     {
-        var productName = WebUtility.HtmlEncode(coreStatus.ProductName);
-        var coreSummary = coreStatus.IsAvailable
-            ? $"Rust core ready: C API v{coreStatus.CApiVersion}, contract {coreStatus.SupportedContractName}@v{coreStatus.SupportedContractVersion}, schemas core/runtime {coreStatus.CoreSchemaVersion}/{coreStatus.RuntimeSchemaVersion}."
-            : "Rust core DLL is not loaded yet; the Windows shell is running with local fallback metadata.";
-        var coreDetail = coreStatus.IsAvailable
-            ? "Shared native boundary is available to Windows."
-            : coreStatus.UnavailableReason ?? "Native library was not found.";
+        var favorites = BuildSection("Favorites", bookmarks.Select(item => (item.Title, item.Address)));
+        var recent = BuildSection("Recently Visited", history.Select(item => (item.Title, item.Address)));
+        var content = favorites + recent;
+        if (content.Length == 0)
+        {
+            content = """
+                <section class="empty">
+                  <h1>Enter a URL</h1>
+                  <p>Your favorites and recent history will appear here</p>
+                </section>
+                """;
+        }
 
         return $$"""
         <!doctype html>
         <html>
           <head>
             <meta charset="utf-8">
-            <title>{{productName}}</title>
+            <title>{{Title}}</title>
             <style>
               {{BrowserDocumentStylePolicy.RootCss}}
-              html, body {
-                height: 100%;
+              body {
                 margin: 0;
                 font-family: var(--ui-font);
                 background: var(--page-background);
@@ -33,58 +39,50 @@ internal static class BrowserHomeDocumentPolicy
               }
               main {
                 box-sizing: border-box;
+                max-width: 900px;
+                margin: 0 auto;
+                padding: 40px;
+              }
+              section + section { margin-top: 32px; }
+              h1, h2 { font-size: 18px; margin: 0 0 16px; }
+              .empty { padding: 80px 0; text-align: center; }
+              .empty p { color: var(--muted-foreground); }
+              ul {
                 display: grid;
-                min-height: 100%;
-                place-items: center;
-                padding: 48px;
+                grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+                gap: 12px;
+                padding: 0;
+                list-style: none;
               }
-              h1 {
-                font-size: 28px;
-                font-weight: 600;
-                margin: 0 0 8px;
+              a {
+                display: block;
+                padding: 14px;
+                border: 1px solid var(--border);
+                border-radius: 6px;
+                background: var(--card-background);
+                color: var(--page-foreground);
+                overflow-wrap: anywhere;
+                text-decoration: none;
               }
-              p {
-                color: var(--muted-foreground);
-                font-size: 15px;
-                margin: 0 0 10px;
-              }
-              code {
-                color: var(--muted-foreground);
-                font: 13px var(--mono-font);
-              }
+              a:hover, a:focus-visible { color: var(--accent); }
             </style>
-            <script>
-              window.addEventListener("DOMContentLoaded", async () => {
-                const detail = document.querySelector("[data-core-status]");
-                if (!detail) {
-                  return;
-                }
-
-                if (!window.actriumHost || !window.actriumHost.getCoreStatus) {
-                  detail.textContent = `${detail.textContent}\nHost bridge is not available.`;
-                  return;
-                }
-
-                try {
-                  const status = await window.actriumHost.getCoreStatus();
-                  const coreState = status.isAvailable ? "ready" : "fallback";
-                  detail.textContent = `Host bridge ${coreState}: ${status.productName}, contract ${status.supportedContractName}@v${status.supportedContractVersion}, schemas ${status.coreSchemaVersion}/${status.runtimeSchemaVersion}.`;
-                } catch (error) {
-                  detail.textContent = `Host bridge error: ${error?.message ?? "unknown error"}`;
-                }
-              });
-            </script>
           </head>
-          <body>
-            <main>
-              <section>
-                <h1>{{productName}}</h1>
-                <p>{{WebUtility.HtmlEncode(coreSummary)}}</p>
-                <code data-core-status>{{WebUtility.HtmlEncode(coreDetail)}}</code>
-              </section>
-            </main>
-          </body>
+          <body><main>{{content}}</main></body>
         </html>
         """;
+    }
+
+    private static string BuildSection(string heading, IEnumerable<(string Title, string Address)> items)
+    {
+        var links = new List<string>();
+        foreach (var item in items)
+        {
+            if (!BrowserBookmarkStore.TryNormalizeBookmarkAddress(item.Address, out var address))
+                continue;
+            links.Add($"<li><a href=\"{WebUtility.HtmlEncode(address)}\">{WebUtility.HtmlEncode(item.Title)}</a></li>");
+            if (links.Count == 12)
+                break;
+        }
+        return links.Count == 0 ? "" : $"<section><h2>{heading}</h2><ul>{string.Concat(links)}</ul></section>";
     }
 }
