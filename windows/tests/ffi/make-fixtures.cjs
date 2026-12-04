@@ -72,7 +72,7 @@ const capabilityManifest = capabilityPath ? readFileSync(capabilityPath) : Buffe
   hostModules: { service: { rpc: ['echo.Echo.Ping'] } },
 }));
 const manifest = `format = "actr-package/2"
-[actor]
+[actr]
 publisher = "${publisher}"
 name = "echo-front"
 version = "1.0.0"
@@ -90,7 +90,7 @@ required-capabilities = ${capabilities}
 [extensions.actrium]
 title = "Echo"
 [dependencies.service]
-actor = "${publisher}/echo"
+actr = "${publisher}/echo"
 version = "^1"
 required = true
 contract = "contracts/echo.proto"
