@@ -38,12 +38,20 @@ authorization of the existing Realm credential.
 Guest local storage uses SQLCipher and a per-profile key in the macOS login
 Keychain. Keep the Host's signing identity stable so macOS grants the rebuilt
 app access to the existing key. A different signing identity may require
-Keychain authorization. The first run with encryption creates a new
-`guest-storage-encrypted.sqlite`. The previous Guest data files are retained
-on disk. Publisher trust continues to use `guest-local-storage.sqlite`.
+Keychain authorization.
+
 If the key is missing or Keychain is unavailable, Guest storage reports an
 error and preserves the encrypted database. Restoring access to the original
 key lets the Host reopen it.
+
+### Upgrading from plaintext Guest storage
+
+If you upgrade from the public macOS `0.10.7-alpha.1` snapshot or a later
+preview build that used plaintext Guest storage, Guest apps start with an empty
+`guest-storage-encrypted.sqlite`. Values saved through `host:local-storage`
+in the earlier build are inaccessible to Guest apps in the upgraded build.
+The old database files remain on disk. The reset applies to Guest application
+data. Publisher trust uses its existing `guest-local-storage.sqlite` store.
 
 CI Gate selects the macOS Host checks for changes under `macos/` and the
 shared build entry points. `bash macos/scripts/test-host.sh` runs the native
@@ -141,9 +149,17 @@ the macOS result.
 
 ### Verify a Guest storage upgrade
 
-Use two distinct signed DMGs containing encrypted Guest storage and a test
-macOS account. The signed snapshot dry run uses the release packaging and
-verification steps, so it can supply both test images before publication.
+For an upgrade from the public macOS `0.10.7-alpha.1` snapshot, write a test
+value through a Guest in an isolated profile created by the published App.
+Replace the App with the encrypted build and reopen the same Guest in that
+profile. Its first read of the test key should return `null`. Write a new value
+and read it back, then confirm the old value is still present in the plaintext
+database file.
+
+To verify upgrades between builds that already use encrypted Guest storage,
+use two distinct signed DMGs and a test macOS account. The signed snapshot dry
+run uses the release packaging and verification steps, so it can supply both
+test images before publication.
 
 1. Mount both images and compare the Host requirements with
    `codesign --display --requirements - /path/to/Actrium.app`. The designated
