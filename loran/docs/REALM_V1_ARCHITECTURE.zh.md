@@ -553,7 +553,7 @@ Actr Registry 的持久元数据在 Signaling 自己的缓存库 `signaling_cach
   `/reissue`、`/renew` 的 `x-actr-client-proof`（含 `body_sha256`），credential 带成员、key 与角色，
   Service 程序只由 owner 注册；撤销 key 即时停用其 Actr（Signaling 断开并拒绝重连、TURN 关闭
   allocation 并拒绝认证）；运营者 `…/owner-invite` 与只读 `…/members`。共享 Realm 注册 secret、Realm
-  管理 token 及其 admin 路由与认证已删除。Actr Host 以 `deployment.realm_client_key`（`actr realm join`
+  管理 token 及其 admin 路由与认证已删除。Actr Host 以 `deployment.realm_client_key`（`actr app join`
   写出的 key 文件，含 `realm`、`provider_id`、`issuer`、`key_id` 与密钥，权限 0600；Unix 上组或其他用户
   可访问的 key 文件被拒绝加载，提示 `chmod 600`，Android、iOS 除外）为每个
   `/register`、`/reissue`、`/renew` 请求新签证明；`actr realm` 提供 `join`、`invite`、`members`、
@@ -578,7 +578,7 @@ Actr Registry 的持久元数据在 Signaling 自己的缓存库 `signaling_cach
 - 已实现 Realm issuer key 轮换（Realm Profile §6.1，见 5.3）：预发布 24 小时、切换、旧 key
   在最后 credential 过期 +5 分钟后移除并在 Signer 中退役；Actr Facility Provider 域名下的 Realm 每 90 天
   自动轮换；运营者入口 `POST /admin/api/realms/{realm}/issuer-key/rotate`，持有方工具
-  `actr realm draft-request`；并发轮换或与 Realm 退役竞态时未能列出的新 key 当即在 Signer 中
+  `actr app draft-request`；并发轮换或与 Realm 退役竞态时未能列出的新 key 当即在 Signer 中
   退役。Issuer Signer 的 key 均为具名 key、不按时间过期（旧的过期 key 机制及
   `tolerance_seconds`、`key_ttl_seconds` 已删除）。尚未实现：泄露时的立即移除入口（目前只能退役 Realm）、验证者遇到
   未知 `key_id` 时按 Realm 限流刷新（Loran 内的验证者与 Issuer 同进程共享 key 缓存，不需要）；

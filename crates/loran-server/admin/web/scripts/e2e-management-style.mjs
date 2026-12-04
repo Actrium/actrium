@@ -113,7 +113,7 @@ try {
   token = await page.evaluate(() => localStorage.getItem("loran_admin_token"));
   const appName = "Review style App";
   const realm = "review-style-" + randomUUID().slice(0, 8) + "@localhost";
-  assert.equal((await api("/admin/api/realms", "POST", {
+  assert.equal((await api("/admin/api/apps", "POST", {
     realm, enabled: true, display_name: appName, ...selection,
   })).status(), 201);
   const unauthorized = await api(registryApi + fixture.id + "/suspend", "POST", undefined, false);
@@ -127,7 +127,7 @@ try {
   const appsHeadingStyle = await style(listTitle, headingStyle);
   const appsHeaderStyle = await style(table("Applications").getByRole("columnheader").first(), thStyle);
   const appTitleX = (await listTitle.boundingBox()).x;
-  const appsBadgeStyle = await style(statusText(appRow, "Active"), badgeStyle);
+  const appsBadgeStyle = await style(statusText(appRow, "Enabled"), badgeStyle);
   const appsRowHeight = (await appRow.boundingBox()).height;
   const primary = await style(button("Create app"), buttonStyle);
 

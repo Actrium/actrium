@@ -88,7 +88,7 @@ final class ActrOpenRecoveryTests: XCTestCase {
             window.tabs[0].realmProfileSigner = ("echo@realm.example", index == 2 ? "kept" : "revoked")
         }
         NotificationCenter.default.post(
-            name: RealmProfileStore.didUpdateAuthorityKeys,
+            name: AppProfileStore.didUpdateAuthorityKeys,
             object: preferences,
             userInfo: ["domain": "realm.example", "signingKeyIds": ["kept"]]
         )

@@ -23,9 +23,9 @@ rules change together. When superv manages the node, the local UI is read-only.
 An external domain signs its policy in `create_realm` and publishes subsequent revisions.
 
 ```sh
-actr realm create-request --key realm-key.json --realm echo@realm.example --provider provider.example \
+actr app create-request --key realm-key.json --app echo@realm.example --provider provider.example \
   --selection packages.json --membership open --open-joins-per-minute 5 --max-members 100
-actr realm join --realm echo@realm.example --output echo-client.json
+actr app join --app echo@realm.example --output echo-client.json
 ```
 
 The old AFP-wide `[realm.dev_join]` setting `mode = "open"` no longer opens any Realm.

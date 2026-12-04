@@ -34,8 +34,8 @@ pub struct ServiceProbe {
 impl ServiceProbe {
     pub(super) async fn check_ready(
         &self,
-        profile: &RealmProfile,
-        selection: &RealmPackageSelection,
+        profile: &AppProfile,
+        selection: &AppPackageSelection,
         verified: &Value,
     ) -> Result<()> {
         use actr_hyper::{Dest, Node, WorkloadPackage};

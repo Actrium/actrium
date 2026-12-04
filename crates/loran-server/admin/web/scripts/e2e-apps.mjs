@@ -21,7 +21,7 @@ const pageErrors = [];
 page.on("pageerror", (error) => pageErrors.push(error.name));
 let bearer;
 const url = (path) => new URL(path, base).href;
-const endpoint = (id, action = "") => "/admin/api/realms/" + encodeURIComponent(id) + action;
+const endpoint = (id, action = "") => "/admin/api/apps/" + encodeURIComponent(id) + action;
 const button = (name, root = page) => root.getByRole("button", { name, exact: true });
 async function step(name, task) {
   await task();
@@ -234,7 +234,7 @@ try {
     await page.getByLabel("Edit complete package selection").check();
     await page.getByLabel(/Package selection JSON/).fill(JSON.stringify(selection));
     const creation = page.waitForResponse(
-      (r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/admin/api/realms",
+      (r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/admin/api/apps",
     );
     await button("Next").click();
     const creationResponse = await creation;
@@ -250,7 +250,7 @@ try {
     const before = await http(endpoint(realm), null, true);
     assert.equal(before.realm.enabled, false);
     assert.equal(before.realm.policy.membership, "invite-only");
-    await page.getByRole("button", { name: /saved the invite, resume app/ }).click();
+    await button("I have saved the invite, enable app access").click();
     await button(appName).click();
     await page.getByRole("heading", { name: appName, exact: true }).waitFor();
     assert.equal(decodeURIComponent(new URL(page.url()).pathname), "/admin/apps/" + realm);
@@ -262,7 +262,7 @@ try {
     assert(profile.signature);
     assert.equal(profile.policy.membership, "invite-only");
     await joinWithoutInvite(device(), realm, { status: 400, error: "invalid_request" });
-    await page.getByRole("region", { name: "Admission" }).getByText("Invitation required").waitFor();
+    await page.getByRole("region", { name: "Join policy" }).getByText("Invitation required").waitFor();
   });
   await step("Owner redeems first invite and explicitly authorizes the Admin device", async () => {
     await http(endpoint(realm, "/management-client"), { invite: ownerInvite }, true, "reject");
@@ -334,11 +334,11 @@ try {
   await step("Suspension blocks redemption and a resumed app accepts the same invitation", async () => {
     const open = await issue("viewer"),
       appClient = device();
-    await button("Suspend app").click();
-    await button("Resume app").waitFor();
+    await button("Pause app access").click();
+    await button("Enable app access").waitFor();
     await join(appClient, open, "reject");
-    await button("Resume app").click();
-    await button("Suspend app").waitFor();
+    await button("Enable app access").click();
+    await button("Pause app access").waitFor();
     const joined = await join(appClient, open);
     assert.equal(joined.role, "viewer");
     await membership(owner, "remove_member", { member_id: joined.member_id });
@@ -361,7 +361,7 @@ try {
     const code = page.locator("code").filter({ hasText: /^ri_/ }).first();
     await code.waitFor();
     const otherInvite = await code.innerText();
-    await button("I have saved the invite, resume app").click();
+    await button("I have saved the invite, enable app access").click();
     const row = page.getByRole("row").filter({ has: button(otherName) });
     await row.getByText("0 / 4", { exact: true }).waitFor();
     await row.getByText("Open", { exact: true }).waitFor();
@@ -410,12 +410,12 @@ try {
     assert.equal(app.active_members, 4);
     assert.equal(app.effective_max_members, 4);
   });
-  await step("Edit admission from App details; a quota refusal preserves an invitation", async () => {
+  await step("Edit the App join policy; a quota refusal preserves an invitation", async () => {
     await button(otherName).click();
-    const admission = page.getByRole("region", { name: "Admission" });
+    const admission = page.getByRole("region", { name: "Join policy" });
     await admission.getByText("4 / 4", { exact: true }).waitFor();
-    await button("Edit admission", admission).click();
-    const dialog = page.getByRole("dialog", { name: "Edit admission" });
+    await button("Edit join policy", admission).click();
+    const dialog = page.getByRole("dialog", { name: "Edit join policy" });
     await dialog.getByRole("combobox", { name: "Membership", exact: true }).selectOption("invite-only");
     await dialog.getByLabel("Member limit", { exact: true }).fill("5");
     await button("Save", dialog).click();
@@ -476,7 +476,7 @@ try {
       }).waitFor();
       assert(failedReads > 0);
       assert(await page.getByRole("heading", { name: "Application", exact: true }).isVisible());
-      assert(await page.getByRole("heading", { name: "Realm profile", exact: true }).isVisible());
+      assert(await page.getByRole("heading", { name: "App Profile", exact: true }).isVisible());
       assert(await page.getByText(/^Provider .+ · Sequence \d+$/).isVisible());
       assert(await page.getByText("Invitation required", { exact: true }).isVisible());
       assert(await viewerRow.isVisible());
@@ -485,13 +485,13 @@ try {
       for (const control of [button("Generate invite"), button("Make Editor", viewerRow), button("Release packages")]) {
         assert(await control.isDisabled());
       }
-      assert(await button("Edit admission").isEnabled());
+      assert(await button("Edit join policy").isEnabled());
       await button("Recover Owner").click();
       await page.getByRole("heading", { name: "Recover Owner", exact: true }).waitFor();
       await button("Cancel").click();
-      await button("Suspend app").click();
-      await button("Resume app").click();
-      await button("Suspend app").waitFor();
+      await button("Pause app access").click();
+      await button("Enable app access").click();
+      await button("Pause app access").waitFor();
       assert(await button("Generate invite").isDisabled());
     } finally {
       await page.unroute(deviceStatus, failStatus);

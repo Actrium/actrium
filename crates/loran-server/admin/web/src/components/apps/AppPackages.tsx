@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { X } from "lucide-react";
-import { api, type PackageSelection, type RealmPackageState } from "../../lib/api";
+import { api, type PackageSelection, type AppPackageState } from "../../lib/api";
 import { operationId } from "../../lib/utils";
 
 const input = "w-full rounded-lg border border-gray-300 px-3 py-2 text-sm font-mono";
@@ -24,12 +24,12 @@ function parsePackages(text: string): PackageSelection["packages"] {
   return packages as PackageSelection["packages"];
 }
 
-export function RealmPackages({ realm, onClose, onPublished }: {
-  realm: string;
+export function AppPackages({ appId, onClose, onPublished }: {
+  appId: string;
   onClose: () => void;
   onPublished: () => void;
 }) {
-  const [snapshot, setSnapshot] = useState<RealmPackageState>();
+  const [snapshot, setSnapshot] = useState<AppPackageState>();
   const [draft, setDraft] = useState<PackageDraft>();
   const [error, setError] = useState("");
   const [result, setResult] = useState("");
@@ -38,7 +38,7 @@ export function RealmPackages({ realm, onClose, onPublished }: {
   const pending = useRef<{ key: string; id: string } | undefined>(undefined);
   const snapshotStale = receiptSequence !== undefined;
 
-  function accept(state: RealmPackageState) {
+  function accept(state: AppPackageState) {
     setSnapshot(state);
     setDraft({
       primaryPackage: state.selection.primary_package,
@@ -49,19 +49,19 @@ export function RealmPackages({ realm, onClose, onPublished }: {
 
   useEffect(() => {
     let cancelled = false;
-    api.getRealmPackages(realm).then((state) => {
+    api.getAppPackages(appId).then((state) => {
       if (!cancelled) accept(state);
     }).catch((error: Error) => {
       if (!cancelled) setError(error.message);
     });
     return () => { cancelled = true; };
-  }, [realm]);
+  }, [appId]);
 
   async function submit(rollback: boolean) {
     if (!snapshot || !draft || saving || snapshotStale) return;
     setError("");
     setResult("");
-    let response: Awaited<ReturnType<typeof api.updateRealmPackages>>;
+    let response: Awaited<ReturnType<typeof api.updateAppPackages>>;
     try {
       const target = rollback ? snapshot.previous_selection : {
         primary_package: draft.primaryPackage.trim(),
@@ -72,7 +72,7 @@ export function RealmPackages({ realm, onClose, onPublished }: {
       const key = JSON.stringify([target, snapshot.sequence, rollback]);
       if (pending.current?.key !== key) pending.current = { key, id: operationId().replace(/-/g, "") };
       setSaving(true);
-      response = await api.updateRealmPackages(realm, {
+      response = await api.updateAppPackages(appId, {
         selection: target,
         operation: { operation_id: pending.current.id, expected_sequence: snapshot.sequence, rollback },
       });
@@ -87,7 +87,7 @@ export function RealmPackages({ realm, onClose, onPublished }: {
     }
     if (response.changed !== false) onPublished();
     try {
-      const state = await api.getRealmPackages(realm);
+      const state = await api.getAppPackages(appId);
       if (state.sequence < response.sequence) throw Error("The returned package details are out of date.");
       accept(state);
       setReceiptSequence(undefined);
@@ -106,8 +106,8 @@ export function RealmPackages({ realm, onClose, onPublished }: {
       <section className="mx-4 max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-xl bg-white p-6 shadow-xl">
         <div className="mb-4 flex items-center justify-between">
           <div>
-            <h2 className="text-lg font-semibold text-gray-900">Realm packages</h2>
-            <p className="text-xs text-gray-500">{realm}{snapshot && ` · Profile ${receiptSequence ?? snapshot.sequence}`}</p>
+            <h2 className="text-lg font-semibold text-gray-900">Release app packages</h2>
+            <p className="text-xs text-gray-500">App ID {appId}{snapshot && ` · Profile ${receiptSequence ?? snapshot.sequence}`}</p>
           </div>
           <button type="button" onClick={onClose} disabled={saving} aria-label="Close" className="rounded-lg p-1 text-gray-400 hover:bg-gray-100">
             <X className="h-5 w-5" />
@@ -131,11 +131,11 @@ export function RealmPackages({ realm, onClose, onPublished }: {
                 </label>
               </div>
               <div className="grid gap-1">
-                <label htmlFor="realm-packages-json" className="text-sm font-medium text-gray-700">Packages JSON</label>
-                <textarea id="realm-packages-json" required spellCheck={false} wrap="off" rows={16}
-                  aria-describedby="realm-packages-json-hint" value={draft.packagesJson} className={`${input} resize-y`}
+                <label htmlFor="app-packages-json" className="text-sm font-medium text-gray-700">Packages JSON</label>
+                <textarea id="app-packages-json" required spellCheck={false} wrap="off" rows={16}
+                  aria-describedby="app-packages-json-hint" value={draft.packagesJson} className={`${input} resize-y`}
                   onChange={(event) => setDraft({ ...draft, packagesJson: event.target.value })} />
-                <p id="realm-packages-json-hint" className="text-xs text-gray-500">
+                <p id="app-packages-json-hint" className="text-xs text-gray-500">
                   Each key is a package reference. Use <code>dependencies</code> to map a package&apos;s aliases to references in this JSON.
                 </p>
                 <p className="text-xs text-gray-500">

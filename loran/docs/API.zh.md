@@ -110,8 +110,8 @@ descriptor，按 key pin 接受 `realm_signing_keys`（Actr Authority Discovery 
 
 错误以 `{"error": "…"}` 返回：`400` 请求无效，`403` key 或签名不被接受，`404` Realm 不存在，
 `409` 冲突（幂等键、回滚、已退役），`429` 配额，`503` 取不到 descriptor 或 Signer 不可用。
-响应带 `Cache-Control: no-store`。持有方工具：`actr realm keygen | create-request |
-sign-profile | retire | reissue-request | draft-request`；Publisher 用 `actr realm register-publisher`
+响应带 `Cache-Control: no-store`。Realm 域签名密钥由 `actr realm keygen` 生成。应用签名请求使用
+`actr app` 的 `create-request`、`sign-profile`、`retire-request`、`reissue-request` 和 `draft-request`。Publisher 用 `actr publisher register`
 以 Publisher Profile 签名 key（`keygen` 格式的 key 文件）签署 `register_publisher` 并发往
 `https://<provider_id>/.well-known/actr` 所列的 `realm-management` 端点（`--endpoint` 可指定，
 `--print` 只打印不发送）。
@@ -231,7 +231,7 @@ key 与它签发的未用邀请；绑定到它的 Actr 停用：不再续期、�
 立即断开，不能重连。renewal token 保留：同一成员的另一把 key 可凭它 `/reissue` 取回 ActrId 并改绑。
 改角色只改记录，在下一份 credential 生效。
 
-成员工具：`actr realm join | invite | members | revoke-invite | revoke-client | remove-member |
+成员工具：`actr app join | invite | members | revoke-invite | revoke-client | remove-member |
 set-role | transfer-owner | leave`。`join` 从 stdin（`-`）或参数读邀请，写出 0600 的 Realm 客户端 key
 文件；有 Realm Profile 的 Realm 由已验证的 Realm Profile 得到 Issuer 与 Actr Facility Provider，没有的用
 `--issuer`（`--provider` 缺省为其 `host[:port]`）。其余命令用 `--key` 指定的 key 文件签名。
@@ -337,9 +337,9 @@ Realm 以 Realm 名寻址，`@` 编码为 `%40`：
   `selection`，以及 `operation.expected_sequence`、`operation.operation_id`。后台和当前签名 Profile 比较，
   相同配置返回 `changed: false`，变更包表时校验归档、依赖及 RPC 契约。回滚通过 `operation.rollback: true`
   提交上一份包表，走同样的校验。此入口用于 Loran 签名的 Realm。部署时将 `LORAN_PACKAGE_VERIFIER` 指向
-  支持 `realm check-selection --trust-dir` 的 `actr` 可执行文件。Owner 和 Admin 的包发布共用该校验器，
+  支持 `app check-selection --trust-dir` 的 `actr` 可执行文件。Owner 和 Admin 的包发布共用该校验器，
   Publisher 信任记录保存在 `sqlite_path/realm-package-trust`。部署时可用
-  `actr realm check-selection --probe-realm` 检查 Service 是否就绪。
+  `actr app check-selection --probe-realm` 检查 Service 是否就绪。
 - `GET`/`PUT /admin/api/realms/{realm}`：读取；`PUT` 只收 `enabled` 与 `expires_at`，
   `enabled = false` 即停用、`true` 即恢复，Realm 名不可修改；
 - `POST /admin/api/realms/{realm}/issuer-key/rotate`：开始轮换该 `active` Realm 的 issuer key

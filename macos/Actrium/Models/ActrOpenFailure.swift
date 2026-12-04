@@ -28,7 +28,7 @@ enum ActrOpenFailure: String, Error {
         case CoreError.UriSchemeInvalid, CoreError.UriDomainInvalid, CoreError.UriLabelInvalid,
              CoreError.UriLegacyForm, CoreError.UriLocalRealmForeign:
             self = .invalidLink
-        case CoreError.AuthorityDescriptorInvalid, CoreError.RealmProfileInvalid:
+        case CoreError.AuthorityDescriptorInvalid, CoreError.AppProfileInvalid:
             self = .realmUnverified
         case CoreError.RealmRetired: self = .realmRetired
         case ActrServiceInstanceError.instanceNotFound: self = .instanceNotFound

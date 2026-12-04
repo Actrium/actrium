@@ -7235,7 +7235,7 @@ open class RealmMembership: Disposable, AutoCloseable, RealmMembershipInterface
         this.cleanable = null
     }
     /**
-     * Supply endpoints from an accepted Realm Profile, or explicitly chosen
+     * Supply endpoints from an accepted App Profile, or explicitly chosen
      * development configuration. This constructor does not establish domain trust.
      */
     constructor(`realm`: kotlin.String, `providerId`: kotlin.String, `issuer`: kotlin.String, `signer`: RealmClientSigner, `allowInsecureDevelopment`: kotlin.Boolean) :
@@ -13864,7 +13864,7 @@ public object FfiConverterSequenceTypeWebRtcPeerStateBridge: FfiConverterRustBuf
 
 
         /**
-         * Verify the Front before rendering and return the Service type from the accepted Realm Profile.
+         * Verify the Front before rendering and return the Service type from the accepted App Profile.
          */
     @Throws(ActrException::class) fun `verifyRealmFront`(`frontArchive`: kotlin.ByteArray, `trustedPublicKey`: kotlin.ByteArray, `frontType`: kotlin.String, `serviceType`: kotlin.String): ActrType {
             return FfiConverterTypeActrType.lift(

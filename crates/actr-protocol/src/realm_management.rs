@@ -9,8 +9,8 @@
 //! reuses the envelope with `publisher` in place of `realm`, signed by an
 //! `active` Publisher Profile signing key.
 
+use crate::app_profile::{AppPackageSelection, jcs, sign_document, verify_signature};
 use crate::authority::{DetachedSignature, KeyStatus, RealmSigningKey};
-use crate::realm_profile::{RealmPackageSelection, jcs, sign_document, verify_signature};
 use chrono::{DateTime, Utc};
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
@@ -43,21 +43,21 @@ pub struct ManagementRequest {
     /// `register_publisher`: the Publisher ID (domain).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub publisher: String,
-    /// `create_realm`: the package of the first Realm Profile.
+    /// `create_realm`: the package of the first App Profile.
     #[serde(
         flatten,
-        deserialize_with = "RealmPackageSelection::deserialize_optional"
+        deserialize_with = "AppPackageSelection::deserialize_optional"
     )]
-    pub selection: Option<RealmPackageSelection>,
+    pub selection: Option<AppPackageSelection>,
     /// Admission rules selected when creating the Realm. Older callers use invite-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub policy: Option<crate::realm_profile::RealmPolicy>,
-    /// `publish_profile`: the signed Realm Profile.
+    pub policy: Option<crate::app_profile::RealmPolicy>,
+    /// `publish_profile`: the signed App Profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<Value>,
     /// Conditional publication and receipt for a Front-only change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub front_update: Option<crate::realm_profile::FrontUpdate>,
+    pub front_update: Option<crate::app_profile::FrontUpdate>,
     /// Actr Facility Provider ID of the receiver.
     pub provider_id: String,
     /// Opaque id of whom the key holder's signing service signs for.

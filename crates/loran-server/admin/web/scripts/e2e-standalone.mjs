@@ -52,7 +52,7 @@ try {
   const app = "standalone-e2e-" + randomUUID().slice(0, 8) + "@localhost";
   await page.getByLabel("App ID", { exact: true }).fill(app);
   await button("Next").click();
-  await button("I have saved the invite, resume app").click();
+  await button("I have saved the invite, enable app access").click();
   console.log("PASS missing verifier disables only package verification");
 
   await button(app).click();
@@ -63,8 +63,8 @@ try {
   await button("Close", page.locator(".fixed")).click();
   await button("Retire app").click();
   await button("Retire app", page.getByRole("dialog", { name: "Retire app" })).click();
-  await page.getByText("Status · Retired", { exact: true }).waitFor();
-  const retired = await get("/admin/api/realms/" + encodeURIComponent(app));
+  await page.getByText("Access · Retired", { exact: true }).waitFor();
+  const retired = await get("/admin/api/apps/" + encodeURIComponent(app));
   assert.equal((await retired.json()).realm.status, "retired");
   console.log("PASS unsigned App can recover Owner and retire from its details");
 

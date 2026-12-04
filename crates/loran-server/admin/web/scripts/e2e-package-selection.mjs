@@ -108,18 +108,18 @@ try {
   await toggle.check();
   await verify();
   await toggle.uncheck();
-  const created = page.waitForResponse((r) => r.url() === url("/admin/api/realms") && r.request().method() === "POST");
+  const created = page.waitForResponse((r) => r.url() === url("/admin/api/apps") && r.request().method() === "POST");
   await button("Next").click();
   const response = await created;
   assert.equal(response.status(), 201, "Real AFP must create the App");
   assert.deepEqual(checks, [changed, changed]);
   assert.deepEqual(selectionOf(response.request().postDataJSON()), changed);
-  const profileResponse = await apiGet("/admin/api/realms/" + encodeURIComponent(realm) + "/profile");
+  const profileResponse = await apiGet("/admin/api/apps/" + encodeURIComponent(realm) + "/profile");
   assert.equal(profileResponse.status(), 200);
   const { profile } = await profileResponse.json();
   assert(profile.signature, "Realm Profile is signed");
   assert.deepEqual(selectionOf(profile), changed);
-  await button("Keep suspended for now").click();
+  await button("Keep access paused").click();
   console.log("PASS both verification modes and Next send the same selection; signed Profile retains it");
 } finally {
   await browser.close();

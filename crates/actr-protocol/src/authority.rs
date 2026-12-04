@@ -1,6 +1,6 @@
 //! Public authority discovery data types.
 
-use crate::realm_profile::{jcs, verify_signature};
+use crate::app_profile::{jcs, verify_signature};
 use crate::uri::{ActrUri, is_link_prefix};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -250,7 +250,7 @@ fn verify_detached(public_key: &str, payload: &[u8], signature: &str) -> Result<
 
 /// The JCS payload a rotation's `from` key signs.
 pub fn rotation_payload(rotation: &KeyRotation, public_key: &str) -> String {
-    crate::realm_profile::jcs(&serde_json::json!({
+    crate::app_profile::jcs(&serde_json::json!({
         "from": rotation.from,
         "to": rotation.to,
         "public_key": public_key,
@@ -315,7 +315,7 @@ impl KeyPins {
 
         // A JCS number above 2^53 names more than one integer, so the
         // signatures would not bind the sequences.
-        let exact = crate::realm_profile::MAX_EXACT_INTEGER;
+        let exact = crate::app_profile::MAX_EXACT_INTEGER;
         if list.sequence > exact || list.rotations.iter().any(|r| r.sequence > exact) {
             return Err(format!("sequences are limited to {exact}"));
         }
@@ -1231,7 +1231,7 @@ mod tests {
             "profile_issued_at": "2026-01-01T00:00:00Z",
             "profile_expires_at": "2027-01-01T00:00:00Z",
         });
-        crate::realm_profile::sign_document(&mut document, signing_keys[0].0, signing_keys[0].1);
+        crate::app_profile::sign_document(&mut document, signing_keys[0].0, signing_keys[0].1);
         serde_json::from_value(document).unwrap()
     }
 
@@ -1264,12 +1264,12 @@ mod tests {
         // A key id listed twice.
         let mut twice = serde_json::to_value(&profile).unwrap();
         twice["keys"][0]["id"] = "root-1".into();
-        crate::realm_profile::sign_document(&mut twice, "root-1", &root);
+        crate::app_profile::sign_document(&mut twice, "root-1", &root);
         rejected(&serde_json::from_value(twice).unwrap(), now);
         // A package key id that is not derived from its public key.
         let mut renamed = serde_json::to_value(&profile).unwrap();
         renamed["keys"][0]["id"] = "package-1".into();
-        crate::realm_profile::sign_document(&mut renamed, "root-1", &root);
+        crate::app_profile::sign_document(&mut renamed, "root-1", &root);
         rejected(&serde_json::from_value(renamed).unwrap(), now);
     }
 
@@ -1310,7 +1310,7 @@ mod tests {
         if !rotations.is_null() {
             document["rotations"] = rotations;
         }
-        crate::realm_profile::sign_document(&mut document, signer.0, signer.1);
+        crate::app_profile::sign_document(&mut document, signer.0, signer.1);
         serde_json::from_value(document).unwrap()
     }
 
@@ -1400,7 +1400,7 @@ mod tests {
                 "public_key": BASE64.encode(key.verifying_key().to_bytes()),
             }],
         });
-        crate::realm_profile::sign_document(&mut member, "rs-1", &key);
+        crate::app_profile::sign_document(&mut member, "rs-1", &key);
         let mut bumped = member.clone();
         bumped["sequence"] = ((1u64 << 53) + 1).into();
         for member in [member, bumped] {
@@ -1434,7 +1434,7 @@ mod tests {
             let mut member = serde_json::json!({
                 "sequence": sequence, "keys": [key("rs-1", &old, "active")],
             });
-            crate::realm_profile::sign_document(&mut member, "rs-1", &old);
+            crate::app_profile::sign_document(&mut member, "rs-1", &old);
             match RealmSigningKeys::accept(&member, None).unwrap().1 {
                 KeyPinOutcome::Accepted(pins) => pins,
                 other => panic!("{other:?}"),
@@ -1457,7 +1457,7 @@ mod tests {
                 "signature": BASE64.encode(signature.to_bytes()),
             }],
         });
-        crate::realm_profile::sign_document(&mut member, "rs-2", &new);
+        crate::app_profile::sign_document(&mut member, "rs-2", &new);
 
         let outcome = |pins: KeyPins| RealmSigningKeys::accept(&member, Some(&pins)).unwrap().1;
         assert!(matches!(outcome(pinned(2)), KeyPinOutcome::Accepted(_)));

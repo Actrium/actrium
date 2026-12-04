@@ -1,4 +1,4 @@
-use super::RealmPackage;
+use super::AppProfilePackage;
 use serde::{Deserialize, Deserializer, Serialize, de};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,13 +38,13 @@ pub enum PackageSelectionChange {
 
 /// A complete, atomic selection. Serialized directly into the Profile or management envelope.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RealmPackageSelection {
+pub struct AppPackageSelection {
     pub primary_package: String,
     pub front_package: String,
-    pub packages: BTreeMap<String, RealmPackage>,
+    pub packages: BTreeMap<String, AppProfilePackage>,
 }
 
-impl RealmPackageSelection {
+impl AppPackageSelection {
     /// Serde's flattened Option silently treats partial objects as absent. Only zero fields is absent.
     pub fn deserialize_optional<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Self>, D::Error> {
         fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
@@ -54,7 +54,7 @@ impl RealmPackageSelection {
         }
         fn package_map<'de, D: Deserializer<'de>>(
             d: D,
-        ) -> Result<Option<BTreeMap<String, RealmPackage>>, D::Error> {
+        ) -> Result<Option<BTreeMap<String, AppProfilePackage>>, D::Error> {
             let value = crate::signed_json::deserialize(d)?;
             serde_json::from_value(value)
                 .map(Some)
@@ -67,7 +67,7 @@ impl RealmPackageSelection {
             #[serde(default, deserialize_with = "present")]
             front_package: Option<String>,
             #[serde(default, deserialize_with = "package_map")]
-            packages: Option<BTreeMap<String, RealmPackage>>,
+            packages: Option<BTreeMap<String, AppProfilePackage>>,
         }
         let fields = Fields::deserialize(d)?;
         match (
@@ -92,7 +92,7 @@ impl RealmPackageSelection {
     }
 
     /// Resolve the Service and Front in that order.
-    pub fn selected(&self) -> Result<(&RealmPackage, &RealmPackage), String> {
+    pub fn selected(&self) -> Result<(&AppProfilePackage, &AppProfilePackage), String> {
         let lookup = |name: &str| {
             self.packages
                 .get(name)
@@ -191,7 +191,7 @@ impl RealmPackageSelection {
     pub fn check_unchanged_service(&self, next: &Self) -> Result<(), String> {
         if let Some(package) = self.changed_service_package(next)? {
             return Err(format!(
-                "Service package {package} changed. Submit the complete selection with actr realm update."
+                "Service package {package} changed. Submit the complete selection with actr app update."
             ));
         }
         Ok(())
@@ -237,7 +237,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn selection() -> RealmPackageSelection {
+    fn selection() -> AppPackageSelection {
         serde_json::from_value(json!({
             "primary_package": "service",
             "front_package": "front",

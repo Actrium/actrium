@@ -1,8 +1,8 @@
 use super::*;
 use crate::commands::realm_members::{KeyArgs, Member};
 use actr_hyper::{ActrRef, Node, WorkloadPackage};
+use actr_protocol::app_profile::{FrontUpdate, LocalRealmFront};
 use actr_protocol::realm_membership::{MembershipOp, MembershipRequest};
-use actr_protocol::realm_profile::{FrontUpdate, LocalRealmFront};
 use actr_protocol::{ActrId, PayloadType, RpcRequest};
 use prost::Message;
 
@@ -162,11 +162,11 @@ async fn realm_front_release_fixture() -> Result<()> {
     };
     let mut previous = None;
     let mut original = None;
-    let mut original_selection: Option<RealmPackageSelection> = None;
+    let mut original_selection: Option<AppPackageSelection> = None;
     for step in 0..3 {
         if step > 0 {
             let selection = (step == 1)
-                .then(|| crate::commands::realm::read_selection(&request.selection))
+                .then(|| crate::commands::app::read_selection(&request.selection))
                 .transpose()?;
             if step == 1 && request.service_actrs.is_some() {
                 let (baseline, _, _) =
@@ -345,7 +345,7 @@ async fn realm_front_release_fixture() -> Result<()> {
 }
 
 async fn call_echo(
-    profile: &RealmProfile,
+    profile: &AppProfile,
     archive: Vec<u8>,
     front_key: &Path,
     package_key: &str,
@@ -386,8 +386,8 @@ async fn call_echo(
 }
 
 fn front_config(
-    profile: &RealmProfile,
-    service: &RealmPackage,
+    profile: &AppProfile,
+    service: &AppProfilePackage,
     front_key: &Path,
     package_key: &str,
     directory: &Path,

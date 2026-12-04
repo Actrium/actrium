@@ -4,7 +4,7 @@ use actr_pack::{
     ActrDependency, ActrPackOptions, KEEL_GUEST_PROFILE_V1, PackageFileEntry, pack_actr_package,
     verify_actr_package,
 };
-use actr_protocol::realm_profile::sign_document;
+use actr_protocol::app_profile::sign_document;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::SigningKey;
 use sha2::{Digest, Sha256};
@@ -220,7 +220,7 @@ async fn front_release_resumes_after_a_lost_reply_and_rolls_back() -> Result<()>
     let location = "https://cdn.example/front-v11.actr";
     front["href"] = json!(location);
     docs.borrow_mut().insert(location.to_owned(), bytes);
-    let mut selection: RealmPackageSelection = serde_json::from_value(old.clone())?;
+    let mut selection: AppPackageSelection = serde_json::from_value(old.clone())?;
     selection
         .packages
         .insert("view".into(), serde_json::from_value(front)?);
@@ -251,7 +251,7 @@ async fn front_release_resumes_after_a_lost_reply_and_rolls_back() -> Result<()>
             }
             let mut current: Value = serde_json::from_slice(&docs.borrow()[REALM_URL])?;
             assert_eq!(current["sequence"], update.expected_sequence);
-            let previous: RealmPackageSelection = serde_json::from_value(current.clone())?;
+            let previous: AppPackageSelection = serde_json::from_value(current.clone())?;
             let target = request.selection.unwrap();
             previous
                 .check_unchanged_service(&target)
@@ -310,14 +310,14 @@ async fn releases_and_rolls_back_a_compatible_service_dependency() -> Result<()>
     let (docs, signer, mut initial, publisher) = fixture(PROTO);
     initial["packages"]["svc"]["dependencies"] = json!({"upstream": "view"});
     publish_profile(&docs, &signer, &mut initial, 1);
-    let baseline: RealmPackageSelection = serde_json::from_value(initial)?;
+    let baseline: AppPackageSelection = serde_json::from_value(initial)?;
     let output = tempfile::tempdir()?;
     let get =
         |url, _| std::future::ready(docs.borrow().get(&url).cloned().context("missing fixture"));
     let mut target = baseline.clone();
     target.packages.get_mut("svc").unwrap().dependencies =
         BTreeMap::from([("upstream".into(), "upstream".into())]);
-    let mut selection_with_dependency = |version: &str| -> Result<RealmPackageSelection> {
+    let mut selection_with_dependency = |version: &str| -> Result<AppPackageSelection> {
         let (mut package, bytes) =
             package_version(KEEL_GUEST_PROFILE_V1, PROTO, &publisher, version);
         let url = format!("https://cdn.example/upstream-{version}.actr");
@@ -364,7 +364,7 @@ async fn releases_and_rolls_back_a_compatible_service_dependency() -> Result<()>
                     let selected = request.selection.unwrap();
                     assert_eq!(selected, *expected);
                     let mut current: Value = serde_json::from_slice(&docs.borrow()[REALM_URL])?;
-                    let previous: RealmPackageSelection = serde_json::from_value(current.clone())?;
+                    let previous: AppPackageSelection = serde_json::from_value(current.clone())?;
                     assert_eq!(current["sequence"], update.expected_sequence);
                     current["packages"] = serde_json::to_value(selected.packages)?;
                     let sequence = update.expected_sequence + 1;
@@ -383,7 +383,7 @@ async fn releases_and_rolls_back_a_compatible_service_dependency() -> Result<()>
     let restored: Value = serde_json::from_slice(&docs.borrow()[REALM_URL])?;
     assert_eq!(restored["sequence"], 3);
     assert_eq!(
-        serde_json::from_value::<RealmPackageSelection>(restored)?,
+        serde_json::from_value::<AppPackageSelection>(restored)?,
         baseline
     );
     Ok(())
@@ -393,7 +393,7 @@ async fn releases_and_rolls_back_a_compatible_service_dependency() -> Result<()>
 async fn service_release_rejects_mismatched_rpc_contract() -> Result<()> {
     let publisher = SigningKey::from_bytes(&rand::random());
     let (docs, _, profile) = fixture_with_publisher(PROTO, &publisher);
-    let mut selection: RealmPackageSelection = serde_json::from_value(profile)?;
+    let mut selection: AppPackageSelection = serde_json::from_value(profile)?;
     for (reference, workload, contract) in [
         ("svc", "actr.component/1", PROTO),
         ("view", KEEL_GUEST_PROFILE_V1, OTHER_PROTO),

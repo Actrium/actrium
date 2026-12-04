@@ -1,21 +1,21 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, type AdminCapabilities, type RealmInfo } from "../lib/api";
-import { RealmTable } from "../components/realms/RealmTable";
-import { SignedAppRequest } from "../components/realms/SignedAppRequest";
-import { RealmForm } from "../components/realms/RealmForm";
+import { api, type AdminCapabilities, type AppInfo } from "../lib/api";
+import { AppTable } from "../components/apps/AppTable";
+import { SignedAppRequest } from "../components/apps/SignedAppRequest";
+import { AppForm } from "../components/apps/AppForm";
 import { ServicePageLayout } from "../components/layout/ServicePageLayout";
 import { IdentityReview } from "../components/identity/IdentityReview";
 import { managementButton } from "../components/ui/ManagementControls";
 
-export function Realms() {
+export function Applications() {
   const navigate = useNavigate();
-  const [apps, setApps] = useState<RealmInfo[]>([]);
+  const [apps, setApps] = useState<AppInfo[]>([]);
   const [caps, setCaps] = useState<AdminCapabilities | null>(null);
   const [error, setError] = useState("");
   const [showForm, setShowForm] = useState(false);
   const refresh = useCallback(async () => {
-    const [list, capabilities] = await Promise.all([api.listRealms(), api.getCapabilities()]);
+    const [list, capabilities] = await Promise.all([api.listApps(), api.getCapabilities()]);
     setApps(list.realms);
     setCaps(capabilities);
     setError("");
@@ -26,7 +26,7 @@ export function Realms() {
   return (
     <ServicePageLayout
       title="Applications"
-      description="Applications hosted by this node. Each App ID is its full Realm name."
+      description="Applications managed by this Loran node."
       headerActions={
         <button
           disabled={!caps?.realm_writes_enabled}
@@ -45,19 +45,19 @@ export function Realms() {
       {caps?.superv_managed && (
         <p className="text-sm text-gray-600">superv manages application changes on this node.</p>
       )}
-      {caps && <RealmTable realms={apps} onOpen={(id) => navigate("/admin/apps/" + encodeURIComponent(id))} />}
+      {caps && <AppTable apps={apps} onOpen={(id) => navigate("/admin/apps/" + encodeURIComponent(id))} />}
       <SignedAppRequest
         disabled={!caps?.realm_writes_enabled}
         onAccepted={() => void refresh().catch((e) => setError(e.message))}
       />
       <IdentityReview kind="realm-domains" disabled={!caps?.realm_writes_enabled} />
       {showForm && caps?.realm_writes_enabled && (
-        <RealmForm
+        <AppForm
           provider={caps.provider_id}
           limit={caps.max_members_per_realm}
           packageVerifierAvailable={caps.package_verifier_available}
           onSubmit={async (data) => {
-            const response = await api.createRealm(data);
+            const response = await api.createApp(data);
             void refresh().catch((e) => setError(e.message));
             return response;
           }}

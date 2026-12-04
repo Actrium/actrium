@@ -2354,7 +2354,7 @@ async fn authority_descriptor_publishes_signed_realm_signing_keys() {
         .as_object_mut()
         .map(|member| {
             member.remove("signature");
-            actr_protocol::realm_profile::jcs(&Value::Object(member.clone()))
+            actr_protocol::app_profile::jcs(&Value::Object(member.clone()))
         })
         .expect("member object");
     let b64 = base64::engine::general_purpose::STANDARD;
@@ -2388,7 +2388,7 @@ async fn authority_descriptor_publishes_signed_realm_signing_keys() {
 #[tokio::test]
 #[serial]
 async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
-    use actr_protocol::realm_profile::{RealmProfile, RealmStatus};
+    use actr_protocol::app_profile::{AppProfile, RealmStatus};
 
     let harness = LoranHarness::start_tls(DEFAULT_TOKEN_TTL).await;
     let client = test_http_client();
@@ -2427,7 +2427,7 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     let token = login["token"].as_str().expect("admin login token");
     let create = |body: Value| {
         client
-            .post(format!("{base}/admin/api/realms"))
+            .post(format!("{base}/admin/api/apps"))
             .bearer_auth(token)
             .json(&body)
             .send()
@@ -2456,7 +2456,7 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     assert_eq!(response.headers()["access-control-allow-origin"], "*");
     assert!(response.headers().contains_key("cache-control"));
     let body = response.bytes().await.expect("profile body");
-    let first = RealmProfile::verify(&body, name, &keys).expect("verifies");
+    let first = AppProfile::verify(&body, name, &keys).expect("verifies");
     assert_eq!(first.sequence, 1);
     assert_eq!(first.realm.display_name, "Notes");
     assert_eq!(first.provider.id, "localhost");
@@ -2482,7 +2482,7 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
 
     let admin: Value = client
         .get(format!(
-            "{base}/admin/api/realms/k7m2q9xh%40localhost/profile"
+            "{base}/admin/api/apps/k7m2q9xh%40localhost/profile"
         ))
         .bearer_auth(token)
         .send()
@@ -2492,6 +2492,20 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
         .await
         .expect("admin profile json");
     assert_eq!(admin["profile"]["sequence"], 1);
+    let legacy_admin: Value = client
+        .get(format!(
+            "{base}/admin/api/realms/k7m2q9xh%40localhost/profile"
+        ))
+        .bearer_auth(token)
+        .send()
+        .await
+        .expect("legacy admin profile")
+        .error_for_status()
+        .expect("legacy profile status")
+        .json()
+        .await
+        .expect("legacy profile json");
+    assert_eq!(legacy_admin, admin);
 
     // Unknown Realms and Realms without a Profile are not found. Loran as
     // Actr Facility Provider creates no Realm outside its domain.
@@ -2511,9 +2525,7 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
 
     // Retiring signs a retired Profile, which stays served.
     let retired = client
-        .post(format!(
-            "{base}/admin/api/realms/k7m2q9xh%40localhost/retire"
-        ))
+        .post(format!("{base}/admin/api/apps/k7m2q9xh%40localhost/retire"))
         .bearer_auth(token)
         .send()
         .await
@@ -2527,7 +2539,7 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
         .bytes()
         .await
         .expect("profile body");
-    let last = RealmProfile::verify(&body, name, &keys).expect("verifies");
+    let last = AppProfile::verify(&body, name, &keys).expect("verifies");
     first.check_successor(&last).expect("successor");
     assert_eq!(last.realm.status, RealmStatus::Retired);
 
@@ -5777,7 +5789,7 @@ async fn admin_api_manages_many_realms_by_name() {
     assert_eq!(status, reqwest::StatusCode::OK, "{joined}");
     assert_eq!(joined["role"], "owner");
 
-    // The owner updates the Realm Loran signs the Realm Profile of; the
+    // The owner updates the Realm Loran signs the App Profile of; the
     // package stays the same program.
     {
         use actr_protocol::realm_membership::MembershipOp;
@@ -5866,7 +5878,7 @@ async fn admin_api_manages_many_realms_by_name() {
         members["members"][0]["clients"][0]["key_id"],
         joined["key_id"]
     );
-    // A Realm with a Realm Profile its domain's key holder signs is not the
+    // A Realm with a App Profile its domain's key holder signs is not the
     // operator's to recover.
     // (TEST_REALM has none, so the operator issues its owner invites.)
     let test_realm_invite = client
@@ -5876,7 +5888,7 @@ async fn admin_api_manages_many_realms_by_name() {
         .bearer_auth(token)
         .send()
         .await
-        .expect("owner invite without a Realm Profile");
+        .expect("owner invite without a App Profile");
     assert_eq!(test_realm_invite.status(), reqwest::StatusCode::OK);
 
     let register = |name: &'static str| {

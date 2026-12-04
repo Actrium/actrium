@@ -67,6 +67,7 @@
 //! See [`platform::config::IssuerServiceConfig`] for full configuration details.
 #![deny(clippy::disallowed_macros)]
 
+pub mod app_profile;
 pub mod handlers;
 mod idempotency;
 pub mod identity;
@@ -75,7 +76,6 @@ mod membership;
 pub mod publisher_profiles;
 pub mod ratelimit;
 pub mod realm_management;
-pub mod realm_profile;
 pub mod renewal;
 pub mod signer_client_wrapper;
 mod sn;

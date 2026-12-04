@@ -1,7 +1,7 @@
 //! Public Actr authority bootstrap for the Loran service composition.
 
+use actr_protocol::app_profile::{APP_PROFILE_PROTOCOL, IceEndpoint, SignalingEndpoint};
 use actr_protocol::realm_management::REALM_MANAGEMENT_PROTOCOL;
-use actr_protocol::realm_profile::{IceEndpoint, REALM_PROFILE_PROTOCOL, SignalingEndpoint};
 use actr_protocol::{
     AUTHORITY_DESCRIPTOR_VERSION, AuthorityDescriptor, ICE_CONFIG_PROTOCOL, IceConfiguration,
     IceServer, ServiceLink, parse_authority_member,
@@ -13,11 +13,11 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use issuer::realm_profile::{ProviderEndpoints, RealmProfiles};
+use issuer::app_profile::{AppProfiles, ProviderEndpoints};
 use issuer::signer_client_wrapper::create_signer_client;
 use loran_packages::PackageDistributor;
 use platform::config::LoranConfig;
-use platform::realm::{Realm, RealmProfileRecord, RealmStatus};
+use platform::realm::{AppProfileRecord, Realm, RealmStatus};
 use std::sync::Arc;
 use url::Url;
 
@@ -25,7 +25,7 @@ struct AuthorityState {
     descriptor: AuthorityDescriptor,
     ice: IceConfiguration,
     /// Present when this Loran is the Actr Facility Provider for its own domain.
-    profiles: Option<Arc<RealmProfiles>>,
+    profiles: Option<Arc<AppProfiles>>,
 }
 
 /// Advertised HTTP origin and signaling URL of this instance.
@@ -75,11 +75,11 @@ fn ice_servers(config: &LoranConfig) -> Vec<IceServer> {
     ice_servers
 }
 
-/// Realm Profiles of this Loran as Actr Facility Provider for its own domain: the
+/// App Profiles of this Loran as Actr Facility Provider for its own domain: the
 /// authority is enabled and the Issuer has a Signer.
 pub async fn build_realm_profiles(
     config: &LoranConfig,
-) -> anyhow::Result<Option<Arc<RealmProfiles>>> {
+) -> anyhow::Result<Option<Arc<AppProfiles>>> {
     if !config.authority.enabled || !config.is_issuer_enabled() {
         return Ok(None);
     }
@@ -120,7 +120,7 @@ pub async fn build_realm_profiles(
     let signer = create_signer_client(&signer_config, &config.loran_shared_key)
         .await
         .map_err(|error| anyhow::anyhow!("Signer client: {error}"))?;
-    Ok(Some(Arc::new(RealmProfiles::new(
+    Ok(Some(Arc::new(AppProfiles::new(
         ProviderEndpoints {
             provider_id,
             issuer_url: format!("{origin}/issuer"),
@@ -140,7 +140,7 @@ pub async fn build_realm_profiles(
 
 async fn authority_composition(
     config: &LoranConfig,
-    profiles: Option<Arc<RealmProfiles>>,
+    profiles: Option<Arc<AppProfiles>>,
 ) -> anyhow::Result<(Option<AuthorityState>, Option<PackageDistributor>)> {
     let http = config
         .bind
@@ -210,7 +210,7 @@ async fn authority_composition(
         let domain = parsed_authority.domain();
         services.push(
             ServiceLink::new("realms", format!("{origin}/actr/realms/{domain}"))
-                .with_protocol(REALM_PROFILE_PROTOCOL),
+                .with_protocol(APP_PROFILE_PROTOCOL),
         );
         services.push(
             ServiceLink::new(
@@ -282,14 +282,14 @@ async fn get_ice_config(State(state): State<Arc<AuthorityState>>) -> impl IntoRe
     )
 }
 
-/// `GET /actr/realms/{domain}/{realm_id}`: the accepted Realm Profile of an
+/// `GET /actr/realms/{domain}/{realm_id}`: the accepted App Profile of an
 /// active or retired Realm, served as signed. Unknown and pending Realms are
 /// `404`.
-async fn get_realm_profile(Path((domain, realm_id)): Path<(String, String)>) -> Response {
+async fn get_app_profile(Path((domain, realm_id)): Path<(String, String)>) -> Response {
     let name = format!("{realm_id}@{domain}");
     let found = match Realm::get(&name).await {
         Ok(Some(realm)) if realm.status != RealmStatus::Pending => {
-            RealmProfileRecord::get(&name).await
+            AppProfileRecord::get(&name).await
         }
         Ok(_) => Ok(None),
         Err(error) => Err(error),
@@ -307,7 +307,7 @@ async fn get_realm_profile(Path((domain, realm_id)): Path<(String, String)>) -> 
             .into_response(),
         Ok(None) => ([cors], StatusCode::NOT_FOUND).into_response(),
         Err(error) => {
-            platform::recording::warn!("Realm Profile {name}: {error}");
+            platform::recording::warn!("App Profile {name}: {error}");
             ([cors], StatusCode::INTERNAL_SERVER_ERROR).into_response()
         }
     }
@@ -315,7 +315,7 @@ async fn get_realm_profile(Path((domain, realm_id)): Path<(String, String)>) -> 
 
 pub async fn build_authority_router(
     config: &LoranConfig,
-    profiles: Option<Arc<RealmProfiles>>,
+    profiles: Option<Arc<AppProfiles>>,
 ) -> anyhow::Result<Router> {
     let (state, packages) = authority_composition(config, profiles).await?;
     let mut router = super::admin_api::packages::distribution_router(config);
@@ -336,7 +336,7 @@ pub async fn build_authority_router(
             .route("/.well-known/actr", get(get_descriptor))
             .route("/actr/ice-config", get(get_ice_config));
         if profiles.is_some() {
-            routes = routes.route("/actr/realms/{domain}/{realm_id}", get(get_realm_profile));
+            routes = routes.route("/actr/realms/{domain}/{realm_id}", get(get_app_profile));
         }
         router = router.merge(routes.with_state(Arc::new(state)));
         if let Some(profiles) = profiles {
@@ -630,11 +630,11 @@ mod tests {
 
     #[test]
     fn realm_signing_keys_member_is_self_signed_over_jcs() {
-        use actr_protocol::realm_profile::jcs;
+        use actr_protocol::app_profile::jcs;
         use base64::Engine as _;
         use base64::engine::general_purpose::STANDARD as BASE64;
         use ed25519_dalek::{Signer as _, Verifier as _};
-        use issuer::realm_profile::{realm_signing_key_id, unsigned_realm_signing_keys};
+        use issuer::app_profile::{realm_signing_key_id, unsigned_realm_signing_keys};
 
         let key = ed25519_dalek::SigningKey::from_bytes(&[3u8; 32]);
         let key_id = realm_signing_key_id("provider.example");

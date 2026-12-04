@@ -1,21 +1,21 @@
-import type { RealmInfo } from "../../lib/api";
+import type { AppInfo } from "../../lib/api";
 import { ManagementStatus, ManagementTable, managementCard, managementCell, managementRow } from "../ui/ManagementControls";
 
-export function appStatus(app: RealmInfo) {
+export function appAccessStatus(app: AppInfo) {
   if (app.status === "retired") return "Retired";
   if (app.status === "pending") return "Pending";
-  return app.enabled ? "Active" : "Suspended";
+  return app.enabled ? "Enabled" : "Paused";
 }
 
-export function RealmTable({ realms, onOpen }: { realms: RealmInfo[]; onOpen: (id: string) => void }) {
-  if (!realms.length)
-    return <p className={managementCard + " p-6 text-sm text-gray-500"}>No hosted apps yet.</p>;
-  const tones = { Active: "success", Suspended: "warning", Pending: "info", Retired: "neutral" } as const;
+export function AppTable({ apps, onOpen }: { apps: AppInfo[]; onOpen: (id: string) => void }) {
+  if (!apps.length)
+    return <p className={managementCard + " p-6 text-sm text-gray-500"}>No applications yet.</p>;
+  const tones = { Enabled: "success", Paused: "warning", Pending: "info", Retired: "neutral" } as const;
   return (
     <div className={"overflow-hidden " + managementCard}>
-      <ManagementTable label="Applications" columns={["Application", "App ID", "Status", "Admission", "Members", "Created"]}>
-        {realms.map((app) => {
-          const status = appStatus(app);
+      <ManagementTable label="Applications" columns={["Application", "App ID", "Access", "Join policy", "Members", "Created"]}>
+        {apps.map((app) => {
+          const status = appAccessStatus(app);
           return (
             <tr key={app.realm} className={managementRow}>
               <td className={managementCell}>

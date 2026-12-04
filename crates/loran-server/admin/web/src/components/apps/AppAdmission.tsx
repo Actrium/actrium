@@ -1,10 +1,10 @@
 import { useState, type FormEvent } from "react";
-import { api, type RealmInfo, type RealmPolicy } from "../../lib/api";
+import { api, type AppInfo, type AppJoinPolicy } from "../../lib/api";
 
 interface PolicyFieldsProps {
-  policy: RealmPolicy;
+  policy: AppJoinPolicy;
   limit: number;
-  onChange: (value: RealmPolicy) => void;
+  onChange: (value: AppJoinPolicy) => void;
 }
 
 export function RealmAdmissionFields({ policy, limit, onChange }: PolicyFieldsProps) {
@@ -13,7 +13,7 @@ export function RealmAdmissionFields({ policy, limit, onChange }: PolicyFieldsPr
     <fieldset className="grid gap-3 text-sm text-gray-700">
       <label>Membership
         <select className={inputClass} value={policy.membership}
-          onChange={(e) => onChange({ ...policy, membership: e.target.value as RealmPolicy["membership"] })}>
+          onChange={(e) => onChange({ ...policy, membership: e.target.value as AppJoinPolicy["membership"] })}>
           <option value="invite-only">Invitation required</option>
           <option value="open">Open (join as Viewer)</option>
         </select>
@@ -34,20 +34,20 @@ export function RealmAdmissionFields({ policy, limit, onChange }: PolicyFieldsPr
   );
 }
 
-export function EditRealmAdmission({ realm, limit, onClose, onSaved }: {
-  realm: RealmInfo;
+export function EditAppAdmission({ app, limit, onClose, onSaved }: {
+  app: AppInfo;
   limit: number;
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [policy, setPolicy] = useState(realm.policy);
+  const [policy, setPolicy] = useState(app.policy);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   async function save(e: FormEvent) {
     e.preventDefault();
     setSaving(true);
     try {
-      await api.setRealmPolicy(realm.realm, policy);
+      await api.setAppJoinPolicy(app.realm, policy);
       onSaved();
       onClose();
     } catch (err) {
@@ -58,9 +58,9 @@ export function EditRealmAdmission({ realm, limit, onClose, onSaved }: {
   }
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-      <form role="dialog" aria-modal="true" aria-label="Edit admission" onSubmit={save}
+      <form role="dialog" aria-modal="true" aria-label="Edit join policy" onSubmit={save}
         className="w-full max-w-md space-y-4 rounded-xl bg-white p-6 shadow-xl">
-        <h2 className="text-lg font-semibold text-gray-900">Admission for {realm.realm}</h2>
+        <h2 className="text-lg font-semibold text-gray-900">Join policy for {app.display_name || app.realm}</h2>
         <RealmAdmissionFields policy={policy} limit={limit} onChange={setPolicy} />
         {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
         <div className="flex justify-end gap-3">

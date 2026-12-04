@@ -12,7 +12,7 @@
 //!
 //! Each Realm's credentials are signed with that Realm's current issuer key
 //! in the Signer ([`AIdIssuer::realm_key`]; the first is `issuer:<realm>`),
-//! one of the keys its Realm Profile lists under `issuer.keys`. The keys
+//! one of the keys its App Profile lists under `issuer.keys`. The keys
 //! rotate as `realm-profile.md` section 6.1 describes; the private keys never
 //! leave the Signer, which signs through its Sign RPC. Verifiers cache the
 //! verifying keys under `(realm, key_id)`. When a Realm is retired its keys
@@ -688,7 +688,7 @@ impl AIdIssuer {
     ///
     /// Returns the package provenance for a package registration, `None` for
     /// a Linked one. The handler checks the Realm client proof, membership
-    /// and authorization under the current Realm Profile.
+    /// and authorization under the current App Profile.
     async fn verify_registration_identity(
         &self,
         request: &RegisterRequest,
@@ -994,7 +994,7 @@ impl AIdIssuer {
     /// the credential validator's cache under the Realm, so it verifies only
     /// that Realm's credentials.
     pub async fn realm_key(&self, realm: &str) -> Result<(u32, VerifyingKey), AidError> {
-        let current = crate::realm_profile::current_issuer_key(&self.signer_client, realm)
+        let current = crate::app_profile::current_issuer_key(&self.signer_client, realm)
             .await
             .map_err(|e| AidError::GenerationFailed(format!("Realm issuer key: {e}")))?;
         if let Some(key) = self.realm_keys.read().await.get(realm)
@@ -1510,7 +1510,7 @@ async fn retire_realm_keys(
     let mut failed = HashSet::new();
     for realm in realms {
         realm_keys.write().await.remove(&realm);
-        let mut names = vec![crate::realm_profile::issuer_key_name(&realm)];
+        let mut names = vec![crate::app_profile::issuer_key_name(&realm)];
         match platform::realm::RealmIssuerKey::list(&realm).await {
             Ok(keys) => names.extend(keys.into_iter().map(|key| key.signer_name)),
             Err(e) => {

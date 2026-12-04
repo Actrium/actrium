@@ -1,4 +1,4 @@
-//! Realm Profiles of the Realms this Loran serves as Actr Facility Provider
+//! App Profiles of the Realms this Loran serves as Actr Facility Provider
 //! (`actr/protocols/realm-profile.md`).
 //!
 //! For its own Provider domain Loran holds the Realm signing key in the
@@ -11,10 +11,10 @@
 //! [`PREPUBLISH_SECS`], and the old key stays listed as `retired` until the
 //! last credential it signed has expired.
 
-use actr_protocol::realm_profile::{
-    ActrFacilityProvider, IceEndpoint, IssuerKey, RealmIssuer, RealmPackageSelection, RealmPolicy,
-    RealmProfile, RealmProfileError, RealmStatus as ProfileStatus, SignalingEndpoint, jcs,
-    realm_profile_urls,
+use actr_protocol::app_profile::{
+    ActrFacilityProvider, AppPackageSelection, AppProfile, AppProfileError, IceEndpoint, IssuerKey,
+    RealmIssuer, RealmPolicy, RealmStatus as ProfileStatus, SignalingEndpoint, app_profile_urls,
+    jcs,
 };
 use actr_protocol::{
     AuthorityDescriptor, DetachedSignature, KeyStatus, RealmSigningKey, RealmSigningKeys,
@@ -26,8 +26,8 @@ use platform::net::FetchError;
 use platform::realm::domain::member_from_descriptor;
 use platform::realm::membership::Signer;
 use platform::realm::{
-    IssuerKeyState, PackageRelease, Realm, RealmDomain, RealmError, RealmIssuerKey,
-    RealmPackageReleaseRecord, RealmProfileRecord, RealmStatus,
+    AppPackageReleaseRecord, AppProfileRecord, IssuerKeyState, PackageRelease, Realm, RealmDomain,
+    RealmError, RealmIssuerKey, RealmStatus,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -122,7 +122,7 @@ pub async fn list_issuer_key(
     Err(error.into())
 }
 
-/// The Actr Facility Provider endpoints a Loran-signed Realm Profile names.
+/// The Actr Facility Provider endpoints a Loran-signed App Profile names.
 #[derive(Debug, Clone)]
 pub struct ProviderEndpoints {
     /// Actr Facility Provider ID, also the domain whose Realm signing key Loran holds.
@@ -134,19 +134,19 @@ pub struct ProviderEndpoints {
     pub realms_base: String,
 }
 
-/// What a newly signed Realm Profile changes; unset members keep their
+/// What a newly signed App Profile changes; unset members keep their
 /// previous values.
 #[derive(Debug, Clone, Default)]
 pub struct ProfileChange {
     pub policy: Option<RealmPolicy>,
-    pub selection: Option<RealmPackageSelection>,
+    pub selection: Option<AppPackageSelection>,
     pub display_name: Option<String>,
     pub retire: bool,
     /// The owner who requested the change. The Profile is stored only if,
     /// in the storing transaction, it still is the owner.
     pub owner: Option<Signer>,
-    pub front_update: Option<actr_protocol::realm_profile::FrontUpdate>,
-    pub service_update: Option<actr_protocol::realm_profile::FrontUpdate>,
+    pub front_update: Option<actr_protocol::app_profile::FrontUpdate>,
+    pub service_update: Option<actr_protocol::app_profile::FrontUpdate>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -159,14 +159,14 @@ pub enum ProfileError {
     Realm(#[from] RealmError),
 }
 
-impl From<RealmProfileError> for ProfileError {
-    fn from(error: RealmProfileError) -> Self {
+impl From<AppProfileError> for ProfileError {
+    fn from(error: AppProfileError) -> Self {
         Self::Invalid(error.to_string())
     }
 }
 
-/// Signs and keeps Realm Profiles for the Realms this Loran serves.
-pub struct RealmProfiles {
+/// Signs and keeps App Profiles for the Realms this Loran serves.
+pub struct AppProfiles {
     endpoints: ProviderEndpoints,
     signer: SignerClientWrapper,
     /// Longest Actr credential lifetime, which a retired issuer key
@@ -180,7 +180,7 @@ pub struct RealmProfiles {
     signing: Mutex<()>,
 }
 
-impl RealmProfiles {
+impl AppProfiles {
     pub fn new(
         endpoints: ProviderEndpoints,
         signer: SignerClientWrapper,
@@ -231,13 +231,13 @@ impl RealmProfiles {
         Ok(member)
     }
 
-    /// Sign the next Realm Profile of `realm`, a Realm under the Provider
+    /// Sign the next App Profile of `realm`, a Realm under the Provider
     /// domain, and accept it. The first active Profile activates a pending
     /// Realm; a retired one retires it.
     pub async fn issue(&self, realm: &str, change: ProfileChange) -> Result<Realm, ProfileError> {
         if !self.holds_key_for(realm) {
             return Err(ProfileError::Invalid(format!(
-                "Loran signs Realm Profiles only for Realms under {}",
+                "Loran signs App Profiles only for Realms under {}",
                 self.endpoints.provider_id
             )));
         }
@@ -258,7 +258,7 @@ impl RealmProfiles {
                 ProfileError::Invalid("a package release needs a complete selection".into())
             })?;
             selection.check().map_err(ProfileError::Invalid)?;
-            let baseline = RealmProfileRecord::get(realm)
+            let baseline = AppProfileRecord::get(realm)
                 .await?
                 .filter(|record| {
                     u64::try_from(record.sequence).ok() == Some(update.expected_sequence)
@@ -283,7 +283,7 @@ impl RealmProfiles {
                 .into());
             }
             if update.rollback
-                && RealmPackageReleaseRecord::rollback_selection(realm, current)
+                && AppPackageReleaseRecord::rollback_selection(realm, current)
                     .await?
                     .as_ref()
                     != Some(selection)
@@ -303,7 +303,7 @@ impl RealmProfiles {
         if current.status == RealmStatus::Retired {
             return Err(RealmError::Retired.into());
         }
-        let record = RealmProfileRecord::get(realm).await?;
+        let record = AppProfileRecord::get(realm).await?;
         let previous = record
             .as_ref()
             .map(|record| record.verify_for_update(keys))
@@ -318,8 +318,7 @@ impl RealmProfiles {
                 != Some(proposed)
         {
             return Err(ProfileError::Invalid(
-                "package changes require a guarded release; use the current realm update command"
-                    .into(),
+                "package changes require a guarded release; use actr app update".into(),
             ));
         }
 
@@ -359,13 +358,13 @@ impl RealmProfiles {
         let document = document.to_string();
 
         // Accept it exactly as an Actr Facility Provider or Actr Host would.
-        let profile = RealmProfile::verify(document.as_bytes(), realm, keys)?;
+        let profile = AppProfile::verify(document.as_bytes(), realm, keys)?;
         if let Some(previous) = &previous {
             previous.check_successor(&profile)?;
         }
         let digest = record.as_ref().map(|record| record.digest.as_str());
         if let Some(release) = release {
-            RealmProfileRecord::store_package_release(
+            AppProfileRecord::store_package_release(
                 &profile,
                 &document,
                 digest,
@@ -376,12 +375,12 @@ impl RealmProfiles {
             return Ok(current);
         }
         let (realm, _, _) =
-            RealmProfileRecord::store_issued(&profile, &document, digest, change.owner.as_ref())
+            AppProfileRecord::store_issued(&profile, &document, digest, change.owner.as_ref())
                 .await?;
         Ok(realm)
     }
 
-    /// An unsigned Realm Profile of `realm` that names this Actr Facility Provider:
+    /// An unsigned App Profile of `realm` that names this Actr Facility Provider:
     /// its Issuer with the Realm's issuer key (generated in the Signer the
     /// first time) and its endpoints. A published active Profile requires a complete selection.
     pub async fn draft(
@@ -389,7 +388,7 @@ impl RealmProfiles {
         realm: &str,
         sequence: u64,
         display_name: &str,
-        selection: Option<RealmPackageSelection>,
+        selection: Option<AppPackageSelection>,
         retire: bool,
     ) -> Result<Value, ProfileError> {
         current_issuer_key(&self.signer, realm).await?;
@@ -405,7 +404,7 @@ impl RealmProfiles {
             .collect();
 
         let mut document = json!({
-            "schema": actr_protocol::realm_profile::REALM_PROFILE_SCHEMA,
+            "schema": actr_protocol::app_profile::APP_PROFILE_SCHEMA,
             "sequence": sequence,
             "realm": {
                 "name": realm,
@@ -448,7 +447,7 @@ impl RealmProfiles {
             if realm.status == RealmStatus::Retired || self.holds_key_for(&realm.name) {
                 continue;
             }
-            if RealmProfileRecord::get(&realm.name).await?.is_none() {
+            if AppProfileRecord::get(&realm.name).await?.is_none() {
                 continue;
             }
             if let Some((_, domain)) = realm.name.rsplit_once('@') {
@@ -508,21 +507,21 @@ impl RealmProfiles {
         F: Fn(String) -> Fut,
         Fut: Future<Output = Result<Arc<[u8]>, FetchError>>,
     {
-        let Some(record) = RealmProfileRecord::get(realm).await? else {
+        let Some(record) = AppProfileRecord::get(realm).await? else {
             return Ok(());
         };
         let accepted = match record.verify_for_update(keys) {
             Ok(profile) => Some(profile),
             Err(error) => {
                 platform::recording::warn!(
-                    "Accepted Realm Profile of {realm} no longer verifies: {error}"
+                    "Accepted App Profile of {realm} no longer verifies: {error}"
                 );
                 None
             }
         };
 
         let mut fetched = None;
-        for url in realm_profile_urls(descriptor, realm)? {
+        for url in app_profile_urls(descriptor, realm)? {
             // Loran already holds what it serves itself.
             if url.starts_with(&self.endpoints.realms_base) {
                 continue;
@@ -530,16 +529,16 @@ impl RealmProfiles {
             let document = match fetch(url.clone()).await {
                 Ok(document) => document,
                 Err(error) => {
-                    platform::recording::warn!("Realm Profile {url}: {error}");
+                    platform::recording::warn!("App Profile {url}: {error}");
                     continue;
                 }
             };
-            match RealmProfile::verify(&document, realm, keys) {
+            match AppProfile::verify(&document, realm, keys) {
                 Ok(profile) => {
                     fetched = Some((profile, document));
                     break;
                 }
-                Err(error) => platform::recording::warn!("Realm Profile {url}: {error}"),
+                Err(error) => platform::recording::warn!("App Profile {url}: {error}"),
             }
         }
 
@@ -571,7 +570,7 @@ impl RealmProfiles {
     async fn suspend_unless_listed(
         &self,
         realm: &str,
-        profile: &RealmProfile,
+        profile: &AppProfile,
         digest: &str,
     ) -> Result<(), ProfileError> {
         if profile.realm.status != ProfileStatus::Active {
@@ -583,16 +582,16 @@ impl RealmProfiles {
             .keys
             .iter()
             .any(|key| key.status == KeyStatus::Active && key.public_key == public_key);
-        if !listed && RealmProfileRecord::suspend_if_current(realm, digest).await? {
+        if !listed && AppProfileRecord::suspend_if_current(realm, digest).await? {
             platform::recording::warn!(
-                "Suspending Realm {realm}: its Realm Profile no longer lists this issuer key"
+                "Suspending Realm {realm}: its App Profile no longer lists this issuer key"
             );
         }
         Ok(())
     }
 
     /// Start rotating `realm`'s issuer key: create the next key in the Signer
-    /// and list it. For a Realm under the Provider domain a new Realm Profile
+    /// and list it. For a Realm under the Provider domain a new App Profile
     /// lists it right away; for another domain the key holder picks it up
     /// with `draft_profile`. Returns the new key id.
     pub async fn rotate_issuer_key(&self, realm: &str) -> Result<u32, ProfileError> {
@@ -610,7 +609,7 @@ impl RealmProfiles {
             ))
             .into());
         }
-        if keys.len() >= actr_protocol::realm_profile::MAX_ISSUER_KEYS {
+        if keys.len() >= actr_protocol::app_profile::MAX_ISSUER_KEYS {
             return Err(RealmError::Conflict(format!(
                 "Realm {realm} still lists a retired issuer key; rotate after it is removed"
             ))
@@ -659,7 +658,7 @@ impl RealmProfiles {
 
     async fn maintain_realm_keys(&self, realm: &str, now: i64) -> Result<(), ProfileError> {
         let keys = RealmIssuerKey::list(realm).await?;
-        // A next key whose Realm Profile could not be signed yet.
+        // A next key whose App Profile could not be signed yet.
         let mut changed = self.holds_key_for(realm)
             && keys
                 .iter()
@@ -707,7 +706,7 @@ impl RealmProfiles {
         // previous process committed a switch/removal and lost publication.
         // External domains still publish with their own signing authority.
         if self.holds_key_for(realm)
-            && let Some(record) = RealmProfileRecord::get(realm).await?
+            && let Some(record) = AppProfileRecord::get(realm).await?
         {
             let signing_keys = self.signing_keys().ok_or_else(|| {
                 ProfileError::Unavailable("Realm signing key is not ready".to_string())
@@ -764,10 +763,10 @@ impl RealmProfiles {
         .map_err(|error| ProfileError::Unavailable(format!("key cache: {error}")))
     }
 
-    /// Sign a new Realm Profile with the current issuer keys, for a Realm
+    /// Sign a new App Profile with the current issuer keys, for a Realm
     /// under the Provider domain that has one.
     async fn republish(&self, realm: &str) -> Result<(), ProfileError> {
-        if self.holds_key_for(realm) && RealmProfileRecord::get(realm).await?.is_some() {
+        if self.holds_key_for(realm) && AppProfileRecord::get(realm).await?.is_some() {
             self.issue(realm, ProfileChange::default()).await?;
         }
         Ok(())
@@ -811,7 +810,7 @@ impl RealmProfiles {
                 }
                 let fetch = |url: String| async move { fetcher.get(&url).await };
                 if let Err(error) = profiles.refresh(fetch).await {
-                    platform::recording::warn!("Realm Profile refresh failed: {error}");
+                    platform::recording::warn!("App Profile refresh failed: {error}");
                 }
                 let now = chrono::Utc::now().timestamp();
                 if let Err(error) = profiles.maintain_issuer_keys(now).await {
@@ -826,8 +825,8 @@ impl RealmProfiles {
     }
 }
 
-async fn suspend_unverified(record: &RealmProfileRecord) -> Result<(), ProfileError> {
-    if RealmProfileRecord::suspend_if_current(&record.realm, &record.digest).await? {
+async fn suspend_unverified(record: &AppProfileRecord) -> Result<(), ProfileError> {
+    if AppProfileRecord::suspend_if_current(&record.realm, &record.digest).await? {
         platform::recording::warn!(
             "Suspending Realm {}: no replacement for the unverifiable Profile",
             record.realm
@@ -837,13 +836,13 @@ async fn suspend_unverified(record: &RealmProfileRecord) -> Result<(), ProfileEr
 }
 
 async fn store_fetched(
-    profile: &RealmProfile,
+    profile: &AppProfile,
     document: &[u8],
     previous_digest: &str,
 ) -> Result<String, ProfileError> {
     let document = std::str::from_utf8(document)
-        .map_err(|_| ProfileError::Invalid("Realm Profile is not UTF-8".to_string()))?;
-    Ok(RealmProfileRecord::store_fetched(profile, document, previous_digest).await?)
+        .map_err(|_| ProfileError::Invalid("App Profile is not UTF-8".to_string()))?;
+    Ok(AppProfileRecord::store_fetched(profile, document, previous_digest).await?)
 }
 
 /// A one-key `realm_signing_keys` member with an empty signature value, and

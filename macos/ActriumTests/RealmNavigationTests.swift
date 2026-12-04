@@ -2014,7 +2014,7 @@ final class RealmNavigationTests: XCTestCase {
         XCTAssertEqual(realmTab.url?.absoluteString, realmURI)
         XCTAssertEqual(realmTab.appId, appId)
         XCTAssertEqual(realmTab.unifiedScript, fixture.script)
-        // The console instance name comes from the signed Realm Profile, not
+        // The console instance name comes from the signed App Profile, not
         // the Front package's application name ("echo-front").
         XCTAssertEqual(realmTab.title, "Echo")
         XCTAssertEqual(visits.map(\.url), [instanceURL])
@@ -2113,7 +2113,7 @@ final class RealmNavigationTests: XCTestCase {
             saveBrowserSession: { _, _ in }
         )
         func acceptedSequence() -> UInt64? {
-            try? RealmProfileStore.currentRealm(realmName, preferences: preferences)?.accepted.info.sequence
+            try? AppProfileStore.currentRealm(realmName, preferences: preferences)?.accepted.info.sequence
         }
 
         view.navigateCurrentTab(to: blockerLink.absoluteString)
@@ -2202,7 +2202,7 @@ final class RealmNavigationTests: XCTestCase {
             saveBrowserSession: { _, _ in }
         )
         func acceptedSequence() -> UInt64? {
-            try? RealmProfileStore.currentRealm(realmName, preferences: preferences)?.accepted.info.sequence
+            try? AppProfileStore.currentRealm(realmName, preferences: preferences)?.accepted.info.sequence
         }
 
         view.navigateCurrentTab(to: blockerLink.absoluteString)

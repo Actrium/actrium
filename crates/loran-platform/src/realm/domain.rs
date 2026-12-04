@@ -7,7 +7,7 @@
 //! not chain to a pinned key is an identity change and is rejected until the
 //! operator confirms the new keys ([`RealmDomain::confirm_identity`]).
 
-use actr_protocol::realm_profile::jcs;
+use actr_protocol::app_profile::jcs;
 use actr_protocol::uri::ActrUri;
 use actr_protocol::{AuthorityDescriptor, KeyPinOutcome, KeyPins, RealmSigningKeys};
 use chrono::Utc;

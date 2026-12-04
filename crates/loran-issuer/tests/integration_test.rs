@@ -4552,7 +4552,7 @@ async fn test_membership_requests_over_http() {
         (StatusCode::FORBIDDEN, Some("client_unknown"))
     );
 
-    // update_realm is for Realms whose Realm Profile this Loran signs.
+    // update_realm is for Realms whose App Profile this Loran signs.
     let mut update = membership_request(MembershipOp::UpdateRealm, realm);
     update.display_name = Some("Renamed".to_string());
     let (status, error) = post_membership(app.clone(), update.sign(&owner_key)).await;
@@ -4572,7 +4572,7 @@ async fn test_only_the_owner_registers_the_service() {
     let fx = package_fixture("svc.example.com", "notes", "wasm32-wasip1").await;
     let app = create_test_router(&fx._env).await;
     add_client(TEST_REALM, "service-editor", Role::Editor).await;
-    // The Realm Profile names another version of the program.
+    // The App Profile names another version of the program.
     sqlx::query(
         "INSERT INTO realm_profile (realm, sequence, digest, document, accepted_at)
          VALUES (?, 1, 'd', ?, 1)",
@@ -4983,7 +4983,7 @@ fn signed_publisher_profile(
         "profile_issued_at": (now - chrono::Duration::hours(1)).to_rfc3339(),
         "profile_expires_at": (now + chrono::Duration::days(30)).to_rfc3339(),
     });
-    actr_protocol::realm_profile::sign_document(&mut profile, "root-1", root);
+    actr_protocol::app_profile::sign_document(&mut profile, "root-1", root);
     profile
 }
 
@@ -5493,7 +5493,7 @@ async fn test_publisher_profile_cache_stops_at_signed_expiry() {
         let mut profile = signed_publisher_profile(&domain, 1, &root, &[(&package, "active")]);
         profile["profile_expires_at"] = serde_json::json!(expires.to_rfc3339());
         profile.as_object_mut().unwrap().remove("signature");
-        actr_protocol::realm_profile::sign_document(&mut profile, "root-1", &root);
+        actr_protocol::app_profile::sign_document(&mut profile, "root-1", &root);
         register_publisher_from_profile(&domain, &profile).await;
         let fetcher = StubFetcher::serving(publisher_descriptor(&domain, profile));
         let refresher = Arc::new(PublisherProfileRefresher::new(

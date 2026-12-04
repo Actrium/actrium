@@ -70,6 +70,6 @@ interrupted publication and reclaims its unreferenced promoted segments.
 
 The result includes the whole-archive SHA-256 and download URL. With the standard route, use
 `https://packages.example/actr/packages/artifact?sha256=<digest>` as the
-Realm Profile package URL. `actr realm fetch-packages` verifies the downloaded
+Realm Profile package URL. `actr app fetch-packages` verifies the downloaded
 archive against the selected digest and the Publisher Profile. An ordinary
 full-archive download remains available when content reuse is unavailable.

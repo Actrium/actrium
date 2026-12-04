@@ -44,7 +44,7 @@ export function PackageCheck({ selection, available, disabled = false }: {
       {!available && (
         <p className="text-xs text-gray-500">
           Package verification is unavailable on this node. Install <code>actr</code> with{" "}
-          <code>realm check-selection</code> on the AFP server, or set <code>LORAN_ADMIN_ACTR_BIN</code>{" "}
+          <code>app check-selection</code> on the AFP server, or set <code>LORAN_ADMIN_ACTR_BIN</code>{" "}
           and restart Loran. You can still save the package selection.
         </p>
       )}

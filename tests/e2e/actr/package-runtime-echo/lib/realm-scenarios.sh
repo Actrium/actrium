@@ -95,7 +95,7 @@ PY
         cat >"$LORAN_PACKAGE_VERIFIER" <<'VERIFIER'
 #!/usr/bin/env bash
 set -euo pipefail
-[[ "$#" == 8 && "$1" == realm && "$2" == check-selection &&
+[[ "$#" == 8 && "$1" == app && "$2" == check-selection &&
    "$3" == --selection && "$5" == --output && "$7" == --trust-dir ]]
 mkdir -p "$6"
 ACTR_REALM_E2E_VERIFY_SELECTION="$4" ACTR_REALM_E2E_VERIFY_OUTPUT="$6" \
@@ -303,7 +303,7 @@ PY
         jq -n --slurpfile keys "$RUN_DIR/domain-keys.json" \
             '{version:1,authority:"actr://tenant.realm-e2e.test",realm_signing_keys:$keys[0],services:[{rel:"realms",href:"https://tenant.realm-e2e.test/realms",protocol:"actr-realm-profile/1"}]}' >"$descriptor"
         publish_realm_document "https://$REALM_DOMAIN/.well-known/actr" "$descriptor"
-        run_actr realm create-request --key "$RUN_DIR/domain-key.json" --realm "$REALM" \
+        run_actr app create-request --key "$RUN_DIR/domain-key.json" --app "$REALM" \
             --provider localhost --selection "$selection" >"$RUN_DIR/create-request.json"
         jq '.nonce += "-tampered"' "$RUN_DIR/create-request.json" >"$RUN_DIR/bad-signature-request.json"
         local status
@@ -318,7 +318,7 @@ PY
             "$base/actr/realm-management" -H 'Content-Type: application/json' \
             --data-binary "@$RUN_DIR/create-request.json")"
         [ "$status" = 400 ] || fail "Replayed creation was accepted: $status"
-        run_actr realm sign-profile --key "$RUN_DIR/domain-key.json" --selection "$selection" "$create" \
+        run_actr app sign-profile --key "$RUN_DIR/domain-key.json" --selection "$selection" "$create" \
             >"$RUN_DIR/publish-request.json"
         jq '.profile' "$RUN_DIR/publish-request.json" >"$profile"
         publish_realm_document "https://$REALM_DOMAIN/realms/${REALM%@*}" "$profile"
@@ -378,7 +378,7 @@ PY
             # The domain owner legitimately signs these higher-sequence
             # Profiles; rejection must happen at package verification.
             jq '.packages[.primary_package].type = "e2e.actrium.example/WrongService@1.0.0"' "$profile" >"$RUN_DIR/wrong-type-input.json"
-            run_actr realm sign-profile --key "$RUN_DIR/domain-key.json" "$RUN_DIR/wrong-type-input.json" \
+            run_actr app sign-profile --key "$RUN_DIR/domain-key.json" "$RUN_DIR/wrong-type-input.json" \
                 >"$RUN_DIR/wrong-type-request.json"
             jq '.profile' "$RUN_DIR/wrong-type-request.json" >"$RUN_DIR/wrong-type-profile.json"
             publish_realm_document "https://$REALM_DOMAIN/realms/${REALM%@*}" "$RUN_DIR/wrong-type-profile.json"
@@ -397,7 +397,7 @@ PY
             local bad_hash
             bad_hash="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$RUN_DIR/bad-signature.actr")"
             jq --arg hash "$bad_hash" '.packages[.primary_package].sha256 = $hash' "$profile" >"$RUN_DIR/bad-signature-input.json"
-            run_actr realm sign-profile --key "$RUN_DIR/domain-key.json" "$RUN_DIR/bad-signature-input.json" \
+            run_actr app sign-profile --key "$RUN_DIR/domain-key.json" "$RUN_DIR/bad-signature-input.json" \
                 >"$RUN_DIR/bad-signature-request.json"
             jq '.profile' "$RUN_DIR/bad-signature-request.json" >"$RUN_DIR/bad-signature-profile.json"
             publish_realm_document "https://$REALM_DOMAIN/realms/${REALM%@*}" "$RUN_DIR/bad-signature-profile.json"
@@ -431,7 +431,7 @@ PY
     fi
     grep -q 'invite_used' "$LOG_DIR/join-replay.log" || fail "Invite replay did not reach membership validation"
     [ ! -e "$RUN_DIR/keys/replay.json" ] || fail "Failed invite replay retained a new key"
-    run_actr realm invite --key "$REALM_OWNER_KEY" --role editor >"$RUN_DIR/client-invite.json"
+    run_actr app invite --key "$REALM_OWNER_KEY" --role editor >"$RUN_DIR/client-invite.json"
     jq -r '.invite' "$RUN_DIR/client-invite.json" >"$RUN_DIR/client-invite.txt"
     realm_fixture_join client "$RUN_DIR/client-invite.txt" "$REALM_CLIENT_KEY" "$RUN_DIR/client-result.json" ||
         { cat "$LOG_DIR/join-client.log"; fail "Client join failed"; }
@@ -492,7 +492,7 @@ retire_profile_realm() {
             -H "Authorization: Bearer ${ADMIN_TOKEN}" >"$RUN_DIR/retired.json"
         realm_curl -fsS "$base/actr/realms/$REALM_DOMAIN/${REALM%@*}" >"$profile"
     else
-        run_actr realm retire --key "$RUN_DIR/domain-key.json" "$RUN_DIR/realm-profile.json" \
+        run_actr app retire-request --key "$RUN_DIR/domain-key.json" "$RUN_DIR/realm-profile.json" \
             >"$RUN_DIR/retire-request.json"
         post_realm_management "$RUN_DIR/retire-request.json" "$RUN_DIR/retired.json"
         jq '.profile' "$RUN_DIR/retire-request.json" >"$profile"

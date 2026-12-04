@@ -172,8 +172,8 @@ fn signs_an_acceptable_profile_and_a_compatible_registration_without_private_out
     let request = succeeds(run(
         dir.path(),
         &[
-            "realm",
-            "register-publisher",
+            "publisher",
+            "register",
             "--key",
             "profile-key.json",
             "--publisher",

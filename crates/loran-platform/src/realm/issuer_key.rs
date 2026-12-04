@@ -2,13 +2,13 @@
 //! (`actr/protocols/realm-profile.md` section 6.1).
 //!
 //! A Realm has one `current` key that signs Actr credentials. Rotation adds
-//! a `next` key, listed as `active` in the Realm Profile while the current
+//! a `next` key, listed as `active` in the App Profile while the current
 //! key keeps signing; once a Profile listing it has been accepted for the
 //! pre-publish period, `next` becomes `current` and the old key `retired`,
 //! still verifying until `remove_after`.
 
 use actr_protocol::KeyStatus;
-use actr_protocol::realm_profile::RealmProfile;
+use actr_protocol::app_profile::AppProfile;
 
 use super::error::RealmError;
 use crate::storage::db::get_database;
@@ -43,10 +43,10 @@ pub struct RealmIssuerKey {
     pub public_key: String,
     pub state: IssuerKeyState,
     pub created_at: i64,
-    /// Since when the accepted Realm Profiles have listed this key.
+    /// Since when the accepted App Profiles have listed this key.
     pub published_at: Option<i64>,
     pub current_since: Option<i64>,
-    /// Retired: when the Realm Profile may stop listing it.
+    /// Retired: when the App Profile may stop listing it.
     pub remove_after: Option<i64>,
 }
 
@@ -73,7 +73,7 @@ impl<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow> for RealmIssuerKey {
 }
 
 impl RealmIssuerKey {
-    /// The Realm Profile `issuer.keys` status of this key.
+    /// The App Profile `issuer.keys` status of this key.
     pub fn profile_status(&self) -> KeyStatus {
         match self.state {
             IssuerKeyState::Retired => KeyStatus::Retired,
@@ -134,12 +134,12 @@ impl RealmIssuerKey {
         Ok(())
     }
 
-    /// Record that an accepted Realm Profile lists `profile`'s active issuer
+    /// Record that an accepted App Profile lists `profile`'s active issuer
     /// keys, in the transaction that stores it. A `next` key it does not list
     /// starts its pre-publish period over once listed again.
     pub(crate) async fn mark_published(
         tx: &mut sqlx::SqliteConnection,
-        profile: &RealmProfile,
+        profile: &AppProfile,
         now: i64,
     ) -> Result<(), RealmError> {
         let next: Option<(i64, String)> = sqlx::query_as(
@@ -162,7 +162,7 @@ impl RealmIssuerKey {
             .await?;
         }
         for key in &profile.issuer.keys {
-            let Some(key_id) = actr_protocol::realm_profile::parse_issuer_key_id(&key.id) else {
+            let Some(key_id) = actr_protocol::app_profile::parse_issuer_key_id(&key.id) else {
                 continue;
             };
             if key.status != KeyStatus::Active {
@@ -208,10 +208,10 @@ impl RealmIssuerKey {
         .bind(realm)
         .fetch_optional(&mut *tx)
         .await?;
-        let profile: RealmProfile = serde_json::from_str(&document.ok_or_else(conflict)?)
+        let profile: AppProfile = serde_json::from_str(&document.ok_or_else(conflict)?)
             .map_err(|error| RealmError::ParseError(error.to_string()))?;
         if profile.realm.name != realm
-            || profile.realm.status != actr_protocol::realm_profile::RealmStatus::Active
+            || profile.realm.status != actr_protocol::app_profile::RealmStatus::Active
             || !profile.issuer_key(self.key_id).is_some_and(|key| {
                 key.status == KeyStatus::Active && key.public_key == self.public_key
             })
@@ -247,7 +247,7 @@ impl RealmIssuerKey {
         Ok(())
     }
 
-    /// Forget a retired key that no Realm Profile needs to list any more.
+    /// Forget a retired key that no App Profile needs to list any more.
     pub async fn remove(realm: &str, key_id: u32) -> Result<(), RealmError> {
         sqlx::query(
             "DELETE FROM realm_issuer_key WHERE realm = ? AND key_id = ? AND state = 'retired'",
