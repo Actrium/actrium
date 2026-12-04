@@ -6079,6 +6079,7 @@ public struct RealmProfileInfo {
      * Actr Facility Provider ID; a membership client binds to it.
      */
     public var providerId: String
+    public var verifier: RealmVerifierInfo?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -6107,7 +6108,7 @@ public struct RealmProfileInfo {
          */issuerUrl: String,
         /**
          * Actr Facility Provider ID; a membership client binds to it.
-         */providerId: String) {
+         */providerId: String, verifier: RealmVerifierInfo?) {
         self.realmName = realmName
         self.displayName = displayName
         self.status = status
@@ -6123,6 +6124,7 @@ public struct RealmProfileInfo {
         self.serviceType = serviceType
         self.issuerUrl = issuerUrl
         self.providerId = providerId
+        self.verifier = verifier
     }
 }
 
@@ -6178,6 +6180,9 @@ extension RealmProfileInfo: Equatable, Hashable {
         if lhs.providerId != rhs.providerId {
             return false
         }
+        if lhs.verifier != rhs.verifier {
+            return false
+        }
         return true
     }
 
@@ -6197,6 +6202,7 @@ extension RealmProfileInfo: Equatable, Hashable {
         hasher.combine(serviceType)
         hasher.combine(issuerUrl)
         hasher.combine(providerId)
+        hasher.combine(verifier)
     }
 }
 
@@ -6223,7 +6229,8 @@ public struct FfiConverterTypeRealmProfileInfo: FfiConverterRustBuffer {
                 serviceSha256: FfiConverterString.read(from: &buf),
                 serviceType: FfiConverterString.read(from: &buf),
                 issuerUrl: FfiConverterString.read(from: &buf),
-                providerId: FfiConverterString.read(from: &buf)
+                providerId: FfiConverterString.read(from: &buf),
+                verifier: FfiConverterOptionTypeRealmVerifierInfo.read(from: &buf)
         )
     }
 
@@ -6243,6 +6250,7 @@ public struct FfiConverterTypeRealmProfileInfo: FfiConverterRustBuffer {
         FfiConverterString.write(value.serviceType, into: &buf)
         FfiConverterString.write(value.issuerUrl, into: &buf)
         FfiConverterString.write(value.providerId, into: &buf)
+        FfiConverterOptionTypeRealmVerifierInfo.write(value.verifier, into: &buf)
     }
 }
 
@@ -6446,6 +6454,84 @@ public func FfiConverterTypeRealmSigningKeyInfo_lift(_ buf: RustBuffer) throws -
 #endif
 public func FfiConverterTypeRealmSigningKeyInfo_lower(_ value: RealmSigningKeyInfo) -> RustBuffer {
     return FfiConverterTypeRealmSigningKeyInfo.lower(value)
+}
+
+
+public struct RealmVerifierInfo {
+    public var url: String
+    public var publicKey: String
+    public var policyDigest: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(url: String, publicKey: String, policyDigest: String) {
+        self.url = url
+        self.publicKey = publicKey
+        self.policyDigest = policyDigest
+    }
+}
+
+#if compiler(>=6)
+extension RealmVerifierInfo: Sendable {}
+#endif
+
+
+extension RealmVerifierInfo: Equatable, Hashable {
+    public static func ==(lhs: RealmVerifierInfo, rhs: RealmVerifierInfo) -> Bool {
+        if lhs.url != rhs.url {
+            return false
+        }
+        if lhs.publicKey != rhs.publicKey {
+            return false
+        }
+        if lhs.policyDigest != rhs.policyDigest {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(url)
+        hasher.combine(publicKey)
+        hasher.combine(policyDigest)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRealmVerifierInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RealmVerifierInfo {
+        return
+            try RealmVerifierInfo(
+                url: FfiConverterString.read(from: &buf),
+                publicKey: FfiConverterString.read(from: &buf),
+                policyDigest: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RealmVerifierInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.url, into: &buf)
+        FfiConverterString.write(value.publicKey, into: &buf)
+        FfiConverterString.write(value.policyDigest, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRealmVerifierInfo_lift(_ buf: RustBuffer) throws -> RealmVerifierInfo {
+    return try FfiConverterTypeRealmVerifierInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRealmVerifierInfo_lower(_ value: RealmVerifierInfo) -> RustBuffer {
+    return FfiConverterTypeRealmVerifierInfo.lower(value)
 }
 
 
@@ -8824,6 +8910,30 @@ fileprivate struct FfiConverterOptionTypeRealmProfileInfo: FfiConverterRustBuffe
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeRealmProfileInfo.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeRealmVerifierInfo: FfiConverterRustBuffer {
+    typealias SwiftType = RealmVerifierInfo?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRealmVerifierInfo.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRealmVerifierInfo.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }

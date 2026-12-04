@@ -57,6 +57,8 @@ pub struct RealmProfile {
     pub issuer: RealmIssuer,
     pub provider: ActrFacilityProvider,
     pub policy: RealmPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verifier: Option<crate::verifier::RealmVerifier>,
     /// RFC 3339 signing time, informational only.
     pub issued_at: String,
     pub signature: DetachedSignature,
@@ -630,6 +632,9 @@ impl RealmProfile {
             && self.realm.status == RealmStatus::Active
         {
             return Err("active Realm needs primary_package, front_package and packages".into());
+        }
+        if let Some(verifier) = &self.verifier {
+            verifier.validate()?;
         }
         check_endpoint_url(&self.issuer.url, "https")
             .map_err(|error| format!("issuer.url: {error}"))?;

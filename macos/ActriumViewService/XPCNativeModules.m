@@ -58,6 +58,14 @@ RCT_EXTERN_METHOD(discover:(NSString *)tabId
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
+RCT_EXTERN_METHOD(getApplicationAssurance:(NSDictionary *)scope
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(queryActrAssuranceDetail:(NSDictionary *)scope
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
 RCT_EXTERN_METHOD(subscribeServiceEvents:(NSString *)tabId
                   events:(NSArray<NSString *> *)events
                   resolver:(RCTPromiseResolveBlock)resolve

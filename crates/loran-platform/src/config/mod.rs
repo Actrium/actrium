@@ -18,6 +18,7 @@ pub mod signaling;
 pub mod signer;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub mod turn;
+pub mod verifier;
 
 pub use crate::config::authority::AuthorityConfig;
 pub use crate::config::bind::BindConfig;
@@ -992,6 +993,31 @@ impl LoranConfig {
             &mut errors,
         );
 
+        if self
+            .services
+            .verifier
+            .as_ref()
+            .is_some_and(|v| !v.realms.is_empty())
+        {
+            if !self.bind.http.as_ref().is_some_and(|http| http.is_tls()) {
+                errors.push("Verifier requires a TLS bind.http listener".to_string());
+            }
+            if !self.authority.enabled || !self.is_issuer_enabled() {
+                errors.push("Verifier requires Authority and Issuer".to_string());
+            }
+            for realm in self.services.verifier.iter().flat_map(|v| v.realms.keys()) {
+                if actr_protocol::uri::parse_realm_name(realm)
+                    .ok()
+                    .and_then(|uri| uri.realm_name())
+                    .as_deref()
+                    != Some(realm.as_str())
+                {
+                    errors.push(format!(
+                        "Verifier Realm is not a canonical Realm name: {realm}"
+                    ));
+                }
+            }
+        }
         if self.requires_database() {
             validate_secret_hygiene("loran_shared_key", &self.loran_shared_key, 32, &mut errors);
             if self

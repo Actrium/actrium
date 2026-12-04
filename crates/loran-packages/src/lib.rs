@@ -7,7 +7,7 @@
 
 use actr_pack::oci::delta::{Index, MAX_ARCHIVE_BYTES, Store, copy_verified};
 use actr_pack::oci::{CONTAINER_PROFILE, OciArchive, OciLimits};
-use actr_pack::{read_actr_package_file_manifest, verify_actr_package_file};
+use actr_pack::{ActrPackageManifest, read_actr_package_file_manifest, verify_actr_package_file};
 use axum::{
     Json, Router,
     body::Body,
@@ -64,6 +64,7 @@ pub struct PackageDistributor {
 struct Artifact {
     path: PathBuf,
     size: u64,
+    manifest: Arc<ActrPackageManifest>,
 }
 
 fn copy_and_hash(input: File, size: u64, mut output: impl Write) -> io::Result<Option<String>> {
@@ -86,7 +87,7 @@ fn copy_and_hash(input: File, size: u64, mut output: impl Write) -> io::Result<O
     Ok((remaining == 0).then(|| hex::encode(hash.finalize())))
 }
 
-fn verify_artifact(mut file: File, size: u64, key: &str) -> Option<String> {
+fn verify_artifact(mut file: File, size: u64, key: &str) -> Option<(String, ActrPackageManifest)> {
     let raw: [u8; 32] = STANDARD.decode(key).ok()?.try_into().ok()?;
     let key = VerifyingKey::from_bytes(&raw).ok()?;
     let manifest = read_actr_package_file_manifest(&file).ok()?;
@@ -100,14 +101,17 @@ fn verify_artifact(mut file: File, size: u64, key: &str) -> Option<String> {
             .ok()?
             .verify(&key, None)
             .ok()?;
-        return Some(hex::encode(verified.archive_digest()));
+        return Some((
+            hex::encode(verified.archive_digest()),
+            verified.manifest().clone(),
+        ));
     }
 
     let mut snapshot = tempfile::tempfile().ok()?;
     let digest = copy_and_hash(file, size, &mut snapshot).ok()??;
     snapshot.rewind().ok()?;
-    verify_actr_package_file(&snapshot, &key, MAX_ARCHIVE_BYTES as usize).ok()?;
-    Some(digest)
+    let verified = verify_actr_package_file(&snapshot, &key, MAX_ARCHIVE_BYTES as usize).ok()?;
+    Some((digest, verified.manifest))
 }
 
 #[derive(Debug)]
@@ -179,8 +183,15 @@ impl PackageDistributor {
             if !metadata.is_file() || !(1..=MAX_ARCHIVE_BYTES).contains(&size) {
                 return Err(invalid());
             }
-            let digest = verify_artifact(file, size, key).ok_or_else(invalid)?;
-            indexed.insert(digest, Artifact { path, size });
+            let (digest, manifest) = verify_artifact(file, size, key).ok_or_else(invalid)?;
+            indexed.insert(
+                digest,
+                Artifact {
+                    path,
+                    size,
+                    manifest: Arc::new(manifest),
+                },
+            );
         }
 
         Ok(Self {
@@ -189,6 +200,13 @@ impl PackageDistributor {
             store: None,
             downloads: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_DOWNLOADS)),
         })
+    }
+
+    /// Manifest from the verified configured archive with this whole-file digest.
+    pub fn verified_manifest(&self, sha256: &str) -> Option<&ActrPackageManifest> {
+        self.artifacts
+            .get(sha256)
+            .map(|artifact| artifact.manifest.as_ref())
     }
 
     pub fn with_store(mut self, directory: PathBuf) -> Self {

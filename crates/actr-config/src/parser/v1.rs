@@ -246,6 +246,7 @@ impl ParserV1 {
             signaling_url,
             realm: self_realm,
             issuer_endpoint: issuer_endpoint.to_string(),
+            verifier: raw.verifier,
             realm_client_key: raw
                 .deployment
                 .realm_client_key

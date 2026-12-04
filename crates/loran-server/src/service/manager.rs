@@ -421,7 +421,9 @@ impl ServiceManager {
 
         // As Actr Facility Provider for its own domain, Loran signs Realm Profiles and
         // refreshes those of other domains in the background.
-        let realm_profiles = crate::service::http::build_realm_profiles(&self.config).await?;
+        let realm_profiles =
+            crate::service::http::build_realm_profiles(&self.config, Some(&self.config_path))
+                .await?;
         if let Some(profiles) = &realm_profiles {
             profiles.spawn(
                 Duration::from_secs(self.config.realm.profile_refresh_secs()),

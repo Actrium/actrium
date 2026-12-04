@@ -1,0 +1,150 @@
+syntax = "proto3";
+
+package actrium.privacy.v1;
+
+message VerifierHttpsRequest {
+  bytes actr_credential = 1;
+  bytes payload = 2;
+  uint64 expires_at_ms = 3;
+  bytes signature = 4;
+}
+
+enum AssuranceResult {
+  ASSURANCE_RESULT_UNSPECIFIED = 0;
+  CONTROLLED = 1;
+  UNKNOWN = 2;
+  UNCONTROLLED = 3;
+}
+
+message ActrStateRef {
+  string actr_id = 1;
+  string principal_id = 2;
+  uint64 revision = 3;
+  bytes actr_state_digest = 4;
+}
+
+message WorkloadFacts {
+  reserved 4;
+  string profile = 1;
+  optional string version = 2;
+  bytes artifact_digest = 3;
+  optional string host_api = 5;
+}
+
+message RequestedCapability {
+  string capability_id = 1;
+  bool optional_request = 2;
+}
+
+message CapabilityFacts {
+  optional bytes catalog_digest = 1;
+  repeated RequestedCapability requested_capabilities = 2;
+  repeated string components = 3;
+}
+
+message HostFacts {
+  reserved 2;
+  optional bytes host_build_digest = 1;
+  string isolation_profile = 3;
+  optional bool debug_enabled = 4;
+}
+
+message SubmitActrStateEvidenceRequest {
+  reserved 4, 8;
+  ActrStateRef state = 1;
+  bytes policy_digest = 2;
+  uint32 layout_version = 6;
+  WorkloadFacts workload = 7;
+  CapabilityFacts capabilities = 9;
+  HostFacts host = 10;
+}
+
+message SubmitActrStateEvidenceResponse {
+  ActrAssurance assurance = 2;
+}
+
+message Finding {
+  string code = 1;
+  AssuranceResult result = 2;
+  optional string capability_id = 3;
+}
+
+message AssuranceClaims {
+  reserved 3;
+  uint32 layout_version = 1;
+  ActrStateRef subject = 4;
+  bytes policy_digest = 5;
+  AssuranceResult result = 7;
+  repeated Finding findings = 8;
+  uint64 issued_at_ms = 9;
+  uint64 not_after_ms = 10;
+}
+
+message ActrAssurance {
+  AssuranceClaims claims = 1;
+  bytes signature = 2;
+}
+
+message GetApplicationAssuranceRequest {
+  bytes policy_digest = 1;
+  optional string service_actr_id = 2;
+  repeated string dependency_actr_ids = 3;
+  uint64 profile_sequence = 4;
+}
+
+message ApplicationAssuranceMember {
+  string actr_id = 1;
+  bytes actr_state_digest = 2;
+  bytes actr_assurance_signature = 3;
+}
+
+message ApplicationAssuranceClaims {
+  string realm = 1;
+  uint64 profile_sequence = 2;
+  string front_actr_id = 3;
+  string service_actr_id = 4;
+  bytes policy_digest = 5;
+  repeated ApplicationAssuranceMember members = 6;
+  AssuranceResult result = 7;
+  uint64 issued_at_ms = 8;
+  uint64 not_after_ms = 9;
+}
+
+message ApplicationAssurance {
+  ApplicationAssuranceClaims claims = 1;
+  bytes signature = 2;
+}
+
+message ActrAssuranceItem {
+  string actr_id = 1;
+  oneof outcome {
+    ActrAssurance assurance = 2;
+    string unavailable_code = 3;
+  }
+}
+
+message GetApplicationAssuranceResponse {
+  oneof application_outcome {
+    ApplicationAssurance application = 1;
+    string application_unavailable_code = 3;
+  }
+  repeated ActrAssuranceItem actrs = 2;
+}
+
+message GetActrAssuranceRequest {
+  reserved 1, 3;
+  reserved "application_instance_id", "principal_id";
+  string actr_id = 2;
+  bytes policy_digest = 4;
+  optional bytes expected_state_digest = 5;
+  bool include_state_data = 7;
+}
+
+message GetActrAssuranceResponse {
+  reserved 2, 4, 7;
+  ActrAssurance assurance = 3;
+  optional uint32 layout_version = 5;
+  WorkloadFacts workload = 6;
+  CapabilityFacts capabilities = 8;
+  HostFacts host = 9;
+}

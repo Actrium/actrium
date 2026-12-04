@@ -75,6 +75,7 @@ pub(crate) struct ActrRefShared {
     /// inside the trusted runtime prevents hosts and workloads from supplying a
     /// key that differs from the registration and channel identity.
     pub(crate) actr_signer: Arc<crate::issuer_client::FileActrKeySigner>,
+    pub(crate) verifier: std::sync::OnceLock<Arc<crate::verifier::Client>>,
     /// Actrium peer runtime, present when the node was configured with
     /// `with_actrium_service` and the PeerGate started successfully.
     pub(crate) peer_runtime: Option<Arc<crate::actrium::peer::PeerRuntime>>,

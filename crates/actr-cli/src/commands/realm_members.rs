@@ -233,7 +233,7 @@ const PUBLIC_DOCUMENT_LIMIT: usize = 64 * 1024;
 
 /// GET the public document at `url`: the body of a 2xx reply, at most
 /// 64 KiB.
-async fn fetch_public(client: &reqwest::Client, url: String) -> Result<Vec<u8>> {
+pub(super) async fn fetch_public(client: &reqwest::Client, url: String) -> Result<Vec<u8>> {
     let mut response = client
         .get(&url)
         .header(reqwest::header::ACCEPT, "application/json")
