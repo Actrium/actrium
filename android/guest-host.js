@@ -146,7 +146,7 @@ function createAndroidHostAdapters(tabId, profile) {
     adapters: {
       hasServiceCapability: profile.permissions.includes('service.call'),
       hasServiceOnCapability: profile.permissions.includes('service.on'),
-      callActor: (request) => invoke('host:service', 'call', request),
+      callActr: (request) => invoke('host:service', 'call', request),
       serviceEventSource,
       serviceStreams,
       sendServiceUpload: (input) => invoke('host:service-stream', 'send', input),
