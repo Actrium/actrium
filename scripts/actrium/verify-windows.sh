@@ -931,7 +931,7 @@ for bookmarks_document_symbol in BuildDocument Title BrowserBookmarkItemSnapshot
   fi
 done
 
-for local_list_document_symbol in BuildDocument BrowserLocalListDocumentOptions BrowserLocalListDocumentItem data-list-search data-filter removeHostMethod; do
+for local_list_document_symbol in BuildDocument BrowserLocalListDocumentOptions BrowserLocalListDocumentItem data-page-size data-page-number removeHostMethod; do
   if ! rg -q "$local_list_document_symbol" windows/src/BrowserLocalListDocumentPolicy.cs; then
     print_failure "Windows local list document policy is missing symbol: $local_list_document_symbol"
   fi
@@ -979,7 +979,7 @@ if ! rg -q 'BrowserStorageDatabase' windows/src/BrowserHistoryStore.cs; then
   print_failure "Windows browser history store does not use the shared browser storage database"
 fi
 
-for history_document_symbol in BuildDocument Title BrowserHistoryItemSnapshot data-remove-history; do
+for history_document_symbol in BuildDocument Title BrowserHistoryVisit data-remove-history; do
   if ! rg -q "$history_document_symbol" windows/src/BrowserHistoryDocumentPolicy.cs; then
     print_failure "Windows history document policy is missing symbol: $history_document_symbol"
   fi

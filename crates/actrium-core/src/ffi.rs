@@ -4307,8 +4307,8 @@ mod tests {
         assert_eq!(contract.max_session_tabs, 50);
         assert_eq!(contract.max_title_length, 160);
         assert_eq!(contract.home_address, "actro://home");
-        assert_eq!(contract.history_address, "actro://history");
-        assert_eq!(contract.bookmarks_address, "actro://bookmarks");
+        assert_eq!(contract.history_address, "about:history");
+        assert_eq!(contract.bookmarks_address, "about:bookmarks");
 
         let history = browser_history_snapshot_normalize_json(
             r#"{"version":99,"items":[{"title":"","address":"https://example.com/docs","visitedAtUnixSeconds":-1,"visitCount":0}]}"#.to_string(),
@@ -4323,7 +4323,7 @@ mod tests {
         );
         assert!(session.contains(r#""activeTabIndex":0"#));
         assert!(session.contains(r#""title":"New Tab"#));
-        assert!(session.contains(r#""address":"actro://bookmarks"#));
+        assert!(session.contains(r#""address":"about:bookmarks"#));
         assert_eq!(
             browser_session_snapshot_normalize_json(
                 r#"{"version":1,"activeTabIndex":0,"tabs":[]}"#.to_string()

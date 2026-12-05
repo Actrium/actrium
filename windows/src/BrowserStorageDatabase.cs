@@ -151,6 +151,30 @@ internal sealed class BrowserStorageDatabase
         transaction.Commit();
     }
 
+    public IReadOnlyList<BrowserHistoryVisit> LoadHistoryVisits(int limit)
+    {
+        using var connection = OpenInitializedConnection();
+        using var command = CreateCommand(connection, null,
+            """
+            SELECT visit.id, page.address, COALESCE(visit.title, page.title), COALESCE(visit.visited_at, page.last_visited_at)
+            FROM browser_history_pages AS page
+            LEFT JOIN browser_history_visits AS visit
+                ON visit.address = page.address AND visit.deleted_at IS NULL
+            WHERE page.deleted_at IS NULL
+            ORDER BY COALESCE(visit.visited_at, page.last_visited_at) DESC, page.address, visit.id
+            LIMIT ?
+            """, limit);
+        using var reader = command.ExecuteReader();
+        var visits = new List<BrowserHistoryVisit>();
+        while (reader.Read())
+        {
+            visits.Add(new BrowserHistoryVisit(
+                reader.IsDBNull(0) ? null : reader.GetString(0), reader.GetString(1),
+                reader.GetString(2), reader.GetInt64(3)));
+        }
+        return visits;
+    }
+
     public void UpsertHistoryItem(BrowserHistoryItemSnapshot item)
     {
         using var connection = OpenInitializedConnection();
@@ -175,20 +199,67 @@ internal sealed class BrowserStorageDatabase
     public bool DeleteHistoryByAddress(string address)
     {
         using var connection = OpenInitializedConnection();
-        using var command = CreateCommand(
-            connection,
-            null,
-            Contract.Sql.DeleteHistoryByAddress,
-            address);
-        return command.ExecuteNonQuery() > 0;
+        using var transaction = connection.BeginTransaction();
+        using var command = CreateCommand(connection, transaction, Contract.Sql.DeleteHistoryByAddress, address);
+        var removed = command.ExecuteNonQuery() > 0;
+        using var visits = CreateCommand(connection, transaction,
+            TombstoneHistoryVisits + " AND address = ? COLLATE NOCASE", address);
+        visits.ExecuteNonQuery();
+        transaction.Commit();
+        return removed;
     }
 
     public void DeleteAllHistory()
     {
         using var connection = OpenInitializedConnection();
-        using var command = CreateCommand(connection, null, Contract.Sql.DeleteAllHistory);
+        using var transaction = connection.BeginTransaction();
+        using var command = CreateCommand(connection, transaction, Contract.Sql.DeleteAllHistory);
         command.ExecuteNonQuery();
+        using var visits = CreateCommand(connection, transaction, TombstoneHistoryVisits);
+        visits.ExecuteNonQuery();
+        transaction.Commit();
     }
+
+    public bool DeleteHistoryVisit(string address, string visitId)
+    {
+        using var connection = OpenInitializedConnection();
+        using var transaction = connection.BeginTransaction();
+        using var lookup = CreateCommand(connection, transaction,
+            "SELECT address FROM browser_history_visits WHERE id = ? AND deleted_at IS NULL", visitId);
+        if (lookup.ExecuteScalar() is not string storedAddress
+            || !BrowserHistoryStore.TryNormalizeHistoryAddress(storedAddress, out var normalizedAddress)
+            || normalizedAddress != address)
+            return false;
+
+        using var visit = CreateCommand(connection, transaction,
+            TombstoneHistoryVisits + " AND id = ?", visitId);
+        visit.ExecuteNonQuery();
+
+        using var page = CreateCommand(connection, transaction,
+            """
+            WITH latest AS (
+                SELECT title, visited_at FROM browser_history_visits
+                WHERE address = ? AND deleted_at IS NULL
+                ORDER BY visited_at DESC, id LIMIT 1
+            )
+            UPDATE browser_history_pages
+            SET title = COALESCE((SELECT title FROM latest), title),
+                last_visited_at = COALESCE((SELECT visited_at FROM latest), last_visited_at),
+                visit_count = MAX(1, visit_count - 1),
+                deleted_at = CASE WHEN NOT EXISTS (SELECT 1 FROM latest) THEN unixepoch() END,
+                updated_at = unixepoch(), sync_state = 'local', sync_revision = sync_revision + 1
+            WHERE address = ? AND deleted_at IS NULL
+            """, storedAddress, storedAddress);
+        page.ExecuteNonQuery();
+        transaction.Commit();
+        return true;
+    }
+
+    private const string TombstoneHistoryVisits = """
+        UPDATE browser_history_visits
+        SET deleted_at = unixepoch(), sync_state = 'local', sync_revision = sync_revision + 1
+        WHERE deleted_at IS NULL
+        """;
 
     public void PruneHistoryItems(int maxItems)
     {

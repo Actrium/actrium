@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows.Forms;
+using Microsoft.Data.Sqlite;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -576,13 +577,13 @@ internal sealed partial class MainForm : Form
                 NavigateHomeDocument();
                 break;
             case BrowserMenuCommand.ShowHistory:
-                NavigateHistoryDocument();
+                _ = OpenLibraryTabAsync(NavigationPolicy.HistoryAddress);
                 break;
             case BrowserMenuCommand.BookmarkPage:
                 ToggleActivePageBookmark();
                 break;
             case BrowserMenuCommand.ShowBookmarks:
-                NavigateBookmarksDocument();
+                _ = OpenLibraryTabAsync(NavigationPolicy.BookmarksAddress);
                 break;
             case BrowserMenuCommand.Reload:
                 ReloadActiveTab();
@@ -1130,6 +1131,17 @@ internal sealed partial class MainForm : Form
             return;
         }
 
+        if (!isGeneratedDocument && NavigationPolicy.TryGetLibraryAddress(args.Uri, out var libraryAddress))
+        {
+            args.Cancel = true;
+            BeginInvoke(() =>
+            {
+                if (tabs.Contains(tab))
+                    NavigateLibraryDocument(tab, libraryAddress);
+            });
+            return;
+        }
+
         if (!isGeneratedDocument && !NavigationPolicy.IsAllowedNavigationAddress(args.Uri))
         {
             args.Cancel = true;
@@ -1201,6 +1213,8 @@ internal sealed partial class MainForm : Form
         bool focusAddress = false)
     {
         var tab = new BrowserTab(tabId);
+        if (initialAddress is not null && NavigationPolicy.TryGetLibraryAddress(initialAddress, out var libraryAddress))
+            tab.Address = libraryAddress;
         tabs.Add(tab);
         ActivateTab(tab.Id);
 
@@ -1577,6 +1591,11 @@ internal sealed partial class MainForm : Form
             tab.WebView.BringToFront();
         }
         activeTab = tab;
+        if (tab.WebView.CoreWebView2 is not null && !tab.IsNavigating
+            && NavigationPolicy.TryGetLibraryAddress(tab.Address, out var libraryAddress))
+        {
+            NavigateLibraryDocument(tab, libraryAddress);
+        }
         SyncActiveTabUi(replaceAddressInput: true);
         SyncFullScreenState(tab);
         SyncSidebar();
@@ -1604,17 +1623,9 @@ internal sealed partial class MainForm : Form
             _ = VerifyLocalActrPackageAsync(package, tab);
             return;
         }
-        if (!string.IsNullOrWhiteSpace(initialAddress)
-            && NavigationPolicy.IsHistoryAddress(initialAddress))
+        if (initialAddress is not null && NavigationPolicy.TryGetLibraryAddress(initialAddress, out var libraryAddress))
         {
-            NavigateHistoryDocument(tab);
-            return;
-        }
-
-        if (!string.IsNullOrWhiteSpace(initialAddress)
-            && NavigationPolicy.IsBookmarksAddress(initialAddress))
-        {
-            NavigateBookmarksDocument(tab);
+            NavigateLibraryDocument(tab, libraryAddress);
             return;
         }
 
@@ -1664,12 +1675,26 @@ internal sealed partial class MainForm : Form
         SyncSidebar();
     }
 
-    private void NavigateHistoryDocument()
+    private async Task OpenLibraryTabAsync(string address)
     {
-        if (activeTab is not null)
+        HideTabOverview();
+        var existing = tabs.FirstOrDefault(tab => tab.Address == address && tab.PendingRealmAddress is null);
+        if (existing is null)
         {
-            NavigateHistoryDocument(activeTab);
+            await CreateAndActivateTabAsync(address);
         }
+        else
+        {
+            ActivateTab(existing.Id);
+        }
+    }
+
+    private void NavigateLibraryDocument(BrowserTab tab, string address)
+    {
+        if (address == NavigationPolicy.HistoryAddress)
+            NavigateHistoryDocument(tab);
+        else
+            NavigateBookmarksDocument(tab);
     }
 
     private void NavigateHistoryDocument(BrowserTab tab)
@@ -1677,17 +1702,19 @@ internal sealed partial class MainForm : Form
         tab.Address = NavigationPolicy.HistoryAddress;
         tab.Title = BrowserHistoryDocumentPolicy.Title;
         tab.IsShowingErrorPage = false;
-        NavigateGeneratedDocument(tab, BrowserHistoryDocumentPolicy.BuildDocument(historyStore.Load().Items));
+        tab.Favicon = null;
+        tab.Snapshot = null;
+        try
+        {
+            NavigateGeneratedDocument(tab, BrowserHistoryDocumentPolicy.BuildDocument(historyStore.LoadVisits(), tab.HistoryPageIndex));
+        }
+        catch (Exception error) when (error is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            ShowNavigationError(tab, $"Could not load history. {error.Message}");
+            return;
+        }
         SyncActiveTabUi();
         SyncSidebar();
-    }
-
-    private void NavigateBookmarksDocument()
-    {
-        if (activeTab is not null)
-        {
-            NavigateBookmarksDocument(activeTab);
-        }
     }
 
     private void NavigateBookmarksDocument(BrowserTab tab)
@@ -1696,6 +1723,8 @@ internal sealed partial class MainForm : Form
         tab.Address = NavigationPolicy.BookmarksAddress;
         tab.Title = BrowserBookmarksDocumentPolicy.Title;
         tab.IsShowingErrorPage = false;
+        tab.Favicon = null;
+        tab.Snapshot = null;
         NavigateGeneratedDocument(tab, BrowserBookmarksDocumentPolicy.BuildDocument(bookmarkSnapshot.Items));
         SyncActiveTabUi();
         SyncSidebar();
@@ -2860,16 +2889,9 @@ internal sealed partial class MainForm : Form
             return true;
         }
 
-        if (NavigationPolicy.IsHistoryAddress(address))
+        if (NavigationPolicy.TryGetLibraryAddress(address, out var libraryAddress))
         {
-            NavigateHistoryDocument(tab);
-            errorMessage = null;
-            return true;
-        }
-
-        if (NavigationPolicy.IsBookmarksAddress(address))
-        {
-            NavigateBookmarksDocument(tab);
+            NavigateLibraryDocument(tab, libraryAddress);
             errorMessage = null;
             return true;
         }
@@ -3131,7 +3153,17 @@ internal sealed partial class MainForm : Form
             GetTabsForHost,
             GetActiveTabForHost,
             RemoveBookmarkFromHostAsync,
-            RemoveHistoryEntryFromHostAsync);
+            RemoveHistoryEntryFromHostAsync,
+            SetHistoryPageFromHost);
+    }
+
+    private bool SetHistoryPageFromHost(Guid tabId, int index)
+    {
+        if (index < 0 || activeTab is not { } tab || tab.Id != tabId || tab.Address != NavigationPolicy.HistoryAddress)
+            return false;
+
+        tab.HistoryPageIndex = index;
+        return true;
     }
 
     private async Task<HostOpenTabPayload> OpenTabFromHostAsync(Guid sourceTabId, HostOpenTabRequest request)
@@ -3270,7 +3302,9 @@ internal sealed partial class MainForm : Form
 
         try
         {
-            var removed = historyStore.RemoveAddress(address);
+            var removed = request.VisitId is { } visitId
+                ? historyStore.RemoveVisit(address, visitId)
+                : historyStore.RemoveAddress(address);
             if (removed)
             {
                 ShowTransientStatus(BrowserStrings.Get("status.historyEntryRemoved"));

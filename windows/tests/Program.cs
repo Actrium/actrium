@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
@@ -66,6 +67,37 @@ var tests = new (string Name, Func<Task> Run)[]
     {
         AssertTrue(NavigationPolicy.TryNormalizeAddress("example.com", out var normalized));
         AssertEqual("https://example.com/", normalized);
+        return Task.CompletedTask;
+    }),
+    ("restores a legacy library address alongside an ACTR tab", () =>
+    {
+        var filePath = CreateTempPath();
+        try
+        {
+            var store = new BrowserSessionStore(filePath);
+            var library = new BrowserSessionTabSnapshot("History", "actro://history", Guid.NewGuid().ToString("D"));
+            var actr = new BrowserSessionTabSnapshot("ACTR", "actr://realm.example/echo", Guid.NewGuid().ToString("D"));
+            store.SaveTabs([library, actr], 1);
+
+            // Recreate the browser rows and sidecar fingerprint written before the address changed.
+            var database = BrowserStorageDatabase.CreateForLegacyFile(filePath);
+            database.SaveSessionSnapshot(BrowserStorageDatabase.DefaultSessionId, new BrowserSessionSnapshot(1, 0, [library]));
+            var sidecarPath = Path.ChangeExtension(filePath, "actr.json");
+            var sidecar = JsonNode.Parse(File.ReadAllText(sidecarPath))!;
+            sidecar["browserKey"] = Convert.ToHexString(SHA256.HashData(
+                JsonSerializer.SerializeToUtf8Bytes(new[] { new { library.Address, library.Id } })));
+            File.WriteAllText(sidecarPath, sidecar.ToJsonString());
+
+            var restored = store.Load()!;
+            AssertEqual(1, restored.ActiveTabIndex);
+            AssertEqual(library with { Address = "about:history" }, restored.Tabs[0]);
+            AssertEqual(actr, restored.Tabs[1]);
+        }
+        finally
+        {
+            File.Delete(Path.ChangeExtension(filePath, "actr.json"));
+            DeleteBrowserStoreFiles(filePath);
+        }
         return Task.CompletedTask;
     }),
     ("preserves allowed absolute url", () =>
@@ -182,12 +214,20 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual("https://previous.example/", NavigationPolicy.GetAddressBarText("https://previous.example/"));
         return Task.CompletedTask;
     }),
-    ("recognizes history address", () =>
+    ("recognizes and canonicalizes both library addresses and their legacy aliases", () =>
     {
+        AssertEqual("about:history", NavigationPolicy.HistoryAddress);
+        AssertEqual("about:bookmarks", NavigationPolicy.BookmarksAddress);
+        AssertTrue(NavigationPolicy.IsHistoryAddress(" about:HISTORY "));
+        AssertTrue(NavigationPolicy.IsBookmarksAddress(" about:BOOKMARKS "));
         AssertTrue(NavigationPolicy.IsHistoryAddress(" actro://HISTORY "));
         AssertTrue(NavigationPolicy.IsInternalAddress("actro://history"));
         AssertTrue(NavigationPolicy.IsBookmarksAddress(" actro://BOOKMARKS "));
         AssertTrue(NavigationPolicy.IsInternalAddress("actro://bookmarks"));
+        AssertTrue(NavigationPolicy.TryNormalizeAddress("actro://history", out var history));
+        AssertEqual("about:history", history);
+        AssertTrue(NavigationPolicy.TryNormalizeAddress("about:BOOKMARKS", out var bookmarks));
+        AssertEqual("about:bookmarks", bookmarks);
         AssertFalse(NavigationPolicy.IsInternalAddress("https://actrium.local/history"));
         return Task.CompletedTask;
     }),
@@ -906,8 +946,8 @@ var tests = new (string Name, Func<Task> Run)[]
         var snapshot = store.CreateSnapshot(
             [
                 new BrowserSessionTabSnapshot("Bad", "javascript:alert(1)"),
-                new BrowserSessionTabSnapshot("History", NavigationPolicy.HistoryAddress),
-                new BrowserSessionTabSnapshot("Bookmarks", NavigationPolicy.BookmarksAddress),
+                new BrowserSessionTabSnapshot("History", "actro://history"),
+                new BrowserSessionTabSnapshot("Bookmarks", "actro://bookmarks"),
                 new BrowserSessionTabSnapshot("", "https://example.com"),
             ],
             5);
@@ -915,9 +955,9 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual(2, snapshot.ActiveTabIndex);
         AssertEqual(3, snapshot.Tabs.Count);
         AssertEqual("History", snapshot.Tabs[0].Title);
-        AssertEqual(NavigationPolicy.HistoryAddress, snapshot.Tabs[0].Address);
+        AssertEqual("about:history", snapshot.Tabs[0].Address);
         AssertEqual("Bookmarks", snapshot.Tabs[1].Title);
-        AssertEqual(NavigationPolicy.BookmarksAddress, snapshot.Tabs[1].Address);
+        AssertEqual("about:bookmarks", snapshot.Tabs[1].Address);
         AssertEqual("New Tab", snapshot.Tabs[2].Title);
         AssertEqual("https://example.com/", snapshot.Tabs[2].Address);
         return Task.CompletedTask;
@@ -1056,13 +1096,50 @@ var tests = new (string Name, Func<Task> Run)[]
 
         AssertTrue(document.Contains("Example &lt;Docs&gt;", StringComparison.Ordinal));
         AssertTrue(document.Contains("https://example.com/?q=&lt;x&gt;", StringComparison.Ordinal));
-        AssertTrue(document.Contains("data-list-search", StringComparison.Ordinal));
-        AssertTrue(document.Contains("data-filter=\"Example &lt;Docs&gt; https://example.com/?q=&lt;x&gt;\"", StringComparison.Ordinal));
-        AssertTrue(document.Contains("No matching bookmarks.", StringComparison.Ordinal));
-        AssertTrue(document.Contains("data-remove-bookmark=\"https://example.com/?q=&lt;x&gt;\"", StringComparison.Ordinal));
+        AssertTrue(document.Contains("target=\"_blank\"", StringComparison.Ordinal));
+        AssertTrue(document.Contains("window.actriumHost.openTab", StringComparison.Ordinal));
+        AssertFalse(document.Contains("<time", StringComparison.Ordinal));
+        AssertTrue(document.Contains("data-remove-bookmark=\"\"", StringComparison.Ordinal));
         AssertTrue(document.Contains("removeHostMethod = \"removeBookmark\"", StringComparison.Ordinal));
         AssertFalse(document.Contains("Example <Docs>", StringComparison.Ordinal));
         AssertFalse(document.Contains("q=<x>", StringComparison.Ordinal));
+        return Task.CompletedTask;
+    }),
+    ("deletes individual history visits and preserves legacy history pages", () =>
+    {
+        var filePath = CreateTempPath();
+        try
+        {
+            var store = new BrowserHistoryStore(filePath);
+            const string legacy = "https://legacy.example/";
+            const string address = "https://example.com/docs";
+            store.Save(store.CreateSnapshot([new BrowserHistoryItemSnapshot("Legacy", legacy, 99, 4)]));
+            store.AddVisit("First visit", address, DateTimeOffset.FromUnixTimeSeconds(100));
+            store.AddVisit("Latest visit", address, DateTimeOffset.FromUnixTimeSeconds(200));
+
+            var visits = store.LoadVisits();
+            AssertEqual(3, visits.Count);
+            AssertEqual("Latest visit", visits[0].Title);
+            AssertTrue(visits[0].Id is not null && visits[1].Id is not null && visits[0].Id != visits[1].Id);
+            AssertEqual<string?>(null, visits[2].Id);
+            AssertFalse(store.RemoveVisit(legacy, visits[0].Id!));
+            AssertTrue(store.RemoveVisit(address, visits[0].Id!));
+            AssertEqual("First visit", store.LoadVisits()[0].Title);
+            AssertEqual(1, store.Load().Items[0].VisitCount);
+            AssertTrue(store.RemoveVisit(address, visits[1].Id!));
+            AssertEqual(legacy, store.LoadVisits().Single().Address);
+            AssertTrue(store.RemoveAddress(legacy));
+            AssertEqual(0, store.LoadVisits().Count);
+
+            store.AddVisit("Before clear", address, DateTimeOffset.FromUnixTimeSeconds(250));
+            store.Clear();
+            store.AddVisit("After clear", address, DateTimeOffset.FromUnixTimeSeconds(300));
+            AssertEqual("After clear", store.LoadVisits().Single().Title);
+        }
+        finally
+        {
+            DeleteBrowserStoreFiles(filePath);
+        }
         return Task.CompletedTask;
     }),
     ("records browser history visits", () =>
@@ -3574,25 +3651,26 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual("https://account.actrium.example", ActriumCore.LoadAuthAccountBaseUrl("unknown"));
         return Task.CompletedTask;
     }),
-    ("builds safe browser history document", () =>
+    ("builds safe history pages grouped by local date with 200 visits per page", () =>
     {
-        var document = BrowserHistoryDocumentPolicy.BuildDocument(
-            [
-                new BrowserHistoryItemSnapshot(
-                    "Example <Docs>",
-                    "https://example.com/?q=<x>",
-                    100,
-                    2),
-            ]);
+        var today = DateTimeOffset.Now;
+        var document = BrowserHistoryDocumentPolicy.BuildDocument([
+            new BrowserHistoryVisit("visit-1", "https://example.com/?q=<x>", "Example <Docs>", today.ToUnixTimeSeconds()),
+            .. Enumerable.Range(0, 200).Select(index => new BrowserHistoryVisit(
+                $"visit-{index + 2}", $"https://example.com/{index}", $"Older visit {index}", today.AddDays(-1).ToUnixTimeSeconds())),
+        ], pageIndex: 1);
 
         AssertTrue(document.Contains("Example &lt;Docs&gt;", StringComparison.Ordinal));
         AssertTrue(document.Contains("https://example.com/?q=&lt;x&gt;", StringComparison.Ordinal));
-        AssertTrue(document.Contains("data-list-search", StringComparison.Ordinal));
-        AssertTrue(document.Contains("data-filter=\"Example &lt;Docs&gt; https://example.com/?q=&lt;x&gt;\"", StringComparison.Ordinal));
-        AssertTrue(document.Contains("No matching history.", StringComparison.Ordinal));
-        AssertTrue(document.Contains("data-remove-history=\"https://example.com/?q=&lt;x&gt;\"", StringComparison.Ordinal));
+        AssertTrue(document.Contains("Today", StringComparison.Ordinal));
+        AssertTrue(document.Contains("Yesterday", StringComparison.Ordinal));
+        AssertTrue(document.Contains("data-page-size=\"200\"", StringComparison.Ordinal));
+        AssertTrue(document.Contains("data-page-index=\"1\"", StringComparison.Ordinal));
+        AssertTrue(document.Contains("aria-label=\"Older history\"", StringComparison.Ordinal));
+        AssertTrue(document.Contains("target=\"_blank\"", StringComparison.Ordinal));
+        AssertTrue(document.Contains("data-remove-history=\"visit-1\"", StringComparison.Ordinal));
         AssertTrue(document.Contains("removeHostMethod = \"removeHistoryEntry\"", StringComparison.Ordinal));
-        AssertTrue(document.Contains("2 visits", StringComparison.Ordinal));
+        AssertFalse(document.Contains("2 visits", StringComparison.Ordinal));
         AssertFalse(document.Contains("Example <Docs>", StringComparison.Ordinal));
         AssertFalse(document.Contains("q=<x>", StringComparison.Ordinal));
         return Task.CompletedTask;
@@ -4035,10 +4113,7 @@ var tests = new (string Name, Func<Task> Run)[]
             "Timeout");
         var listDocument = BrowserLocalListDocumentPolicy.BuildDocument(new BrowserLocalListDocumentOptions(
             "History",
-            "No history yet.",
-            "Search history",
-            "Search history",
-            "No matches.",
+            "No history yet",
             "data-remove-history",
             "removeHistoryEntry",
             [new BrowserLocalListDocumentItem("Example", "https://example.com/", "today", "example")]));
@@ -4428,7 +4503,8 @@ static HostBridgeDispatcher CreateDispatcher(
             () => new HostTabsPayload("active", [new HostTabPayload("active", "Active", NavigationPolicy.HomeAddress, true, false, false, false)]),
             () => new HostTabPayload("active", "Active", NavigationPolicy.HomeAddress, true, false, false, false),
             removeBookmarkAsync ?? (_ => Task.FromResult(false)),
-            removeHistoryEntryAsync ?? (_ => Task.FromResult(false))));
+            removeHistoryEntryAsync ?? (_ => Task.FromResult(false)),
+            (_, _) => false));
 }
 
 static Task<JsonDocument> DispatchAsync(
