@@ -11,6 +11,30 @@ const string LegacyBookmarksAddress = "actro://bookmarks";
 
 var tests = new (string Name, Func<Task> Run)[]
 {
+    ("compresses the top tab strip before overflowing it", () =>
+    {
+        AssertEqual(1166, BrowserToolbarLayoutPolicy.TabStripWidth(1296, 96));
+        AssertEqual(0, BrowserToolbarLayoutPolicy.TabStripWidth(100, 192));
+        AssertTrue(BrowserToolbarLayoutPolicy.TabWidths([150, 150, 150], 1, 700, 96).SequenceEqual([150, 230, 150]));
+        var compact = BrowserToolbarLayoutPolicy.TabWidths([150, 150, 150], 1, 410, 96);
+        AssertEqual(410 - 2 * BrowserToolbarLayoutPolicy.TabGap(96), compact.Sum());
+        AssertTrue(compact[0] == compact[2] || Math.Abs(compact[0] - compact[2]) == 1);
+        AssertTrue(compact[1] >= 220);
+        AssertTrue(BrowserToolbarLayoutPolicy.TabWidths([150, 150, 150], 1, 120, 144).SequenceEqual([102, 330, 102]));
+        return Task.CompletedTask;
+    }),
+    ("reveals the selected tab and resolves horizontal drag insertion by midpoint", () =>
+    {
+        var slots = new[] { new Rectangle(0, 0, 100, 32), new Rectangle(104, 0, 220, 32),
+            new Rectangle(328, 0, 100, 32) };
+        AssertEqual(178, BrowserToolbarLayoutPolicy.RevealOffset(0, 250, 428, slots[2]));
+        AssertEqual(104, BrowserToolbarLayoutPolicy.RevealOffset(178, 250, 428, slots[1]));
+        AssertEqual(0, BrowserToolbarLayoutPolicy.RevealOffset(900, 250, 100, slots[0]));
+        AssertEqual(0, BrowserToolbarLayoutPolicy.DropIndex(slots, 2, 20));
+        AssertEqual(1, BrowserToolbarLayoutPolicy.DropIndex(slots, 0, 270));
+        AssertEqual(2, BrowserToolbarLayoutPolicy.DropIndex(slots, 0, 420));
+        return Task.CompletedTask;
+    }),
     ("round trips a bounded renderer message and detects EOF", async () =>
     {
         const string utf8Text = "\u4F60\u597D\nACTR";
@@ -3902,9 +3926,6 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual(44, BrowserTheme.Metrics.ToolbarHeight);
         AssertEqual(40, BrowserTheme.Metrics.FindBarHeight);
         AssertEqual(32, BrowserTheme.Metrics.TabRowHeight);
-        AssertEqual(180, BrowserTheme.Metrics.SidebarMinWidth);
-        AssertEqual(240, BrowserTheme.Metrics.SidebarDefaultWidth);
-        AssertEqual(88, BrowserTheme.Metrics.CollapsedSegmentWidth);
 
         AssertEqual(44, BrowserTheme.Metrics.Scale(44, 96));
         AssertEqual(55, BrowserTheme.Metrics.Scale(44, 120));
@@ -3915,30 +3936,6 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual(4, BrowserTheme.Metrics.Scale(3, 120));
         AssertEqual(2, BrowserTheme.Metrics.Scale(1, 144));
         AssertEqual(0, BrowserTheme.Metrics.Scale(0, 192));
-        return Task.CompletedTask;
-    }),
-    ("clamps sidebar width between the scaled minimum and half the window", () =>
-    {
-        AssertEqual(180, BrowserSidebarLayoutPolicy.MinWidth(96));
-        AssertEqual(225, BrowserSidebarLayoutPolicy.MinWidth(120));
-        AssertEqual(270, BrowserSidebarLayoutPolicy.MinWidth(144));
-        AssertEqual(360, BrowserSidebarLayoutPolicy.MinWidth(192));
-        AssertEqual(240, BrowserSidebarLayoutPolicy.DefaultWidth(96));
-        AssertEqual(300, BrowserSidebarLayoutPolicy.DefaultWidth(120));
-        AssertEqual(480, BrowserSidebarLayoutPolicy.DefaultWidth(192));
-
-        AssertEqual(640, BrowserSidebarLayoutPolicy.MaxWidth(1280, 96));
-        // The 50% rule never squeezes the band below the scaled minimum:
-        // on a too-narrow window the minimum wins.
-        AssertEqual(180, BrowserSidebarLayoutPolicy.MaxWidth(300, 96));
-        AssertEqual(360, BrowserSidebarLayoutPolicy.MaxWidth(500, 192));
-
-        AssertEqual(180, BrowserSidebarLayoutPolicy.ClampWidth(100, 1280, 96));
-        AssertEqual(240, BrowserSidebarLayoutPolicy.ClampWidth(240, 1280, 96));
-        AssertEqual(640, BrowserSidebarLayoutPolicy.ClampWidth(5000, 1280, 96));
-        AssertEqual(225, BrowserSidebarLayoutPolicy.ClampWidth(0, 1280, 120));
-        AssertEqual(480, BrowserSidebarLayoutPolicy.ClampWidth(700, 960, 192));
-        AssertEqual(180, BrowserSidebarLayoutPolicy.ClampWidth(240, 300, 96));
         return Task.CompletedTask;
     }),
     ("maps toolbar commands to Segoe MDL2 Assets glyphs", () =>
@@ -3981,7 +3978,6 @@ var tests = new (string Name, Func<Task> Run)[]
         {
             BrowserMenuCommand.NewTab,
             BrowserMenuCommand.ToggleTabOverview,
-            BrowserMenuCommand.ToggleSidebar,
             BrowserMenuCommand.Back,
             BrowserMenuCommand.Forward,
             BrowserMenuCommand.Reload,
@@ -4012,82 +4008,6 @@ var tests = new (string Name, Func<Task> Run)[]
         }
 
         AssertTrue(unmappedCommandThrew);
-        return Task.CompletedTask;
-    }),
-    ("computes two-segment toolbar geometry with a collapsed stub", () =>
-    {
-        // Expanded: the sidebar segment tracks the sidebar width.
-        var expanded = BrowserToolbarLayoutPolicy.Segments(240, false, 1280, 96);
-        AssertEqual(240, expanded.SidebarSegmentWidth);
-        AssertEqual(240, expanded.ContentSegmentLeft);
-        AssertEqual(1040, expanded.ContentSegmentWidth);
-
-        // Collapsed: the fixed 88 px stub keeps [+ new tab][overview slot]
-        // visible instead of vanishing with the sidebar.
-        var collapsed = BrowserToolbarLayoutPolicy.Segments(240, true, 1280, 96);
-        AssertEqual(88, collapsed.SidebarSegmentWidth);
-        AssertEqual(88, collapsed.ContentSegmentLeft);
-        AssertEqual(1192, collapsed.ContentSegmentWidth);
-
-        // The stub is also the expanded floor for degenerate widths.
-        AssertEqual(88, BrowserToolbarLayoutPolicy.Segments(40, false, 1280, 96).SidebarSegmentWidth);
-
-        // DPI scaling: 88 * 192 / 96 = 176; 88 * 120 / 96 = 110.
-        AssertEqual(176, BrowserToolbarLayoutPolicy.Segments(0, true, 1280, 192).SidebarSegmentWidth);
-        AssertEqual(110, BrowserToolbarLayoutPolicy.CollapsedStubWidth(120));
-        AssertEqual(88, BrowserToolbarLayoutPolicy.CollapsedStubWidth(96));
-
-        // A transient mid-layout toolbar narrower than the segment clamps
-        // instead of producing a negative content width.
-        var tiny = BrowserToolbarLayoutPolicy.Segments(240, false, 60, 96);
-        AssertEqual(60, tiny.SidebarSegmentWidth);
-        AssertEqual(0, tiny.ContentSegmentWidth);
-        AssertEqual(0, BrowserToolbarLayoutPolicy.Segments(240, true, -5, 96).SidebarSegmentWidth);
-
-        // The stub reserves room for [pad][+ new tab][gap][overview slot]
-        // at every supported DPI, so the collapsed segment never clips.
-        foreach (var dpi in new[] { 96, 120, 144, 192 })
-        {
-            AssertTrue(
-                BrowserToolbarLayoutPolicy.EdgePadding(dpi)
-                + BrowserToolbarLayoutPolicy.ButtonWidth(dpi)
-                + BrowserToolbarLayoutPolicy.ButtonGap(dpi)
-                + BrowserToolbarLayoutPolicy.OverviewSlotWidth(dpi)
-                <= BrowserToolbarLayoutPolicy.CollapsedStubWidth(dpi));
-        }
-
-        return Task.CompletedTask;
-    }),
-    ("caps the toolbar address box at its scaled maximum width", () =>
-    {
-        AssertEqual(720, BrowserToolbarLayoutPolicy.AddressMaxWidth(96));
-        AssertEqual(900, BrowserToolbarLayoutPolicy.AddressMaxWidth(120));
-        AssertEqual(1440, BrowserToolbarLayoutPolicy.AddressMaxWidth(192));
-
-        // Below the cap the box takes all leftover space; above it the box
-        // stops growing (the toolbar centers it); degenerate space clamps
-        // to zero.
-        AssertEqual(300, BrowserToolbarLayoutPolicy.AddressWidth(300, 96));
-        AssertEqual(720, BrowserToolbarLayoutPolicy.AddressWidth(720, 96));
-        AssertEqual(720, BrowserToolbarLayoutPolicy.AddressWidth(5000, 96));
-        AssertEqual(0, BrowserToolbarLayoutPolicy.AddressWidth(0, 96));
-        AssertEqual(0, BrowserToolbarLayoutPolicy.AddressWidth(-10, 96));
-        AssertEqual(900, BrowserToolbarLayoutPolicy.AddressWidth(5000, 120));
-        return Task.CompletedTask;
-    }),
-    ("collapses the sidebar below the scaled width threshold", () =>
-    {
-        AssertEqual(90, BrowserSidebarLayoutPolicy.CollapseThreshold(96));
-        AssertEqual(112, BrowserSidebarLayoutPolicy.CollapseThreshold(120));
-        AssertEqual(180, BrowserSidebarLayoutPolicy.CollapseThreshold(192));
-
-        AssertTrue(BrowserSidebarLayoutPolicy.ShouldCollapse(89, 96));
-        AssertTrue(BrowserSidebarLayoutPolicy.ShouldCollapse(0, 96));
-        AssertTrue(BrowserSidebarLayoutPolicy.ShouldCollapse(-10, 96));
-        AssertFalse(BrowserSidebarLayoutPolicy.ShouldCollapse(90, 96));
-        AssertFalse(BrowserSidebarLayoutPolicy.ShouldCollapse(240, 96));
-        AssertTrue(BrowserSidebarLayoutPolicy.ShouldCollapse(179, 192));
-        AssertFalse(BrowserSidebarLayoutPolicy.ShouldCollapse(180, 192));
         return Task.CompletedTask;
     }),
     ("builds shared document stylesheet with both palettes", () =>
@@ -4288,7 +4208,6 @@ var tests = new (string Name, Func<Task> Run)[]
             [(true, false, false, "NumPad0")] = BrowserMenuCommand.ZoomReset,
             [(false, false, false, "F11")] = BrowserMenuCommand.FullScreen,
             // Added with the vertical sidebar slice: Edge vertical-tabs chord.
-            [(true, true, false, "OemComma")] = BrowserMenuCommand.ToggleSidebar,
             // Added with the tab-overview slice: overview toggle chord.
             [(true, true, false, "A")] = BrowserMenuCommand.ToggleTabOverview,
             [(false, false, false, "F5")] = BrowserMenuCommand.Reload,

@@ -49,9 +49,8 @@ internal sealed class BrowserTab : IDisposable
     public bool HasPendingGeneratedDocument { get; set; }
 
     /// <summary>
-    /// Cached favicon painted by the sidebar; null falls back to the
-    /// letter avatar. The tab owns the image: replacing it disposes the
-    /// previous one, and Dispose releases the last one with the tab.
+    /// Cached favicon painted in the tab strip. Replacing it disposes the
+    /// previous image. Closing the tab disposes the last image.
     /// </summary>
     public Image? Favicon
     {
