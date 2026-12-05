@@ -2,9 +2,10 @@ namespace Actrium.Windows;
 
 internal static class NavigationPolicy
 {
-    public const string HomeAddress = "actro://home";
-    public const string HistoryAddress = "actro://history";
-    public const string BookmarksAddress = "actro://bookmarks";
+    public const string HomeAddress = "about:blank";
+    private const string LegacyHomeAddress = "actro://home";
+    public const string HistoryAddress = "about:history";
+    public const string BookmarksAddress = "about:bookmarks";
 
     public static bool TryNormalizeAddress(string address, out string normalizedAddress)
     {
@@ -13,6 +14,11 @@ internal static class NavigationPolicy
         {
             normalizedAddress = string.Empty;
             return false;
+        }
+
+        if (TryGetLibraryAddress(trimmed, out normalizedAddress))
+        {
+            return true;
         }
 
         if (Uri.TryCreate(trimmed, UriKind.Absolute, out var absoluteUri))
@@ -87,17 +93,37 @@ internal static class NavigationPolicy
 
     public static bool IsHomeAddress(string address)
     {
-        return string.Equals(address.Trim(), HomeAddress, StringComparison.OrdinalIgnoreCase);
+        var trimmed = address.Trim();
+        return string.Equals(trimmed, HomeAddress, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, LegacyHomeAddress, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static string GetAddressBarText(string address, string? pendingAddress = null)
+    {
+        var displayAddress = pendingAddress ?? address;
+        return IsHomeAddress(displayAddress) ? string.Empty : displayAddress;
     }
 
     public static bool IsHistoryAddress(string address)
     {
-        return string.Equals(address.Trim(), HistoryAddress, StringComparison.OrdinalIgnoreCase);
+        var trimmed = address.Trim();
+        return string.Equals(trimmed, HistoryAddress, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "actro://history", StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool IsBookmarksAddress(string address)
     {
-        return string.Equals(address.Trim(), BookmarksAddress, StringComparison.OrdinalIgnoreCase);
+        var trimmed = address.Trim();
+        return string.Equals(trimmed, BookmarksAddress, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "actro://bookmarks", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool TryGetLibraryAddress(string address, out string canonicalAddress)
+    {
+        canonicalAddress = IsHistoryAddress(address) ? HistoryAddress
+            : IsBookmarksAddress(address) ? BookmarksAddress
+            : string.Empty;
+        return canonicalAddress.Length != 0;
     }
 
     public static bool IsInternalAddress(string address)

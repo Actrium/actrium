@@ -110,9 +110,6 @@
       "Actro/BrowserSync/manifest.json\\": 3,
       "Actro/BrowserSync/snapshots/bookmarks.json\\": 1,
       "Actro/BrowserSync\\": 4,
-      "actro://bookmarks": 1,
-      "actro://history": 1,
-      "actro://history\\": 1,
       "actro://home": 1,
       "actro://home\\": 2,
       "actro_browser.db": 1
@@ -121,10 +118,8 @@
       "ACTRO://BOOKMARKS": 1,
       "Actro/BrowserSync": 3,
       "Actro/BrowserSync/manifest.json": 1,
-      "actro://bookmarks": 2,
       "actro://docs": 3,
       "actro://example": 4,
-      "actro://history": 1,
       "actro://home": 3,
       "actro://updated": 2,
       "actro_browser.db": 2
@@ -521,8 +516,8 @@
       "%LOCALAPPDATA%\\Actrium\\Actro\\Windows": 1,
       "actro.host.": 2,
       "actro:": 1,
-      "actro://bookmarks": 2,
-      "actro://history": 2,
+      "actro://bookmarks": 1,
+      "actro://history": 1,
       "actro://home": 1,
       "actro_browser.db": 4
     },
@@ -561,9 +556,6 @@
       "actro.host.response": 1,
       "actro.host.selectTab": 1
     },
-    "windows/src/MainForm.cs": {
-      "actro://home": 1
-    },
     "windows/src/NavigationPolicy.cs": {
       "actro://bookmarks": 1,
       "actro://history": 1,
@@ -592,7 +584,7 @@
       "actro://HOME": 2,
       "actro://bookmarks": 1,
       "actro://history": 1,
-      "actro://home": 4,
+      "actro://home": 3,
       "configureActroBrowserSyncRoot": 2
     },
     "crates/actr-protocol/src/uri.rs": {
