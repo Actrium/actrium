@@ -1,5 +1,6 @@
 import React from 'react';
 import { AppRegistry, DeviceEventEmitter, Text, TurboModuleRegistry, View, type TurboModule } from 'react-native';
+import { ActrErrorPage } from '../../packages/actrium/src/runtime-host/ActrErrorPage';
 import { StandaloneGuestApp } from '../../packages/actrium/src/runtime-host/StandaloneGuestApp';
 import type { TabConfig } from '../../packages/actrium/src/runtime-host/types';
 
@@ -13,35 +14,35 @@ type Props = { view: string; tab: TabConfig };
 const renderer = TurboModuleRegistry.get<RendererModule>('ActriumRenderer');
 
 class GuestErrorBoundary extends React.Component<
-  React.PropsWithChildren<{ report: (error: string) => void }>, { error?: string }
+  React.PropsWithChildren<{ report: (error: string, code: string) => void }>, { crashed: boolean }
 > {
-  state: { error?: string } = {};
+  state = { crashed: false };
 
-  static getDerivedStateFromError(error: Error) {
-    return { error: error.message };
+  static getDerivedStateFromError() {
+    return { crashed: true };
   }
 
-  componentDidCatch(error: Error) {
-    this.props.report(error.message);
+  componentDidCatch() {
+    this.props.report('The ACTR Guest stopped unexpectedly.', 'GUEST_ROOT_CRASHED');
   }
 
   render() {
-    return this.state.error ? <Text>{this.state.error}</Text> : this.props.children;
+    return this.state.crashed ? <ActrErrorPage code="GUEST_ROOT_CRASHED" /> : this.props.children;
   }
 }
 
 function RuntimeApp({ view, tab }: Props) {
   const [bounds, setBounds] = React.useState<{ width: number; height: number }>();
   const [installed] = React.useState(() => renderer?.installSandbox() === true);
-  const [bridgeError, setBridgeError] = React.useState('');
+  const [bridgeError, setBridgeError] = React.useState(false);
   const [permissions, setPermissions] = React.useState<{ revision: number; grants: Record<string, string> }>();
   const request = React.useCallback(async (method: string, payload: object) => {
     if (!renderer) throw new Error('The ACTR renderer transport is unavailable.');
     return JSON.parse(await renderer.request(JSON.stringify({ view, method, payload })));
   }, [view]);
-  const report = React.useCallback((error?: string) => {
-    void renderer?.request(JSON.stringify({ view, method: 'loaded', error })).catch((cause: unknown) => {
-      setBridgeError(cause instanceof Error ? cause.message : String(cause));
+  const report = React.useCallback((error?: string, errorCode?: string) => {
+    void renderer?.request(JSON.stringify({ view, method: 'loaded', error, errorCode })).catch(() => {
+      setBridgeError(true);
     });
   }, [view]);
   const capabilitySnapshotJSON = React.useMemo(() => {
@@ -86,8 +87,8 @@ function RuntimeApp({ view, tab }: Props) {
       subscribeServiceStream: (_tab: string, streamId: string) => request('service.stream.register', { streamId }),
       subscribeServiceEvents: (_tab: string, events: string[]) => request('service.events.subscribe', { events }),
       unsubscribeServiceEvents: (_tab: string, subscriptionId: string) => {
-        void request('service.events.unsubscribe', { subscriptionId }).catch((cause: unknown) => {
-          setBridgeError(cause instanceof Error ? cause.message : String(cause));
+        void request('service.events.unsubscribe', { subscriptionId }).catch(() => {
+          setBridgeError(true);
         });
       },
       addListener: () => {},
@@ -100,7 +101,7 @@ function RuntimeApp({ view, tab }: Props) {
   }), [request]);
 
   React.useEffect(() => {
-    if (!installed) report('The Windows Keel sandbox is unavailable.');
+    if (!installed) report('The Windows Keel sandbox is unavailable.', 'ACTR_HOST_FEATURE_MISSING');
   }, [installed, report]);
 
   React.useEffect(() => {
@@ -118,8 +119,8 @@ function RuntimeApp({ view, tab }: Props) {
         setBounds(current => current?.width === width && current.height === height ? current : { width, height });
       }
     }}>
-      {!installed && <Text>The Windows Keel sandbox is unavailable.</Text>}
-      {bridgeError !== '' && <Text>{bridgeError}</Text>}
+      {!installed && <ActrErrorPage code="ACTR_HOST_FEATURE_MISSING" />}
+      {bridgeError && <Text>The ACTR renderer transport could not complete the request.</Text>}
       {installed && bounds && (
         <GuestErrorBoundary report={report}>
           <StandaloneGuestApp

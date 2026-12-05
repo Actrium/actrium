@@ -143,7 +143,7 @@ internal static class RealmFrontProbe
         {
             using var unexpected = await open();
         }
-        catch (InvalidDataException error)
+        catch (Exception error) when (error is InvalidDataException or ActrOpenException)
         {
             if (expectedMessage is not null)
                 CoreProbe.Equal(expectedMessage, error.Message);

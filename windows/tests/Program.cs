@@ -326,6 +326,41 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertFalse(document.Contains("NameNotResolved<script>", StringComparison.Ordinal));
         return Task.CompletedTask;
     }),
+    ("renders typed ACTR failures with the shared user-facing copy", () =>
+    {
+        var failure = new ActrOpenException(ActrOpenFailure.SignatureInvalid, "Internal signature detail");
+        var code = ActrOpenFailure.Classify(new IOException("Wrapper detail", failure));
+        var document = BrowserActrErrorPolicy.BuildErrorDocument(code);
+        AssertTrue(document.Contains("Actrium blocked this application", StringComparison.Ordinal));
+        AssertTrue(document.Contains("The application package could not be verified.", StringComparison.Ordinal));
+        AssertTrue(document.Contains("PACKAGE_SIGNATURE_INVALID", StringComparison.Ordinal));
+        AssertFalse(document.Contains("Internal signature detail", StringComparison.Ordinal));
+        AssertFalse(BrowserActrErrorPolicy.BuildErrorDocument("<private error>").Contains("private error", StringComparison.Ordinal));
+        AssertEqual(ActrOpenFailure.PackageNotFound, ActrOpenFailure.Classify(new FileNotFoundException()));
+        AssertEqual(ActrOpenFailure.DownloadFailed, ActrOpenFailure.Classify(new IOException("Wrapped", new HttpRequestException())));
+        return Task.CompletedTask;
+    }),
+    ("keeps reusable ACTR addresses for retry and excludes terminal failures from session restore", () =>
+    {
+        const string address = "actr://realm.example/echo?mode=test";
+        AssertEqual(address, ActrOpenFailure.SafeAddress(address + "&args=ri_private"));
+        AssertEqual("", ActrOpenFailure.SafeAddress("ri_secret"));
+        AssertEqual("", ActrOpenFailure.SafeAddress("actr://user:secret@realm.example/echo"));
+        AssertTrue(ActrOpenFailure.ShouldRestoreSession(ActrOpenFailure.DownloadFailed));
+        AssertFalse(ActrOpenFailure.ShouldRestoreSession(ActrOpenFailure.InvalidLink));
+        AssertFalse(ActrOpenFailure.ShouldRestoreSession(ActrOpenFailure.RealmRetired));
+        AssertFalse(ActrOpenFailure.ShouldRestoreSession(ActrOpenFailure.InstanceNotFound));
+        AssertFalse(ActrOpenFailure.ShouldReplaceRunningApp(sameAddress: true, ActrOpenFailure.DownloadFailed));
+        AssertTrue(ActrOpenFailure.ShouldReplaceRunningApp(sameAddress: true, ActrOpenFailure.RealmRetired));
+        return Task.CompletedTask;
+    }),
+    ("labels native script dialogs with the requesting origin only", () =>
+    {
+        AssertEqual("https://example.com:8443", BrowserScriptDialogPolicy.GetTitle("https://user:password@example.com:8443/path?secret=token"));
+        AssertEqual("Local file", BrowserScriptDialogPolicy.GetTitle("file:///C:/private/fixture.html"));
+        AssertEqual("Web page", BrowserScriptDialogPolicy.GetTitle("data:text/html,secret"));
+        return Task.CompletedTask;
+    }),
     ("builds the Start Page from favorites and recent visits", () =>
     {
         var document = BrowserHomeDocumentPolicy.BuildDocument(

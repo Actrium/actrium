@@ -24,7 +24,7 @@ internal sealed class BrowserTab : IDisposable
     public HostMessageBridge? HostMessageBridge { get; set; }
     public CancellationTokenSource? RealmNavigation { get; set; }
     public string? PendingRealmAddress { get; set; }
-    public string? DeferredActrError { get; set; }
+    public string? ActrOpenError { get; set; }
     public ActrTabSession? ActrContent { get; set; }
     public long ActrGeneration { get; set; }
     public bool RetriedActrRenderer { get; set; }
@@ -39,6 +39,7 @@ internal sealed class BrowserTab : IDisposable
     public bool IsNavigating => IsLoading || PendingRealmAddress is not null;
 
     public bool IsShowingErrorPage { get; set; }
+    public ulong? WebNavigationId { get; set; }
 
     /// <summary>
     /// Set immediately before NavigateToString delivers an app-generated
@@ -96,7 +97,6 @@ internal sealed class BrowserTab : IDisposable
         var navigation = RealmNavigation;
         RealmNavigation = null;
         PendingRealmAddress = null;
-        DeferredActrError = null;
         navigation?.Cancel();
     }
 

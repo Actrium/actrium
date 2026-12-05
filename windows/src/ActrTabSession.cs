@@ -3,6 +3,8 @@ using System.Text.Json;
 
 namespace Actrium.Windows;
 
+internal sealed record ActrRendererFailure(string Code, string Reason, bool RetryRenderer);
+
 internal sealed class ActrTabSession : IDisposable
 {
     private readonly CancellationTokenSource lifetime = new();
@@ -35,7 +37,7 @@ internal sealed class ActrTabSession : IDisposable
     public string Address { get; }
     public string Title => title;
     public int? RendererPid => renderer?.ProcessId;
-    public Task<string>? RendererStopped { get; private set; }
+    public Task<ActrRendererFailure>? RendererStopped { get; private set; }
 
     public void SetTitle(string value) => title = string.IsNullOrWhiteSpace(value) ? Package.Title : value.Trim();
 
@@ -49,37 +51,45 @@ internal sealed class ActrTabSession : IDisposable
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, cancellation);
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
-        var view = ActrRendererPool.Shared.Rent(Package.Fingerprint, profile, tabId, generation, ReceiveAsync);
-        renderer = view;
-        RendererStopped = ObservePresentationAsync(view.Stopped);
-        var props = BuildProps(view.Id, tabId, generation);
         try
         {
+            var view = ActrRendererPool.Shared.Rent(Package.Fingerprint, profile, tabId, generation, ReceiveAsync);
+            renderer = view;
+            RendererStopped = ObservePresentationAsync(view.Stopped);
+            var props = BuildProps(view.Id, tabId, generation);
             await view.SendAsync("open", new { props }, deadline.Token);
             await Presentation.AttachAsync(view, deadline.Token);
             Presentation.SetActive(true);
             var completed = await Task.WhenAny(firstFrame.Task, view.Stopped).WaitAsync(deadline.Token);
             if (completed == view.Stopped)
-                throw new IOException(await view.Stopped);
+                throw new ActrOpenException(ActrOpenFailure.GuestStartFailed, await view.Stopped);
             await firstFrame.Task;
         }
         catch (OperationCanceledException error) when (!lifetime.IsCancellationRequested && !cancellation.IsCancellationRequested)
         {
-            throw new IOException("The ACTR renderer did not produce a first frame within 30 seconds.", error);
+            throw new ActrOpenException(ActrOpenFailure.GuestStartFailed, "The ACTR renderer did not produce a first frame within 30 seconds.", error);
+        }
+        catch (Exception error) when (error is IOException and not ActrOpenException
+            or InvalidOperationException or NotSupportedException or System.ComponentModel.Win32Exception)
+        {
+            throw new ActrOpenException(ActrOpenFailure.GuestStartFailed, "The ACTR renderer could not start.", error);
         }
     }
 
-    private async Task<string> ObservePresentationAsync(Task<string> stopped)
+    private async Task<ActrRendererFailure> ObservePresentationAsync(Task<string> stopped)
     {
         try
         {
             var ended = await Task.WhenAny(stopped, Presentation.Failed, guestFailed.Task)
                 .WaitAsync(lifetime.Token).ConfigureAwait(false);
-            return await ended.ConfigureAwait(false);
+            var result = await ended.ConfigureAwait(false);
+            return ended == guestFailed.Task
+                ? new ActrRendererFailure(result, "The ACTR Guest stopped.", RetryRenderer: false)
+                : new ActrRendererFailure(ActrOpenFailure.GuestCrashed, result, RetryRenderer: true);
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
         {
-            return "The ACTR tab closed.";
+            return new ActrRendererFailure(ActrOpenFailure.GuestCrashed, "The ACTR tab closed.", RetryRenderer: false);
         }
     }
 
@@ -129,11 +139,14 @@ internal sealed class ActrTabSession : IDisposable
         var method = request.GetProperty("method").GetString();
         if (method == "loaded")
         {
-            if (request.TryGetProperty("error", out var error))
+            if (request.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String)
             {
-                var reason = error.GetString() ?? "The ACTR Guest failed.";
-                if (!firstFrame.TrySetException(new InvalidOperationException(reason)) && firstFrame.Task.IsCompletedSuccessfully)
-                    guestFailed.TrySetResult(reason);
+                var code = request.TryGetProperty("errorCode", out var reported) && reported.ValueKind == JsonValueKind.String
+                    ? reported.GetString()
+                    : null;
+                if (!firstFrame.TrySetException(new ActrOpenException(code ?? ActrOpenFailure.GuestStartFailed, "The ACTR Guest could not render."))
+                    && firstFrame.Task.IsCompletedSuccessfully)
+                    guestFailed.TrySetResult(code ?? ActrOpenFailure.GuestCrashed);
             }
             else
                 firstFrame.TrySetResult();

@@ -11,6 +11,8 @@
   <ItemGroup>
     <Compile Include="$(CoreBindingsFile)" />
     <Compile Include="../../../src/ActrPackageLoader.cs" />
+    <Compile Include="../../../src/ActrOpenFailure.cs" />
+    <Compile Include="../../../src/ActrRealmAddress.cs" />
     <Compile Include="../../../src/ActrRendererProtocol.cs" />
     <Compile Include="../../../src/ActrRendererPool.cs" />
     <Compile Include="../../../src/ActrTabPresentation.cs" />
