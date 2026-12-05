@@ -125,7 +125,7 @@ internal sealed class ActrRealmDiscovery(string root, HttpClient? client = null)
     private static async Task<byte[]> ReadBytesAsync(HttpContent content, int maximumBytes, CancellationToken cancellation)
     {
         if (content.Headers.ContentLength > maximumBytes)
-            throw new InvalidDataException("The ACTR response exceeds the size limit.");
+            throw ResponseTooLarge(maximumBytes);
         await using var input = await content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
         using var output = new MemoryStream();
         var buffer = new byte[8192];
@@ -133,10 +133,18 @@ internal sealed class ActrRealmDiscovery(string root, HttpClient? client = null)
         while ((read = await input.ReadAsync(buffer, cancellation).ConfigureAwait(false)) != 0)
         {
             if (output.Length + read > maximumBytes)
-                throw new InvalidDataException("The ACTR response exceeds the size limit.");
+                throw ResponseTooLarge(maximumBytes);
             output.Write(buffer, 0, read);
         }
         return output.ToArray();
+    }
+
+    private static Exception ResponseTooLarge(int maximumBytes)
+    {
+        const string message = "The ACTR response exceeds the size limit.";
+        return maximumBytes == ActrPackageLoader.MaximumArchiveBytes
+            ? new ActrOpenException(ActrOpenFailure.PackageTooLarge, message)
+            : new InvalidDataException(message);
     }
 }
 #endif

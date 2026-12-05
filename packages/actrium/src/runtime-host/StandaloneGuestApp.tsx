@@ -137,7 +137,7 @@ const hostComponents: ComponentMap = {
 };
 
 type Props = {
-  onLoadState?: (error?: string) => void;
+  onLoadState?: (error?: string, code?: string) => void;
   nativeModules?: typeof NativeModules;
   tab: TabConfig;
   isOverviewMode?: boolean;
@@ -236,7 +236,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   React.useEffect(() => {
     if (error) {
       const copy = describeActrError(error.code, error.detail);
-      onLoadState?.(copy.detail ?? copy.message);
+      onLoadState?.(copy.detail ?? copy.message, copy.code);
     } else if (didRender) {
       onLoadState?.();
     }

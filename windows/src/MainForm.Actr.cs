@@ -68,6 +68,7 @@ internal sealed partial class MainForm
             tab.Title = session.Title;
             tab.IsLoading = false;
             tab.IsShowingErrorPage = false;
+            tab.ActrOpenError = null;
             tab.Snapshot = null;
             tab.Favicon = null;
             attached = true;
@@ -127,14 +128,14 @@ internal sealed partial class MainForm
             ?? Task.FromException<object?>(new InvalidOperationException("The ACTR tab has no Service session."));
     }
 
-    private async Task WatchActrRendererAsync(BrowserTab tab, ActrTabSession session, Task<string> stopped)
+    private async Task WatchActrRendererAsync(BrowserTab tab, ActrTabSession session, Task<ActrRendererFailure> stopped)
     {
-        var reason = await stopped;
+        var failure = await stopped;
         if (IsDisposed || Disposing || tab.ActrContent != session)
             return;
         ShowWebContent(tab);
-        ShowNavigationError(tab, reason);
-        if (!tab.RetriedActrRenderer && ActrAddressInput.TryGetRestoreAddress(session.Address, out var address))
+        ShowActrOpenFailure(tab, session.Address, failure.Code);
+        if (failure.RetryRenderer && !tab.RetriedActrRenderer && ActrAddressInput.TryGetRestoreAddress(session.Address, out var address))
         {
             tab.RetriedActrRenderer = true;
             if (activeTab == tab)

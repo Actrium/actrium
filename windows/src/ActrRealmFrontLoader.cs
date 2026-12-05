@@ -59,7 +59,7 @@ internal sealed class ActrRealmFrontLoader(string root, string? packageRoot = nu
         }
         catch (Exception error) when (error is CoreException or GuestLocalStorageException)
         {
-            throw new InvalidDataException("The Publisher profile could not be verified.", error);
+            throw new ActrOpenException(ActrOpenFailure.PublisherUnverified, "The Publisher profile could not be verified.", error);
         }
     }
 
@@ -132,7 +132,7 @@ internal sealed class ActrRealmFrontLoader(string root, string? packageRoot = nu
             }
         }
         if (verificationError is null)
-            throw new InvalidDataException("The Publisher has no trusted signing key allowed for this Realm Front.");
+            throw new ActrOpenException(ActrOpenFailure.PublisherUnverified, "The Publisher has no trusted signing key allowed for this Realm Front.");
         throw new InvalidDataException($"The Realm application package could not be verified. {verificationError.Message}", verificationError);
     }
 
@@ -148,7 +148,8 @@ internal sealed class ActrRealmFrontLoader(string root, string? packageRoot = nu
             if (ActrPackageLoader.ArchiveDigest(cached) == digest)
                 return cached;
         }
-        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException or InvalidDataException)
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException or InvalidDataException
+            or ActrOpenException { Code: ActrOpenFailure.PackageTooLarge })
         {
             // A missing or unusable cache entry is replaced with a freshly verified download.
         }
@@ -163,7 +164,7 @@ internal sealed class ActrRealmFrontLoader(string root, string? packageRoot = nu
             throw ActrRealmDiscovery.DownloadFailure("The Realm application package", error);
         }
         if (ActrPackageLoader.ArchiveDigest(remote) != digest)
-            throw new InvalidDataException("The Front download does not match the signed Realm digest.");
+            throw new ActrOpenException(ActrOpenFailure.DigestMismatch, "The Front download does not match the signed Realm digest.");
         return remote;
     }
 

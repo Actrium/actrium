@@ -31,6 +31,7 @@ internal sealed partial class MainForm : Form
     private readonly BrowserFindBar findBar;
     private readonly BrowserDownloadManager downloadManager;
     private readonly BrowserPermissionManager permissionManager;
+    private readonly BrowserScriptDialogManager scriptDialogManager;
     private readonly BrowserExternalProtocolManager externalProtocolManager;
     private readonly BrowserContentBlockingStore contentBlockingStore;
     private readonly BrowserStorageSyncCredentialStore browserSyncCredentialStore;
@@ -55,6 +56,7 @@ internal sealed partial class MainForm : Form
     private bool isFullScreen;
     private bool isBrowserFullScreen;
     private bool isPageFullScreen;
+    private bool startupFailed;
     private bool contentBlockingEnabled;
     private string lastFindQuery = string.Empty;
     private string? lastCompletedDownloadPath;
@@ -142,6 +144,7 @@ internal sealed partial class MainForm : Form
         findBar = new BrowserFindBar();
         downloadManager = new BrowserDownloadManager(this, ShowTransientStatus, SetLastCompletedDownload);
         permissionManager = new BrowserPermissionManager(this, ShowTransientStatus);
+        scriptDialogManager = new BrowserScriptDialogManager(this);
         externalProtocolManager = new BrowserExternalProtocolManager(this, ShowTransientStatus);
         webViewHost = new Panel
         {
@@ -302,12 +305,12 @@ internal sealed partial class MainForm : Form
 
     private void OnFormClosing(object? sender, FormClosingEventArgs args)
     {
-        if (shouldPersistWindowState)
+        if (shouldPersistWindowState && !startupFailed)
         {
             PersistWindowState();
         }
 
-        if (shouldPersistSession)
+        if (shouldPersistSession && !startupFailed)
         {
             PersistSession();
         }
@@ -318,6 +321,7 @@ internal sealed partial class MainForm : Form
     private static void ConfigureWebView(CoreWebView2 coreWebView)
     {
         coreWebView.Settings.AreDefaultContextMenusEnabled = true;
+        coreWebView.Settings.AreDefaultScriptDialogsEnabled = false;
         coreWebView.Settings.AreDevToolsEnabled = true;
         coreWebView.Settings.IsStatusBarEnabled = false;
         coreWebView.Settings.IsZoomControlEnabled = true;
@@ -734,7 +738,8 @@ internal sealed partial class MainForm : Form
 
         coreWebView.NavigationCompleted += (_, args) =>
         {
-            if (tab.ActrContent is not null || tab.PendingRealmAddress is not null)
+            if (tab.ActrContent is not null || tab.PendingRealmAddress is not null
+                || args.NavigationId != tab.WebNavigationId)
                 return;
             tab.IsLoading = false;
             if (!args.IsSuccess)
@@ -751,11 +756,6 @@ internal sealed partial class MainForm : Form
                 }
 
                 ShowNavigationError(tab, errorStatus);
-                if (activeTab == tab)
-                {
-                    ShowTransientStatus(BrowserNavigationErrorPolicy.FormatStatus(errorStatus));
-                }
-
                 return;
             }
 
@@ -772,6 +772,13 @@ internal sealed partial class MainForm : Form
 
         coreWebView.PermissionRequested += (_, args) =>
             permissionManager.HandlePermissionRequested(args);
+
+        coreWebView.ScriptDialogOpening += (_, args) =>
+        {
+            var navigationId = tab.WebNavigationId;
+            scriptDialogManager.Handle(args, () => !Disposing && !IsDisposed
+                && activeTab == tab && tab.ActrContent is null && tab.WebNavigationId == navigationId);
+        };
 
         coreWebView.ContainsFullScreenElementChanged += (_, _) =>
             SyncFullScreenState(tab);
@@ -1039,6 +1046,7 @@ internal sealed partial class MainForm : Form
         }
 
         tab.IsLoading = true;
+        tab.WebNavigationId = args.NavigationId;
         if (!isGeneratedDocument
             && !string.Equals(args.Uri, "about:blank", StringComparison.OrdinalIgnoreCase))
         {
@@ -1046,6 +1054,7 @@ internal sealed partial class MainForm : Form
             // a Realm error page); real navigations adopt the target URI.
             tab.Address = args.Uri;
             tab.IsShowingErrorPage = false;
+            tab.ActrOpenError = null;
         }
 
         if (activeTab == tab)
@@ -1479,11 +1488,6 @@ internal sealed partial class MainForm : Form
         SyncActiveTabUi(replaceAddressInput: true);
         SyncFullScreenState(tab);
         SyncTabStrip();
-        if (tab.DeferredActrError is { } status)
-        {
-            tab.DeferredActrError = null;
-            ShowPinnedStatus(status);
-        }
     }
 
     private void NavigateInitialDocument(BrowserTab tab, string? initialAddress)
@@ -1547,6 +1551,7 @@ internal sealed partial class MainForm : Form
         tab.Address = NavigationPolicy.HomeAddress;
         tab.Title = BrowserHomeDocumentPolicy.Title;
         tab.IsShowingErrorPage = false;
+        tab.ActrOpenError = null;
         tab.Favicon = null;
         tab.Snapshot = null;
         var recent = isPrivateWindow ? [] : historyStore.Load().Items;
@@ -1582,6 +1587,7 @@ internal sealed partial class MainForm : Form
         tab.Address = NavigationPolicy.HistoryAddress;
         tab.Title = BrowserHistoryDocumentPolicy.Title;
         tab.IsShowingErrorPage = false;
+        tab.ActrOpenError = null;
         tab.Favicon = null;
         tab.Snapshot = null;
         try
@@ -1590,7 +1596,8 @@ internal sealed partial class MainForm : Form
         }
         catch (Exception error) when (error is SqliteException or IOException or UnauthorizedAccessException)
         {
-            ShowNavigationError(tab, $"Could not load history. {error.Message}");
+            Trace.TraceWarning("Could not load history ({0}).", error.GetType().Name);
+            ShowNavigationError(tab, "Could not load history.");
             return;
         }
         SyncActiveTabUi();
@@ -1603,6 +1610,7 @@ internal sealed partial class MainForm : Form
         tab.Address = NavigationPolicy.BookmarksAddress;
         tab.Title = BrowserBookmarksDocumentPolicy.Title;
         tab.IsShowingErrorPage = false;
+        tab.ActrOpenError = null;
         tab.Favicon = null;
         tab.Snapshot = null;
         NavigateGeneratedDocument(tab, BrowserBookmarksDocumentPolicy.BuildDocument(bookmarkSnapshot.Items));
@@ -1691,7 +1699,8 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        activeTab.WebView.CoreWebView2.Reload();
+        if (activeTab.ActrOpenError is null)
+            activeTab.WebView.CoreWebView2.Reload();
     }
 
     private void StopLoadingActiveTab()
@@ -2208,7 +2217,7 @@ internal sealed partial class MainForm : Form
             if (expectedDigest is not null && launch.Digest != expectedDigest)
             {
                 launch.Dispose();
-                throw new InvalidDataException("The cached ACTR package differs from the tab's verified launch.");
+                throw new ActrOpenException(ActrOpenFailure.DigestMismatch, "The cached ACTR package differs from the verified launch.");
             }
             if (!IsCurrent())
             {
@@ -2225,7 +2234,7 @@ internal sealed partial class MainForm : Form
             or TypeInitializationException)
         {
             if (IsCurrent())
-                ShowActrNavigationError(tab, address, BrowserStrings.Format("status.actr.loadFailed", error.Message));
+                ShowActrOpenFailure(tab, address, ActrOpenFailure.Classify(error, ActrOpenFailure.InvalidPackage), error);
         }
         finally
         {
@@ -2623,7 +2632,7 @@ internal sealed partial class MainForm : Form
             SyncTabStrip();
             var root = WindowsAppPaths.GetLocalAppDataRoot();
             var discovery = new ActrRealmDiscovery(root);
-            var address = await Task.Run(() => discovery.ParseAddress(input), navigation.Token);
+            var address = await Task.Run(() => ParseRealmInput(discovery, input), navigation.Token);
             if (!IsCurrent())
                 return;
             tab.PendingRealmAddress = address.Address;
@@ -2641,23 +2650,23 @@ internal sealed partial class MainForm : Form
             if (!IsCurrent())
                 return;
             if (!discovery.IsCurrent(realm))
-                throw new InvalidDataException("The Realm Profile changed while opening the application. Try again.");
+                throw new ActrOpenException(ActrOpenFailure.RealmUnverified, "The Realm Profile changed while opening the application.");
 #if ACTRIUM_RUNTIME_BINDINGS
             await VerifyRealmFrontForTabAsync(tab, root, realm, IsCurrent, navigation.Token);
 #else
-            ShowActrNavigationError(tab, address.Address, BrowserStrings.Get("status.actr.bindingsUnavailable"));
+            ShowActrOpenFailure(tab, address.Address, ActrOpenFailure.HostFeatureMissing);
 #endif
         }
         catch (OperationCanceledException)
         {
-            if (IsCurrent())
-                ShowActrNavigationError(tab, tab.PendingRealmAddress, BrowserStrings.Get("status.actr.realmDiscoveryTimedOut"));
+            if (IsCurrent() && !navigation.IsCancellationRequested)
+                ShowActrOpenFailure(tab, tab.PendingRealmAddress, ActrOpenFailure.DownloadFailed);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
             or InvalidOperationException or TypeInitializationException or System.Text.Json.JsonException)
         {
             if (IsCurrent())
-                ShowActrNavigationError(tab, tab.PendingRealmAddress, error.Message);
+                ShowActrOpenFailure(tab, tab.PendingRealmAddress, ActrOpenFailure.Classify(error), error);
         }
         finally
         {
@@ -2674,6 +2683,18 @@ internal sealed partial class MainForm : Form
         }
     }
 
+    private static ActrRealmAddress ParseRealmInput(ActrRealmDiscovery discovery, string input)
+    {
+        try
+        {
+            return discovery.ParseAddress(input);
+        }
+        catch (InvalidDataException error)
+        {
+            throw new ActrOpenException(ActrOpenFailure.InvalidLink, "The ACTR address could not be parsed.", error);
+        }
+    }
+
 #if ACTRIUM_RUNTIME_BINDINGS
     private async Task VerifyRealmFrontForTabAsync(
         BrowserTab tab, string root, DiscoveredRealm realm, Func<bool> isCurrent, CancellationToken cancellation)
@@ -2681,8 +2702,8 @@ internal sealed partial class MainForm : Form
         string? localFile = null;
         if (ActrRealmFrontLoader.LocalPolicy(realm) is not null)
         {
-            if (activeTab != tab)
-                throw new InvalidDataException("This Realm requires a local ACTR package. Reload the tab to choose the file.");
+            if (activeTab != tab || !isCurrent())
+                return;
             using var dialog = new OpenFileDialog
             {
                 CheckFileExists = true,
@@ -2715,26 +2736,33 @@ internal sealed partial class MainForm : Form
         var address = ActrAddressInput.GetPendingAddress(input);
         if (activeTab == tab)
             toolbar.SetAddress(address, replaceInput: true);
-        ShowActrNavigationError(tab, address, BrowserStrings.Get("status.actr.bindingsUnavailable"));
+        var code = address.Length == 0 && !input.TrimStart().StartsWith("ri_", StringComparison.Ordinal)
+            ? ActrOpenFailure.InvalidLink
+            : ActrOpenFailure.HostFeatureMissing;
+        ShowActrOpenFailure(tab, address, code);
         return Task.CompletedTask;
     }
 #endif
 
-    private void ShowActrNavigationError(BrowserTab tab, string? address, string status)
+    private void ShowActrOpenFailure(BrowserTab tab, string? address, string code, Exception? error = null)
     {
-        if (!string.IsNullOrEmpty(address) && tab.ActrContent?.Address != address && tab.WebView.CoreWebView2 is not null)
-        {
-            tab.Address = address;
-            ShowNavigationError(tab, status);
-        }
-        else if (activeTab == tab)
-        {
-            ShowPinnedStatus(status);
-        }
-        else
-        {
-            tab.DeferredActrError = status;
-        }
+        code = BrowserActrErrorPolicy.KnownCode(code);
+        var safeAddress = ActrOpenFailure.SafeAddress(address);
+        Trace.TraceWarning("ACTR tab {0} reported {1} ({2}).", tab.Id, code, error?.GetType().Name ?? "Host");
+        var sameAddress = safeAddress.Length != 0 && tab.ActrContent is { } running
+            && ActrOpenFailure.SafeAddress(running.Address) == safeAddress;
+        if (!ActrOpenFailure.ShouldReplaceRunningApp(sameAddress, code))
+            return;
+
+        tab.PendingRealmAddress = null;
+        tab.Address = safeAddress;
+        tab.ActrOpenError = code;
+        tab.Favicon = null;
+        tab.Snapshot = null;
+        if (activeTab == tab)
+            statusOverlay.HidePinnedStatus();
+        DisplayTabError(tab, BrowserActrErrorPolicy.Title(code), BrowserActrErrorPolicy.BuildErrorDocument(code));
+        SyncActiveTabUi(replaceAddressInput: true);
     }
 
     private bool TryNavigateTabAddress(BrowserTab tab, string address, out string? errorMessage)
@@ -2781,6 +2809,7 @@ internal sealed partial class MainForm : Form
         ShowWebContent(tab);
         tab.Address = normalizedAddress;
         tab.IsShowingErrorPage = false;
+        tab.ActrOpenError = null;
         if (activeTab == tab)
         {
             toolbar.SetAddress(normalizedAddress);
@@ -2807,10 +2836,17 @@ internal sealed partial class MainForm : Form
 
     private void ShowNavigationError(BrowserTab tab, string errorStatus)
     {
+        tab.ActrOpenError = null;
+        DisplayTabError(tab, BrowserNavigationErrorPolicy.DefaultTitle,
+            BrowserNavigationErrorPolicy.BuildErrorDocument(tab.Address, errorStatus));
+    }
+
+    private void DisplayTabError(BrowserTab tab, string title, string document)
+    {
         tab.IsShowingErrorPage = true;
         tab.IsLoading = false;
-        tab.Title = BrowserNavigationErrorPolicy.DefaultTitle;
-        NavigateGeneratedDocument(tab, BrowserNavigationErrorPolicy.BuildErrorDocument(tab.Address, errorStatus));
+        tab.Title = title;
+        NavigateGeneratedDocument(tab, document);
         SyncActiveTabUi();
         SyncTabStrip();
     }
@@ -3333,13 +3369,16 @@ internal sealed partial class MainForm : Form
     {
         try
         {
-            var activeIndex = Math.Max(0, tabs.FindIndex(tab => tab == activeTab));
-        var tabSnapshots = tabs
-                .Select(tab => new BrowserSessionTabSnapshot(
-                    tab.DisplayTitle,
-                    tab.Address,
-                    tab.Id.ToString("D")))
-                .ToList();
+            var activeIndex = 0;
+            var tabSnapshots = new List<BrowserSessionTabSnapshot>();
+            foreach (var tab in tabs)
+            {
+                if (tab == activeTab)
+                    activeIndex = tabSnapshots.Count;
+                if (!string.IsNullOrEmpty(tab.Address) && ActrOpenFailure.ShouldRestoreSession(tab.ActrOpenError))
+                    tabSnapshots.Add(new BrowserSessionTabSnapshot(tab.DisplayTitle, tab.Address, tab.Id.ToString("D")));
+            }
+            activeIndex = Math.Min(activeIndex, Math.Max(0, tabSnapshots.Count - 1));
             sessionStore.SaveTabs(tabSnapshots, activeIndex);
         }
         catch (IOException)
@@ -3352,14 +3391,15 @@ internal sealed partial class MainForm : Form
 
     private void ShowStartupError(Exception error)
     {
-        Controls.Clear();
-        Controls.Add(new Label
+        startupFailed = true;
+        Trace.TraceError("Could not initialize the browser window ({0}).", error.GetType().Name);
+        // Initial Load can fail before Application.Run starts pumping messages.
+        BeginInvoke(() =>
         {
-            AutoSize = false,
-            Dock = DockStyle.Fill,
-            Padding = new Padding(24),
-            TextAlign = ContentAlignment.MiddleCenter,
-            Text = BrowserStrings.Get("error.startupWebView") + Environment.NewLine + error.Message,
+            if (Environment.UserInteractive)
+                MessageBox.Show(this, BrowserStrings.Get("error.startupWebView"), BrowserStrings.Get("error.cannotStart"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            Close();
         });
     }
 }

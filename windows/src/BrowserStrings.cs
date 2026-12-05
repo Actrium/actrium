@@ -157,14 +157,11 @@ internal static class BrowserStrings
             ["status.fileOpenRejected"] = "Selected file cannot be opened",
             ["status.actr.verifying"] = "Verifying ACTR package...",
             ["status.actr.verified"] = "Verified ACTR package: {0}",
-            ["status.actr.loadFailed"] = "Could not open the ACTR package. {0}",
             ["status.actr.discoveringRealm"] = "Discovering ACTR Realm...",
             ["status.actr.realmVerified"] = "Verified ACTR Realm: {0}",
             ["status.actr.frontVerified"] = "Verified ACTR Realm package: {0}",
             ["status.actr.restartingRenderer"] = "Restarting the ACTR tab...",
             ["status.actr.realmDiscoveryFailed"] = "ACTR Realm discovery failed: {0}",
-            ["status.actr.realmDiscoveryTimedOut"] = "ACTR Realm discovery timed out",
-            ["status.actr.bindingsUnavailable"] = "This build does not include the bindings required to open ACTR Realms.",
 
             // Browser data sync settings dialog (the product sync surface;
             // the endpoint-token dialog below is the development-only
@@ -282,7 +279,13 @@ internal static class BrowserStrings
             ["dialog.savePdf.filter"] = "PDF files|*.pdf|All files|*.*",
 
             // Startup failure surface
-            ["error.startupWebView"] = "Actrium Windows failed to start WebView2.",
+            ["error.startupWebView"] = "Actrium could not initialize the browser window.",
+            ["error.cannotStart"] = "Actrium cannot start",
+            ["dialog.script.localFile"] = "Local file",
+            ["dialog.script.webPage"] = "Web page",
+            ["dialog.script.leave"] = "Leave this page? Changes you made may not be saved.",
+            ["dialog.script.ok"] = "OK",
+            ["dialog.script.cancel"] = "Cancel",
         };
 
     /// <summary>Every table entry, exposed for exhaustive harness checks.</summary>

@@ -83,7 +83,7 @@ internal static class Program
         for (var attempt = 0; attempt < 60; attempt++)
         {
             if (session.RendererStopped is { IsCompleted: true } stopped)
-                throw new InvalidOperationException(await stopped);
+                throw new InvalidOperationException((await stopped).Reason);
             var child = FindWindowExW(replacement, IntPtr.Zero, "Actrium.Rnw.View", null);
             if (child != IntPtr.Zero && GetWindowThreadProcessId(child, out var owner) != 0 && owner == session.RendererPid)
             {

@@ -53,7 +53,7 @@ internal sealed class ActrRealmAdmission(string root)
         if (address.Invite is { } invite)
             RequireInviteForRealm(invite, profile.realmName);
         else if (!realm.IsOpen)
-            throw new InvalidDataException("This Realm requires an invite. Paste its invite into the address bar.");
+            throw new ActrOpenException(ActrOpenFailure.InviteRequired, "This Realm requires an invite.");
 
         VerifyCurrent(realm, cancellation);
         try
@@ -119,11 +119,11 @@ internal sealed class ActrRealmAdmission(string root)
         try
         {
             if (Core.DecodeActrInvite(invite).realmName != realm)
-                throw new InvalidDataException("The invite belongs to a different ACTR Realm.");
+                throw new ActrOpenException(ActrOpenFailure.InviteRealmMismatch, "The invite belongs to a different ACTR Realm.");
         }
         catch (CoreException)
         {
-            throw new InvalidDataException("The Realm invite code is invalid.");
+            throw new ActrOpenException(ActrOpenFailure.InvalidLink, "The Realm invite code is invalid.");
         }
     }
 

@@ -71,8 +71,10 @@ internal sealed class ActrPackageLoader
         if (requireLocalFile)
             CheckLocalFile(stream, path);
         var size = stream.Length;
-        if (size <= 0 || size > MaximumArchiveBytes)
-            throw new InvalidDataException("The ACTR archive is empty or exceeds the Windows Guest size limit.");
+        if (size <= 0)
+            throw new InvalidDataException("The ACTR archive is empty.");
+        if (size > MaximumArchiveBytes)
+            throw new ActrOpenException(ActrOpenFailure.PackageTooLarge, "The ACTR archive exceeds the Windows Guest size limit.");
         var bytes = new byte[(int)size];
         await stream.ReadExactlyAsync(bytes, cancellation).ConfigureAwait(false);
         return bytes;
@@ -116,7 +118,7 @@ internal sealed class ActrPackageLoader
             }
             catch (ActrPackageVerificationException.InvalidPublicKey error)
             {
-                throw new InvalidDataException("trusted-keys.json contains an invalid Ed25519 public key.", error);
+                throw new ActrOpenException(ActrOpenFailure.PublisherUnverified, "trusted-keys.json contains an invalid Ed25519 public key.", error);
             }
             return PrepareLaunch(archive, verified, key, cancellation);
         }
@@ -127,7 +129,7 @@ internal sealed class ActrPackageLoader
     {
         var path = Path.Combine(dataRoot, "trusted-keys.json");
         if (!File.Exists(path))
-            throw new InvalidDataException("Add a trusted ACTR signing public key to trusted-keys.json.");
+            throw new ActrOpenException(ActrOpenFailure.PublisherUnverified, "No trusted ACTR signing key was configured.");
 
         using var stream = File.OpenRead(path);
         try
@@ -135,12 +137,12 @@ internal sealed class ActrPackageLoader
             using var document = JsonDocument.Parse(stream);
             var keys = document.RootElement.EnumerateArray().Select(entry => entry.GetProperty("public_key").GetBytesFromBase64()).ToArray();
             if (keys.Length == 0 || keys.Any(key => key.Length != 32))
-                throw new InvalidDataException("trusted-keys.json must contain raw 32-byte Ed25519 public keys.");
+                throw new ActrOpenException(ActrOpenFailure.PublisherUnverified, "trusted-keys.json must contain raw 32-byte Ed25519 public keys.");
             return keys;
         }
         catch (Exception error) when (error is JsonException or FormatException or InvalidOperationException or KeyNotFoundException)
         {
-            throw new InvalidDataException("trusted-keys.json must contain an array of base64 public_key entries.", error);
+            throw new ActrOpenException(ActrOpenFailure.PublisherUnverified, "trusted-keys.json must contain an array of base64 public_key entries.", error);
         }
     }
 
@@ -148,7 +150,7 @@ internal sealed class ActrPackageLoader
         CancellationToken cancellation)
     {
         if (verified.workloadProfile != "keel.guest/1" || verified.manifest.appId is not { } actorType)
-            throw new InvalidDataException("The .actr package must contain a Keel JavaScript Guest.");
+            throw new ActrOpenException(ActrOpenFailure.HostFeatureMissing, "The .actr package must contain a Keel JavaScript Guest.");
 
         var guest = GuestEncoding.GetString(verified.workloadBytes);
         var fingerprint = Core.StableContentFingerprint(guest);

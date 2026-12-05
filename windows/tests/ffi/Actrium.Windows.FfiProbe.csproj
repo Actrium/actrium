@@ -14,6 +14,7 @@
   <ItemGroup>
     <Compile Include="$(CoreBindingsFile)" />
     <Compile Include="..\..\src\ActrPackageLoader.cs" />
+    <Compile Include="..\..\src\ActrOpenFailure.cs" />
     <Compile Include="..\..\src\ActrRealm*.cs" />
     <Compile Include="..\local-actr\LocalPackageProbe.cs" />
     <Compile Include="$(ActrBindingsFile)" Condition="'$(ActrBindingsFile)' != ''" />
