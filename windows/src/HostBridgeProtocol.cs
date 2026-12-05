@@ -16,7 +16,7 @@ internal sealed class HostBridgeDispatcher
     public const string GetActiveTabMethod = "actro.host.getActiveTab";
     public const string RemoveBookmarkMethod = "actro.host.removeBookmark";
     public const string RemoveHistoryEntryMethod = "actro.host.removeHistoryEntry";
-    public const string SetHistoryPageMethod = "actro.host.setHistoryPage";
+    public const string SetHistoryPageMethod = "actrium.host.setHistoryPage";
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {

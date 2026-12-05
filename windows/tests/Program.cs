@@ -6,6 +6,9 @@ using Microsoft.Data.Sqlite;
 
 using Actrium.Windows;
 
+const string LegacyHistoryAddress = "actro://history";
+const string LegacyBookmarksAddress = "actro://bookmarks";
+
 var tests = new (string Name, Func<Task> Run)[]
 {
     ("round trips a bounded renderer message and detects EOF", async () =>
@@ -75,7 +78,7 @@ var tests = new (string Name, Func<Task> Run)[]
         try
         {
             var store = new BrowserSessionStore(filePath);
-            var library = new BrowserSessionTabSnapshot("History", "actro://history", Guid.NewGuid().ToString("D"));
+            var library = new BrowserSessionTabSnapshot("History", LegacyHistoryAddress, Guid.NewGuid().ToString("D"));
             var actr = new BrowserSessionTabSnapshot("ACTR", "actr://realm.example/echo", Guid.NewGuid().ToString("D"));
             store.SaveTabs([library, actr], 1);
 
@@ -221,10 +224,10 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertTrue(NavigationPolicy.IsHistoryAddress(" about:HISTORY "));
         AssertTrue(NavigationPolicy.IsBookmarksAddress(" about:BOOKMARKS "));
         AssertTrue(NavigationPolicy.IsHistoryAddress(" actro://HISTORY "));
-        AssertTrue(NavigationPolicy.IsInternalAddress("actro://history"));
+        AssertTrue(NavigationPolicy.IsInternalAddress(LegacyHistoryAddress));
         AssertTrue(NavigationPolicy.IsBookmarksAddress(" actro://BOOKMARKS "));
-        AssertTrue(NavigationPolicy.IsInternalAddress("actro://bookmarks"));
-        AssertTrue(NavigationPolicy.TryNormalizeAddress("actro://history", out var history));
+        AssertTrue(NavigationPolicy.IsInternalAddress(LegacyBookmarksAddress));
+        AssertTrue(NavigationPolicy.TryNormalizeAddress(LegacyHistoryAddress, out var history));
         AssertEqual("about:history", history);
         AssertTrue(NavigationPolicy.TryNormalizeAddress("about:BOOKMARKS", out var bookmarks));
         AssertEqual("about:bookmarks", bookmarks);
@@ -946,8 +949,8 @@ var tests = new (string Name, Func<Task> Run)[]
         var snapshot = store.CreateSnapshot(
             [
                 new BrowserSessionTabSnapshot("Bad", "javascript:alert(1)"),
-                new BrowserSessionTabSnapshot("History", "actro://history"),
-                new BrowserSessionTabSnapshot("Bookmarks", "actro://bookmarks"),
+                new BrowserSessionTabSnapshot("History", LegacyHistoryAddress),
+                new BrowserSessionTabSnapshot("Bookmarks", LegacyBookmarksAddress),
                 new BrowserSessionTabSnapshot("", "https://example.com"),
             ],
             5);
