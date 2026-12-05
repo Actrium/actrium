@@ -33,20 +33,18 @@ Native Windows WebView2 browser shell for Actrium.
   blocking toggle state.
 - `src/BrowserBookmarkStore.cs` owns Windows-local browser bookmark snapshots for
   explicit page bookmarks, backed by the shared browser SQLite schema.
-- `src/BrowserBookmarksDocumentPolicy.cs` owns safe generated bookmarks-page
-  HTML plus in-page filtering and remove controls for the local
-  `actro://bookmarks` document.
+- `src/BrowserBookmarksDocumentPolicy.cs` generates the `about:bookmarks` list
+  with controls to open and remove bookmarks.
 - `src/BrowserLocalListDocumentPolicy.cs` owns shared generated-list chrome for
-  Windows-local pages that need safe rows, filtering, and remove controls.
+  the Windows history and bookmarks pages.
 - `src/BrowserHistoryStore.cs` owns Windows-local browser history snapshots for
   successful non-private external navigations, backed by the shared browser
   SQLite schema.
 - `src/BrowserStorageDatabase.cs` adapts the Rust-owned `actro_browser.db`
   schema and repository SQL to Windows through `Microsoft.Data.Sqlite`, including
   one-time import from the older JSON files.
-- `src/BrowserHistoryDocumentPolicy.cs` owns safe generated history-page HTML
-  plus in-page filtering and remove controls for the local `actro://history`
-  document.
+- `src/BrowserHistoryDocumentPolicy.cs` generates `about:history` with visits
+  grouped by local date and 200 entries per page.
 - `src/BrowserMenuCommand.cs`, `src/BrowserMenuModel.cs` and
   `src/BrowserAppMenu.cs` own the compact application menu (Chrome/Edge
   three-dot style): the command enum, the menu tree with shortcuts and aliases
@@ -266,8 +264,8 @@ Browser history is Windows-owned in this first slice. `MainForm` records
 successful non-private external navigations and handles the generated page's
 remove action, `BrowserHistoryStore` persists through `BrowserStorageDatabase`
 into the Rust-owned `actro_browser.db` schema, and
-`BrowserHistoryDocumentPolicy` renders the generated `actro://history` page with
-local filtering through `BrowserLocalListDocumentPolicy`. Older
+`BrowserHistoryDocumentPolicy` renders `about:history` through
+`BrowserLocalListDocumentPolicy`. Older
 `browser-history.json` files are imported once. WebView2 event timing,
 private-window rules, generated document routing, and host-bridge action
 dispatch stay in the Windows shell.
@@ -276,10 +274,10 @@ Browser bookmarks are Windows-owned in this first slice too. `MainForm` handles
 the explicit bookmark/unbookmark command and the generated page's remove action,
 `BrowserBookmarkStore` persists through `BrowserStorageDatabase` into the
 Rust-owned `actro_browser.db` schema, and `BrowserBookmarksDocumentPolicy`
-renders the generated `actro://bookmarks` page. Older `browser-bookmarks.json`
-files are imported once. Menu routing, bookmark-page filtering/rendering through
-`BrowserLocalListDocumentPolicy`, host-bridge action dispatch, and active-tab
-checked state stay in the Windows shell.
+renders `about:bookmarks`. Older `browser-bookmarks.json` files are imported
+once. The History and Bookmarks commands select an existing system tab or open
+a new one. Entries open in a new tab. Legacy `actro://history` and
+`actro://bookmarks` addresses resolve to the corresponding `about:` pages.
 
 The navigation policy is also Windows-owned. It is extracted from `MainForm` so
 toolbar entry, local file opening, startup URLs, host-bridge navigation, and

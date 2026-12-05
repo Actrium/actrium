@@ -56,7 +56,7 @@ impl SystemAppType {
         }
     }
 
-    pub fn about_url(self) -> &'static str {
+    pub const fn about_url(self) -> &'static str {
         match self {
             Self::History => "about:history",
             Self::Bookmarks => "about:bookmarks",

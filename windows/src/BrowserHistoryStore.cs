@@ -4,6 +4,8 @@ using Microsoft.Data.Sqlite;
 
 namespace Actrium.Windows;
 
+internal sealed record BrowserHistoryVisit(string? Id, string Address, string Title, long VisitedAtUnixSeconds);
+
 internal sealed class BrowserHistoryStore
 {
     private const int CurrentVersion = 1;
@@ -67,6 +69,12 @@ internal sealed class BrowserHistoryStore
         database.SaveHistorySnapshot(normalized);
     }
 
+    public IReadOnlyList<BrowserHistoryVisit> LoadVisits()
+    {
+        ImportLegacySnapshotIfNeeded();
+        return database.LoadHistoryVisits(MaxPersistedItems);
+    }
+
     public void AddVisit(string? title, string? address, DateTimeOffset visitedAt)
     {
         if (!TryCreateItem(title, address, visitedAt, out var newItem))
@@ -103,6 +111,14 @@ internal sealed class BrowserHistoryStore
         }
 
         return database.DeleteHistoryByAddress(normalizedAddress);
+    }
+
+    public bool RemoveVisit(string? address, string visitId)
+    {
+        return TryNormalizeHistoryAddress(address, out var normalizedAddress)
+            && !string.IsNullOrWhiteSpace(visitId)
+            && visitId.Length <= 256
+            && database.DeleteHistoryVisit(normalizedAddress, visitId);
     }
 
     public BrowserHistorySnapshot CreateSnapshot(IReadOnlyList<BrowserHistoryItemSnapshot> items)
@@ -144,6 +160,9 @@ internal sealed class BrowserHistoryStore
             normalizedAddress = string.Empty;
             return false;
         }
+
+        if (uri.UserInfo.Length != 0)
+            normalizedAddress = new UriBuilder(uri) { UserName = "", Password = "" }.Uri.AbsoluteUri;
 
         return true;
     }

@@ -123,8 +123,8 @@ pub const BROWSER_STORAGE_SESSION_ACTIVE_TAB_CONSISTENCY_POLICY: &str =
 pub const BROWSER_STORAGE_RETENTION_PRUNING_POLICY: &str = "browserStorageRetentionPruning";
 
 pub const HOME_ADDRESS: &str = "actro://home";
-pub const HISTORY_ADDRESS: &str = "actro://history";
-pub const BOOKMARKS_ADDRESS: &str = "actro://bookmarks";
+pub const HISTORY_ADDRESS: &str = crate::domain::SystemAppType::History.about_url();
+pub const BOOKMARKS_ADDRESS: &str = crate::domain::SystemAppType::Bookmarks.about_url();
 
 pub const BROWSER_STORAGE_SCHEMA_VERSION: u32 = 6;
 pub const BROWSER_STORAGE_DATABASE_NAME: &str = "actro_browser.db";
@@ -28235,14 +28235,8 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 
 fn normalize_session_address(address: &str) -> Option<String> {
     let trimmed = address.trim();
-    if trimmed.eq_ignore_ascii_case(HOME_ADDRESS) {
-        return Some(HOME_ADDRESS.to_string());
-    }
-    if trimmed.eq_ignore_ascii_case(HISTORY_ADDRESS) {
-        return Some(HISTORY_ADDRESS.to_string());
-    }
-    if trimmed.eq_ignore_ascii_case(BOOKMARKS_ADDRESS) {
-        return Some(BOOKMARKS_ADDRESS.to_string());
+    if let Some(address) = canonicalize_internal_address(trimmed) {
+        return Some(address.to_string());
     }
     if let Some(address) = canonicalize_session_only_address(trimmed) {
         return Some(address);
@@ -28257,30 +28251,30 @@ fn normalize_external_address(address: &str) -> Option<String> {
     canonicalize_external_address(address)
 }
 
+fn canonicalize_internal_address(address: &str) -> Option<&'static str> {
+    if address.eq_ignore_ascii_case(HOME_ADDRESS) {
+        Some(HOME_ADDRESS)
+    } else if address.eq_ignore_ascii_case(HISTORY_ADDRESS)
+        || address.eq_ignore_ascii_case("actro://history")
+    {
+        Some(HISTORY_ADDRESS)
+    } else if address.eq_ignore_ascii_case(BOOKMARKS_ADDRESS)
+        || address.eq_ignore_ascii_case("actro://bookmarks")
+    {
+        Some(BOOKMARKS_ADDRESS)
+    } else {
+        None
+    }
+}
+
 pub fn browser_storage_canonicalize_address(input: &str) -> BrowserStorageCanonicalAddressResult {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return browser_storage_canonical_address_rejected(input, "empty", "emptyAddress");
     }
 
-    if trimmed.eq_ignore_ascii_case(HOME_ADDRESS) {
-        return browser_storage_canonical_address_accepted(input, "internal", HOME_ADDRESS, false);
-    }
-    if trimmed.eq_ignore_ascii_case(HISTORY_ADDRESS) {
-        return browser_storage_canonical_address_accepted(
-            input,
-            "internal",
-            HISTORY_ADDRESS,
-            false,
-        );
-    }
-    if trimmed.eq_ignore_ascii_case(BOOKMARKS_ADDRESS) {
-        return browser_storage_canonical_address_accepted(
-            input,
-            "internal",
-            BOOKMARKS_ADDRESS,
-            false,
-        );
+    if let Some(address) = canonicalize_internal_address(trimmed) {
+        return browser_storage_canonical_address_accepted(input, "internal", address, false);
     }
     if let Some(address) = canonicalize_session_only_address(trimmed) {
         return browser_storage_canonical_address_accepted(input, "session", &address, false);

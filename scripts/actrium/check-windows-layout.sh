@@ -1413,7 +1413,7 @@ else
 fi
 
 missing_local_list_document_symbols=()
-for local_list_document_symbol in BuildDocument BrowserLocalListDocumentOptions BrowserLocalListDocumentItem data-list-search data-filter removeHostMethod; do
+for local_list_document_symbol in BuildDocument BrowserLocalListDocumentOptions BrowserLocalListDocumentItem data-page-size data-page-number removeHostMethod; do
   if ! rg -q "$local_list_document_symbol" windows/src/BrowserLocalListDocumentPolicy.cs; then
     missing_local_list_document_symbols+=("$local_list_document_symbol")
   fi
@@ -1482,7 +1482,7 @@ else
 fi
 
 missing_history_document_symbols=()
-for history_document_symbol in BuildDocument Title BrowserHistoryItemSnapshot data-remove-history; do
+for history_document_symbol in BuildDocument Title BrowserHistoryVisit data-remove-history; do
   if ! rg -q "$history_document_symbol" windows/src/BrowserHistoryDocumentPolicy.cs; then
     missing_history_document_symbols+=("$history_document_symbol")
   fi

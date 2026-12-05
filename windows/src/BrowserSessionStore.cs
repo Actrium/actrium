@@ -43,8 +43,9 @@ internal sealed class BrowserSessionStore
         try
         {
             ImportLegacySnapshotIfNeeded();
-            var snapshot = NormalizeSnapshot(database.LoadSessionSnapshot(BrowserStorageDatabase.DefaultSessionId));
-            return snapshot is null ? null : RestoreActrLayout(snapshot);
+            var storedSnapshot = database.LoadSessionSnapshot(BrowserStorageDatabase.DefaultSessionId);
+            var snapshot = NormalizeSnapshot(storedSnapshot);
+            return snapshot is null ? null : RestoreActrLayout(snapshot, storedSnapshot);
         }
         catch (SqliteException)
         {
@@ -110,7 +111,7 @@ internal sealed class BrowserSessionStore
 
     private string ActrLayoutPath => Path.ChangeExtension(legacyFilePath, "actr.json");
 
-    private BrowserSessionSnapshot RestoreActrLayout(BrowserSessionSnapshot browser)
+    private BrowserSessionSnapshot RestoreActrLayout(BrowserSessionSnapshot browser, BrowserSessionSnapshot? stored)
     {
         try
         {
@@ -119,7 +120,7 @@ internal sealed class BrowserSessionStore
                 return browser;
             var layout = JsonSerializer.Deserialize<ActrSessionLayout>(stream, JsonOptions);
             if (layout is not { Version: 1, Tabs.Count: > 0 and <= MaxPersistedTabs }
-                || layout.BrowserKey != SnapshotKey(browser))
+                || (layout.BrowserKey != SnapshotKey(browser) && !MatchesLegacyLibraryLayout(layout, browser, stored)))
                 return browser;
             return MergeActrLayout(browser, layout);
         }
@@ -127,6 +128,28 @@ internal sealed class BrowserSessionStore
         {
             return browser;
         }
+    }
+
+    private static bool MatchesLegacyLibraryLayout(
+        ActrSessionLayout layout, BrowserSessionSnapshot browser, BrowserSessionSnapshot? stored)
+    {
+        if (stored is null || stored.Tabs.Count != browser.Tabs.Count)
+            return false;
+
+        var changed = false;
+        for (var index = 0; index < stored.Tabs.Count; index++)
+        {
+            var original = stored.Tabs[index];
+            var normalized = browser.Tabs[index];
+            if (original.Id != normalized.Id)
+                return false;
+            if (original.Address == normalized.Address)
+                continue;
+            if (!NavigationPolicy.TryGetLibraryAddress(original.Address, out var address) || address != normalized.Address)
+                return false;
+            changed = true;
+        }
+        return changed && layout.BrowserKey == SnapshotKey(stored);
     }
 
     private static BrowserSessionSnapshot MergeActrLayout(BrowserSessionSnapshot browser, ActrSessionLayout layout)
