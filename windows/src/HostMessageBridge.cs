@@ -120,7 +120,7 @@ internal sealed class HostMessageBridge
                 "actro.host.removeHistoryEntry",
                 typeof params === "string" ? { address: params } : params,
               ),
-              setHistoryPage: (index) => request("actro.host.setHistoryPage", { index }),
+              setHistoryPage: (index) => request("actrium.host.setHistoryPage", { index }),
             }),
           });
         })();
