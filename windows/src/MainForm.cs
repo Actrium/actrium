@@ -26,8 +26,7 @@ internal sealed partial class MainForm : Form
     private readonly bool shouldPersistWindowState;
     private readonly bool isPrivateWindow;
     private readonly BrowserAppMenu appMenu;
-    private readonly BrowserTabSidebar tabSidebar;
-    private readonly SplitContainer contentSplit;
+    private readonly Panel contentHost;
     private readonly BrowserToolbar toolbar;
     private readonly BrowserFindBar findBar;
     private readonly BrowserDownloadManager downloadManager;
@@ -51,11 +50,8 @@ internal sealed partial class MainForm : Form
     private FormBorderStyle windowedFormBorderStyle;
     private FormWindowState windowedWindowState;
     private bool windowedTopMost;
-    private bool windowedSidebarVisible;
     private bool windowedToolbarVisible;
     private bool windowedFindBarVisible;
-    private int sidebarWidth;
-    private bool isApplyingSidebarLayout;
     private bool isFullScreen;
     private bool isBrowserFullScreen;
     private bool isPageFullScreen;
@@ -142,7 +138,6 @@ internal sealed partial class MainForm : Form
         MinimumSize = new Size(960, 640);
 
         appMenu = new BrowserAppMenu();
-        tabSidebar = new BrowserTabSidebar();
         toolbar = new BrowserToolbar();
         findBar = new BrowserFindBar();
         downloadManager = new BrowserDownloadManager(this, ShowTransientStatus, SetLastCompletedDownload);
@@ -152,32 +147,22 @@ internal sealed partial class MainForm : Form
         {
             Dock = DockStyle.Fill,
         };
-        // Structure follows the macOS app: the chrome bars sit above one
-        // content area split into [vertical tab sidebar | web content host].
-        // Width and collapse geometry come from BrowserSidebarLayoutPolicy.
-        contentSplit = new SplitContainer
-        {
-            Dock = DockStyle.Fill,
-            FixedPanel = FixedPanel.Panel1,
-            TabStop = false,
-        };
-        contentSplit.Panel1.Controls.Add(tabSidebar);
-        contentSplit.Panel2.Controls.Add(webViewHost);
+        contentHost = new Panel { Dock = DockStyle.Fill };
+        contentHost.Controls.Add(webViewHost);
         // Tab overview surface (macOS Overview canvas): a card grid that
         // overlays the content host as a sibling of the docked webViewHost.
         // ShowTabOverview raises it above the WebView2 child HWND — both
         // are HWND-backed, so WinForms child z-order applies.
         overviewPanel = new BrowserTabOverviewPanel();
-        contentSplit.Panel2.Controls.Add(overviewPanel);
+        contentHost.Controls.Add(overviewPanel);
         // Bottom-left status bubble above the content host (Chrome
         // behavior); it replaced the fixed toolbar status column. A sibling
         // of the docked webViewHost, kept on top by z-order.
         statusOverlay = new BrowserStatusOverlay();
-        contentSplit.Panel2.Controls.Add(statusOverlay);
+        contentHost.Controls.Add(statusOverlay);
         statusOverlay.BringToFront();
-        sidebarWidth = BrowserSidebarLayoutPolicy.DefaultWidth(DeviceDpi);
 
-        Controls.Add(contentSplit);
+        Controls.Add(contentHost);
         Controls.Add(findBar);
         Controls.Add(toolbar);
         // Compact app menu: every menu click funnels into the single
@@ -186,12 +171,10 @@ internal sealed partial class MainForm : Form
         appMenu.SetSearchEngine(searchSettingsSnapshot.SearchEngineId);
         appMenu.SetRestorePreviousSession(startupSettingsSnapshot.RestorePreviousSession);
         appMenu.SetContentBlockingEnabled(contentBlockingEnabled);
-        WireSidebar();
+        WireTabStrip();
         WireOverview();
         WireToolbar();
         WireFindBar();
-        contentSplit.SplitterMoved += (_, _) => OnSidebarSplitterMoved();
-        Resize += (_, _) => ApplySidebarLayout();
 
         // Theme lifecycle: subscribe per form and unsubscribe on FormClosed so
         // closed windows are not kept alive by the singleton manager across
@@ -202,19 +185,7 @@ internal sealed partial class MainForm : Form
         // The app menu is a component, not a child control, so the form
         // does not dispose it implicitly.
         FormClosed += (_, _) => appMenu.Dispose();
-        DpiChanged += (_, args) =>
-        {
-            if (args.DeviceDpiOld > 0)
-            {
-                // Keep the user's chosen sidebar width proportional when the
-                // window moves across monitors with different DPIs.
-                sidebarWidth = (int)Math.Round(
-                    (double)sidebarWidth * args.DeviceDpiNew / args.DeviceDpiOld,
-                    MidpointRounding.AwayFromZero);
-            }
-
-            ApplyTheme(BrowserThemeManager.Instance.Current);
-        };
+        DpiChanged += (_, _) => ApplyTheme(BrowserThemeManager.Instance.Current);
         ApplyTheme(BrowserThemeManager.Instance.Current);
 
         Load += OnLoad;
@@ -229,9 +200,6 @@ internal sealed partial class MainForm : Form
         try
         {
             RestoreWindowState();
-            // The split container only receives its real size once the form
-            // is laid out, so the initial clamp runs here as well.
-            ApplySidebarLayout();
             await RestoreInitialTabsAsync();
         }
         catch (Exception error)
@@ -295,15 +263,11 @@ internal sealed partial class MainForm : Form
         // strip's renderer) follow the palette as well.
         ToolStripManager.Renderer = new BrowserToolStripRenderer(theme);
         appMenu.ApplyTheme(theme);
-        contentSplit.BackColor = theme.WindowBackground;
-        tabSidebar.ApplyTheme(theme);
+        contentHost.BackColor = theme.WindowBackground;
         toolbar.ApplyTheme(theme);
         findBar.ApplyTheme(theme);
         overviewPanel.ApplyTheme(theme);
         statusOverlay.ApplyTheme(theme);
-        // Re-clamp the sidebar band: on a DPI change the scaled minimum and
-        // the stored width both move.
-        ApplySidebarLayout();
         ApplyImmersiveTitleBar(theme.IsDark);
         foreach (var tab in tabs)
         {
@@ -359,135 +323,56 @@ internal sealed partial class MainForm : Form
         coreWebView.Settings.IsZoomControlEnabled = true;
     }
 
-    private void WireSidebar()
+    private void WireTabStrip()
     {
-        tabSidebar.NewTabRequested += (_, _) => RequestNewTab();
-        tabSidebar.TabSelected += (_, args) => ActivateTab(args.TabId);
-        tabSidebar.TabCloseRequested += async (_, args) => await CloseTabAsync(args.TabId);
+        toolbar.TabStrip.TabSelected += (_, args) => SelectTabFromStrip(args.TabId);
+        toolbar.TabStrip.TabCloseRequested += async (_, args) => await CloseTabAsync(args.TabId);
+        toolbar.TabStrip.OtherTabsCloseRequested += async (_, args) => await CloseOtherTabsAsync(args.TabId);
+        toolbar.TabStrip.TabMoveRequested += (_, args) => MoveTab(args.TabId, args.Index);
+    }
+
+    private void SelectTabFromStrip(Guid id)
+    {
+        ActivateTab(id);
+        if (overviewPanel.Visible)
+            HideTabOverview();
+        else
+            FocusActiveContent();
     }
 
     private void WireOverview()
     {
         // Click-to-focus dismisses the overview; closing a card keeps it
-        // open (the SyncSidebar cascade refreshes the remaining grid).
+        // open (the SyncTabStrip cascade refreshes the remaining grid).
         overviewPanel.TabSelected += (_, args) =>
         {
             ActivateTab(args.TabId);
             HideTabOverview();
         };
         overviewPanel.TabCloseRequested += async (_, args) => await CloseTabAsync(args.TabId);
-        overviewPanel.NewTabRequested += (_, _) =>
-        {
-            HideTabOverview();
-            RequestNewTab();
-        };
+        overviewPanel.NewTabRequested += (_, _) => RequestNewTab();
     }
 
-    /// <summary>
-    /// Applies the policy-clamped sidebar width to the split container.
-    /// Runs on construction, load, resize, theme/DPI cascade and after the
-    /// user drags the splitter; no-ops while collapsed or mid-layout.
-    /// </summary>
-    private void ApplySidebarLayout()
+    private void MoveTab(Guid id, int index)
     {
-        try
-        {
-            if (contentSplit.Panel1Collapsed)
-            {
-                return;
-            }
-
-            var hostWidth = contentSplit.ClientSize.Width;
-            if (hostWidth <= 0)
-            {
-                return;
-            }
-
-            var clampedWidth = BrowserSidebarLayoutPolicy.ClampWidth(sidebarWidth, hostWidth, DeviceDpi);
-            if (clampedWidth > hostWidth - contentSplit.Panel2MinSize - contentSplit.SplitterWidth)
-            {
-                // Transient mid-layout size too narrow for the clamp band;
-                // the next resize pass re-applies with real dimensions.
-                return;
-            }
-
-            if (contentSplit.SplitterDistance == clampedWidth)
-            {
-                return;
-            }
-
-            isApplyingSidebarLayout = true;
-            try
-            {
-                contentSplit.SplitterDistance = clampedWidth;
-            }
-            finally
-            {
-                isApplyingSidebarLayout = false;
-            }
-        }
-        finally
-        {
-            // Whatever the outcome, the toolbar's sidebar segment tracks
-            // the sidebar's current geometry.
-            SyncToolbarSidebarSegment();
-        }
-    }
-
-    /// <summary>
-    /// Keeps the toolbar's sidebar segment aligned with the live sidebar:
-    /// its width while expanded, the fixed collapsed stub otherwise.
-    /// </summary>
-    private void SyncToolbarSidebarSegment()
-    {
-        toolbar.SetSidebarLayout(
-            contentSplit.Panel1Collapsed ? 0 : contentSplit.SplitterDistance,
-            contentSplit.Panel1Collapsed);
-    }
-
-    private void OnSidebarSplitterMoved()
-    {
-        if (isApplyingSidebarLayout || contentSplit.Panel1Collapsed)
-        {
+        var source = tabs.FindIndex(tab => tab.Id == id);
+        if (source < 0 || source == index || index < 0 || index >= tabs.Count)
             return;
-        }
-
-        var dpi = DeviceDpi;
-        if (BrowserSidebarLayoutPolicy.ShouldCollapse(contentSplit.SplitterDistance, dpi))
-        {
-            // Dragging the splitter (nearly) shut reads as a collapse
-            // gesture; the toggle command or shortcut reopens the sidebar.
-            contentSplit.Panel1Collapsed = true;
-            SyncToolbarSidebarSegment();
-            return;
-        }
-
-        sidebarWidth = BrowserSidebarLayoutPolicy.ClampWidth(
-            contentSplit.SplitterDistance,
-            contentSplit.ClientSize.Width,
-            dpi);
-        ApplySidebarLayout();
+        var tab = tabs[source];
+        tabs.RemoveAt(source);
+        tabs.Insert(index, tab);
+        SyncTabStrip();
+        if (tab == activeTab)
+            toolbar.TabStrip.RevealActiveTab();
     }
 
-    private void ToggleSidebar()
+    private async Task CloseOtherTabsAsync(Guid id)
     {
-        if (isFullScreen)
-        {
-            // Full screen hides all chrome; only flip the preference that
-            // ExitFullScreenMode restores.
-            windowedSidebarVisible = !windowedSidebarVisible;
+        if (!tabs.Any(tab => tab.Id == id))
             return;
-        }
-
-        contentSplit.Panel1Collapsed = !contentSplit.Panel1Collapsed;
-        if (!contentSplit.Panel1Collapsed)
-        {
-            ApplySidebarLayout();
-        }
-        else
-        {
-            SyncToolbarSidebarSegment();
-        }
+        SelectTabFromStrip(id);
+        foreach (var otherId in tabs.Where(tab => tab.Id != id).Select(tab => tab.Id).ToArray())
+            await CloseTabAsync(otherId);
     }
 
     private void WireToolbar()
@@ -499,7 +384,7 @@ internal sealed partial class MainForm : Form
         // command plus Alt+Home.
         toolbar.NewTabRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.NewTab);
         toolbar.OverviewToggleRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.ToggleTabOverview);
-        toolbar.SidebarToggleRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.ToggleSidebar);
+        toolbar.CloseActiveTabRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.CloseTab);
         toolbar.BackRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.Back);
         toolbar.ForwardRequested += (_, _) => ExecuteCommand(BrowserMenuCommand.Forward);
         toolbar.ReloadRequested += (_, _) => ReloadOrStopActiveTab();
@@ -602,9 +487,6 @@ internal sealed partial class MainForm : Form
                 break;
             case BrowserMenuCommand.FullScreen:
                 ToggleBrowserFullScreen();
-                break;
-            case BrowserMenuCommand.ToggleSidebar:
-                ToggleSidebar();
                 break;
             case BrowserMenuCommand.ToggleTabOverview:
                 ToggleTabOverview();
@@ -805,9 +687,6 @@ internal sealed partial class MainForm : Form
             case Keys.F11:
                 ExecuteCommand(BrowserMenuCommand.FullScreen);
                 return true;
-            case Keys.Control | Keys.Shift | Keys.Oemcomma:
-                ExecuteCommand(BrowserMenuCommand.ToggleSidebar);
-                return true;
             case Keys.Control | Keys.Shift | Keys.A:
                 ExecuteCommand(BrowserMenuCommand.ToggleTabOverview);
                 return true;
@@ -867,7 +746,7 @@ internal sealed partial class MainForm : Form
                     // document (Chrome behavior); an error page here would
                     // clobber the newer navigation already in flight.
                     SyncActiveTabUi();
-                    SyncSidebar();
+                    SyncTabStrip();
                     return;
                 }
 
@@ -881,7 +760,7 @@ internal sealed partial class MainForm : Form
             }
 
             SyncActiveTabUi();
-            SyncSidebar();
+            SyncTabStrip();
             RecordHistoryVisit(tab);
         };
 
@@ -930,7 +809,7 @@ internal sealed partial class MainForm : Form
                 ? BrowserStrings.Get("tab.defaultTitle")
                 : coreWebView.DocumentTitle;
             SyncActiveTabUi();
-            SyncSidebar();
+            SyncTabStrip();
         };
 
         coreWebView.ProcessFailed += (_, args) =>
@@ -938,10 +817,10 @@ internal sealed partial class MainForm : Form
     }
 
     /// <summary>
-    /// Refreshes the sidebar favicon for a tab from WebView2. The tab owns
+    /// Refreshes the favicon for a tab from WebView2. The tab owns
     /// the decoded bitmap (disposed on replacement and with the tab); on a
     /// failed fetch or undecodable data the previous icon is kept, and the
-    /// sidebar's letter avatar covers tabs that never produce one.
+    /// strip uses a site glyph for tabs that never produce one.
     /// </summary>
     private async Task UpdateTabFaviconAsync(BrowserTab tab)
     {
@@ -988,7 +867,7 @@ internal sealed partial class MainForm : Form
 
         if (tabs.Contains(tab))
         {
-            SyncSidebar();
+            SyncTabStrip();
         }
     }
 
@@ -1077,7 +956,7 @@ internal sealed partial class MainForm : Form
             }
 
             SyncActiveTabUi();
-            SyncSidebar();
+            SyncTabStrip();
             return;
         }
 
@@ -1096,7 +975,7 @@ internal sealed partial class MainForm : Form
             {
                 tab.WebView.CoreWebView2.Reload();
                 SyncActiveTabUi();
-                SyncSidebar();
+                SyncTabStrip();
             }
         }
         catch (ObjectDisposedException)
@@ -1155,7 +1034,7 @@ internal sealed partial class MainForm : Form
             }
 
             SyncActiveTabUi();
-            SyncSidebar();
+            SyncTabStrip();
             return;
         }
 
@@ -1177,7 +1056,7 @@ internal sealed partial class MainForm : Form
         }
 
         SyncActiveTabUi();
-        SyncSidebar();
+        SyncTabStrip();
     }
 
     /// <summary>
@@ -1231,7 +1110,7 @@ internal sealed partial class MainForm : Form
         NavigateInitialDocument(tab, initialAddress);
         if (focusAddress && activeTab == tab)
             toolbar.FocusAddress();
-        SyncSidebar();
+        SyncTabStrip();
         return tab;
     }
 
@@ -1321,11 +1200,12 @@ internal sealed partial class MainForm : Form
 
         ActivateTab(restoredTabs[Math.Clamp(snapshot.ActiveTabIndex, 0, restoredTabs.Count - 1)].Id);
         SyncActiveTabUi();
-        SyncSidebar();
+        SyncTabStrip();
     }
 
     private void RequestNewTab()
     {
+        HideTabOverview();
         _ = CreateAndActivateTabAsync(null, focusAddress: true);
     }
 
@@ -1377,7 +1257,7 @@ internal sealed partial class MainForm : Form
         var tab = await CreateAndActivateTabAsync(snapshot.Address);
         tab.Title = snapshot.Title;
         SyncActiveTabUi();
-        SyncSidebar();
+        SyncTabStrip();
     }
 
     private void DuplicateActiveTab()
@@ -1398,7 +1278,7 @@ internal sealed partial class MainForm : Form
         tab.Title = snapshot.Title;
         ShowTransientStatus(BrowserStrings.Get("status.tabDuplicated"));
         SyncActiveTabUi();
-        SyncSidebar();
+        SyncTabStrip();
     }
 
     private bool TryHandleTabShortcut(Keys keyData)
@@ -1525,8 +1405,8 @@ internal sealed partial class MainForm : Form
         }
 
         // Drop the closing tab (and its favicon image, disposed just below)
-        // from the sidebar before the resources go away.
-        SyncSidebar();
+        // from the strip before the resources go away.
+        SyncTabStrip();
         tab.Dispose();
 
         if (tabs.Count == 0)
@@ -1543,7 +1423,7 @@ internal sealed partial class MainForm : Form
         else
         {
             SyncActiveTabUi();
-            SyncSidebar();
+            SyncTabStrip();
         }
     }
 
@@ -1559,7 +1439,7 @@ internal sealed partial class MainForm : Form
         {
             SyncActiveTabUi();
             SyncFullScreenState(tab);
-            SyncSidebar();
+            SyncTabStrip();
             return;
         }
 
@@ -1598,7 +1478,7 @@ internal sealed partial class MainForm : Form
         }
         SyncActiveTabUi(replaceAddressInput: true);
         SyncFullScreenState(tab);
-        SyncSidebar();
+        SyncTabStrip();
         if (tab.DeferredActrError is { } status)
         {
             tab.DeferredActrError = null;
@@ -1672,7 +1552,7 @@ internal sealed partial class MainForm : Form
         var recent = isPrivateWindow ? [] : historyStore.Load().Items;
         NavigateGeneratedDocument(tab, BrowserHomeDocumentPolicy.BuildDocument(bookmarkSnapshot.Items, recent));
         SyncActiveTabUi();
-        SyncSidebar();
+        SyncTabStrip();
     }
 
     private async Task OpenLibraryTabAsync(string address)
@@ -1714,7 +1594,7 @@ internal sealed partial class MainForm : Form
             return;
         }
         SyncActiveTabUi();
-        SyncSidebar();
+        SyncTabStrip();
     }
 
     private void NavigateBookmarksDocument(BrowserTab tab)
@@ -1727,7 +1607,7 @@ internal sealed partial class MainForm : Form
         tab.Snapshot = null;
         NavigateGeneratedDocument(tab, BrowserBookmarksDocumentPolicy.BuildDocument(bookmarkSnapshot.Items));
         SyncActiveTabUi();
-        SyncSidebar();
+        SyncTabStrip();
     }
 
     private void NavigateBack()
@@ -1807,7 +1687,7 @@ internal sealed partial class MainForm : Form
             activeTab.IsShowingErrorPage = false;
             activeTab.WebView.CoreWebView2.Navigate(retryAddress);
             SyncActiveTabUi();
-            SyncSidebar();
+            SyncTabStrip();
             return;
         }
 
@@ -1820,7 +1700,7 @@ internal sealed partial class MainForm : Form
         {
             realmTab.CancelRealmNavigation();
             SyncActiveTabUi(replaceAddressInput: true);
-            SyncSidebar();
+            SyncTabStrip();
             return;
         }
         if (activeTab?.WebView.CoreWebView2 is null || !activeTab.IsLoading)
@@ -1831,7 +1711,7 @@ internal sealed partial class MainForm : Form
         activeTab.WebView.CoreWebView2.Stop();
         activeTab.IsLoading = false;
         SyncActiveTabUi();
-        SyncSidebar();
+        SyncTabStrip();
     }
 
     private void OpenDeveloperTools()
@@ -2604,12 +2484,10 @@ internal sealed partial class MainForm : Form
         windowedFormBorderStyle = FormBorderStyle;
         windowedWindowState = WindowState;
         windowedTopMost = TopMost;
-        windowedSidebarVisible = !contentSplit.Panel1Collapsed;
         windowedToolbarVisible = toolbar.Visible;
         windowedFindBarVisible = findBar.Visible;
 
         SuspendLayout();
-        contentSplit.Panel1Collapsed = true;
         toolbar.Visible = false;
         findBar.Visible = false;
         FormBorderStyle = FormBorderStyle.None;
@@ -2631,12 +2509,10 @@ internal sealed partial class MainForm : Form
         FormBorderStyle = windowedFormBorderStyle;
         WindowState = windowedWindowState;
         TopMost = windowedTopMost;
-        contentSplit.Panel1Collapsed = !windowedSidebarVisible;
         toolbar.Visible = windowedToolbarVisible;
         findBar.Visible = windowedFindBarVisible;
         isFullScreen = false;
         ResumeLayout(performLayout: true);
-        ApplySidebarLayout();
 
         if (findBar.Visible)
         {
@@ -2744,7 +2620,7 @@ internal sealed partial class MainForm : Form
                 SyncActiveTabUi(replaceAddressInput: true);
                 ShowTransientStatus(BrowserStrings.Get("status.actr.discoveringRealm"));
             }
-            SyncSidebar();
+            SyncTabStrip();
             var root = WindowsAppPaths.GetLocalAppDataRoot();
             var discovery = new ActrRealmDiscovery(root);
             var address = await Task.Run(() => discovery.ParseAddress(input), navigation.Token);
@@ -2792,7 +2668,7 @@ internal sealed partial class MainForm : Form
                 if (!IsDisposed && !Disposing)
                 {
                     SyncActiveTabUi();
-                    SyncSidebar();
+                    SyncTabStrip();
                 }
             }
         }
@@ -2912,7 +2788,7 @@ internal sealed partial class MainForm : Form
 
         tab.WebView.CoreWebView2.Navigate(normalizedAddress);
         SyncActiveTabUi();
-        SyncSidebar();
+        SyncTabStrip();
         errorMessage = null;
         return true;
     }
@@ -2936,7 +2812,7 @@ internal sealed partial class MainForm : Form
         tab.Title = BrowserNavigationErrorPolicy.DefaultTitle;
         NavigateGeneratedDocument(tab, BrowserNavigationErrorPolicy.BuildErrorDocument(tab.Address, errorStatus));
         SyncActiveTabUi();
-        SyncSidebar();
+        SyncTabStrip();
     }
 
     private void UpdateWindowTitle(string documentTitle)
@@ -3071,14 +2947,14 @@ internal sealed partial class MainForm : Form
         }
     }
 
-    private void SyncSidebar()
+    private void SyncTabStrip()
     {
-        tabSidebar.UpdateTabs(
+        toolbar.TabStrip.UpdateTabs(
             tabs.Select(tab => new BrowserTabHeader(tab.Id, tab.DisplayTitle, tab.IsNavigating, tab.Favicon)).ToList(),
             activeTab?.Id);
         if (overviewPanel.Visible)
         {
-            // The overview mirrors the same tab set: every sidebar refresh
+            // The overview mirrors the same tab set: every tab strip refresh
             // (title change, close, activation) keeps the open grid current.
             SyncOverview();
         }
@@ -3177,7 +3053,7 @@ internal sealed partial class MainForm : Form
         {
             tab.Title = request.Title.Trim();
             SyncActiveTabUi();
-            SyncSidebar();
+            SyncTabStrip();
         }
 
         if (request.Activate == false

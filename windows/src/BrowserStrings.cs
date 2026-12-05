@@ -24,16 +24,15 @@ internal static class BrowserStrings
 
             // Tabs
             ["tab.defaultTitle"] = "New Tab",
+            ["tab.list"] = "Tabs",
 
-            // Vertical tab sidebar
-            ["sidebar.newTab"] = "New tab",
-            ["sidebar.loadingTitleFormat"] = "{0} ...",
+            ["tab.loadingTitleFormat"] = "{0} ...",
 
             // Toolbar (glyph buttons carry tooltips, not captions; the
             // reload/stop pair flips with the loading state and the
             // bookmark star with the bookmarked state)
             ["toolbar.tooltip.newTab"] = "New tab (Ctrl+T)",
-            ["toolbar.tooltip.toggleSidebar"] = "Show or hide sidebar (Ctrl+Shift+,)",
+            ["toolbar.tooltip.closeTab"] = "Close tab (Ctrl+W)",
             ["toolbar.tooltip.back"] = "Go back (Alt+Left)",
             ["toolbar.tooltip.forward"] = "Go forward (Alt+Right)",
             ["toolbar.tooltip.reload"] = "Reload (Ctrl+R)",
@@ -42,6 +41,8 @@ internal static class BrowserStrings
             ["toolbar.tooltip.removeBookmark"] = "Remove bookmark (Ctrl+D)",
             ["toolbar.tooltip.tabOverview"] = "Tab overview (Ctrl+Shift+A)",
             ["toolbar.tooltip.menu"] = "Menu (Alt+E)",
+            ["toolbar.address"] = "Address",
+            ["toolbar.addressPlaceholder"] = "Search or enter website name",
 
             // Tab overview surface
             ["overview.newTab"] = "New tab",
@@ -51,6 +52,7 @@ internal static class BrowserStrings
             ["menu.newWindow"] = "New &Window",
             ["menu.newPrivateWindow"] = "New &Private Window",
             ["menu.closeTab"] = "&Close Tab",
+            ["menu.closeOtherTabs"] = "Close &Other Tabs",
             ["menu.reopenClosedTab"] = "&Reopen Closed Tab",
             ["menu.duplicateTab"] = "&Duplicate Tab",
             ["menu.back"] = "&Back",
@@ -62,7 +64,6 @@ internal static class BrowserStrings
             ["menu.zoomOut"] = "Zoom &Out",
             ["menu.zoomReset"] = "Reset &Zoom",
             ["menu.fullScreen"] = "F&ull Screen",
-            ["menu.toggleSidebar"] = "Show or Hide Side&bar",
             ["menu.toggleTabOverview"] = "Tab O&verview",
             ["menu.find"] = "&Find",
             ["menu.findNext"] = "Find Ne&xt",

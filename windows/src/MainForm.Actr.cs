@@ -87,7 +87,7 @@ internal sealed partial class MainForm
                 session.SetActive(false);
             }
             SyncActiveTabUi();
-            SyncSidebar();
+            SyncTabStrip();
             if (session.RendererStopped is { } stopped)
                 _ = WatchActrRendererAsync(tab, session, stopped);
 
@@ -100,7 +100,7 @@ internal sealed partial class MainForm
                     return;
                 tab.Title = session.Title;
                 SyncActiveTabUi();
-                SyncSidebar();
+                SyncTabStrip();
             }
         }
         finally

@@ -57,7 +57,6 @@
     <Compile Include="..\src\BrowserSearchEnginePolicy.cs" Link="BrowserSearchEnginePolicy.cs" />
     <Compile Include="..\src\BrowserSearchSettingsStore.cs" Link="BrowserSearchSettingsStore.cs" />
     <Compile Include="..\src\BrowserSessionStore.cs" Link="BrowserSessionStore.cs" />
-    <Compile Include="..\src\BrowserSidebarLayoutPolicy.cs" Link="BrowserSidebarLayoutPolicy.cs" />
     <Compile Include="..\src\BrowserStartupSettingsStore.cs" Link="BrowserStartupSettingsStore.cs" />
     <Compile Include="..\src\BrowserStorageDatabase.cs" Link="BrowserStorageDatabase.cs" />
     <Compile Include="..\src\BrowserStorageSyncClient.cs" Link="BrowserStorageSyncClient.cs" />
