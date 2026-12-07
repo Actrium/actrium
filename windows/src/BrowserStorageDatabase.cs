@@ -175,6 +175,59 @@ internal sealed class BrowserStorageDatabase
         return visits;
     }
 
+    public void RemoveInternalHistoryRecords()
+    {
+        const string migration = "windows_browser_internal_history_removed_v1";
+        using var connection = OpenInitializedConnection();
+        using var migrated = CreateCommand(connection, null,
+            "SELECT 1 FROM browser_schema_meta WHERE key = ?", migration);
+        if (migrated.ExecuteScalar() is not null)
+            return;
+
+        using var transaction = connection.BeginTransaction();
+        var invalidAddresses = new List<string>();
+        using (var addresses = CreateCommand(connection, transaction,
+            """
+            SELECT address FROM browser_history_pages
+            UNION
+            SELECT address FROM browser_history_visits
+            """))
+        using (var reader = addresses.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                var address = reader.GetString(0);
+                if (NavigationPolicy.IsInternalHistoryAddress(address))
+                    invalidAddresses.Add(address);
+            }
+        }
+        foreach (var address in invalidAddresses)
+        {
+            using var delete = CreateCommand(connection, transaction,
+                "DELETE FROM browser_history_visits WHERE address = ?; DELETE FROM browser_history_pages WHERE address = ?",
+                address, address);
+            delete.ExecuteNonQuery();
+        }
+        using var complete = CreateCommand(connection, transaction,
+            "INSERT OR REPLACE INTO browser_schema_meta (key, value) VALUES (?, '1')", migration);
+        complete.ExecuteNonQuery();
+        transaction.Commit();
+    }
+
+    public void RecordHistoryVisit(BrowserHistoryItemSnapshot item, int maxItems)
+    {
+        using var connection = OpenInitializedConnection();
+        using var transaction = connection.BeginTransaction();
+        using var count = CreateCommand(connection, transaction,
+            "SELECT visit_count FROM browser_history_pages WHERE address = ? AND deleted_at IS NULL", item.Address);
+        var previousCount = count.ExecuteScalar() is long value ? value : 0L;
+        var visitCount = (int)Math.Clamp(previousCount, 0, int.MaxValue - 1L) + 1;
+        UpsertHistoryItem(connection, transaction, item with { VisitCount = visitCount });
+        InsertHistoryVisit(connection, transaction, item, "typed");
+        PruneHistoryItems(connection, transaction, maxItems);
+        transaction.Commit();
+    }
+
     public void UpsertHistoryItem(BrowserHistoryItemSnapshot item)
     {
         using var connection = OpenInitializedConnection();
@@ -184,9 +237,15 @@ internal sealed class BrowserStorageDatabase
     public void InsertHistoryVisit(BrowserHistoryItemSnapshot item, string transition = "typed")
     {
         using var connection = OpenInitializedConnection();
+        InsertHistoryVisit(connection, null, item, transition);
+    }
+
+    private static void InsertHistoryVisit(SqliteConnection connection, SqliteTransaction? transaction,
+        BrowserHistoryItemSnapshot item, string transition)
+    {
         using var command = CreateCommand(
             connection,
-            null,
+            transaction,
             Contract.Sql.InsertHistoryVisit,
             Guid.NewGuid().ToString("N"),
             item.Address,
@@ -261,12 +320,11 @@ internal sealed class BrowserStorageDatabase
         WHERE deleted_at IS NULL
         """;
 
-    public void PruneHistoryItems(int maxItems)
+    private static void PruneHistoryItems(SqliteConnection connection, SqliteTransaction transaction, int maxItems)
     {
-        using var connection = OpenInitializedConnection();
         using var command = CreateCommand(
             connection,
-            null,
+            transaction,
             """
             DELETE FROM browser_history_pages
             WHERE address IN (

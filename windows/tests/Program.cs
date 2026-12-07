@@ -292,6 +292,10 @@ var tests = new (string Name, Func<Task> Run)[]
     {
         AssertFalse(BrowserAddressInputPolicy.TryResolveAddressInput("javascript:alert(1)", out _, out _));
         AssertFalse(BrowserAddressInputPolicy.TryResolveAddressInput("data:text/html,hello", out _, out _));
+        AssertFalse(BrowserAddressInputPolicy.TryResolveAddressInput("actro://about:history", out _, out _));
+        AssertFalse(BrowserAddressInputPolicy.TryResolveAddressInput("https://actro//about:history", out _, out _));
+        AssertTrue(BrowserAddressInputPolicy.TryResolveAddressInput("dev.example:8080", out var hostPort, out _));
+        AssertEqual("https://dev.example:8080/", hostPort);
         AssertFalse(BrowserAddressInputPolicy.TryResolveAddressInput(" ", out _, out _));
         return Task.CompletedTask;
     }),
@@ -1256,6 +1260,59 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertFalse(File.Exists(filePath));
         AssertTrue(File.Exists(BrowserStorageDatabase.GetDatabasePathForLegacyFile(filePath)));
         DeleteBrowserStoreFiles(filePath);
+        return Task.CompletedTask;
+    }),
+    ("keeps repeat ACTR visits local and removes old internal-page history", () =>
+    {
+        var filePath = CreateTempPath();
+        try
+        {
+            const string actr = "actr://realm.example/k7m2q9xh";
+            const string fake = "https://actro//about:history";
+            const string web = "https://actro.example//about:history";
+            var database = BrowserStorageDatabase.CreateForLegacyFile(filePath);
+            var badItem = new BrowserHistoryItemSnapshot("History", fake, 300, 2);
+            database.UpsertHistoryItem(badItem);
+            database.InsertHistoryVisit(badItem);
+            database.InsertHistoryVisit(badItem);
+
+            var store = new BrowserHistoryStore(database, filePath);
+            store.AddVisit("ACTR first", actr + "?args=test-proof", DateTimeOffset.FromUnixTimeSeconds(100));
+            store.AddVisit("ACTR second", actr, DateTimeOffset.FromUnixTimeSeconds(200));
+            store.AddVisit("Website", web, DateTimeOffset.FromUnixTimeSeconds(250));
+            foreach (var address in new[] { "about:history", "about:bookmarks", "about:settings", "actro://about:history", fake })
+                store.AddVisit("Internal", address, DateTimeOffset.FromUnixTimeSeconds(400));
+
+            var visits = store.LoadVisits();
+            AssertEqual(3, visits.Count);
+            AssertEqual(web, visits[0].Address);
+            AssertEqual(actr, visits[1].Address);
+            AssertEqual(actr, visits[2].Address);
+            AssertEqual(2, store.Load().Items.Single(item => item.Address == actr).VisitCount);
+            AssertFalse(database.LoadHistoryVisits(20).Any(visit => visit.Address == fake));
+            var document = BrowserHistoryDocumentPolicy.BuildDocument(visits);
+            AssertTrue(document.Contains($"href=\"{actr}\"", StringComparison.Ordinal));
+            AssertFalse(document.Contains("test-proof", StringComparison.Ordinal));
+            const string localApp = "file:///C:/fixture/Front.actr";
+            AssertTrue(store.AddVisit("Local ACTR", localApp, DateTimeOffset.FromUnixTimeSeconds(50)));
+            var sync = database.ExportDirtySyncBatch("test-scope", "device-a", 500, limitPerCollection: 1);
+            AssertTrue(sync.Contains(web, StringComparison.Ordinal));
+            AssertFalse(sync.Contains(actr, StringComparison.Ordinal));
+            AssertFalse(sync.Contains(fake, StringComparison.Ordinal));
+            AssertFalse(sync.Contains(localApp, StringComparison.Ordinal));
+
+            AssertTrue(store.RemoveVisit(actr, visits[1].Id!));
+            AssertEqual("ACTR first", store.Load().Items.Single(item => item.Address == actr).Title);
+            AssertTrue(store.RemoveAddress(actr));
+            AssertTrue(store.RemoveAddress(localApp));
+            AssertEqual(web, store.LoadVisits().Single().Address);
+            store.Clear();
+            AssertEqual(0, store.LoadVisits().Count);
+        }
+        finally
+        {
+            DeleteBrowserStoreFiles(filePath);
+        }
         return Task.CompletedTask;
     }),
     ("ignores corrupt browser history files", () =>

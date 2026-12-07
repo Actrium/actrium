@@ -33,7 +33,7 @@ internal sealed partial class MainForm
     }
 
     private async Task PresentActrAsync(BrowserTab tab, string address, VerifiedActrLaunch package,
-        Func<bool> isCurrent, CancellationToken cancellation,
+        Func<bool> isCurrent, CancellationToken cancellation, bool recordVisit,
         Func<JsonElement, CancellationToken, Task<object?>>? receive = null, Func<ValueTask>? close = null,
         Action<Func<string, object, Task>>? bindPublisher = null, string? publisherIdentity = null,
         Action? commitVerifiedFront = null)
@@ -93,6 +93,8 @@ internal sealed partial class MainForm
             {
                 session.SetActive(false);
             }
+            if (recordVisit)
+                RecordHistoryVisit(tab);
             SyncActiveTabUi();
             SyncTabStrip();
             if (session.RendererStopped is { } stopped)
@@ -147,9 +149,10 @@ internal sealed partial class MainForm
             if (activeTab == tab)
                 ShowTransientStatus(BrowserStrings.Get("status.actr.restartingRenderer"));
             if (TryGetActrFile(address, out _))
-                await VerifyLocalActrPackageAsync(session.Package.ArchivePath, tab, address, session.Package.Digest);
+                await VerifyLocalActrPackageAsync(session.Package.ArchivePath, tab, address,
+                    session.Package.Digest, recordVisit: false);
             else
-                await DiscoverRealmAsync(tab, address);
+                await DiscoverRealmAsync(tab, address, recordVisit: false);
         }
     }
 }

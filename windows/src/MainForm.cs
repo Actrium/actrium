@@ -761,7 +761,8 @@ internal sealed partial class MainForm : Form
 
             SyncActiveTabUi();
             SyncTabStrip();
-            RecordHistoryVisit(tab);
+            if (!tab.IsShowingErrorPage)
+                RecordHistoryVisit(tab);
         };
 
         coreWebView.HistoryChanged += (_, _) =>
@@ -1098,7 +1099,7 @@ internal sealed partial class MainForm : Form
     }
 
     private async Task<BrowserTab> CreateAndActivateTabAsync(string? initialAddress, Guid? tabId = null,
-        bool focusAddress = false)
+        bool focusAddress = false, bool recordActrVisit = true)
     {
         var tab = new BrowserTab(tabId);
         if (initialAddress is not null && NavigationPolicy.TryGetLibraryAddress(initialAddress, out var libraryAddress))
@@ -1116,7 +1117,7 @@ internal sealed partial class MainForm : Form
         tab.HostMessageBridge = new HostMessageBridge(tab.Id, tab.WebView.CoreWebView2, CreateHostBridgeActions());
         await tab.HostMessageBridge.AttachAsync();
 
-        NavigateInitialDocument(tab, initialAddress);
+        NavigateInitialDocument(tab, initialAddress, recordActrVisit);
         if (focusAddress && activeTab == tab)
             toolbar.FocusAddress();
         SyncTabStrip();
@@ -1196,7 +1197,8 @@ internal sealed partial class MainForm : Form
         {
             var tab = await CreateAndActivateTabAsync(
                 tabSnapshot.Address,
-                Guid.TryParse(tabSnapshot.Id, out var snapshotTabId) ? snapshotTabId : null);
+                Guid.TryParse(tabSnapshot.Id, out var snapshotTabId) ? snapshotTabId : null,
+                recordActrVisit: false);
             tab.Title = tabSnapshot.Title;
             restoredTabs.Add(tab);
         }
@@ -1489,7 +1491,7 @@ internal sealed partial class MainForm : Form
         SyncTabStrip();
     }
 
-    private void NavigateInitialDocument(BrowserTab tab, string? initialAddress)
+    private void NavigateInitialDocument(BrowserTab tab, string? initialAddress, bool recordActrVisit)
     {
         if (initialAddress is not null && NavigationPolicy.IsHomeAddress(initialAddress))
         {
@@ -1498,12 +1500,12 @@ internal sealed partial class MainForm : Form
         }
         if (initialAddress is not null && ActrAddressInput.IsActrInput(initialAddress))
         {
-            _ = DiscoverRealmAsync(tab, initialAddress);
+            _ = DiscoverRealmAsync(tab, initialAddress, recordActrVisit);
             return;
         }
         if (TryGetActrFile(initialAddress, out var package))
         {
-            _ = VerifyLocalActrPackageAsync(package, tab);
+            _ = VerifyLocalActrPackageAsync(package, tab, recordVisit: recordActrVisit);
             return;
         }
         if (initialAddress is not null && NavigationPolicy.TryGetLibraryAddress(initialAddress, out var libraryAddress))
@@ -1649,13 +1651,14 @@ internal sealed partial class MainForm : Form
         if (activeTab is { } target
             && ActrAddressInput.IsActrInput(target.PendingRealmAddress ?? target.Address))
         {
-            NavigateAddress(target.PendingRealmAddress ?? target.Address);
+            NavigateAddress(target.PendingRealmAddress ?? target.Address, recordActrVisit: target.ActrContent is null);
             return;
         }
         if (activeTab?.ActrContent is { } actr)
         {
             if (TryGetActrFile(actr.Address, out _))
-                _ = VerifyLocalActrPackageAsync(actr.Package.ArchivePath, activeTab, actr.Address, actr.Package.Digest);
+                _ = VerifyLocalActrPackageAsync(actr.Package.ArchivePath, activeTab, actr.Address,
+                    actr.Package.Digest, recordVisit: false);
             return;
         }
         if (activeTab?.WebView.CoreWebView2 is null)
@@ -2193,7 +2196,7 @@ internal sealed partial class MainForm : Form
     }
 
     private async Task VerifyLocalActrPackageAsync(string path, BrowserTab? destination = null,
-        string? displayAddress = null, string? expectedDigest = null)
+        string? displayAddress = null, string? expectedDigest = null, bool recordVisit = true)
     {
         if ((destination ?? activeTab) is not { } tab)
             return;
@@ -2225,7 +2228,7 @@ internal sealed partial class MainForm : Form
                 launch.Dispose();
                 return;
             }
-            await PresentActrAsync(tab, address, launch, IsCurrent, cancellation.Token);
+            await PresentActrAsync(tab, address, launch, IsCurrent, cancellation.Token, recordVisit);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -2568,7 +2571,7 @@ internal sealed partial class MainForm : Form
         _ = FindInActiveTabAsync(query, forward);
     }
 
-    private void NavigateAddress(string address)
+    private void NavigateAddress(string address, bool recordActrVisit = true)
     {
         if (activeTab is not { } tab)
         {
@@ -2579,7 +2582,7 @@ internal sealed partial class MainForm : Form
         tab.RetriedActrRenderer = false;
         if (ActrAddressInput.IsActrInput(address))
         {
-            _ = DiscoverRealmAsync(tab, address);
+            _ = DiscoverRealmAsync(tab, address, recordActrVisit);
             FocusActiveContent();
             return;
         }
@@ -2608,7 +2611,7 @@ internal sealed partial class MainForm : Form
     }
 
 #if ACTRIUM_CORE_BINDINGS
-    private async Task DiscoverRealmAsync(BrowserTab tab, string input)
+    private async Task DiscoverRealmAsync(BrowserTab tab, string input, bool recordVisit = true)
     {
         tab.CancelRealmNavigation();
         using var navigation = new CancellationTokenSource();
@@ -2653,7 +2656,7 @@ internal sealed partial class MainForm : Form
             if (!discovery.IsCurrent(realm))
                 throw new ActrOpenException(ActrOpenFailure.RealmUnverified, "The Realm Profile changed while opening the application.");
 #if ACTRIUM_RUNTIME_BINDINGS
-            await VerifyRealmFrontForTabAsync(tab, root, realm, IsCurrent, navigation.Token);
+            await VerifyRealmFrontForTabAsync(tab, root, realm, IsCurrent, navigation.Token, recordVisit);
 #else
             ShowActrOpenFailure(tab, address.Address, ActrOpenFailure.HostFeatureMissing);
 #endif
@@ -2698,7 +2701,8 @@ internal sealed partial class MainForm : Form
 
 #if ACTRIUM_RUNTIME_BINDINGS
     private async Task VerifyRealmFrontForTabAsync(
-        BrowserTab tab, string root, DiscoveredRealm realm, Func<bool> isCurrent, CancellationToken cancellation)
+        BrowserTab tab, string root, DiscoveredRealm realm, Func<bool> isCurrent, CancellationToken cancellation,
+        bool recordVisit)
     {
         string? localFile = null;
         if (ActrRealmFrontLoader.LocalPolicy(realm) is not null)
@@ -2727,12 +2731,12 @@ internal sealed partial class MainForm : Form
         }
         var service = new ActrTabService(root, realm, front);
         await PresentActrAsync(tab, realm.Address, front.Launch,
-            isCurrent, cancellation, service.ReceiveAsync, service.DisposeAsync, service.BindPublisher,
+            isCurrent, cancellation, recordVisit, service.ReceiveAsync, service.DisposeAsync, service.BindPublisher,
             front.PublisherIdentity, () => loader.CommitInstalledProfile(realm, front, remember: !isPrivateWindow));
     }
 #endif
 #else
-    private Task DiscoverRealmAsync(BrowserTab tab, string input)
+    private Task DiscoverRealmAsync(BrowserTab tab, string input, bool recordVisit = true)
     {
         var address = ActrAddressInput.GetPendingAddress(input);
         if (activeTab == tab)
@@ -2949,18 +2953,17 @@ internal sealed partial class MainForm : Form
 
         try
         {
-            var title = tab.WebView.CoreWebView2?.DocumentTitle;
-            historyStore.AddVisit(
+            var title = tab.ActrContent is null ? tab.WebView.CoreWebView2?.DocumentTitle : tab.DisplayTitle;
+            var recorded = historyStore.AddVisit(
                 string.IsNullOrWhiteSpace(title) ? tab.DisplayTitle : title,
                 tab.Address,
                 DateTimeOffset.UtcNow);
-            ScheduleBrowserDataSyncAfterLocalChange();
+            if (recorded && tab.ActrContent is null)
+                ScheduleBrowserDataSyncAfterLocalChange();
         }
-        catch (IOException)
+        catch (Exception error) when (error is SqliteException or IOException or UnauthorizedAccessException)
         {
-        }
-        catch (UnauthorizedAccessException)
-        {
+            Trace.TraceWarning("Could not record a visit for tab {0} ({1}).", tab.Id, error.GetType().Name);
         }
     }
 
@@ -3221,7 +3224,8 @@ internal sealed partial class MainForm : Form
             if (removed)
             {
                 ShowTransientStatus(BrowserStrings.Get("status.historyEntryRemoved"));
-                ScheduleBrowserDataSyncAfterLocalChange();
+                if (!ActrAddressInput.TryGetRestoreAddress(address, out _))
+                    ScheduleBrowserDataSyncAfterLocalChange();
             }
 
             return Task.FromResult(removed);
@@ -3267,10 +3271,8 @@ internal sealed partial class MainForm : Form
         }
 
         if (ActrAddressInput.IsActrInput(requestedAddress)
-            && tabs.Any(tab => tab.Id == sourceTabId
-                && (NavigationPolicy.IsHomeAddress(tab.Address) || NavigationPolicy.IsBookmarksAddress(tab.Address)))
-            && BrowserBookmarkStore.TryNormalizeBookmarkAddress(requestedAddress, out var actrAddress)
-            && IsAddressBookmarked(actrAddress))
+            && ActrAddressInput.TryGetRestoreAddress(requestedAddress, out var actrAddress)
+            && CanOpenSavedActrAddress(sourceTabId, actrAddress))
         {
             return actrAddress;
         }
@@ -3281,6 +3283,20 @@ internal sealed partial class MainForm : Form
         }
 
         throw new HostBridgeException("invalid_url", "Open tab requires a browser-safe URL or address.");
+    }
+
+    private bool CanOpenSavedActrAddress(Guid sourceTabId, string address)
+    {
+        var source = tabs.FirstOrDefault(tab => tab.Id == sourceTabId);
+        if (source is null)
+            return false;
+
+        var fromHome = NavigationPolicy.IsHomeAddress(source.Address);
+        if ((fromHome || NavigationPolicy.IsBookmarksAddress(source.Address)) && IsAddressBookmarked(address))
+            return true;
+
+        return (NavigationPolicy.IsHistoryAddress(source.Address) || (fromHome && !isPrivateWindow))
+            && historyStore.Load().Items.Any(item => item.Address == address);
     }
 
     private static string? FirstNonBlank(params string?[] values)

@@ -75,27 +75,16 @@ internal sealed class BrowserHistoryStore
         return database.LoadHistoryVisits(MaxPersistedItems);
     }
 
-    public void AddVisit(string? title, string? address, DateTimeOffset visitedAt)
+    public bool AddVisit(string? title, string? address, DateTimeOffset visitedAt)
     {
         if (!TryCreateItem(title, address, visitedAt, out var newItem))
         {
-            return;
+            return false;
         }
 
-        var existingItem = Load().Items.FirstOrDefault(item =>
-            string.Equals(item.Address, newItem.Address, StringComparison.OrdinalIgnoreCase));
-        var persistedItem = newItem;
-        if (existingItem is not null)
-        {
-            persistedItem = newItem with
-            {
-                VisitCount = Math.Max(1, existingItem.VisitCount) + 1,
-            };
-        }
-
-        database.UpsertHistoryItem(persistedItem);
-        database.InsertHistoryVisit(newItem);
-        database.PruneHistoryItems(MaxPersistedItems);
+        ImportLegacySnapshotIfNeeded();
+        database.RecordHistoryVisit(newItem, MaxPersistedItems);
+        return true;
     }
 
     public void Clear()
@@ -135,8 +124,7 @@ internal sealed class BrowserHistoryStore
         item = new BrowserHistoryItemSnapshot(string.Empty, string.Empty, 0, 0);
 
         if (!TryNormalizeHistoryAddress(address, out var normalizedAddress)
-            || !Uri.TryCreate(normalizedAddress, UriKind.Absolute, out var uri)
-            || !IsRecordableUri(uri))
+            || !Uri.TryCreate(normalizedAddress, UriKind.Absolute, out var uri))
         {
             return false;
         }
@@ -151,11 +139,16 @@ internal sealed class BrowserHistoryStore
 
     internal static bool TryNormalizeHistoryAddress(string? address, out string normalizedAddress)
     {
-        if (string.IsNullOrWhiteSpace(address)
-            || NavigationPolicy.IsInternalAddress(address)
-            || !NavigationPolicy.TryNormalizeAddress(address, out normalizedAddress)
+        normalizedAddress = string.Empty;
+        if (string.IsNullOrWhiteSpace(address) || NavigationPolicy.IsInternalHistoryAddress(address))
+            return false;
+
+        if (ActrAddressInput.IsActrInput(address))
+            return ActrAddressInput.TryGetRestoreAddress(address, out normalizedAddress);
+
+        if (!NavigationPolicy.TryNormalizeAddress(address, out normalizedAddress)
             || !Uri.TryCreate(normalizedAddress, UriKind.Absolute, out var uri)
-            || !IsRecordableUri(uri))
+            || uri.Scheme is not ("http" or "https" or "file"))
         {
             normalizedAddress = string.Empty;
             return false;
@@ -189,13 +182,6 @@ internal sealed class BrowserHistoryStore
         }
     }
 
-    private static bool IsRecordableUri(Uri uri)
-    {
-        return uri.Scheme == Uri.UriSchemeHttp
-            || uri.Scheme == Uri.UriSchemeHttps
-            || uri.Scheme == Uri.UriSchemeFile;
-    }
-
     private static string NormalizeTitle(string? title, Uri uri)
     {
         var normalizedTitle = string.IsNullOrWhiteSpace(title)
@@ -218,6 +204,7 @@ internal sealed class BrowserHistoryStore
 
     private void ImportLegacySnapshotIfNeeded()
     {
+        database.RemoveInternalHistoryRecords();
         if (database.HasMetaFlag(LegacyMigrationKey))
         {
             return;

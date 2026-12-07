@@ -21,19 +21,17 @@ internal static class NavigationPolicy
             return true;
         }
 
-        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var absoluteUri))
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var absoluteUri)
+            && IsAllowedNavigationUri(absoluteUri))
         {
-            if (IsAllowedNavigationUri(absoluteUri))
-            {
-                normalizedAddress = absoluteUri.AbsoluteUri;
-                return true;
-            }
+            normalizedAddress = absoluteUri.AbsoluteUri;
+            return true;
+        }
 
-            if (trimmed.Contains("://", StringComparison.Ordinal))
-            {
-                normalizedAddress = string.Empty;
-                return false;
-            }
+        if (HasExplicitUrlScheme(trimmed))
+        {
+            normalizedAddress = string.Empty;
+            return false;
         }
 
         if (TryNormalizeLocalFilePath(trimmed, out normalizedAddress))
@@ -57,6 +55,12 @@ internal static class NavigationPolicy
 
         normalizedAddress = string.Empty;
         return false;
+    }
+
+    internal static bool HasExplicitUrlScheme(string address)
+    {
+        var separator = address.IndexOf("://", StringComparison.Ordinal);
+        return separator > 0 && Uri.CheckSchemeName(address[..separator]);
     }
 
     public static bool TryNormalizeLocalFilePath(string path, out string normalizedAddress)
@@ -131,6 +135,14 @@ internal static class NavigationPolicy
         return IsHomeAddress(address) || IsHistoryAddress(address) || IsBookmarksAddress(address);
     }
 
+    internal static bool IsInternalHistoryAddress(string address)
+    {
+        var trimmed = address.Trim();
+        return trimmed.StartsWith("about:", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("actro:", StringComparison.OrdinalIgnoreCase)
+            || (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) && IsWrappedInternalPage(uri));
+    }
+
     public static bool IsAllowedNavigationAddress(string address)
     {
         return Uri.TryCreate(address.Trim(), UriKind.Absolute, out var uri)
@@ -139,11 +151,13 @@ internal static class NavigationPolicy
 
     public static bool IsAllowedNavigationUri(Uri uri)
     {
-        return uri.Scheme == Uri.UriSchemeHttp
-            || uri.Scheme == Uri.UriSchemeHttps
-            || uri.Scheme == Uri.UriSchemeFile
-            || uri.Scheme == "about";
+        return uri.Scheme is "file" or "about"
+            || ((uri.Scheme is "http" or "https") && !IsWrappedInternalPage(uri));
     }
+
+    private static bool IsWrappedInternalPage(Uri uri) =>
+        (uri.Scheme is "http" or "https") && (uri.Host is "actro" or "actr")
+        && uri.AbsolutePath.StartsWith("//about:", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// WebView2 surfaces NavigateToString content as a data:text/html
