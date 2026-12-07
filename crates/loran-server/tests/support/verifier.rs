@@ -576,10 +576,6 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     let profile = RealmProfile::verify(&raw, REALM, &keys).unwrap();
     let config = profile.verifier.unwrap();
     assert_eq!(config.policy_bytes().unwrap(), rules.digest());
-    let binding = VerifierBinding {
-        config: config.clone(),
-        profile_sequence: profile.sequence,
-    };
 
     let front_evidence = front.evidence(1, &front_archive, &keel, &rules, &["service.call"], &[]);
     // Malicious scoped WASM omitting the effective `host:wasm.data-stream` capability
@@ -655,7 +651,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     let partial = batch(&front, &request).await;
     use get_application_assurance_response::ApplicationOutcome::*;
     assert!(
-        matches!(partial.application_outcome, Some(ApplicationUnavailableCode(code)) if code == "MEMBER_ASSURANCE_UNAVAILABLE")
+        matches!(partial.application_outcome, Some(ApplicationUnavailableCode(code)) if code == "MEMBERS_UNCONFIRMED")
     );
     assert!(partial.actrs.iter().any(|row| matches!(
         row.outcome,
@@ -716,30 +712,39 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             .all(|f| f.code == "UNCLASSIFIED_CAPABILITY")
     );
     let batch_reply = batch(&front, &request).await;
-    let Some(Application(app)) = batch_reply.application_outcome else {
-        panic!("{batch_reply:?}")
-    };
-    let claims = verify_application_assurance(
-        &binding,
-        &app,
-        &front.id(),
-        &service.id(),
-        &front_ok,
-        &service_ok,
-        now_ms(),
-    )
-    .unwrap();
-    // Weakest of front (PRECHECK_CONTROLLED) and scoped WASM service (UNKNOWN) is UNKNOWN.
-    assert_eq!(claims.result, AssuranceResult::Unknown as i32);
-    assert_eq!(
-        claims.not_after_ms,
-        front_ok
-            .claims
-            .as_ref()
-            .unwrap()
-            .not_after_ms
-            .min(service_ok.claims.as_ref().unwrap().not_after_ms)
+    // V1 leaves server-side application membership unconfirmed while still returning
+    // verified per-node assurances for the desktop to summarize locally.
+    assert!(
+        matches!(&batch_reply.application_outcome, Some(ApplicationUnavailableCode(code)) if code == "MEMBERS_UNCONFIRMED"),
+        "{batch_reply:?}"
     );
+    let node_assurance = |reply: &GetApplicationAssuranceResponse, id: &str| {
+        reply
+            .actrs
+            .iter()
+            .find(|row| row.actr_id == id)
+            .and_then(|row| match &row.outcome {
+                Some(actr_assurance_item::Outcome::Assurance(assurance)) => Some(assurance.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing signed assurance for {id}: {reply:?}"))
+    };
+    let batch_front = node_assurance(&batch_reply, &front.id());
+    let batch_service = node_assurance(&batch_reply, &service.id());
+    assert_eq!(
+        verify_actr_assurance(&config, &batch_front, &front.id(), now_ms())
+            .unwrap()
+            .result,
+        AssuranceResult::PrecheckControlled as i32
+    );
+    assert_eq!(
+        verify_actr_assurance(&config, &batch_service, &service.id(), now_ms())
+            .unwrap()
+            .result,
+        AssuranceResult::Unknown as i32
+    );
+    assert_eq!(batch_front, front_ok);
+    assert_eq!(batch_service, service_ok);
 
     let original = service_evidence.clone();
     let replay = service.wrap(STATE_PATH, original.clone());
@@ -882,10 +887,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         .await
         .unwrap();
     let red_profile = RealmProfile::verify(&red_raw, RED_REALM, &keys).unwrap();
-    let red_binding = VerifierBinding {
-        config: red_profile.verifier.unwrap(),
-        profile_sequence: red_profile.sequence,
-    };
+    let red_config = red_profile.verifier.unwrap();
     // Compromised Hyper trying to hide net.https on https_service_archive => 400 EVIDENCE_INVALID
     let lying_service = red_service.evidence(
         1,
@@ -957,20 +959,26 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         },
     )
     .await;
-    let Some(Application(red_app)) = red_batch.application_outcome else {
-        panic!("{red_batch:?}")
-    };
-    let red_app_claims = verify_application_assurance(
-        &red_binding,
-        &red_app,
-        &red_front.id(),
-        &red_service.id(),
-        &red_front_ok,
-        &red_service_ok,
-        now_ms(),
-    )
-    .unwrap();
-    assert_eq!(red_app_claims.result, AssuranceResult::Uncontrolled as i32);
+    assert!(
+        matches!(&red_batch.application_outcome, Some(ApplicationUnavailableCode(code)) if code == "MEMBERS_UNCONFIRMED"),
+        "{red_batch:?}"
+    );
+    let red_batch_front = node_assurance(&red_batch, &red_front.id());
+    let red_batch_service = node_assurance(&red_batch, &red_service.id());
+    assert_eq!(
+        verify_actr_assurance(&red_config, &red_batch_front, &red_front.id(), now_ms())
+            .unwrap()
+            .result,
+        AssuranceResult::Uncontrolled as i32
+    );
+    assert_eq!(
+        verify_actr_assurance(&red_config, &red_batch_service, &red_service.id(), now_ms())
+            .unwrap()
+            .result,
+        AssuranceResult::Uncontrolled as i32
+    );
+    assert_eq!(red_batch_front, red_front_ok);
+    assert_eq!(red_batch_service, red_service_ok);
 
     // Same revision with a different digest is rejected with 400 EVIDENCE_INVALID.
     let mut same_rev_diff = service_evidence.clone();
@@ -1018,7 +1026,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     .await;
     let result = batch(&front, &request).await;
     assert!(
-        matches!(result.application_outcome, Some(ApplicationUnavailableCode(code)) if code == "MEMBER_ASSURANCE_UNAVAILABLE")
+        matches!(result.application_outcome, Some(ApplicationUnavailableCode(code)) if code == "MEMBERS_UNCONFIRMED")
     );
     assert!(result.actrs.iter().any(|row| matches!(&row.outcome,
         Some(actr_assurance_item::Outcome::UnavailableCode(code)) if code == "ASSURANCE_PENDING")));

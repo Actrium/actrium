@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { NativeEventEmitter, NativeModules, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
-  assuranceError, assuranceReasons, effectiveHealth, useAssurance,
+  assuranceError, assuranceReasons, effectiveHealth, summarizeLocalAttach, useAssurance,
   type AssuranceBridge, type AssuranceEvidence, type AssuranceScope, type Health, type NodeHealth,
 } from './discovery-assurance';
 
@@ -390,6 +390,12 @@ function DiscoveryView({
   };
   const application = effectiveHealth(review?.application, assurance.now);
   const applicationReason = application.unavailableCode ?? assurance.error;
+  const localAttachSummary = review
+    && application.unavailableCode === 'MEMBERS_UNCONFIRMED'
+    && graph?.snapshot.frontId
+    && graph?.snapshot.serviceId
+    ? summarizeLocalAttach(rowFor(graph.snapshot.frontId), rowFor(graph.snapshot.serviceId), assurance.now)
+    : undefined;
 
   return (
     <ScrollView style={styles.page} contentContainerStyle={styles.content}>
@@ -421,6 +427,15 @@ function DiscoveryView({
           <Text style={styles.tabTitle}>Application assurance</Text>
           <AssuranceBadge health={application} />
           {applicationReason && <Text style={styles.detailText}>{assuranceReasons[applicationReason]}</Text>}
+          {localAttachSummary && (
+            <View style={styles.localAttachSummary}>
+              <Text style={styles.listTitle}>Local Attach summary</Text>
+              <AssuranceBadge health={localAttachSummary} />
+              {localAttachSummary.unavailableCode && assuranceReasons[localAttachSummary.unavailableCode] && (
+                <Text style={styles.detailText}>{assuranceReasons[localAttachSummary.unavailableCode]}</Text>
+              )}
+            </View>
+          )}
         </View>
       )}
       {state.status === 'ready' && (state.content.kind === 'graph'
@@ -452,6 +467,7 @@ const styles = StyleSheet.create({
   tabRow: { backgroundColor: '#202735', borderColor: '#4e617e', borderWidth: 1, borderRadius: 8, padding: 14 },
   tabTitle: { color: '#f2f4f8', fontSize: 15, fontWeight: '600' },
   applicationHealth: { width: '100%', maxWidth: 680, marginTop: 24, backgroundColor: '#202735', padding: 14, borderRadius: 8, gap: 8 },
+  localAttachSummary: { borderTopWidth: 1, borderTopColor: '#344156', paddingTop: 10, marginTop: 4, gap: 6 },
   nodeHealth: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginTop: 8 },
   badge: { alignSelf: 'flex-start', borderRadius: 4, paddingHorizontal: 8, paddingVertical: 4, fontSize: 12 },
   detailButton: { borderColor: '#536176', borderWidth: 1, borderRadius: 6, paddingHorizontal: 9, paddingVertical: 5 },

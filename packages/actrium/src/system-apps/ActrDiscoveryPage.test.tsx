@@ -55,6 +55,7 @@ mock.module('react-native', () => ({
   ScrollView: 'ScrollView',
   Pressable: 'Pressable',
 }));
+const { summarizeLocalAttach } = await import('./discovery-assurance');
 const { ActrDiscoveryPage } = await import('./ActrDiscoveryPage');
 
 let screen: TestScreen | undefined;
@@ -206,4 +207,81 @@ test('distinguishes verified green from package precheck green and explains unve
   expect(texts()).toContain('Verified controlled');
   await press('Details');
   expect(texts()).toContain('Package declarations passed precheck; Host runtime was not independently verified');
+});
+
+test('summarizeLocalAttach computes weakest status, red override, and expiry across live nodes', () => {
+  const now = 10_000;
+  const green = (validUntilMs = 20_000) => ({ status: 'VERIFIED_GREEN' as const, validUntilMs });
+  const precheck = (validUntilMs = 15_000) => ({ status: 'PRECHECK_GREEN' as const, validUntilMs });
+  const yellow = (validUntilMs = 12_000) => ({ status: 'PRECHECK_YELLOW' as const, validUntilMs });
+  const red = (validUntilMs = 18_000) => ({ status: 'PRECHECK_RED' as const, validUntilMs });
+  const unverified = { status: 'UNVERIFIED' as const, unavailableCode: 'ASSURANCE_PENDING', validUntilMs: null };
+
+  expect(summarizeLocalAttach(green(20_000), precheck(15_000), now)).toEqual({
+    status: 'PRECHECK_GREEN',
+    validUntilMs: 15_000,
+  });
+  expect(summarizeLocalAttach(precheck(15_000), yellow(12_000), now)).toEqual({
+    status: 'PRECHECK_YELLOW',
+    validUntilMs: 12_000,
+  });
+  expect(summarizeLocalAttach(green(), unverified, now)).toEqual({
+    status: 'UNVERIFIED',
+    unavailableCode: 'ASSURANCE_PENDING',
+    validUntilMs: null,
+  });
+  // Red overrides unverified on the other node.
+  expect(summarizeLocalAttach(unverified, red(18_000), now)).toEqual({
+    status: 'PRECHECK_RED',
+    validUntilMs: 18_000,
+  });
+  // Expired node flips summary to UNVERIFIED (ASSURANCE_EXPIRED).
+  expect(summarizeLocalAttach(green(20_000), precheck(10_000), now)).toEqual({
+    status: 'UNVERIFIED',
+    unavailableCode: 'ASSURANCE_EXPIRED',
+    validUntilMs: null,
+  });
+});
+
+test('renders Local Attach summary when server returns MEMBERS_UNCONFIRMED and retracts on reconnect', async () => {
+  let round = 0;
+  await show(async scope => {
+    round += 1;
+    if (round === 2) {
+      throw Object.assign(new Error('Reconnected'), { code: 'discovery_service_changed' });
+    }
+    const validUntilMs = Date.now() + 5_000;
+    return {
+      source: scope,
+      reviewId: 'review-' + scope.discoveryId,
+      application: { status: 'UNVERIFIED', unavailableCode: 'MEMBERS_UNCONFIRMED', validUntilMs: null },
+      rows: [
+        {
+          actrId: 'front-' + scope.sourceTabId,
+          status: 'VERIFIED_GREEN',
+          validUntilMs,
+          stateDigestHex: 'front-digest',
+          findings: [],
+        },
+        {
+          actrId: 'service-' + scope.sourceTabId,
+          status: 'PRECHECK_GREEN',
+          validUntilMs,
+          stateDigestHex: 'service-digest',
+          findings: [{ code: 'UNVERIFIED_HOST_EVIDENCE', result: 'PRECHECK_CONTROLLED' }],
+        },
+      ],
+    };
+  });
+  await press('First app');
+  expect(texts()).toContain('Members unconfirmed');
+  expect(texts()).toContain('Application members are unconfirmed');
+  expect(texts()).toContain('Local Attach summary');
+  expect(texts()).toContain('Package precheck passed (Host unverified)');
+
+  // Switching to another source tab invalidates the previous Local Attach summary.
+  await press('Realm Tabs');
+  await press('Second app');
+  expect(texts()).not.toContain('Local Attach summary');
+  expect(texts()).toContain('The Service connection changed. Refresh the graph.');
 });

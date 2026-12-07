@@ -7,26 +7,22 @@ struct Selection<'a> {
     primary: &'a RealmPackage,
     front: &'a RealmPackage,
     service_manifest: Option<&'a actr_pack::ActrPackageManifest>,
-    front_manifest: Option<&'a actr_pack::ActrPackageManifest>,
 }
 
 impl<'a> Selection<'a> {
     fn get(server: &'a Verifier, context: &'a Context) -> Option<Self> {
         let documents = context.profile.selection.as_ref()?;
         let (primary, front) = documents.selected().ok()?;
-        let manifest = |package: &RealmPackage| {
-            server
-                .packages
-                .as_ref()?
-                .verified_manifest(package.fixed_digest()?)
-                .filter(|manifest| manifest.actr_type() == package.r#type)
-        };
+        let service_manifest = server
+            .packages
+            .as_ref()
+            .and_then(|packages| packages.verified_manifest(primary.fixed_digest()?))
+            .filter(|manifest| manifest.actr_type() == primary.r#type);
         Some(Self {
             documents,
             primary,
             front,
-            service_manifest: manifest(primary),
-            front_manifest: manifest(front),
+            service_manifest,
         })
     }
 
@@ -68,19 +64,6 @@ impl<'a> Selection<'a> {
             .dependencies
             .keys()
             .any(|alias| configured(alias))
-    }
-
-    fn two_members(&self) -> bool {
-        let (Some(front), Some(service)) = (self.front_manifest, self.service_manifest) else {
-            return false;
-        };
-        self.documents.packages.len() == 2
-            && service.workload.profile == WASM_PROFILE
-            && service.dependencies.is_empty()
-            && front.dependencies.len() == 1
-            && self.primary.actr_type().ok().is_some_and(|kind| {
-                actr_pack::realm::check_front_service_dependency(front, &kind).is_ok()
-            })
     }
 }
 
@@ -189,8 +172,6 @@ pub(super) async fn application(
     }
     let now = now_ms();
     let mut rows = Vec::new();
-    let mut service_confirmed = false;
-    let mut members = BTreeMap::new();
     for (name, id) in ids {
         let is_front = id == caller.id;
         let is_service = !is_front && request.service_actr_id.as_deref() == Some(&name);
@@ -200,31 +181,8 @@ pub(super) async fn application(
                     || (is_service && selected.matches_service(&registration.kind))
                     || (!is_service && selected.matches_dependency(&registration.kind)) =>
             {
-                service_confirmed |= is_service;
                 match current(&mut tx, &id, &registration).await {
-                    Ok(state) => match state.assurance(&context, now) {
-                        Ok(assurance) => {
-                            if is_front || is_service {
-                                let package = if is_front {
-                                    selected.front
-                                } else {
-                                    selected.primary
-                                };
-                                let expected_profile =
-                                    if is_front { KEEL_PROFILE } else { WASM_PROFILE };
-                                if state.evidence.workload.as_ref().is_some_and(|workload| {
-                                    workload.profile == expected_profile
-                                        && package.fixed_digest().is_some_and(|digest| {
-                                            hex::encode(&workload.artifact_digest) == digest
-                                        })
-                                }) {
-                                    members.insert(name.clone(), assurance.clone());
-                                }
-                            }
-                            Ok(assurance.clone())
-                        }
-                        Err(error) => Err(error),
-                    },
+                    Ok(state) => state.assurance(&context, now).cloned(),
                     Err(error) => Err(error),
                 }
             }
@@ -240,64 +198,12 @@ pub(super) async fn application(
         });
     }
     tx.commit().await?;
-    let unavailable = |code: &str| ApplicationOutcome::ApplicationUnavailableCode(code.into());
-    let mut outcome = if !service_confirmed || !selected.two_members() {
-        unavailable("MEMBERS_UNCONFIRMED")
-    } else if members.len() != 2 {
-        unavailable("MEMBER_ASSURANCE_UNAVAILABLE")
-    } else {
-        let service_id = request.service_actr_id.ok_or(Error::Invalid)?;
-        let mut bindings = Vec::new();
-        let mut not_after_ms = u64::MAX;
-        let mut result = AssuranceResult::Controlled as i32;
-        for (actr_id, assurance) in members {
-            let claims = assurance.claims.ok_or(Error::Invalid)?;
-            let subject = claims.subject.ok_or(Error::Invalid)?;
-            bindings.push(ApplicationAssuranceMember {
-                actr_id,
-                actr_state_digest: subject.actr_state_digest,
-                actr_assurance_signature: assurance.signature,
-            });
-            not_after_ms = not_after_ms.min(claims.not_after_ms);
-            result = weaker_result_value(result, claims.result).map_err(|_| Error::Invalid)?;
-        }
-        let issued_at_ms = now_ms();
-        if issued_at_ms >= not_after_ms {
-            unavailable("MEMBER_ASSURANCE_UNAVAILABLE")
-        } else {
-            let claims = ApplicationAssuranceClaims {
-                realm: realm.clone(),
-                profile_sequence: request.profile_sequence,
-                front_actr_id: front_id,
-                service_actr_id: service_id,
-                policy_digest: request.policy_digest,
-                members: bindings,
-                result,
-                issued_at_ms,
-                not_after_ms,
-            };
-            let input = application_assurance_input(&claims).map_err(|_| Error::Invalid)?;
-            match server.sign(realm, &context.config, &input).await {
-                Ok(signature) if now_ms() < not_after_ms => {
-                    ApplicationOutcome::Application(ApplicationAssurance {
-                        claims: Some(claims),
-                        signature: signature.into(),
-                    })
-                }
-                Ok(_) => unavailable("MEMBER_ASSURANCE_UNAVAILABLE"),
-                Err(error) => unavailable(error.code()),
-            }
-        }
-    };
+    // V1 does not yet carry a live Front-Service Attach binding proof or validate
+    // the cross-member Principal relationship, so the Verifier leaves server-side
+    // application membership unconfirmed and returns verified per-node conclusions
+    // for the desktop to summarize over its live Attach.
+    let outcome = ApplicationOutcome::ApplicationUnavailableCode("MEMBERS_UNCONFIRMED".into());
     let now = now_ms();
-    if let ApplicationOutcome::Application(assurance) = &outcome
-        && assurance
-            .claims
-            .as_ref()
-            .is_none_or(|claims| now >= claims.not_after_ms)
-    {
-        outcome = unavailable("MEMBER_ASSURANCE_UNAVAILABLE");
-    }
     for row in &mut rows {
         if let Some(actr_assurance_item::Outcome::Assurance(assurance)) = &row.outcome
             && assurance
