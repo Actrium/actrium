@@ -27,12 +27,31 @@ function Update-TextInputCoordinates([string] $sourceRoot) {
     $source = [IO.File]::ReadAllText($path)
     # RichEdit's points are physical pixels relative to the island. The RNW
     # coordinate converter takes or returns logical points on the island side.
+    $screenPoint = 'auto screenpt = root->ConvertLocalToScreen({pt.X / scale, pt.Y / scale});'
     $toScreen = 'const float scale = m_outer->m_layoutMetrics.pointScaleFactor;' + [Environment]::NewLine +
-        '    auto screenpt = m_outer->LocalToScreen({pt.X / scale, pt.Y / scale});'
+        '    ' + $screenPoint
     $changes = [ordered]@{
+        'auto localpt = m_outer->ScreenToLocal(pt);' = 'auto localpt = root->ConvertScreenToLocal(pt);'
         'lppt->x = static_cast<LONG>(localpt.X);' = 'lppt->x = static_cast<LONG>(localpt.X * m_outer->m_layoutMetrics.pointScaleFactor);'
         'lppt->y = static_cast<LONG>(localpt.Y);' = 'lppt->y = static_cast<LONG>(localpt.Y * m_outer->m_layoutMetrics.pointScaleFactor);'
-        'auto screenpt = m_outer->LocalToScreen(pt);' = $toScreen
+    }
+    # RichEdit can request coordinates as the input view or its island detaches.
+    $rootCheck = [Environment]::NewLine + (@(
+        '    auto *root = m_outer->rootComponentView();'
+        '    if (!root || !root->ReactNativeIsland()) {'
+        '      return FALSE;'
+        '    }'
+    ) -join [Environment]::NewLine)
+    foreach ($direction in 'ScreenToClient', 'ClientToScreen') {
+        $signature = "BOOL Tx$direction(LPPOINT lppt) override {"
+        $changes[$signature] = $signature + $rootCheck
+    }
+    # Existing Helper workspaces may already have the earlier DPI-only patch.
+    $dpiOnlyPoint = 'auto screenpt = m_outer->LocalToScreen({pt.X / scale, pt.Y / scale});'
+    if ($source.Contains($dpiOnlyPoint)) {
+        $changes[$dpiOnlyPoint] = $screenPoint
+    } else {
+        $changes['auto screenpt = m_outer->LocalToScreen(pt);'] = $toScreen
     }
     $updated = $source
     foreach ($before in $changes.Keys) {
