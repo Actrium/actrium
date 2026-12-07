@@ -13,6 +13,7 @@ const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODUL
 const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_EXECUTABLE });
 const page = await browser.newPage({
   ignoreHTTPSErrors: process.env.LORAN_ADMIN_LOCAL_TLS === "1",
+  locale: "en-US",
   viewport: { width: 1280, height: 900 },
 });
 page.setDefaultTimeout(10000);
@@ -224,7 +225,7 @@ try {
   await step("Create suspended App with a signed three-package profile, then resume", async () => {
     await button("Create app").click();
     const capabilities = await http("/admin/api/capabilities", null, true);
-    const advanced = page.locator("details").filter({ hasText: "高级配置" });
+    const advanced = page.locator("details").filter({ hasText: "Advanced settings" });
     const issuer = advanced.getByRole("textbox", { name: "Issuer URL", exact: true });
     assert.equal(await issuer.isVisible(), false);
     await advanced.locator("summary").click();

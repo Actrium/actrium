@@ -1,5 +1,6 @@
 import { ChevronDown, SlidersHorizontal } from "lucide-react";
 import type { AppConnectionOverrides, AppConnectionSettings } from "../../lib/api";
+import { advancedSettingsLabel as chineseAdvancedSettingsLabel } from "../../locales/zh-Hans";
 import { ManagementStatus } from "../ui/ManagementControls";
 
 interface ConnectionDraft {
@@ -57,6 +58,8 @@ export function AppConnectionFields({ value, onChange, relayUrl, customized, dis
   customized: boolean;
   disabled: boolean;
 }) {
+  const chinese = navigator.language.toLowerCase().startsWith("zh");
+
   function updateTurn(index: number, patch: Partial<ConnectionDraft["turn"][number]>) {
     onChange({ ...value, turn: value.turn.map((group, position) => position === index ? { ...group, ...patch } : group) });
   }
@@ -66,7 +69,9 @@ export function AppConnectionFields({ value, onChange, relayUrl, customized, dis
       <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg bg-gray-50 p-3 hover:bg-gray-100 group-open:rounded-b-none [&::-webkit-details-marker]:hidden">
         <SlidersHorizontal size={16} aria-hidden="true" className="shrink-0 text-blue-700" />
         <span className="min-w-0 flex-1">
-          <span lang="zh-CN" className="block text-sm font-semibold text-gray-900">高级配置</span>
+          <span lang={chinese ? "zh-Hans" : undefined} className="block text-sm font-semibold text-gray-900">
+            {chinese ? chineseAdvancedSettingsLabel : "Advanced settings"}
+          </span>
           <span className="block text-xs text-gray-500">Issuer · Signaling · STUN · TURN · WSS Relay</span>
         </span>
         <ManagementStatus tone={customized ? "info" : "neutral"}>{customized ? "Customized" : "Defaults"}</ManagementStatus>
