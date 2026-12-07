@@ -6827,6 +6827,7 @@ data class RealmProfileInfo (
      * Canonical Realm name `<realm_id>@<domain>`.
      */
     var `realmName`: kotlin.String,
+    var `applicationTemplateId`: kotlin.String,
     var `displayName`: kotlin.String,
     /**
      * Always `active`; retired Realms are rejected.
@@ -6877,6 +6878,7 @@ public object FfiConverterTypeRealmProfileInfo: FfiConverterRustBuffer<RealmProf
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
             FfiConverterULong.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
@@ -6894,6 +6896,7 @@ public object FfiConverterTypeRealmProfileInfo: FfiConverterRustBuffer<RealmProf
 
     override fun allocationSize(value: RealmProfileInfo) = (
             FfiConverterString.allocationSize(value.`realmName`) +
+            FfiConverterString.allocationSize(value.`applicationTemplateId`) +
             FfiConverterString.allocationSize(value.`displayName`) +
             FfiConverterString.allocationSize(value.`status`) +
             FfiConverterULong.allocationSize(value.`sequence`) +
@@ -6912,6 +6915,7 @@ public object FfiConverterTypeRealmProfileInfo: FfiConverterRustBuffer<RealmProf
 
     override fun write(value: RealmProfileInfo, buf: ByteBuffer) {
             FfiConverterString.write(value.`realmName`, buf)
+            FfiConverterString.write(value.`applicationTemplateId`, buf)
             FfiConverterString.write(value.`displayName`, buf)
             FfiConverterString.write(value.`status`, buf)
             FfiConverterULong.write(value.`sequence`, buf)
