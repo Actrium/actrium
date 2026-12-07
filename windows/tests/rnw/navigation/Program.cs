@@ -12,11 +12,13 @@ internal static class Program
     {
         if (args.Length != 3)
             throw new ArgumentException("Expected a trusted profile, a signed Guest and the portable Helper path.");
-        Environment.SetEnvironmentVariable("ACTRO_USER_DATA_ROOT", args[0]);
-        Environment.SetEnvironmentVariable("ACTRIUM_WINDOWS_RNW_HELPER", args[2]);
-
-        ApplicationConfiguration.Initialize();
         var assembly = Assembly.Load("Actrium");
+        var pathsType = assembly.GetType("Actrium.Windows.WindowsAppPaths", throwOnError: true)!;
+        var profileVariable = (string)pathsType.GetField("UserDataRootEnvironmentVariable")!.GetRawConstantValue()!;
+        Environment.SetEnvironmentVariable(profileVariable, args[0]);
+        Environment.SetEnvironmentVariable("ACTRIUM_WINDOWS_RNW_HELPER", args[2]);
+        ApplicationConfiguration.Initialize();
+
         var optionsType = assembly.GetType("Actrium.Windows.WindowsStartupOptions", throwOnError: true)!;
         var firstPage = WritePage(args[0], "initial.html");
         var nextPage = WritePage(args[0], "next.html");
