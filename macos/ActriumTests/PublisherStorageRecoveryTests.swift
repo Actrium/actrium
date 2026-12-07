@@ -46,9 +46,8 @@ struct PublisherStorageRecoveryTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let guestPath = directory.appendingPathComponent("guest-storage.sqlite", isDirectory: true)
+        let guestPath = directory.appendingPathComponent("guest-storage-encrypted.sqlite", isDirectory: true)
         try FileManager.default.createDirectory(at: guestPath, withIntermediateDirectories: false)
-
         let publisherPath = directory.appendingPathComponent("guest-local-storage.sqlite").path
         let existing = GuestLocalStorage(path: publisherPath)
         let accepted = try existing.acceptPublisherProfile(
@@ -57,9 +56,14 @@ struct PublisherStorageRecoveryTests {
         )
         let identity = try #require(accepted.profile.storageIdentity)
 
-        let database = GuestStorageDatabase(profileDirectory: directory)
-        await #expect(throws: GuestLocalStorageError.self) {
-            try await database.run { try $0.getItem(origin: "guest", key: "theme") }
+        let database = GuestStorageDatabase(
+            profileDirectory: directory,
+            keychain: InMemoryGuestStorageKeychain(fallback: Data(repeating: 42, count: 32))
+        )
+        do {
+            _ = try await database.run { try $0.getItem(origin: "guest", key: "theme") }
+            Issue.record("The Guest database opened a directory.")
+        } catch GuestLocalStorageError.DatabaseFailure {
         }
         let restored = try await database.acceptedPublishers(domains: ["publisher.example"])
         #expect(restored.first?.storageIdentity == identity)
@@ -75,7 +79,9 @@ struct PublisherStorageRecoveryTests {
     @Test func publisherWorksWhileGuestRequestsFillTheirQueue() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let database = GuestStorageDatabase(pendingLimit: 1, profileDirectory: directory)
+        let database = GuestStorageDatabase(
+            pendingLimit: 1, profileDirectory: directory, keychain: InMemoryGuestStorageKeychain()
+        )
         let first = try await database.acceptPublisherProfile(
             body: PublisherStorageFixture.profile(rotated: false), domain: "publisher.example"
         )
