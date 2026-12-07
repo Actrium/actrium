@@ -276,7 +276,8 @@ class BrowserViewModel: ObservableObject {
                     appId: persistedTab.appId,
                     hasUnreadMessage: persistedTab.hasUnreadMessage,
                     isBookmarked: persistedTab.isBookmarked,
-                    status: persistedTab.status
+                    status: persistedTab.status,
+                    scrollOffsets: persistedTab.scrollOffsets ?? [:]
                 )
             }
             guard !tabs.isEmpty else {
@@ -719,6 +720,19 @@ class BrowserViewModel: ObservableObject {
               tabs[index].hasUnreadMessage else { return }
         tabs[index].hasUnreadMessage = false
         scheduleSaveTabs()
+    }
+
+    /// Merges one or more scroll-container snapshots without replacing other
+    /// containers. The tabs didSet drives the existing debounced persistence.
+    func updateScrollOffsets(_ offsets: [String: TabScrollOffset], for tabId: UUID) {
+        guard !offsets.isEmpty,
+              let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        var merged = tabs[index].scrollOffsets
+        for (containerId, offset) in offsets {
+            merged[containerId] = offset
+        }
+        guard merged != tabs[index].scrollOffsets else { return }
+        tabs[index].scrollOffsets = merged
     }
 
     // MARK: - Memory Pressure Handling

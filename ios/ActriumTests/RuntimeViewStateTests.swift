@@ -1,0 +1,66 @@
+import XCTest
+@testable import Actrium
+
+final class RuntimeViewStateTests: XCTestCase {
+    func testPersistedTabDecodesLegacySessionWithoutScrollOffsets() throws {
+        let id = UUID()
+        let json = """
+        [{
+          "id": "\(id.uuidString)",
+          "title": "Legacy tab",
+          "hasUnreadMessage": false,
+          "isBookmarked": false,
+          "status": "unknown"
+        }]
+        """
+
+        let tabs = try JSONDecoder().decode([PersistedTab].self, from: Data(json.utf8))
+
+        XCTAssertEqual(tabs.count, 1)
+        XCTAssertEqual(tabs[0].id, id)
+        XCTAssertNil(tabs[0].scrollOffsets)
+    }
+
+    func testPersistedTabRoundTripsScrollOffsets() throws {
+        let offsets = ["scroll:main": TabScrollOffset(x: 4, y: 180)]
+        let tab = Tab(title: "Recovered tab", scrollOffsets: offsets)
+
+        let data = try JSONEncoder().encode(PersistedTab(from: tab))
+        let decoded = try JSONDecoder().decode(PersistedTab.self, from: data)
+
+        XCTAssertEqual(decoded.scrollOffsets, offsets)
+    }
+
+    func testViewStatePayloadFiltersInvalidContainersAndOffsets() {
+        let id = UUID()
+        let offsets: NSDictionary = [
+            "stable": NSDictionary(dictionary: ["x": 12.5, "y": -8]),
+            "": NSDictionary(dictionary: ["x": 1, "y": 2]),
+            "nan": NSDictionary(dictionary: ["x": Double.nan, "y": 0]),
+            "infinite": NSDictionary(dictionary: ["x": Double.infinity, "y": 0]),
+            "missing-y": NSDictionary(dictionary: ["x": 1]),
+            "wrong-shape": "invalid",
+        ]
+        let options: NSDictionary = [
+            RuntimeBridgeContract.tabId: id.uuidString,
+            RuntimeBridgeContract.scrollOffsets: offsets,
+        ]
+
+        let payload = RuntimeTabMutationContract.viewState(from: options)
+
+        XCTAssertEqual(payload?.tabId, id)
+        XCTAssertEqual(
+            payload?.scrollOffsets,
+            ["stable": TabScrollOffset(x: 12.5, y: -8)]
+        )
+    }
+
+    func testViewStatePayloadRejectsInvalidTabID() {
+        let options: NSDictionary = [
+            RuntimeBridgeContract.tabId: "not-a-uuid",
+            RuntimeBridgeContract.scrollOffsets: NSDictionary(),
+        ]
+
+        XCTAssertNil(RuntimeTabMutationContract.viewState(from: options))
+    }
+}

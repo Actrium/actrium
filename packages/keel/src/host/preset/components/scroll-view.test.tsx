@@ -266,3 +266,39 @@ test('keeps following successive layouts without new guest requests and cancels 
     restore();
   }
 });
+
+test('uses initial contentOffset ahead of the default end position and merges guest onScroll', async () => {
+  const completed: unknown[] = [];
+  const guestOffsets: unknown[] = [];
+  let renderer: ReturnType<typeof create> | undefined;
+  const tree = (y: number) => (
+    <ScrollView
+      contentOffset={{ x: 12, y }}
+      initialScrollPosition="end"
+      onInitialScrollComplete={(offset) => completed.push(offset)}
+      onScroll={(event) => guestOffsets.push(event.nativeEvent.contentOffset)}
+    />
+  );
+  try {
+    await act(async () => { renderer = create(tree(240)); });
+    const nativeScroll = () => renderer!.root.findByType(NativeScrollView);
+    expect(nativeScroll().props.contentOffset).toEqual({ x: 12, y: 240 });
+    expect(nativeScroll().props.pointerEvents).toBeUndefined();
+    expect(completed).toEqual([]);
+
+    await act(async () => { renderer!.update(tree(480)); });
+    expect(nativeScroll().props.contentOffset).toEqual({ x: 12, y: 240 });
+    await act(async () => {
+      nativeScroll().props.onScroll({
+        nativeEvent: {
+          contentOffset: { x: 12, y: 300 },
+          contentSize: { width: 300, height: 900 },
+          layoutMeasurement: { width: 300, height: 500 },
+        },
+      });
+    });
+    expect(guestOffsets).toEqual([{ x: 12, y: 300 }]);
+  } finally {
+    await act(async () => { renderer?.unmount(); });
+  }
+});

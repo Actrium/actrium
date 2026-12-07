@@ -1249,8 +1249,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     /// consistent, so reuse the verified Front declarations.
     private var serviceConfiguration: ActriumServiceConfig {
         ActriumServiceConfig(
-            serviceActorId: "",
-            allowedFrontActorTypes: [frontType],
+            serviceActrId: "",
+            allowedFrontActrTypes: [frontType],
             program: metadata.program,
             packageDigest: metadata.packageDigest,
             guestDigest: metadata.guestDigest,

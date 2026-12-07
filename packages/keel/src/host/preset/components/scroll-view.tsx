@@ -39,6 +39,8 @@ export interface ScrollViewProps {
   scrollRequest?: ScrollRequest;
   scrollToEndOnLayout?: boolean;
   initialScrollPosition?: 'start' | 'end';
+  /** Starting native offset; when present it takes priority over initialScrollPosition. */
+  contentOffset?: { x: number; y: number };
   onInitialScrollComplete?: (offset: { x: number; y: number }) => void;
   keyboardShouldPersistTaps?: 'always' | 'never' | 'handled';
   keyboardDismissMode?: 'none' | 'on-drag' | 'interactive';
@@ -68,6 +70,7 @@ export const ScrollView = React.forwardRef<NativeScrollView, ScrollViewProps>(
       scrollRequest,
       scrollToEndOnLayout,
       initialScrollPosition,
+      contentOffset,
       onInitialScrollComplete,
       keyboardShouldPersistTaps,
       keyboardDismissMode,
@@ -82,7 +85,17 @@ export const ScrollView = React.forwardRef<NativeScrollView, ScrollViewProps>(
     },
     ref
   ) => {
-    const initial = useInitialScroll(initialScrollPosition, horizontal, onInitialScrollComplete);
+    const [initialContentOffset] = React.useState(() => {
+      if (!contentOffset || !Number.isFinite(contentOffset.x) || !Number.isFinite(contentOffset.y)) {
+        return undefined;
+      }
+      return { x: contentOffset.x, y: contentOffset.y };
+    });
+    const initial = useInitialScroll(
+      initialContentOffset ? undefined : initialScrollPosition,
+      horizontal,
+      onInitialScrollComplete
+    );
     const nativeRef = React.useRef<NativeScrollView>(null);
     const attachNativeRef = React.useCallback(
       (view: NativeScrollView | null) => {
@@ -178,7 +191,7 @@ export const ScrollView = React.forwardRef<NativeScrollView, ScrollViewProps>(
         ref={attachNativeRef}
         style={initial.hidden ? [style, { opacity: 0 }] : style}
         contentContainerStyle={contentContainerStyle}
-        contentOffset={initial.offset}
+        contentOffset={initialContentOffset ?? initial.offset}
         pointerEvents={initial.hidden ? 'none' : undefined}
         horizontal={horizontal}
         showsVerticalScrollIndicator={showsVerticalScrollIndicator}

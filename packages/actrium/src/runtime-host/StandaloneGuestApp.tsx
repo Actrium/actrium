@@ -13,7 +13,6 @@ import { EventHandler } from 'askit/host-events';
 import { Engine, type ComponentMap } from 'keel/host';
 import {
   FlatList,
-  ScrollView,
   Switch,
   Text,
   View,
@@ -35,6 +34,7 @@ import { createGuestMenuComponents, guestMenuNames } from './guest-menu';
 import { GuestTTS, type GuestTTSBridge } from './guest-tts';
 import { isAllowedImageSource, pickGuestImageProps } from './image-asset';
 import { bindNativeLocalStorage } from './local-storage';
+import { RecoverableScrollView, ScrollRecoveryProvider } from './scroll-recovery';
 import { Supramark } from './guest-markdown-renderer';
 import { Svg } from './guest-svg-renderer';
 import { DocumentSelectionSurface } from './DocumentSelectionSurface';
@@ -118,7 +118,7 @@ const hostComponents: ComponentMap = {
   >,
   ...(Supramark && { Supramark }),
   ...(Svg && { Svg: Svg as unknown as ComponentMap[string] }),
-  ScrollView: ScrollView as React.ComponentType<Record<string, unknown>>,
+  ScrollView: RecoverableScrollView as React.ComponentType<Record<string, unknown>>,
   Switch: Switch as unknown as React.ComponentType<Record<string, unknown>>,
   Text: Text as React.ComponentType<Record<string, unknown>>,
   TextInput: GuestTextInput as React.ComponentType<Record<string, unknown>>,
@@ -610,27 +610,29 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   }
 
   const body = (
-    <>
-      {speechActive && (
-        <NativeView style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 8 }}>
-          <NativeText accessibilityLiveRegion='polite'>Speech recognition in progress</NativeText>
-          <GuestButton title='Cancel' onPress={cancelSpeech} />
-        </NativeView>
-      )}
-      {content ?? (
-        <NativeView
-          style={{
-            flex: 1,
-            alignItems: 'center',
-            justifyContent: 'center',
-            backgroundColor: '#101827',
-          }}
-        >
-          <NativeActivityIndicator color='#60a5fa' />
-        </NativeView>
-      )}
-      {preview ? <CachedImagePreview key={preview.uri} uri={preview.uri} close={() => setPreview(null)} /> : null}
-    </>
+    <ScrollRecoveryProvider tabId={tab.id} scrollOffsets={tab.scrollOffsets}>
+      <>
+        {speechActive && (
+          <NativeView style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 8 }}>
+            <NativeText accessibilityLiveRegion='polite'>Speech recognition in progress</NativeText>
+            <GuestButton title='Cancel' onPress={cancelSpeech} />
+          </NativeView>
+        )}
+        {content ?? (
+          <NativeView
+            style={{
+              flex: 1,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: '#101827',
+            }}
+          >
+            <NativeActivityIndicator color='#60a5fa' />
+          </NativeView>
+        )}
+        {preview ? <CachedImagePreview key={preview.uri} uri={preview.uri} close={() => setPreview(null)} /> : null}
+      </>
+    </ScrollRecoveryProvider>
   );
   return Supramark ? (
     <DocumentSelectionSurface key={tab.id} tabId={tab.id} writeText={setClipboardText}>
