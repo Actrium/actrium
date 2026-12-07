@@ -101,6 +101,7 @@ async fn allocate_on_socket(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn allocate_retransmission_replays_success() {
     install_test_crypto_provider();
+    super::init_turn_diagnostics();
     let auth = Arc::new(
         turn::Authenticator::new(
             TURN_SHARED_TEST_KEY.to_owned(),
@@ -282,6 +283,7 @@ async fn wait_for_retirement(
 
 async fn allocation_lifecycle(restarts: usize) {
     install_test_crypto_provider();
+    super::init_turn_diagnostics();
     let auth = Arc::new(
         turn::Authenticator::new(
             TURN_SHARED_TEST_KEY.to_owned(),
