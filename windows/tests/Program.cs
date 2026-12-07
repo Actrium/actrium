@@ -1267,7 +1267,8 @@ var tests = new (string Name, Func<Task> Run)[]
         var filePath = CreateTempPath();
         try
         {
-            const string actr = "actr://realm.example/k7m2q9xh";
+            const string actr = "actr://realm.example/k7m2q9xh/section%2F1";
+            const string escapedActr = "actr://realm.example/k7m2q9xh/section%2f1";
             const string fake = "https://actro//about:history";
             const string web = "https://actro.example//about:history";
             var database = BrowserStorageDatabase.CreateForLegacyFile(filePath);
@@ -1277,7 +1278,7 @@ var tests = new (string Name, Func<Task> Run)[]
             database.InsertHistoryVisit(badItem);
 
             var store = new BrowserHistoryStore(database, filePath);
-            store.AddVisit("ACTR first", actr + "?args=test-proof", DateTimeOffset.FromUnixTimeSeconds(100));
+            store.AddVisit("ACTR first", escapedActr + "?args=test-proof", DateTimeOffset.FromUnixTimeSeconds(100));
             store.AddVisit("ACTR second", actr, DateTimeOffset.FromUnixTimeSeconds(200));
             store.AddVisit("Website", web, DateTimeOffset.FromUnixTimeSeconds(250));
             foreach (var address in new[] { "about:history", "about:bookmarks", "about:settings", "actro://about:history", fake })
@@ -1303,7 +1304,7 @@ var tests = new (string Name, Func<Task> Run)[]
 
             AssertTrue(store.RemoveVisit(actr, visits[1].Id!));
             AssertEqual("ACTR first", store.Load().Items.Single(item => item.Address == actr).Title);
-            AssertTrue(store.RemoveAddress(actr));
+            AssertTrue(store.RemoveAddress(escapedActr));
             AssertTrue(store.RemoveAddress(localApp));
             AssertEqual(web, store.LoadVisits().Single().Address);
             store.Clear();

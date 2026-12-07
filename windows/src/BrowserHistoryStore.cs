@@ -144,7 +144,15 @@ internal sealed class BrowserHistoryStore
             return false;
 
         if (ActrAddressInput.IsActrInput(address))
-            return ActrAddressInput.TryGetRestoreAddress(address, out normalizedAddress);
+        {
+            if (!ActrAddressInput.TryGetRestoreAddress(address, out var reusableAddress))
+                return false;
+
+            var item = new BrowserHistoryItemSnapshot(string.Empty, reusableAddress, 0, 1);
+            var normalized = NormalizeSnapshot(new BrowserHistorySnapshot(CurrentVersion, [item]));
+            normalizedAddress = normalized.Items.FirstOrDefault()?.Address ?? string.Empty;
+            return normalizedAddress.Length != 0;
+        }
 
         if (!NavigationPolicy.TryNormalizeAddress(address, out normalizedAddress)
             || !Uri.TryCreate(normalizedAddress, UriKind.Absolute, out var uri)
