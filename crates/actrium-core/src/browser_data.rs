@@ -28257,7 +28257,11 @@ fn normalize_session_address(address: &str) -> Option<String> {
 fn normalize_web_history_address(address: &str) -> Option<String> {
     let canonical = normalize_history_external_address(address)?;
     let local_actr_package = canonical.starts_with("file:")
-        && canonical.split(['?', '#']).next()?.to_ascii_lowercase().ends_with(".actr");
+        && canonical
+            .split(['?', '#'])
+            .next()?
+            .to_ascii_lowercase()
+            .ends_with(".actr");
     (!local_actr_package).then_some(canonical)
 }
 
@@ -30409,7 +30413,8 @@ fn parse_browser_storage_retention_history_page_input(
     deleted_from_record: bool,
     origin_device_id_from_record: Option<&str>,
 ) -> Option<BrowserStorageRetentionHistoryPage> {
-    let address = normalize_web_history_address(&browser_storage_value_string(value, &["address"])?)?;
+    let address =
+        normalize_web_history_address(&browser_storage_value_string(value, &["address"])?)?;
     let title = browser_storage_value_string(value, &["title"]).unwrap_or_default();
     let last_visited_at_unix_seconds = normalize_unix_seconds(
         browser_storage_value_i64(
@@ -30988,7 +30993,8 @@ fn parse_browser_storage_history_visit_input(
     deleted_from_record: bool,
 ) -> Option<BrowserStorageHistoryVisitAggregationVisit> {
     let id = normalize_required_sync_id(&browser_storage_value_string(value, &["id"])?)?;
-    let address = normalize_web_history_address(&browser_storage_value_string(value, &["address"])?)?;
+    let address =
+        normalize_web_history_address(&browser_storage_value_string(value, &["address"])?)?;
     let title = browser_storage_value_string(value, &["title"]).unwrap_or_default();
     let visited_at_unix_seconds = normalize_unix_seconds(browser_storage_value_i64(
         value,
