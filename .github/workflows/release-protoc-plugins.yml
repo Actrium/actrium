@@ -24,13 +24,14 @@ jobs:
     steps:
       - name: Resolve tag
         id: resolve
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          TAG="${{ inputs.tag }}"
-          if [[ -z "$TAG" ]]; then
+          if [[ -z "$INPUT_TAG" ]]; then
             echo "::error::No tag provided"
             exit 1
           fi
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "tag=${INPUT_TAG}" >> "$GITHUB_OUTPUT"
       - name: Validate tag and release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -41,8 +42,9 @@ jobs:
             echo "::error::Expected a release tag in vX.Y.Z or vX.Y.Z-<pre> form, got $TAG"
             exit 1
           }
-          git ls-remote --exit-code --tags \
-            "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$TAG" >/dev/null
+          # gh api uses GH_TOKEN; unauthenticated git ls-remote fails on the
+          # private repository ("could not read Username").
+          gh api "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" >/dev/null
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
 
   publish-protoc-plugins:

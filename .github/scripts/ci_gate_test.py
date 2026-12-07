@@ -1089,7 +1089,41 @@ def test_service_readiness_waits_for_exact_registration() -> None:
         assert result.returncode == 0, result.stderr
 
 
+def test_dependency_audit_covers_all_workspace_lockfiles() -> None:
+    workflow = CI_GATE_WORKFLOW.read_text(encoding="utf-8")
+    audit_job = _job(workflow, "audit", "rust")
+    for lockfile in (
+        "Cargo.lock",
+        "loran/deploy/Cargo.lock",
+        "packages/actr-web/Cargo.lock",
+        "packages/actr-typescript/Cargo.lock",
+        "examples/actr/rust/Cargo.lock",
+        "tests/e2e/actr/Cargo.lock",
+    ):
+        assert lockfile in audit_job, f"missing lockfile in audit job: {lockfile}"
+
+
+def test_manual_release_workflows_use_authenticated_tag_checks() -> None:
+    for name in (
+        "release-actr-cli.yml",
+        "release-protoc-plugins.yml",
+        "release-loran.yml",
+    ):
+        workflow = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
+        non_comment = "\n".join(
+            line for line in workflow.splitlines() if not line.lstrip().startswith("#")
+        )
+        assert "git ls-remote" not in non_comment, (
+            f"{name} still invokes unauthenticated git ls-remote"
+        )
+        assert 'gh api "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG"' in non_comment, (
+            f"{name} missing authenticated gh api tag check"
+        )
+
+
 if __name__ == "__main__":
+    test_dependency_audit_covers_all_workspace_lockfiles()
+    test_manual_release_workflows_use_authenticated_tag_checks()
     test_gate_aggregates_webrtc_domain()
     test_macos_host_checks_are_affected_only_and_gate_failures()
     test_gate_enforces_anonymous_commit_identities()
