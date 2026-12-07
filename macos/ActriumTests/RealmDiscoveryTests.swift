@@ -354,7 +354,7 @@ struct RealmDiscoveryTests {
             package("nested"),
         ]
         return RealmProfileInfo(
-            realmName: realm, displayName: "Demo", status: "active", sequence: 1,
+            realmName: realm, applicationTemplateId: "demo", displayName: "Demo", status: "active", sequence: 1,
             primaryPackage: "service", frontPackage: "front", packages: packages,
             packageHref: packages[0].href, packageSha256: "", packageType: packages[0].actrType,
             serviceHref: packages[1].href, serviceSha256: "", serviceType: packages[1].actrType,
