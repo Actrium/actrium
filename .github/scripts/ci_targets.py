@@ -127,7 +127,7 @@ def detect_targets(changed_files: list[str], full_run: bool) -> tuple[dict[str, 
             reasons.append(f"full_trigger:{path}")
             continue
 
-        if path.startswith(("macos/", "crates/actrium-core/")) or path in (
+        if path.startswith("macos/") or path in (
             "package.json",
             "scripts/actrium/filter-xcodebuild-output.sh",
         ):
@@ -224,6 +224,9 @@ def detect_targets(changed_files: list[str], full_run: bool) -> tuple[dict[str, 
         if path.startswith(OTHER_RUST_WORKSPACE_PREFIXES):
             targets["rust_core"] = True
             reasons.append(f"rust_workspace:{path}")
+            if path.startswith("crates/actrium-core/"):
+                targets["macos_host"] = True
+                reasons.append(f"macos_host:{path}")
             continue
 
         if path.startswith("tools/actr/protoc-gen/rust/"):
