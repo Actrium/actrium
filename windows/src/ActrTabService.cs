@@ -4,11 +4,12 @@ using System.Text.Json;
 
 namespace Actrium.Windows;
 
-internal sealed partial class ActrTabService(string root, DiscoveredRealm realm, VerifiedRealmFront front) : IAsyncDisposable
+internal sealed partial class ActrTabService(string root, DiscoveredRealm realm, VerifiedRealmFront front,
+    Func<string, byte[], long, CancellationToken, Task<IActrRealmUpload>>? openUpload = null) : IAsyncDisposable
 {
     private readonly object gate = new();
     private readonly CancellationTokenSource lifetime = new();
-    private readonly ConcurrentDictionary<string, ActrRealmUpload> uploads = new();
+    private readonly ConcurrentDictionary<string, IActrRealmUpload> uploads = new();
     private Task<ActrRealmService>? session;
     private bool closed;
 
@@ -34,9 +35,12 @@ internal sealed partial class ActrTabService(string root, DiscoveredRealm realm,
         var timeout = Timeout(payload);
         if (action == "open")
         {
-            var service = await ConnectAsync(cancellation).ConfigureAwait(false);
-            var upload = await service.OpenUploadAsync(Route(payload), Bytes(payload), timeout, cancellation).ConfigureAwait(false);
-            var uploadId = Guid.NewGuid().ToString("N");
+            var route = Route(payload);
+            var bytes = Bytes(payload);
+            var upload = openUpload is null
+                ? await OpenServiceUploadAsync(route, bytes, timeout, cancellation).ConfigureAwait(false)
+                : await openUpload(route, bytes, timeout, cancellation).ConfigureAwait(false);
+            var uploadId = Guid.NewGuid().ToString("D");
             if (!uploads.TryAdd(uploadId, upload))
             {
                 upload.Dispose();
@@ -66,6 +70,12 @@ internal sealed partial class ActrTabService(string root, DiscoveredRealm realm,
             throw new InvalidDataException("Unknown Service upload action.");
         var response = await active.CallAsync(Route(payload), Bytes(payload), timeout, cancellation).ConfigureAwait(false);
         return new { payloadBase64 = Convert.ToBase64String(response) };
+    }
+
+    private async Task<IActrRealmUpload> OpenServiceUploadAsync(string route, byte[] bytes, long timeout, CancellationToken cancellation)
+    {
+        var service = await ConnectAsync(cancellation).ConfigureAwait(false);
+        return await service.OpenUploadAsync(route, bytes, timeout, cancellation).ConfigureAwait(false);
     }
 
     private Task<ActrRealmService> ConnectAsync(CancellationToken cancellation)

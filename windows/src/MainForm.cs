@@ -1014,7 +1014,7 @@ internal sealed partial class MainForm : Form
 
     private void HandleNavigationStarting(BrowserTab tab, CoreWebView2NavigationStartingEventArgs args)
     {
-        if (tab.IsShowingStartPage)
+        if (tab.IsShowingStartPage || tab.ActrContent is not null)
         {
             args.Cancel = true;
             return;
@@ -1039,7 +1039,7 @@ internal sealed partial class MainForm : Form
             args.Cancel = true;
             BeginInvoke(() =>
             {
-                if (tabs.Contains(tab))
+                if (tabs.Contains(tab) && tab.ActrContent is null)
                     NavigateLibraryDocument(tab, libraryAddress);
             });
             return;

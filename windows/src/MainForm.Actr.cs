@@ -80,6 +80,7 @@ internal sealed partial class MainForm
             commitVerifiedFront?.Invoke();
 
             var previous = tab.ActrContent;
+            var wasLoading = tab.IsLoading;
             tab.ActrContent = session;
             tab.IsShowingStartPage = false;
             tab.Address = address;
@@ -91,7 +92,13 @@ internal sealed partial class MainForm
             tab.Favicon = null;
             attached = true;
             if (previous is null)
+            {
+                tab.WebNavigationId = null;
+                tab.HasPendingGeneratedDocument = false;
+                if (wasLoading)
+                    tab.WebView.CoreWebView2?.Stop();
                 tab.WebView.Hide();
+            }
             else
             {
                 previous.SetActive(false);

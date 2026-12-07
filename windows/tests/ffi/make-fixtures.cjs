@@ -183,7 +183,7 @@ function target(name, digest) {
 const profile = {
   schema: 'actr.realm/v1',
   sequence: 1,
-  realm: { name: realm, display_name: 'Echo', status: 'active' },
+  realm: { name: realm, display_name: 'Echo', status: 'active', application_template_id: 'echo' },
   primary_package: 'service',
   front_package: 'front',
   packages: {

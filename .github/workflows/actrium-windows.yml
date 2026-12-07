@@ -5,17 +5,12 @@
 # android-verify.yml, ...) should follow the same <platform>-verify.yml
 # naming when they land; this file deliberately does not try to cover them.
 #
-# Two jobs, both on windows-latest:
+# Two Windows jobs:
 #   verify  - layout contract, actrium_core.dll build, the full rg-based +
 #             P/Invoke test harness (scripts/actrium/verify-windows.sh, zero-warning
 #             gate), and a Release build of the app.
-#   package - the portable zip via scripts/actrium/package-windows.ps1 -SkipInstaller
-#             (no Inno Setup, no WebView2 bootstrapper download, so the job
-#             is deterministic and network-independent beyond registries),
-#             reusing the verified DLL and uploaded as a run artifact.
-#
-# The DLL is built once with Rust 1.99.0. Both jobs use the same checked-out
-# commit; packaging downloads the bytes exercised by the verification harness.
+#   package - the RNW portable zip, with a signed Guest smoke test and
+#             FFI probes against the extracted artifact.
 
 name: Windows Verify
 
@@ -25,6 +20,13 @@ on:
     paths:
       - "windows/**"
       - "crates/actrium-core/**"
+      - "crates/actr-ffi/**"
+      - "packages/actrium/**"
+      - "packages/actrium-app-sdk/**"
+      - "packages/keel/**"
+      - "examples/keel/windows-demo/windows/KeelSandboxNative/**"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
       - "scripts/actrium/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -34,6 +36,13 @@ on:
     paths:
       - "windows/**"
       - "crates/actrium-core/**"
+      - "crates/actr-ffi/**"
+      - "packages/actrium/**"
+      - "packages/actrium-app-sdk/**"
+      - "packages/keel/**"
+      - "examples/keel/windows-demo/windows/KeelSandboxNative/**"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
       - "scripts/actrium/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -117,69 +126,127 @@ jobs:
       - name: Build app (Release)
         run: dotnet build windows/Actrium.Windows.csproj --configuration Release -p:NuGetAudit=false
 
-      - name: Upload verified actrium_core.dll
-        uses: actions/upload-artifact@v4
-        with:
-          name: actrium-core-windows-${{ github.sha }}
-          path: windows/native/actrium_core.dll
-          if-no-files-found: error
-          retention-days: 1
-
   package:
     name: Portable zip
-    runs-on: windows-latest
+    # The Helper currently targets Visual Studio 2022's v143 UWP toolset.
+    runs-on: windows-2022
     needs: verify
-    timeout-minutes: 45
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v5
 
-      # The producer built this exact commit/profile and exercised its DLL
-      # through the real P/Invoke harness. Keep packaging on the tested bytes.
-      - name: Download verified actrium_core.dll
-        uses: actions/download-artifact@v4
+      - uses: dtolnay/rust-toolchain@1.99.0
+
+      - name: Setup protoc
+        uses: arduino/setup-protoc@v3
         with:
-          name: actrium-core-windows-${{ github.sha }}
-          path: windows/native
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          version: ${{ vars.PROTOC_VERSION || '29.3' }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-rnw-package
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "10"
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install Host and fixture dependencies
+        shell: pwsh
+        run: |
+          pnpm --filter @actrium/runtime install --frozen-lockfile --ignore-scripts
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          bun install --cwd packages/keel --frozen-lockfile --ignore-scripts
+          exit $LASTEXITCODE
 
       - name: Setup .NET SDK 8
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
 
-      - name: Package portable zip
-        shell: pwsh
-        run: ./scripts/actrium/package-windows.ps1 -SkipInstaller
-
-      - name: Verify packaged DLL matches the tested artifact
+      - name: Build the patched C# bindings generators
         shell: pwsh
         run: |
-          $expected = (Get-FileHash windows/native/actrium_core.dll -Algorithm SHA256).Hash
-          $zips = @(Get-ChildItem dist/windows/*.zip -File -ErrorAction Stop)
-          if ($zips.Count -eq 0) { throw 'No portable zip was produced for DLL verification' }
-          foreach ($zip in $zips) {
-            $archive = [System.IO.Compression.ZipFile]::OpenRead($zip.FullName)
-            try {
-              $entry = $archive.GetEntry('actrium_core.dll')
-              if ($null -eq $entry) { throw 'Portable zip is missing actrium_core.dll' }
-              $stream = $entry.Open()
-              $hasher = [System.Security.Cryptography.SHA256]::Create()
-              try {
-                $actual = [System.BitConverter]::ToString($hasher.ComputeHash($stream)).Replace('-', '')
-                if ($actual -ne $expected) { throw 'Packaged DLL differs from the tested artifact' }
-              } finally {
-                $hasher.Dispose()
-                $stream.Dispose()
-              }
-            } finally {
-              $archive.Dispose()
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $generators = Join-Path $env:RUNNER_TEMP 'windows-bindgen'
+          New-Item -Path $generators -ItemType Directory -Force | Out-Null
+          $source = 'https://github.com/NordSecurity/uniffi-bindgen-cs'
+          git clone --depth 1 --branch 'v0.10.0+v0.29.4' $source "$generators/core-source"
+          git -C "$generators/core-source" apply --unidiff-zero "$PWD/windows/tests/ffi/uniffi-0.29-jagged-arrays.patch"
+          cargo install --locked --path "$generators/core-source/bindgen" --root "$generators/core"
+          git clone --depth 1 --branch 'v0.11.0+v0.31.0' $source "$generators/runtime-source"
+          git -C "$generators/runtime-source" apply "$PWD/windows/tests/ffi/uniffi-0.31-async-callbacks.patch"
+          cargo install --locked --path "$generators/runtime-source/bindgen" --root "$generators/runtime"
+
+      - name: Package the RNW portable zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $vsPath = & $vswhere -latest -version '[17.0,18.0)' -property installationPath
+          if (!$vsPath) { throw 'Visual Studio 2022 was not found.' }
+          $required = 'Microsoft.VisualStudio.ComponentGroup.UWP.VC', 'Microsoft.VisualStudio.Component.VC.ATL', 'Microsoft.VisualStudio.Component.Windows11SDK.26100'
+          $missing = @($required | Where-Object {
+            !(& $vswhere -latest -version '[17.0,18.0)' -requires $_ -property installationPath)
+          })
+          if ($missing.Count) {
+            $arguments = @('modify', '--installPath', "`"$vsPath`"", '--quiet', '--norestart', '--nocache')
+            foreach ($component in $missing) { $arguments += '--add', $component }
+            $installer = Start-Process "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/setup.exe" `
+              -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+            if ($installer.ExitCode -notin 0, 3010) {
+              throw "Visual Studio component installation exited with $($installer.ExitCode)."
             }
           }
+          Import-Module "$vsPath/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+
+          $generators = Join-Path $env:RUNNER_TEMP 'windows-bindgen'
+          $portable = Join-Path $env:RUNNER_TEMP 'actrium-rnw-portable'
+          ./windows/packaging/package-rnw.ps1 -CoreBindgen "$generators/core/bin/uniffi-bindgen-cs.exe" `
+            -RuntimeBindgen "$generators/runtime/bin/uniffi-bindgen-cs.exe" -OutputDirectory $portable
+          $dist = (New-Item -Path dist/windows -ItemType Directory -Force).FullName
+          $version = (Get-Content -Raw windows/VERSION).Trim()
+          $archive = Join-Path $dist "Actrium-$version-win-x64.zip"
+          [IO.Compression.ZipFile]::CreateFromDirectory($portable, $archive)
+          "ACTRIUM_PORTABLE_ARCHIVE=$archive" >> $env:GITHUB_ENV
+
+      - name: Render a signed Guest from the extracted package
+        shell: pwsh
+        run: ./windows/tests/rnw/Test-PortableGuest.ps1 -Archive $env:ACTRIUM_PORTABLE_ARCHIVE -WorkDirectory "$env:RUNNER_TEMP/actrium-portable-smoke"
+
+      - name: Verify the extracted Core and Runtime DLLs
+        shell: pwsh
+        run: |
+          $generators = Join-Path $env:RUNNER_TEMP 'windows-bindgen'
+          $app = Join-Path $env:RUNNER_TEMP 'actrium-portable-smoke/app'
+          ./windows/tests/ffi/verify.ps1 -CoreBindgen "$generators/core/bin/uniffi-bindgen-cs.exe" `
+            -RuntimeBindgen "$generators/runtime/bin/uniffi-bindgen-cs.exe" `
+            -CoreLibrary "$app/actrium_core.dll" -RuntimeLibrary "$app/actr.dll"
+
+      - name: Verify Guest navigation ownership
+        shell: pwsh
+        run: |
+          $smoke = Join-Path $env:RUNNER_TEMP 'actrium-portable-smoke'
+          $profile = (New-Item -ItemType Directory -Path "$smoke/navigation-profile").FullName
+          Copy-Item -LiteralPath "$smoke/profile/trusted-keys.json" -Destination $profile
+          dotnet run --project windows/tests/rnw/navigation/Actrium.TabNavigationProbe.csproj --configuration Release `
+            "-p:PortableDirectory=$smoke/app" "-p:CoreBindingsFile=$PWD/target/windows-rnw-package/core/actrium_core.cs" `
+            "-p:RuntimeBindingsFile=$PWD/target/windows-rnw-package/runtime/actr.cs" -- `
+            $profile "$smoke/echo-front.actr" "$smoke/app/rnw/ActriumRnwHelper.exe"
 
       - name: Upload portable zip
         uses: actions/upload-artifact@v4
         with:
           name: actrium-windows-portable-zip
-          path: dist/windows/*.zip
+          path: ${{ env.ACTRIUM_PORTABLE_ARCHIVE }}
           if-no-files-found: error

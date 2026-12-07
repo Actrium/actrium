@@ -143,7 +143,14 @@ internal sealed partial class ActrRealmService
     }
 }
 
-internal sealed class ActrRealmUpload : IDisposable
+internal interface IActrRealmUpload : IDisposable
+{
+    ReadOnlyMemory<byte> InitialReply { get; }
+    Task SendAsync(string streamId, byte[] payload, int chunkBytes, long timeoutMs, CancellationToken cancellation);
+    Task<byte[]> CallAsync(string route, byte[] payload, long timeoutMs, CancellationToken cancellation);
+}
+
+internal sealed class ActrRealmUpload : IActrRealmUpload
 {
     private readonly ActrRealmService service;
     private readonly CancellationTokenSource lifetime;
