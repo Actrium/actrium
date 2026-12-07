@@ -1372,6 +1372,52 @@ var tests = new (string Name, Func<Task> Run)[]
         }
         return Task.CompletedTask;
     }),
+    ("ignores previously synced ACTR history pages and visits when downloading after migration", () =>
+    {
+        var filePath = CreateTempPath();
+        try
+        {
+            const string old = "file:///C:/fixture/Old%20Guest.ACTR";
+            const string web = "https://example.com/download.actr";
+            var database = BrowserStorageDatabase.CreateForLegacyFile(filePath);
+            var store = new BrowserHistoryStore(database, filePath);
+            AssertEqual(0, store.LoadVisits().Count);
+
+            var remoteBatch = ActriumCore.BuildBrowserStorageSyncBatchFromDirtyRowsJson("profile", "device-win", 200,
+                $$"""
+                [
+                  {"record_type":"historyPage","origin_device_id":"remote","sync_revision":44,"sync_state":"remote",
+                   "title":"Web","address":"{{web}}","visit_count":1,"created_at":100,"updated_at":200,"last_visited_at":200},
+                  {"record_type":"historyPage","origin_device_id":"remote","sync_revision":45,"sync_state":"remote",
+                   "title":"Old Guest","address":"{{old}}","visit_count":1,"created_at":100,"updated_at":200,"last_visited_at":200},
+                  {"record_type":"historyVisit","id":"web-visit","origin_device_id":"remote","sync_revision":46,"sync_state":"remote",
+                   "title":"Web","address":"{{web}}","visited_at":200},
+                  {"record_type":"historyVisit","id":"old-guest-visit","origin_device_id":"remote","sync_revision":47,"sync_state":"remote",
+                   "title":"Old Guest","address":"{{old}}","visited_at":200}
+                ]
+                """);
+            var response = ActriumCore.BuildBrowserStorageSyncCycleResponseJson(remoteBatch,
+                """
+                {"version":1,"storageSchemaVersion":6,"scope":"profile","deviceId":"device-win",
+                 "syncedAtUnixSeconds":201,"records":[],"cursors":[]}
+                """);
+            using var result = JsonDocument.Parse(database.ApplySyncCycleResponse(response));
+            AssertTrue(result.RootElement.GetProperty("ackApplied").GetBoolean());
+            AssertFalse(result.RootElement.GetProperty("cursorAckDeferred").GetBoolean());
+            AssertEqual("45", QueryScalarString(database.DatabasePath,
+                "SELECT cursor FROM browser_sync_cursors WHERE scope = 'profile' AND collection = 'historyPages'"));
+            AssertEqual("47", QueryScalarString(database.DatabasePath,
+                "SELECT cursor FROM browser_sync_cursors WHERE scope = 'profile' AND collection = 'historyVisits'"));
+            AssertEqual("1", QueryScalarString(database.DatabasePath, "SELECT COUNT(*) FROM browser_history_pages"));
+            AssertEqual("1", QueryScalarString(database.DatabasePath, "SELECT COUNT(*) FROM browser_history_visits"));
+            AssertEqual(web, store.LoadVisits().Single().Address);
+        }
+        finally
+        {
+            DeleteBrowserStoreFiles(filePath);
+        }
+        return Task.CompletedTask;
+    }),
 #if ACTRIUM_CORE_BINDINGS
     ("keeps repeat ACTR visits local and removes old internal-page history", () =>
     {

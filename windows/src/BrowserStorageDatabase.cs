@@ -529,7 +529,7 @@ internal sealed partial class BrowserStorageDatabase
                 return "null";
             }
 
-            var operations = plan.Operations.Where(operation => !IsLocalAppBookmarkDownload(operation)).ToArray();
+            var operations = plan.Operations.Where(operation => !IsLocalAppRecordDownload(operation)).ToArray();
             if (operations.Length != plan.Operations.Count)
             {
                 plan = plan with { Operations = operations };
@@ -552,10 +552,17 @@ internal sealed partial class BrowserStorageDatabase
         }
     }
 
-    private static bool IsLocalAppBookmarkDownload(BrowserStorageSyncOperation operation)
+    private static bool IsLocalAppRecordDownload(BrowserStorageSyncOperation operation)
     {
-        const int addressIndex = 3;
-        return operation.StatementKey == "applyRemoteBookmark"
+        var addressIndex = operation.StatementKey switch
+        {
+            "applyRemoteHistoryPage" => 0,
+            "applyRemoteHistoryVisit" => 1,
+            "applyRemoteBookmark" => 3,
+            _ => -1,
+        };
+
+        return addressIndex >= 0
             && operation.Params.Count > addressIndex
             && operation.Params[addressIndex].ValueKind == JsonValueKind.String
             && ActrAddressInput.TryGetLocalRecordAddress(operation.Params[addressIndex].GetString()!, out _);
