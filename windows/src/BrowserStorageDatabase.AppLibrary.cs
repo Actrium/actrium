@@ -111,7 +111,8 @@ internal sealed partial class BrowserStorageDatabase
 
     private static void InitializeAppLibrary(SqliteConnection connection)
     {
-        const string migration = "windows_local_app_library_v1";
+        // Earlier versions could download app bookmarks after the first migration.
+        const string migration = "windows_local_app_library_v2";
         using var exists = CreateCommand(connection, null, "SELECT 1 FROM browser_schema_meta WHERE key = ?", migration);
         if (exists.ExecuteScalar() is not null)
             return;
@@ -169,8 +170,10 @@ internal sealed partial class BrowserStorageDatabase
         AND NOT EXISTS (SELECT 1 FROM browser_history_visits AS visit WHERE visit.address = page.address AND visit.deleted_at IS NULL);
 
         INSERT OR IGNORE INTO bookmarks (id, title, app_url, created_at, favicon)
-        SELECT id, title, local_app_address(address), created_at, favicon FROM browser_bookmarks
-        WHERE is_deleted = 0 AND deleted_at IS NULL AND local_app_address(address) IS NOT NULL;
+        SELECT legacy.id, legacy.title, local_app_address(legacy.address), legacy.created_at, legacy.favicon
+        FROM browser_bookmarks AS legacy
+        WHERE legacy.is_deleted = 0 AND legacy.deleted_at IS NULL AND local_app_address(legacy.address) IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM bookmarks WHERE app_url = local_app_address(legacy.address) COLLATE NOCASE);
 
         DELETE FROM browser_history_visits WHERE local_app_address(address) IS NOT NULL;
         DELETE FROM browser_history_pages WHERE local_app_address(address) IS NOT NULL;

@@ -1284,32 +1284,37 @@ var tests = new (string Name, Func<Task> Run)[]
         try
         {
             const string app = "actr://realm.example/echo";
+            const string oldDownload = "file:///C:/fixture/Previously%20Synced.actr";
             const string web = "https://example.com/";
             var database = BrowserStorageDatabase.CreateForLegacyFile(filePath);
+            var bookmarkStore = new BrowserBookmarkStore(database, filePath);
+            AssertTrue(bookmarkStore.AddOrUpdate("Local Guest", app, DateTimeOffset.FromUnixTimeSeconds(100)));
             var history = new BrowserHistoryItemSnapshot("Existing Guest", app, 200, 1);
             database.UpsertHistoryItem(history);
             database.InsertHistoryVisit(history);
             database.SaveBookmarkSnapshot(new BrowserBookmarkSnapshot(1,
-                [new("Existing Guest", app, 100), new("Web", web, 50)]));
+                [new("Old copy", app, 150), new("Previously synced Guest", oldDownload, 120), new("Web", web, 50)]));
 
             using (var connection = new SqliteConnection($"Data Source={database.DatabasePath}"))
             {
                 connection.Open();
                 using var command = connection.CreateCommand();
-                command.CommandText = "DELETE FROM browser_schema_meta WHERE key = 'windows_local_app_library_v1'";
+                command.CommandText = "UPDATE browser_schema_meta SET key = 'windows_local_app_library_v1' WHERE key = 'windows_local_app_library_v2'";
                 command.ExecuteNonQuery();
             }
 
             var sync = database.ExportDirtySyncBatch("test-scope", "device-a", 500, limitPerCollection: 1);
             AssertTrue(sync.Contains(web, StringComparison.Ordinal));
             AssertFalse(sync.Contains(app, StringComparison.Ordinal));
+            AssertFalse(sync.Contains(oldDownload, StringComparison.Ordinal));
             AssertEqual(0, database.LoadHistoryVisits(20).Count);
             AssertEqual(web, database.LoadBookmarkItems(20).Single().Address);
             var historyStore = new BrowserHistoryStore(database, filePath);
             AssertEqual(app, historyStore.LoadVisits().Single().Address);
             AssertEqual(1, historyStore.LoadVisits().Count);
-            var bookmarkStore = new BrowserBookmarkStore(database, filePath);
-            AssertTrue(bookmarkStore.ContainsAddress(app));
+            AssertEqual("Local Guest", bookmarkStore.Load().Items.Single(item => item.Address == app).Title);
+            AssertTrue(bookmarkStore.RemoveAddress(oldDownload));
+            AssertFalse(bookmarkStore.ContainsAddress(oldDownload));
             AssertTrue(bookmarkStore.AddOrUpdate("Updated Guest", app, DateTimeOffset.FromUnixTimeSeconds(999)));
             var restored = bookmarkStore.Load().Items.Single(item => item.Address == app);
             AssertEqual("Updated Guest", restored.Title);
@@ -1321,6 +1326,53 @@ var tests = new (string Name, Func<Task> Run)[]
         }
         return Task.CompletedTask;
     }),
+#endif
+    ("ignores previously synced ACTR bookmarks when downloading after migration", () =>
+    {
+        var filePath = CreateTempPath();
+        try
+        {
+            const string old = "file:///C:/fixture/Old%20Guest.ACTR";
+            const string web = "https://example.com/download.actr";
+            var database = BrowserStorageDatabase.CreateForLegacyFile(filePath);
+            var store = new BrowserBookmarkStore(database, filePath);
+            AssertEqual(0, store.Load().Items.Count);
+
+            var remoteBatch = ActriumCore.BuildBrowserStorageSyncBatchFromDirtyRowsJson("profile", "device-win", 200,
+                $$"""
+                [
+                  {"record_type":"bookmark","id":"remote-web","origin_device_id":"remote",
+                   "sync_revision":42,"sync_state":"remote","title":"Web","address":"{{web}}","created_at":100,"updated_at":200},
+                  {"record_type":"bookmark","id":"remote-old-guest","origin_device_id":"remote",
+                   "sync_revision":43,"sync_state":"remote","title":"Old Guest","address":"{{old}}","created_at":100,"updated_at":200}
+                ]
+                """);
+            var response = ActriumCore.BuildBrowserStorageSyncCycleResponseJson(remoteBatch,
+                """
+                {"version":1,"storageSchemaVersion":6,"scope":"profile","deviceId":"device-win",
+                 "syncedAtUnixSeconds":201,"records":[],"cursors":[]}
+                """);
+            using var result = JsonDocument.Parse(database.ApplySyncCycleResponse(response));
+            AssertTrue(result.RootElement.GetProperty("ackApplied").GetBoolean());
+            AssertFalse(result.RootElement.GetProperty("cursorAckDeferred").GetBoolean());
+            AssertEqual("43", QueryScalarString(database.DatabasePath,
+                "SELECT cursor FROM browser_sync_cursors WHERE scope = 'profile' AND collection = 'bookmarks'"));
+            var shared = database.LoadBookmarkItems(10);
+            AssertEqual(1, shared.Count);
+            AssertEqual(web, shared[0].Address);
+            AssertFalse(store.ContainsAddress(old));
+            AssertEqual(web, store.Load().Items.Single().Address);
+            var remoteResult = result.RootElement.GetProperty("remoteApplyResult");
+            AssertEqual(1, remoteResult.GetProperty("appliedCount").GetInt32());
+            AssertEqual(0, remoteResult.GetProperty("conflicts").GetArrayLength());
+        }
+        finally
+        {
+            DeleteBrowserStoreFiles(filePath);
+        }
+        return Task.CompletedTask;
+    }),
+#if ACTRIUM_CORE_BINDINGS
     ("keeps repeat ACTR visits local and removes old internal-page history", () =>
     {
         var filePath = CreateTempPath();

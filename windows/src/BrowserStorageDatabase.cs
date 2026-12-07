@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Linq;
 using Microsoft.Data.Sqlite;
 
@@ -528,6 +529,13 @@ internal sealed partial class BrowserStorageDatabase
                 return "null";
             }
 
+            var operations = plan.Operations.Where(operation => !IsLocalAppBookmarkDownload(operation)).ToArray();
+            if (operations.Length != plan.Operations.Count)
+            {
+                plan = plan with { Operations = operations };
+                planJson = JsonSerializer.Serialize(plan, JsonOptions);
+            }
+
             var resultBatch = new BrowserStorageSyncExecutionResultBatch(
                 plan.Version,
                 plan.StorageSchemaVersion,
@@ -542,6 +550,15 @@ internal sealed partial class BrowserStorageDatabase
         {
             return "null";
         }
+    }
+
+    private static bool IsLocalAppBookmarkDownload(BrowserStorageSyncOperation operation)
+    {
+        const int addressIndex = 3;
+        return operation.StatementKey == "applyRemoteBookmark"
+            && operation.Params.Count > addressIndex
+            && operation.Params[addressIndex].ValueKind == JsonValueKind.String
+            && ActrAddressInput.TryGetLocalRecordAddress(operation.Params[addressIndex].GetString()!, out _);
     }
 
     public bool ApplySyncAckBatch(string ackJson)
@@ -1381,6 +1398,10 @@ internal sealed partial class BrowserStorageDatabase
     {
         public string StatementKey { get; init; } = string.Empty;
         public IReadOnlyList<JsonElement> Params { get; init; } = [];
+
+        // The Core uses operation and conflict metadata when it builds the apply result.
+        [JsonExtensionData]
+        public Dictionary<string, JsonElement>? Metadata { get; init; }
     }
 
     private sealed record BrowserStorageSyncExecutionResultBatch(

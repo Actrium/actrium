@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Reflection;
+using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -31,7 +32,7 @@ internal static class Program
             try
             {
                 await VerifyNavigationAsync(form, new Uri(args[1]).AbsoluteUri, firstPage, nextPage);
-                Console.WriteLine("[ok] Guest keeps the same tab address and session while the old WebView attempts navigation");
+                Console.WriteLine("[ok] Guest keeps the same active tab and address while the old WebView attempts navigation or opens a popup");
                 result = 0;
             }
             catch (Exception error)
@@ -74,6 +75,8 @@ internal static class Program
         if (Value(tab, "ActrOpenError") is string guestError)
             throw new InvalidOperationException($"The signed Guest failed to open: {guestError}.");
 
+        await VerifyBlockedPopupAsync(form, browser, nextPage);
+
         var intercepted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         void CaptureNavigation(object? sender, CoreWebView2NavigationStartingEventArgs args)
         {
@@ -98,6 +101,31 @@ internal static class Program
         Navigate(nextPage);
         await WaitForAsync(() => Value(tab, "ActrContent") is null && browser.Source == nextPage,
             "Explicit navigation did not switch the same tab back to web content.");
+    }
+
+    private static async Task VerifyBlockedPopupAsync(Form form, CoreWebView2 browser, string address)
+    {
+        var tabs = (ICollection)form.GetType().GetField("tabs", PrivateInstance)!.GetValue(form)!;
+        var initialCount = tabs.Count;
+        var intercepted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void CapturePopup(object? sender, CoreWebView2NewWindowRequestedEventArgs args)
+        {
+            if (args.Uri == address)
+                intercepted.TrySetResult(args.Handled);
+        }
+
+        browser.NewWindowRequested += CapturePopup;
+        try
+        {
+            await browser.ExecuteScriptAsync($"void window.open({JsonSerializer.Serialize(address)}, '_blank')")
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            if (!await intercepted.Task.WaitAsync(TimeSpan.FromSeconds(10)) || tabs.Count != initialCount)
+                throw new InvalidOperationException("The old WebView was allowed to open a tab while the Guest was active.");
+        }
+        finally
+        {
+            browser.NewWindowRequested -= CapturePopup;
+        }
     }
 
     private static void VerifySavedGuestAddress(Form form, string guest)

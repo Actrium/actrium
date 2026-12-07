@@ -792,6 +792,9 @@ internal sealed partial class MainForm : Form
         coreWebView.NewWindowRequested += (_, args) =>
         {
             args.Handled = true;
+            if (tab.IsShowingStartPage || tab.ActrContent is not null)
+                return;
+
             _ = OpenNewWindowRequestAsync(args.Uri);
         };
 
