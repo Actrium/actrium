@@ -816,6 +816,57 @@ async fn dropping_the_last_session_handle_releases_the_session() {
     server.shutdown().await;
 }
 
+/// The same release guarantee while the worker is waiting for a replacement
+/// channel rather than sleeping. The short credential opens the migration
+/// window immediately, and with the Service gone and the peer failed there is
+/// no replacement to authenticate, so the worker sits in its 30-second channel
+/// recovery wait. Holding the session across that wait would let it send a
+/// `Resume` for a lease the caller already abandoned.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dropping_the_last_handle_during_channel_recovery_releases_the_session() {
+    let mut server = TestSignalingServer::start().await.unwrap();
+    server.set_actr_channel_certificate_ttl(20);
+    let service_dir = TempDir::new().unwrap();
+    let front_dir = TempDir::new().unwrap();
+    let (service, service_id, _registry) = start_service_node(
+        &server,
+        &service_dir,
+        Default::default(),
+        Duration::from_secs(60),
+        Arc::new(tokio::sync::Notify::new()),
+    )
+    .await;
+    let front = start_front_node(&server, &front_dir, Default::default()).await;
+    let session = front
+        .attach_actrium(&service_id, attach_params())
+        .await
+        .expect("Attach");
+    let weak = Arc::downgrade(&session);
+    let front_rtc = TestRtcControl::from_actr(&front).unwrap();
+    service.shutdown();
+    service.wait_for_shutdown().await;
+    front_rtc
+        .fail_peer(&service_id)
+        .await
+        .expect("inject the peer failure");
+    // Let the migration worker enter its channel-recovery wait.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    drop(session);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if weak.upgrade().is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the channel recovery wait must not keep an abandoned session alive");
+    front.shutdown();
+    front.wait_for_shutdown().await;
+    server.shutdown().await;
+}
+
 /// A migration waiting for a replacement channel must not hold the lease
 /// transition, because `detach` takes the same lock and the host awaits it
 /// before switching to a healthy Service. With the Service gone and the peer

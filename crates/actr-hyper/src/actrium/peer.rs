@@ -628,14 +628,45 @@ impl ActriumPeerSession {
     /// fresh Attach. `resume` is a no-op while the channel is unchanged, so
     /// polling inside this window costs nothing until there is a replacement
     /// to migrate to.
+    /// One migration attempt inside the window. Waiting for the replacement
+    /// needs only the runtime and the peer identity, and neither owns the
+    /// lease, so a caller dropping the last session handle during that wait
+    /// abandons the lease instead of having this worker extend it once the
+    /// replacement authenticates. Returns false once the session is gone.
+    async fn migrate_lease_when_ready(
+        weak: &std::sync::Weak<Self>,
+        runtime: &Arc<PeerRuntime>,
+        service: &ActrId,
+        transport: ConnType,
+    ) -> bool {
+        let replacement = runtime
+            .wait_for_verified_context(service, Some(transport))
+            .await;
+        let Some(session) = weak.upgrade() else {
+            return false;
+        };
+        if replacement.is_ok() {
+            if let Err(error) = session.resume().await {
+                tracing::debug!(error = %error, "Actrium lease migration is not ready yet");
+            }
+        }
+        true
+    }
+
     async fn start_lease_migration(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
+        let runtime = self.runtime.clone();
+        let service = self.service.clone();
+        let transport = self.session_transport;
         let handle = tokio::spawn(async move {
             loop {
-                let Some(session) = weak.upgrade() else {
-                    break;
-                };
+                // Hold the session only for this state read. Neither the
+                // timer wait nor the channel recovery wait below may keep it
+                // alive after the caller dropped its last handle.
                 let (expires_at, recovery_required) = {
+                    let Some(session) = weak.upgrade() else {
+                        break;
+                    };
                     let state = session.state.lock().await;
                     (state.expires_at_epoch_secs, state.recovery_required)
                 };
@@ -655,16 +686,11 @@ impl ActriumPeerSession {
                 } else {
                     // Inside the window: migrate as soon as the replacement
                     // authenticates, whatever the heartbeat interval is.
-                    if let Err(error) = session.resume().await {
-                        tracing::debug!(error = %error, "Actrium lease migration is not ready yet");
+                    if !Self::migrate_lease_when_ready(&weak, &runtime, &service, transport).await {
+                        break;
                     }
                     LEASE_MIGRATION_POLL
                 };
-                // Drop the strong reference before sleeping. Upgrading at the
-                // top of the next iteration would otherwise always succeed,
-                // keeping the session — and its lease-renewing heartbeat —
-                // alive after the caller dropped its last handle.
-                drop(session);
                 crate::timer::sleep(crate::timer::ids::ACTRIUM_SESSION_LEASE_MIGRATION, delay)
                     .await;
             }
