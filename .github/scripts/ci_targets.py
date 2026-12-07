@@ -133,7 +133,9 @@ def detect_targets(changed_files: list[str], full_run: bool) -> tuple[dict[str, 
         ):
             targets["macos_host"] = True
             reasons.append(f"macos_host:{path}")
-            continue
+            # SQLCipher is built only by the macOS host job.
+            if path == "crates/actrium-core/src/guest_local_storage/encryption.rs":
+                continue
 
         if path == "crates/actr-cli/tests/e2e_typescript_generated_echo_web.rs":
             targets["rust_core"] = True
