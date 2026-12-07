@@ -64,6 +64,46 @@ fn template_storage_is_shared_by_publisher_and_full_template_id_only() {
 }
 
 #[test]
+fn different_publishers_keep_the_same_template_id_separate() {
+    let store = GuestLocalStorage::new(":memory:".into());
+    let (root, package) = (key(63), key(64));
+    let first = accepted(&store, single_profile(1, "root", &root, &package));
+    let first_principal = format!("{}:shared-template", origin(&package, "counter"));
+    let first_origin = resolved(&store, first_principal, &first);
+    store
+        .set_item(first_origin.clone(), "theme".into(), "dark".into())
+        .unwrap();
+
+    let (other_root, other_package) = (key(65), key(66));
+    let mut other: Value =
+        serde_json::from_str(&single_profile(1, "root", &other_root, &other_package)).unwrap();
+    let domain = "other.example";
+    other["authority"] = json!(format!("actr://{domain}"));
+    other["services"][0]["href"] = json!(format!("https://{domain}/contracts"));
+    other["publisher"]["domain"] = json!(domain);
+    actr_protocol::realm_profile::sign_document(&mut other["publisher"], "root", &other_root);
+    let second = store
+        .accept_publisher_profile(other.to_string(), domain.into(), None, None)
+        .unwrap()
+        .profile
+        .storage_identity
+        .unwrap();
+    let second_principal = format!(
+        "signed:{}:{domain}/counter:shared-template",
+        public(&other_package)
+    );
+    let second_origin = resolved(&store, second_principal, &second);
+    assert_eq!(stored(&store, second_origin.clone(), "theme"), None);
+    store
+        .set_item(second_origin, "theme".into(), "light".into())
+        .unwrap();
+    assert_eq!(
+        stored(&store, first_origin, "theme").as_deref(),
+        Some("dark")
+    );
+}
+
+#[test]
 fn template_storage_starts_empty_without_copying_old_program_data() {
     let (root, package) = (key(61), key(62));
     let store = GuestLocalStorage::new(":memory:".into());
