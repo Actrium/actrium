@@ -859,6 +859,14 @@ PY
   current_sha=$(git rev-parse HEAD)
   [[ "$current_sha" == "$RELEASE_SHA" ]] ||
     fail "Release context SHA ${RELEASE_SHA} does not match current HEAD ${current_sha}"
+
+  if [[ "$DRY_RUN" == false && "$STAGE" != "create-tag" ]]; then
+    local tag_sha
+    tag_sha=$(git rev-parse --verify --quiet "refs/tags/${FINAL_TAG}^{commit}") ||
+      fail "Release tag ${FINAL_TAG} is missing"
+    [[ "$tag_sha" == "$RELEASE_SHA" ]] ||
+      fail "Release tag ${FINAL_TAG} points to ${tag_sha}, expected ${RELEASE_SHA}"
+  fi
 }
 
 prepare_paths() {
@@ -890,19 +898,32 @@ prepare_worktree() {
     WORKTREE_PATH=$(mktemp -d "${TMPDIR:-/tmp}/actr-release-train.XXXXXX")
     git -C "$ORIGINAL_REPO_ROOT" worktree add --detach "$WORKTREE_PATH" "$current_head" >/dev/null
     WORK_REPO_ROOT="$WORKTREE_PATH"
-  elif [[ "$PREPARE_ONLY" == true ]]; then
-    :
-  else
-    local current_branch current_head origin_target
-    current_branch=$(git -C "$ORIGINAL_REPO_ROOT" rev-parse --abbrev-ref HEAD)
-    [[ "$current_branch" == "$RELEASE_BRANCH" ]] || fail "Publish execution must start from the local ${RELEASE_BRANCH} branch"
-
-    current_head=$(git -C "$ORIGINAL_REPO_ROOT" rev-parse HEAD)
-    origin_target=$(git -C "$ORIGINAL_REPO_ROOT" rev-parse "origin/${RELEASE_BRANCH}")
-    [[ "$current_head" == "$origin_target" ]] || fail "Local ${RELEASE_BRANCH} must match origin/${RELEASE_BRANCH} before publishing"
+  elif [[ "$PREPARE_ONLY" == false ]]; then
+    case "$STAGE" in
+      all)
+        local current_branch
+        current_branch=$(git -C "$ORIGINAL_REPO_ROOT" rev-parse --abbrev-ref HEAD)
+        [[ "$current_branch" == "$RELEASE_BRANCH" ]] || fail "Publish execution must start from the local ${RELEASE_BRANCH} branch"
+        require_release_branch_tip
+        ;;
+      create-tag)
+        # An existing tag is checked against HEAD by ensure_release_tag_available.
+        if ! git -C "$ORIGINAL_REPO_ROOT" show-ref --verify --quiet "refs/tags/${FINAL_TAG_PREFIX}${VERSION}"; then
+          require_release_branch_tip
+        fi
+        ;;
+    esac
   fi
 
   cd "$WORK_REPO_ROOT"
+}
+
+require_release_branch_tip() {
+  local current_head origin_target
+  current_head=$(git -C "$ORIGINAL_REPO_ROOT" rev-parse HEAD)
+  origin_target=$(git -C "$ORIGINAL_REPO_ROOT" rev-parse "refs/remotes/origin/${RELEASE_BRANCH}")
+  [[ "$current_head" == "$origin_target" ]] ||
+    fail "Release commit ${current_head} must match origin/${RELEASE_BRANCH} (${origin_target}) before creating a tag"
 }
 
 append_state() {
@@ -1001,7 +1022,7 @@ ensure_release_tag_available() {
   # Check local tag first.
   if git rev-parse -q --verify "refs/tags/${FINAL_TAG}" >/dev/null 2>&1; then
     local tag_sha
-    tag_sha=$(git rev-parse "refs/tags/${FINAL_TAG}")
+    tag_sha=$(git rev-parse "refs/tags/${FINAL_TAG}^{commit}")
     if [[ -n "$current_sha" && "$tag_sha" == "$current_sha" ]]; then
       log_info "Final release tag ${FINAL_TAG} already exists on current HEAD; skipping tag creation"
       TAG_ALREADY_EXISTS=true
