@@ -83,7 +83,6 @@ OTHER_RUST_WORKSPACE_PREFIXES = (
     "crates/actr-error-fixture/",
     "crates/actr-ffi/",
     "crates/actr-mock-loran/",
-    "crates/actrium-core/",
     "crates/actrium-sync/",
     "crates/actrium-vault/",
     "crates/keel-native-guest/",
@@ -122,6 +121,15 @@ def detect_targets(changed_files: list[str], full_run: bool) -> tuple[dict[str, 
         return targets, reasons
 
     for path in changed_files:
+        if path.startswith("crates/actrium-core/"):
+            targets["macos_host"] = True
+            reasons.append(f"macos_host:{path}")
+            # The macOS Host job runs the SQLCipher tests for this platform-specific module.
+            if path != "crates/actrium-core/src/guest_local_storage/encryption.rs":
+                targets["rust_core"] = True
+                reasons.append(f"rust_workspace:{path}")
+            continue
+
         if matches_any(path, FULL_TRIGGER_PATTERNS):
             set_all(targets, True)
             reasons.append(f"full_trigger:{path}")
