@@ -776,7 +776,12 @@ final class RealmAdmissionTests: XCTestCase {
         let body = try sign([
             "schema": "actr.realm/v1",
             "sequence": sequence,
-            "realm": ["name": realm ?? realmName, "display_name": "Echo", "status": status],
+            "realm": [
+                "name": realm ?? realmName,
+                "display_name": "Echo",
+                "status": status,
+                "application_template_id": "echo"
+            ],
             "primary_package": "service",
             "front_package": "front",
             "packages": [

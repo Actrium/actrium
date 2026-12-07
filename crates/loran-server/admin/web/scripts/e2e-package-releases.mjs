@@ -158,6 +158,7 @@ async function createLocalApp(rebuild) {
   await field("Edit complete package selection").uncheck();
   await button("Verify package archives").click();
   await page.getByRole("status").filter({ hasText: "1 package archives verified" }).waitFor();
+  await field("Template name").fill(rebuild ? "Rebuildable Front" : "Fixed local Front");
   const created = page.waitForResponse((response) => response.url() === url("/admin/api/realms") &&
     response.request().method() === "POST");
   await button("Next").click();
@@ -193,7 +194,7 @@ try {
 
   const app = "p1-cutover-" + randomUUID().slice(0, 8) + "@localhost";
   const created = await http("/admin/api/realms", "POST", {
-    realm: app, enabled: true, display_name: "P1 Service cutover", ...initial,
+    realm: app, enabled: true, display_name: "P1 Service cutover", application_template_id: "service-cutover", ...initial,
   }, 201);
   const baseline = await profileOf(app);
   const originalKey = join(root, app + ".owner");
