@@ -330,7 +330,14 @@ final class RendererProcessController {
     private var serviceEventTabs: [UUID: String] = [:]
     private var cancelledServiceEventSubscriptions: Set<UUID> = []
     private var fileImports: [String: (id: UUID, reloadKey: Int, reply: (GuestFileImportReply) -> Void)] = [:]
-    private var fileAccesses: [UUID: (tabId: String, reloadKey: Int, reply: (GuestFileAccessReply) -> Void)] = [:]
+    private var fileAccesses: [UUID: PendingFileAccess] = [:]
+
+    private struct PendingFileAccess {
+        let tabId: String
+        let reloadKey: Int
+        let timeout: Task<Void, Never>
+        let reply: (GuestFileAccessReply) -> Void
+    }
     private lazy var fileExport = GuestFileExportClient(connection: connection)
     private var guestMenus: [String: (call: GuestMenuCall, reply: (GuestMenuReply) -> Void)] = [:]
     private let attachmentStorage: (cache: RendererAttachmentCache, lock: FileHandle)?
@@ -413,11 +420,13 @@ final class RendererProcessController {
         do {
             let json = String(decoding: try JSONEncoder().encode(call), as: UTF8.self)
             try controller.connection.sendHostEvent(name: GuestFileAccessCall.requestEvent, userInfoJSON: json, tabId: tabId)
-            controller.fileAccesses[call.id] = (tabId, call.reloadKey, reply)
             let id = call.id
-            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(30)) { [weak controller] in
-                controller?.fileAccesses.removeValue(forKey: id)?.reply(.init(id: id, error: "The file request timed out."))
+            let timeout = Task { [weak controller] in
+                do { try await Task.sleep(for: .seconds(GuestFileAccessCall.timeoutSeconds)) }
+                catch { return }
+                controller?.abortFileAccess(id, message: "The file request timed out.")
             }
+            controller.fileAccesses[id] = PendingFileAccess(tabId: tabId, reloadKey: call.reloadKey, timeout: timeout, reply: reply)
         } catch {
             reply(.init(id: call.id, error: "Could not contact the file host: \(error.localizedDescription)"))
         }
@@ -1057,15 +1066,29 @@ final class RendererProcessController {
 
     private func receiveFileAccess(_ json: String, tabId: String) {
         guard let response = try? JSONDecoder().decode(GuestFileAccessReply.self, from: Data(json.utf8)),
-              fileAccesses[response.id]?.tabId == tabId else { return }
-        fileAccesses.removeValue(forKey: response.id)?.reply(response)
+              fileAccesses[response.id]?.tabId == tabId,
+              let request = fileAccesses.removeValue(forKey: response.id) else { return }
+        request.timeout.cancel()
+        request.reply(response)
     }
 
     private func cancelFileAccess(_ tabId: String, preserving reloadKey: Int? = nil) {
         let invalid = fileAccesses.filter { $0.value.tabId == tabId && $0.value.reloadKey != reloadKey }
-        for (id, request) in invalid {
-            fileAccesses.removeValue(forKey: id)
-            request.reply(.init(id: id, error: "The file's document changed or closed."))
+        for id in invalid.keys {
+            abortFileAccess(id, message: "The file's document changed or closed.")
+        }
+    }
+
+    private func abortFileAccess(_ id: UUID, message: String) {
+        guard let request = fileAccesses.removeValue(forKey: id) else { return }
+        request.timeout.cancel()
+        request.reply(.init(id: id, error: message))
+        let cancel = GuestFileAccessCall.Cancellation(id: id, reloadKey: request.reloadKey)
+        do {
+            let json = String(decoding: try JSONEncoder().encode(cancel), as: UTF8.self)
+            try connection.sendHostEvent(name: GuestFileAccessCall.Cancellation.event, userInfoJSON: json, tabId: request.tabId)
+        } catch {
+            NSLog("Could not cancel the selected file request: %@", error.localizedDescription)
         }
     }
 

@@ -1,3 +1,4 @@
+import ActrBindings
 import Foundation
 import os
 
@@ -97,5 +98,19 @@ nonisolated struct RealmServiceUploadChunks: Sequence {
     func makeIterator() -> AnyIterator<(sequence: UInt64, payload: Data)> {
         var ranges = Self.ranges(start: file.startIndex, end: file.endIndex, chunkSize: chunkSize).makeIterator()
         return AnyIterator { ranges.next().map { ($0.0, file.subdata(in: $0.1)) } }
+    }
+}
+
+nonisolated enum RealmServiceUploadDeadline {
+    static func run(for timeout: Duration, send: @escaping @Sendable () async throws -> Void) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { tasks in
+            tasks.addTask { try await send() }
+            tasks.addTask {
+                try await Task.sleep(for: timeout)
+                throw ActrBindings.ActrError.TimedOut
+            }
+            defer { tasks.cancelAll() }
+            _ = try await tasks.next()
+        }
     }
 }

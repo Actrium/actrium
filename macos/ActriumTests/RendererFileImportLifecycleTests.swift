@@ -30,12 +30,53 @@ struct RendererFileImportLifecycleTests {
         #expect(try result.encodedJSON().utf8.count < 1024)
         let fileId = try #require(references.first?.fileId)
         let read = GuestFileAccessCall(reloadKey: 1, fileId: fileId, operation: .read, offset: 0)
-        let chunk = try #require(try await broker.access(read, tabId: tabId))
+        let response = await access(broker, read, tabId: tabId)
+        let chunk = try #require(response.data)
         #expect(chunk.count == GuestFileAccessCall.chunkBytes)
         #expect(chunk.first == 0x42)
         #expect(throws: RendererLocalFile.Failure.unavailable) { try broker.file(fileId, tabId: UUID(), reloadKey: 1) }
         broker.update(tabId: tabId, reloadKey: 2)
         #expect(throws: RendererLocalFile.Failure.unavailable) { try broker.file(fileId, tabId: tabId, reloadKey: 1) }
+    }
+
+    @Test func fileAccessKeepsItsDocumentQuotaWhileAReplyIsWaiting() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data([1]).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let original = try RendererLocalFile(url: url)
+        let picker = ControlledPicker(result: .success([.reference(original)]))
+        let io = RendererFileIO(maxPerTab: 1)
+        let broker = RendererFileImport(fileIO: io, makePicker: { picker })
+        let window = PickerTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        let tabId = UUID()
+        _ = try await request(broker, tabId: tabId, reloadKey: 1, reference: true) { window }
+
+        let first = GuestFileAccessCall(reloadKey: 1, fileId: original.reference.fileId, operation: .read, offset: 0)
+        var finishReply: CheckedContinuation<Void, Never>?
+        var replyCancelled: Bool?
+        defer { finishReply?.resume() }
+        broker.startAccess(first, tabId: tabId) { reply, _ in
+            #expect(reply.data == Data([1]))
+            await withCheckedContinuation { finishReply = $0 }
+            replyCancelled = Task.isCancelled
+        } immediate: { _ in Issue.record("The first request should be accepted.") }
+        let deadline = ContinuousClock.now + .seconds(1)
+        while finishReply == nil && .now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(finishReply != nil)
+
+        let second = GuestFileAccessCall(reloadKey: 1, fileId: original.reference.fileId, operation: .thumbnail)
+        let denied = await access(broker, second, tabId: tabId)
+        #expect(denied.error == RendererFileIO.Failure.busy.errorDescription)
+        #expect(denied.data == nil)
+        _ = try io.reserve(tabId: UUID())
+
+        broker.cancelAccess(.init(id: first.id, reloadKey: 1), tabId: tabId)
+        let continuation = finishReply
+        finishReply = nil
+        continuation?.resume()
+        let cancelDeadline = ContinuousClock.now + .seconds(1)
+        while replyCancelled == nil && .now < cancelDeadline { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(replyCancelled == true)
     }
 
     @Test func readsAndDecodesAnUnlinkedProviderFileThroughItsDescriptor() throws {
@@ -190,6 +231,13 @@ struct RendererFileImportLifecycleTests {
         let response = try await broker.reply(to: json, tabId: tabId) { _ in authorizedWindow() }
         let encoded = try #require(response)
         return try JSONDecoder().decode(GuestFileImportReply.self, from: Data(encoded.utf8))
+    }
+
+    private func access(_ broker: RendererFileImport, _ call: GuestFileAccessCall, tabId: UUID) async -> GuestFileAccessReply {
+        await withCheckedContinuation { continuation in
+            broker.startAccess(call, tabId: tabId) { reply, _ in continuation.resume(returning: reply) }
+                immediate: { continuation.resume(returning: $0) }
+        }
     }
 }
 

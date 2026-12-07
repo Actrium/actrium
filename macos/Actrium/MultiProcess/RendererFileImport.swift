@@ -24,10 +24,18 @@ final class RendererFileImport {
         let complete: (GuestFileImportReply) -> Void
     }
 
+    private struct PendingAccess {
+        let reloadKey: Int
+        let task: Task<Void, Never>
+        let timeout: Task<Void, Never>
+    }
+
     private let makePicker: () -> any FileImportPicking
     private let timeout: TimeInterval
+    private let fileIO: RendererFileIO
     private var pending: [UUID: Pending] = [:]
     private var references: [UUID: (reloadKey: Int, files: [UUID: RendererLocalFile])] = [:]
+    private var accesses: [UUID: [UUID: PendingAccess]] = [:]
 
     convenience init() {
         self.init(makePicker: { NativeFilePicker() })
@@ -35,9 +43,11 @@ final class RendererFileImport {
 
     init(
         timeout: TimeInterval = TimeInterval(GuestFileImportCall.timeoutSeconds),
+        fileIO: RendererFileIO = RendererFileIO(),
         makePicker: @escaping () -> any FileImportPicking
     ) {
         self.timeout = timeout
+        self.fileIO = fileIO
         self.makePicker = makePicker
     }
 
@@ -51,6 +61,7 @@ final class RendererFileImport {
 
     func update(tabId: UUID, reloadKey: Int) {
         if references[tabId]?.reloadKey != reloadKey { references.removeValue(forKey: tabId) }
+        accesses[tabId]?.values.filter { $0.reloadKey != reloadKey }.forEach { $0.task.cancel() }
         guard let request = pending[tabId] else { return }
         if request.reloadKey != reloadKey || request.authorizedWindow() !== request.window {
             cancel(tabId: tabId)
@@ -59,6 +70,7 @@ final class RendererFileImport {
 
     func close(tabId: UUID) {
         references.removeValue(forKey: tabId)
+        accesses[tabId]?.values.forEach { $0.task.cancel() }
         cancel(tabId: tabId)
     }
 
@@ -69,21 +81,72 @@ final class RendererFileImport {
         return file
     }
 
-    func access(_ call: GuestFileAccessCall, tabId: UUID) async throws -> Data? {
+    func uploadFile(_ id: UUID, tabId: UUID, reloadKey: Int) throws -> RendererUploadFile {
+        let selected = try file(id, tabId: tabId, reloadKey: reloadKey)
+        return RendererUploadFile(file: selected, lease: try fileIO.reserve(tabId: tabId))
+    }
+
+    func startAccess(
+        _ call: GuestFileAccessCall, tabId: UUID,
+        deliver: @escaping (GuestFileAccessReply, RendererFileIO.Lease) async -> Void,
+        immediate: (GuestFileAccessReply) -> Void
+    ) {
+        guard accesses[tabId]?[call.id] == nil else { return }
         if call.operation == .release {
             if references[tabId]?.reloadKey == call.reloadKey { references[tabId]?.files.removeValue(forKey: call.fileId) }
-            return nil
+            immediate(.init(id: call.id))
+            return
         }
-        let selected = try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
-        let result = try await Task.detached { () throws -> Data? in
-            switch call.operation {
-            case .read: try selected.read(offset: call.offset ?? -1, count: GuestFileAccessCall.chunkBytes)
-            case .image, .thumbnail: try selected.image(thumbnail: call.operation == .thumbnail)
-            case .release: nil
+        do {
+            let selected = try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
+            let lease = try fileIO.reserve(tabId: tabId)
+            let task = Task {
+                defer {
+                    // Keep quota through delivery even if the reply waits in the IPC queue.
+                    withExtendedLifetime(lease) {}
+                    finishAccess(tabId: tabId, id: call.id)
+                }
+                let response = await readAccess(call, tabId: tabId, selected: selected, lease: lease)
+                guard !Task.isCancelled else { return }
+                await deliver(response, lease)
             }
-        }.value
-        _ = try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
-        return result
+            let timeout = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(GuestFileAccessCall.timeoutSeconds)) }
+                catch { return }
+                self?.cancelAccess(.init(id: call.id, reloadKey: call.reloadKey), tabId: tabId)
+            }
+            accesses[tabId, default: [:]][call.id] = PendingAccess(reloadKey: call.reloadKey, task: task, timeout: timeout)
+        } catch {
+            immediate(.init(id: call.id, error: error.localizedDescription))
+        }
+    }
+
+    func cancelAccess(_ call: GuestFileAccessCall.Cancellation, tabId: UUID) {
+        guard let access = accesses[tabId]?[call.id], access.reloadKey == call.reloadKey else { return }
+        access.task.cancel()
+    }
+
+    private func finishAccess(tabId: UUID, id: UUID) {
+        accesses[tabId]?.removeValue(forKey: id)?.timeout.cancel()
+        if accesses[tabId]?.isEmpty == true { accesses.removeValue(forKey: tabId) }
+    }
+
+    private func readAccess(
+        _ call: GuestFileAccessCall, tabId: UUID, selected: RendererLocalFile, lease: RendererFileIO.Lease
+    ) async -> GuestFileAccessReply {
+        do {
+            let data = try await lease.perform { () throws -> Data? in
+                switch call.operation {
+                case .read: try selected.read(offset: call.offset ?? -1, count: GuestFileAccessCall.chunkBytes)
+                case .image, .thumbnail: try selected.image(thumbnail: call.operation == .thumbnail)
+                case .release: nil
+                }
+            }
+            _ = try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
+            return .init(id: call.id, data: data)
+        } catch {
+            return .init(id: call.id, error: error.localizedDescription)
+        }
     }
 
     func cancel(tabId: UUID, message: String = "The file selection was cancelled.") {

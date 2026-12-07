@@ -105,3 +105,14 @@ nonisolated final class RendererLocalFile: Sendable {
         return total
     }
 }
+
+nonisolated struct RendererUploadFile: Sendable {
+    let file: RendererLocalFile
+    let lease: RendererFileIO.Lease
+
+    var reference: GuestFileImportReply.Reference { file.reference }
+
+    func read(offset: Int, count: Int) async throws -> Data {
+        try await lease.perform { try file.read(offset: offset, count: count) }
+    }
+}

@@ -846,11 +846,16 @@ final class RendererProcessPool: ObservableObject {
                 Task { await self.handleFileImport(userInfoJSON, tabId: tabId, worker: worker) }
                 return
             }
-            if name == GuestFileAccessCall.requestEvent {
+            if name == GuestFileAccessCall.requestEvent || name == GuestFileAccessCall.Cancellation.event {
                 guard let self, let worker, let tabId = UUID(uuidString: tab),
-                      self.worker(for: tabId) === worker, userInfoJSON.utf8.count <= 4096,
-                      let call = try? JSONDecoder().decode(GuestFileAccessCall.self, from: Data(userInfoJSON.utf8)) else { return }
-                Task { await self.handleFileAccess(call, tabId: tabId, worker: worker) }
+                      self.worker(for: tabId) === worker, userInfoJSON.utf8.count <= 4096 else { return }
+                let data = Data(userInfoJSON.utf8)
+                if name == GuestFileAccessCall.Cancellation.event {
+                    guard let call = try? JSONDecoder().decode(GuestFileAccessCall.Cancellation.self, from: data) else { return }
+                    self.fileImport.cancelAccess(call, tabId: tabId)
+                } else if let call = try? JSONDecoder().decode(GuestFileAccessCall.self, from: data) {
+                    self.handleFileAccess(call, tabId: tabId, worker: worker)
+                }
                 return
             }
             if name == GuestFileExportCall.requestEvent {
@@ -912,12 +917,12 @@ final class RendererProcessPool: ObservableObject {
                 Task { [weak self, weak worker, uploadScope] in
                     let response: RealmServiceReply
                     do {
-                        let file: RendererLocalFile?
+                        let file: RendererUploadFile?
                         if let upload = request.upload, let fileId = upload.fileId {
                             guard upload.action == .send, request.payload.isEmpty else {
                                 throw RealmServiceError(message: "Invalid Service upload file reference.")
                             }
-                            file = try self?.fileImport.file(fileId, tabId: tabId, reloadKey: upload.reloadKey)
+                            file = try self?.fileImport.uploadFile(fileId, tabId: tabId, reloadKey: upload.reloadKey)
                             guard file != nil else { throw RendererLocalFile.Failure.unavailable }
                         } else {
                             file = nil
@@ -1104,27 +1109,29 @@ final class RendererProcessPool: ObservableObject {
         }
     }
 
-    private func handleFileAccess(_ call: GuestFileAccessCall, tabId: UUID, worker: Worker) async {
-        guard self.worker(for: tabId) === worker else { return }
-        let reply: GuestFileAccessReply
-        do {
-            let data = try await fileImport.access(call, tabId: tabId)
-            reply = .init(id: call.id, data: data)
-        } catch {
-            reply = .init(id: call.id, error: error.localizedDescription)
-        }
-        guard self.worker(for: tabId) === worker else { return }
-        do {
-            try await worker.connection.sendHostStreamEvent(
-                name: GuestFileAccessCall.responseEvent, tabId: tabId.uuidString,
-                retainedBytes: reply.data?.count ?? 0
-            ) {
-                let encoder = JSONEncoder()
-                encoder.outputFormatting = [.withoutEscapingSlashes]
-                return String(decoding: try encoder.encode(reply), as: UTF8.self)
+    private func handleFileAccess(_ call: GuestFileAccessCall, tabId: UUID, worker: Worker) {
+        fileImport.startAccess(call, tabId: tabId) { [weak self, weak worker] reply, lease in
+            guard let self, let worker, self.worker(for: tabId) === worker else { return }
+            do {
+                try await worker.connection.sendHostStreamEvent(
+                    name: GuestFileAccessCall.responseEvent, tabId: tabId.uuidString,
+                    retainedBytes: reply.data?.count ?? 0
+                ) {
+                    try withExtendedLifetime(lease) { try reply.encodedJSON() }
+                }
+            } catch {
+                if !Task.isCancelled {
+                    AppLogger.reactNative.error("Could not deliver selected file data: \(error.localizedDescription)")
+                }
             }
-        } catch {
-            AppLogger.reactNative.error("Could not deliver selected file data: \(error.localizedDescription)")
+        } immediate: { reply in
+            do {
+                try worker.connection.sendHostEvent(
+                    name: GuestFileAccessCall.responseEvent, userInfoJSON: reply.encodedJSON(), tabId: tabId.uuidString
+                )
+            } catch {
+                AppLogger.reactNative.error("Could not reply to selected file request: \(error.localizedDescription)")
+            }
         }
     }
 

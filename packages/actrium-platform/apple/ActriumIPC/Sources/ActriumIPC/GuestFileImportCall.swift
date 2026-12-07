@@ -89,10 +89,22 @@ public struct GuestFileImportReply: Codable, Sendable {
 public struct GuestFileAccessCall: Codable, Sendable {
     public static let requestEvent = "com.actrium.fileAccess.request"
     public static let responseEvent = "com.actrium.fileAccess.response"
+    public static let timeoutSeconds = 30
     public static let chunkBytes = 256 * 1024
     public static let previewBytes = 2 * 1024 * 1024
 
     public enum Operation: String, Codable, Sendable { case read, image, thumbnail, release }
+
+    public struct Cancellation: Codable, Sendable {
+        public static let event = "com.actrium.fileAccess.cancel"
+        public let id: UUID
+        public let reloadKey: Int
+
+        public init(id: UUID, reloadKey: Int) {
+            self.id = id
+            self.reloadKey = reloadKey
+        }
+    }
 
     public let id: UUID
     public let reloadKey: Int
@@ -118,5 +130,11 @@ public struct GuestFileAccessReply: Codable, Sendable {
         self.id = id
         self.data = data
         self.error = error
+    }
+
+    public func encodedJSON() throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        return String(decoding: try encoder.encode(self), as: UTF8.self)
     }
 }

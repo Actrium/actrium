@@ -2,7 +2,25 @@ import { expect, test } from 'bun:test';
 import { createContext, runInContext } from 'node:vm';
 import { GUEST_BUNDLE_CODE } from '../guest/build/bundle';
 import { encodeBase64 } from '../guest/runtime/reconciler/sandbox-compat';
-import { createFilePicker } from './selected-file';
+import { File, createFilePicker } from './selected-file';
+
+test('the SDK exposes the complete-read limit while streaming remains pull-based', async () => {
+  const offsets: number[] = [];
+  const file = new File({ fileId: 'file', name: 'large.txt', size: 33 * 1024 * 1024, type: 'text/plain' }, {
+    read: async ({ offset }) => { offsets.push(offset); return 'QQ=='; },
+    release: async () => {},
+  });
+  expect(File.maxBufferBytes).toBe(32 * 1024 * 1024);
+  await expect(file.arrayBuffer()).rejects.toThrow(RangeError);
+  await expect(file.text()).rejects.toThrow(RangeError);
+  expect(offsets).toEqual([]);
+  const reader = file.stream();
+  expect((await reader.next()).value).toEqual(Uint8Array.of(65));
+  expect(offsets).toEqual([0]);
+  expect((await reader.next()).value).toEqual(Uint8Array.of(65));
+  expect(offsets).toEqual([0, 1]);
+  await reader.return();
+});
 
 test('selected files are lazy and combine consecutive chunks for complete reads', async () => {
   const metadata = { fileId: 'file', name: 'example.txt', size: 4, type: 'text/plain' };

@@ -324,7 +324,7 @@ final class RealmServiceBindings {
     }
 
     func call(
-        _ request: RealmServiceCall, tabId: UUID, uploadScope: RealmServiceUploadScope? = nil, file: RendererLocalFile? = nil
+        _ request: RealmServiceCall, tabId: UUID, uploadScope: RealmServiceUploadScope? = nil, file: RendererUploadFile? = nil
     ) async throws -> Data {
         guard let binding = bindings[tabId] else {
             throw RealmServiceError(message: "The tab has no Realm Service.")
@@ -939,7 +939,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     }
 
     func callUpload(
-        _ request: RealmServiceCall, _ upload: RealmServiceCall.Upload, scope: RealmServiceUploadScope, file: RendererLocalFile?
+        _ request: RealmServiceCall, _ upload: RealmServiceCall.Upload, scope: RealmServiceUploadScope, file: RendererUploadFile?
     ) async throws -> Data {
         guard uploadsAllowed, scope.isCurrent, !stopped, localFrontHandoff == nil,
               (1...300_000).contains(request.timeoutMs) else {
@@ -1013,32 +1013,26 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
 
     private func writeUpload(
         _ request: RealmServiceCall, id: UUID, streamId: String, chunkSize: Int,
-        pin: (peer: RuntimeConnection, route: String), file: RendererLocalFile?
+        pin: (peer: RuntimeConnection, route: String), file: RendererUploadFile?
     ) async throws {
-        try await withThrowingTaskGroup(of: Void.self) { tasks in
-            tasks.addTask {
-                try await self.writeUploadChunks(
-                    request, id: id, streamId: streamId, chunkSize: chunkSize, pin: pin, file: file
-                )
-            }
-            tasks.addTask {
-                try await Task.sleep(for: .milliseconds(request.timeoutMs))
-                throw ActrBindings.ActrError.TimedOut
-            }
-            defer { tasks.cancelAll() }
-            _ = try await tasks.next()
+        try await RealmServiceUploadDeadline.run(for: .milliseconds(request.timeoutMs)) {
+            try await self.writeUploadChunks(
+                request, id: id, streamId: streamId, chunkSize: chunkSize, pin: pin, file: file
+            )
         }
     }
 
     private func writeUploadChunks(
         _ request: RealmServiceCall, id: UUID, streamId: String, chunkSize: Int,
-        pin: (peer: RuntimeConnection, route: String), file: RendererLocalFile?
+        pin: (peer: RuntimeConnection, route: String), file: RendererUploadFile?
     ) async throws {
         let size = file?.reference.size ?? request.payload.count
         for (sequence, range) in RealmServiceUploadChunks.ranges(end: size, chunkSize: chunkSize) {
             try Task.checkCancellation()
             guard uploads.isActive(id) else { throw CancellationError() }
-            let payload = try file?.read(offset: range.lowerBound, count: range.count) ?? request.payload.subdata(in: range)
+            let payload = try await file?.read(offset: range.lowerBound, count: range.count) ?? request.payload.subdata(in: range)
+            try Task.checkCancellation()
+            guard uploads.isActive(id) else { throw CancellationError() }
             let chunk = ActrBindings.DataChunk(
                 streamId: streamId, sequence: sequence, payload: payload,
                 metadata: [], timestampMs: Int64(Date().timeIntervalSince1970 * 1_000)
