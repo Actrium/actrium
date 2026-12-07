@@ -1113,6 +1113,7 @@ dictionary RealmPackageInfo {
 dictionary RealmProfileInfo {
     /// Canonical Realm name `<realm_id>@<domain>`.
     string realm_name;
+    string application_template_id;
     string display_name;
     /// Always `active`; retired Realms are rejected.
     string status;

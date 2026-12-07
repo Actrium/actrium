@@ -5,11 +5,84 @@ use actr_protocol::{
     KeyStatus::{Active, Retired},
     rotation_payload,
 };
-use actrium_core::GuestLocalStorage;
+use actrium_core::{GuestLocalStorage, GuestLocalStorageDeadline, GuestLocalStorageMutation};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
 use support::{accepted, key, origin, profile, public, resolved, stored, unqualified};
+
+struct NoDeadline;
+
+impl GuestLocalStorageDeadline for NoDeadline {
+    fn expired(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn template_storage_is_shared_by_publisher_and_full_template_id_only() {
+    let (root, package) = (key(61), key(62));
+    let store = GuestLocalStorage::new(":memory:".into());
+    let identity = accepted(&store, single_profile(1, "root", &root, &package));
+
+    let first = format!("{}:Publisher.Counter-v1", origin(&package, "counter"));
+    let same_template = format!("{}:Publisher.Counter-v1", origin(&package, "new-front"));
+    let other_template = format!("{}:Publisher.Counter-v2", origin(&package, "counter"));
+    let selected = resolved(&store, first.clone(), &identity);
+    let shared = resolved(&store, same_template.clone(), &identity);
+    let isolated = resolved(&store, other_template.clone(), &identity);
+
+    assert!(selected.ends_with(":Publisher.Counter-v1"));
+    let read = |origin: String, principal: String| {
+        store.read_authorized(
+            origin,
+            principal,
+            identity.clone(),
+            "theme".into(),
+            Box::new(NoDeadline),
+        )
+    };
+    store
+        .write_authorized(
+            selected.clone(),
+            first,
+            identity.clone(),
+            GuestLocalStorageMutation::Set {
+                key: "theme".into(),
+                value: "dark".into(),
+            },
+            Box::new(NoDeadline),
+        )
+        .unwrap();
+
+    assert_eq!(
+        read(shared, same_template).unwrap().as_deref(),
+        Some("dark")
+    );
+    assert_eq!(read(isolated, other_template.clone()).unwrap(), None);
+    assert!(read(selected, other_template).is_err());
+}
+
+#[test]
+fn template_storage_starts_empty_without_copying_old_program_data() {
+    let (root, package) = (key(61), key(62));
+    let store = GuestLocalStorage::new(":memory:".into());
+    let identity = accepted(&store, single_profile(1, "root", &root, &package));
+    let legacy = origin(&package, "counter");
+    let legacy_origin = resolved(&store, legacy.clone(), &identity);
+    for old in [legacy_origin, legacy.clone()] {
+        store.set_item(old, "theme".into(), "old".into()).unwrap();
+    }
+
+    let principal = format!("{legacy}:Publisher.Counter-v1");
+    let template_origin = resolved(&store, principal, &identity);
+    assert_eq!(stored(&store, template_origin, "theme"), None);
+    assert!(
+        store
+            .authorized_signed_origin(format!("{legacy}:bad:id"), Some(identity))
+            .is_err()
+    );
+}
 
 #[test]
 fn verified_package_and_root_rotations_keep_one_storage_identity_after_restart() {

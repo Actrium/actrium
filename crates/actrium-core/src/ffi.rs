@@ -857,6 +857,7 @@ pub struct RealmPackageInfo {
 pub struct RealmProfileInfo {
     /// Canonical Realm name `<realm_id>@<domain>`.
     pub realm_name: String,
+    pub application_template_id: String,
     pub display_name: String,
     /// Always `active`; retired Realms are rejected.
     pub status: String,
@@ -1267,6 +1268,7 @@ fn realm_profile_info(profile: &RealmProfile) -> Result<RealmProfileInfo, CoreEr
 
     Ok(RealmProfileInfo {
         realm_name: profile.realm.name.clone(),
+        application_template_id: profile.realm.application_template_id.clone(),
         display_name: profile.realm.display_name.clone(),
         status: "active".to_string(),
         sequence: profile.sequence,
@@ -6178,6 +6180,7 @@ mod tests {
             keys.to_string(),
         )
         .unwrap();
+        assert_eq!(profile.application_template_id, "notes");
         assert_eq!(profile.packages.len(), 3);
         assert_eq!(profile.primary_package, "notes");
         let front = profile
