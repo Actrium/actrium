@@ -6,6 +6,62 @@ import Testing
 
 @MainActor
 struct RendererFileImportLifecycleTests {
+    @Test func referencesCarryMetadataOnlyAndExpireOnReload() async throws {
+        let window = PickerTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sizes = [8, 4, 4, 16].map { $0 * 1024 * 1024 }
+        let originals = try sizes.enumerated().map { index, size in
+            let url = directory.appendingPathComponent("attachment-\(index).pdf")
+            try Data([0x42]).write(to: url)
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: UInt64(size))
+            try handle.close()
+            return try RendererLocalFile(url: url)
+        }
+        let picker = ControlledPicker(result: .success(originals.map(SelectedGuestFile.reference)))
+        let broker = RendererFileImport(makePicker: { picker })
+        let tabId = UUID()
+        let result = try await request(broker, tabId: tabId, reloadKey: 1, reference: true) { window }
+        let references = try #require(result.references)
+        #expect(references.map(\.size) == sizes)
+        #expect(result.files.isEmpty)
+        #expect(try result.encodedJSON().utf8.count < 1024)
+        let fileId = try #require(references.first?.fileId)
+        let read = GuestFileAccessCall(reloadKey: 1, fileId: fileId, operation: .read, offset: 0)
+        let chunk = try #require(try await broker.access(read, tabId: tabId))
+        #expect(chunk.count == GuestFileAccessCall.chunkBytes)
+        #expect(chunk.first == 0x42)
+        #expect(throws: RendererLocalFile.Failure.unavailable) { try broker.file(fileId, tabId: UUID(), reloadKey: 1) }
+        broker.update(tabId: tabId, reloadKey: 2)
+        #expect(throws: RendererLocalFile.Failure.unavailable) { try broker.file(fileId, tabId: tabId, reloadKey: 1) }
+    }
+
+    @Test func readsAndDecodesAnUnlinkedProviderFileThroughItsDescriptor() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
+        let png = try #require(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="
+        ))
+        try png.write(to: url)
+        let file = try RendererLocalFile(url: url)
+        try FileManager.default.removeItem(at: url)
+        #expect(try file.read(offset: 0, count: file.reference.size) == png)
+        #expect(try file.image(thumbnail: true) != nil)
+        #expect(try file.image(thumbnail: false) != nil)
+    }
+
+    @Test func rejectsAnOriginalEditedAfterSelection() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data([1]).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = try RendererLocalFile(url: url)
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.truncate(atOffset: 8)
+        try handle.close()
+        #expect(throws: RendererLocalFile.Failure.changed) { try file.read(offset: 0, count: 1) }
+    }
+
     @Test func reloadCancelsTheOldRequestAndIgnoresItsLateResult() async throws {
         let window = PickerTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
         let oldPicker = ControlledPicker()
@@ -26,11 +82,11 @@ struct RendererFileImportLifecycleTests {
 
         let newRequest = Task { try await request(broker, tabId: tabId, reloadKey: 2) { window } }
         try await newPicker.waitUntilStarted()
-        oldPicker.finish(.success([.init(name: "stale.txt", data: Data([1]))]))
+        oldPicker.finish(.success([.inline(.init(name: "stale.txt", data: Data([1])))]))
         await Task.yield()
         let busy = try await request(broker, tabId: tabId, reloadKey: 2) { window }
         #expect(busy.error == "A selection dialog is already open.")
-        newPicker.finish(.success([.init(name: "current.txt", data: Data([2]))]))
+        newPicker.finish(.success([.inline(.init(name: "current.txt", data: Data([2])))]))
         let result = try await newRequest.value
         #expect(result.error == nil)
         #expect(result.files.map(\.name) == ["current.txt"])
@@ -39,7 +95,7 @@ struct RendererFileImportLifecycleTests {
     @Test func aTimedOutRequestReleasesItsPickerAndAllowsRetry() async throws {
         let window = PickerTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
         let stalled = ControlledPicker()
-        let retry = ControlledPicker(result: .success([.init(name: "retry.txt", data: Data())]))
+        let retry = ControlledPicker(result: .success([.inline(.init(name: "retry.txt", data: Data()))]))
         var pickers = [stalled, retry]
         let broker = RendererFileImport(timeout: 0.1, makePicker: { pickers.removeFirst() })
         let tabId = UUID()
@@ -102,7 +158,7 @@ struct RendererFileImportLifecycleTests {
         }
         try await picker.waitUntilStarted()
         authorized = false
-        picker.finish(.success([.init(name: "private.txt", data: Data([1]))]))
+        picker.finish(.success([.inline(.init(name: "private.txt", data: Data([1])))]))
         let result = try await pending.value
         #expect(result.error == "File import authorization changed.")
         #expect(result.files.isEmpty)
@@ -112,7 +168,7 @@ struct RendererFileImportLifecycleTests {
         let window = PickerTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
         let cancelled = ControlledPicker(result: .success([]))
         let failed = ControlledPicker(result: .failure(CocoaError(.fileReadNoSuchFile)))
-        let selected = ControlledPicker(result: .success([.init(name: "retry.txt", data: Data())]))
+        let selected = ControlledPicker(result: .success([.inline(.init(name: "retry.txt", data: Data()))]))
         var pickers = [cancelled, failed, selected]
         let broker = RendererFileImport(makePicker: { pickers.removeFirst() })
         let tabId = UUID()
@@ -126,10 +182,10 @@ struct RendererFileImportLifecycleTests {
     }
 
     private func request(
-        _ broker: RendererFileImport, tabId: UUID, reloadKey: Int,
+        _ broker: RendererFileImport, tabId: UUID, reloadKey: Int, reference: Bool? = nil,
         authorizedWindow: @escaping () -> NSWindow?
     ) async throws -> GuestFileImportReply {
-        let call = GuestFileImportCall(reloadKey: reloadKey, source: .photos, accept: [], multiple: true)
+        let call = GuestFileImportCall(reloadKey: reloadKey, source: .photos, accept: [], multiple: true, reference: reference)
         let json = String(decoding: try JSONEncoder().encode(call), as: UTF8.self)
         let response = try await broker.reply(to: json, tabId: tabId) { _ in authorizedWindow() }
         let encoded = try #require(response)
@@ -144,16 +200,16 @@ private final class PickerTestWindow: NSWindow {
 
 @MainActor
 private final class ControlledPicker: FileImportPicking {
-    private var continuation: CheckedContinuation<[GuestFileImportReply.File], Error>?
-    private let result: Result<[GuestFileImportReply.File], Error>?
+    private var continuation: CheckedContinuation<[SelectedGuestFile], Error>?
+    private let result: Result<[SelectedGuestFile], Error>?
     private var started = false
     private(set) var cancelled = false
 
-    init(result: Result<[GuestFileImportReply.File], Error>? = nil) {
+    init(result: Result<[SelectedGuestFile], Error>? = nil) {
         self.result = result
     }
 
-    func pick(_ call: GuestFileImportCall, in window: NSWindow) async throws -> [GuestFileImportReply.File] {
+    func pick(_ call: GuestFileImportCall, in window: NSWindow) async throws -> [SelectedGuestFile] {
         started = true
         if let result { return try result.get() }
         return try await withCheckedThrowingContinuation { continuation = $0 }
@@ -162,7 +218,7 @@ private final class ControlledPicker: FileImportPicking {
     // Keep the continuation alive to simulate a provider that calls back after cancellation.
     func cancel() { cancelled = true }
 
-    func finish(_ result: Result<[GuestFileImportReply.File], Error>) {
+    func finish(_ result: Result<[SelectedGuestFile], Error>) {
         let pending = continuation
         continuation = nil
         pending?.resume(with: result)

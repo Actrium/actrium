@@ -27,6 +27,7 @@ final class RendererFileImport {
     private let makePicker: () -> any FileImportPicking
     private let timeout: TimeInterval
     private var pending: [UUID: Pending] = [:]
+    private var references: [UUID: (reloadKey: Int, files: [UUID: RendererLocalFile])] = [:]
 
     convenience init() {
         self.init(makePicker: { NativeFilePicker() })
@@ -49,10 +50,40 @@ final class RendererFileImport {
     }
 
     func update(tabId: UUID, reloadKey: Int) {
+        if references[tabId]?.reloadKey != reloadKey { references.removeValue(forKey: tabId) }
         guard let request = pending[tabId] else { return }
         if request.reloadKey != reloadKey || request.authorizedWindow() !== request.window {
             cancel(tabId: tabId)
         }
+    }
+
+    func close(tabId: UUID) {
+        references.removeValue(forKey: tabId)
+        cancel(tabId: tabId)
+    }
+
+    func file(_ id: UUID, tabId: UUID, reloadKey: Int) throws -> RendererLocalFile {
+        guard let scope = references[tabId], scope.reloadKey == reloadKey, let file = scope.files[id] else {
+            throw RendererLocalFile.Failure.unavailable
+        }
+        return file
+    }
+
+    func access(_ call: GuestFileAccessCall, tabId: UUID) async throws -> Data? {
+        if call.operation == .release {
+            if references[tabId]?.reloadKey == call.reloadKey { references[tabId]?.files.removeValue(forKey: call.fileId) }
+            return nil
+        }
+        let selected = try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
+        let result = try await Task.detached { () throws -> Data? in
+            switch call.operation {
+            case .read: try selected.read(offset: call.offset ?? -1, count: GuestFileAccessCall.chunkBytes)
+            case .image, .thumbnail: try selected.image(thumbnail: call.operation == .thumbnail)
+            case .release: nil
+            }
+        }.value
+        _ = try file(call.fileId, tabId: tabId, reloadKey: call.reloadKey)
+        return result
     }
 
     func cancel(tabId: UUID, message: String = "The file selection was cancelled.") {
@@ -90,7 +121,7 @@ final class RendererFileImport {
         let picker = makePicker()
         return await withCheckedContinuation { continuation in
             let task = Task {
-                let reply = await select(call, picker: picker, window: window, authorizedWindow: authorizedWindow)
+                let reply = await select(call, tabId: tabId, picker: picker, window: window, authorizedWindow: authorizedWindow)
                 finish(tabId: tabId, reply: reply)
             }
             pending[tabId] = Pending(
@@ -106,7 +137,7 @@ final class RendererFileImport {
     }
 
     private func select(
-        _ call: GuestFileImportCall, picker: any FileImportPicking, window: NSWindow,
+        _ call: GuestFileImportCall, tabId: UUID, picker: any FileImportPicking, window: NSWindow,
         authorizedWindow: () -> NSWindow?
     ) async -> GuestFileImportReply {
         do {
@@ -115,11 +146,25 @@ final class RendererFileImport {
             guard authorizedWindow() === window else {
                 return GuestFileImportReply(id: call.id, error: "File import authorization changed.")
             }
-            return GuestFileImportReply(id: call.id, files: files)
+            if call.reference == true {
+                let selected: [RendererLocalFile] = files.compactMap { if case .reference(let file) = $0 { file } else { nil } }
+                try register(selected, tabId: tabId, reloadKey: call.reloadKey)
+                return GuestFileImportReply(id: call.id, references: selected.map(\.reference))
+            }
+            let originals: [GuestFileImportReply.File] = files.compactMap { if case .inline(let file) = $0 { file } else { nil } }
+            return GuestFileImportReply(id: call.id, files: originals)
         } catch {
-            let message = (error as? NativeFilePicker.Failure)?.errorDescription ?? "Could not read the selected items."
+            let message = (error as? NativeFilePicker.Failure)?.errorDescription
+                ?? (error as? RendererLocalFile.Failure)?.errorDescription ?? "Could not read the selected items."
             return GuestFileImportReply(id: call.id, error: message)
         }
+    }
+
+    private func register(_ files: [RendererLocalFile], tabId: UUID, reloadKey: Int) throws {
+        var current = references[tabId]?.reloadKey == reloadKey ? references[tabId]?.files ?? [:] : [:]
+        guard files.count <= 64 - current.count else { throw RendererLocalFile.Failure.tooManyOpenFiles }
+        for file in files { current[file.reference.fileId] = file }
+        references[tabId] = (reloadKey, current)
     }
 
     private func finish(tabId: UUID, reply: GuestFileImportReply) {
@@ -128,15 +173,25 @@ final class RendererFileImport {
     }
 }
 
+nonisolated enum SelectedGuestFile: Sendable {
+    case inline(GuestFileImportReply.File)
+    case reference(RendererLocalFile)
+
+    var inlineSize: Int {
+        if case .inline(let file) = self { return file.data.count }
+        return 0
+    }
+}
+
 @MainActor
 protocol FileImportPicking: AnyObject {
-    func pick(_ call: GuestFileImportCall, in window: NSWindow) async throws -> [GuestFileImportReply.File]
+    func pick(_ call: GuestFileImportCall, in window: NSWindow) async throws -> [SelectedGuestFile]
     func cancel()
 }
 
 @MainActor
 private final class NativeFilePicker: FileImportPicking {
-    private typealias File = GuestFileImportReply.File
+    private typealias File = SelectedGuestFile
     private static let maxCount = 10
     private var cancelPresentation: (() -> Void)?
     private var loadingPhoto: CheckedContinuation<File, Error>?
@@ -165,11 +220,11 @@ private final class NativeFilePicker: FileImportPicking {
         }
     }
 
-    func pick(_ call: GuestFileImportCall, in window: NSWindow) async throws -> [GuestFileImportReply.File] {
+    func pick(_ call: GuestFileImportCall, in window: NSWindow) async throws -> [SelectedGuestFile] {
         try Task.checkCancellation()
         switch call.source {
         case .files: return try await pickFiles(call, in: window)
-        case .photos: return try await pickPhotos(multiple: call.multiple, in: window)
+        case .photos: return try await pickPhotos(call, in: window)
         }
     }
 
@@ -185,11 +240,13 @@ private final class NativeFilePicker: FileImportPicking {
         try Task.checkCancellation()
         let urls = panel.urls
         guard urls.count <= Self.maxCount else { throw Failure.tooManyFiles }
+        let reference = call.reference == true
         let reading = Task.detached {
             var remaining = GuestFileImportCall.maxBytes
             return try urls.map { url in
-                let file = try Self.readFile(url, limit: remaining)
-                remaining -= file.data.count
+                try Task.checkCancellation()
+                let file = try Self.selectedFile(url, reference: reference, limit: remaining)
+                remaining -= file.inlineSize
                 return file
             }
         }
@@ -198,12 +255,12 @@ private final class NativeFilePicker: FileImportPicking {
         return try await reading.value
     }
 
-    private func pickPhotos(multiple: Bool, in window: NSWindow) async throws -> [File] {
+    private func pickPhotos(_ call: GuestFileImportCall, in window: NSWindow) async throws -> [File] {
         var configuration = PHPickerConfiguration()
         configuration.filter = .images
         configuration.preferredAssetRepresentationMode = .current
-        configuration.selectionLimit = multiple ? Self.maxCount : 1
-        if multiple { configuration.selection = .ordered }
+        configuration.selectionLimit = call.multiple ? Self.maxCount : 1
+        if call.multiple { configuration.selection = .ordered }
         let picker = PHPickerViewController(configuration: configuration)
         let selection = PhotoSelection()
         cancelPresentation = { selection.cancel() }
@@ -214,14 +271,14 @@ private final class NativeFilePicker: FileImportPicking {
         var files: [File] = []
         var remaining = GuestFileImportCall.maxBytes
         for result in results {
-            let file = try await loadPhoto(result.itemProvider, limit: remaining)
+            let file = try await loadPhoto(result.itemProvider, reference: call.reference == true, limit: remaining)
             files.append(file)
-            remaining -= file.data.count
+            remaining -= file.inlineSize
         }
         return files
     }
 
-    private func loadPhoto(_ provider: NSItemProvider, limit: Int) async throws -> File {
+    private func loadPhoto(_ provider: NSItemProvider, reference: Bool, limit: Int) async throws -> File {
         try Task.checkCancellation()
         guard let type = provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .image) == true }) else {
             throw Failure.unreadableItem
@@ -232,7 +289,8 @@ private final class NativeFilePicker: FileImportPicking {
                 let result = Result {
                     if let error { throw error }
                     guard let url else { throw Failure.unreadableItem }
-                    return try Self.readFile(url, limit: limit)
+                    // Open the descriptor before the provider removes its temporary file.
+                    return try Self.selectedFile(url, reference: reference, limit: limit, type: UTType(type))
                 }
                 Task { @MainActor in self?.finishPhoto(result) }
             }
@@ -261,7 +319,12 @@ private final class NativeFilePicker: FileImportPicking {
         }
     }
 
-    nonisolated private static func readFile(_ url: URL, limit: Int) throws -> File {
+    nonisolated private static func selectedFile(_ url: URL, reference: Bool, limit: Int, type: UTType? = nil) throws -> File {
+        if reference { return .reference(try RendererLocalFile(url: url, type: type)) }
+        return .inline(try readFile(url, limit: limit))
+    }
+
+    nonisolated private static func readFile(_ url: URL, limit: Int) throws -> GuestFileImportReply.File {
         try Task.checkCancellation()
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -280,7 +343,7 @@ private final class NativeFilePicker: FileImportPicking {
             bytes.append(block)
         }
         let image = RendererAttachmentThumbnail.inspect(data: bytes, fileExtension: url.pathExtension)
-        return File(name: url.lastPathComponent, data: bytes, thumbnail: image.thumbnail, canPreview: image.canPreview)
+        return .init(name: url.lastPathComponent, data: bytes, thumbnail: image.thumbnail, canPreview: image.canPreview)
     }
 }
 

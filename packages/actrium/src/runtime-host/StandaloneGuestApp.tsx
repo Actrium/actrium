@@ -1,7 +1,6 @@
 import React from 'react';
 import {
   ActivityIndicator as NativeActivityIndicator,
-  Image as NativeImage,
   NativeEventEmitter,
   NativeModules,
   Pressable as NativePressable,
@@ -33,7 +32,8 @@ import {
 import { createHostModules, type ActrCall } from './host-modules';
 import { createGuestMenuComponents, guestMenuNames } from './guest-menu';
 import { GuestTTS, type GuestTTSBridge } from './guest-tts';
-import { isAllowedImageSource, pickGuestImageProps } from './image-asset';
+import { guestImage } from './GuestFileImage';
+import { selectedFileImageURI } from './image-asset';
 import { bindNativeLocalStorage } from './local-storage';
 import { Supramark } from './guest-markdown-renderer';
 import { Svg } from './guest-svg-renderer';
@@ -93,29 +93,12 @@ const GuestButton: React.FC<GuestButtonProps> = ({
   </NativePressable>
 );
 
-const GuestImage: React.FC<React.ComponentProps<typeof NativeImage>> = (
-  props
-) => {
-  if (!isAllowedImageSource(props.source)) {
-    return null;
-  }
-  return (
-    <NativeImage
-      {...(pickGuestImageProps(props as Record<string, unknown>) as React.ComponentProps<typeof NativeImage>)}
-    />
-  );
-};
-
 const hostComponents: ComponentMap = {
   Button: GuestButton as unknown as React.ComponentType<
     Record<string, unknown>
   >,
   FlatList: FlatList as unknown as React.ComponentType<Record<string, unknown>>,
   // v1 exposes images as `ImageAsset`; the guest SDK still emits `Image`.
-  Image: GuestImage as unknown as React.ComponentType<Record<string, unknown>>,
-  ImageAsset: GuestImage as unknown as React.ComponentType<
-    Record<string, unknown>
-  >,
   ...(Supramark && { Supramark }),
   ...(Svg && { Svg: Svg as unknown as ComponentMap[string] }),
   ScrollView: ScrollView as React.ComponentType<Record<string, unknown>>,
@@ -182,6 +165,11 @@ type CachedFileResult = { read: { filename: string; base64: string }; preview: s
 type FileImportBridge = {
   pick?: NativePick;
   pickCached?: NativePick;
+  pickReferenced?: NativePick;
+  accessFile?(
+    tabId: string, reloadKey: number, operation: 'read' | 'release' | 'image' | 'thumbnail',
+    fileId: string, offset: number
+  ): Promise<string | null>;
   cachedAttachment?<Action extends keyof CachedFileResult>(
     tabId: string, reloadKey: number, action: Action, fileId: string
   ): Promise<CachedFileResult[Action]>;
@@ -374,6 +362,8 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     const nativeSave = fileExport?.save?.bind(fileExport, tab.id, tab.reloadKey ?? 0);
     const nativePick = fileImport?.pick?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
     const nativePickCached = fileImport?.pickCached?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
+    const nativePickReferenced = fileImport?.pickReferenced?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
+    const accessReferencedFile = fileImport?.accessFile?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
     if (v1?.ok && v1.linkage.links.some(([id]) => id === 'host:file-import') && !nativePick) {
       failMissingFeature('File import is unavailable.');
       return;
@@ -423,6 +413,12 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     };
     const start = async () => {
       if (disposed) return;
+    const resolveFileImage = async (fileId: string, variant: 'image' | 'thumbnail') => {
+      if (disposed || !accessReferencedFile) throw new Error('The selected image is unavailable.');
+      return (await accessReferencedFile(variant, fileId, 0)) ?? null;
+    };
+    const ScopedImage = guestImage(resolveFileImage) as unknown as ComponentMap[string];
+    const components = { ...hostComponents, Image: ScopedImage, ImageAsset: ScopedImage };
     const hostModules = createHostModules({
       hasServiceCapability,
       hasServiceOnCapability,
@@ -443,17 +439,36 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         return nativeSave(input.name, input.base64);
       }),
       pickFiles: nativePick && ((input) => {
-        const pick = input.cache ? nativePickCached : nativePick;
-        if (!pick) throw new Error('Cached file selection is unavailable.');
+        const pick = input.reference ? nativePickReferenced : input.cache ? nativePickCached : nativePick;
+        if (disposed || !pick) throw new Error('The requested file selection is unavailable.');
         return pick(input.source ?? 'files', input.accept ?? [], input.multiple ?? false);
       }),
-      openFilePreview: async (fileId) => {
+      readFile: async ({ fileId, offset }) => {
+        if (disposed || !accessReferencedFile) throw new Error('The selected file reader is unavailable.');
+        const data = await accessReferencedFile('read', fileId, offset);
+        if (typeof data !== 'string') throw new Error('The selected file did not return a read chunk.');
+        return data;
+      },
+      fileThumbnail: (fileId) => resolveFileImage(fileId, 'thumbnail'),
+      openFilePreview: async (fileId, reference) => {
+        if (reference) {
+          const base64 = await resolveFileImage(fileId, 'image');
+          if (!base64) throw new Error('The selected file cannot be displayed as an image.');
+          if (!disposed) setPreview({ fileId, uri: selectedFileImageURI(base64) });
+          return;
+        }
         if (disposed || !fileImport?.cachedAttachment) throw new Error('The attachment preview is unavailable.');
         const uri = await fileImport.cachedAttachment(tab.id, tab.reloadKey ?? 0, 'preview', fileId);
         if (typeof uri !== 'string' || !uri.startsWith('file:///')) throw new Error('Invalid native attachment preview.');
         if (!disposed) setPreview({ fileId, uri });
       },
-      releaseCachedFile: async (fileId) => {
+      releaseCachedFile: async (fileId, reference) => {
+        if (reference) {
+          if (disposed || !accessReferencedFile) throw new Error('The selected file session has ended.');
+          await accessReferencedFile('release', fileId, 0);
+          if (!disposed) setPreview((current) => current?.fileId === fileId ? null : current);
+          return;
+        }
         if (disposed || !fileImport?.cachedAttachment) throw new Error('The attachment cache is unavailable.');
         await fileImport.cachedAttachment(tab.id, tab.reloadKey ?? 0, 'release', fileId);
         if (!disposed) setPreview((current) => current?.fileId === fileId ? null : current);
@@ -485,11 +500,11 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     engine.register(
       linked
         ? Object.fromEntries(
-            Object.entries({ ...hostComponents, ...menus }).filter(([name]) =>
+            Object.entries({ ...components, ...menus }).filter(([name]) =>
               linked.manifest.components.includes(name === 'Image' ? 'ImageAsset' : name)
             )
           )
-        : hostComponents
+        : components
     );
     engine.createReceiver();
 

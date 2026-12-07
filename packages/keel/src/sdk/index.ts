@@ -30,7 +30,8 @@ export {
 } from '../guest/runtime/reconciler/sandbox-compat';
 // Web keyboard bridge (issue #139, L3)
 export type { KeelKeyEvent } from '../shared/keyboard';
-export type { ScrollRequest } from '../shared/style-types';
+export type { FileImageSource, ScrollRequest } from '../shared/style-types';
+export { createFilePicker, File, type FilePickerOptions, type SelectedFileMetadata, type SelectedFileAccess } from './selected-file';
 // Component prop types and event types
 export type {
   ActivityIndicatorProps,
