@@ -54,6 +54,7 @@ fn main() -> Result<()> {
             group,
             force_overwrite_unit,
             working_directory,
+            env_file,
         }) => system::install_systemd_service(system::ServiceArgs {
             service_name,
             install_dir,
@@ -62,6 +63,7 @@ fn main() -> Result<()> {
             group,
             force_overwrite_unit,
             working_directory,
+            env_file,
         }),
         Some(Commands::Update {
             tag,

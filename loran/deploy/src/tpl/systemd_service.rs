@@ -22,7 +22,7 @@ Type=simple
 User={{SERVICE_USER}}
 Group={{SERVICE_GROUP}}
 WorkingDirectory={{WORKING_DIRECTORY}}
-ExecStart={{INSTALL_DIR}}/bin/loran --config {{CONFIG_PATH}}
+{{ENVIRONMENT_FILE_BLOCK}}ExecStart={{INSTALL_DIR}}/bin/loran --config {{CONFIG_PATH}}
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=5
@@ -55,12 +55,40 @@ struct RuntimeConfig {
     bind: RuntimeBindConfig,
     #[serde(default)]
     services: RuntimeServicesConfig,
+    #[serde(default)]
+    recording: RuntimeRecordingConfig,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct RuntimeServicesConfig {
     #[serde(default)]
     signer: Option<RuntimeSignerConfig>,
+    #[serde(default)]
+    packages: Option<RuntimePackagesConfig>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RuntimePackagesConfig {
+    #[serde(default, alias = "delta_store")]
+    store: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RuntimeRecordingConfig {
+    sink: Option<String>,
+    #[serde(default)]
+    observability: Option<RuntimeRecordingChannelConfig>,
+    #[serde(default)]
+    audit: Option<RuntimeRecordingChannelConfig>,
+    #[serde(default)]
+    security: Option<RuntimeRecordingChannelConfig>,
+    #[serde(default)]
+    operations: Option<RuntimeRecordingChannelConfig>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RuntimeRecordingChannelConfig {
+    sink: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -85,7 +113,7 @@ struct RuntimeBindConfig {
     #[serde(default)]
     http: Option<RuntimeListenerConfig>,
     #[serde(default)]
-    https: Option<RuntimeListenerConfig>,
+    signer: Option<RuntimeListenerConfig>,
     #[serde(default)]
     ice: Option<RuntimeListenerConfig>,
 }
@@ -101,6 +129,7 @@ pub struct SystemdServiceTemplate {
     config_path: std::path::PathBuf,
     service_name: String,
     working_directory: PathBuf,
+    env_file: Option<PathBuf>,
 }
 
 impl SystemdServiceTemplate {
@@ -109,12 +138,14 @@ impl SystemdServiceTemplate {
         config_path: std::path::PathBuf,
         service_name: String,
         working_directory: PathBuf,
+        env_file: Option<PathBuf>,
     ) -> Self {
         Self {
             install_config,
             config_path,
             service_name,
             working_directory,
+            env_file,
         }
     }
 
@@ -188,6 +219,15 @@ impl SystemdServiceTemplate {
         let config_path_str = self.config_path.to_string_lossy().to_string();
         let read_write_paths = self.collect_read_write_paths()?.join(" ");
         let read_only_paths = self.collect_read_only_paths()?.join(" ");
+        let environment_file_block = match &self.env_file {
+            Some(env_file) => {
+                self.validate_unit_path(env_file, "environment file")?;
+                let env_str = env_file.to_string_lossy().to_string();
+                assert_single_line("environment file", &env_str)?;
+                format!("EnvironmentFile={env_str}\n")
+            }
+            None => String::new(),
+        };
         let capability_block = if self.requires_low_port_capability() {
             "# Allow binding privileged ports (<1024) while running as non-root\nAmbientCapabilities=CAP_NET_BIND_SERVICE\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE"
         } else {
@@ -212,12 +252,16 @@ impl SystemdServiceTemplate {
 
         println!("ℹ️  ReadWritePaths: {}", read_write_paths);
         println!("ℹ️  ReadOnlyPaths: {}", read_only_paths);
+        if let Some(env_file) = &self.env_file {
+            println!("ℹ️  EnvironmentFile: {}", env_file.display());
+        }
 
         let mut placeholders = HashMap::new();
         placeholders.insert("SERVICE_USER".to_string(), service_user.to_string());
         placeholders.insert("SERVICE_GROUP".to_string(), service_group.to_string());
         placeholders.insert("INSTALL_DIR".to_string(), install_dir_str);
         placeholders.insert("WORKING_DIRECTORY".to_string(), working_dir_str);
+        placeholders.insert("ENVIRONMENT_FILE_BLOCK".to_string(), environment_file_block);
         placeholders.insert("CONFIG_PATH".to_string(), config_path_str);
         placeholders.insert("READ_WRITE_PATHS".to_string(), read_write_paths);
         placeholders.insert("READ_ONLY_PATHS".to_string(), read_only_paths);
@@ -413,6 +457,73 @@ impl SystemdServiceTemplate {
                             "config signer sqlite path",
                         )?;
                     }
+
+                    // services.packages.store (or legacy delta_store alias)
+                    if let Some(store_path) = runtime_cfg
+                        .services
+                        .packages
+                        .as_ref()
+                        .and_then(|p| p.store.as_deref())
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty())
+                    {
+                        let resolved = self.resolve_runtime_path(store_path);
+                        self.add_read_write_path(&mut paths, resolved, "config packages store")?;
+                    }
+
+                    // recording.sink and recording.<channel>.sink file:// URIs
+                    for (label, sink) in [
+                        (
+                            "config recording.sink",
+                            runtime_cfg.recording.sink.as_deref(),
+                        ),
+                        (
+                            "config recording.observability.sink",
+                            runtime_cfg
+                                .recording
+                                .observability
+                                .as_ref()
+                                .and_then(|c| c.sink.as_deref()),
+                        ),
+                        (
+                            "config recording.audit.sink",
+                            runtime_cfg
+                                .recording
+                                .audit
+                                .as_ref()
+                                .and_then(|c| c.sink.as_deref()),
+                        ),
+                        (
+                            "config recording.security.sink",
+                            runtime_cfg
+                                .recording
+                                .security
+                                .as_ref()
+                                .and_then(|c| c.sink.as_deref()),
+                        ),
+                        (
+                            "config recording.operations.sink",
+                            runtime_cfg
+                                .recording
+                                .operations
+                                .as_ref()
+                                .and_then(|c| c.sink.as_deref()),
+                        ),
+                    ] {
+                        if let Some(raw_path) = sink
+                            .map(str::trim)
+                            .and_then(|uri| uri.strip_prefix("file://"))
+                            .filter(|p| !p.is_empty())
+                        {
+                            let resolved = self.resolve_runtime_path(raw_path);
+                            let dir = if raw_path.ends_with('/') {
+                                resolved
+                            } else {
+                                resolved.parent().map(Path::to_path_buf).unwrap_or(resolved)
+                            };
+                            self.add_read_write_path(&mut paths, dir, label)?;
+                        }
+                    }
                 }
                 Err(err) => {
                     println!(
@@ -492,15 +603,46 @@ impl SystemdServiceTemplate {
         Ok(())
     }
 
+    fn allowed_runtime_write_roots(&self) -> Vec<PathBuf> {
+        let mut roots = vec![
+            normalize_path(&self.install_config.install_dir),
+            normalize_path(&self.working_directory),
+            PathBuf::from("/var/lib/loran"),
+            PathBuf::from("/var/log/loran"),
+            PathBuf::from("/run/loran"),
+            PathBuf::from("/var/run/loran"),
+        ];
+
+        // Allow FHS state/log/runtime roots scoped to a custom service name
+        // when the service name is a single safe path component.
+        let safe_service_name = !self.service_name.is_empty()
+            && self.service_name != "loran"
+            && !self.service_name.contains('/')
+            && !self.service_name.contains('\\')
+            && self.service_name != "."
+            && self.service_name != "..";
+        if safe_service_name {
+            roots.push(PathBuf::from("/var/lib").join(&self.service_name));
+            roots.push(PathBuf::from("/var/log").join(&self.service_name));
+            roots.push(PathBuf::from("/run").join(&self.service_name));
+            roots.push(PathBuf::from("/var/run").join(&self.service_name));
+        }
+
+        roots
+    }
+
     fn validate_runtime_write_path_scope(&self, path: &Path, label: &str) -> Result<()> {
         let normalized = normalize_path(path);
-        let install_dir = normalize_path(&self.install_config.install_dir);
-        let working_directory = normalize_path(&self.working_directory);
-        if normalized.starts_with(&install_dir) || normalized.starts_with(&working_directory) {
+        let allowed_roots = self.allowed_runtime_write_roots();
+        if allowed_roots
+            .iter()
+            .any(|root| normalized.starts_with(root))
+        {
             return Ok(());
         }
         anyhow::bail!(
-            "refusing {label} {} in ReadWritePaths: path must stay under install-dir ({}) or working-directory ({})",
+            "refusing {label} {} in ReadWritePaths: path must stay under install-dir ({}), \
+             working-directory ({}), or standard Loran runtime directories (/var/lib/loran, /var/log/loran, /run/loran)",
             path.display(),
             self.install_config.install_dir.display(),
             self.working_directory.display()
@@ -509,7 +651,6 @@ impl SystemdServiceTemplate {
 
     fn requires_low_port_capability(&self) -> bool {
         const DEFAULT_HTTP_PORT: u16 = 8080;
-        const DEFAULT_HTTPS_PORT: u16 = 8443;
         const DEFAULT_ICE_PORT: u16 = 3478;
 
         let config_text = match std::fs::read_to_string(&self.config_path) {
@@ -521,15 +662,19 @@ impl SystemdServiceTemplate {
             Err(_) => return false,
         };
 
+        let http_port = runtime_cfg
+            .bind
+            .http
+            .as_ref()
+            .map(|cfg| cfg.port.unwrap_or(DEFAULT_HTTP_PORT));
+        let default_signer_port = http_port.unwrap_or(DEFAULT_HTTP_PORT).saturating_add(1);
+
         [
+            http_port,
             runtime_cfg
                 .bind
-                .http
-                .map(|cfg| cfg.port.unwrap_or(DEFAULT_HTTP_PORT)),
-            runtime_cfg
-                .bind
-                .https
-                .map(|cfg| cfg.port.unwrap_or(DEFAULT_HTTPS_PORT)),
+                .signer
+                .map(|cfg| cfg.port.unwrap_or(default_signer_port)),
             runtime_cfg
                 .bind
                 .ice
@@ -620,6 +765,7 @@ mod tests {
             PathBuf::from("/no/such/config.toml"),
             "loran-test".to_string(),
             working_directory.clone(),
+            None,
         );
 
         let paths = template.collect_read_write_paths().unwrap();
@@ -652,8 +798,103 @@ mod tests {
             config_path,
             "loran-test".to_string(),
             dir.join("work"),
+            None,
         );
         (template, dir)
+    }
+
+    #[test]
+    fn read_write_paths_allow_standard_loran_fhs_paths_and_packages_and_recording() {
+        let (template, dir) = template_with_config(
+            r#"
+sqlite_path = "/var/lib/loran"
+
+[services.packages]
+store = "/var/lib/loran/packages"
+
+[recording]
+sink = "file:///var/log/loran/loran.log"
+
+[recording.audit]
+sink = "file:///var/log/loran/audit/events.jsonl"
+
+[recording.security]
+sink = "otlp+http://127.0.0.1:4318/v1/logs"
+"#,
+        );
+
+        let paths = template.collect_read_write_paths().unwrap();
+        assert!(paths.contains(&"/var/lib/loran".to_string()));
+        assert!(paths.contains(&"/var/lib/loran/packages".to_string()));
+        assert!(paths.contains(&"/var/log/loran".to_string()));
+        assert!(paths.contains(&"/var/log/loran/audit".to_string()));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn read_write_paths_accept_legacy_delta_store_alias() {
+        let (template, dir) = template_with_config(
+            r#"
+[services.packages]
+delta_store = "packages"
+"#,
+        );
+
+        let paths = template.collect_read_write_paths().unwrap();
+        assert!(paths.contains(&dir.join("work/packages").to_string_lossy().to_string()));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn read_write_paths_reject_broad_var_lib_root() {
+        let (template, dir) = template_with_config(r#"sqlite_path = "/var/lib""#);
+        assert!(template.collect_read_write_paths().is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn low_port_capability_checks_bind_signer() {
+        let (template, dir) = template_with_config(
+            r#"
+[bind.http]
+port = 8080
+
+[bind.signer]
+port = 443
+"#,
+        );
+        assert!(template.requires_low_port_capability());
+        let _ = std::fs::remove_dir_all(dir);
+
+        let (high_template, high_dir) = template_with_config(
+            r#"
+[bind.http]
+port = 8080
+
+[bind.signer]
+port = 8081
+"#,
+        );
+        assert!(!high_template.requires_low_port_capability());
+        let _ = std::fs::remove_dir_all(high_dir);
+    }
+
+    #[test]
+    fn environment_file_renders_and_validates() {
+        let (mut template, dir) = template_with_config("");
+        let without_env = template.create_service_content("loran", "loran").unwrap();
+        assert!(!without_env.contains("EnvironmentFile="));
+
+        template.env_file = Some(PathBuf::from("/etc/loran/loran.env"));
+        let with_env = template.create_service_content("loran", "loran").unwrap();
+        assert!(with_env.contains("EnvironmentFile=/etc/loran/loran.env\nExecStart="));
+
+        template.env_file = Some(PathBuf::from("relative.env"));
+        assert!(template.create_service_content("loran", "loran").is_err());
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

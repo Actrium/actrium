@@ -67,6 +67,10 @@ pub enum Commands {
         /// and added to ReadWritePaths.
         #[arg(long)]
         working_directory: Option<PathBuf>,
+        /// Optional systemd EnvironmentFile= path (e.g. `/etc/loran/loran.env`
+        /// containing `LORAN_SIGNER_KEK`).
+        #[arg(long)]
+        env_file: Option<PathBuf>,
     },
     /// Upgrade loran to a new version (Release or local binary)
     Update {

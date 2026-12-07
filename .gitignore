@@ -12,6 +12,7 @@ build/
 out/
 .turbo/
 .next/
+.vite/
 **/*.rs.bk
 DerivedData/
 .build/
