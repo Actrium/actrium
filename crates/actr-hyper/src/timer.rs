@@ -287,6 +287,14 @@ timer_inventory! {
         success: "a verified peer channel becomes available", interrupt: "request cancellation or the recovery deadline",
         expiry: "return the terminal channel error so the Host can Attach a fresh session", reset: "each Resume call", external: false
     },
+    ACTRIUM_SESSION_LEASE_MIGRATION => {
+        id: "actrium.front.session_lease_migration", owner: "actrium_front", category: FailureDeadline,
+        duration: "LEASE_MIGRATION_LEAD_SECS before the lease deadline, then LEASE_MIGRATION_POLL",
+        arm: "the lease approaches the earlier of its lease and credential expiry",
+        success: "Resume moves the lease onto the authenticated replacement channel before the deadline",
+        interrupt: "Detach, or a successful migration rescheduling the window",
+        expiry: "the lease expires and the heartbeat's ChannelExpired path has to re-Attach", reset: "every Attach/Resume deadline change", external: false
+    },
     RECOVERY_CLEANUP_TEARDOWN => {
         id: "lifecycle.recovery.cleanup_teardown", owner: "recovery_supervisor", category: FailureDeadline,
         duration: "remaining cleanup obligation deadline", arm: "cleanup effect starts",

@@ -44,6 +44,13 @@ const SESSION_RPC_TIMEOUT_MS: i64 = 30_000;
 /// the request the moment the old channel disappears.
 const CHANNEL_RECOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 const CHANNEL_RECOVERY_POLL: Duration = Duration::from_millis(200);
+/// Open the lease-migration window this far ahead of the lease deadline. RTC
+/// rotation starts 60 seconds before the channel credential expires, so the
+/// window has to open earlier for the replacement to be authenticated when we
+/// look for it.
+const LEASE_MIGRATION_LEAD_SECS: u64 = 90;
+/// Re-check for the authenticated replacement inside the migration window.
+const LEASE_MIGRATION_POLL: Duration = Duration::from_secs(1);
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -167,6 +174,7 @@ pub struct ActriumPeerSession {
     session_transport: ConnType,
     lease_transition: Mutex<()>,
     heartbeat: Mutex<Option<JoinHandle<()>>>,
+    lease_migration: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl ActriumPeerSession {
@@ -603,6 +611,56 @@ impl ActriumPeerSession {
         self.start_heartbeat(interval_ms).await;
     }
 
+    /// Move the lease onto the authenticated replacement channel *before* the
+    /// old one expires, rather than waiting for a heartbeat to come back with
+    /// `ChannelExpired`.
+    ///
+    /// The heartbeat alone cannot guarantee this: with a 300-second
+    /// certificate, rotation starts around second 240, and a 180-second
+    /// heartbeat would only notice the retired channel around second 360 — by
+    /// which time the old lease has expired and `resume` refuses it, forcing a
+    /// fresh Attach. `resume` is a no-op while the channel is unchanged, so
+    /// polling inside this window costs nothing until there is a replacement
+    /// to migrate to.
+    async fn start_lease_migration(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let handle = tokio::spawn(async move {
+            loop {
+                let Some(session) = weak.upgrade() else {
+                    break;
+                };
+                let (expires_at, recovery_required) = {
+                    let state = session.state.lock().await;
+                    (state.expires_at_epoch_secs, state.recovery_required)
+                };
+                if recovery_required {
+                    // The heartbeat gave up on this session; the caller
+                    // re-Attaches instead of migrating a dead lease.
+                    return;
+                }
+                let now = now_secs();
+                let window_opens_at = expires_at.saturating_sub(LEASE_MIGRATION_LEAD_SECS);
+                let delay = if now >= expires_at {
+                    // Expired but not yet abandoned: the heartbeat's recovery
+                    // path owns the deadline, so just re-check shortly.
+                    LEASE_MIGRATION_POLL
+                } else if now < window_opens_at {
+                    Duration::from_secs(window_opens_at - now)
+                } else {
+                    // Inside the window: migrate as soon as the replacement
+                    // authenticates, whatever the heartbeat interval is.
+                    if let Err(error) = session.resume().await {
+                        tracing::debug!(error = %error, "Actrium lease migration is not ready yet");
+                    }
+                    LEASE_MIGRATION_POLL
+                };
+                crate::timer::sleep(crate::timer::ids::ACTRIUM_SESSION_LEASE_MIGRATION, delay)
+                    .await;
+            }
+        });
+        *self.lease_migration.lock().await = Some(handle);
+    }
+
     /// Release the lease immediately and stop the heartbeat.
     pub async fn detach(&self) -> ActrResult<()> {
         let _transition = self.lease_transition.lock().await;
@@ -621,6 +679,9 @@ impl ActriumPeerSession {
         self.session_rpc_bytes("Detach", payload, &channel).await?;
         self.state.lock().await.recovery_required = true;
         if let Some(handle) = self.heartbeat.lock().await.take() {
+            handle.abort();
+        }
+        if let Some(handle) = self.lease_migration.lock().await.take() {
             handle.abort();
         }
         Ok(())
@@ -691,6 +752,7 @@ impl ActrRef {
             session_transport,
             lease_transition: Mutex::new(()),
             heartbeat: Mutex::new(None),
+            lease_migration: Mutex::new(None),
         });
         let mut attach = session.attach_request(&channel);
         sign_attach_request(&mut attach, &session.actr_signing_key);
@@ -708,6 +770,7 @@ impl ActrRef {
         session
             .start_heartbeat(response.lease.heartbeat_interval_ms)
             .await;
+        session.start_lease_migration().await;
         Ok(session)
     }
 }

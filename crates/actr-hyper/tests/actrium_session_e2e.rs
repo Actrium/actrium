@@ -683,6 +683,21 @@ async fn actrium_session_over_forced_turn_with_verified_wss_available() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn actrium_session_rotates_before_certificate_expiry() {
+    certificate_rollover(Duration::from_secs(1)).await;
+}
+
+/// The same rollover with a 60-second heartbeat against a 20-second
+/// credential, so the next heartbeat would only arrive long after the old
+/// certificate expired. Waiting for a heartbeat to report `ChannelExpired`
+/// cannot cover this schedule: the lease has to migrate as soon as the
+/// replacement authenticates. Passing therefore also proves the migration did
+/// not come from the heartbeat, which never fires during this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn actrium_session_migrates_lease_before_expiry_without_a_heartbeat() {
+    certificate_rollover(Duration::from_secs(60)).await;
+}
+
+async fn certificate_rollover(heartbeat: Duration) {
     let mut server = TestSignalingServer::start().await.unwrap();
     server.set_actr_channel_certificate_ttl(20);
     let service_dir = TempDir::new().unwrap();
@@ -691,7 +706,7 @@ async fn actrium_session_rotates_before_certificate_expiry() {
         &server,
         &service_dir,
         Default::default(),
-        Duration::from_secs(1),
+        heartbeat,
         Arc::new(tokio::sync::Notify::new()),
     )
     .await;
