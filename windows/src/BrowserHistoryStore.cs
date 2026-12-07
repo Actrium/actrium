@@ -47,7 +47,16 @@ internal sealed class BrowserHistoryStore
         try
         {
             ImportLegacySnapshotIfNeeded();
-            return CreateSnapshot(database.LoadHistoryItems(MaxPersistedItems));
+            var web = CreateSnapshot(database.LoadHistoryItems(MaxPersistedItems));
+            var apps = database.LoadAppHistoryVisits(MaxPersistedItems)
+                .GroupBy(visit => visit.Address, StringComparer.OrdinalIgnoreCase)
+                .Select(visits => new BrowserHistoryItemSnapshot(visits.First().Title, visits.Key,
+                    visits.First().VisitedAtUnixSeconds, visits.Count()));
+            return web with
+            {
+                Items = web.Items.Concat(apps).OrderByDescending(item => item.VisitedAtUnixSeconds)
+                    .Take(MaxPersistedItems).ToArray(),
+            };
         }
         catch (SqliteException)
         {
@@ -72,7 +81,8 @@ internal sealed class BrowserHistoryStore
     public IReadOnlyList<BrowserHistoryVisit> LoadVisits()
     {
         ImportLegacySnapshotIfNeeded();
-        return database.LoadHistoryVisits(MaxPersistedItems);
+        return database.LoadHistoryVisits(MaxPersistedItems).Concat(database.LoadAppHistoryVisits(MaxPersistedItems))
+            .OrderByDescending(visit => visit.VisitedAtUnixSeconds).Take(MaxPersistedItems).ToArray();
     }
 
     public bool AddVisit(string? title, string? address, DateTimeOffset visitedAt)
@@ -83,6 +93,9 @@ internal sealed class BrowserHistoryStore
         }
 
         ImportLegacySnapshotIfNeeded();
+        if (ActrAddressInput.TryGetLocalRecordAddress(newItem.Address, out _))
+            return database.RecordAppHistoryVisit(newItem);
+
         database.RecordHistoryVisit(newItem, MaxPersistedItems);
         return true;
     }
@@ -99,15 +112,20 @@ internal sealed class BrowserHistoryStore
             return false;
         }
 
-        return database.DeleteHistoryByAddress(normalizedAddress);
+        return ActrAddressInput.TryGetLocalRecordAddress(normalizedAddress, out _)
+            ? database.DeleteAppHistory(normalizedAddress)
+            : database.DeleteHistoryByAddress(normalizedAddress);
     }
 
     public bool RemoveVisit(string? address, string visitId)
     {
-        return TryNormalizeHistoryAddress(address, out var normalizedAddress)
-            && !string.IsNullOrWhiteSpace(visitId)
-            && visitId.Length <= 256
-            && database.DeleteHistoryVisit(normalizedAddress, visitId);
+        if (!TryNormalizeHistoryAddress(address, out var normalizedAddress)
+            || string.IsNullOrWhiteSpace(visitId) || visitId.Length > 256)
+            return false;
+
+        return ActrAddressInput.TryGetLocalRecordAddress(normalizedAddress, out _)
+            ? database.DeleteAppHistory(normalizedAddress, visitId)
+            : database.DeleteHistoryVisit(normalizedAddress, visitId);
     }
 
     public BrowserHistorySnapshot CreateSnapshot(IReadOnlyList<BrowserHistoryItemSnapshot> items)
@@ -143,16 +161,10 @@ internal sealed class BrowserHistoryStore
         if (string.IsNullOrWhiteSpace(address) || NavigationPolicy.IsInternalHistoryAddress(address))
             return false;
 
+        if (ActrAddressInput.TryGetLocalRecordAddress(address, out normalizedAddress))
+            return true;
         if (ActrAddressInput.IsActrInput(address))
-        {
-            if (!ActrAddressInput.TryGetRestoreAddress(address, out var reusableAddress))
-                return false;
-
-            var item = new BrowserHistoryItemSnapshot(string.Empty, reusableAddress, 0, 1);
-            var normalized = NormalizeSnapshot(new BrowserHistorySnapshot(CurrentVersion, [item]));
-            normalizedAddress = normalized.Items.FirstOrDefault()?.Address ?? string.Empty;
-            return normalizedAddress.Length != 0;
-        }
+            return false;
 
         if (!NavigationPolicy.TryNormalizeAddress(address, out normalizedAddress)
             || !Uri.TryCreate(normalizedAddress, UriKind.Absolute, out var uri)

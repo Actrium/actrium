@@ -2217,11 +2217,11 @@ mod tests {
             );
             assert_eq!(
                 CStr::from_ptr(actrium_core_browser_history_address()).to_str(),
-                Ok("about:history")
+                Ok("actro://history")
             );
             assert_eq!(
                 CStr::from_ptr(actrium_core_browser_bookmarks_address()).to_str(),
-                Ok("about:bookmarks")
+                Ok("actro://bookmarks")
             );
 
             let input = c"{\"version\":99,\"items\":[{\"title\":\"\",\"address\":\"https://example.com/docs\",\"visitedAtUnixSeconds\":-1,\"visitCount\":0}]}";
@@ -2258,7 +2258,7 @@ mod tests {
             let output = CStr::from_ptr(buffer.as_ptr()).to_str().unwrap();
             assert!(output.contains("\"activeTabIndex\":0"));
             assert!(output.contains("\"title\":\"New Tab\""));
-            assert!(output.contains("\"address\":\"about:history\""));
+            assert!(output.contains("\"address\":\"actro://history\""));
 
             let required =
                 actrium_core_browser_session_home_snapshot_json(buffer.as_mut_ptr(), buffer.len());

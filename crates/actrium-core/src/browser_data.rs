@@ -1,4 +1,3 @@
-use actr_protocol::uri::ActrUri;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -124,8 +123,8 @@ pub const BROWSER_STORAGE_SESSION_ACTIVE_TAB_CONSISTENCY_POLICY: &str =
 pub const BROWSER_STORAGE_RETENTION_PRUNING_POLICY: &str = "browserStorageRetentionPruning";
 
 pub const HOME_ADDRESS: &str = "actro://home";
-pub const HISTORY_ADDRESS: &str = crate::domain::SystemAppType::History.about_url();
-pub const BOOKMARKS_ADDRESS: &str = crate::domain::SystemAppType::Bookmarks.about_url();
+pub const HISTORY_ADDRESS: &str = "actro://history";
+pub const BOOKMARKS_ADDRESS: &str = "actro://bookmarks";
 
 pub const BROWSER_STORAGE_SCHEMA_VERSION: u32 = 6;
 pub const BROWSER_STORAGE_DATABASE_NAME: &str = "actro_browser.db";
@@ -622,8 +621,7 @@ INSERT INTO browser_history_pages (address, title, visit_count, last_visited_at,
 VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(address) DO UPDATE SET
     title = excluded.title,
-    visit_count = CASE WHEN browser_history_pages.deleted_at IS NULL
-        THEN MAX(browser_history_pages.visit_count, excluded.visit_count) ELSE excluded.visit_count END,
+    visit_count = MAX(browser_history_pages.visit_count, excluded.visit_count),
     last_visited_at = MAX(browser_history_pages.last_visited_at, excluded.last_visited_at),
     updated_at = excluded.updated_at,
     favicon = COALESCE(excluded.favicon, browser_history_pages.favicon),
@@ -736,9 +734,7 @@ pub const BROWSER_STORAGE_SYNC_SQL: BrowserStorageSyncSql = BrowserStorageSyncSq
 SELECT 'historyPage' AS record_type, address AS record_id, sync_revision, sync_state, origin_device_id, updated_at, deleted_at,
        address, title, visit_count, last_visited_at, created_at, favicon
 FROM browser_history_pages
-WHERE address NOT LIKE 'actr:%'
-  AND address NOT LIKE 'file:%.actr'
-  AND (sync_state <> 'synced' OR last_synced_at IS NULL OR updated_at > last_synced_at)
+WHERE sync_state <> 'synced' OR last_synced_at IS NULL OR updated_at > last_synced_at
 ORDER BY updated_at ASC
 LIMIT ?
 "#,
@@ -746,9 +742,7 @@ LIMIT ?
 SELECT 'historyVisit' AS record_type, id AS record_id, sync_revision, sync_state, origin_device_id, visited_at AS updated_at, deleted_at,
        id, address, title, visited_at, transition
 FROM browser_history_visits
-WHERE address NOT LIKE 'actr:%'
-  AND address NOT LIKE 'file:%.actr'
-  AND (sync_state <> 'synced' OR last_synced_at IS NULL OR visited_at > last_synced_at)
+WHERE sync_state <> 'synced' OR last_synced_at IS NULL OR visited_at > last_synced_at
 ORDER BY visited_at ASC
 LIMIT ?
 "#,
@@ -27140,7 +27134,7 @@ fn normalize_browser_storage_sync_payload(
 ) -> Option<BrowserStorageSyncPayload> {
     match payload {
         BrowserStorageSyncPayload::HistoryPage(payload) => {
-            let address = normalize_web_history_address(&payload.address)?;
+            let address = normalize_external_address(&payload.address)?;
             let updated_at_unix_seconds = normalize_unix_seconds(payload.updated_at_unix_seconds);
             Some(BrowserStorageSyncPayload::HistoryPage(
                 BrowserStorageSyncHistoryPagePayload {
@@ -27160,7 +27154,7 @@ fn normalize_browser_storage_sync_payload(
         }
         BrowserStorageSyncPayload::HistoryVisit(payload) => {
             let id = normalize_required_sync_id(&payload.id)?;
-            let address = normalize_web_history_address(&payload.address)?;
+            let address = normalize_external_address(&payload.address)?;
             Some(BrowserStorageSyncPayload::HistoryVisit(
                 BrowserStorageSyncHistoryVisitPayload {
                     id,
@@ -27194,7 +27188,7 @@ fn normalize_browser_storage_sync_payload(
         }
         BrowserStorageSyncPayload::Bookmark(payload) => {
             let id = normalize_required_sync_id(&payload.id)?;
-            let address = normalize_bookmark_address(&payload.address)?;
+            let address = normalize_external_address(&payload.address)?;
             let owner_kind = normalize_bookmark_owner_kind(&payload.owner_kind);
             let owner_id = normalize_bookmark_owner_id(&owner_kind, &payload.owner_id);
             Some(BrowserStorageSyncPayload::Bookmark(
@@ -28123,7 +28117,7 @@ impl BrowserStorageSyncRecordType {
 
     fn normalize_record_id(self, record_id: &str) -> Option<String> {
         match self {
-            Self::HistoryPage => normalize_web_history_address(record_id),
+            Self::HistoryPage => normalize_external_address(record_id),
             Self::HistoryVisit | Self::BookmarkFolder | Self::Bookmark | Self::Session => {
                 normalize_required_sync_id(record_id)
             }
@@ -28162,8 +28156,7 @@ fn browser_storage_sync_collection_order(collection: &str) -> usize {
 }
 
 fn normalize_history_item(item: BrowserHistoryItem) -> Option<BrowserHistoryItem> {
-    let address = normalize_actr_library_address(&item.address)
-        .or_else(|| normalize_history_external_address(&item.address))?;
+    let address = normalize_external_address(&item.address)?;
     Some(BrowserHistoryItem {
         title: normalize_title(&item.title, &address, "Visited Page"),
         address,
@@ -28173,7 +28166,7 @@ fn normalize_history_item(item: BrowserHistoryItem) -> Option<BrowserHistoryItem
 }
 
 fn normalize_bookmark_item(item: BrowserBookmarkItem) -> Option<BrowserBookmarkItem> {
-    let address = normalize_bookmark_address(&item.address)?;
+    let address = normalize_external_address(&item.address)?;
     Some(BrowserBookmarkItem {
         title: normalize_title(&item.title, &address, "Bookmarked Page"),
         address,
@@ -28242,8 +28235,14 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 
 fn normalize_session_address(address: &str) -> Option<String> {
     let trimmed = address.trim();
-    if let Some(address) = canonicalize_internal_address(trimmed) {
-        return Some(address.to_string());
+    if trimmed.eq_ignore_ascii_case(HOME_ADDRESS) {
+        return Some(HOME_ADDRESS.to_string());
+    }
+    if trimmed.eq_ignore_ascii_case(HISTORY_ADDRESS) {
+        return Some(HISTORY_ADDRESS.to_string());
+    }
+    if trimmed.eq_ignore_ascii_case(BOOKMARKS_ADDRESS) {
+        return Some(BOOKMARKS_ADDRESS.to_string());
     }
     if let Some(address) = canonicalize_session_only_address(trimmed) {
         return Some(address);
@@ -28254,52 +28253,8 @@ fn normalize_session_address(address: &str) -> Option<String> {
     None
 }
 
-fn normalize_web_history_address(address: &str) -> Option<String> {
-    let canonical = normalize_history_external_address(address)?;
-    let local_actr_package = canonical.starts_with("file:")
-        && canonical
-            .split(['?', '#'])
-            .next()?
-            .to_ascii_lowercase()
-            .ends_with(".actr");
-    (!local_actr_package).then_some(canonical)
-}
-
-fn normalize_history_external_address(address: &str) -> Option<String> {
-    let canonical = canonicalize_external_address(address)?;
-    let url = Url::parse(&canonical).ok()?;
-    let wrapped_internal_page = matches!(url.scheme(), "http" | "https")
-        && matches!(url.host_str(), Some("actro" | "actr"))
-        && url.path().to_ascii_lowercase().starts_with("//about:");
-    (!wrapped_internal_page).then_some(canonical)
-}
-
-fn normalize_bookmark_address(address: &str) -> Option<String> {
-    normalize_actr_library_address(address).or_else(|| canonicalize_external_address(address))
-}
-
-fn normalize_actr_library_address(address: &str) -> Option<String> {
-    // Save the reusable address without passing along launch arguments.
-    let uri: ActrUri = address.trim().split(['?', '#']).next()?.parse().ok()?;
-    uri.realm_id()?;
-    let canonical = uri.to_string();
-    (canonical.chars().count() <= MAX_SYNC_URL_LENGTH).then_some(canonical)
-}
-
-fn canonicalize_internal_address(address: &str) -> Option<&'static str> {
-    if address.eq_ignore_ascii_case(HOME_ADDRESS) {
-        Some(HOME_ADDRESS)
-    } else if address.eq_ignore_ascii_case(HISTORY_ADDRESS)
-        || address.eq_ignore_ascii_case("actro://history")
-    {
-        Some(HISTORY_ADDRESS)
-    } else if address.eq_ignore_ascii_case(BOOKMARKS_ADDRESS)
-        || address.eq_ignore_ascii_case("actro://bookmarks")
-    {
-        Some(BOOKMARKS_ADDRESS)
-    } else {
-        None
-    }
+fn normalize_external_address(address: &str) -> Option<String> {
+    canonicalize_external_address(address)
 }
 
 pub fn browser_storage_canonicalize_address(input: &str) -> BrowserStorageCanonicalAddressResult {
@@ -28308,8 +28263,24 @@ pub fn browser_storage_canonicalize_address(input: &str) -> BrowserStorageCanoni
         return browser_storage_canonical_address_rejected(input, "empty", "emptyAddress");
     }
 
-    if let Some(address) = canonicalize_internal_address(trimmed) {
-        return browser_storage_canonical_address_accepted(input, "internal", address, false);
+    if trimmed.eq_ignore_ascii_case(HOME_ADDRESS) {
+        return browser_storage_canonical_address_accepted(input, "internal", HOME_ADDRESS, false);
+    }
+    if trimmed.eq_ignore_ascii_case(HISTORY_ADDRESS) {
+        return browser_storage_canonical_address_accepted(
+            input,
+            "internal",
+            HISTORY_ADDRESS,
+            false,
+        );
+    }
+    if trimmed.eq_ignore_ascii_case(BOOKMARKS_ADDRESS) {
+        return browser_storage_canonical_address_accepted(
+            input,
+            "internal",
+            BOOKMARKS_ADDRESS,
+            false,
+        );
     }
     if let Some(address) = canonicalize_session_only_address(trimmed) {
         return browser_storage_canonical_address_accepted(input, "session", &address, false);
@@ -30413,8 +30384,7 @@ fn parse_browser_storage_retention_history_page_input(
     deleted_from_record: bool,
     origin_device_id_from_record: Option<&str>,
 ) -> Option<BrowserStorageRetentionHistoryPage> {
-    let address =
-        normalize_web_history_address(&browser_storage_value_string(value, &["address"])?)?;
+    let address = normalize_external_address(&browser_storage_value_string(value, &["address"])?)?;
     let title = browser_storage_value_string(value, &["title"]).unwrap_or_default();
     let last_visited_at_unix_seconds = normalize_unix_seconds(
         browser_storage_value_i64(
@@ -30993,8 +30963,7 @@ fn parse_browser_storage_history_visit_input(
     deleted_from_record: bool,
 ) -> Option<BrowserStorageHistoryVisitAggregationVisit> {
     let id = normalize_required_sync_id(&browser_storage_value_string(value, &["id"])?)?;
-    let address =
-        normalize_web_history_address(&browser_storage_value_string(value, &["address"])?)?;
+    let address = normalize_external_address(&browser_storage_value_string(value, &["address"])?)?;
     let title = browser_storage_value_string(value, &["title"]).unwrap_or_default();
     let visited_at_unix_seconds = normalize_unix_seconds(browser_storage_value_i64(
         value,
@@ -31371,7 +31340,7 @@ fn parse_browser_storage_bookmark_restore_bookmark_input(
     let id = normalize_required_sync_id(&browser_storage_value_string(value, &["id"])?)?;
     let folder_id = browser_storage_value_string(value, &["folderId", "folder_id"])
         .and_then(|folder_id| normalize_optional_sync_id(Some(folder_id)));
-    let address = normalize_bookmark_address(&browser_storage_value_string(value, &["address"])?)?;
+    let address = normalize_external_address(&browser_storage_value_string(value, &["address"])?)?;
     let title = browser_storage_value_string(value, &["title"]).unwrap_or_default();
     let sort_order = normalize_browser_storage_sort_order(browser_storage_value_i64(
         value,
@@ -31781,7 +31750,7 @@ fn parse_browser_storage_bookmark_ownership_input(
     let id = normalize_required_sync_id(&browser_storage_value_string(value, &["id"])?)?;
     let folder_id = browser_storage_value_string(value, &["folderId", "folder_id"])
         .and_then(|folder_id| normalize_optional_sync_id(Some(folder_id)));
-    let address = normalize_bookmark_address(&browser_storage_value_string(value, &["address"])?)?;
+    let address = normalize_external_address(&browser_storage_value_string(value, &["address"])?)?;
     let title = browser_storage_value_string(value, &["title"]).unwrap_or_default();
     let sort_order = normalize_browser_storage_sort_order(browser_storage_value_i64(
         value,

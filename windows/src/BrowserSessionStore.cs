@@ -63,7 +63,7 @@ internal sealed class BrowserSessionStore
 
     public void Save(BrowserSessionSnapshot snapshot)
     {
-        var normalized = NormalizeSnapshot(snapshot) ?? BrowserSessionSnapshot.Home();
+        var normalized = NormalizeSnapshot(snapshot, forStorage: true) ?? BrowserSessionSnapshot.Home();
         database.SaveSessionSnapshot(BrowserStorageDatabase.DefaultSessionId, normalized);
     }
 
@@ -197,18 +197,21 @@ internal sealed class BrowserSessionStore
             ?? BrowserSessionSnapshot.Home();
     }
 
-    private static BrowserSessionSnapshot? NormalizeSnapshot(BrowserSessionSnapshot? snapshot)
+    private static readonly Lazy<BrowserDataContractInfo> LibraryAddressContract = new(ActriumCore.LoadBrowserDataContract);
+
+    private static BrowserSessionSnapshot? NormalizeSnapshot(BrowserSessionSnapshot? snapshot, bool forStorage = false)
     {
         // The Rust core owns snapshot normalization (canonical addresses,
         // titles, tab cap, active index clamp, stable tab ids); its output is
         // persisted verbatim. A null core result means the session resolved to
         // no persistable tabs. Unparseable core output is contract drift and
         // must fail loudly.
-        var snapshotJson = JsonSerializer.Serialize(snapshot, JsonOptions);
+        var snapshotJson = JsonSerializer.Serialize(MapLibraryAddresses(snapshot, forStorage: true), JsonOptions);
         var normalizedJson = ActriumCore.NormalizeBrowserSessionSnapshotJson(snapshotJson);
         try
         {
-            return JsonSerializer.Deserialize<BrowserSessionSnapshot>(normalizedJson, JsonOptions);
+            var normalized = JsonSerializer.Deserialize<BrowserSessionSnapshot>(normalizedJson, JsonOptions);
+            return forStorage ? normalized : MapLibraryAddresses(normalized, forStorage: false);
         }
         catch (JsonException error)
         {
@@ -216,6 +219,25 @@ internal sealed class BrowserSessionStore
                 "Browser session snapshot JSON from the Rust core could not be parsed.",
                 error);
         }
+    }
+
+    private static BrowserSessionSnapshot? MapLibraryAddresses(BrowserSessionSnapshot? snapshot, bool forStorage)
+    {
+        if (snapshot?.Tabs is not { } tabs)
+            return snapshot;
+
+        return snapshot with { Tabs = tabs.Select(tab => MapLibraryTab(tab, forStorage)).ToArray() };
+    }
+
+    private static BrowserSessionTabSnapshot MapLibraryTab(BrowserSessionTabSnapshot tab, bool forStorage)
+    {
+        if (tab?.Address is not { } address || !NavigationPolicy.TryGetLibraryAddress(address, out var displayAddress))
+            return tab!;
+        if (!forStorage)
+            return tab with { Address = displayAddress };
+
+        var contract = LibraryAddressContract.Value;
+        return tab with { Address = displayAddress == NavigationPolicy.HistoryAddress ? contract.HistoryAddress : contract.BookmarksAddress };
     }
 
     // Validates a single tab for the in-memory closed-tab stack (reopen
@@ -269,7 +291,7 @@ internal sealed class BrowserSessionStore
             return;
         }
 
-        database.SaveSessionSnapshot(BrowserStorageDatabase.DefaultSessionId, legacySnapshot);
+        Save(legacySnapshot);
         database.SetMetaFlag(LegacyMigrationKey);
     }
 

@@ -6,7 +6,7 @@ using Microsoft.Data.Sqlite;
 
 namespace Actrium.Windows;
 
-internal sealed class BrowserStorageDatabase
+internal sealed partial class BrowserStorageDatabase
 {
     public const string DefaultSessionId = "default";
 
@@ -276,6 +276,10 @@ internal sealed class BrowserStorageDatabase
         command.ExecuteNonQuery();
         using var visits = CreateCommand(connection, transaction, TombstoneHistoryVisits);
         visits.ExecuteNonQuery();
+#if ACTRIUM_CORE_BINDINGS
+        using var appVisits = CreateCommand(connection, transaction, AppHistorySql.Value.deleteAll);
+        appVisits.ExecuteNonQuery();
+#endif
         transaction.Commit();
     }
 
@@ -800,7 +804,10 @@ internal sealed class BrowserStorageDatabase
             using var reader = command.ExecuteReader();
             while (reader.Read())
             {
-                rows.Add(ReadJsonRow(reader));
+                var row = ReadJsonRow(reader);
+                if (row.GetValueOrDefault("address") is not string address
+                    || !ActrAddressInput.TryGetLocalRecordAddress(address, out _))
+                    rows.Add(row);
             }
         }
 
@@ -1075,17 +1082,26 @@ internal sealed class BrowserStorageDatabase
             Mode = SqliteOpenMode.ReadWriteCreate,
         }.ToString();
         var connection = new SqliteConnection(connectionString);
-        connection.Open();
-
-        foreach (var statement in Contract.SchemaStatements)
+        try
         {
-            using var command = connection.CreateCommand();
-            command.CommandText = statement;
-            command.ExecuteNonQuery();
+            connection.Open();
+            foreach (var statement in Contract.SchemaStatements)
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = statement;
+                command.ExecuteNonQuery();
+            }
+            MigrateBrowserStorageSchemaIfNeeded(connection);
+#if ACTRIUM_CORE_BINDINGS
+            InitializeAppLibrary(connection);
+#endif
+            return connection;
         }
-
-        MigrateBrowserStorageSchemaIfNeeded(connection);
-        return connection;
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
     }
 
     // Replays the Rust-owned incremental schema migration plan

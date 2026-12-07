@@ -94,7 +94,6 @@
       "Actro/BrowserSync/snapshots/sessions.json": 2,
       "X-Actro-Account-Id": 1,
       "X-Actro-Device-Id": 1,
-      "actro": 1,
       "actro-session-tab:": 1,
       "actro-session-tab:0:actro://home": 1,
       "actro:": 1,
@@ -117,6 +116,9 @@
       "Actro/BrowserSync/manifest.json\\": 3,
       "Actro/BrowserSync/snapshots/bookmarks.json\\": 1,
       "Actro/BrowserSync\\": 4,
+      "actro://bookmarks": 1,
+      "actro://history": 1,
+      "actro://history\\": 1,
       "actro://home": 1,
       "actro://home\\": 2,
       "actro_browser.db": 1
@@ -125,8 +127,10 @@
       "ACTRO://BOOKMARKS": 1,
       "Actro/BrowserSync": 3,
       "Actro/BrowserSync/manifest.json": 1,
+      "actro://bookmarks": 2,
       "actro://docs": 3,
       "actro://example": 4,
+      "actro://history": 1,
       "actro://home": 3,
       "actro://updated": 2,
       "actro_browser.db": 2

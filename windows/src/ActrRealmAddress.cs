@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 #if ACTRIUM_CORE_BINDINGS
 using uniffi.actrium_core;
 using Core = uniffi.actrium_core.ActriumCoreMethods;
@@ -35,6 +36,16 @@ internal static class ActrAddressInput
             restored = uri.GetLeftPart(UriPartial.Path);
         return restored.Length is > 0 and <= 8192;
     }
+
+    internal static bool TryGetLocalRecordAddress(string address, out string restored)
+    {
+        if (!TryGetRestoreAddress(address, out restored))
+            return false;
+
+        restored = Regex.Replace(restored, "%[0-9a-fA-F]{2}", escape => escape.Value.ToUpperInvariant());
+        return true;
+    }
+
     internal static (string Address, string? Invite) StripInvite(string address, bool extractInvite = true)
     {
         var fragmentIndex = address.IndexOf('#');

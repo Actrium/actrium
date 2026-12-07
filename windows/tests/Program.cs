@@ -1182,6 +1182,7 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertFalse(document.Contains("q=<x>", StringComparison.Ordinal));
         return Task.CompletedTask;
     }),
+#if ACTRIUM_CORE_BINDINGS
     ("stores and opens ACTR bookmarks without invite arguments", () =>
     {
         var filePath = CreateTempPath();
@@ -1195,6 +1196,9 @@ var tests = new (string Name, Func<Task> Run)[]
             var bookmark = store.Load().Items.Single();
             AssertEqual(address, bookmark.Address);
             AssertTrue(store.ContainsAddress(input));
+            var database = BrowserStorageDatabase.CreateForLegacyFile(filePath);
+            AssertEqual(0, database.LoadBookmarkItems(20).Count);
+            AssertFalse(database.ExportDirtySyncBatch("test-scope", "device-a").Contains(address, StringComparison.Ordinal));
 
             var document = BrowserBookmarksDocumentPolicy.BuildDocument([bookmark with { Address = input }]);
             AssertTrue(document.Contains($"href=\"{address}\"", StringComparison.Ordinal));
@@ -1210,6 +1214,7 @@ var tests = new (string Name, Func<Task> Run)[]
         }
         return Task.CompletedTask;
     }),
+#endif
     ("deletes individual history visits and preserves legacy history pages", () =>
     {
         var filePath = CreateTempPath();
@@ -1272,6 +1277,50 @@ var tests = new (string Name, Func<Task> Run)[]
         DeleteBrowserStoreFiles(filePath);
         return Task.CompletedTask;
     }),
+#if ACTRIUM_CORE_BINDINGS
+    ("moves existing ACTR history and bookmarks out of shared storage before sync", () =>
+    {
+        var filePath = CreateTempPath();
+        try
+        {
+            const string app = "actr://realm.example/echo";
+            const string web = "https://example.com/";
+            var database = BrowserStorageDatabase.CreateForLegacyFile(filePath);
+            var history = new BrowserHistoryItemSnapshot("Existing Guest", app, 200, 1);
+            database.UpsertHistoryItem(history);
+            database.InsertHistoryVisit(history);
+            database.SaveBookmarkSnapshot(new BrowserBookmarkSnapshot(1,
+                [new("Existing Guest", app, 100), new("Web", web, 50)]));
+
+            using (var connection = new SqliteConnection($"Data Source={database.DatabasePath}"))
+            {
+                connection.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText = "DELETE FROM browser_schema_meta WHERE key = 'windows_local_app_library_v1'";
+                command.ExecuteNonQuery();
+            }
+
+            var sync = database.ExportDirtySyncBatch("test-scope", "device-a", 500, limitPerCollection: 1);
+            AssertTrue(sync.Contains(web, StringComparison.Ordinal));
+            AssertFalse(sync.Contains(app, StringComparison.Ordinal));
+            AssertEqual(0, database.LoadHistoryVisits(20).Count);
+            AssertEqual(web, database.LoadBookmarkItems(20).Single().Address);
+            var historyStore = new BrowserHistoryStore(database, filePath);
+            AssertEqual(app, historyStore.LoadVisits().Single().Address);
+            AssertEqual(1, historyStore.LoadVisits().Count);
+            var bookmarkStore = new BrowserBookmarkStore(database, filePath);
+            AssertTrue(bookmarkStore.ContainsAddress(app));
+            AssertTrue(bookmarkStore.AddOrUpdate("Updated Guest", app, DateTimeOffset.FromUnixTimeSeconds(999)));
+            var restored = bookmarkStore.Load().Items.Single(item => item.Address == app);
+            AssertEqual("Updated Guest", restored.Title);
+            AssertEqual(100L, restored.CreatedAtUnixSeconds);
+        }
+        finally
+        {
+            DeleteBrowserStoreFiles(filePath);
+        }
+        return Task.CompletedTask;
+    }),
     ("keeps repeat ACTR visits local and removes old internal-page history", () =>
     {
         var filePath = CreateTempPath();
@@ -1300,7 +1349,7 @@ var tests = new (string Name, Func<Task> Run)[]
             AssertEqual(actr, visits[1].Address);
             AssertEqual(actr, visits[2].Address);
             AssertEqual(2, store.Load().Items.Single(item => item.Address == actr).VisitCount);
-            AssertFalse(database.LoadHistoryVisits(20).Any(visit => visit.Address == fake));
+            AssertEqual(web, database.LoadHistoryVisits(20).Single().Address);
             var document = BrowserHistoryDocumentPolicy.BuildDocument(visits);
             AssertTrue(document.Contains($"href=\"{actr}\"", StringComparison.Ordinal));
             AssertFalse(document.Contains("test-proof", StringComparison.Ordinal));
@@ -1326,6 +1375,7 @@ var tests = new (string Name, Func<Task> Run)[]
         }
         return Task.CompletedTask;
     }),
+#endif
     ("ignores corrupt browser history files", () =>
     {
         var filePath = CreateTempPath();

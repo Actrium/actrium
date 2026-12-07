@@ -2191,7 +2191,7 @@ internal sealed partial class MainForm : Form
 
             bookmarkSnapshot = bookmarkStore.Load();
             SyncActiveTabUi();
-            if (didChangeBookmarks)
+            if (didChangeBookmarks && !ActrAddressInput.TryGetLocalRecordAddress(activeTab.Address, out _))
             {
                 ScheduleBrowserDataSyncAfterLocalChange();
             }
@@ -3242,7 +3242,8 @@ internal sealed partial class MainForm : Form
             if (removed)
             {
                 ShowTransientStatus(BrowserStrings.Get("status.bookmarkRemoved"));
-                ScheduleBrowserDataSyncAfterLocalChange();
+                if (!ActrAddressInput.TryGetLocalRecordAddress(address, out _))
+                    ScheduleBrowserDataSyncAfterLocalChange();
             }
 
             return Task.FromResult(removed);
