@@ -532,13 +532,19 @@ impl ActriumPeerSession {
     /// Resume the lease over a freshly authenticated channel after a
     /// reconnect. No-op when the current channel generation is unchanged.
     pub async fn resume(&self) -> ActrResult<()> {
-        let _transition = self.lease_transition.lock().await;
-        let previous = self.state.lock().await.clone();
-        Self::ensure_usable(&previous, now_secs())?;
+        Self::ensure_usable(&self.state.lock().await.clone(), now_secs())?;
+        // Wait for the replacement *outside* the lease transition. This can
+        // take the whole recovery window, and `detach` must not queue behind a
+        // background migration while it does.
         let (_, channel) = self
             .runtime
             .wait_for_verified_context(&self.service, Some(self.session_transport))
             .await?;
+        let _transition = self.lease_transition.lock().await;
+        // Revalidate now that the transition is held: the lease may have
+        // expired, or already moved onto this channel, during the wait.
+        let previous = self.state.lock().await.clone();
+        Self::ensure_usable(&previous, now_secs())?;
         if previous.channel == channel {
             return Ok(());
         }
@@ -654,6 +660,11 @@ impl ActriumPeerSession {
                     }
                     LEASE_MIGRATION_POLL
                 };
+                // Drop the strong reference before sleeping. Upgrading at the
+                // top of the next iteration would otherwise always succeed,
+                // keeping the session — and its lease-renewing heartbeat —
+                // alive after the caller dropped its last handle.
+                drop(session);
                 crate::timer::sleep(crate::timer::ids::ACTRIUM_SESSION_LEASE_MIGRATION, delay)
                     .await;
             }

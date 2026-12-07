@@ -771,6 +771,103 @@ async fn certificate_rollover(heartbeat: Duration) {
     server.shutdown().await;
 }
 
+/// Dropping the caller's last handle has to release the session even while the
+/// migration task is waiting. With the default credential and a 120-second
+/// lease the worker's first wait is 30 seconds long, and holding the session
+/// across it would keep the heartbeat renewing an abandoned lease for that
+/// whole time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dropping_the_last_session_handle_releases_the_session() {
+    let mut server = TestSignalingServer::start().await.unwrap();
+    let service_dir = TempDir::new().unwrap();
+    let front_dir = TempDir::new().unwrap();
+    let (service, service_id, _registry) = start_service_node(
+        &server,
+        &service_dir,
+        Default::default(),
+        Duration::from_secs(60),
+        Arc::new(tokio::sync::Notify::new()),
+    )
+    .await;
+    let front = start_front_node(&server, &front_dir, Default::default()).await;
+    let session = front
+        .attach_actrium(&service_id, attach_params())
+        .await
+        .expect("Attach");
+    let weak = Arc::downgrade(&session);
+    // Let the worker reach its wait first. Dropping the handle before the
+    // first poll would release the session even without the fix.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    drop(session);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if weak.upgrade().is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the background tasks must not keep an abandoned session alive");
+    service.shutdown();
+    front.shutdown();
+    service.wait_for_shutdown().await;
+    front.wait_for_shutdown().await;
+    server.shutdown().await;
+}
+
+/// A migration waiting for a replacement channel must not hold the lease
+/// transition, because `detach` takes the same lock and the host awaits it
+/// before switching to a healthy Service. With the Service gone and the peer
+/// failed there is no replacement to authenticate, so the worker sits in its
+/// channel-recovery wait for the full 30 seconds.
+///
+/// The Detach RPC itself has nowhere to go here and times out after 30
+/// seconds, so that is the expected duration: queuing behind the migration's
+/// recovery wait on top of it would push `detach` past 45 seconds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn detach_is_not_blocked_by_a_waiting_lease_migration() {
+    let mut server = TestSignalingServer::start().await.unwrap();
+    server.set_actr_channel_certificate_ttl(20);
+    let service_dir = TempDir::new().unwrap();
+    let front_dir = TempDir::new().unwrap();
+    let (service, service_id, _registry) = start_service_node(
+        &server,
+        &service_dir,
+        Default::default(),
+        Duration::from_secs(60),
+        Arc::new(tokio::sync::Notify::new()),
+    )
+    .await;
+    let front = start_front_node(&server, &front_dir, Default::default()).await;
+    let session = front
+        .attach_actrium(&service_id, attach_params())
+        .await
+        .expect("Attach");
+    let front_rtc = TestRtcControl::from_actr(&front).unwrap();
+    service.shutdown();
+    service.wait_for_shutdown().await;
+    front_rtc
+        .fail_peer(&service_id)
+        .await
+        .expect("inject the peer failure");
+    // Let the migration worker enter its channel-recovery wait.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let started = std::time::Instant::now();
+    let detached = tokio::time::timeout(Duration::from_secs(45), session.detach()).await;
+    eprintln!(
+        "detach returned after {:?}: {detached:?}",
+        started.elapsed()
+    );
+    assert!(
+        detached.is_ok(),
+        "detach queued behind the background migration: {detached:?}"
+    );
+    front.shutdown();
+    front.wait_for_shutdown().await;
+    server.shutdown().await;
+}
+
 async fn webrtc_session_lifecycle(turn_only: bool, with_wss: bool) {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
