@@ -1,10 +1,12 @@
 [package]
 name = "actrium-core"
-version = "0.0.0"
+version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish = false
+authors.workspace = true
+description = "Actrium package verification, trust, and application storage"
 
 [lib]
 crate-type = ["lib", "staticlib", "cdylib"]

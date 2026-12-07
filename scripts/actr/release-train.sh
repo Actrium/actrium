@@ -25,6 +25,8 @@ readonly FOUNDATION_CRATES=(
   "actr-runtime"
   "actr-platform-traits"
   "actr-pack"
+  "actrium-core"
+  "actrium-runtime"
   # Optional native test-utils dependencies still need registry versions at publish time.
   "loran-proto"
   "loran-signer"
@@ -1155,6 +1157,8 @@ workspace_dependency_names = {
     "actr-hlc",
     "actr-platform-native",
     "actr-mock-loran",
+    "actrium-core",
+    "actrium-runtime",
 }
 
 def replace_first_version(lines: list[str]) -> list[str]:

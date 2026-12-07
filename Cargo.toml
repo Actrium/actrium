@@ -90,6 +90,8 @@ actr-platform-native = { path = "crates/actr-platform-native", version = "0.10.7
 actr-pack = { path = "crates/actr-pack", version = "0.10.7" }
 actr-hlc = { path = "crates/actr-hlc", version = "0.5.9" }
 actr-mock-loran = { path = "crates/actr-mock-loran", version = "0.10.7" }
+actrium-core = { path = "crates/actrium-core", version = "0.10.7" }
+actrium-runtime = { path = "crates/actrium-runtime", version = "0.10.7" }
 
 # === Async Runtime ===
 tokio = { version = "1.48", features = ["full"] }

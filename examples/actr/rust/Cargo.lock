@@ -360,7 +360,7 @@ dependencies = [
 
 [[package]]
 name = "actrium-core"
-version = "0.0.0"
+version = "0.10.7"
 dependencies = [
  "actr-config",
  "actr-pack",
@@ -381,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "actrium-runtime"
-version = "0.0.0"
+version = "0.10.7"
 dependencies = [
  "actrium-core",
  "async-trait",
