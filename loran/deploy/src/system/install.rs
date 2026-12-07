@@ -396,6 +396,7 @@ pub struct ServiceArgs {
     pub group: Option<String>,
     pub force_overwrite_unit: bool,
     pub working_directory: Option<PathBuf>,
+    pub env_file: Option<PathBuf>,
 }
 
 /// Deploy application as systemd service.
@@ -436,6 +437,14 @@ pub fn install_systemd_service(args: ServiceArgs) -> Result<()> {
 
     // Verify critical files exist before creating service
     verify_deployment_files(&install_config, &config_path)?;
+    if let Some(ref env_file) = args.env_file
+        && !env_file.is_file()
+    {
+        anyhow::bail!(
+            "Environment file not found or not a regular file: {}",
+            env_file.display()
+        );
+    }
 
     configure_runtime_directory_ownership(&install_config, &service_user, &service_group)?;
 
@@ -443,8 +452,13 @@ pub fn install_systemd_service(args: ServiceArgs) -> Result<()> {
     configure_firewall_step(&config_path)?;
 
     // Create systemd service
-    let service_template =
-        SystemdServiceTemplate::new(install_config, config_path, service_name, working_directory);
+    let service_template = SystemdServiceTemplate::new(
+        install_config,
+        config_path,
+        service_name,
+        working_directory,
+        args.env_file,
+    );
     service_template.generate_service_file(
         &service_user,
         &service_group,

@@ -15,6 +15,7 @@ fn main() {
     println!("cargo:rerun-if-changed=admin/web/tsconfig.json");
     println!("cargo:rerun-if-changed=admin/web/vite.config.ts");
     println!("cargo:rerun-if-changed=admin/web/dist");
+    println!("cargo:rerun-if-env-changed=LORAN_ALLOW_EMPTY_ADMIN_UI");
 
     #[cfg(feature = "admin-ui")]
     prepare_admin_ui();
@@ -34,12 +35,32 @@ fn prepare_admin_ui() {
     let source_dist = source_dir.join("dist");
     if source_dist.exists() {
         copy_tree(&source_dist, &output_dist).expect("failed to copy prebuilt Admin UI");
+        if !output_dist.join("index.html").is_file() {
+            panic!(
+                "Prebuilt Admin UI directory `{}` is missing `index.html`. \
+                 Rebuild `admin/web/dist` or remove the incomplete directory.",
+                source_dist.display()
+            );
+        }
     } else if !try_build_admin_ui(&source_dir, &output_dir) {
-        println!(
-            "cargo:warning=Admin UI not built (no JS toolchain or build failed); \
-             embedding empty dist. Run `pnpm build` in admin/web for a UI-enabled binary."
-        );
-        fs::create_dir_all(&output_dist).expect("failed to create empty Admin UI dist");
+        let allow_empty = env::var("LORAN_ALLOW_EMPTY_ADMIN_UI")
+            .is_ok_and(|value| matches!(value.trim(), "1" | "true" | "TRUE" | "yes"));
+        let is_release = env::var("PROFILE").as_deref() == Ok("release");
+        if allow_empty && !is_release {
+            println!(
+                "cargo:warning=Admin UI not built; embedding empty dist because \
+                 LORAN_ALLOW_EMPTY_ADMIN_UI=1 is set."
+            );
+            fs::create_dir_all(&output_dist).expect("failed to create empty Admin UI dist");
+        } else {
+            panic!(
+                "Admin UI build failed while the `admin-ui` feature is enabled. \
+                 Prebuild `crates/loran-server/admin/web/dist` (`pnpm --ignore-workspace install \
+                 --frozen-lockfile && pnpm run build`), disable the feature with \
+                 `--no-default-features`, or set `LORAN_ALLOW_EMPTY_ADMIN_UI=1` for non-release \
+                 dev builds."
+            );
+        }
     }
 
     write_asset_table(&output_dist).expect("failed to write Admin UI asset table");
@@ -114,7 +135,7 @@ fn try_build_admin_ui(source_dir: &Path, output_dir: &Path) -> bool {
     println!("cargo:warning=Installing Admin UI dependencies...");
 
     let install_args: &[&str] = if package_manager == "pnpm" {
-        &["install", "--frozen-lockfile"]
+        &["--ignore-workspace", "install", "--frozen-lockfile"]
     } else {
         &["ci"]
     };

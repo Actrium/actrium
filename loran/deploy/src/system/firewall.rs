@@ -8,9 +8,9 @@ use std::process::Command;
 
 const ENABLE_STUN: u8 = 0b00010;
 const ENABLE_TURN: u8 = 0b00100;
+const ENABLE_SIGNER: u8 = 0b10000;
 
 const DEFAULT_HTTP_PORT: u16 = 8080;
-const DEFAULT_HTTPS_PORT: u16 = 8443;
 const DEFAULT_ICE_PORT: u16 = 3478;
 const DEFAULT_TURN_RELAY_PORT_RANGE: &str = "49152-65535";
 
@@ -89,7 +89,7 @@ struct BindConfig {
     #[serde(default)]
     http: Option<ListenerConfig>,
     #[serde(default)]
-    https: Option<ListenerConfig>,
+    signer: Option<ListenerConfig>,
     #[serde(default)]
     ice: Option<ListenerConfig>,
 }
@@ -173,26 +173,33 @@ fn collect_rules(config: &RuntimeConfig) -> Vec<FirewallRule> {
     let mut raw_rules = Vec::new();
     let has_ice_surface = config.enable & (ENABLE_STUN | ENABLE_TURN) != 0;
 
-    // Control plane is always available under /admin and reuses main HTTP/HTTPS listeners.
-    // Therefore HTTP/HTTPS firewall planning is based on bind listeners, not enable bitmask.
+    // Control plane is always available under /admin and reuses the main HTTP/HTTPS listener.
+    // Therefore HTTP firewall planning is based on bind listeners, not enable bitmask.
+    let http_port = config
+        .bind
+        .http
+        .as_ref()
+        .and_then(|http| http.port)
+        .unwrap_or(DEFAULT_HTTP_PORT);
     if let Some(http) = &config.bind.http {
         let port = http.port.unwrap_or(DEFAULT_HTTP_PORT);
         if should_open_for_bind(http.ip.as_deref()) {
             raw_rules.push(FirewallRule {
                 protocol: Protocol::Tcp,
                 port: PortSpec::Single(port),
-                reason: "HTTP endpoints".to_string(),
+                reason: "HTTP/HTTPS endpoints".to_string(),
             });
         }
     }
 
-    if let Some(https) = &config.bind.https {
-        let port = https.port.unwrap_or(DEFAULT_HTTPS_PORT);
-        if should_open_for_bind(https.ip.as_deref()) {
+    if let Some(signer) = &config.bind.signer {
+        let has_signer_surface = config.enable == 0 || (config.enable & ENABLE_SIGNER != 0);
+        if has_signer_surface && should_open_for_bind(signer.ip.as_deref()) {
+            let port = signer.port.unwrap_or_else(|| http_port.saturating_add(1));
             raw_rules.push(FirewallRule {
                 protocol: Protocol::Tcp,
                 port: PortSpec::Single(port),
-                reason: "HTTPS endpoints".to_string(),
+                reason: "Signer gRPC endpoint".to_string(),
             });
         }
     }
@@ -440,15 +447,15 @@ mod tests {
 
     fn sample_runtime_config() -> RuntimeConfig {
         RuntimeConfig {
-            enable: ENABLE_STUN | ENABLE_TURN,
+            enable: ENABLE_STUN | ENABLE_TURN | ENABLE_SIGNER,
             bind: BindConfig {
                 http: Some(ListenerConfig {
                     ip: Some("0.0.0.0".to_string()),
                     port: Some(8080),
                 }),
-                https: Some(ListenerConfig {
+                signer: Some(ListenerConfig {
                     ip: Some("0.0.0.0".to_string()),
-                    port: Some(8443),
+                    port: Some(8081),
                 }),
                 ice: Some(ListenerConfig {
                     ip: Some("0.0.0.0".to_string()),
@@ -462,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn collect_rules_should_include_http_ice_and_turn() {
+    fn collect_rules_should_include_http_signer_ice_and_turn() {
         let rules = collect_rules(&sample_runtime_config());
         let mut signatures: Vec<String> = rules
             .iter()
@@ -471,7 +478,7 @@ mod tests {
         signatures.sort();
 
         assert!(signatures.contains(&"8080/tcp".to_string()));
-        assert!(signatures.contains(&"8443/tcp".to_string()));
+        assert!(signatures.contains(&"8081/tcp".to_string()));
         assert!(signatures.contains(&"3478/udp".to_string()));
         assert!(signatures.contains(&"50000-50010/udp".to_string()));
     }
@@ -487,7 +494,7 @@ mod tests {
             .collect();
 
         assert!(signatures.contains(&"8080/tcp".to_string()));
-        assert!(signatures.contains(&"8443/tcp".to_string()));
+        assert!(!signatures.contains(&"8081/tcp".to_string()));
     }
 
     #[test]
@@ -497,9 +504,9 @@ mod tests {
             ip: Some("127.0.0.1".to_string()),
             port: Some(8080),
         });
-        cfg.bind.https = Some(ListenerConfig {
+        cfg.bind.signer = Some(ListenerConfig {
             ip: Some("localhost".to_string()),
-            port: Some(8443),
+            port: Some(8081),
         });
 
         let rules = collect_rules(&cfg);
@@ -509,7 +516,7 @@ mod tests {
             .collect();
 
         assert!(!signatures.contains(&"8080/tcp".to_string()));
-        assert!(!signatures.contains(&"8443/tcp".to_string()));
+        assert!(!signatures.contains(&"8081/tcp".to_string()));
     }
 
     #[test]
