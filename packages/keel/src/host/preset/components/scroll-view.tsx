@@ -86,7 +86,11 @@ export const ScrollView = React.forwardRef<NativeScrollView, ScrollViewProps>(
     ref
   ) => {
     const [initialContentOffset] = React.useState(() => {
-      if (!contentOffset || !Number.isFinite(contentOffset.x) || !Number.isFinite(contentOffset.y)) {
+      if (
+        !contentOffset ||
+        !Number.isFinite(contentOffset.x) ||
+        !Number.isFinite(contentOffset.y)
+      ) {
         return undefined;
       }
       return { x: contentOffset.x, y: contentOffset.y };

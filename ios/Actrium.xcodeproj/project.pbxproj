@@ -829,7 +829,7 @@
 					"@loader_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.28.5;
-				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.actro.ios.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.ios.tests;
 				PRODUCT_NAME = ActriumTests;
 				SDKROOT = auto;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -856,7 +856,7 @@
 					"@loader_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.28.5;
-				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.actro.ios.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = io.actrium.ios.tests;
 				PRODUCT_NAME = ActriumTests;
 				SDKROOT = auto;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
