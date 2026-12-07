@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 class CiTargetsTest(unittest.TestCase):
     def test_macos_host_changes_run_focused_native_checks(self) -> None:
         for path in (
+            "crates/actrium-core/src/guest_local_storage/encryption.rs",
             "macos/ActriumViewService/RendererLayerHosting.swift",
             "macos/Actrium/Views/Window/RootContentViewController.swift",
             "macos/scripts/sign-app.sh",

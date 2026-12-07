@@ -35,7 +35,9 @@ enum ActrOpenFailure: String, Error {
         case ActrServiceInstanceError.digestMismatch: self = .digestMismatch
         case GuestLocalStorageError.IdentityChanged: self = .publisherIdentityChanged
         case GuestLocalStorageError.InvalidPublisher: self = .publisherUnverified
-        case GuestLocalStorageError.DatabaseFailure, GuestStorageDatabaseError.busy: self = .storageFailed
+        case GuestLocalStorageError.DatabaseFailure, GuestLocalStorageError.EncryptionUnavailable,
+             GuestLocalStorageError.DatabaseUnlockFailed, GuestStorageDatabaseError.busy, is GuestStorageKeyError:
+            self = .storageFailed
         default: self = fallback
         }
     }
