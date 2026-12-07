@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the RTC and TURN dependency sources and RTC submodule."""
+"""Verify the published RTC and TURN dependency graph."""
 
 import argparse
 import json
@@ -9,9 +9,13 @@ import tomllib
 
 
 REPO = Path(__file__).resolve().parents[2]
-CLIENT_CRATES = ("webrtc", "rtc", "rtc-turn", "rtc-rtp")
+CLIENT_CRATES = (
+    "webrtc", "rtc", "rtc-crypto", "rtc-datachannel", "rtc-dtls", "rtc-ice",
+    "rtc-interceptor", "rtc-mdns", "rtc-media", "rtc-rtcp", "rtc-rtp",
+    "rtc-sctp", "rtc-sdp", "rtc-shared", "rtc-srtp", "rtc-stun", "rtc-turn",
+)
 SERVER_CRATES = ("turn", "stun", "webrtc-util")
-RTC_SUBMODULE_REV = "cd3f08a243ced3714c965070b4fa7105dfe89c0e"
+REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 
 
 def main():
@@ -22,18 +26,18 @@ def main():
     manifest = args.manifest.resolve()
     config = tomllib.loads((REPO / "Cargo.toml").read_text())
     dependencies = config["workspace"]["dependencies"]
-    client_source = dependencies["webrtc"]
-    server_source = dependencies["turn_crate"]
-    for name in ("rtc", "rtc-rtp"):
-        dependency = dependencies[name]
-        if (dependency.get("git"), dependency.get("rev")) != (client_source["git"], client_source["rev"]):
-            raise SystemExit(f"{name} must use the same Git snapshot as webrtc")
-    for name in ("turn_crate", "webrtc-stun", "stun-protocol", "webrtc-util"):
-        dependency = dependencies[name]
-        if dependency.get("version") != server_source["version"] or "git" in dependency or "path" in dependency:
-            raise SystemExit(f"{name} must use the same registry version as turn")
-    if not server_source["version"].startswith("="):
-        raise SystemExit("turn must use an exact registry version")
+    def pinned_registry_version(names):
+        version = dependencies[names[0]].get("version", "")
+        if not version.startswith("="):
+            raise SystemExit(f"{names[0]} must use an exact registry version")
+        for name in names:
+            dependency = dependencies[name]
+            if dependency.get("version") != version or {"git", "rev", "path", "registry"} & dependency.keys():
+                raise SystemExit(f"{name} must use the same crates.io version as {names[0]}")
+        return version.removeprefix("=")
+
+    client_version = pinned_registry_version(("webrtc", "rtc", "rtc-rtp"))
+    server_version = pinned_registry_version(("turn_crate", "webrtc-stun", "stun-protocol", "webrtc-util"))
     output = subprocess.check_output(
         ["cargo", "metadata", "--locked", "--format-version", "1", "--manifest-path", str(manifest)],
         cwd=manifest.parent,
@@ -49,22 +53,12 @@ def main():
         if len(matching) != 1:
             raise SystemExit(f"expected one resolved {name}, found {len(matching)}")
         package = matching[0]
-        if name in CLIENT_CRATES:
-            expected = f'git+{client_source["git"]}?rev={client_source["rev"]}#{client_source["rev"]}'
-        else:
-            expected = "registry+https://github.com/rust-lang/crates.io-index"
-            if package["version"] != server_source["version"].removeprefix("="):
-                raise SystemExit(f'{name} resolved to version {package["version"]}, expected {server_source["version"]}')
-        if package["source"] != expected:
-            raise SystemExit(f'{name} resolved to {package["source"]}, expected {expected}')
+        expected_version = client_version if name in CLIENT_CRATES else server_version
+        if package["version"] != expected_version:
+            raise SystemExit(f'{name} resolved to version {package["version"]}, expected {expected_version}')
+        if package["source"] != REGISTRY:
+            raise SystemExit(f'{name} resolved to {package["source"]}, expected {REGISTRY}')
         resolved[name] = package["id"]
-
-    rtc_root = Path(packages[resolved["rtc-turn"]]["manifest_path"]).parents[1]
-    submodule_rev = subprocess.check_output(
-        ["git", "-C", str(rtc_root), "rev-parse", "HEAD"], text=True
-    ).strip()
-    if submodule_rev != RTC_SUBMODULE_REV:
-        raise SystemExit(f"RTC submodule is {submodule_rev}, expected {RTC_SUBMODULE_REV}")
 
     consumers = ("actr-hyper",) if args.client_only else ("actr-hyper", "loran-turn")
     for name in consumers:

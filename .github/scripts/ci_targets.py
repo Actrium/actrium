@@ -40,9 +40,8 @@ FULL_TRIGGER_PATTERNS = (
     "deny.toml",
     "CHANGELOG.md",
     "scripts/actr/release-train.sh",
-    "scripts/actr/check-upstream-patches.py",
-    "scripts/actr/apply-upstream-patches.py",
-    "scripts/actr/tests/test_apply_upstream_patches.py",
+    "scripts/actr/check-rtc-dependencies.py",
+    "scripts/actr/tests/test_registry_consumers.py",
     "scripts/actr/generate-changelog.py",
     "scripts/actr/merge-release-pr.py",
 )

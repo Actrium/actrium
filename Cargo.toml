@@ -128,11 +128,10 @@ opentelemetry-appender-tracing = "0.32.0"
 tracing-opentelemetry = "0.33.0"
 
 # === WebRTC ===
-# Keep the RTC crates on the same upstream source and submodule revision.
-# TODO(#359): Switch to registry releases once they contain the required fixes.
-webrtc = { version = "=0.21.1", git = "https://github.com/webrtc-rs/webrtc", rev = "8ea6e2a69b0c4c97f38b0e81e5a77e1c066f3757", default-features = false, features = ["runtime-tokio", "crypto-ring"] }
-rtc = { version = "=0.21.1", git = "https://github.com/webrtc-rs/webrtc", rev = "8ea6e2a69b0c4c97f38b0e81e5a77e1c066f3757", default-features = false, features = ["crypto-ring"] }
-rtc-rtp = { version = "=0.21.1", git = "https://github.com/webrtc-rs/webrtc", rev = "8ea6e2a69b0c4c97f38b0e81e5a77e1c066f3757" }
+# Keep WebRTC and its RTC types on the same published release.
+webrtc = { version = "=0.21.3", default-features = false, features = ["runtime-tokio", "crypto-ring"] }
+rtc = { version = "=0.21.3", default-features = false, features = ["crypto-ring"] }
+rtc-rtp = { version = "=0.21.3" }
 
 # === Loran server dependencies ===
 # Keep STUN, TURN, and webrtc-util on the same released upstream version.
