@@ -31,7 +31,6 @@ export {
 // Web keyboard bridge (issue #139, L3)
 export type { KeelKeyEvent } from '../shared/keyboard';
 export type { FileImageSource, ScrollRequest } from '../shared/style-types';
-export { createFilePicker, File, type FilePickerOptions, type SelectedFileMetadata, type SelectedFileAccess } from './selected-file';
 // Component prop types and event types
 export type {
   ActivityIndicatorProps,
@@ -136,6 +135,13 @@ export {
   View,
   VirtualizedList,
 } from './sdk';
+export {
+  createFilePicker,
+  File,
+  type FilePickerOptions,
+  type SelectedFileAccess,
+  type SelectedFileMetadata,
+} from './selected-file';
 // Remote ref types
 // Style types
 // Event types

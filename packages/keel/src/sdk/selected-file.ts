@@ -7,11 +7,17 @@ export type SelectedFileAccess = {
   release(input: { fileId: string; reference: true }): Promise<void>;
 };
 
-export type FilePickerOptions = { source?: 'files' | 'photos'; accept?: string[]; multiple?: boolean };
+export type FilePickerOptions = {
+  source?: 'files' | 'photos';
+  accept?: string[];
+  multiple?: boolean;
+};
 
 export function createFilePicker(
-  pick: (options: FilePickerOptions & { reference: true }) => Promise<{ files: SelectedFileMetadata[] }>,
-  access: SelectedFileAccess,
+  pick: (
+    options: FilePickerOptions & { reference: true }
+  ) => Promise<{ files: SelectedFileMetadata[] }>,
+  access: SelectedFileAccess
 ) {
   return async (options: FilePickerOptions = {}): Promise<{ files: File[] }> => {
     const { files } = await pick({ ...options, reference: true });
@@ -36,12 +42,16 @@ export class File {
     Object.freeze(this);
   }
 
-  get imageSource(): FileImageSource { return { fileId: this.fileId, variant: 'image' }; }
-  get thumbnailSource(): FileImageSource { return { fileId: this.fileId, variant: 'thumbnail' }; }
+  get imageSource(): FileImageSource {
+    return { fileId: this.fileId, variant: 'image' };
+  }
+  get thumbnailSource(): FileImageSource {
+    return { fileId: this.fileId, variant: 'thumbnail' };
+  }
 
   /** Read the next chunk only when the consumer advances the iterator. */
   async *stream(): AsyncGenerator<Uint8Array, void> {
-    for (let offset = 0; offset < this.size;) {
+    for (let offset = 0; offset < this.size; ) {
       const chunk = decodeBase64(await this.#access.read({ fileId: this.fileId, offset }));
       if (chunk.byteLength === 0 || chunk.byteLength > this.size - offset) {
         throw new Error('The selected file changed during the read.');
@@ -52,7 +62,8 @@ export class File {
   }
 
   async arrayBuffer(): Promise<ArrayBuffer> {
-    if (this.size > 32 * 1024 * 1024) throw new RangeError('Use file.stream() for reads over 32 MiB.');
+    if (this.size > 32 * 1024 * 1024)
+      throw new RangeError('Use file.stream() for reads over 32 MiB.');
     const data = new Uint8Array(this.size);
     let offset = 0;
     for await (const chunk of this.stream()) {
