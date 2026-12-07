@@ -271,8 +271,8 @@ pub(crate) struct SharedNodeDeps {
     pub(crate) inbound: std::sync::Arc<crate::wire::webrtc::rtc::inbound::InboundRouter>,
     /// The node media-frame registry (Stage 6); `None` drops media dispatch.
     pub(crate) media_registry: Option<Arc<crate::inbound::MediaFrameRegistry>>,
-    pub(crate) actor_channel_identity:
-        Option<crate::wire::webrtc::rtc::peer::authentication::ActorChannelCredentials>,
+    pub(crate) actr_channel_identity:
+        Option<crate::wire::webrtc::rtc::peer::authentication::ActrChannelCredentials>,
     /// Validated receive/reassembly/resource limits shared with every Session.
     pub(crate) buffer_config: crate::wire::webrtc::rtc::config::RtcBufferConfig,
     /// Test-only observation of raw Handler facts before Controller reduction.

@@ -193,8 +193,8 @@ pub(crate) struct RtcConnectionManager {
     /// Each controller's sessions dispatch received
     /// track RTP into it. `None` (tests) drops media dispatch.
     media_registry: Option<Arc<crate::inbound::MediaFrameRegistry>>,
-    actor_channel_identity:
-        Option<crate::wire::webrtc::rtc::peer::authentication::ActorChannelCredentials>,
+    actr_channel_identity:
+        Option<crate::wire::webrtc::rtc::peer::authentication::ActrChannelCredentials>,
     /// Raw Handler-fact observer used only by the integration evidence
     /// harness. It never participates in Controller decisions.
     #[cfg(feature = "test-utils")]
@@ -318,7 +318,7 @@ impl RtcConnectionManager {
                 crate::wire::webrtc::rtc::recovery::PeerRecoveryObligationLog::new(),
             ),
             media_registry: None,
-            actor_channel_identity: None,
+            actr_channel_identity: None,
             #[cfg(feature = "test-utils")]
             driver_event_observer: None,
             #[cfg(feature = "test-utils")]
@@ -343,11 +343,11 @@ impl RtcConnectionManager {
         }
     }
 
-    pub(crate) fn with_actor_channel_identity(
+    pub(crate) fn with_actr_channel_identity(
         mut self,
-        provider: crate::wire::webrtc::rtc::peer::authentication::ActorChannelCredentials,
+        provider: crate::wire::webrtc::rtc::peer::authentication::ActrChannelCredentials,
     ) -> Self {
-        self.actor_channel_identity = Some(provider);
+        self.actr_channel_identity = Some(provider);
         self
     }
 
@@ -595,7 +595,7 @@ impl RtcConnectionManager {
                 super::peer::controller::SharedNodeDeps {
                     inbound: self.inbound.clone(),
                     media_registry: self.media_registry.clone(),
-                    actor_channel_identity: self.actor_channel_identity.clone(),
+                    actr_channel_identity: self.actr_channel_identity.clone(),
                     buffer_config: self.buffer_config.clone(),
                     #[cfg(feature = "test-utils")]
                     driver_event_observer: self.driver_event_observer.clone(),

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use actr_protocol::ActrId;
-use actr_relay_security::{ActorChannelSession, RTC_AUTH_FRAME_PREFIX, signing_key_id};
+use actr_relay_security::{ActrChannelSession, RTC_AUTH_FRAME_PREFIX, signing_key_id};
 use bytes::BytesMut;
 
 use super::{adapter::LaneDataChannel, effects::SessionOps};
@@ -9,65 +9,65 @@ use crate::transport::{NetworkError, NetworkResult, SecureCell, SecureChannelSta
 use crate::wire::relay::{RelayClient, now_secs, secure_error, verified_peer_context};
 
 #[derive(Clone)]
-pub(crate) enum ActorChannelCredentials {
+pub(crate) enum ActrChannelCredentials {
     Enrollment(Arc<RelayClient>),
     #[cfg(any(test, feature = "test-utils"))]
-    Fixture(Arc<actr_relay_security::ActorChannelIdentity>),
+    Fixture(Arc<actr_relay_security::ActrChannelIdentity>),
 }
 
-impl ActorChannelCredentials {
+impl ActrChannelCredentials {
     #[cfg(any(test, feature = "test-utils"))]
     pub(crate) fn fixture(id: &ActrId) -> Self {
         use actr_relay_security::{
-            ActorChannelCertificate, ActorChannelClaims, ActorChannelIdentity, ActorIdentityKey,
+            ActrChannelCertificate, ActrChannelClaims, ActrChannelIdentity, ActrIdentityKey,
             IdentityKey, IssuerKey,
         };
         let issuer = ed25519_dalek::SigningKey::from_bytes(&[42; 32]);
         let now = crate::wire::relay::now_secs();
         let expires_at = now + 3600;
         let noise = IdentityKey::generate().expect("fixture Noise key");
-        let actor = ActorIdentityKey::generate().expect("fixture Actor key");
-        let claims = ActorChannelClaims {
+        let actr = ActrIdentityKey::generate().expect("fixture Actr key");
+        let claims = ActrChannelClaims {
             realm: id.realm.clone(),
-            actor_id: id.to_string_repr(),
-            actor_type: "test/Peer@1.0.0".into(),
+            actr_id: id.to_string_repr(),
+            actr_type: "test/Peer@1.0.0".into(),
             member: "fixture".into(),
             client_key: "fixture".into(),
             role: "editor".into(),
-            actor_public_key: actor.public,
+            actr_public_key: actr.public,
             noise_public_key: noise.public,
-            actor_credential_digest: [1; 32],
+            actr_credential_digest: [1; 32],
             policy_digest: [2; 32],
-            actor_state_digest: [3; 32],
+            actr_state_digest: [3; 32],
             issuer: id.realm.clone(),
             provider: "fixture".into(),
-            audience: actr_relay_security::ACTOR_CHANNEL_AUDIENCE.into(),
+            audience: actr_relay_security::ACTR_CHANNEL_AUDIENCE.into(),
             expires_at,
             runtime_instance_id: uuid::Uuid::new_v4().to_string(),
         };
         let certificate =
-            ActorChannelCertificate::issue(&claims, 1, &issuer).expect("fixture Actor certificate");
+            ActrChannelCertificate::issue(&claims, 1, &issuer).expect("fixture Actr certificate");
         let issuer = IssuerKey {
             key_id: 1,
             public_key: issuer.verifying_key().to_bytes(),
             expires_at,
         };
-        let identity = ActorChannelIdentity::certify(
+        let identity = ActrChannelIdentity::certify(
             noise,
-            actor,
+            actr,
             certificate,
             issuer,
             &id.realm,
-            &claims.actor_id,
+            &claims.actr_id,
             now,
         )
         .expect("fixture channel identity");
         Self::Fixture(Arc::new(identity))
     }
 
-    async fn identity(&self) -> NetworkResult<Arc<actr_relay_security::ActorChannelIdentity>> {
+    async fn identity(&self) -> NetworkResult<Arc<actr_relay_security::ActrChannelIdentity>> {
         match self {
-            Self::Enrollment(provider) => provider.actor_channel_identity().await,
+            Self::Enrollment(provider) => provider.actr_channel_identity().await,
             #[cfg(any(test, feature = "test-utils"))]
             Self::Fixture(identity) => Ok(identity.clone()),
         }
@@ -89,16 +89,16 @@ impl ActorChannelCredentials {
 }
 
 pub(super) struct RtcAuthentication {
-    provider: ActorChannelCredentials,
+    provider: ActrChannelCredentials,
     ops: Arc<dyn SessionOps>,
     peer: ActrId,
     generation: u64,
-    exchange: Option<(ActrId, ActorChannelSession)>,
+    exchange: Option<(ActrId, ActrChannelSession)>,
 }
 
 impl RtcAuthentication {
     pub(super) fn new(
-        provider: ActorChannelCredentials,
+        provider: ActrChannelCredentials,
         ops: Arc<dyn SessionOps>,
         peer: ActrId,
         generation: u64,
@@ -122,7 +122,7 @@ impl RtcAuthentication {
         }
         if !secure.set_state_validated(SecureChannelState::New, SecureChannelState::Handshaking) {
             return Err(NetworkError::SecureChannelNotReady(
-                "WebRTC Actor exchange already started".into(),
+                "WebRTC Actr exchange already started".into(),
             ));
         }
         let (local_fingerprint, peer_fingerprint) = self
@@ -131,14 +131,14 @@ impl RtcAuthentication {
             .await
             .map_err(|error| NetworkError::ConnectionError(error.to_string()))?;
         let identity = self.provider.identity().await?;
-        let local = ActrId::from_string_repr(&identity.claims().actor_id)
+        let local = ActrId::from_string_repr(&identity.claims().actr_id)
             .map_err(|error| NetworkError::ConnectionError(error.to_string()))?;
         if local.realm != self.peer.realm {
             return Err(NetworkError::ConnectionError(
-                "WebRTC Actor realm mismatch".into(),
+                "WebRTC Actr realm mismatch".into(),
             ));
         }
-        let mut exchange = ActorChannelSession::new_rtc(
+        let mut exchange = ActrChannelSession::new_rtc(
             &identity,
             &self.peer.to_string_repr(),
             &local_fingerprint,
@@ -160,7 +160,7 @@ impl RtcAuthentication {
         secure: &SecureCell,
     ) -> NetworkResult<()> {
         let (local, exchange) = self.exchange.as_mut().ok_or_else(|| {
-            NetworkError::ConnectionError("unexpected WebRTC Actor authentication record".into())
+            NetworkError::ConnectionError("unexpected WebRTC Actr authentication record".into())
         })?;
         let issuer = match signing_key_id(record).map_err(secure_error)? {
             Some(id) => Some(self.provider.issuer(id).await?),
@@ -174,7 +174,7 @@ impl RtcAuthentication {
         }
         if received.became_ready {
             let verified = exchange.verified().cloned().ok_or_else(|| {
-                NetworkError::ConnectionError("missing verified WebRTC Actor context".into())
+                NetworkError::ConnectionError("missing verified WebRTC Actr context".into())
             })?;
             let binding = verified.channel_id.clone();
             let mut context = verified_peer_context(
@@ -195,7 +195,7 @@ impl RtcAuthentication {
             );
             if !secure.publish_verified(SecureChannelState::Handshaking, context) {
                 return Err(NetworkError::SecureChannelNotReady(
-                    "WebRTC Actor generation was retired".into(),
+                    "WebRTC Actr generation was retired".into(),
                 ));
             }
             self.exchange = None;

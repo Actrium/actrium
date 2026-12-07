@@ -14,15 +14,15 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use tokio::sync::{Mutex, RwLock, mpsc};
 use tokio_util::sync::CancellationToken;
 
-/// One registered actor/session in the signaling registry.
+/// One registered actr/session in the signaling registry.
 #[derive(Clone, Debug)]
-pub struct RegisteredActor {
+pub struct RegisteredActr {
     pub actr_id: ActrId,
     pub actr_type: ActrType,
     pub client_id: String,
     pub ws_address: Option<String>,
     pub service_spec: Option<ServiceSpec>,
-    /// Normalized registration retained so renewal keeps the same Actor key.
+    /// Normalized registration retained so renewal keeps the same Actr key.
     pub registration: RegisterRequest,
 }
 
@@ -53,12 +53,12 @@ pub struct MockState {
     /// loop: when cancelled, each open WS breaks out and drops the stream so
     /// the peer sees a close. Mirrors the old tokio-tungstenite mock's
     /// behavior where shutting down the server forcibly disconnected every
-    /// connected actor.
+    /// connected actr.
     pub cancel: CancellationToken,
 
     // --- Signaling registry -----------------------------------------------
     pub clients: RwLock<HashMap<String, mpsc::UnboundedSender<ws::Message>>>,
-    pub registry: RwLock<Vec<RegisteredActor>>,
+    pub registry: RwLock<Vec<RegisteredActr>>,
     pub client_to_actr_id: RwLock<HashMap<String, ActrId>>,
     pub next_serial: AtomicU64,
 
@@ -83,7 +83,7 @@ pub struct MockState {
     pub disconnection_count: Arc<AtomicU32>,
     pub received_messages: Mutex<Vec<SignalingEnvelope>>,
     pub relay_enrollment_unavailable: AtomicBool,
-    actor_channel_certificate_ttl: AtomicU64,
+    actr_channel_certificate_ttl: AtomicU64,
 }
 
 impl MockState {
@@ -120,17 +120,17 @@ impl MockState {
             disconnection_count: Arc::new(AtomicU32::new(0)),
             received_messages: Mutex::new(Vec::new()),
             relay_enrollment_unavailable: AtomicBool::new(false),
-            actor_channel_certificate_ttl: AtomicU64::new(actr_relay_security::CERTIFICATE_TTL),
+            actr_channel_certificate_ttl: AtomicU64::new(actr_relay_security::CERTIFICATE_TTL),
         }
     }
 
-    pub fn actor_channel_certificate_ttl(&self) -> u64 {
-        self.actor_channel_certificate_ttl
+    pub fn actr_channel_certificate_ttl(&self) -> u64 {
+        self.actr_channel_certificate_ttl
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    pub fn set_actor_channel_certificate_ttl(&self, seconds: u64) {
-        self.actor_channel_certificate_ttl
+    pub fn set_actr_channel_certificate_ttl(&self, seconds: u64) {
+        self.actr_channel_certificate_ttl
             .store(seconds, std::sync::atomic::Ordering::Relaxed);
     }
 

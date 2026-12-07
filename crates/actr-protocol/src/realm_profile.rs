@@ -75,6 +75,23 @@ pub struct RealmInfo {
     pub name: String,
     pub display_name: String,
     pub status: RealmStatus,
+    /// ID in the application catalog used to create this Realm.
+    pub application_template_id: String,
+}
+
+pub fn check_application_template_id(id: &str) -> Result<(), &'static str> {
+    if id.len() <= 64
+        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    {
+        Ok(())
+    } else {
+        Err(
+            "Template ID must start with a letter or digit and use at most 64 letters, digits, dots, underscores, or hyphens.",
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,7 +108,7 @@ pub struct RealmPackage {
     /// Lowercase hex SHA-256 of the whole package, omitted only for a rebuildable local Front.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sha256: String,
-    /// Actor type of the package manifest, `publisher/program@version`.
+    /// Actr type of the package manifest, `publisher/program@version`.
     pub r#type: String,
     /// Dependency alias in this package's signed manifest -> selected package reference.
     /// Omitted bindings continue to use the package's normal dependency resolution.
@@ -158,8 +175,8 @@ impl RealmPackage {
         {
             return Err("package.sha256 is not lowercase hex SHA-256".into());
         }
-        let actor = self.actr_type()?;
-        semver::Version::parse(&actor.version)
+        let actr = self.actr_type()?;
+        semver::Version::parse(&actr.version)
             .map_err(|e| format!("package.type needs an exact version: {e}"))?;
         Ok(())
     }
@@ -625,6 +642,7 @@ impl RealmProfile {
                 self.realm.name
             ));
         }
+        check_application_template_id(&self.realm.application_template_id)?;
         if self.selection.is_none()
             && self.stored_primary.is_none()
             && self.realm.status == RealmStatus::Active
@@ -865,7 +883,7 @@ mod tests {
         json!({
             "schema": "actr.realm/v1",
             "sequence": sequence,
-            "realm": { "name": NAME, "display_name": "Acme Notes", "status": "active" },
+            "realm": { "name": NAME, "display_name": "Acme Notes", "status": "active", "application_template_id": "notes" },
             "primary_package": "service",
             "front_package": "ui",
             "packages": {

@@ -763,7 +763,7 @@ impl RtcPeerControllerHandle {
     ) -> Result<(), String> {
         let generation = self.snapshot().pc_generation;
         if !self.security.security(generation).is_io_sendable() {
-            return Err("WebRTC Actor channel is unverified".into());
+            return Err("WebRTC Actr channel is unverified".into());
         }
         if self
             .media_writers
@@ -819,7 +819,7 @@ impl RtcPeerControllerHandle {
         let secure = self.security.security(generation);
         let epoch = secure.epoch();
         if self.snapshot().pc_generation != generation || !secure.is_io_sendable() {
-            return Err("WebRTC media track has no verified Actor channel".into());
+            return Err("WebRTC media track has no verified Actr channel".into());
         }
         tokio::select! {
             biased;

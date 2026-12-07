@@ -1,4 +1,4 @@
-use actr_protocol::realm_profile::RealmPackageSelection;
+use actr_protocol::realm_profile::{RealmPackageSelection, check_application_template_id};
 use axum::{
     Json, Router,
     extract::{ConnectInfo, Path, Query, State},
@@ -18,11 +18,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::sync::Arc;
+use uuid::Uuid;
 
 mod app_members;
 mod app_profiles;
+mod application_templates;
 mod login_admission;
 mod package_release;
+pub(super) mod package_upload;
+pub(super) mod packages;
 mod service_access;
 pub(super) use app_members::AppManagement;
 pub(super) use service_access::service_access;
@@ -42,7 +46,10 @@ pub struct AdminApiState {
     pub(super) relay: Value,
     pub(super) access: Value,
     pub(super) provider: Option<String>,
+    pub(super) app_domain: String,
     pub(super) package_verifier: tokio::sync::OnceCell<Option<std::ffi::OsString>>,
+    pub(super) package_uploads: Option<Arc<package_upload::PackageUploads>>,
+    pub(super) package_catalog: Option<Arc<packages::PackageCatalog>>,
 }
 
 // ── JWT ────────────────────────────────────────────────────────
@@ -293,7 +300,7 @@ async fn list_realms(State(state): State<Arc<AdminApiState>>) -> impl IntoRespon
 
 #[derive(Deserialize)]
 struct CreateRealmBody {
-    realm: String,
+    realm: Option<String>,
     policy: Option<platform::realm::RealmPolicy>,
     #[serde(default = "default_true")]
     enabled: bool,
@@ -306,6 +313,9 @@ struct CreateRealmBody {
         deserialize_with = "RealmPackageSelection::deserialize_optional"
     )]
     selection: Option<RealmPackageSelection>,
+    template_id: Option<String>,
+    /// Template ID from a caller's catalog when it supplies the package selection.
+    application_template_id: Option<String>,
     #[serde(default)]
     display_name: Option<String>,
 }
@@ -322,8 +332,29 @@ async fn create_realm(
         return realm_writes_disabled_response();
     }
 
+    let (selection, application_template_id) = match body.template_id.as_deref() {
+        Some(id) => {
+            match application_templates::find(platform::storage::db::get_database().get_pool(), id)
+                .await
+            {
+                Ok(template) => (
+                    body.selection.or(Some(template.selection)),
+                    Some(template.id),
+                ),
+                Err(error) => return error.into_response(),
+            }
+        }
+        None => (body.selection, body.application_template_id),
+    };
+    if let Some(id) = &application_template_id
+        && let Err(message) = check_application_template_id(id)
+    {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": message }))).into_response();
+    }
     let req = CreateRealmRequest {
-        realm: body.realm,
+        realm: body
+            .realm
+            .unwrap_or_else(|| format!("app-{}@{}", Uuid::new_v4().simple(), state.app_domain)),
         enabled: body.enabled,
         credential: dummy_credential(),
         expires_at: body.expires_at,
@@ -331,8 +362,9 @@ async fn create_realm(
 
     let profile = ProfileChange {
         policy: body.policy,
-        selection: body.selection,
+        selection,
         display_name: body.display_name,
+        application_template_id,
         ..Default::default()
     };
     match state
@@ -1115,6 +1147,9 @@ pub fn build_admin_api_router(
     publisher_registry_router: Option<Router>,
 ) -> Router {
     let authed_api = Router::new()
+        .merge(application_templates::routes())
+        .merge(package_upload::routes())
+        .merge(packages::routes())
         .route("/admin/api/capabilities", get(get_admin_capabilities))
         .route("/admin/api/node", get(get_node_info))
         .route("/admin/api/node/services", get(get_node_services))
@@ -1318,6 +1353,10 @@ fn dummy_credential() -> NonceCredential {
 }
 
 fn realm_writes_disabled_response() -> Response {
+    realm_writes_disabled_error().into_response()
+}
+
+fn realm_writes_disabled_error() -> (StatusCode, Json<Value>) {
     (
         StatusCode::FORBIDDEN,
         Json(json!({
@@ -1325,7 +1364,6 @@ fn realm_writes_disabled_response() -> Response {
             "error_message": "Realm writes are disabled while NodeAdminService gRPC API is enabled",
         })),
     )
-        .into_response()
 }
 
 fn realm_info_to_json(info: &RealmInfo) -> Value {

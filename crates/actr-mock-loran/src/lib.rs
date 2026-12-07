@@ -1,4 +1,4 @@
-//! Mock loran server for Actor-RTC integration tests.
+//! Mock loran server for Actr integration tests.
 //!
 //! Provides a drop-in replacement for a real `loran` instance, covering the
 //! endpoints that `actr`'s `Hyper` runtime and the `actr` CLI talk to:
@@ -243,8 +243,8 @@ impl MockLoranServer {
             .disconnect_all();
     }
 
-    pub fn set_actor_channel_certificate_ttl(&self, seconds: u64) {
-        self.state.set_actor_channel_certificate_ttl(seconds);
+    pub fn set_actr_channel_certificate_ttl(&self, seconds: u64) {
+        self.state.set_actr_channel_certificate_ttl(seconds);
     }
 
     /// Simulate a temporary certificate enrollment outage without taking the

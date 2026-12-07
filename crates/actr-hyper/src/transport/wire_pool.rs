@@ -263,7 +263,7 @@ impl WirePool {
                         Ok(())
                     } else {
                         Err(NetworkError::SecureChannelNotReady(
-                            "Wire connected without a verified Actor channel".into(),
+                            "Wire connected without a verified Actr channel".into(),
                         ))
                     }
                 });

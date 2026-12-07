@@ -64,6 +64,7 @@ pub trait WireHandle: Send + Sync + std::fmt::Debug {
     async fn connect(&self) -> NetworkResult<()>;
 
     /// The authenticated peer context of the current channel generation.
+    /// Legacy wires that never complete Actr mutual authentication return `None`.
     fn verified_peer_context(&self) -> Option<Arc<VerifiedPeerContext>> {
         None
     }

@@ -33,7 +33,7 @@ use crate::wire::webrtc::rtc::status::LaneKind;
 
 const WAIT: Duration = Duration::from_secs(5);
 
-fn test_actor_id(serial_number: u64) -> ActrId {
+fn test_actr_id(serial_number: u64) -> ActrId {
     ActrId {
         realm: "test@example.com".to_string(),
         serial_number,
@@ -169,7 +169,7 @@ fn spawn_send_harness_with_gate(
     let supervisor = crate::wire::webrtc::rtc::recovery::RtcRecoverySupervisor::new();
     supervisor.set_signaling_generation(Some(0));
     let (handle, _lane_tx, task) = RtcPeerController::spawn(
-        test_actor_id(serial),
+        test_actr_id(serial),
         factory,
         signaling_tx,
         supervisor.subscribe(),
@@ -177,7 +177,7 @@ fn spawn_send_harness_with_gate(
         crate::wire::webrtc::rtc::peer::controller::SharedNodeDeps {
             inbound,
             media_registry: None,
-            actor_channel_identity: None,
+            actr_channel_identity: None,
             buffer_config: crate::wire::webrtc::rtc::config::RtcBufferConfig::default(),
             #[cfg(feature = "test-utils")]
             driver_event_observer: None,

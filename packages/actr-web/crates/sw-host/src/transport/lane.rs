@@ -23,7 +23,7 @@ pub type LaneResult<T> = WebResult<T>;
 /// Shared admission for a physical RTC port and every lane acquired from it.
 #[derive(Default)]
 pub struct RtcPortState {
-    pub(crate) verified: Mutex<Option<actr_relay_security::VerifiedActorChannel>>,
+    pub(crate) verified: Mutex<Option<actr_relay_security::VerifiedActrChannel>>,
     pub(crate) reachable: std::sync::atomic::AtomicBool,
 }
 
@@ -97,7 +97,7 @@ pub enum DataLane {
         payload_type: PayloadType,
         rx: Arc<Mutex<mpsc::UnboundedReceiver<Bytes>>>,
         failure_notifier: Option<PortFailureNotifier>,
-        actor_channel: Option<Arc<RtcPortState>>,
+        actr_channel: Option<Arc<RtcPortState>>,
     },
 }
 
@@ -144,15 +144,15 @@ impl DataLane {
                 port,
                 payload_type,
                 failure_notifier,
-                actor_channel,
+                actr_channel,
                 ..
             } => {
-                if actor_channel
+                if actr_channel
                     .as_ref()
                     .is_some_and(|channel| !channel.is_sendable())
                 {
                     return Err(WebError::Transport(
-                        "WebRTC Actor channel is unverified".into(),
+                        "WebRTC Actr channel is unverified".into(),
                     ));
                 }
                 // Build the message with zero-copy helper functions.
@@ -212,15 +212,15 @@ impl DataLane {
                 port,
                 payload_type,
                 failure_notifier,
-                actor_channel,
+                actr_channel,
                 ..
             } => {
-                if actor_channel
+                if actr_channel
                     .as_ref()
                     .is_some_and(|channel| !channel.is_sendable())
                 {
                     return Err(WebError::Transport(
-                        "WebRTC Actor channel is unverified".into(),
+                        "WebRTC Actr channel is unverified".into(),
                     ));
                 }
                 // Build the message with zero-copy helper functions.
@@ -464,7 +464,7 @@ mod tests {
             payload_type: PayloadType::StreamReliable,
             rx: Arc::new(Mutex::new(rx)),
             failure_notifier: None,
-            actor_channel: None,
+            actr_channel: None,
         };
 
         assert_eq!(lane.payload_type(), PayloadType::StreamReliable);
@@ -534,7 +534,7 @@ mod tests {
             payload_type: PayloadType::MediaRtp,
             rx: Arc::new(Mutex::new(rx)),
             failure_notifier: None,
-            actor_channel: None,
+            actr_channel: None,
         };
 
         let lane2 = lane1.clone();
@@ -585,7 +585,7 @@ mod tests {
             payload_type: PayloadType::StreamLatencyFirst,
             rx: Arc::new(Mutex::new(rx)),
             failure_notifier: None,
-            actor_channel: None,
+            actr_channel: None,
         };
 
         let debug_str = format!("{:?}", lane);
@@ -613,7 +613,7 @@ mod tests {
             payload_type: PayloadType::MediaRtp,
             rx: Arc::new(Mutex::new(rx)),
             failure_notifier: Some(notifier),
-            actor_channel: None,
+            actr_channel: None,
         };
 
         match lane {
@@ -639,7 +639,7 @@ mod tests {
             payload_type: PayloadType::RpcReliable,
             rx: Arc::new(Mutex::new(rx)),
             failure_notifier: None,
-            actor_channel: None,
+            actr_channel: None,
         };
 
         match lane {
@@ -688,7 +688,7 @@ mod tests {
             payload_type: PayloadType::MediaRtp,
             rx: Arc::new(Mutex::new(rx)),
             failure_notifier: None,
-            actor_channel: None,
+            actr_channel: None,
         };
 
         match lane {
@@ -745,7 +745,7 @@ mod tests {
                 payload_type: pt,
                 rx: Arc::new(Mutex::new(rx)),
                 failure_notifier: None,
-                actor_channel: None,
+                actr_channel: None,
             };
 
             assert_eq!(lane.payload_type(), pt);

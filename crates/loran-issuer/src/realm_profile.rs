@@ -141,6 +141,8 @@ pub struct ProfileChange {
     pub policy: Option<RealmPolicy>,
     pub selection: Option<RealmPackageSelection>,
     pub display_name: Option<String>,
+    /// Template used at creation. Retain the signed ID on later revisions.
+    pub application_template_id: Option<String>,
     pub retire: bool,
     /// The owner who requested the change. The Profile is stored only if,
     /// in the storing transaction, it still is the owner.
@@ -169,7 +171,7 @@ impl From<RealmProfileError> for ProfileError {
 pub struct RealmProfiles {
     endpoints: ProviderEndpoints,
     signer: SignerClientWrapper,
-    /// Longest Actor credential lifetime, which a retired issuer key
+    /// Longest Actr credential lifetime, which a retired issuer key
     /// outlives.
     credential_ttl_secs: u64,
     /// SQLite data directory for the credential key cache and Publisher trust records.
@@ -341,9 +343,23 @@ impl RealmProfiles {
             .display_name
             .or_else(|| previous.as_ref().map(|p| p.realm.display_name.clone()))
             .unwrap_or_else(|| realm.split('@').next().unwrap_or_default().to_string());
+        let application_template_id = previous
+            .as_ref()
+            .map(|profile| profile.realm.application_template_id.as_str())
+            .or(change.application_template_id.as_deref())
+            .ok_or_else(|| {
+                ProfileError::Invalid("Realm Profile requires an application template ID".into())
+            })?;
         let sequence = previous.as_ref().map_or(1, |p| p.sequence + 1);
         let mut document = self
-            .draft(realm, sequence, &display_name, selection, change.retire)
+            .draft(
+                realm,
+                sequence,
+                &display_name,
+                Some(application_template_id),
+                selection,
+                change.retire,
+            )
             .await?;
         document["policy"] = json!(change.policy.unwrap_or(current.policy));
         let signature = self
@@ -389,6 +405,7 @@ impl RealmProfiles {
         realm: &str,
         sequence: u64,
         display_name: &str,
+        application_template_id: Option<&str>,
         selection: Option<RealmPackageSelection>,
         retire: bool,
     ) -> Result<Value, ProfileError> {
@@ -424,6 +441,9 @@ impl RealmProfiles {
             "policy": Realm::get(realm).await?.ok_or(RealmError::NotFound)?.policy,
             "issued_at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         });
+        if let Some(id) = application_template_id {
+            document["realm"]["application_template_id"] = json!(id);
+        }
         if let Some(selection) = selection {
             document["primary_package"] = json!(selection.primary_package);
             document["front_package"] = json!(selection.front_package);

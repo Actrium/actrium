@@ -100,7 +100,7 @@ impl WirePool {
     ) -> WebResult<()> {
         if !rtc.is_connected() {
             return Err(actr_web_common::WebError::Transport(
-                "WebRTC Actor channel is unverified".into(),
+                "WebRTC Actr channel is unverified".into(),
             ));
         }
         let conn_type = ConnType::WebRTC;

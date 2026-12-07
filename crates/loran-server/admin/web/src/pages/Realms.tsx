@@ -4,7 +4,7 @@ import { api, type AdminCapabilities, type RealmInfo } from "../lib/api";
 import { RealmTable } from "../components/realms/RealmTable";
 import { SignedAppRequest } from "../components/realms/SignedAppRequest";
 import { RealmForm } from "../components/realms/RealmForm";
-import { ServicePageLayout } from "../components/layout/ServicePageLayout";
+import { ApplicationPublisherLayout } from "../components/layout/ApplicationPublisherLayout";
 import { IdentityReview } from "../components/identity/IdentityReview";
 import { managementButton } from "../components/ui/ManagementControls";
 
@@ -24,8 +24,7 @@ export function Realms() {
     refresh().catch((e) => setError(e.message));
   }, [refresh]);
   return (
-    <ServicePageLayout
-      title="Apps"
+    <ApplicationPublisherLayout
       description="Applications hosted by this node. Each App ID is its full Realm name."
       headerActions={
         <button
@@ -67,6 +66,6 @@ export function Realms() {
           }}
         />
       )}
-    </ServicePageLayout>
+    </ApplicationPublisherLayout>
   );
 }

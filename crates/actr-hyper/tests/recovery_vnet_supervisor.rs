@@ -95,7 +95,7 @@ async fn serial_rpc_helpers_follow_custom_identities_and_peer_restart() {
     .await
     .unwrap()
     .unwrap()
-    .expect("existing source must reach the restarted Actor in its realm");
+    .expect("existing source must reach the restarted Actr in its realm");
     assert_eq!(response.as_ref(), b"pong");
     assert_eq!(harness.peer(320).request_count("replaced-custom-target"), 1);
     harness.shutdown().await;

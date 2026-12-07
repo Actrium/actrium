@@ -30,7 +30,7 @@ use webrtc::media_stream::track_remote::TrackRemote;
 
 use actr_protocol::ActrId;
 
-use super::authentication::{ActorChannelCredentials, RtcAuthentication};
+use super::authentication::{ActrChannelCredentials, RtcAuthentication};
 use crate::inbound::MediaFrameRegistry;
 use crate::transport::{SecureCell, SecureChannelState};
 use crate::wire::webrtc::rtc::inbound::InboundRouter;
@@ -549,7 +549,7 @@ async fn await_verified_ingress(
     // another lane can reach its pump before the proof reaches the RPC pump.
     // Retain only that pump's current frame until the same channel verifies.
     crate::timer::timeout(
-        crate::timer::ids::WEBRTC_ACTOR_AUTHENTICATION,
+        crate::timer::ids::WEBRTC_ACTR_AUTHENTICATION,
         INBOUND_ADMISSION_WAIT,
         async {
             loop {
@@ -573,7 +573,7 @@ async fn await_verified_ingress(
 }
 
 #[tokio::test]
-async fn rpc_ingress_requires_a_live_verified_actor_channel() {
+async fn rpc_ingress_requires_a_live_verified_actr_channel() {
     let secure = SecureCell::new(SecureChannelState::Handshaking);
     let cancellation = CancellationToken::new();
     let rpc_ingress = || await_verified_ingress(&secure, LaneKind::RpcReliable, &cancellation);
@@ -676,7 +676,7 @@ pub(super) async fn lane_pump(
     loop {
         let event = if let Some(deadline) = security_deadline {
             match crate::timer::timeout_at(
-                crate::timer::ids::WEBRTC_ACTOR_AUTHENTICATION,
+                crate::timer::ids::WEBRTC_ACTR_AUTHENTICATION,
                 deadline,
                 channel.poll(),
             )
@@ -695,13 +695,13 @@ pub(super) async fn lane_pump(
             E::OnOpen => {
                 if let (Some(auth), Some(deadline)) = (authentication.as_mut(), security_deadline) {
                     let start = crate::timer::timeout_at(
-                        crate::timer::ids::WEBRTC_ACTOR_AUTHENTICATION,
+                        crate::timer::ids::WEBRTC_ACTR_AUTHENTICATION,
                         deadline,
                         auth.start(&channel, &secure),
                     )
                     .await;
                     if !matches!(start, Ok(Ok(()))) {
-                        tracing::warn!(?start, "WebRTC Actor authentication failed to start");
+                        tracing::warn!(?start, "WebRTC Actr authentication failed to start");
                         break;
                     }
                 }
@@ -733,13 +733,13 @@ pub(super) async fn lane_pump(
                         (authentication.as_mut(), security_deadline)
                     {
                         let receive = crate::timer::timeout_at(
-                            crate::timer::ids::WEBRTC_ACTOR_AUTHENTICATION,
+                            crate::timer::ids::WEBRTC_ACTR_AUTHENTICATION,
                             deadline,
                             auth.receive(record, &channel, &secure),
                         )
                         .await;
                         if !matches!(receive, Ok(Ok(()))) {
-                            tracing::warn!(?receive, "WebRTC Actor authentication failed");
+                            tracing::warn!(?receive, "WebRTC Actr authentication failed");
                             break;
                         }
                         if let Some(context) = secure.verified_peer() {
@@ -1007,7 +1007,7 @@ impl PeerConnectionSession {
         lane: LaneKind,
         channel: Arc<dyn LaneDataChannel>,
         plumbing: LanePlumbing,
-        identity: Option<ActorChannelCredentials>,
+        identity: Option<ActrChannelCredentials>,
     ) -> LaneHandle {
         let handle = LaneHandle::new(self.generation, lane, channel.clone(), self.cancellation());
         // Spawn the pump as a session-owned task (cancelled on close).
@@ -1039,7 +1039,7 @@ impl PeerConnectionSession {
         resource_id: SessionResourceId,
         lane: LaneKind,
         plumbing: LanePlumbing,
-        identity: Option<ActorChannelCredentials>,
+        identity: Option<ActrChannelCredentials>,
     ) -> Option<LaneHandle> {
         let channel = self.resources.take_data_channel(resource_id)?;
         Some(self.register_channel(lane, channel, plumbing, identity))

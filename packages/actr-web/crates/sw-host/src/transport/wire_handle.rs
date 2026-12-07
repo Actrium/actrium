@@ -27,7 +27,7 @@ pub struct WebRtcConnection {
     datachannel_port: Option<Arc<web_sys::MessagePort>>,
 
     /// Connection state.
-    actor_channel: Arc<RtcPortState>,
+    actr_channel: Arc<RtcPortState>,
 
     /// DataLane cache keyed by `PayloadType` to avoid rebuilding lanes.
     lane_cache: Arc<DashMap<PayloadType, DataLane>>,
@@ -41,7 +41,7 @@ impl WebRtcConnection {
             peer_id,
             connection_id: None,
             datachannel_port: None,
-            actor_channel: Arc::new(RtcPortState::default()),
+            actr_channel: Arc::new(RtcPortState::default()),
             lane_cache: Arc::new(DashMap::new()),
             relayed: Arc::new(Mutex::new(None)),
         }
@@ -59,40 +59,40 @@ impl WebRtcConnection {
     pub(crate) fn set_verified_port(
         &mut self,
         port: web_sys::MessagePort,
-        context: actr_relay_security::VerifiedActorChannel,
+        context: actr_relay_security::VerifiedActrChannel,
     ) {
         self.datachannel_port = Some(Arc::new(port));
-        *self.actor_channel.verified.lock() = Some(context);
+        *self.actr_channel.verified.lock() = Some(context);
         self.set_reachable(true);
     }
 
     #[cfg(test)]
     pub(crate) fn set_verified_port_for_test(&mut self, port: web_sys::MessagePort) {
-        use actr_relay_security::{ActorChannelClaims, VerifiedActorChannel};
+        use actr_relay_security::{ActrChannelClaims, VerifiedActrChannel};
         self.set_verified_port(
             port,
-            VerifiedActorChannel {
+            VerifiedActrChannel {
                 channel_id: "test-channel".into(),
                 transcript_digest: [1; 32],
-                peer_claims: ActorChannelClaims {
+                peer_claims: ActrChannelClaims {
                     realm: "test@example.com".into(),
-                    actor_id: self.peer_id.clone(),
-                    actor_type: "test/Peer@1.0.0".into(),
+                    actr_id: self.peer_id.clone(),
+                    actr_type: "test/Peer@1.0.0".into(),
                     member: "member".into(),
                     client_key: "client".into(),
                     role: "editor".into(),
-                    actor_public_key: [2; 32],
+                    actr_public_key: [2; 32],
                     noise_public_key: [3; 32],
-                    actor_credential_digest: [4; 32],
+                    actr_credential_digest: [4; 32],
                     policy_digest: [5; 32],
-                    actor_state_digest: [6; 32],
+                    actr_state_digest: [6; 32],
                     issuer: "test@example.com".into(),
                     provider: "test".into(),
-                    audience: actr_relay_security::ACTOR_CHANNEL_AUDIENCE.into(),
+                    audience: actr_relay_security::ACTR_CHANNEL_AUDIENCE.into(),
                     expires_at: u64::MAX,
                     runtime_instance_id: "peer-runtime".into(),
                 },
-                peer_actor_public_key: [2; 32],
+                peer_actr_public_key: [2; 32],
                 local_runtime_instance_id: "local-runtime".into(),
                 peer_runtime_instance_id: "peer-runtime".into(),
                 expires_at: u64::MAX,
@@ -105,17 +105,17 @@ impl WebRtcConnection {
             Ok(())
         } else {
             Err(WebError::Transport(
-                "WebRTC Actor channel is unverified".into(),
+                "WebRTC Actr channel is unverified".into(),
             ))
         }
     }
 
     pub fn is_connected(&self) -> bool {
-        self.actor_channel.is_sendable()
+        self.actr_channel.is_sendable()
     }
 
     pub(crate) fn set_reachable(&self, reachable: bool) {
-        self.actor_channel
+        self.actr_channel
             .reachable
             .store(reachable, std::sync::atomic::Ordering::Release);
     }
@@ -163,7 +163,7 @@ impl WebRtcConnection {
             payload_type,
             rx: Arc::new(Mutex::new(rx)),
             failure_notifier: None,
-            actor_channel: Some(self.actor_channel.clone()),
+            actr_channel: Some(self.actr_channel.clone()),
         };
 
         // 4. Cache the lane.
@@ -179,7 +179,7 @@ impl WebRtcConnection {
     }
 
     pub(crate) fn revoke_verified_port(&self) {
-        self.actor_channel.verified.lock().take();
+        self.actr_channel.verified.lock().take();
         self.set_reachable(false);
         if let Some(port) = &self.datachannel_port {
             port.close();
@@ -275,7 +275,7 @@ impl WireHandle {
                 Arc::ptr_eq(&left.connected, &right.connected)
             }
             (Self::WebRTC(left), Self::WebRTC(right)) => {
-                Arc::ptr_eq(&left.actor_channel, &right.actor_channel)
+                Arc::ptr_eq(&left.actr_channel, &right.actr_channel)
             }
             (Self::WebSocket(left), Self::WebSocket(right)) => left.same_connection(right),
             _ => false,
@@ -424,7 +424,7 @@ mod tests {
         let conn = WebRtcConnection::new("peer-test".to_string());
         assert!(!conn.is_connected());
 
-        assert!(conn.actor_channel.verified.lock().is_none());
+        assert!(conn.actr_channel.verified.lock().is_none());
     }
 
     #[wasm_bindgen_test]
@@ -459,7 +459,7 @@ mod tests {
         let conn2 = conn1.clone();
 
         assert_eq!(conn1.peer_id(), conn2.peer_id());
-        assert!(Arc::ptr_eq(&conn1.actor_channel, &conn2.actor_channel));
+        assert!(Arc::ptr_eq(&conn1.actr_channel, &conn2.actr_channel));
     }
 
     #[test]

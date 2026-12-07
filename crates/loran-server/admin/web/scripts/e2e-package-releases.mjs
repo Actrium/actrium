@@ -125,7 +125,6 @@ async function configureProbe(app, probeKey, route) {
   await writeFile(join(dir, "request.bin"), Buffer.from([10, 5, 114, 101, 97, 100, 121]), { mode: 0o600 });
 }
 async function createLocalApp(rebuild) {
-  const name = "p1-" + (rebuild ? "rebuild-" : "fixed-") + randomUUID().slice(0, 8) + "@localhost";
   const localPath = rebuild ? "echo-front.actr" : join(root, "Front files", "echo-front.actr");
   if (!rebuild) {
     await mkdir(join(root, "Front files"), { recursive: true });
@@ -133,7 +132,6 @@ async function createLocalApp(rebuild) {
   }
   await page.goto(url("/admin/apps"));
   await button("Create app").click();
-  await field("App ID").fill(name);
   for (const key of ["href", "sha256", "type"]) {
     await field("service " + key).fill(initial.packages.service[key]);
   }
@@ -160,10 +158,13 @@ async function createLocalApp(rebuild) {
   await field("Edit complete package selection").uncheck();
   await button("Verify package archives").click();
   await page.getByRole("status").filter({ hasText: "1 package archives verified" }).waitFor();
+  await field("Template name").fill(rebuild ? "Rebuildable Front" : "Fixed local Front");
   const created = page.waitForResponse((response) => response.url() === url("/admin/api/realms") &&
     response.request().method() === "POST");
   await button("Next").click();
-  assert.equal((await created).status(), 201);
+  const response = await created;
+  assert.equal(response.status(), 201);
+  const name = (await response.json()).realm.realm;
   await button("Keep suspended for now").click();
   const appProfile = await profileOf(name);
   assert.deepEqual(selectionOf(appProfile), expected);
@@ -193,7 +194,7 @@ try {
 
   const app = "p1-cutover-" + randomUUID().slice(0, 8) + "@localhost";
   const created = await http("/admin/api/realms", "POST", {
-    realm: app, enabled: true, display_name: "P1 Service cutover", ...initial,
+    realm: app, enabled: true, display_name: "P1 Service cutover", application_template_id: "service-cutover", ...initial,
   }, 201);
   const baseline = await profileOf(app);
   const originalKey = join(root, app + ".owner");

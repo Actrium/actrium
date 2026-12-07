@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 
 use actr_framework::Bytes;
-use actr_protocol::{ActorResult, ActrError, ActrId, ErrorResponse, RpcEnvelope};
+use actr_protocol::{ActrError, ActrId, ActrResult, ErrorResponse, RpcEnvelope};
 use tokio::sync::oneshot;
 
 use crate::lifecycle::{IncomingCaller, IncomingDispatchRequest, IncomingGuard};
@@ -42,7 +42,7 @@ pub(crate) struct RpcCorrelation<M> {
 
 struct Entry<M> {
     meta: M,
-    tx: oneshot::Sender<ActorResult<Bytes>>,
+    tx: oneshot::Sender<ActrResult<Bytes>>,
     delivery: PendingDeliveryState,
     expected_channel: Option<Arc<VerifiedPeerContext>>,
 }
@@ -215,7 +215,7 @@ impl<M> RpcCorrelation<M> {
     /// exists; the caller decides how to log that (or uses
     /// [`complete_from_envelope`](Self::complete_from_envelope) for the
     /// standard inbound-response policy).
-    pub(crate) fn complete(&self, request_id: &str, result: ActorResult<Bytes>) -> CompleteOutcome {
+    pub(crate) fn complete(&self, request_id: &str, result: ActrResult<Bytes>) -> CompleteOutcome {
         self.complete_if(request_id, result, None, |_| true)
     }
 
@@ -224,7 +224,7 @@ impl<M> RpcCorrelation<M> {
     fn complete_if(
         &self,
         request_id: &str,
-        result: ActorResult<Bytes>,
+        result: ActrResult<Bytes>,
         ingress: Option<&VerifiedPeerContext>,
         matches: impl FnOnce(&M) -> bool,
     ) -> CompleteOutcome {
@@ -271,7 +271,7 @@ impl<M> RpcCorrelation<M> {
         if channel_mismatch {
             tracing::debug!(
                 request_id = %envelope.request_id,
-                "response arrived on a different Actor channel generation"
+                "response arrived on a different Actr channel generation"
             );
             return CompleteOutcome::Orphan;
         }
@@ -367,7 +367,7 @@ impl RpcCorrelation<ActrId> {
 pub(crate) struct PendingRpc<M> {
     map: PendingMap<M>,
     request_id: String,
-    rx: Option<oneshot::Receiver<ActorResult<Bytes>>>,
+    rx: Option<oneshot::Receiver<ActrResult<Bytes>>>,
 }
 
 impl<M> PendingRpc<M> {
@@ -378,7 +378,7 @@ impl<M> PendingRpc<M> {
 
     /// Wait for the response without resetting the caller's deadline. The
     /// owner wraps setup, send, and this receive in one absolute budget.
-    pub(crate) async fn recv(mut self) -> ActorResult<Bytes> {
+    pub(crate) async fn recv(mut self) -> ActrResult<Bytes> {
         let rx = self
             .rx
             .take()
@@ -394,7 +394,7 @@ impl<M> PendingRpc<M> {
     /// the leak the guard exists to prevent.
     #[cfg(any(test, feature = "test-utils"))]
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn into_receiver(mut self) -> oneshot::Receiver<ActorResult<Bytes>> {
+    pub(crate) fn into_receiver(mut self) -> oneshot::Receiver<ActrResult<Bytes>> {
         let rx = self
             .rx
             .take()
@@ -411,13 +411,13 @@ impl<M> Drop for PendingRpc<M> {
     }
 }
 
-/// Centralized `(payload, error)` -> `ActorResult` conversion for inbound
+/// Centralized `(payload, error)` -> `ActrResult` conversion for inbound
 /// response envelopes, reconstructing the precise `ActrError` variant from
 /// the wire code.
 pub(crate) fn envelope_response_to_result(
     payload: Option<Bytes>,
     error: Option<ErrorResponse>,
-) -> ActorResult<Bytes> {
+) -> ActrResult<Bytes> {
     match (payload, error) {
         (Some(payload), None) => Ok(payload),
         (None, Some(error)) => Err(crate::lifecycle::node::wire_code_to_actr_error(
@@ -621,7 +621,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn peer_response_must_match_the_registered_actor() {
+    async fn peer_response_must_match_the_registered_actr() {
         let correlation = RpcCorrelation::<ActrId>::new();
         let target = ActrId {
             serial_number: 1,

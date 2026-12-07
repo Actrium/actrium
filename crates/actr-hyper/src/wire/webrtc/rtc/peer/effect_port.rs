@@ -516,7 +516,7 @@ impl WebRtcEffectRunner {
                             &self.deps.buffer_config,
                         ),
                     },
-                    self.deps.actor_channel_identity.clone(),
+                    self.deps.actr_channel_identity.clone(),
                 )
             })
         };
@@ -565,7 +565,7 @@ impl WebRtcEffectRunner {
                     &self.deps.buffer_config,
                 ),
             },
-            self.deps.actor_channel_identity.clone(),
+            self.deps.actr_channel_identity.clone(),
         ) else {
             return ResourceRegistration::MissingOrMismatched;
         };

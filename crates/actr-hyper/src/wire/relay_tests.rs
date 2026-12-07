@@ -3,7 +3,7 @@ use crate::inbound::DataChunkRegistry;
 use crate::lifecycle::{node::PeerTypes, session_state::SessionSnapshot};
 use crate::transport::correlation::RpcCorrelation;
 use actr_relay_security::{
-    ACTOR_CHANNEL_AUDIENCE, ActorChannelCertificate, ActorChannelClaims, ActorIdentityKey,
+    ACTR_CHANNEL_AUDIENCE, ActrChannelCertificate, ActrChannelClaims, ActrIdentityKey,
 };
 use actr_runtime_mailbox::{Mailbox, MailboxStats, MessagePriority, MessageRecord, StorageResult};
 use ed25519_dalek::SigningKey;
@@ -40,7 +40,7 @@ async fn unavailable_platform_signer_never_sends_relay_identity_request() {
     let mut snapshot = fixture.client.session.snapshot().await;
     snapshot.credential.claims = actr_protocol::IdentityClaims {
         realm: fixture.local.realm.clone(),
-        actor_type: ActrType::from_string_repr("example/Client@1.0.0").unwrap(),
+        actr_type: ActrType::from_string_repr("example/Client@1.0.0").unwrap(),
         ..Default::default()
     }
     .encode_to_vec()
@@ -92,40 +92,40 @@ impl Mailbox for EmptyMailbox {
     }
 }
 
-fn actor_identity(actor_id: &ActrId, actor_type: &str, now: u64) -> ActorChannelIdentity {
+fn actr_identity(actr_id: &ActrId, actr_type: &str, now: u64) -> ActrChannelIdentity {
     let noise = IdentityKey::generate().unwrap();
-    let actor = ActorIdentityKey::generate().unwrap();
-    let endpoint = actor_id.to_string_repr();
-    let claims = ActorChannelClaims {
-        realm: actor_id.realm.clone(),
-        actor_id: endpoint.clone(),
-        actor_type: actor_type.into(),
+    let actr = ActrIdentityKey::generate().unwrap();
+    let endpoint = actr_id.to_string_repr();
+    let claims = ActrChannelClaims {
+        realm: actr_id.realm.clone(),
+        actr_id: endpoint.clone(),
+        actr_type: actr_type.into(),
         member: "member-1".into(),
         client_key: "fixture-client".into(),
         role: "editor".into(),
-        actor_public_key: actor.public,
+        actr_public_key: actr.public,
         noise_public_key: noise.public,
-        actor_credential_digest: [1; 32],
+        actr_credential_digest: [1; 32],
         policy_digest: [2; 32],
-        actor_state_digest: [3; 32],
+        actr_state_digest: [3; 32],
         issuer: "realm-issuer".into(),
         provider: "provider.example".into(),
-        audience: ACTOR_CHANNEL_AUDIENCE.into(),
+        audience: ACTR_CHANNEL_AUDIENCE.into(),
         expires_at: now + 120,
         runtime_instance_id: format!("{endpoint}-runtime"),
     };
     let signer = SigningKey::from_bytes(&[7; 32]);
-    let certificate = ActorChannelCertificate::issue(&claims, 1, &signer).unwrap();
-    ActorChannelIdentity::certify(
+    let certificate = ActrChannelCertificate::issue(&claims, 1, &signer).unwrap();
+    ActrChannelIdentity::certify(
         noise,
-        actor,
+        actr,
         certificate,
         IssuerKey {
             key_id: 1,
             public_key: signer.verifying_key().to_bytes(),
             expires_at: now + 600,
         },
-        &actor_id.realm,
+        &actr_id.realm,
         &endpoint,
         now,
     )
@@ -143,7 +143,7 @@ struct Fixture {
     captured: mpsc::UnboundedReceiver<Message>,
     local: ActrId,
     remote: ActrId,
-    remote_identity: ActorChannelIdentity,
+    remote_identity: ActrChannelIdentity,
     issuer: IssuerKey,
     now: u64,
     shutdown: CancellationToken,
@@ -158,8 +158,8 @@ impl Fixture {
         let now = now_secs();
         let local = ActrId::from_string_repr("2.test@example.com").unwrap();
         let remote = ActrId::from_string_repr("1.test@example.com").unwrap();
-        let local_identity = actor_identity(&local, "example/Client@1.0.0", now);
-        let remote_identity = actor_identity(&remote, "example/Client@1.0.0", now);
+        let local_identity = actr_identity(&local, "example/Client@1.0.0", now);
+        let remote_identity = actr_identity(&remote, "example/Client@1.0.0", now);
         let issuer = local_identity.issuer().clone();
         let gate = Arc::new(WebSocketGate::new_relay(
             Arc::new(RpcCorrelation::new()),
@@ -207,7 +207,7 @@ impl Fixture {
             pending_closes: Arc::new(std::sync::Mutex::new(HashSet::new())),
             encryption_budget: Arc::new(Semaphore::new(QUEUE_BYTES)),
             cancel: shutdown.child_token(),
-            actor_identity: Arc::new(local_identity),
+            actr_identity: Arc::new(local_identity),
         };
         client.status.send_replace(Status::Ready(transport.clone()));
         Self {
@@ -307,9 +307,9 @@ impl Fixture {
         let local = self.local.to_string_repr();
         let channel_id = channel.to_string();
         let mut remote = if incoming {
-            ActorChannelSession::new_front(&self.remote_identity, &local, &channel_id, self.now)
+            ActrChannelSession::new_front(&self.remote_identity, &local, &channel_id, self.now)
         } else {
-            ActorChannelSession::new_service(&self.remote_identity, &local, &channel_id, self.now)
+            ActrChannelSession::new_service(&self.remote_identity, &local, &channel_id, self.now)
         }
         .unwrap()
         .into_inner();
@@ -566,8 +566,8 @@ async fn matching_outbound_peer_completes_handshake_and_carries_data() {
 #[tokio::test]
 async fn actrium_front_channel_publishes_strict_verified_peer_context() {
     let mut fixture = Fixture::new().await;
-    let remote_identity = actor_identity(&fixture.remote, "example/Service@1.0.0", fixture.now);
-    fixture.transport.actor_identity = Arc::new(actor_identity(
+    let remote_identity = actr_identity(&fixture.remote, "example/Service@1.0.0", fixture.now);
+    fixture.transport.actr_identity = Arc::new(actr_identity(
         &fixture.local,
         "example/Front@1.0.0",
         fixture.now,
@@ -575,8 +575,8 @@ async fn actrium_front_channel_publishes_strict_verified_peer_context() {
     let (request, dial) = fixture.start_dial(fixture.remote.clone()).await;
     fixture.connected(Some(request)).await.unwrap();
 
-    // An Actor Front initiates immediately. Its raw connection remains strict
-    // and unusable until both Actor proofs and Noise confirmation complete.
+    // An Actr Front initiates immediately. Its raw connection remains strict
+    // and unusable until both Actr proofs and Noise confirmation complete.
     let first = fixture.next_binary().await;
     let entry = fixture.client.channels.read().await[&42].clone();
     assert_eq!(
@@ -586,7 +586,7 @@ async fn actrium_front_channel_publishes_strict_verified_peer_context() {
     assert!(!entry.conn.secure_cell().is_io_sendable());
     assert!(entry.conn.connect().await.is_err());
 
-    let mut remote = ActorChannelSession::new_service(
+    let mut remote = ActrChannelSession::new_service(
         &remote_identity,
         &fixture.local.to_string_repr(),
         "42",
@@ -661,18 +661,18 @@ async fn actrium_front_channel_publishes_strict_verified_peer_context() {
     );
     connection.connect().await.unwrap();
     let context = connection.secure_cell().verified_peer().unwrap();
-    assert_eq!(context.local_actor_id, fixture.local);
-    assert_eq!(context.peer_actor_id, fixture.remote);
+    assert_eq!(context.local_actr_id, fixture.local);
+    assert_eq!(context.peer_actr_id, fixture.remote);
     assert_eq!(
-        context.peer_actor_type,
+        context.peer_actr_type,
         ActrType::from_string_repr("example/Service@1.0.0").unwrap()
     );
     assert_eq!(context.peer_member, "member-1");
     assert_eq!(context.peer_client_key, "fixture-client");
     assert_eq!(context.peer_role, "editor");
     assert_eq!(
-        context.peer_actor_public_key,
-        remote_identity.actor_public_key()
+        context.peer_actr_public_key,
+        remote_identity.actr_public_key()
     );
     assert_eq!(context.channel_id, "42");
     assert_eq!(context.channel_generation, 42);
@@ -692,13 +692,7 @@ async fn actrium_front_channel_publishes_strict_verified_peer_context() {
     assert_eq!(context.current_policy_binding, [2; 32]);
     assert_eq!(context.current_state_binding, [3; 32]);
 
-    let exported = entry
-        .security
-        .lock()
-        .await
-        .verified_actor()
-        .unwrap()
-        .clone();
+    let exported = entry.security.lock().await.verified_actr().unwrap().clone();
     assert!(
         verified_peer_context(
             fixture.local.clone(),
@@ -715,7 +709,7 @@ async fn actrium_front_channel_publishes_strict_verified_peer_context() {
         .get_lane(PayloadType::StreamReliable)
         .await
         .unwrap();
-    lane.send(Bytes::from_static(b"strict Actor channel"))
+    lane.send(Bytes::from_static(b"strict Actr channel"))
         .await
         .unwrap();
     let ciphertext = fixture.next_binary().await;
@@ -724,14 +718,14 @@ async fn actrium_front_channel_publishes_strict_verified_peer_context() {
         .unwrap()
         .application
         .unwrap();
-    assert!(plaintext.ends_with(b"strict Actor channel"));
+    assert!(plaintext.ends_with(b"strict Actr channel"));
 }
 
 #[tokio::test]
 async fn actrium_service_channel_waits_for_front_proof_and_confirmation() {
     let mut fixture = Fixture::new().await;
-    let remote_identity = actor_identity(&fixture.remote, "example/Front@1.0.0", fixture.now);
-    fixture.transport.actor_identity = Arc::new(actor_identity(
+    let remote_identity = actr_identity(&fixture.remote, "example/Front@1.0.0", fixture.now);
+    fixture.transport.actr_identity = Arc::new(actr_identity(
         &fixture.local,
         "example/Service@1.0.0",
         fixture.now,
@@ -752,7 +746,7 @@ async fn actrium_service_channel_waits_for_front_proof_and_confirmation() {
     fixture.connected(None).await.unwrap();
     let entry = fixture.client.channels.read().await[&42].clone();
 
-    let mut remote = ActorChannelSession::new_front(
+    let mut remote = ActrChannelSession::new_front(
         &remote_identity,
         &fixture.local.to_string_repr(),
         "42",
@@ -820,8 +814,8 @@ async fn actrium_service_channel_waits_for_front_proof_and_confirmation() {
         SecureChannelState::Verified
     );
     let context = entry.conn.secure_cell().verified_peer().unwrap();
-    assert_eq!(context.local_actor_id, fixture.local);
-    assert_eq!(context.peer_actor_id, fixture.remote);
+    assert_eq!(context.local_actr_id, fixture.local);
+    assert_eq!(context.peer_actr_id, fixture.remote);
     assert_eq!(context.channel_generation, 42);
 }
 
@@ -1155,5 +1149,5 @@ async fn capacity_eviction_preserves_active_and_dialing_peers() {
     assert!(!desired.contains(&peers[2]));
 }
 
-#[path = "relay_actor_enrollment_tests.rs"]
-mod actor_enrollment;
+#[path = "relay_actr_enrollment_tests.rs"]
+mod actr_enrollment;

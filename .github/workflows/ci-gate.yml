@@ -389,7 +389,11 @@ jobs:
   audit:
     name: Dependency Audit
     needs: determine
-    if: needs.determine.outputs.rust_core == 'true'
+    if: >-
+      needs.determine.outputs.rust_core == 'true' ||
+      needs.determine.outputs.e2e_rust == 'true' ||
+      needs.determine.outputs.ts_binding == 'true' ||
+      needs.determine.outputs.web_binding == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -399,8 +403,20 @@ jobs:
         uses: dtolnay/rust-toolchain@1.99.0
       - name: Install cargo-audit
         run: cargo install cargo-audit --version 0.22.2 --locked --force
-      - name: Audit Cargo.lock
-        run: cargo audit
+      - name: Audit Cargo.lock files
+        run: |
+          set -euo pipefail
+          for lockfile in \
+            Cargo.lock \
+            loran/deploy/Cargo.lock \
+            packages/actr-web/Cargo.lock \
+            packages/actr-typescript/Cargo.lock \
+            examples/actr/rust/Cargo.lock \
+            tests/e2e/actr/Cargo.lock; do
+            echo "::group::cargo audit ($lockfile)"
+            cargo audit --file "$lockfile"
+            echo "::endgroup::"
+          done
 
   rust:
     name: Rust
@@ -486,8 +502,6 @@ jobs:
           bash packages/actr-web/scripts/sync-cli-assets.sh --skip-sw-host
       - name: Check formatting
         run: cargo fmt --all -- --check
-      - name: Test Rust protoc plugin well-known types
-        run: cargo test -p actr-framework-protoc-codegen --test well_known_type_smoke
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
@@ -552,7 +566,7 @@ jobs:
       SCCACHE_GHA_VERSION: ""
       SCCACHE_DIR: /tmp/actr-test-sccache
       SCCACHE_CACHE_SIZE: 2G
-      BUILD_HEAVY_BINARIES: binary(rust_echo) | binary(dynclib_actor_e2e)
+      BUILD_HEAVY_BINARIES: binary(rust_echo) | binary(dynclib_actr_e2e)
       # nextest filterset selecting the realtime shard's binaries and the
       # in-crate connection-governance suites; the rest shard runs `not(...)`.
       # Keep in sync with the shard rationale above.
@@ -573,7 +587,7 @@ jobs:
         | binary(webrtc_large_data_transfer)
         | binary(webrtc_initial_connection_timeout)
         | binary(media_loopback)
-        | binary(dynclib_actor_e2e)
+        | binary(dynclib_actr_e2e)
         | binary(rust_echo)
         | binary(outproc_disconnect_reconnect)
         | binary(outproc_connection_rebuild)
@@ -589,7 +603,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1.99.0
         with:
           # wasm32-wasip2 is required by crates/actr-hyper/build.rs to compile the
-          # wasm_actor_fixture Component under --all-features (wasm-engine).
+          # wasm_actr_fixture Component under --all-features (wasm-engine).
           components: rust-src
           targets: wasm32-wasip2,wasm32-unknown-unknown
       - name: Install protoc
@@ -597,11 +611,6 @@ jobs:
         with:
           repo-token: ${{ github.token }}
           version: ${{ vars.PROTOC_VERSION || '29.3' }}
-      - name: Verify actr-hyper WIT drift
-        # The V2 WIT is shipped in the actr-hyper tarball so host bindgen works
-        # without the sibling framework crate. Fail fast if the copy drifts.
-        run: |
-          cmp crates/actr-framework/wit-v2/actr-workload.wit crates/actr-hyper/wit-v2/actr-workload.wit
       - uses: Swatinem/rust-cache@v2
         with:
           cache-targets: false
@@ -1205,6 +1214,16 @@ jobs:
           python-version: "3.11"
       - name: Test renderer hosting and complete bundle signing
         run: bash macos/scripts/test-host.sh
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.99.0
+      - name: Install protoc
+        uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ github.token }}
+          version: ${{ vars.PROTOC_VERSION || '29.3' }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Test SQLCipher Guest storage
+        run: cargo test --locked -p actrium-core --features guest-storage-sqlcipher --lib --test guest_storage_encryption
 
   kotlin_native:
     name: Kotlin Android

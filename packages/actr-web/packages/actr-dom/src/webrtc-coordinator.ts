@@ -18,14 +18,14 @@ export interface PeerConnectionInfo {
   connection: RTCPeerConnection;
   dataChannels: Map<number, RTCDataChannel>;
   state: RTCPeerConnectionState;
-  receivedActorAuthFrames?: number;
-  actorChannelExpiry?: number;
-  actorChannelTimer?: ReturnType<typeof setTimeout>;
+  receivedActrAuthFrames?: number;
+  actrChannelExpiry?: number;
+  actrChannelTimer?: ReturnType<typeof setTimeout>;
   dtlsBinding?: { local: string; remote: string };
-  pendingActorFrames?: PendingActorFrame[];
+  pendingActrFrames?: PendingActrFrame[];
 }
 
-interface PendingActorFrame {
+interface PendingActrFrame {
   channelId: number;
   channel: RTCDataChannel;
   frame: Uint8Array;
@@ -46,9 +46,9 @@ interface FragmentEntry {
  * WebRTC coordinator (DOM side).
  */
 export class WebRtcCoordinator {
-  private static readonly ACTOR_AUTH_PREFIX = new TextEncoder().encode('ACTR\0\0\0\0');
-  private static readonly MAX_ACTOR_AUTH_FRAMES = 8;
-  private static readonly MAX_PENDING_ACTOR_FRAMES = 8;
+  private static readonly ACTR_AUTH_PREFIX = new TextEncoder().encode('ACTR\0\0\0\0');
+  private static readonly MAX_ACTR_AUTH_FRAMES = 8;
+  private static readonly MAX_PENDING_ACTR_FRAMES = 8;
   private static readonly FRAGMENT_HEADER_SIZE = 8;
   private static readonly DC_MAX_MESSAGE_SIZE = 65535;
   private static readonly DC_MAX_PAYLOAD_SIZE =
@@ -158,9 +158,9 @@ export class WebRtcCoordinator {
   private dropRpcPort(peerId: string): void {
     const peer = this.peers.get(peerId);
     if (peer) {
-      peer.actorChannelExpiry = undefined;
-      peer.pendingActorFrames = undefined;
-      if (peer.actorChannelTimer !== undefined) clearTimeout(peer.actorChannelTimer);
+      peer.actrChannelExpiry = undefined;
+      peer.pendingActrFrames = undefined;
+      if (peer.actrChannelTimer !== undefined) clearTimeout(peer.actrChannelTimer);
     }
     const port = this.rpcPorts.get(peerId);
     if (!port) {
@@ -306,16 +306,16 @@ export class WebRtcCoordinator {
   /**
    *  DataChannel
    */
-  private isActorAuthFrame(frame: Uint8Array): boolean {
-    return WebRtcCoordinator.ACTOR_AUTH_PREFIX.every((value, index) => frame[index] === value);
+  private isActrAuthFrame(frame: Uint8Array): boolean {
+    return WebRtcCoordinator.ACTR_AUTH_PREFIX.every((value, index) => frame[index] === value);
   }
 
   private handleDataChannelMessage(peer: PeerConnectionInfo, channelId: number, channel: RTCDataChannel, data: ArrayBuffer): void {
     if (!(data instanceof ArrayBuffer) || this.peers.get(peer.peerId) !== peer || peer.dataChannels.get(channelId) !== channel) return;
     const frame = new Uint8Array(data);
-    if (channelId === 0 && this.isActorAuthFrame(frame) && !peer.actorChannelExpiry) {
-      peer.receivedActorAuthFrames = (peer.receivedActorAuthFrames ?? 0) + 1;
-      if (peer.receivedActorAuthFrames > WebRtcCoordinator.MAX_ACTOR_AUTH_FRAMES) {
+    if (channelId === 0 && this.isActrAuthFrame(frame) && !peer.actrChannelExpiry) {
+      peer.receivedActrAuthFrames = (peer.receivedActrAuthFrames ?? 0) + 1;
+      if (peer.receivedActrAuthFrames > WebRtcCoordinator.MAX_ACTR_AUTH_FRAMES) {
         this.closePeerConnection(peer.peerId);
         return;
       }
@@ -323,15 +323,15 @@ export class WebRtcCoordinator {
       this.rpcPorts.get(peer.peerId)?.postMessage(data, [data]);
       return;
     }
-    if (peer.state === 'connected' && (peer.actorChannelExpiry ?? 0) > Date.now()) {
+    if (peer.state === 'connected' && (peer.actrChannelExpiry ?? 0) > Date.now()) {
       this.extractFragmentAndForward(peer.peerId, channelId, frame);
-    } else if (!peer.actorChannelExpiry && this.rpcPorts.has(peer.peerId) &&
+    } else if (!peer.actrChannelExpiry && this.rpcPorts.has(peer.peerId) &&
       frame.byteLength <= WebRtcCoordinator.DC_MAX_MESSAGE_SIZE) {
       // The Worker may still be processing the final proof when this frame
       // arrives, particularly when a different SCTP lane carries the payload.
-      peer.pendingActorFrames ??= [];
-      if (peer.pendingActorFrames.length < WebRtcCoordinator.MAX_PENDING_ACTOR_FRAMES) {
-        peer.pendingActorFrames.push({ channelId, channel, frame });
+      peer.pendingActrFrames ??= [];
+      if (peer.pendingActrFrames.length < WebRtcCoordinator.MAX_PENDING_ACTR_FRAMES) {
+        peer.pendingActrFrames.push({ channelId, channel, frame });
       }
     }
   }
@@ -700,12 +700,12 @@ export class WebRtcCoordinator {
         return;
       }
       if (typeof e.data === 'number') {
-        peer.actorChannelExpiry = e.data;
-        peer.actorChannelTimer = setTimeout(() => {
+        peer.actrChannelExpiry = e.data;
+        peer.actrChannelTimer = setTimeout(() => {
           if (this.rpcPorts.get(peerId) === mc.port1) this.closePeerConnection(peerId);
         }, Math.max(0, e.data - Date.now()));
-        const pending = peer.pendingActorFrames;
-        peer.pendingActorFrames = undefined;
+        const pending = peer.pendingActrFrames;
+        peer.pendingActrFrames = undefined;
         if (pending && peer.state === 'connected' && e.data > Date.now()) {
           for (const { channelId, channel: source, frame } of pending) {
             if (peer.dataChannels.get(channelId) === source) {
@@ -717,11 +717,11 @@ export class WebRtcCoordinator {
         return;
       }
       const src = this.toUint8Array(e.data);
-      if (this.isActorAuthFrame(src) && !peer.actorChannelExpiry && channel.readyState === 'open') {
+      if (this.isActrAuthFrame(src) && !peer.actrChannelExpiry && channel.readyState === 'open') {
         channel.send(src.slice());
         return;
       }
-      if (peer.state !== 'connected' || (peer.actorChannelExpiry ?? 0) <= Date.now()) return;
+      if (peer.state !== 'connected' || (peer.actrChannelExpiry ?? 0) <= Date.now()) return;
       if (src.byteLength < 5) {
         console.warn(`[WebRTC] Dropping short SW transport frame: ${src.byteLength} bytes`);
         return;
@@ -797,7 +797,7 @@ export class WebRtcCoordinator {
     payload: Uint8Array
   ): void {
     const peer = this.peers.get(peerId);
-    if (!peer || peer.state !== 'connected' || (peer.actorChannelExpiry ?? 0) <= Date.now() || peer.dataChannels.get(channelId) !== channel) return;
+    if (!peer || peer.state !== 'connected' || (peer.actrChannelExpiry ?? 0) <= Date.now() || peer.dataChannels.get(channelId) !== channel) return;
     for (const frame of this.createFrames(peerId, channelId, payload)) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       channel.send(frame as any);

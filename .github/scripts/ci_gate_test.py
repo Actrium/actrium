@@ -54,6 +54,7 @@ def test_macos_host_checks_are_affected_only_and_gate_failures() -> None:
     assert "if: needs.determine.outputs.macos_host == 'true'" in job
     assert "runs-on: macos-15" in job
     assert "bash macos/scripts/test-host.sh" in job
+    assert "--features guest-storage-sqlcipher --lib --test guest_storage_encryption" in job
     assert "      - macos_host\n" in gate
     assert "MACOS_HOST_RESULT: ${{ needs.macos_host.result }}" in gate
     assert '"macos_host": os.environ["MACOS_HOST_RESULT"]' in gate
@@ -515,6 +516,34 @@ def test_release_train_reuses_actrsharp_workflow() -> None:
     assert release_script.count("packages/actr-cabi/csharp/ActrSharp/ActrSharp.csproj") >= 2
 
 
+def test_macos_delivery_requires_stable_signing() -> None:
+    workflows = ROOT / ".github/workflows"
+    workflow = (workflows / "_actrium-macos-release.yml").read_text(encoding="utf-8")
+    snapshot = (workflows / "release-actrium-macos.yml").read_text(encoding="utf-8")
+    release = RELEASE_TRAIN_WORKFLOW.read_text(encoding="utf-8")
+    assert "SIGN_DMG: ${{ inputs.publish || inputs.signed_dry_run }}" in workflow
+    assert "if: inputs.publish || inputs.signed_dry_run" in workflow
+    assert "if: '!inputs.publish && !inputs.signed_dry_run'" in workflow
+    assert '"$SIGN_DMG" "$SIGNING_TEAM_ID"' in workflow
+    assert 'base64 --decode > "$APP_PROVISIONING_PROFILE"' in workflow
+    assert 'base64 --decode > "$RENDERER_PROVISIONING_PROFILE"' in workflow
+    verifier = (ROOT / ".github/scripts/verify_macos_dmg.sh").read_text(encoding="utf-8")
+    assert '"$profile_tool" "$bundle" "$team_id"' in verifier
+    assert '"$profile_tool" "$renderer" "$team_id"' in verifier
+    assert workflow.count('asset="macos/dist/$MACOS_DMG_ASSET"') == 2
+    assert "signed_dry_run: ${{ !inputs.publish }}" in snapshot
+    for caller in (snapshot, _job(release, "publish-actrium-macos", "publish-loran")):
+        for secret in (
+            "MACOS_SIGNING_P12_BASE64",
+            "MACOS_SIGNING_P12_PASSWORD",
+            "MACOS_HOST_PROFILE_BASE64",
+            "MACOS_RENDERER_PROFILE_BASE64",
+            "MACOS_NOTARY_APPLE_ID",
+            "MACOS_NOTARY_APP_PASSWORD",
+        ):
+            assert f"{secret}: ${{{{ secrets.{secret} }}}}" in caller
+
+
 def test_csharp_pr_gate_uses_light_fixture_and_nightly_keeps_full_matrix() -> None:
     gate_workflow = CI_GATE_WORKFLOW.read_text(encoding="utf-8")
     csharp_job = _job(gate_workflow, "csharp", "gate")
@@ -851,8 +880,8 @@ def test_no_loran_release_train_artifact_download_script() -> None:
 def test_run_sh_uses_correct_signaling_cache_table() -> None:
     run_sh = (ROOT / "tests/e2e/actr/swift-echo-app/run.sh").read_text(encoding="utf-8")
 
-    # Must query the actual table name (actor_registry, not service_registrations)
-    assert "actor_registry" in run_sh
+    # Must query the actual table name (actr_registry, not service_registrations)
+    assert "actr_registry" in run_sh
     assert "service_registrations" not in run_sh
     assert "service_registry" not in run_sh
 
@@ -900,14 +929,14 @@ def test_swift_e2e_delegates_recovery_to_framework() -> None:
     assert "ACTR_E2E_RETRY:ConnectionNotReady" not in service
 
 
-def _create_actor_registry(db_path: Path) -> None:
+def _create_actr_registry(db_path: Path) -> None:
     with sqlite3.connect(db_path) as connection:
         connection.execute(
             """
-            CREATE TABLE actor_registry (
-                actor_realm TEXT NOT NULL,
-                actor_publisher TEXT NOT NULL,
-                actor_device_name TEXT NOT NULL,
+            CREATE TABLE actr_registry (
+                actr_realm TEXT NOT NULL,
+                actr_publisher TEXT NOT NULL,
+                actr_device_name TEXT NOT NULL,
                 service_name TEXT NOT NULL,
                 status TEXT NOT NULL,
                 last_heartbeat_at INTEGER NOT NULL
@@ -936,7 +965,7 @@ def _run_service_readiness(db_path: Path, timeout: str = "0") -> subprocess.Comp
 def test_service_readiness_rejects_missing_or_unrelated_registration() -> None:
     with tempfile.TemporaryDirectory() as temp_dir:
         db_path = Path(temp_dir) / "signaling_cache.db"
-        _create_actor_registry(db_path)
+        _create_actr_registry(db_path)
 
         missing = _run_service_readiness(db_path)
         assert missing.returncode != 0
@@ -944,8 +973,8 @@ def test_service_readiness_rejects_missing_or_unrelated_registration() -> None:
         with sqlite3.connect(db_path) as connection:
             connection.execute(
                 """
-                INSERT INTO actor_registry
-                    (actor_realm, actor_publisher, actor_device_name,
+                INSERT INTO actr_registry
+                    (actr_realm, actr_publisher, actr_device_name,
                      service_name, status, last_heartbeat_at)
                 VALUES (?, ?, ?, ?, ?, ?)
                 """,
@@ -1066,14 +1095,14 @@ def test_swift_datastream_e2e_builds_custom_proto_flow_from_empty() -> None:
 def test_service_readiness_waits_for_exact_registration() -> None:
     with tempfile.TemporaryDirectory() as temp_dir:
         db_path = Path(temp_dir) / "signaling_cache.db"
-        _create_actor_registry(db_path)
+        _create_actr_registry(db_path)
 
         script = """
             source "$1"
             (
                 sleep 0.2
                 sqlite3 "$2" \
-                    "INSERT INTO actor_registry VALUES \
+                    "INSERT INTO actr_registry VALUES \
                     ('e2e@e2e.test', 'actrium', 'EchoService', 'actrium:EchoService', 'Available', 1);"
             ) &
             SERVICE_READY_POLL_INTERVAL_SECONDS=0.1 \
@@ -1089,7 +1118,22 @@ def test_service_readiness_waits_for_exact_registration() -> None:
         assert result.returncode == 0, result.stderr
 
 
+def test_dependency_audit_covers_all_workspace_lockfiles() -> None:
+    workflow = CI_GATE_WORKFLOW.read_text(encoding="utf-8")
+    audit_job = _job(workflow, "audit", "rust")
+    for lockfile in (
+        "Cargo.lock",
+        "loran/deploy/Cargo.lock",
+        "packages/actr-web/Cargo.lock",
+        "packages/actr-typescript/Cargo.lock",
+        "examples/actr/rust/Cargo.lock",
+        "tests/e2e/actr/Cargo.lock",
+    ):
+        assert lockfile in audit_job, f"missing lockfile in audit job: {lockfile}"
+
+
 if __name__ == "__main__":
+    test_dependency_audit_covers_all_workspace_lockfiles()
     test_gate_aggregates_webrtc_domain()
     test_macos_host_checks_are_affected_only_and_gate_failures()
     test_gate_enforces_anonymous_commit_identities()
@@ -1115,6 +1159,7 @@ if __name__ == "__main__":
     test_only_release_prepare_can_write_pull_requests()
     test_pull_request_permission_scanner_handles_supported_syntax()
     test_release_train_reuses_actrsharp_workflow()
+    test_macos_delivery_requires_stable_signing()
     test_csharp_pr_gate_uses_light_fixture_and_nightly_keeps_full_matrix()
     test_release_train_forwards_release_context()
     test_release_train_supports_generic_maintenance_branches()

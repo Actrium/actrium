@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import tomllib
 import unittest
+from pathlib import Path
 
 import ci_targets
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class CiTargetsTest(unittest.TestCase):
     def test_macos_host_changes_run_focused_native_checks(self) -> None:
         for path in (
+            "crates/actrium-core/src/guest_local_storage/encryption.rs",
             "macos/ActriumViewService/RendererLayerHosting.swift",
             "macos/Actrium/Views/Window/RootContentViewController.swift",
             "macos/scripts/sign-app.sh",
@@ -277,6 +282,48 @@ class CiTargetsTest(unittest.TestCase):
         self.assertTrue(targets["rust_core"])
         self.assertFalse(targets["python_workload"])
         self.assertFalse(targets["ts_workload"])
+
+    def test_all_root_workspace_members_trigger_rust_core(self) -> None:
+        manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+        members = manifest["workspace"]["members"]
+        self.assertTrue(members)
+
+        for member in members:
+            path = f"{member}/src/lib.rs"
+            with self.subTest(member=member):
+                targets, _ = ci_targets.detect_targets([path], full_run=False)
+                self.assertTrue(
+                    targets["rust_core"],
+                    f"root workspace member {member} did not trigger rust_core",
+                )
+
+    def test_security_core_crates_trigger_core_dependency_targets(self) -> None:
+        for path in (
+            "crates/actr-relay-security/src/lib.rs",
+            "crates/actrium-runtime/src/lib.rs",
+        ):
+            with self.subTest(path=path):
+                targets, reasons = ci_targets.detect_targets([path], full_run=False)
+                self.assertTrue(targets["rust_core"])
+                self.assertTrue(targets["e2e_rust"])
+                self.assertTrue(targets["swift_binding"])
+                self.assertTrue(targets["csharp_binding"])
+                self.assertTrue(targets["web_binding"])
+                self.assertIn(f"core_dependency:{path}", reasons)
+
+    def test_loran_deploy_source_does_not_trigger_root_rust_core(self) -> None:
+        targets, reasons = ci_targets.detect_targets(
+            ["loran/deploy/src/tpl/systemd_service.rs"],
+            full_run=False,
+        )
+        self.assertFalse(targets["rust_core"])
+        self.assertEqual(reasons, [])
+
+    def test_loran_deploy_lockfile_triggers_rust_core_for_audit(self) -> None:
+        path = "loran/deploy/Cargo.lock"
+        targets, reasons = ci_targets.detect_targets([path], full_run=False)
+        self.assertTrue(targets["rust_core"])
+        self.assertIn(f"loran_deploy_lock:{path}", reasons)
 
 
 if __name__ == "__main__":

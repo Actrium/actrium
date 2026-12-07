@@ -84,7 +84,8 @@ try {
     packages = join(temp, "selection.json"),
     draft = join(temp, "draft.json"),
     profile = join(temp, "profile.json");
-  await writeFile(packages, JSON.stringify(selection));
+  const templateId = "echo";
+  await writeFile(packages, JSON.stringify({ ...selection, application_template_id: templateId }));
   const keys = cli("keygen", "--key-id", "admin-e2e-holder", "--output", key);
   const descriptor = {
     version: 1,
@@ -140,6 +141,7 @@ try {
     assert(success.owner_invite.startsWith("ri_"));
     const view = await request(route + "/profile", null, 200);
     assert.equal(view.profile.realm.name, realm);
+    assert.equal(view.profile.realm.application_template_id, templateId);
     await writeFile(profile, JSON.stringify(view.profile));
     const recover = cli("reissue-request", "--key", key, "--realm", realm, "--provider", "localhost");
     const recovery = await request(route + "/signed-management", recover, 200);

@@ -49,8 +49,8 @@ impl TestSignalingServer {
         self.controlled().disconnect_relay_connections();
     }
 
-    pub fn set_actor_channel_certificate_ttl(&self, seconds: u64) {
-        self.controlled().set_actor_channel_certificate_ttl(seconds);
+    pub fn set_actr_channel_certificate_ttl(&self, seconds: u64) {
+        self.controlled().set_actr_channel_certificate_ttl(seconds);
     }
 
     pub fn pause_relay_enrollment(&self) {

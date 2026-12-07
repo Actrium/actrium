@@ -393,7 +393,7 @@ mod tests {
         }
     }
 
-    fn test_actor_id(serial_number: u64) -> ActrId {
+    fn test_actr_id(serial_number: u64) -> ActrId {
         ActrId {
             realm: "test@example.com".to_string(),
             serial_number,
@@ -418,7 +418,7 @@ mod tests {
             signaling_tx,
         ));
         manager.supervisor().set_signaling_generation(Some(0));
-        let peer = test_actor_id(3);
+        let peer = test_actr_id(3);
         let builder = DefaultWireBuilder::new(DefaultWireBuilderConfig {
             enable_websocket: false,
         })
@@ -513,7 +513,7 @@ mod tests {
             Arc::new(FailingSessionFactory),
             signaling_tx,
         ));
-        let peer = test_actor_id(2);
+        let peer = test_actr_id(2);
         let controller = manager.ensure_controller(peer.clone()).await;
 
         controller.connect().await.expect("seed connect command");
@@ -641,7 +641,7 @@ mod tests {
                 )),
         );
         manager.supervisor().set_signaling_generation(Some(0));
-        let peer = test_actor_id(4);
+        let peer = test_actr_id(4);
         let controller = manager.ensure_controller(peer.clone()).await;
 
         // Flight 1: no role assignment ever arrives, so the epoch-1 attempt

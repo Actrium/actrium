@@ -1,6 +1,6 @@
 //! DestTransport - Transport layer manager for a single destination
 //!
-//! Manages all connections and message routing to a specific Dest (Actor or Shell).
+//! Manages all connections and message routing to a specific Dest (Actr or Shell).
 //! Implements event-driven pattern with zero polling.
 
 use super::Dest; // Re-exported from actr-framework
@@ -395,7 +395,7 @@ impl DestTransport {
                             Ok(_) => {
                                 return DestSendAttempt::failed_pre_send(
                                     NetworkError::SecureChannelNotReady(
-                                        "reliable route handover has not reached the bound Actor channel"
+                                        "reliable route handover has not reached the bound Actr channel"
                                             .into(),
                                     ),
                                 );
@@ -644,7 +644,7 @@ impl DestTransport {
                 }
                 if !bound_channel_live {
                     return DestSendAttempt::failed_pre_send(NetworkError::CredentialExpired(
-                        "actrium.session/v1:ChannelExpired:the bound Actor channel retired before send"
+                        "actrium.session/v1:ChannelExpired:the bound Actr channel retired before send"
                             .into(),
                     ));
                 }
@@ -884,7 +884,7 @@ impl DestTransport {
         }
     }
 
-    /// The verified Actrium context of this destination's wire, if Actor
+    /// The verified Actrium context of this destination's wire, if Actr
     /// mutual authentication has completed on it.
     ///
     /// The reliable route is only pinned by the first committed send, so a
@@ -970,7 +970,7 @@ fn candidate_conn_types(lane_types: &[DataLaneType]) -> Vec<ConnType> {
 #[path = "dest_transport_tests.rs"]
 mod tests;
 
-/// Session traffic is signed for one channel generation. Ordinary Actor traffic
+/// Session traffic is signed for one channel generation. Ordinary Actr traffic
 /// can use any verified wire; session traffic can only use its bound wire.
 fn channel_binding(payload_type: PayloadType, bytes: &[u8]) -> Option<String> {
     let key = crate::actrium::metadata::CHANNEL_ID;

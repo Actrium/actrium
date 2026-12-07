@@ -1,8 +1,8 @@
 use super::*;
 use crate::commands::realm_members::SendError;
 use actr_pack::{
-    ActorDependency, ActorPackOptions, KEEL_GUEST_PROFILE_V1, PackageFileEntry, pack_actor_package,
-    verify_actor_package,
+    ActrDependency, ActrPackOptions, KEEL_GUEST_PROFILE_V1, PackageFileEntry, pack_actr_package,
+    verify_actr_package,
 };
 use actr_protocol::realm_profile::sign_document;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -62,12 +62,12 @@ fn package_artifact(
             "/../actr-pack/tests/fixtures/registration-v2.toml"
         ))
     };
-    let mut m = ActorPackageManifest::from_toml(template).unwrap();
+    let mut m = ActrPackageManifest::from_toml(template).unwrap();
     m.workload.profile = workload.into();
-    m.actor.publisher = "publisher.example".into();
-    m.actor.version = version.into();
+    m.actr.publisher = "publisher.example".into();
+    m.actr.version = version.into();
     if let Some(name) = name {
-        m.actor.name = name.into();
+        m.actr.name = name.into();
     }
     let contract = if is_front {
         FRONT_CONTRACT
@@ -84,8 +84,8 @@ fn package_artifact(
     if is_front {
         m.dependencies.insert(
             "service".into(),
-            ActorDependency {
-                actor: "publisher.example/echo".into(),
+            ActrDependency {
+                actr: "publisher.example/echo".into(),
                 version: "^1.0".into(),
                 contract: Some(contract.into()),
                 required: true,
@@ -93,8 +93,8 @@ fn package_artifact(
         );
     }
     let entry = m.workload.entry.clone();
-    let ty = m.actor_type();
-    let href = format!("https://cdn.example/{}.actr", m.actor.name);
+    let ty = m.actr_type();
+    let href = format!("https://cdn.example/{}.actr", m.actr.name);
     let mut payloads = BTreeMap::from([
         (entry, b"workload".to_vec()),
         (contract.into(), proto.to_vec()),
@@ -105,8 +105,8 @@ fn package_artifact(
             m.workload.rpc_contract = Some(SERVICE_EXPORT.into());
             m.dependencies.insert(
                 "upstream".into(),
-                ActorDependency {
-                    actor: "publisher.example/echo-ui".into(),
+                ActrDependency {
+                    actr: "publisher.example/echo-ui".into(),
                     version: "^1.0".into(),
                     contract: None,
                     required: false,
@@ -115,8 +115,8 @@ fn package_artifact(
         } else {
             m.dependencies.insert(
                 "upstream".into(),
-                ActorDependency {
-                    actor: "publisher.example/other".into(),
+                ActrDependency {
+                    actr: "publisher.example/other".into(),
                     version: "^1.0".into(),
                     contract: Some(FRONT_CONTRACT.into()),
                     required: false,
@@ -144,7 +144,7 @@ fn package_artifact(
             format!("[privacy_contract]\nschema_version = 1\nrelease_id = {ty:?}\n").into_bytes(),
         );
     }
-    let bytes = pack_actor_package(&ActorPackOptions {
+    let bytes = pack_actr_package(&ActrPackOptions {
         manifest: m,
         signing_key: publisher.clone(),
         payloads,
@@ -176,7 +176,7 @@ fn fixture_with_publisher(front_proto: &[u8], pk: &SigningKey) -> (Documents, Si
         "profile_issued_at":(now-chrono::Duration::hours(1)).to_rfc3339(),"profile_expires_at":(now+chrono::Duration::days(1)).to_rfc3339()});
     sign_document(&mut publisher, "pub-root", &root);
     let pd = json!({"version":1,"authority":"actr://publisher.example","services":[{"rel":"contracts","href":"https://publisher.example/contracts"}],"publisher":publisher});
-    let mut p = json!({"schema":"actr.realm/v1","sequence":1,"realm":{"name":REALM,"display_name":"Echo","status":"active"},
+    let mut p = json!({"schema":"actr.realm/v1","sequence":1,"realm":{"name":REALM,"display_name":"Echo","status":"active","application_template_id":"echo"},
        "primary_package":"svc","front_package":"view","packages":{"svc":service,"view":front},
        "issuer":{"url":"https://afp.example/issuer","keys":[key("1",&rk)]},"provider":{"id":"afp.example","ice":[],"signaling":[]},
        "policy":{"membership":"invite-only"},"issued_at":"2026-01-01T00:00:00Z"});
@@ -435,7 +435,7 @@ fn native_and_linked_services_match_exports_but_not_imported_contracts() {
     let signer = SigningKey::from_bytes(&rand::random());
     let manifest = |workload, proto: &[u8]| {
         let (_, bytes) = package(workload, proto, &signer, None);
-        verify_actor_package(&bytes, &signer.verifying_key())
+        verify_actr_package(&bytes, &signer.verifying_key())
             .unwrap()
             .manifest
     };
@@ -446,6 +446,26 @@ fn native_and_linked_services_match_exports_but_not_imported_contracts() {
         check_realm_pair(&service, &front).unwrap();
         assert!(check_realm_pair(&service, &other_front).is_err());
     }
+}
+
+#[test]
+fn oci_service_matches_only_its_selected_export() {
+    let signer = SigningKey::from_bytes(&rand::random());
+    let (_, service) = package("actr.native/1", PROTO, &signer, None);
+    let mut service = verify_actr_package(&service, &signer.verifying_key())
+        .unwrap()
+        .manifest;
+    service.workload.profile = CONTAINER_PROFILE.into();
+    service.workload.rpc_contract = Some(SERVICE_EXPORT.into());
+
+    let (_, front) = package(KEEL_GUEST_PROFILE_V1, PROTO, &signer, None);
+    let front = verify_actr_package(&front, &signer.verifying_key())
+        .unwrap()
+        .manifest;
+    check_realm_pair(&service, &front).unwrap();
+
+    service.workload.rpc_contract = Some(FRONT_CONTRACT.into());
+    assert!(check_realm_pair(&service, &front).is_err());
 }
 
 #[tokio::test]
