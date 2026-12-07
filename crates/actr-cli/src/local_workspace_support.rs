@@ -59,9 +59,14 @@ mod tests {
         align_with_workspace(&root, &manifest)?;
         let updated = fs::read_to_string(&manifest)?;
         let parsed: toml::Value = toml::from_str(&updated)?;
+        let expected_actr_path = root
+            .join("crates")
+            .join("actr")
+            .to_string_lossy()
+            .replace('\\', "/");
         assert_eq!(
             parsed["patch"]["crates-io"]["actr"]["path"].as_str(),
-            Some(root.join("crates/actr").to_string_lossy().as_ref())
+            Some(expected_actr_path.as_str())
         );
         assert_eq!(
             parsed["patch"]["crates-io"]["webrtc"]["rev"].as_str(),

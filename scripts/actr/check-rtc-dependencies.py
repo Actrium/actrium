@@ -26,13 +26,20 @@ def main():
     manifest = args.manifest.resolve()
     config = tomllib.loads((REPO / "Cargo.toml").read_text())
     dependencies = config["workspace"]["dependencies"]
+    def dependency_version(dependency):
+        if isinstance(dependency, str):
+            return dependency, set()
+        if isinstance(dependency, dict):
+            return dependency.get("version", ""), set(dependency.keys())
+        return "", set()
+
     def pinned_registry_version(names):
-        version = dependencies[names[0]].get("version", "")
-        if not version.startswith("="):
-            raise SystemExit(f"{names[0]} must use an exact registry version")
+        version, keys = dependency_version(dependencies[names[0]])
+        if not version.startswith("=") or {"git", "rev", "path", "registry"} & keys:
+            raise SystemExit(f"{names[0]} must use an exact crates.io version")
         for name in names:
-            dependency = dependencies[name]
-            if dependency.get("version") != version or {"git", "rev", "path", "registry"} & dependency.keys():
+            dep_version, dep_keys = dependency_version(dependencies[name])
+            if dep_version != version or {"git", "rev", "path", "registry"} & dep_keys:
                 raise SystemExit(f"{name} must use the same crates.io version as {names[0]}")
         return version.removeprefix("=")
 

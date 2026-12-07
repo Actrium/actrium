@@ -24,19 +24,12 @@ The generated app's default dependency graph uses SQLite through
 to an Actr release built with `rusqlite` 0.41 and refresh their lockfile to
 receive the bundled SQLite fix for RUSTSEC-2026-0459.
 
-Published Loran crates such as `loran-server` resolve the registry SQLx
-`=0.9.0`, which requires `libsqlite3-sys <0.38` for its SQLite backend.
-That range conflicts with `rusqlite` 0.41's `libsqlite3-sys 0.39`. To use
-the patched SQLite with Loran's SQLx backend, including in a workspace that
-also uses `rusqlite` 0.41, add this entry to the consumer workspace's existing
-`[patch.crates-io]` table until a compatible upstream SQLx release is available:
+Loran crates such as `loran-server` resolve crates.io `sqlx` `=0.9.1`, which
+supports `rusqlite` 0.41's `libsqlite3-sys 0.39` without a `[patch.crates-io]`
+override. Consumers upgrading from an older release with a `sqlx` Git override
+can remove it and refresh their lockfile.
 
-```toml
-[patch.crates-io]
-sqlx = { git = "https://github.com/transact-rs/sqlx", rev = "10462fa4414c6c7f1ed1d39bb31678e3b726878c" }
-```
-
-The SQLx update also moves the PostgreSQL backend from `whoami` 1.6.1 to
+The `sqlx` 0.9.1 update also moves the PostgreSQL backend from `whoami` 1.6.1 to
 2.1.3. For deployments that rely on the OS account lookup for the default
 database username, the inferred username can change, especially in containers
 where the process UID has no passwd entry. Set the database username explicitly
@@ -45,8 +38,7 @@ when relying on a particular PostgreSQL role.
 `turn` 0.17.3 provides the APIs required by `loran-stun`. Release Train
 Basic Verify checks the registry-resolved STUN package before running the
 release dry-run. The release train also checks the package before uploading
-Rust crates. The native RTC registry migration is tracked in
-[issue #359](https://github.com/Actrium/actrium/issues/359).
+Rust crates.
 
 The `turn` implementation provides the UDP TURN/STUN profile used here;
 TCP/TLS/DTLS TURN, OAuth, USERHASH, DONT-FRAGMENT socket control, and RFC 5780
