@@ -1,10 +1,10 @@
 # Windows ACTR rendering Helper
 
 `Build.ps1` builds the Win32 Fabric Helper and its offline Host bundle.
-Run it from a Visual Studio x64 developer PowerShell with the C++ UWP and
-ATL components for the installed Visual Studio's default toolset. Node.js,
-CMake with support for that Visual Studio version, and the repository's
-JavaScript dependencies are also required.
+Run it from a Visual Studio x64 developer PowerShell with the Universal
+Windows Platform Build Tools, v143 C++ UWP tools, and v143 C++ ATL
+installed. Node.js, CMake, and the repository's JavaScript dependencies
+are also required.
 The Helper builds RNW 0.81.4 from source with the TextInput DPI fix for
 IME candidate placement. The build workspace is reused on later runs.
 
