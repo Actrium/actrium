@@ -526,11 +526,87 @@ fn read_policy(path: &Path) -> Result<String> {
     File::open(path)?
         .take(POLICY_MAX_BYTES + 1)
         .read_to_string(&mut policy)?;
+    validate_syd_policy(&policy)?;
+    Ok(policy)
+}
+
+fn validate_syd_policy(policy: &str) -> Result<()> {
     ensure!(
         policy.len() as u64 <= POLICY_MAX_BYTES && policy.lines().last() == Some("lock:on"),
         "OCI Syd policy must be bounded and end with lock:on"
     );
-    Ok(policy)
+
+    let mut sandbox_read = false;
+    let mut sandbox_write = false;
+    let mut sandbox_exec = false;
+    let mut sandbox_net = false;
+
+    let mut default_read_deny = false;
+    let mut default_write_deny = false;
+    let mut default_exec_deny = false;
+    let mut default_net_deny = false;
+
+    for raw_line in policy.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        ensure!(line != "lock:off", "OCI Syd policy must not disable lock");
+
+        if let Some(rest) = line.strip_prefix("sandbox/") {
+            if let Some((cats, state)) = rest.split_once(':') {
+                let enabled = match state {
+                    "on" => true,
+                    "off" => false,
+                    _ => continue,
+                };
+                for cat in cats.split(',') {
+                    match cat.trim() {
+                        "all" => {
+                            sandbox_read = enabled;
+                            sandbox_write = enabled;
+                            sandbox_exec = enabled;
+                            sandbox_net = enabled;
+                        }
+                        "read" => sandbox_read = enabled,
+                        "write" => sandbox_write = enabled,
+                        "exec" => sandbox_exec = enabled,
+                        "net" => sandbox_net = enabled,
+                        _ => {}
+                    }
+                }
+            }
+        } else if let Some(rest) = line.strip_prefix("default/")
+            && let Some((cats, action)) = rest.split_once(':')
+        {
+            let restrictive = matches!(action, "deny" | "kill" | "abort" | "stop");
+            for cat in cats.split(',') {
+                match cat.trim() {
+                    "all" => {
+                        default_read_deny = restrictive;
+                        default_write_deny = restrictive;
+                        default_exec_deny = restrictive;
+                        default_net_deny = restrictive;
+                    }
+                    "read" => default_read_deny = restrictive,
+                    "write" => default_write_deny = restrictive,
+                    "exec" => default_exec_deny = restrictive,
+                    "net" => default_net_deny = restrictive,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    ensure!(
+        sandbox_read && sandbox_write && sandbox_exec && sandbox_net,
+        "OCI Syd policy must enable sandbox/read, write, exec, and net"
+    );
+    ensure!(
+        default_read_deny && default_write_deny && default_exec_deny && default_net_deny,
+        "OCI Syd policy must set restrictive default actions (deny/kill/abort/stop) for read, write, exec, and net"
+    );
+    Ok(())
 }
 
 fn write_json(path: &Path, value: &Value) -> Result<()> {
@@ -538,4 +614,70 @@ fn write_json(path: &Path, value: &Value) -> Result<()> {
     serde_json::to_writer(&mut file, value)?;
     file.sync_all()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_syd_policy;
+
+    const VALID_POLICY: &str = "\
+# Fixture policy
+sandbox/read,write,exec,net:on
+default/read,write,exec,net:deny
+allow/net/connect+/run/actr/guest.sock
+lock:on";
+
+    #[test]
+    fn syd_policy_accepts_complete_baseline() {
+        assert!(validate_syd_policy(VALID_POLICY).is_ok());
+    }
+
+    #[test]
+    fn syd_policy_accepts_separate_directives() {
+        let policy = "\
+sandbox/read:on
+sandbox/write:on
+sandbox/exec:on
+sandbox/net:on
+default/read:deny
+default/write:kill
+default/exec:abort
+default/net:deny
+lock:on";
+        assert!(validate_syd_policy(policy).is_ok());
+    }
+
+    #[test]
+    fn syd_policy_rejects_lock_only_or_missing_sandbox_categories() {
+        assert!(validate_syd_policy("lock:on").is_err());
+        assert!(
+            validate_syd_policy(
+                "sandbox/read,write,exec:on\ndefault/read,write,exec,net:deny\nlock:on"
+            )
+            .is_err()
+        );
+        assert!(
+            validate_syd_policy(
+                "sandbox/read,write,exec,net:on\nsandbox/net:off\ndefault/read,write,exec,net:deny\nlock:on"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn syd_policy_rejects_missing_or_permissive_defaults_and_lock_off() {
+        assert!(validate_syd_policy("sandbox/read,write,exec,net:on\nlock:on").is_err());
+        assert!(
+            validate_syd_policy(
+                "sandbox/read,write,exec,net:on\ndefault/read,write,exec,net:deny\ndefault/net:allow\nlock:on"
+            )
+            .is_err()
+        );
+        assert!(
+            validate_syd_policy(
+                "sandbox/read,write,exec,net:on\ndefault/read,write,exec,net:deny\nlock:off\nlock:on"
+            )
+            .is_err()
+        );
+    }
 }

@@ -29,6 +29,13 @@ pub struct EgressRequest<'a> {
     pub operation: EgressOperation<'a>,
 }
 
+/// Direction of a scoped DataStream operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataStreamDirection {
+    Register,
+    Send,
+}
+
 /// Operations that the embedding Host must authorize against current policy.
 #[derive(Clone, Copy)]
 pub enum EgressOperation<'a> {
@@ -43,6 +50,11 @@ pub enum EgressOperation<'a> {
         method: &'a str,
         required: bool,
         streaming: bool,
+    },
+    DataStream {
+        stream_id: &'a str,
+        direction: DataStreamDirection,
+        target: Option<&'a ActrId>,
     },
 }
 
@@ -114,6 +126,77 @@ impl EgressBroker {
     ) -> ActrResult<()> {
         self.policy
             .authorize_inbound(invocation, &self.digest, &self.contract_sha256, route)
+    }
+
+    #[cfg_attr(not(feature = "wasm-engine"), allow(dead_code))]
+    pub(crate) fn authorize_data_stream(
+        &self,
+        invocation: &InvocationContext,
+        stream_id: &str,
+        direction: DataStreamDirection,
+        target: Option<&ActrId>,
+    ) -> ActrResult<EgressPermit> {
+        const MAX_STREAM_ID_BYTES: usize = 256;
+        if stream_id.is_empty()
+            || stream_id.len() > MAX_STREAM_ID_BYTES
+            || stream_id
+                .chars()
+                .any(|ch| ch.is_control() || ch.is_whitespace())
+        {
+            return Err(deny("invalid scoped DataStream ID"));
+        }
+
+        match direction {
+            DataStreamDirection::Send => {
+                let peer = target.ok_or_else(|| deny("scoped DataStream send requires a peer"))?;
+                if peer.realm != invocation.self_id.realm || *peer == invocation.self_id {
+                    return Err(deny(
+                        "scoped DataStream target is outside the source Realm or self",
+                    ));
+                }
+            }
+            DataStreamDirection::Register => {
+                if let Some(peer) = target
+                    && (peer.realm != invocation.self_id.realm || *peer == invocation.self_id)
+                {
+                    return Err(deny(
+                        "scoped DataStream peer is outside the source Realm or self",
+                    ));
+                }
+            }
+        }
+
+        let permit = self.policy.authorize(EgressRequest {
+            invocation,
+            source_package_sha256: &self.digest,
+            privacy_contract_sha256: &self.contract_sha256,
+            data_classes: &[],
+            alias: "stream",
+            operation: EgressOperation::DataStream {
+                stream_id,
+                direction,
+                target,
+            },
+        })?;
+
+        if permit.revocation.is_cancelled() || permit.expires_at <= Instant::now() {
+            return Err(deny("scoped DataStream grant is expired or revoked"));
+        }
+
+        if let Some(bound) = permit.target.as_ref() {
+            if bound.realm != invocation.self_id.realm || *bound == invocation.self_id {
+                return Err(deny(
+                    "scoped DataStream binding is outside the source Realm or self",
+                ));
+            }
+            if let Some(expected) = target
+                && bound != expected
+            {
+                return Err(deny("scoped DataStream target does not match grant"));
+            }
+        }
+
+        Ok(permit)
     }
 
     #[cfg_attr(not(feature = "wasm-engine"), allow(dead_code))]

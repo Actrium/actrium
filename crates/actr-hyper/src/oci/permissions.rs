@@ -362,6 +362,11 @@ impl EgressPolicy for FilePolicy {
                 Some(matching_actr_grant(&self.0, request, None)?.1),
                 EGRESS_TIMEOUT,
             ),
+            EgressOperation::DataStream { .. } => {
+                return Err(denied(
+                    "OCI DataStreams are authorized via StreamPermissions",
+                ));
+            }
         };
         Ok(EgressPermit {
             expires_at: Instant::now() + duration,

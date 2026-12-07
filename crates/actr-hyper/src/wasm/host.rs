@@ -143,6 +143,8 @@ pub(crate) struct HostState {
     /// to the callback invocation's live token/HostAbiFn.
     stream_context_tokens: HashMap<String, u64>,
     stream_token_aliases: HashMap<u64, u64>,
+    /// Active DataStream grants for scoped WASM Services (issue #486).
+    scoped_stream_grants: HashMap<String, ScopedStreamGrant>,
     /// Monotonic token allocator. Token zero is reserved as invalid so a guest
     /// that omits its invocation context can never alias the first real call.
     /// Reset to one whenever the map is cleared on a trap-poison so a rebuilt
@@ -188,6 +190,20 @@ impl<F: std::future::Future + ?Sized> Drop for CallerRuntimeFuture<F> {
 /// [`HostState::invocations`].
 pub(super) type ActiveEgress = Arc<std::sync::Mutex<Vec<Arc<OnceLock<String>>>>>;
 pub(super) type EgressIds = Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>;
+
+pub(super) const MAX_SCOPED_STREAMS: usize = 64;
+
+pub(super) struct ScopedStreamGrant {
+    pub(super) peer: Option<actr_protocol::ActrId>,
+    pub(super) expires_at: Instant,
+    pub(super) revocation: tokio_util::sync::CancellationToken,
+}
+
+impl ScopedStreamGrant {
+    pub(super) fn is_active(&self) -> bool {
+        !self.revocation.is_cancelled() && self.expires_at > Instant::now()
+    }
+}
 
 pub(crate) struct InvocationEntry {
     pub(crate) ctx: InvocationContext,
@@ -370,6 +386,7 @@ impl HostState {
             invocations: HashMap::new(),
             stream_context_tokens: HashMap::new(),
             stream_token_aliases: HashMap::new(),
+            scoped_stream_grants: HashMap::new(),
             next_token: 1,
             limits: StoreResourceLimiter::new(limits),
         }
@@ -647,7 +664,6 @@ impl HostState {
         }
         Some(Arc::new(move |operation| {
             use crate::workload::{HostOperation, HostOperationResult};
-            // TODO(#486): Require a scoped grant for DataStream registration and sends.
             if matches!(
                 operation,
                 HostOperation::Call(_)
@@ -655,6 +671,8 @@ impl HostState {
                     | HostOperation::ScopedActrCall { .. }
                     | HostOperation::Tell(_)
                     | HostOperation::Discover(_)
+                    | HostOperation::RegisterStream(_)
+                    | HostOperation::SendDataChunk(_)
             ) {
                 Box::pin(async {
                     HostOperationResult::Error(actr_protocol::ActrError::PermissionDenied(
@@ -665,6 +683,103 @@ impl HostState {
                 bridge(operation)
             }
         }))
+    }
+
+    pub(crate) fn scoped_stream_context(
+        &self,
+        token: u64,
+    ) -> Option<(
+        Arc<crate::egress::EgressBroker>,
+        InvocationContext,
+        HostAbiFn,
+    )> {
+        let egress = self.egress.as_ref()?.clone();
+        let token = self.effective_invocation_token(token);
+        let entry = self.invocations.get(&token)?;
+        Some((egress, entry.ctx.clone(), entry.host_abi.clone()))
+    }
+
+    pub(crate) fn record_scoped_stream_grant(
+        &mut self,
+        stream_id: String,
+        peer: Option<actr_protocol::ActrId>,
+        permit: crate::egress::EgressPermit,
+    ) -> actr_protocol::ActrResult<()> {
+        self.scoped_stream_grants
+            .retain(|_, grant| grant.is_active());
+        if let Some(existing) = self.scoped_stream_grants.get(&stream_id) {
+            if existing.peer.is_some() && peer.is_some() && existing.peer != peer {
+                return Err(actr_protocol::ActrError::PermissionDenied(
+                    "scoped DataStream is already bound to a different peer".into(),
+                ));
+            }
+        } else if self.scoped_stream_grants.len() >= MAX_SCOPED_STREAMS {
+            return Err(actr_protocol::ActrError::Unavailable(
+                "scoped DataStream registration limit reached".into(),
+            ));
+        }
+        let bound_peer = permit.target.or(peer);
+        self.scoped_stream_grants.insert(
+            stream_id,
+            ScopedStreamGrant {
+                peer: bound_peer,
+                expires_at: permit.expires_at,
+                revocation: permit.revocation,
+            },
+        );
+        Ok(())
+    }
+
+    pub(crate) fn validate_scoped_stream_send(
+        &self,
+        stream_id: &str,
+        target: &actr_protocol::ActrId,
+    ) -> actr_protocol::ActrResult<()> {
+        if let Some(grant) = self.scoped_stream_grants.get(stream_id) {
+            if !grant.is_active() {
+                return Err(actr_protocol::ActrError::PermissionDenied(
+                    "scoped DataStream grant is expired or revoked".into(),
+                ));
+            }
+            if let Some(bound) = grant.peer.as_ref()
+                && bound != target
+            {
+                return Err(actr_protocol::ActrError::PermissionDenied(
+                    "scoped DataStream target does not match registered peer".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn authorize_scoped_stream_receive(
+        &mut self,
+        stream_id: &str,
+        sender: &actr_protocol::ActrId,
+    ) -> actr_protocol::ActrResult<()> {
+        if self.egress.is_none() {
+            return Ok(());
+        }
+        let Some(grant) = self.scoped_stream_grants.get(stream_id) else {
+            return Err(actr_protocol::ActrError::PermissionDenied(
+                "scoped DataStream is not registered".into(),
+            ));
+        };
+        if !grant.is_active() {
+            self.scoped_stream_grants.remove(stream_id);
+            self.stream_context_tokens.remove(stream_id);
+            return Err(actr_protocol::ActrError::PermissionDenied(
+                "scoped DataStream grant is expired or revoked".into(),
+            ));
+        }
+        if let Some(bound) = grant.peer.as_ref()
+            && bound != sender
+        {
+            return Err(actr_protocol::ActrError::PermissionDenied(
+                "scoped DataStream sender does not match authorized peer".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn invocation_exists(&self, token: u64) -> bool {
@@ -722,6 +837,7 @@ impl HostState {
     /// Forget the captured context associated with an unregistered stream.
     pub(crate) fn unregister_stream_context(&mut self, stream_id: &str) {
         self.stream_context_tokens.remove(stream_id);
+        self.scoped_stream_grants.remove(stream_id);
     }
 
     /// Temporarily route a registered callback's captured token through the

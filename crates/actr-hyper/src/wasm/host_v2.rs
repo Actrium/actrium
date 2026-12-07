@@ -503,12 +503,38 @@ impl HostWithStore<HostState> for HostState {
         ctx_token: u64,
         stream_id: String,
     ) -> wasmtime::Result<Result<(), WitActrError>> {
-        let host_abi = accessor.with(|mut a| a.get().invocation_host_abi(ctx_token));
+        let scoped = accessor.with(|mut a| a.get().scoped_stream_context(ctx_token));
+        let (host_abi, scoped_grant) = if let Some((egress, ctx, raw_bridge)) = scoped {
+            let permit = match egress.authorize_data_stream(
+                &ctx,
+                &stream_id,
+                crate::egress::DataStreamDirection::Register,
+                ctx.caller_id.as_ref(),
+            ) {
+                Ok(permit) => permit,
+                Err(error) => return Ok(Err(actr_error_to_wit(error))),
+            };
+            (Some(raw_bridge), Some((ctx.caller_id, permit)))
+        } else {
+            (
+                accessor.with(|mut a| a.get().invocation_host_abi(ctx_token)),
+                None,
+            )
+        };
         let op = HostOperation::RegisterStream(HostRegisterStreamV1 {
             stream_id: stream_id.clone(),
         });
         match run_host_operation(host_abi, op).await? {
             Ok(_) => {
+                if let Some((caller_id, permit)) = scoped_grant {
+                    let recorded = accessor.with(|mut a| {
+                        a.get()
+                            .record_scoped_stream_grant(stream_id.clone(), caller_id, permit)
+                    });
+                    if let Err(error) = recorded {
+                        return Ok(Err(actr_error_to_wit(error)));
+                    }
+                }
                 accessor.with(|mut a| {
                     a.get().register_stream_context(stream_id, ctx_token);
                 });
@@ -545,10 +571,37 @@ impl HostWithStore<HostState> for HostState {
         chunk: WitDataChunk,
         payload_type: WitPayloadType,
     ) -> wasmtime::Result<Result<(), WitActrError>> {
-        let host_abi = accessor.with(|mut a| a.get().invocation_host_abi(ctx_token));
+        let dest = wit_dest_to_v1(&target);
+        let proto_chunk = wit_data_chunk_to_proto(chunk);
+        let scoped = accessor.with(|mut a| a.get().scoped_stream_context(ctx_token));
+        let host_abi = if let Some((egress, ctx, raw_bridge)) = scoped {
+            let Some(actr_framework::Dest::Peer(peer)) = crate::workload::decode_dest(&dest) else {
+                return Ok(Err(actr_error_to_wit(ActrError::PermissionDenied(
+                    "scoped DataStream send requires an explicit peer target".into(),
+                ))));
+            };
+            let send_allowed = accessor.with(|mut a| {
+                a.get()
+                    .validate_scoped_stream_send(&proto_chunk.stream_id, &peer)
+            });
+            if let Err(error) = send_allowed {
+                return Ok(Err(actr_error_to_wit(error)));
+            }
+            if let Err(error) = egress.authorize_data_stream(
+                &ctx,
+                &proto_chunk.stream_id,
+                crate::egress::DataStreamDirection::Send,
+                Some(&peer),
+            ) {
+                return Ok(Err(actr_error_to_wit(error)));
+            }
+            Some(raw_bridge)
+        } else {
+            accessor.with(|mut a| a.get().invocation_host_abi(ctx_token))
+        };
         let op = HostOperation::SendDataChunk(HostSendDataChunkV1 {
-            dest: wit_dest_to_v1(&target),
-            chunk: wit_data_chunk_to_proto(chunk),
+            dest,
+            chunk: proto_chunk,
             payload_type: wit_payload_type_to_proto(payload_type) as i32,
         });
         match run_host_operation(host_abi, op).await? {
@@ -1854,6 +1907,9 @@ impl WasmWorkloadV2 {
                 .as_mut()
                 .expect("serviceable wasm instance must have a Store")
                 .data_mut();
+            if let Err(error) = state.authorize_scoped_stream_receive(&stream_id, &sender) {
+                return Err(WasmError::DispatchFailed(error));
+            }
             let token = state.alloc_invocation(ctx.clone(), host_abi.clone());
             let captured_token = state.begin_stream_callback(&stream_id, token);
             (token, captured_token)
@@ -3328,8 +3384,11 @@ mod resident_tests {
 
     #[cfg(actr_wasm_fixture_available)]
     #[tokio::test]
-    async fn scoped_service_registers_and_echoes_data_stream_chunks() {
-        use crate::egress::{EgressBroker, EgressPermit, EgressPolicy, EgressRequest};
+    async fn scoped_service_requires_data_stream_grant_and_enforces_peer_and_revocation() {
+        use crate::egress::{
+            DataStreamDirection, EgressBroker, EgressOperation, EgressPermit, EgressPolicy,
+            EgressRequest,
+        };
         use actr_pack::egress::{EgressPermissions, PackagePrivacyContract};
 
         struct DenyEgress;
@@ -3349,38 +3408,54 @@ mod resident_tests {
             }
         }
 
+        struct AllowPeerStream {
+            allowed_peer: ActrId,
+            revocation: tokio_util::sync::CancellationToken,
+        }
+        impl EgressPolicy for AllowPeerStream {
+            fn authorize(
+                &self,
+                request: EgressRequest<'_>,
+            ) -> actr_protocol::ActrResult<EgressPermit> {
+                match request.operation {
+                    EgressOperation::DataStream {
+                        direction: DataStreamDirection::Register | DataStreamDirection::Send,
+                        target,
+                        ..
+                    } if target.is_none_or(|peer| peer == &self.allowed_peer) => Ok(EgressPermit {
+                        expires_at: tokio::time::Instant::now()
+                            + std::time::Duration::from_secs(60),
+                        revocation: self.revocation.clone(),
+                        target: Some(self.allowed_peer.clone()),
+                    }),
+                    _ => Err(ActrError::PermissionDenied("stream denied".into())),
+                }
+            }
+
+            fn authorize_inbound(
+                &self,
+                _: &InvocationContext,
+                _: &str,
+                _: &str,
+                _: &str,
+            ) -> actr_protocol::ActrResult<()> {
+                Ok(())
+            }
+        }
+
         let limits = WasmRuntimeLimits::default();
         let host = crate::wasm::WasmHost::compile_with_limits(
             include_bytes!(concat!(env!("OUT_DIR"), "/wasm_actr_fixture.wasm")),
             &limits,
         )
         .unwrap();
-        let mut workload = host
-            .instantiate_scoped(
-                None,
-                Some(Arc::new(EgressBroker::new(
-                    Arc::new(DenyEgress),
-                    "test-package".into(),
-                    PackagePrivacyContract {
-                        sha256: "ab".repeat(32),
-                        egress: EgressPermissions::default(),
-                        dependency_digests: Default::default(),
-                    },
-                    None,
-                ))),
-            )
-            .await
-            .unwrap();
-        assert!(workload.uses_explicit_reply_boundary());
 
-        let operations = Arc::new(Mutex::new(Vec::new()));
-        let observed = operations.clone();
-        let bridge: HostAbiFn = Arc::new(move |operation| {
-            observed.lock().unwrap().push(operation);
-            Box::pin(async { HostOperationResult::Done })
-        });
         let sender = ActrId {
             serial_number: 1,
+            ..Default::default()
+        };
+        let other_peer = ActrId {
+            serial_number: 99,
             ..Default::default()
         };
         let ctx = InvocationContext {
@@ -3402,6 +3477,76 @@ mod resident_tests {
             }
             .encode_to_vec()
         };
+
+        // 1. DenyEgress must block scoped DataStream registration (closes #486 bypass).
+        let denied_ops = Arc::new(Mutex::new(Vec::new()));
+        let denied_observed = denied_ops.clone();
+        let denied_bridge: HostAbiFn = Arc::new(move |operation| {
+            denied_observed.lock().unwrap().push(operation);
+            Box::pin(async { HostOperationResult::Done })
+        });
+        let mut denied_workload = host
+            .instantiate_scoped(
+                None,
+                Some(Arc::new(EgressBroker::new(
+                    Arc::new(DenyEgress),
+                    "test-package".into(),
+                    PackagePrivacyContract {
+                        sha256: "ab".repeat(32),
+                        egress: EgressPermissions::default(),
+                        dependency_digests: Default::default(),
+                    },
+                    None,
+                ))),
+            )
+            .await
+            .unwrap();
+        assert!(
+            denied_workload
+                .handle(
+                    &envelope("test/register-scoped-stream", Vec::new()),
+                    ctx.clone(),
+                    &denied_bridge,
+                )
+                .await
+                .is_err(),
+            "scoped stream registration must be denied when policy denies DataStream egress",
+        );
+        assert!(
+            denied_ops.lock().unwrap().is_empty(),
+            "host bridge must not observe denied stream operations",
+        );
+
+        // 2. Explicit DataStream grant permits authorized peer streams and blocks
+        //    mismatched senders and revoked grants.
+        let revocation = tokio_util::sync::CancellationToken::new();
+        let mut workload = host
+            .instantiate_scoped(
+                None,
+                Some(Arc::new(EgressBroker::new(
+                    Arc::new(AllowPeerStream {
+                        allowed_peer: sender.clone(),
+                        revocation: revocation.clone(),
+                    }),
+                    "test-package".into(),
+                    PackagePrivacyContract {
+                        sha256: "ab".repeat(32),
+                        egress: EgressPermissions::default(),
+                        dependency_digests: Default::default(),
+                    },
+                    None,
+                ))),
+            )
+            .await
+            .unwrap();
+        assert!(workload.uses_explicit_reply_boundary());
+
+        let operations = Arc::new(Mutex::new(Vec::new()));
+        let observed = operations.clone();
+        let bridge: HostAbiFn = Arc::new(move |operation| {
+            observed.lock().unwrap().push(operation);
+            Box::pin(async { HostOperationResult::Done })
+        });
         workload
             .handle(
                 &envelope("test/register-scoped-stream", Vec::new()),
@@ -3416,16 +3561,36 @@ mod resident_tests {
             payload: b"stream payload".as_slice().into(),
             ..Default::default()
         };
+        assert!(
+            workload
+                .handle_data_chunk(chunk.clone(), other_peer, ctx.clone(), &bridge)
+                .await
+                .is_err(),
+            "mismatched stream sender must be rejected",
+        );
         workload
             .handle_data_chunk(chunk.clone(), sender.clone(), ctx.clone(), &bridge)
             .await
             .expect("deliver to the guest callback and forward its response");
         assert!(
             workload
-                .handle(&envelope("test/double", vec![1, 0, 0, 0]), ctx, &bridge)
+                .handle(
+                    &envelope("test/double", vec![1, 0, 0, 0]),
+                    ctx.clone(),
+                    &bridge
+                )
                 .await
                 .is_err(),
             "raw RPC must still be blocked",
+        );
+
+        revocation.cancel();
+        assert!(
+            workload
+                .handle_data_chunk(chunk.clone(), sender.clone(), ctx, &bridge)
+                .await
+                .is_err(),
+            "revoked stream grant must reject late chunks",
         );
 
         let operations = operations.lock().unwrap();
