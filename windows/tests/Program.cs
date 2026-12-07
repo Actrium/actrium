@@ -367,26 +367,37 @@ var tests = new (string Name, Func<Task> Run)[]
     }),
     ("builds the Start Page from favorites and recent visits", () =>
     {
-        var document = BrowserHomeDocumentPolicy.BuildDocument(
+        var page = BrowserStartPagePolicy.Create(
             [new BrowserBookmarkItemSnapshot("Favorite <site>", "https://favorite.example/?x=1&y=2", 0)],
             [
                 new BrowserHistoryItemSnapshot("Recently opened", "https://recent.example/", 0, 1),
+                new BrowserHistoryItemSnapshot("Local Guest", "file:///C:/fixture/Guest.actr", 0, 1),
+                new BrowserHistoryItemSnapshot("Realm Guest", "actr://realm.example/echo?args=private", 0, 1),
+                new BrowserHistoryItemSnapshot("System page", "about:history", 0, 1),
                 new BrowserHistoryItemSnapshot("Unsafe", "javascript:alert(1)", 0, 1)
             ]);
 
-        AssertTrue(document.Contains("<title>Start Page</title>", StringComparison.Ordinal));
-        AssertTrue(document.Contains("Favorite &lt;site&gt;", StringComparison.Ordinal));
-        AssertTrue(document.Contains("https://favorite.example/?x=1&amp;y=2", StringComparison.Ordinal));
-        AssertTrue(document.Contains("https://recent.example/", StringComparison.Ordinal));
-        AssertFalse(document.Contains("javascript:", StringComparison.Ordinal));
+        AssertEqual("New Tab", BrowserStartPagePolicy.Title);
+        AssertEqual("Favorite <site>", page.Favorites.Single().Title);
+        AssertEqual("https://favorite.example/?x=1&y=2", page.Favorites.Single().Address);
+        AssertEqual(3, page.Recent.Count);
+        AssertEqual("recent.example", page.Recent[0].Label);
+        AssertEqual("file:///C:/fixture/Guest.actr", page.Recent[1].Address);
+        AssertEqual("actr://realm.example/echo", page.Recent[2].Address);
         return Task.CompletedTask;
     }),
-    ("shows a clean Start Page for a fresh profile", () =>
+    ("caps Start Page favorites and recent visits and leaves empty sections out", () =>
     {
-        var document = BrowserHomeDocumentPolicy.BuildDocument([], []);
+        var empty = BrowserStartPagePolicy.Create([], []);
+        AssertTrue(empty.IsEmpty);
+        var paths = Enumerable.Range(0, 20).Select(i => $"https://example.org/{i}").ToArray();
+        var page = BrowserStartPagePolicy.Create(
+            paths.Select(address => new BrowserBookmarkItemSnapshot("Favorite", address, 0)).ToArray(),
+            paths.Select(address => new BrowserHistoryItemSnapshot("Recent", address, 0, 1)).ToArray());
 
-        AssertTrue(document.Contains("Your favorites and recent history will appear here", StringComparison.Ordinal));
-        AssertFalse(document.Contains("Rust core", StringComparison.Ordinal));
+        AssertFalse(page.IsEmpty);
+        AssertEqual(16, page.Favorites.Count);
+        AssertEqual(10, page.Recent.Count);
         return Task.CompletedTask;
     }),
     ("formats browser process failures", () =>
@@ -1188,9 +1199,8 @@ var tests = new (string Name, Func<Task> Run)[]
             var document = BrowserBookmarksDocumentPolicy.BuildDocument([bookmark with { Address = input }]);
             AssertTrue(document.Contains($"href=\"{address}\"", StringComparison.Ordinal));
             AssertFalse(document.Contains("test-proof", StringComparison.Ordinal));
-            var startPage = BrowserHomeDocumentPolicy.BuildDocument([bookmark], []);
-            AssertTrue(startPage.Contains($"href=\"{address}\"", StringComparison.Ordinal));
-            AssertTrue(startPage.Contains("window.actriumHost.openTab", StringComparison.Ordinal));
+            var startPage = BrowserStartPagePolicy.Create([bookmark], []);
+            AssertEqual(address, startPage.Favorites.Single().Address);
             AssertTrue(store.RemoveAddress(address));
             AssertFalse(store.ContainsAddress(address));
         }
@@ -4152,7 +4162,6 @@ var tests = new (string Name, Func<Task> Run)[]
     ("embeds shared stylesheet exactly once per generated document", () =>
     {
         var css = BrowserDocumentStylePolicy.RootCss;
-        var homeDocument = BrowserHomeDocumentPolicy.BuildDocument([], []);
         var errorDocument = BrowserNavigationErrorPolicy.BuildErrorDocument(
             "https://example.com/",
             "Timeout");
@@ -4163,7 +4172,7 @@ var tests = new (string Name, Func<Task> Run)[]
             "removeHistoryEntry",
             [new BrowserLocalListDocumentItem("Example", "https://example.com/", "today", "example")]));
 
-        foreach (var document in new[] { homeDocument, errorDocument, listDocument })
+        foreach (var document in new[] { errorDocument, listDocument })
         {
             AssertEqual(1, CountOccurrences(document, css));
             AssertTrue(document.Contains("var(--page-background)", StringComparison.Ordinal));

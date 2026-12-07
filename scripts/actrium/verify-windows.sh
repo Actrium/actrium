@@ -32,7 +32,8 @@ required_files=(
   "windows/src/BrowserBookmarkStore.cs"
   "windows/src/BrowserHistoryDocumentPolicy.cs"
   "windows/src/BrowserHistoryStore.cs"
-  "windows/src/BrowserHomeDocumentPolicy.cs"
+  "windows/src/BrowserStartPagePolicy.cs"
+  "windows/src/BrowserStartPage.cs"
   "windows/src/BrowserLocalListDocumentPolicy.cs"
   "windows/src/BrowserAppMenu.cs"
   "windows/src/BrowserEscapePolicy.cs"
@@ -503,11 +504,6 @@ for document_style_symbol in RootCss 'prefers-color-scheme: dark' ':root'; do
 done
 
 if ! rg -q 'BrowserDocumentStylePolicy.RootCss' \
-  windows/src/BrowserHomeDocumentPolicy.cs; then
-  print_failure "Windows home document does not embed the shared stylesheet"
-fi
-
-if ! rg -q 'BrowserDocumentStylePolicy.RootCss' \
   windows/src/BrowserLocalListDocumentPolicy.cs; then
   print_failure "Windows local list documents do not embed the shared stylesheet"
 fi
@@ -870,22 +866,22 @@ if ! rg -q 'BrowserAddressInputPolicy.TryResolveAddressInput' windows/src/MainFo
   print_failure "Windows address bar does not resolve user input through the address input policy"
 fi
 
-for home_document_symbol in BuildDocument Title BrowserBookmarkItemSnapshot BrowserHistoryItemSnapshot; do
-  if ! rg -q "$home_document_symbol" windows/src/BrowserHomeDocumentPolicy.cs; then
-    print_failure "Windows home document policy is missing symbol: $home_document_symbol"
+for start_page_symbol in Create Title BrowserBookmarkItemSnapshot BrowserHistoryItemSnapshot; do
+  if ! rg -q "$start_page_symbol" windows/src/BrowserStartPagePolicy.cs; then
+    print_failure "Windows Start Page policy is missing symbol: $start_page_symbol"
   fi
 done
 
-if ! rg -q 'BrowserHomeDocumentPolicy' "$test_project"; then
-  print_failure "Windows tests do not link the home document policy"
+if ! rg -q 'BrowserStartPagePolicy' "$test_project"; then
+  print_failure "Windows tests do not link the Start Page policy"
 fi
 
-if ! rg -q 'BrowserHomeDocumentPolicy' windows/tests/Program.cs; then
-  print_failure "Windows tests do not exercise home document policy"
+if ! rg -q 'BrowserStartPagePolicy' windows/tests/Program.cs; then
+  print_failure "Windows tests do not exercise the Start Page policy"
 fi
 
-if ! rg -q 'BrowserHomeDocumentPolicy.BuildDocument' windows/src/MainForm.cs; then
-  print_failure "Windows shell does not delegate home-page HTML generation to the home document policy"
+if ! rg -q 'BrowserStartPagePolicy.Create' windows/src/MainForm.cs; then
+  print_failure "Windows shell does not supply data to the native Start Page"
 fi
 
 if rg -q 'BuildDefaultDocument' windows/src/MainForm.cs; then

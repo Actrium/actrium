@@ -8,6 +8,8 @@ internal sealed partial class MainForm
     {
         if (activeTab?.ActrContent is { } renderer)
             renderer.Presentation.RequestFocus();
+        else if (activeTab?.IsShowingStartPage == true)
+            startPage.Focus();
         else
             activeTab?.WebView.Focus();
     }
@@ -23,13 +25,22 @@ internal sealed partial class MainForm
 
     private void ShowWebContent(BrowserTab tab)
     {
+        CloseActrContent(tab);
+        tab.IsShowingStartPage = false;
+        if (activeTab == tab)
+        {
+            startPage.Hide();
+            ShowTabWebView(tab);
+        }
+    }
+
+    private static void CloseActrContent(BrowserTab tab)
+    {
         if (tab.ActrContent is not { } renderer)
             return;
         tab.ActrContent = null;
         renderer.SetActive(false);
         renderer.Dispose();
-        if (activeTab == tab)
-            ShowTabWebView(tab);
     }
 
     private async Task PresentActrAsync(BrowserTab tab, string address, VerifiedActrLaunch package,
@@ -70,6 +81,7 @@ internal sealed partial class MainForm
 
             var previous = tab.ActrContent;
             tab.ActrContent = session;
+            tab.IsShowingStartPage = false;
             tab.Address = address;
             tab.Title = session.Title;
             tab.IsLoading = false;
@@ -87,6 +99,7 @@ internal sealed partial class MainForm
             }
             if (activeTab == tab)
             {
+                startPage.Hide();
                 presentation.Content.BringToFront();
             }
             else

@@ -33,6 +33,8 @@ internal sealed class BrowserTab : IDisposable
 
     public string Address { get; set; } = NavigationPolicy.HomeAddress;
 
+    public bool IsShowingStartPage { get; set; }
+
     public int HistoryPageIndex { get; set; }
 
     public bool IsLoading { get; set; }

@@ -68,7 +68,8 @@ required_files=(
   "windows/src/BrowserBookmarkStore.cs"
   "windows/src/BrowserHistoryDocumentPolicy.cs"
   "windows/src/BrowserHistoryStore.cs"
-  "windows/src/BrowserHomeDocumentPolicy.cs"
+  "windows/src/BrowserStartPagePolicy.cs"
+  "windows/src/BrowserStartPage.cs"
   "windows/src/BrowserLocalListDocumentPolicy.cs"
   "windows/src/BrowserAppMenu.cs"
   "windows/src/BrowserEscapePolicy.cs"
@@ -662,7 +663,6 @@ check_pattern_in_each_file \
   'BrowserDocumentStylePolicy.RootCss' \
   "Windows internal documents embed the shared stylesheet" \
   "Windows internal documents do not embed the shared stylesheet" \
-  windows/src/BrowserHomeDocumentPolicy.cs \
   windows/src/BrowserLocalListDocumentPolicy.cs \
   windows/src/BrowserNavigationErrorPolicy.cs
 
@@ -1322,31 +1322,31 @@ check_pattern_in_each_file \
   "Windows address bar does not resolve user input through address input policy" \
   windows/src/MainForm.cs
 
-missing_home_document_policy_symbols=()
-for home_document_symbol in BuildDocument Title BrowserBookmarkItemSnapshot BrowserHistoryItemSnapshot; do
-  if ! rg -q "$home_document_symbol" windows/src/BrowserHomeDocumentPolicy.cs; then
-    missing_home_document_policy_symbols+=("$home_document_symbol")
+missing_start_page_policy_symbols=()
+for start_page_symbol in Create Title BrowserBookmarkItemSnapshot BrowserHistoryItemSnapshot; do
+  if ! rg -q "$start_page_symbol" windows/src/BrowserStartPagePolicy.cs; then
+    missing_start_page_policy_symbols+=("$start_page_symbol")
   fi
 done
 
-if [[ "${#missing_home_document_policy_symbols[@]}" -ne 0 ]]; then
-  print_failure "Windows home document policy is missing expected symbols"
-  printf '%s\n' "${missing_home_document_policy_symbols[@]}"
+if [[ "${#missing_start_page_policy_symbols[@]}" -ne 0 ]]; then
+  print_failure "Windows Start Page policy is missing expected symbols"
+  printf '%s\n' "${missing_start_page_policy_symbols[@]}"
 else
-  print_ok "Windows home document policy owns native home-page document rules"
+  print_ok "Windows Start Page policy owns favorites and recent visits"
 fi
 
 check_pattern_in_each_file \
-  'BrowserHomeDocumentPolicy' \
-  "Windows tests exercise home document policy" \
-  "Windows tests do not exercise home document policy" \
+  'BrowserStartPagePolicy' \
+  "Windows tests exercise Start Page policy" \
+  "Windows tests do not exercise Start Page policy" \
   windows/tests/Actrium.Windows.Tests.csproj \
   windows/tests/Program.cs
 
 check_pattern_in_each_file \
-  'BrowserHomeDocumentPolicy.BuildDocument' \
-  "Windows shell delegates home-page HTML generation to the home document policy" \
-  "Windows shell does not delegate home-page HTML generation to the home document policy" \
+  'BrowserStartPagePolicy.Create' \
+  "Windows shell supplies data to the native Start Page" \
+  "Windows shell does not supply data to the native Start Page" \
   windows/src/MainForm.cs
 
 if rg -q 'BuildDefaultDocument' windows/src/MainForm.cs; then
