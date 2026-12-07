@@ -93,7 +93,11 @@ final class GuestFileImportModule: NSObject {
         }
 
         DispatchQueue.main.async {
-            guard Self.activePicker == nil, let presenter = Self.presenter() else {
+            let uuid = UUID(uuidString: tabId)
+            let tab = BrowserViewModel.active?.tabs.first(where: { $0.id == uuid })
+            guard let tab, tab.reloadNonce == reloadKey.intValue,
+                  Self.activePicker == nil,
+                  let presenter = Self.presenter() else {
                 reject("file_import_failed", "A selection dialog is already open or the tab is unavailable.", nil)
                 return
             }
@@ -105,6 +109,12 @@ final class GuestFileImportModule: NSObject {
                 case .failure(let error):
                     reject("file_import_failed", error.localizedDescription, error as NSError)
                 case .success(let files):
+                    // The picker can finish after a tab was closed or replaced.
+                    // Do not let that late result allocate cache for a dead Guest.
+                    guard Self.isPickSessionCurrent(tabId: tabId, reloadKey: reloadKey.intValue) else {
+                        reject("file_import_failed", GuestFileImportFailure.unavailable.localizedDescription, nil)
+                        return
+                    }
                     if cache {
                         do {
                             resolve(["files": try Self.cache(
@@ -156,6 +166,21 @@ final class GuestFileImportModule: NSObject {
                 reject("cached_attachment_failed", error.localizedDescription, error as NSError)
             }
         }
+    }
+
+    @MainActor
+    private static func isPickSessionCurrent(tabId: String, reloadKey: Int) -> Bool {
+        guard let id = UUID(uuidString: tabId),
+              let tab = BrowserViewModel.active?.tabs.first(where: { $0.id == id })
+        else { return false }
+        return tab.reloadNonce == reloadKey
+    }
+
+    @MainActor
+    static func discardCachedFiles(forTab tabId: UUID) {
+        let key = tabId.uuidString
+        let ids = cachedFiles.compactMap { id, file in file.tabId == key ? id : nil }
+        ids.forEach(discard)
     }
 
     @MainActor

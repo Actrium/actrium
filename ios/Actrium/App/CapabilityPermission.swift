@@ -12,9 +12,12 @@ final class CapabilityPermissionModule: NSObject {
             guard let uuid = UUID(uuidString: tabId),
                   let viewModel = BrowserViewModel.active,
                   let tab = viewModel.tabs.first(where: { $0.id == uuid }),
-                  Self.declarationCovers(capability, declarations: tab.permissions) else {
+                  BrowserViewModel.isCapabilityPermissionRequestValid(
+                    tab: tab, expectedReloadNonce: tab.reloadNonce, capability: capability
+                  ) else {
                 return
             }
+            let requestedReloadNonce = tab.reloadNonce
 
             let promptKey = "\(uuid.uuidString):\(capability)"
             guard !Self.pendingPrompts.contains(promptKey),
@@ -40,7 +43,8 @@ final class CapabilityPermissionModule: NSObject {
                         viewModel.resolveCapabilityPermission(
                             tabId: uuid,
                             capability: capability,
-                            granted: granted
+                            granted: granted,
+                            expectedReloadNonce: requestedReloadNonce
                         )
                         // Let the published revision update the root view props
                         // before another request for this capability can prompt.
@@ -58,12 +62,6 @@ final class CapabilityPermissionModule: NSObject {
                 complete(granted: false)
             })
             presenter.present(alert, animated: true)
-        }
-    }
-
-    private static func declarationCovers(_ capability: String, declarations: [String]) -> Bool {
-        declarations.contains { declaration in
-            capability == declaration || capability.hasPrefix(declaration + ".")
         }
     }
 

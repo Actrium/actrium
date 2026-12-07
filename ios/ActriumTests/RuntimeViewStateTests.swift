@@ -55,6 +55,21 @@ final class RuntimeViewStateTests: XCTestCase {
         )
     }
 
+    func testRootIdentityIncludesCanonicalRuntimeFingerprint() {
+        let tabId = UUID()
+        let first = SingleTabRootIdentity(
+            tabId: tabId, runtimeFingerprint: "script.first", rebuildGeneration: 0
+        )
+        let replacement = SingleTabRootIdentity(
+            tabId: tabId, runtimeFingerprint: "script.replacement", rebuildGeneration: 0
+        )
+
+        XCTAssertNotEqual(first, replacement)
+        XCTAssertEqual(first, SingleTabRootIdentity(
+            tabId: tabId, runtimeFingerprint: "script.first", rebuildGeneration: 0
+        ))
+    }
+
     func testViewStatePayloadRejectsInvalidTabID() {
         let options: NSDictionary = [
             RuntimeBridgeContract.tabId: "not-a-uuid",

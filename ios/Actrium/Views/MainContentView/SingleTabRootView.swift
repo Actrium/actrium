@@ -5,6 +5,12 @@ import React_RCTAppDelegate
 
 private let logger = AppLogger.reactNative
 
+struct SingleTabRootIdentity: Hashable {
+    let tabId: UUID
+    let runtimeFingerprint: String
+    let rebuildGeneration: Int
+}
+
 /// Single Tab RootView - Every one. Tab Independent React Native RootView
 /// One. Bridge + Multiple RootView Structure
 struct SingleTabRootView: View {
@@ -15,13 +21,18 @@ struct SingleTabRootView: View {
     let containerSize: CGSize
 
     var body: some View {
+        let fingerprint = RuntimeInstancePool.canonicalFingerprint(tab.runtimeFingerprint)
         SingleTabRootRepresentable(
             tab: tab,
             viewModel: viewModel,
             historyVM: historyVM,
             containerSize: containerSize
         )
-        .id("\(tab.id.uuidString)-\(runtimePool.rebuildGeneration(for: tab.runtimeFingerprint))")
+        .id(SingleTabRootIdentity(
+            tabId: tab.id,
+            runtimeFingerprint: fingerprint,
+            rebuildGeneration: runtimePool.rebuildGeneration(for: fingerprint)
+        ))
     }
 }
 

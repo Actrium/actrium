@@ -13,6 +13,7 @@ import { EventHandler } from 'askit/host-events';
 import { Engine, type ComponentMap } from 'keel/host';
 import {
   FlatList,
+  ScrollView as NativeScrollView,
   Switch,
   Text,
   View,
@@ -34,7 +35,11 @@ import { createGuestMenuComponents, guestMenuNames } from './guest-menu';
 import { GuestTTS, type GuestTTSBridge } from './guest-tts';
 import { isAllowedImageSource, pickGuestImageProps } from './image-asset';
 import { bindNativeLocalStorage } from './local-storage';
-import { RecoverableScrollView, ScrollRecoveryProvider } from './scroll-recovery';
+import {
+  RecoverableScrollView,
+  ScrollRecoveryProvider,
+  type TabViewState,
+} from './scroll-recovery';
 import { Supramark } from './guest-markdown-renderer';
 import { Svg } from './guest-svg-renderer';
 import { DocumentSelectionSurface } from './DocumentSelectionSurface';
@@ -159,6 +164,15 @@ const writeClipboardText = async (text: string): Promise<void> => setClipboardTe
 
 type TabTitleBridge = {
   setTitle?: (title: string, tabId: string, reloadKey: number) => void;
+};
+
+type TabViewStateBridge = {
+  reportViewState?: (state: TabViewState) => void;
+};
+
+const reportTabViewState = (state: TabViewState): void => {
+  const bridge = NativeModules.TabModule as TabViewStateBridge | undefined;
+  bridge?.reportViewState?.(state);
 };
 
 /** Runtime tab title update, analogous to `document.title`. */
@@ -610,7 +624,12 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   }
 
   const body = (
-    <ScrollRecoveryProvider tabId={tab.id} scrollOffsets={tab.scrollOffsets}>
+    <ScrollRecoveryProvider
+      tabId={tab.id}
+      scrollOffsets={tab.scrollOffsets}
+      scrollViewComponent={NativeScrollView}
+      reportViewState={reportTabViewState}
+    >
       <>
         {speechActive && (
           <NativeView style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 8 }}>
