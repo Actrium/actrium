@@ -64,7 +64,7 @@ export const RecoverableScrollView = React.forwardRef<
   RecoverableScrollViewProps
 >(({ onScroll, contentOffset, recoveryKey, testID, ...props }, ref) => {
   const recovery = React.useContext(ScrollRecoveryContext);
-  const containerId = recoveryKey || testID || undefined;
+  const containerId = recoveryKey;
   const [initialOffset] = React.useState<ScrollOffset | undefined>(
     () => containerId ? recovery?.scrollOffsets[containerId] : undefined
   );

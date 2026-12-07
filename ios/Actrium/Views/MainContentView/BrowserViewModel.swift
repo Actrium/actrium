@@ -32,6 +32,16 @@ enum ActriumMode: Equatable {
 @MainActor
 class BrowserViewModel: ObservableObject {
     static weak var active: BrowserViewModel?
+    private static let liveInstances = NSHashTable<BrowserViewModel>.weakObjects()
+
+    /// Resolves the window's ViewModel that owns this exact Guest session.
+    static func instance(containingTabId tabId: UUID, reloadNonce: Int? = nil) -> BrowserViewModel? {
+        liveInstances.allObjects.first { viewModel in
+            viewModel.tabs.contains { tab in
+                tab.id == tabId && (reloadNonce == nil || tab.reloadNonce == reloadNonce)
+            }
+        }
+    }
 
     @Published var tabs: [Tab] = [] {
         didSet {
@@ -120,6 +130,7 @@ class BrowserViewModel: ObservableObject {
 
     init() {
         BrowserViewModel.active = self
+        BrowserViewModel.liveInstances.add(self)
 
         // Route Realm Service events from the in-process bindings to the RN
         // module (the macOS shell routes them over XPC instead).
@@ -1520,6 +1531,7 @@ class BrowserViewModel: ObservableObject {
         replacingTabId: UUID? = nil,
         realmAddress: URL? = nil,
         recordsHistory: Bool = true,
+        checkCurrent: (@MainActor () throws -> Void)? = nil,
         requireSignature: Bool = false,
         additionalTrustedKeys: [Data] = []
     ) async throws {
@@ -1578,7 +1590,8 @@ class BrowserViewModel: ObservableObject {
                 rightPanelScript = readScript(fromRoot: rootDir, fileName: rightFileName)
             }
 
-            await MainActor.run {
+            try await MainActor.run {
+                try checkCurrent?()
                 if let unified = unifiedScript {
                     self.appendRuntimeTab(
                         title: tabTitle,
@@ -1769,8 +1782,9 @@ class BrowserViewModel: ObservableObject {
         // appearing. Falls through to append when the tab is gone.
         if let replacingTabId,
            let index = tabs.firstIndex(where: { $0.id == replacingTabId }) {
-            // Drop the cached RN view so the renderer picks up the new content.
-            ActriumReactNativeHost.shared.removeViewForTab(tabId: replacingTabId)
+            let previousRuntimeFingerprint = RuntimeInstancePool.canonicalFingerprint(
+                tabs[index].runtimeFingerprint
+            )
             // A replacement is a new Guest session even though the tab ID is
             // retained. Old grants and view state must not cross that boundary.
             capabilitySessionGrants.clear(tabId: replacingTabId)
@@ -1796,6 +1810,15 @@ class BrowserViewModel: ObservableObject {
             tabs[index].rightPanelDefaultVisible = rightPanelDefaultVisible
             tabs[index].status = .alive
             tabs[index].reloadNonce &+= 1
+            let replacementRuntimeFingerprint = RuntimeInstancePool.canonicalFingerprint(
+                tabs[index].runtimeFingerprint
+            )
+            if previousRuntimeFingerprint != replacementRuntimeFingerprint {
+                // The changed root identity recreates the UIView and rebinds it.
+                ActriumReactNativeHost.shared.removeViewForTab(tabId: replacingTabId)
+            }
+            // Equal fingerprints retain the RootView and its pool binding;
+            // reloadNonce still starts the replacement Guest through new props.
             leftPanelVisibility[tabs[index].id] = leftPanelDefaultVisible
             currentTabId = tabs[index].id
             actriumMode = .focus(tabId: tabs[index].id)
@@ -2105,6 +2128,8 @@ extension BrowserViewModel {
             )
             return
         }
+        // A regular history navigation supersedes any Realm replay in flight.
+        realmNavigations.removeValue(forKey: tabId)?.task.cancel()
         tabNavigationIndex[tabId] = index
         tabs[tabIndex].url = url
 
@@ -2476,9 +2501,11 @@ extension BrowserViewModel {
                     replacingTabId: replacingTabId,
                     realmAddress: address,
                     recordsHistory: recordsHistory,
+                    checkCurrent: checkCurrent,
                     requireSignature: true,
                     additionalTrustedKeys: publisherKeys
                 )
+                try checkCurrent()
                 if let binding = candidateBinding {
                     RealmServiceBindings.shared.attach(binding, to: replacingTabId)
                     candidateBinding = nil

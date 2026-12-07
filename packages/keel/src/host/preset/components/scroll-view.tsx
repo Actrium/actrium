@@ -98,7 +98,8 @@ export const ScrollView = React.forwardRef<NativeScrollView, ScrollViewProps>(
     const initial = useInitialScroll(
       initialContentOffset ? undefined : initialScrollPosition,
       horizontal,
-      onInitialScrollComplete
+      onInitialScrollComplete,
+      initialContentOffset
     );
     const nativeRef = React.useRef<NativeScrollView>(null);
     const attachNativeRef = React.useCallback(

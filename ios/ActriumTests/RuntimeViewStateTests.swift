@@ -70,6 +70,27 @@ final class RuntimeViewStateTests: XCTestCase {
         ))
     }
 
+    func testSameFingerprintKeepsRootIdentityAcrossGuestSessions() {
+        let tabId = UUID()
+        let original = Tab(
+            id: tabId, title: "Realm A", appId: "realm.a", unifiedScript: "shared script", reloadNonce: 3
+        )
+        let replacement = Tab(
+            id: tabId, title: "Realm B", appId: "realm.b", unifiedScript: "shared script", reloadNonce: 4
+        )
+        let fingerprint = RuntimeInstancePool.canonicalFingerprint(original.runtimeFingerprint)
+
+        XCTAssertEqual(fingerprint, RuntimeInstancePool.canonicalFingerprint(replacement.runtimeFingerprint))
+        XCTAssertEqual(
+            SingleTabRootIdentity(tabId: tabId, runtimeFingerprint: fingerprint, rebuildGeneration: 0),
+            SingleTabRootIdentity(
+                tabId: tabId,
+                runtimeFingerprint: RuntimeInstancePool.canonicalFingerprint(replacement.runtimeFingerprint),
+                rebuildGeneration: 0
+            )
+        )
+    }
+
     func testViewStatePayloadRejectsInvalidTabID() {
         let options: NSDictionary = [
             RuntimeBridgeContract.tabId: "not-a-uuid",

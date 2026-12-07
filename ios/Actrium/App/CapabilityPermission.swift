@@ -10,7 +10,7 @@ final class CapabilityPermissionModule: NSObject {
     func requestGrant(_ tabId: String, capability: String) {
         DispatchQueue.main.async {
             guard let uuid = UUID(uuidString: tabId),
-                  let viewModel = BrowserViewModel.active,
+                  let viewModel = BrowserViewModel.instance(containingTabId: uuid),
                   let tab = viewModel.tabs.first(where: { $0.id == uuid }),
                   BrowserViewModel.isCapabilityPermissionRequestValid(
                     tab: tab, expectedReloadNonce: tab.reloadNonce, capability: capability
@@ -21,7 +21,8 @@ final class CapabilityPermissionModule: NSObject {
 
             let promptKey = "\(uuid.uuidString):\(capability)"
             guard !Self.pendingPrompts.contains(promptKey),
-                  let presenter = Self.presenter() else {
+                  let window = ActriumReactNativeHost.shared.cachedViewForTab(tabId: uuid)?.window,
+                  let presenter = Self.presenter(in: window) else {
                 return
             }
             Self.pendingPrompts.insert(promptKey)
@@ -65,12 +66,8 @@ final class CapabilityPermissionModule: NSObject {
         }
     }
 
-    private static func presenter() -> UIViewController? {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let window = scenes.filter { $0.activationState == .foregroundActive }
-            .flatMap(\.windows).first(where: \.isKeyWindow)
-            ?? scenes.flatMap(\.windows).first(where: \.isKeyWindow)
-        var controller = window?.rootViewController
+    private static func presenter(in window: UIWindow) -> UIViewController? {
+        var controller = window.rootViewController
         while let presented = controller?.presentedViewController {
             controller = presented
         }

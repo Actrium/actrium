@@ -9,7 +9,10 @@ type ScrollInstance = {
   };
 };
 type Renderer = {
-  root: { findByType(type: string): ScrollInstance };
+  root: {
+    findByType(type: string): ScrollInstance;
+    findAllByType(type: string): ScrollInstance[];
+  };
   unmount(): void;
 };
 const { create } = require('react-test-renderer') as {
@@ -37,6 +40,7 @@ function render(element: React.ReactElement): Renderer {
 const testGlobals = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
 let previousActEnvironment: boolean | undefined;
 beforeEach(() => {
+  reports.length = 0;
   previousActEnvironment = testGlobals.IS_REACT_ACT_ENVIRONMENT;
   testGlobals.IS_REACT_ACT_ENVIRONMENT = true;
 });
@@ -83,4 +87,30 @@ test('a stable recovery key restores the saved offset after a remount', async ()
   );
   expect(second.root.findByType('scroll-view').props.contentOffset).toEqual({ x: 0, y: 180 });
   act(() => second.unmount());
+});
+
+test('repeated test IDs do not restore or report a shared offset', async () => {
+  const { RecoverableScrollView, ScrollRecoveryProvider } = await import('./scroll-recovery');
+  const scrollViewComponent = MockScrollView as unknown as React.ComponentProps<
+    typeof ScrollRecoveryProvider
+  >['scrollViewComponent'];
+  const renderer = render(
+    <ScrollRecoveryProvider
+      tabId='tab-1'
+      scrollOffsets={{ 'sent-attachments': { x: 0, y: 240 } }}
+      scrollViewComponent={scrollViewComponent}
+      reportViewState={reportViewState}
+    >
+      <RecoverableScrollView testID='sent-attachments' />
+      <RecoverableScrollView testID='sent-attachments' />
+    </ScrollRecoveryProvider>
+  );
+  const scrollViews = renderer.root.findAllByType('scroll-view');
+
+  expect(scrollViews.map((view) => view.props.contentOffset)).toEqual([undefined, undefined]);
+  act(() => {
+    scrollViews[0].props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 160 } } });
+  });
+  act(() => renderer.unmount());
+  expect(reports).toEqual([]);
 });

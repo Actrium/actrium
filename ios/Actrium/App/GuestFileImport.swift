@@ -93,11 +93,9 @@ final class GuestFileImportModule: NSObject {
         }
 
         DispatchQueue.main.async {
-            let uuid = UUID(uuidString: tabId)
-            let tab = BrowserViewModel.active?.tabs.first(where: { $0.id == uuid })
-            guard let tab, tab.reloadNonce == reloadKey.intValue,
+            guard let window = Self.owningWindow(tabId: tabId, reloadKey: reloadKey.intValue),
                   Self.activePicker == nil,
-                  let presenter = Self.presenter() else {
+                  let presenter = Self.presenter(in: window) else {
                 reject("file_import_failed", "A selection dialog is already open or the tab is unavailable.", nil)
                 return
             }
@@ -111,7 +109,7 @@ final class GuestFileImportModule: NSObject {
                 case .success(let files):
                     // The picker can finish after a tab was closed or replaced.
                     // Do not let that late result allocate cache for a dead Guest.
-                    guard Self.isPickSessionCurrent(tabId: tabId, reloadKey: reloadKey.intValue) else {
+                    guard Self.owningWindow(tabId: tabId, reloadKey: reloadKey.intValue) != nil else {
                         reject("file_import_failed", GuestFileImportFailure.unavailable.localizedDescription, nil)
                         return
                     }
@@ -169,11 +167,11 @@ final class GuestFileImportModule: NSObject {
     }
 
     @MainActor
-    private static func isPickSessionCurrent(tabId: String, reloadKey: Int) -> Bool {
+    private static func owningWindow(tabId: String, reloadKey: Int) -> UIWindow? {
         guard let id = UUID(uuidString: tabId),
-              let tab = BrowserViewModel.active?.tabs.first(where: { $0.id == id })
-        else { return false }
-        return tab.reloadNonce == reloadKey
+              BrowserViewModel.instance(containingTabId: id, reloadNonce: reloadKey) != nil
+        else { return nil }
+        return ActriumReactNativeHost.shared.cachedViewForTab(tabId: id)?.window
     }
 
     @MainActor
@@ -279,12 +277,8 @@ final class GuestFileImportModule: NSObject {
     }
 
     @MainActor
-    private static func presenter() -> UIViewController? {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let window = scenes.filter { $0.activationState == .foregroundActive }
-            .flatMap(\.windows).first(where: \.isKeyWindow)
-            ?? scenes.flatMap(\.windows).first(where: \.isKeyWindow)
-        var controller = window?.rootViewController
+    private static func presenter(in window: UIWindow) -> UIViewController? {
+        var controller = window.rootViewController
         while let presented = controller?.presentedViewController {
             controller = presented
         }

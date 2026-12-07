@@ -81,4 +81,20 @@ final class CapabilitySessionGrantStoreTests: XCTestCase {
             tab: nil, expectedReloadNonce: 4, capability: "host:file-import.pick"
         ))
     }
+
+    @MainActor
+    func testSessionLookupFindsOwningWindowViewModel() {
+        let tabId = UUID()
+        let firstWindow = BrowserViewModel()
+        firstWindow.tabs = [Tab(id: tabId, title: "First window", reloadNonce: 3)]
+        let secondWindow = BrowserViewModel()
+        secondWindow.tabs = []
+
+        XCTAssertTrue(BrowserViewModel.active === secondWindow)
+        XCTAssertTrue(
+            BrowserViewModel.instance(containingTabId: tabId, reloadNonce: 3) === firstWindow
+        )
+        XCTAssertNil(BrowserViewModel.instance(containingTabId: tabId, reloadNonce: 2))
+        withExtendedLifetime((firstWindow, secondWindow)) {}
+    }
 }

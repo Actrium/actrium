@@ -284,7 +284,7 @@ test('uses initial contentOffset ahead of the default end position and merges gu
     const nativeScroll = () => renderer!.root.findByType(NativeScrollView);
     expect(nativeScroll().props.contentOffset).toEqual({ x: 12, y: 240 });
     expect(nativeScroll().props.pointerEvents).toBeUndefined();
-    expect(completed).toEqual([]);
+    expect(completed).toEqual([{ x: 12, y: 240 }]);
 
     await act(async () => { renderer!.update(tree(480)); });
     expect(nativeScroll().props.contentOffset).toEqual({ x: 12, y: 240 });
@@ -298,6 +298,7 @@ test('uses initial contentOffset ahead of the default end position and merges gu
       });
     });
     expect(guestOffsets).toEqual([{ x: 12, y: 300 }]);
+    expect(completed).toEqual([{ x: 12, y: 240 }]);
   } finally {
     await act(async () => { renderer?.unmount(); });
   }
