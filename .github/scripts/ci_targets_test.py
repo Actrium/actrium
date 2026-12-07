@@ -29,6 +29,18 @@ class CiTargetsTest(unittest.TestCase):
                 self.assertFalse(targets["swift_binding"])
                 self.assertIn(f"macos_host:{path}", reasons)
 
+    def test_actrium_core_changes_run_rust_and_macos_host_checks(self) -> None:
+        for path in (
+            "crates/actrium-core/src/lib.rs",
+            "crates/actrium-core/src/guest_local_storage/encryption.rs",
+        ):
+            with self.subTest(path=path):
+                targets, reasons = ci_targets.detect_targets([path], full_run=False)
+                self.assertTrue(targets["macos_host"])
+                self.assertTrue(targets["rust_core"])
+                self.assertIn(f"macos_host:{path}", reasons)
+                self.assertIn(f"rust_workspace:{path}", reasons)
+
     def test_mobile_fixture_compile_regression_runs_the_rust_gate(self) -> None:
         path = "scripts/actr/tests/test_mobile_fixture_cfg.py"
         targets, reasons = ci_targets.detect_targets([path], full_run=False)
