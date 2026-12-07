@@ -288,6 +288,12 @@ pub(crate) mod test_support {
 
     #[async_trait]
     impl SessionOps for NoopSessionOps {
+        async fn dtls_fingerprints(&self) -> Result<(String, String), RtcError> {
+            // No-op success here too, matching this stub's contract. Tests that
+            // reject a peer proof need the exchange to get past the DTLS
+            // binding lookup first; the trait default fails before that.
+            Ok(("local-fingerprint".into(), "peer-fingerprint".into()))
+        }
         async fn create_offer(&self) -> Result<RTCSessionDescription, RtcError> {
             Ok(RTCSessionDescription::default())
         }

@@ -1205,17 +1205,63 @@ async fn lane_pump_routes_all_events_to_inbound() {
     assert_eq!(got[1].payload.as_ref(), &[0x01, 0x02]);
 }
 
+/// The peer's first RTC proof with its final byte flipped, so the exchange
+/// rejects it *after* the DTLS binding has already matched and the peer
+/// identity is otherwise the expected one.
+fn corrupted_peer_proof(local: &actr_protocol::ActrId, peer: &actr_protocol::ActrId) -> Vec<u8> {
+    let super::authentication::ActrChannelCredentials::Fixture(identity) =
+        super::authentication::ActrChannelCredentials::fixture(peer)
+    else {
+        unreachable!("fixture credentials");
+    };
+    let mut session = actr_relay_security::ActrChannelSession::new_rtc(
+        &identity,
+        &local.to_string_repr(),
+        "peer-fingerprint",
+        "local-fingerprint",
+        crate::wire::relay::now_secs(),
+    )
+    .expect("peer RTC session");
+    let mut record = session
+        .start()
+        .expect("peer proof")
+        .expect("the peer initiates this RTC exchange");
+    let last = record.len() - 1;
+    record[last] ^= 0xff;
+    record
+}
+
+/// A replacement whose proof is rejected must not become ready, and must not
+/// disturb the generation currently carrying traffic. The DTLS lookup succeeds
+/// here so the exchange genuinely starts. The previous version of this test
+/// failed at that lookup instead, closing the lane before any proof was
+/// exchanged, so it also passed against the pre-fix code that emitted `Opened`
+/// as soon as the DataChannel opened.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lane_pump_withholds_opened_when_actr_authentication_fails() {
     use super::effects::test_support::{NoopSessionOps, scripted_data_channel};
-    use webrtc::data_channel::DataChannelEvent;
+    use webrtc::data_channel::{DataChannelEvent, RTCDataChannelMessage};
 
     let peer = test_actr_id(1);
-    let gate = std::sync::Arc::new(super::session::InboundGenerationGate::new());
+    let local = test_actr_id(2);
+    // Generation 0 is the working generation; generation 1 is the replacement.
+    let gate = std::sync::Arc::new(super::session::InboundGenerationGate::with_generation(0));
     gate.register_security(1);
-    let channel = scripted_data_channel("RPC_RELIABLE", vec![DataChannelEvent::OnOpen]);
+    let record = corrupted_peer_proof(&local, &peer);
+    let mut frame = actr_relay_security::RTC_AUTH_FRAME_PREFIX.to_vec();
+    frame.extend_from_slice(&record);
+    let channel = scripted_data_channel(
+        "RPC_RELIABLE",
+        vec![
+            DataChannelEvent::OnOpen,
+            DataChannelEvent::OnMessage(RTCDataChannelMessage {
+                is_string: false,
+                data: bytes::BytesMut::from(&frame[..]),
+            }),
+        ],
+    );
     let authentication = super::authentication::RtcAuthentication::new(
-        super::authentication::ActrChannelCredentials::fixture(&test_actr_id(2)),
+        super::authentication::ActrChannelCredentials::fixture(&local),
         std::sync::Arc::new(NoopSessionOps),
         peer.clone(),
         1,
@@ -1231,13 +1277,15 @@ async fn lane_pump_withholds_opened_when_actr_authentication_fails() {
             inbound: std::sync::Arc::new(
                 crate::wire::webrtc::rtc::inbound::InboundRouter::discard(),
             ),
-            inbound_generation: gate,
+            inbound_generation: gate.clone(),
             reassembly_limits: crate::transport::ReassemblyLimits::default(),
         },
         tokio_util::sync::CancellationToken::new(),
         Some(authentication),
     ));
 
+    // The first event has to be the close. An `Opened` here is exactly the
+    // pre-fix behavior, since nothing had verified the replacement yet.
     assert!(matches!(
         timeout(WAIT, lane_rx.recv())
             .await
@@ -1252,6 +1300,14 @@ async fn lane_pump_withholds_opened_when_actr_authentication_fails() {
         .await
         .expect("pump exits after failed authentication")
         .expect("pump panicked");
+    assert!(
+        gate.security(1).verified_peer().is_none(),
+        "a rejected proof publishes no verified context"
+    );
+    assert!(
+        gate.security(0).verified_peer().is_some(),
+        "the working generation stays verified and usable"
+    );
 }
 
 /// A late message from a recovering/retired generation must not reach the
