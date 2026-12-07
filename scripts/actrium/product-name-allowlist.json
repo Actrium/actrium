@@ -94,6 +94,7 @@
       "Actro/BrowserSync/snapshots/sessions.json": 2,
       "X-Actro-Account-Id": 1,
       "X-Actro-Device-Id": 1,
+      "actro": 1,
       "actro-session-tab:": 1,
       "actro-session-tab:0:actro://home": 1,
       "actro:": 1,
@@ -563,6 +564,8 @@
       "actro.host.selectTab": 1
     },
     "windows/src/NavigationPolicy.cs": {
+      "actro": 1,
+      "actro:": 1,
       "actro://bookmarks": 1,
       "actro://history": 1,
       "actro://home": 1
@@ -588,10 +591,13 @@
       "actro://BOOKMARKS": 2,
       "actro://HISTORY": 2,
       "actro://HOME": 2,
+      "actro://about:history": 2,
       "actro://bookmarks": 1,
       "actro://history": 1,
       "actro://home": 3,
-      "configureActroBrowserSyncRoot": 2
+      "configureActroBrowserSyncRoot": 2,
+      "https://actro.example//about:history": 1,
+      "https://actro//about:history": 2
     },
     "crates/actr-protocol/src/uri.rs": {
       "actro://acme.com": 1
