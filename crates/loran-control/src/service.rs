@@ -942,6 +942,9 @@ impl AdminApiService {
                         "A Realm Profile requires template_id or application_template_id".into(),
                     );
                 }
+                if let Err(error) = profile.connection_overrides.validate() {
+                    return failed(error);
+                }
                 if profiles.signing_keys().is_none() {
                     return Err(Status::unavailable("Realm signing key is not ready"));
                 }
@@ -956,6 +959,9 @@ impl AdminApiService {
                         .map(|profiles| profiles.provider_id())
                         .unwrap_or_default()
                 ));
+            }
+            None if !profile.connection_overrides.is_empty() => {
+                return failed("connection overrides require a Loran-signed Realm Profile".into());
             }
             None if profile.selection.is_some()
                 || profile.display_name.is_some()

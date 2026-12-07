@@ -266,15 +266,29 @@ fn valid_local_front_href(href: &str) -> bool {
 // Parse the original RFC 3986 URI without repairing missing authorities (for
 // example, treating https:///path as https://path would accept an empty host).
 fn check_endpoint_url(value: &str, scheme: &str) -> Result<(), String> {
+    parse_endpoint_url(value, scheme).map(|_| ())
+}
+
+fn parse_endpoint_url<'a>(value: &'a str, scheme: &str) -> Result<Uri<&'a str>, String> {
     let uri = Uri::parse(value).map_err(|error| format!("invalid URI: {error}"))?;
     if uri.scheme().as_str() != scheme || uri.authority().is_none_or(|auth| auth.host().is_empty())
     {
         return Err(format!("must be a {scheme} URI with a nonempty host"));
     }
+    Ok(uri)
+}
+
+/// Check an Issuer or Signaling URL before publishing it in a locally signed Profile.
+pub fn check_public_endpoint_url(value: &str, scheme: &str) -> Result<(), String> {
+    let uri = parse_endpoint_url(value, scheme)?;
+    if uri.authority().is_some_and(|auth| auth.has_userinfo()) || uri.has_fragment() {
+        return Err("must not include user information or a fragment".into());
+    }
     Ok(())
 }
 
-fn check_ice_uri(value: &str) -> Result<(), String> {
+/// Check the syntax common to the STUN and TURN URIs in a Profile.
+pub fn check_ice_uri(value: &str) -> Result<(), String> {
     let invalid = || "must be a STUN/TURN URI with a nonempty host".to_string();
     let (scheme, address) = value.split_once(':').ok_or_else(invalid)?;
     if !matches!(scheme, "stun" | "stuns" | "turn" | "turns") {

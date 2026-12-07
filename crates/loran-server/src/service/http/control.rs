@@ -124,6 +124,7 @@ async fn build_admin_ui_router(
         .as_ref()
         .map(|profiles| super::realm_management::router(profiles.clone(), config.realm.clone()));
     let provider = realm_profiles.as_ref().map(|p| p.provider_id().to_owned());
+    let connection_defaults = realm_profiles.as_ref().map(|p| p.connection_defaults());
     let app_domain = provider.clone().unwrap_or_else(|| {
         config
             .bind
@@ -195,6 +196,7 @@ async fn build_admin_ui_router(
         app_management,
         domain_management,
         provider,
+        connection_defaults,
         app_domain,
         package_verifier: Default::default(),
         package_uploads: super::admin_api::package_upload::PackageUploads::configured(config)?,

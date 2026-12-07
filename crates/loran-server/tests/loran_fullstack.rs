@@ -2425,6 +2425,32 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
         .await
         .expect("parse admin login response");
     let token = login["token"].as_str().expect("admin login token");
+    let capabilities = || async {
+        client
+            .get(format!("{base}/admin/api/capabilities"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .expect("capabilities")
+            .error_for_status()
+            .expect("capabilities status")
+            .json::<Value>()
+            .await
+            .expect("capabilities json")
+    };
+    let defaults = capabilities().await["connection_defaults"].clone();
+    assert!(
+        defaults["issuer_url"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://")
+    );
+    assert!(
+        defaults["signaling_urls"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("wss://")
+    );
     let create = |body: Value| {
         client
             .post(format!("{base}/admin/api/realms"))
@@ -2449,10 +2475,34 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     let foreign = create(create_body(SECOND_REALM)).await.expect("create");
     assert_eq!(foreign.status(), reqwest::StatusCode::BAD_REQUEST);
 
+    let mut invalid = create_body(name);
+    invalid["connection_overrides"] = json!({"stun_urls": ["turn:turn.example.com:3478"]});
+    let rejected = create(invalid)
+        .await
+        .expect("create with an invalid STUN address");
+    assert_eq!(rejected.status(), reqwest::StatusCode::BAD_REQUEST);
+    let rejected: Value = rejected.json().await.expect("rejection json");
+    assert!(
+        rejected["error_message"]
+            .as_str()
+            .unwrap()
+            .contains("STUN URL")
+    );
+
+    let issuer_url = "https://identity.example.com/issuer";
+    let signaling_urls = ["wss://signal.example.com/ws", "wss://backup.example.com/ws"];
+    let stun_url = "stun:stun.example.com:3478";
+    let turn_url = "turns:turn.example.com:5349";
     let created = create({
         let mut body = create_body(name);
         body["display_name"] = json!("Notes");
         body["application_template_id"] = json!("console-notes");
+        body["connection_overrides"] = json!({
+            "issuer_url": issuer_url,
+            "signaling_urls": signaling_urls,
+            "stun_urls": [stun_url],
+            "turn": [{"urls": [turn_url], "credential_audience": "notes.turn"}],
+        });
         body
     })
     .await
@@ -2471,14 +2521,22 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     assert_eq!(first.realm.display_name, "Notes");
     assert_eq!(first.realm.application_template_id, "console-notes");
     assert_eq!(first.provider.id, "localhost");
-    assert!(first.issuer.url.starts_with("https://"));
-    assert!(
-        first
-            .provider
-            .signaling
-            .iter()
-            .all(|endpoint| endpoint.url.starts_with("wss://"))
+    assert_eq!(first.issuer.url, issuer_url);
+    assert_eq!(first.provider.signaling.len(), 2);
+    for (index, endpoint) in first.provider.signaling.iter().enumerate() {
+        assert_eq!(endpoint.url, signaling_urls[index]);
+        assert_eq!(endpoint.priority, index as u32);
+        assert_eq!(endpoint.control_plane_id, "localhost/v1");
+        assert_eq!(endpoint.ticket_audience, "actr.signaling");
+    }
+    assert_eq!(first.provider.ice.len(), 2);
+    assert_eq!(first.provider.ice[0].urls, [stun_url]);
+    assert_eq!(first.provider.ice[1].urls, [turn_url]);
+    assert_eq!(
+        first.provider.ice[1].credential_audience.as_deref(),
+        Some("notes.turn")
     );
+    assert_eq!(capabilities().await["connection_defaults"], defaults);
     assert_eq!(
         first
             .selection
@@ -2541,6 +2599,8 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     let last = RealmProfile::verify(&body, name, &keys).expect("verifies");
     first.check_successor(&last).expect("successor");
     assert_eq!(last.realm.status, RealmStatus::Retired);
+    assert_eq!(last.issuer.url, first.issuer.url);
+    assert_eq!(last.provider, first.provider);
     assert_eq!(
         last.realm.application_template_id,
         first.realm.application_template_id

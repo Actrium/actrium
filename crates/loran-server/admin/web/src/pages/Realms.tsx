@@ -53,6 +53,8 @@ export function Realms() {
       {showForm && caps?.realm_writes_enabled && (
         <RealmForm
           provider={caps.provider_id}
+          connectionDefaults={caps.connection_defaults}
+          relayUrl={caps.wss_relay_url}
           limit={caps.max_members_per_realm}
           packageVerifierAvailable={caps.package_verifier_available}
           onSubmit={async (data) => {

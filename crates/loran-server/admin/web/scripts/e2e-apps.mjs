@@ -223,6 +223,16 @@ try {
   });
   await step("Create suspended App with a signed three-package profile, then resume", async () => {
     await button("Create app").click();
+    const capabilities = await http("/admin/api/capabilities", null, true);
+    const advanced = page.locator("details").filter({ hasText: "高级配置" });
+    const issuer = advanced.getByRole("textbox", { name: "Issuer URL", exact: true });
+    assert.equal(await issuer.isVisible(), false);
+    await advanced.locator("summary").click();
+    assert.equal(await issuer.inputValue(), capabilities.connection_defaults.issuer_url);
+    assert.equal(await advanced.getByRole("spinbutton").count(), 0);
+    assert.equal(await advanced.getByLabel("Control plane ID").count(), 0);
+    assert.equal(await advanced.getByLabel("Ticket audience").count(), 0);
+    await advanced.locator("summary").click();
     await page.getByLabel("Display name", { exact: true }).fill(appName);
     await page.getByLabel("Template name", { exact: true }).fill(appName);
     await page.getByLabel("Edit complete package selection").check();
@@ -232,6 +242,7 @@ try {
     );
     await button("Next").click();
     const creationResponse = await creation;
+    assert.equal(creationResponse.request().postDataJSON().connection_overrides, undefined);
     if (!creationResponse.ok()) {
       const body = await creationResponse.json();
       throw Error(

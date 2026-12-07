@@ -1,16 +1,19 @@
 import { useState, type FormEvent, useEffect } from "react";
-import { api, type ApplicationTemplate, type PackageSelection, type RealmMutationResponse, type RealmPolicy } from "../../lib/api";
+import { api, type AppConnectionSettings, type ApplicationTemplate, type PackageSelection, type RealmMutationResponse, type RealmPolicy } from "../../lib/api";
 import { X, Copy, Download, CheckCircle, AlertTriangle } from "lucide-react";
 
 import { copyText } from "../../lib/utils";
 import { PackageCheck } from "./PackageCheck";
 import { emptyPackageSelection, PackageSelectionFields, parseSelection, validLocalFrontPath } from "./PackageSelectionFields";
 import { RealmAdmissionFields } from "./RealmAdmission";
+import { AppConnectionFields, connectionDraft, connectionOverrides } from "./AppConnectionFields";
 
 interface RealmFormProps {
   onSubmit: (data: Parameters<typeof api.createRealm>[0]) => Promise<RealmMutationResponse>;
   onClose: () => void;
   provider?: string | null;
+  connectionDefaults?: AppConnectionSettings | null;
+  relayUrl?: string | null;
   limit: number;
   packageVerifierAvailable: boolean;
   onRefresh?: () => void;
@@ -21,7 +24,7 @@ interface RealmFormProps {
  * Realm under the Provider domain gets a Loran-signed Realm Profile, which
  * names its Service and Front packages.
  */
-export function RealmForm({ onSubmit, onClose, onRefresh, provider, limit, packageVerifierAvailable }: RealmFormProps) {
+export function RealmForm({ onSubmit, onClose, onRefresh, provider, connectionDefaults, relayUrl, limit, packageVerifierAvailable }: RealmFormProps) {
   const [policy, setPolicy] = useState<RealmPolicy>({ membership: "invite-only" });
   const [displayName, setDisplayName] = useState("");
   const [selection, setSelection] = useState<PackageSelection>(emptyPackageSelection);
@@ -38,6 +41,8 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, limit, packa
     Object.values(selection.packages).some((pkg) => Object.values(pkg).some(Boolean));
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [connections, setConnections] = useState(() => connectionDefaults ? connectionDraft(connectionDefaults) : null);
+  const overrides = connections && connectionDefaults ? connectionOverrides(connections, connectionDefaults) : undefined;
 
   // Wizard state
   const [step, setStep] = useState<"input" | "success">("input");
@@ -109,6 +114,7 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, limit, packa
         enabled: false,
         ...(displayName ? { display_name: displayName } : {}),
         ...(selectedTemplateId ? { template_id: selectedTemplateId } : {}),
+        ...(overrides ? { connection_overrides: overrides } : {}),
         ...((advanced || selectingPackages) ? activeSelection : {}),
       });
       if (!resp.success || !resp.realm?.realm) throw Error(resp.error_message || "App creation failed");
@@ -354,6 +360,15 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, limit, packa
             <PackageCheck
               available={packageVerifierAvailable}
               selection={activeSelection ? JSON.stringify(activeSelection) : ""}
+              disabled={loading}
+            />
+          )}
+          {connections && (
+            <AppConnectionFields
+              value={connections}
+              onChange={setConnections}
+              relayUrl={relayUrl}
+              customized={Boolean(overrides)}
               disabled={loading}
             />
           )}

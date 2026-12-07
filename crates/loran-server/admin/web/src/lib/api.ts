@@ -44,12 +44,23 @@ export interface PublicNodeNameResponse {
   name: string;
 }
 
+export interface AppConnectionSettings {
+  issuer_url: string;
+  signaling_urls: string[];
+  stun_urls: string[];
+  turn: { urls: string[]; credential_audience?: string }[];
+}
+
+export type AppConnectionOverrides = Partial<AppConnectionSettings>;
+
 export interface AdminCapabilities {
   max_members_per_realm: number;
   realm_writes_enabled: boolean;
   package_verifier_available: boolean;
   superv_managed: boolean;
   provider_id: string | null;
+  connection_defaults?: AppConnectionSettings | null;
+  wss_relay_url?: string | null;
 }
 
 export interface MetricDetail {
@@ -363,6 +374,7 @@ export const api = {
     enabled?: boolean;
     display_name?: string;
     template_id?: string;
+    connection_overrides?: AppConnectionOverrides;
     primary_package?: string;
     front_package?: string;
     packages?: Record<string, AppPackage>;

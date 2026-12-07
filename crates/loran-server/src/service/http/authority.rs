@@ -1,7 +1,7 @@
 //! Public Actr authority bootstrap for the Loran service composition.
 
 use actr_protocol::realm_management::REALM_MANAGEMENT_PROTOCOL;
-use actr_protocol::realm_profile::{IceEndpoint, REALM_PROFILE_PROTOCOL, SignalingEndpoint};
+use actr_protocol::realm_profile::{IceEndpoint, REALM_PROFILE_PROTOCOL};
 use actr_protocol::{
     AUTHORITY_DESCRIPTOR_VERSION, AuthorityDescriptor, ICE_CONFIG_PROTOCOL, IceConfiguration,
     IceServer, ServiceLink, parse_authority_member,
@@ -13,7 +13,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use issuer::realm_profile::{ProviderEndpoints, RealmProfiles};
+use issuer::realm_profile::{ProviderEndpoints, RealmProfiles, provider_signaling_endpoint};
 use issuer::signer_client_wrapper::create_signer_client;
 use loran_packages::PackageDistributor;
 use platform::config::LoranConfig;
@@ -99,12 +99,7 @@ pub async fn build_realm_profiles(
 
     let mut signaling = Vec::new();
     if config.is_signaling_enabled() {
-        signaling.push(SignalingEndpoint {
-            url: signaling_href,
-            priority: 0,
-            control_plane_id: format!("{provider_id}/v1"),
-            ticket_audience: "actr.signaling".to_string(),
-        });
+        signaling.push(provider_signaling_endpoint(&provider_id, signaling_href, 0));
     }
     let ice = ice_servers(config)
         .into_iter()

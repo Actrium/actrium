@@ -7,7 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
-use issuer::realm_profile::ProfileChange;
+use issuer::realm_profile::{ConnectionDefaults, ConnectionOverrides, ProfileChange};
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use loran_sdk::control::{
     AdminApiService, ConfigType, CreateRealmRequest, NonceCredential, RealmInfo, UpdateRealmRequest,
@@ -46,6 +46,7 @@ pub struct AdminApiState {
     pub(super) relay: Value,
     pub(super) access: Value,
     pub(super) provider: Option<String>,
+    pub(super) connection_defaults: Option<ConnectionDefaults>,
     pub(super) app_domain: String,
     pub(super) package_verifier: tokio::sync::OnceCell<Option<std::ffi::OsString>>,
     pub(super) package_uploads: Option<Arc<package_upload::PackageUploads>>,
@@ -251,6 +252,8 @@ async fn get_admin_capabilities(State(state): State<Arc<AdminApiState>>) -> impl
             "max_members_per_realm": state.service.platform_member_limit(),
             "superv_managed": !state.realm_writes_enabled,
             "provider_id":state.provider,
+            "connection_defaults":state.connection_defaults,
+            "wss_relay_url":state.relay["config"]["public_url"],
             "owner_device_registration":state.app_management.is_some(),
             "package_verifier_available":package_verifier_available,
         })),
@@ -318,6 +321,8 @@ struct CreateRealmBody {
     application_template_id: Option<String>,
     #[serde(default)]
     display_name: Option<String>,
+    #[serde(default)]
+    connection_overrides: ConnectionOverrides,
 }
 
 fn default_true() -> bool {
@@ -365,6 +370,7 @@ async fn create_realm(
         selection,
         display_name: body.display_name,
         application_template_id,
+        connection_overrides: body.connection_overrides,
         ..Default::default()
     };
     match state
