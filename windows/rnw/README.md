@@ -50,16 +50,18 @@ credentials. For manual acceptance, add a trusted public key and open a
 signed Guest package. Use its input field to test Chinese IME. Verify
 history and bookmarks from the WinForms menu.
 
-## Launch from Git Bash
+## Launch from PowerShell or Git Bash
 
-Launch the local portable build with the normal Windows profile. Actrium
-restores the previous session when available and otherwise opens the Start Page.
+Use the launch script from the repository root. By default, it builds and
+starts the WinForms client from source. Pass `-PortableDirectory` to launch
+`Actrium.exe` from an existing portable build with the normal Windows profile.
 
-```sh
-sh scripts/actrium/run-windows.sh
+```powershell
+pwsh -File scripts/actrium/run-windows.ps1
+pwsh -File scripts/actrium/run-windows.ps1 -PortableDirectory target/actrium-portable
 ```
 
-Pass the output directory as the first argument to launch another portable build.
+Both modes forward Actrium arguments such as `--url` and `--user-data-root`.
 
 ## Signed Guest acceptance
 

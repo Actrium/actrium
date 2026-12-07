@@ -1,19 +1,44 @@
 <#
 .SYNOPSIS
-  Builds and launches the Actrium Windows client.
+  Launches the Actrium Windows client from source or a portable build.
 
 .DESCRIPTION
   Builds the native Rust library and starts the Windows desktop project in
-  Release mode. Arguments are forwarded to Actrium.
+  Release mode when no portable directory is supplied.
   ACTRIUM_WINDOWS_CORE_BINDGEN can point to the patched Core C# generator
   described in windows/tests/ffi/README.md to include ACTR package loading.
   ACTRIUM_WINDOWS_RUNTIME_BINDGEN includes Realm admission using libactr.
 
+.PARAMETER PortableDirectory
+  Directory containing an already built Actrium.exe. Starts it directly.
+
+.PARAMETER AppArguments
+  Remaining arguments forwarded to Actrium in either mode.
+
 .EXAMPLE
   .\scripts\actrium\run-windows.ps1 --url https://example.com
+
+.EXAMPLE
+  pwsh -File scripts/actrium/run-windows.ps1 -PortableDirectory target/actrium-portable
 #>
 
+[CmdletBinding(PositionalBinding = $false)]
+param(
+    [ValidateNotNullOrEmpty()] [string] $PortableDirectory,
+    [Parameter(ValueFromRemainingArguments = $true)] [string[]] $AppArguments
+)
+
 $ErrorActionPreference = 'Stop'
+
+if ($PSBoundParameters.ContainsKey('PortableDirectory')) {
+    $executable = Join-Path $PortableDirectory 'Actrium.exe'
+    if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
+        throw "Actrium.exe is missing from '$PortableDirectory'."
+    }
+
+    & $executable @AppArguments
+    exit $LASTEXITCODE
+}
 
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $targetDirectory = Join-Path $repoRoot 'target'
@@ -66,7 +91,7 @@ try {
         $dotnetArgs += "-p:RuntimeBindingsFile=$bindings/actr.cs"
     }
 
-    & $dotnet @dotnetArgs -- @args
+    & $dotnet @dotnetArgs -- @AppArguments
     if ($LASTEXITCODE -ne 0) {
         throw "Actrium Windows exited with code $LASTEXITCODE."
     }
