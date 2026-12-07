@@ -152,18 +152,25 @@ impl StreamPermissions {
     }
 
     fn receiver(&self, context: &RuntimeContext) -> ActrResult<ActrId> {
+        self.resolve_receiver(context.self_id(), context.caller_id())
+    }
+
+    fn resolve_receiver(&self, self_id: &ActrId, caller_id: Option<&ActrId>) -> ActrResult<ActrId> {
         let candidates = || {
             self.peers
                 .iter()
                 .filter(|(peer, (receive, _))| {
-                    *receive && *peer != context.self_id() && peer.realm == context.self_id().realm
+                    *receive && *peer != self_id && peer.realm == self_id.realm
                 })
                 .map(|(peer, _)| peer)
         };
-        if let Some(caller) = context.caller_id()
-            && candidates().any(|peer| peer == caller)
-        {
-            return Ok(caller.clone());
+        if let Some(caller) = caller_id {
+            if candidates().any(|peer| peer == caller) {
+                return Ok(caller.clone());
+            }
+            return Err(denied(
+                "OCI stream caller is not an authorized receive peer",
+            ));
         }
         let mut peers = candidates();
         match (peers.next(), peers.next()) {
@@ -557,5 +564,37 @@ mod tests {
 
         assert!(matches!(result, Err(ActrError::TimedOut)));
         assert!(disconnect.is_cancelled());
+    }
+
+    #[test]
+    fn receiver_rejects_unauthorized_caller_even_with_single_receive_peer() {
+        let mut self_id = ActrId::default();
+        self_id.serial_number = 1;
+        let mut allowed_peer = ActrId::default();
+        allowed_peer.serial_number = 2;
+        let mut unauthorized_caller = ActrId::default();
+        unauthorized_caller.serial_number = 3;
+
+        let mut peers = HashMap::new();
+        peers.insert(allowed_peer.clone(), (true, false));
+        let perms = StreamPermissions { peers };
+
+        assert_eq!(
+            perms
+                .resolve_receiver(&self_id, Some(&allowed_peer))
+                .unwrap(),
+            allowed_peer
+        );
+        assert!(
+            matches!(
+                perms.resolve_receiver(&self_id, Some(&unauthorized_caller)),
+                Err(ActrError::PermissionDenied(_))
+            ),
+            "unauthorized caller must not fall back to the sole receive peer"
+        );
+        assert_eq!(
+            perms.resolve_receiver(&self_id, None).unwrap(),
+            allowed_peer
+        );
     }
 }

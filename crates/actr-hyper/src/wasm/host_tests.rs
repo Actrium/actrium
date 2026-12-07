@@ -540,3 +540,197 @@ fn reply_import_completion_retires_token_when_dispatch_finishes() {
     assert_eq!(state.invocation_count(), 0);
     assert_eq!(captured.lock().expect("capture mutex poisoned").len(), 1);
 }
+
+#[tokio::test]
+async fn scoped_host_abi_blocks_raw_data_stream_operations() {
+    use crate::egress::{EgressBroker, EgressPermit, EgressPolicy, EgressRequest};
+    use crate::workload::{HostOperation, HostOperationResult};
+    use actr_framework::guest::dynclib_abi::{HostRegisterStreamV1, HostSendDataChunkV1};
+    use actr_pack::egress::{EgressPermissions, PackagePrivacyContract};
+
+    struct DenyPolicy;
+    impl EgressPolicy for DenyPolicy {
+        fn authorize(&self, _: EgressRequest<'_>) -> actr_protocol::ActrResult<EgressPermit> {
+            Err(actr_protocol::ActrError::PermissionDenied("denied".into()))
+        }
+
+        fn authorize_inbound(
+            &self,
+            _: &InvocationContext,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> actr_protocol::ActrResult<()> {
+            Ok(())
+        }
+    }
+
+    let mut state = HostState::new(&WasmRuntimeLimits::default());
+    state.install_egress(Some(Arc::new(EgressBroker::new(
+        Arc::new(DenyPolicy),
+        "pkg".into(),
+        PackagePrivacyContract {
+            sha256: "ab".repeat(32),
+            egress: EgressPermissions::default(),
+            dependency_digests: Default::default(),
+        },
+        None,
+    ))));
+    let token = state.alloc_invocation(invocation_context("req"), noop_host_abi());
+    let abi = state.invocation_host_abi(token).unwrap();
+
+    let reg = abi(HostOperation::RegisterStream(HostRegisterStreamV1 {
+        stream_id: "s1".into(),
+    }))
+    .await;
+    assert!(matches!(
+        reg,
+        HostOperationResult::Error(actr_protocol::ActrError::PermissionDenied(_))
+    ));
+
+    let send = abi(HostOperation::SendDataChunk(HostSendDataChunkV1 {
+        dest: Default::default(),
+        chunk: Default::default(),
+        payload_type: 0,
+    }))
+    .await;
+    assert!(matches!(
+        send,
+        HostOperationResult::Error(actr_protocol::ActrError::PermissionDenied(_))
+    ));
+}
+
+#[tokio::test]
+async fn scoped_stream_grants_enforce_peer_realm_and_revocation() {
+    use crate::egress::{
+        DataStreamDirection, EgressBroker, EgressOperation, EgressPermit, EgressPolicy,
+        EgressRequest,
+    };
+    use actr_pack::egress::{EgressPermissions, PackagePrivacyContract};
+
+    let mut self_id = actr_protocol::ActrId::default();
+    self_id.serial_number = 1;
+    let mut allowed_peer = actr_protocol::ActrId::default();
+    allowed_peer.serial_number = 2;
+    let mut other_peer = actr_protocol::ActrId::default();
+    other_peer.serial_number = 3;
+    let mut foreign_peer = actr_protocol::ActrId::default();
+    foreign_peer.serial_number = 4;
+    foreign_peer.realm = "other@realm.test".into();
+
+    let revocation = tokio_util::sync::CancellationToken::new();
+
+    struct PeerPolicy {
+        peer: actr_protocol::ActrId,
+        revocation: tokio_util::sync::CancellationToken,
+    }
+    impl EgressPolicy for PeerPolicy {
+        fn authorize(&self, req: EgressRequest<'_>) -> actr_protocol::ActrResult<EgressPermit> {
+            match req.operation {
+                EgressOperation::DataStream { target, .. }
+                    if target.is_none_or(|peer| peer == &self.peer) =>
+                {
+                    Ok(EgressPermit {
+                        expires_at: tokio::time::Instant::now()
+                            + std::time::Duration::from_secs(60),
+                        revocation: self.revocation.clone(),
+                        target: Some(self.peer.clone()),
+                    })
+                }
+                _ => Err(actr_protocol::ActrError::PermissionDenied("denied".into())),
+            }
+        }
+
+        fn authorize_inbound(
+            &self,
+            _: &InvocationContext,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> actr_protocol::ActrResult<()> {
+            Ok(())
+        }
+    }
+
+    let broker = Arc::new(EgressBroker::new(
+        Arc::new(PeerPolicy {
+            peer: allowed_peer.clone(),
+            revocation: revocation.clone(),
+        }),
+        "pkg".into(),
+        PackagePrivacyContract {
+            sha256: "ab".repeat(32),
+            egress: EgressPermissions::default(),
+            dependency_digests: Default::default(),
+        },
+        None,
+    ));
+
+    let ctx = InvocationContext {
+        self_id: self_id.clone(),
+        caller_id: Some(allowed_peer.clone()),
+        request_id: "req-1".into(),
+    };
+
+    // Cross-realm target is rejected before policy invocation.
+    assert!(
+        broker
+            .authorize_data_stream(&ctx, "s1", DataStreamDirection::Send, Some(&foreign_peer),)
+            .is_err()
+    );
+    // Unauthorized peer is rejected.
+    assert!(
+        broker
+            .authorize_data_stream(&ctx, "s1", DataStreamDirection::Send, Some(&other_peer))
+            .is_err()
+    );
+
+    // Authorized registration succeeds and binds the grant in HostState.
+    let permit = broker
+        .authorize_data_stream(
+            &ctx,
+            "s1",
+            DataStreamDirection::Register,
+            Some(&allowed_peer),
+        )
+        .unwrap();
+    let mut state = HostState::new(&WasmRuntimeLimits::default());
+    state.install_egress(Some(broker.clone()));
+    state
+        .record_scoped_stream_grant("s1".into(), Some(allowed_peer.clone()), permit)
+        .unwrap();
+
+    assert!(
+        state
+            .authorize_scoped_stream_receive("s1", &allowed_peer)
+            .is_ok()
+    );
+    assert!(
+        state
+            .authorize_scoped_stream_receive("s1", &other_peer)
+            .is_err()
+    );
+    assert!(
+        state
+            .validate_scoped_stream_send("s1", &allowed_peer)
+            .is_ok()
+    );
+    assert!(
+        state
+            .validate_scoped_stream_send("s1", &other_peer)
+            .is_err()
+    );
+
+    // Revocation immediately blocks both receive and send.
+    revocation.cancel();
+    assert!(
+        state
+            .authorize_scoped_stream_receive("s1", &allowed_peer)
+            .is_err()
+    );
+    assert!(
+        broker
+            .authorize_data_stream(&ctx, "s1", DataStreamDirection::Send, Some(&allowed_peer),)
+            .is_err()
+    );
+}
