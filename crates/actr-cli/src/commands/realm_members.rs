@@ -884,7 +884,7 @@ mod tests {
         };
         let first = join(&args).await.unwrap();
         assert!(first.get("invite").is_none());
-        assert_eq!(first["realm"], "open@acme.com");
+        assert_eq!(first["app"], "open@acme.com");
         let retry = join(&args).await.unwrap();
         assert_eq!(first["public_key"], retry["public_key"]);
         assert_ne!(first["nonce"], retry["nonce"]);
