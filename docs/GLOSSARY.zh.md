@@ -83,10 +83,10 @@ credential、Workspace Provider credential）。Actrium 运行的实例称作 Ac
 
 | 术语 | 定义 |
 | --- | --- |
-| authority descriptor | 每个域名在 `https://<domain>/.well-known/actr` 发布的一份公开 JSON：列出该域名的 Actr 服务，并可携带 `realm_signing_keys`、`publisher`、`links`。整体由 HTTPS 保护、未签名，其中 `realm_signing_keys` 与 `publisher` 各自签名。 |
+| authority descriptor | 每个域名在 `https://<domain>/.well-known/actr` 发布的一份公开 JSON：列出该域名的 Actr 服务，并可携带 `app_signing_keys`、`publisher`、`links`。整体由 HTTPS 保护、未签名，其中 `app_signing_keys` 与 `publisher` 各自签名。 |
 | `links` | authority descriptor 中的路径前缀数组（如 `["/i/"]`），声明本域名下哪些 https 路径是 Realm 链接；前缀由域名自选，没有默认值，Actr Host 只按声明转换。 |
-| `realm_signing_keys` | authority descriptor 中的签名成员（Actr Authority Discovery §4.4）：公布 Realm 签名 key、Realm 签名 key 轮换链与 sequence。一个 Realm 域名只需发布一次。 |
-| Realm 签名 key | Realm 域名所有者在 `realm_signing_keys` 中公布的 Ed25519 key，是该域名下所有 Realm 的长期信任根，签署 App Profile 与 Actr 管理信封；可有多把，只有 active key 签名，至少一把为 active。从 `keys` 中移除某 key 即吊销它签过的一切。 |
+| `app_signing_keys` | authority descriptor 中的签名成员（Actr Authority Discovery §4.4）：公布 Realm 签名 key、Realm 签名 key 轮换链与 sequence。一个 Realm 域名只需发布一次。 |
+| Realm 签名 key | Realm 域名所有者在 `app_signing_keys` 中公布的 Ed25519 key，是该域名下所有 Realm 的长期信任根，签署 App Profile 与 Actr 管理信封；可有多把，只有 active key 签名，至少一把为 active。从 `keys` 中移除某 key 即吊销它签过的一切。 |
 | Realm 签名 key 持有方 | 持有某 Realm 域名 Realm 签名 key 的一方，即域名所有者；可委托某个 Actr Facility Provider 代持（受托代持对客户端不可见，属已接受的限制）。没有自己域名的个人由 Actr Facility Provider 在其域名下分配 Realm，此时该 Actr Facility Provider 即持有方与信任根。Loran 默认不持有第三方域名的 Realm 签名 key。信任根显示与授权路径见「Actr Facility Provider 域名下的 Realm」。 |
 | Realm 签名 key 轮换链（`rotations`） | 旧 key 签名 `{from, to, public_key, sequence}` 认可新 key 的记录；没有轮换链的 key 变化视为身份变化，需重新确认信任。 |
 | `apps` relation | authority descriptor 中指向 App Profile 存放位置的链接：`GET <href>/<realm_id>`。 |
@@ -205,7 +205,7 @@ credential、Workspace Provider credential）。Actrium 运行的实例称作 Ac
 | Actr Facility Provider ID（Actr Facility Provider 的 DNS authority） | 固定 Provider ID 常量 | 2026-09 C2.1 前的实现；现取 Loran `[authority] uri` 的域名 |
 | App Profile | Realm descriptor（`/.well-known/actr/realm.json`） | 2026-09 C2.2 前 Loran 在该路径发布的单 Realm 非秘密元数据；与 authority discovery「`/.well-known/actr` 下不定义子路径」冲突，已移除，改由 Realm 签名 key 签名的 App Profile（`GET /actr/apps/{domain}/{app_id}`）取代 |
 | Realm 名 | 数值 `realm_id`、`actr:realm:<realm_id>:authority` | 2026-09 C3 前的 Realm 标识与 credential issuer；与 RealmId（`@` 左边那段）无关 |
-| Realm 签名 key、`realm_signing_keys` | 命名空间 key、`realm_namespace` | 本契约早期草稿用语 |
+| Realm 签名 key、`app_signing_keys` | 命名空间 key、`realm_namespace` | 本契约早期草稿用语 |
 | RealmId（`realm_id`） | Realm label（`label`） | 改名以与 ActrId 等 *Id 风格统一 |
 | RealmId、Realm 名 | `local_name`、Realm 引用、`dns:`/`local:` 前缀 | 本契约早期草稿用语 |
 | Realm 签名 key 持有方 | 组织域名、托管域名、provider 自有命名空间、组织签名服务 | 本契约早期草稿用语（域名不再分类）；「组织签名服务」仅作为域名分类的说法退役，持有方运行签名服务签发 Actr 管理信封的机制仍在 |

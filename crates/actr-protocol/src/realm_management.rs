@@ -150,7 +150,7 @@ impl ManagementRequest {
     }
 
     /// Verify the signature of a request from [`Self::parse`] with an
-    /// `active` key of `keys`: the keys of the accepted `realm_signing_keys`
+    /// `active` key of `keys`: the keys of the accepted `app_signing_keys`
     /// member of the Realm's domain, or for `register_publisher` the
     /// `profile_signing_keys` of the Publisher Profile.
     pub fn verify(&self, keys: &[RealmSigningKey]) -> Result<(), ManagementRequestError> {

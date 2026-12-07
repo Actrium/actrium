@@ -31,7 +31,7 @@
 
 Loran 不再提供 `/.well-known/actr/realm.json`：它与 `actr/protocols/authority-discovery`
 「`/.well-known/actr` 下不定义子路径」冲突，也无法表达多个 Realm。Realm 的发现走该域名的
-authority descriptor（`https://<domain>/.well-known/actr` 中的 `realm_signing_keys` 成员与
+authority descriptor（`https://<domain>/.well-known/actr` 中的 `app_signing_keys` 成员与
 `apps` relation，Actr Authority Discovery §4.3–4.4），App Profile 位于
 `<realms href>/<realm_id>`，由 Realm 签名 key 签名。Loran 仅在 `apps` relation 指向本 Actr Facility
 Provider 时提供 App Profile。
@@ -43,7 +43,7 @@ Provider 时提供 App Profile。
 - `apps` relation：`https://<provider>/actr/apps/<provider>`（protocol `actr-app-profile/1`）；
 - `realm-management` relation：`https://<provider>/actr/realm-management`（protocol
   `actr-realm-management/1`）；
-- `realm_signing_keys`：Signer 中名为 `realm-signing:<provider>` 的 Ed25519 key（启动时缺失即
+- `app_signing_keys`：Signer 中名为 `realm-signing:<provider>` 的 Ed25519 key（启动时缺失即
   生成、不过期），`sequence = 1`，由该 key 对去掉 `signature` 的成员按 JCS 自签名；descriptor 的
   key id 与之相同。
 
@@ -63,7 +63,7 @@ App Profile（`application/json`，带 `Access-Control-Allow-Origin: *` 与
 其他域名的 Realm 若有已接受的 App Profile，Loran 每 `[realm] profile_refresh_secs`（默认
 3600，取值限定在 60–86400）刷新一次：经逐跳 SSRF 检查的抓取器（仅 HTTPS、最多 5 次重定向、
 拒绝非公网地址并钉住解析结果、64 KiB、结果缓存 5 分钟、含失败）取该域名的 authority
-descriptor，按 key pin 接受 `realm_signing_keys`（Actr Authority Discovery §4.4：成员自签名，
+descriptor，按 key pin 接受 `app_signing_keys`（Actr Authority Discovery §4.4：成员自签名，
 首次接受即 pin；此后同 id 不换公钥、`retired` 不复活、已移除不复现、`sequence` 不回退，新 key
 只经 `sequence` 更高的有效轮换项引入；签名 key 链接不到已 pin 的 key 即身份变化，拒绝，直到运营者重新确认，
 见下文「身份变化的重新确认」），再从其 `apps`
@@ -87,7 +87,7 @@ descriptor，按 key pin 接受 `realm_signing_keys`（Actr Authority Discovery 
   `profile`，对 `active` Realm 只返回 `{"realm", "status": "active"}`；其他请求方或已退役 Realm
   返回 `409`。
 - `publish_profile`：`profile` 为持有方签名的 App Profile。须能以该域名当前的
-  `realm_signing_keys` 验证、`provider.id` 为本 Actr Facility Provider；`active` App Profile 的
+  `app_signing_keys` 验证、`provider.id` 为本 Actr Facility Provider；`active` App Profile 的
   `issuer` 与 `provider` 须与 Loran 生成的完全一致。首次提交激活 `pending` Realm，响应一次性带
   `owner_invite`（`ri_…`）与 `owner_invite_expires_at`；之后只接受通过 `check_successor` 的更高
   sequence（重复提交返回 `409`），不再返回邀请；`status = retired` 的 App Profile 触发退役事务。
@@ -104,7 +104,7 @@ descriptor，按 key pin 接受 `realm_signing_keys`（Actr Authority Discovery 
 校验顺序：请求格式、`provider_id` 等于本 Actr Facility Provider ID、有效期不超过 5 分钟且包含当前时间、
 `nonce` 为 1–128 字符（`register_publisher` 之后的步骤见「Publisher Registry」）、Realm 名规范且不在 Actr Facility Provider 域名（及其子域名）下（否则 `403`，
 这些 Realm 由运营者创建）；然后经 Realm discovery 中的抓取器取
-`https://<domain>/.well-known/actr`，按 key pin 接受其 `realm_signing_keys`，要求签名 key 为其中
+`https://<domain>/.well-known/actr`，按 key pin 接受其 `app_signing_keys`，要求签名 key 为其中
 `active` key；最后才记录 `nonce`（有效期内重复即 `400`）。请求按来源地址限流，抓取按目标主机
 限流并缓存 5 分钟（含失败）。`create_realm` 受 `[realm]` 配额约束：`max_realms`、
 `max_realms_per_domain`、`max_pending_per_domain`（超出返回 `429`）；`pending` Realm 在
@@ -267,7 +267,7 @@ Loran 经同一抓取器取 `https://<publisher>/.well-known/actr`，读取其 `
 Profile，`docs/product/actrium-v1` 12 §2），要求 `domain` 等于该域名、在
 `profile_issued_at`–`profile_expires_at` 之内、由 `profile_signing_keys` 中 `active` 的 key 按 JCS
 签名；请求信封须由其中 `active` 的 key 签名；然后记录 `nonce`。首次接受的 Publisher Profile 固定
-（pin）其 `profile_signing_keys`；此后按与 `realm_signing_keys` 相同的 §4.4 规则接受（跟随
+（pin）其 `profile_signing_keys`；此后按与 `app_signing_keys` 相同的 §4.4 规则接受（跟随
 `rotations` 轮换链，身份变化拒绝，直到运营者重新确认），相同 Publisher Profile 重复登记不变。
 Publisher Profile 的 `keys` 至多 8 项，`id` 须按上文规则由公钥算出；须有 1 至 2 把 `active` 包签名
 key（`not_after` 为其发布期限，缺省一年；登记时须已过 `not_before`、未到 `not_after`）。两把
@@ -378,7 +378,7 @@ Actr Facility Provider 域名下的 Realm 在 v1 只由运营者创建；由用�
 
 ### 身份变化的重新确认
 
-某 Realm 域名的 `realm_signing_keys`、或已登记 publisher 的 Publisher Profile 签名 key 链接不到
+某 Realm 域名的 `app_signing_keys`、或已登记 publisher 的 Publisher Profile 签名 key 链接不到
 已 pin 的 key（或同 id 换了公钥等被 pin 拒绝）时，Loran 一律拒绝，不自动接受。运营者经以下
 admin 接口核对后手动接受（Actr Authority Discovery §4.4 第 6 步）：
 

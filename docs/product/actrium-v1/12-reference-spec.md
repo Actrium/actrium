@@ -99,7 +99,7 @@ member's JSON is normalized per RFC 8785 JCS and verified as a detached Ed25519 
 `sequence` must increase monotonically. The parts of the descriptor outside `publisher` are
 unsigned and play no part in Publisher trust decisions. `profile_signing_keys` and the
 optional `rotations` follow the format, acceptance, and rotation rules of
-`realm_signing_keys` (Actr Authority Discovery §4.4). A package signing key's `id` is computed
+`app_signing_keys` (Actr Authority Discovery §4.4). A package signing key's `id` is computed
 from its public key and equals the manifest `signature.key-id`; `keys` has at most 8 entries, at
 most 2 of them `active`, and a rotation publishes the new key first and signs packages with it
 only 24 hours or more later ([Actr Package](../../../actr/protocols/actr-package.zh.md) §6.8,
@@ -299,7 +299,7 @@ A domain's Realm signing key is published in that domain's descriptor:
 https://acme.com/.well-known/actr
 ```
 
-Sample (the `realm_signing_keys` member and the `apps` relation are already defined in Actr
+Sample (the `app_signing_keys` member and the `apps` relation are already defined in Actr
 Authority Discovery §4.3–4.4):
 
 ```json
@@ -324,7 +324,7 @@ Authority Discovery §4.3–4.4):
     }
   ],
   "links": ["/i/"],
-  "realm_signing_keys": {
+  "app_signing_keys": {
     "sequence": 3,
     "keys": [
       {
@@ -357,11 +357,11 @@ Authority Discovery §4.3–4.4):
 }
 ```
 
-`realm_signing_keys.keys` is the long-term trust root for every Realm under that domain;
+`app_signing_keys.keys` is the long-term trust root for every Realm under that domain;
 `rotations` holds one entry per rotation, each signed by the `from` key over the JCS form of
 `{from, to, public_key, sequence}`, where `sequence` is the member `sequence` at which that
 rotation was introduced. Removing a key from `keys` revokes every App Profile it signed.
-`realm_signing_keys.signature` is signed by some `active` key over the JCS-normalized result of
+`app_signing_keys.signature` is signed by some `active` key over the JCS-normalized result of
 that member with `signature` removed, covering `sequence`. The rest of the descriptor is unsigned
 and does not list a Realm inventory. The optional `links` member is retained as descriptor metadata
 (Actr Authority Discovery §4.6), but Actrium does not use it to parse or share Realm links; Realm-link

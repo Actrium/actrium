@@ -215,7 +215,7 @@ try {
     assert(capabilities.realm_writes_enabled);
     for (let i = 0; i < 60; i++) {
       const descriptor = await fetch(url("/.well-known/actr"));
-      if (descriptor.ok && (await descriptor.json()).realm_signing_keys?.keys?.length) break;
+      if (descriptor.ok && (await descriptor.json()).app_signing_keys?.keys?.length) break;
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
     provider = capabilities.provider_id;

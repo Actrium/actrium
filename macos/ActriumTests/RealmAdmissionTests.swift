@@ -696,7 +696,7 @@ final class RealmAdmissionTests: XCTestCase {
             "services": [[
                 "rel": "apps", "href": "https://realm.example/apps", "protocol": "actr-app-profile/1"
             ]],
-            "realm_signing_keys": try JSONSerialization.jsonObject(with: signedKeys)
+            "app_signing_keys": try JSONSerialization.jsonObject(with: signedKeys)
         ])
         return String(decoding: descriptor, as: UTF8.self)
     }

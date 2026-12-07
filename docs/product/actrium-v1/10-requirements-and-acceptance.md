@@ -99,7 +99,7 @@
 | ID | Requirement |
 |---|---|
 | FR-NET-001 | Actrium MUST embed a signaling client and support the local Realm, and MUST NOT hard-code a single global server. |
-| FR-NET-002 | A domain's Realm signing key (the `realm_signing_keys` member of its authority descriptor, already defined in Actr Authority Discovery §4.4) MUST be fetched over HTTPS; the App Profile MUST be signed by a trusted Realm signing key, and its validity does not depend on where it was fetched from. |
+| FR-NET-002 | A domain's Realm signing key (the `app_signing_keys` member of its authority descriptor, already defined in Actr Authority Discovery §4.4) MUST be fetched over HTTPS; the App Profile MUST be signed by a trusted Realm signing key, and its validity does not depend on where it was fetched from. |
 | FR-NET-003 | A Realm MUST be able to delegate multiple signaling/TURN endpoints. |
 | FR-NET-004 | In v1 the Front and the Service MUST be in the same Realm, i.e. the same application instance's Realm; type discovery only happens within that Realm. |
 | FR-NET-005 | An Actr credential MUST be bound to the ActrId, the Actr key, the Actr type, the Realm and its validity period. |

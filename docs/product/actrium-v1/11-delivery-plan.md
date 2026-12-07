@@ -70,7 +70,7 @@ Turn this document's product semantics into a cross-repository, testable contrac
 - test vectors for the `actr://` Realm link;
 - Publisher Profile schema;
 - Realm selection and package signature verification vectors.
-- the Realm signing key (the authority descriptor's `realm_signing_keys` member and the core `apps` relation, already defined in Actr Authority Discovery §4.3–4.4) and the App Profile schema;
+- the Realm signing key (the authority descriptor's `app_signing_keys` member and the core `apps` relation, already defined in Actr Authority Discovery §4.3–4.4) and the App Profile schema;
 - persistent Actr identity lifecycle ADR;
 - Front–Service session proto;
 - ActrAssurance / ApplicationAssurance / EncGraph schema;

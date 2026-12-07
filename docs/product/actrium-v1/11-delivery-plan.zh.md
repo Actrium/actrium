@@ -70,7 +70,7 @@ flowchart LR
 - `actr://` Realm 链接的测试向量；
 - Publisher Profile schema；
 - Realm 选包和包签名验证向量。
-- Realm 签名 key（authority descriptor 的 `realm_signing_keys` 成员与 core relation `apps`，已在 Actr Authority Discovery §4.3–4.4 定义）与 App Profile schema；
+- Realm 签名 key（authority descriptor 的 `app_signing_keys` 成员与 core relation `apps`，已在 Actr Authority Discovery §4.3–4.4 定义）与 App Profile schema；
 - persistent Actr identity lifecycle ADR；
 - Front–Service session proto；
 - ActrAssurance / ApplicationAssurance / EncGraph schema；

@@ -143,15 +143,15 @@ Realm 无关。客户端 **MUST** 只通过 Realm 已接受 App Profile 指定�
 Provider 访问该 Realm；App Profile 取不到、无效或已退役时，**MUST NOT** 使用包括这些
 link 在内的任何其他 Actr Facility Provider。
 
-### 4.4 `realm_signing_keys`
+### 4.4 `app_signing_keys`
 
-`realm_signing_keys` 是可选 member。存在时，该域名即 Realm 名 `<realm_id>@<domain>` 中的
+`app_signing_keys` 是可选 member。存在时，该域名即 Realm 名 `<realm_id>@<domain>` 中的
 域名。
 
 该 member 公布 Realm 签名 key，即以该域名命名的所有 Realm 的长期信任根：
 
 ```json
-"realm_signing_keys": {
+"app_signing_keys": {
   "sequence": 3,
   "keys": [
     { "id": "rs-2026-1", "algorithm": "Ed25519", "public_key": "<base64>", "status": "active" },
@@ -254,7 +254,7 @@ Publisher Profile 使用 snake_case member 名与 `"schema": "actr.publisher/v1"
 
 ### 4.7 签名部分与未签名部分
 
-descriptor 整体仍是由 HTTPS 保护、未签名的公开文档。`realm_signing_keys` 与 `publisher`
+descriptor 整体仍是由 HTTPS 保护、未签名的公开文档。`app_signing_keys` 与 `publisher`
 只凭各自的签名验证；其中一个的有效签名不为任何其他 member 提供认证。第 6 节的文档大小
 上限适用于包含签名 member 在内的整个 descriptor。
 
@@ -295,7 +295,7 @@ Access-Control-Allow-Origin: *
 ## 7. 版本与兼容性
 
 兼容修订可以增加 optional member、新的 URI-valued extension relation 或澄清，而无需更改
-`version`。`apps` relation 以及 `realm_signing_keys`、`publisher`、`links` member 都属于这类新增：
+`version`。`apps` relation 以及 `app_signing_keys`、`publisher`、`links` member 都属于这类新增：
 未实现它们的客户端直接忽略。若修订改变现有 member 含义，或使原本有效的 descriptor 失效，则需要新的
 descriptor version。
 

@@ -2,7 +2,7 @@
 //!
 //! An App Profile is a signed public document naming the packages a Realm
 //! runs and the Issuer and Actr Facility Provider that serve it. It is signed by a
-//! Realm signing key listed in the domain's `realm_signing_keys` member.
+//! Realm signing key listed in the domain's `app_signing_keys` member.
 
 use crate::authority::{
     AuthorityDescriptor, DetachedSignature, KeyStatus, PackageSigningKey, PinnedKey, PinnedStatus,
@@ -413,7 +413,7 @@ pub enum AppProfileError {
     ProviderMismatch { accepted: String, candidate: String },
     #[error("Realm '{0}' is retired")]
     Retired(String),
-    #[error("invalid realm_signing_keys: {0}")]
+    #[error("invalid app_signing_keys: {0}")]
     KeysInvalid(String),
     /// No `apps` location produced a valid App Profile.
     #[error("App Profile unavailable: {0}")]
@@ -472,7 +472,7 @@ impl AppProfile {
     /// Parses and verifies an App Profile document for `realm_name`
     /// (sections 4 and 5, checks 1 and 2).
     ///
-    /// `keys` is the domain's accepted `realm_signing_keys` member; its own
+    /// `keys` is the domain's accepted `app_signing_keys` member; its own
     /// signature and pinning are the caller's responsibility. The signature is
     /// checked over the RFC 8785 JCS form of the received document without its
     /// `signature` member, so unknown members are covered.
@@ -750,7 +750,7 @@ pub(crate) fn verify_signature<'k>(
     Ok(key)
 }
 
-/// Sign `document`, a JSON object, as App Profiles, `realm_signing_keys`
+/// Sign `document`, a JSON object, as App Profiles, `app_signing_keys`
 /// members and Actr management envelopes are signed: `signature` becomes a
 /// detached Ed25519 signature by `key_id` over the RFC 8785 JCS form of the
 /// document without `signature`.
@@ -1310,7 +1310,7 @@ mod tests {
                     .with_protocol(APP_PROFILE_PROTOCOL),
             ],
             links: None,
-            realm_signing_keys: None,
+            app_signing_keys: None,
             publisher: None,
         };
         assert_eq!(

@@ -24,7 +24,7 @@ pub struct AuthorityDescriptor {
     pub links: Option<Vec<String>>,
     /// Realm signing keys for Realms named `<realm_id>@<domain>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub realm_signing_keys: Option<RealmSigningKeys>,
+    pub app_signing_keys: Option<RealmSigningKeys>,
     /// Signed Publisher Profile of this authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publisher: Option<PublisherProfile>,
@@ -123,7 +123,7 @@ pub enum AuthorityDescriptorError {
     MissingService(String),
     #[error("invalid Realm link prefix '{0}'")]
     InvalidLink(String),
-    #[error("invalid realm_signing_keys: {0}")]
+    #[error("invalid app_signing_keys: {0}")]
     InvalidRealmSigningKeys(String),
     #[error("invalid publisher: {0}")]
     InvalidPublisher(String),
@@ -214,7 +214,7 @@ pub enum KeyPinOutcome {
     IdentityChange(KeyPins),
 }
 
-/// A signed list of signing keys: a `realm_signing_keys` member, or the
+/// A signed list of signing keys: an `app_signing_keys` member, or the
 /// `profile_signing_keys` of a Publisher Profile.
 #[derive(Debug, Clone, Copy)]
 pub struct SignedKeyList<'a> {
@@ -450,7 +450,7 @@ fn payload_digest(payload: &str) -> String {
 }
 
 impl RealmSigningKeys {
-    /// Parse and check `member`, a `realm_signing_keys` member as received,
+    /// Parse and check `member`, an `app_signing_keys` member as received,
     /// and run [`KeyPins::accept`] on it.
     pub fn accept(
         member: &Value,
@@ -833,7 +833,7 @@ impl AuthorityDescriptor {
             }
         }
 
-        if let Some(keys) = &self.realm_signing_keys {
+        if let Some(keys) = &self.app_signing_keys {
             keys.validate()?;
         }
         if let Some(publisher) = &self.publisher {
@@ -885,7 +885,7 @@ mod tests {
                     .with_protocol("actr-signaling/1"),
             ],
             links: None,
-            realm_signing_keys: None,
+            app_signing_keys: None,
             publisher: None,
         }
     }
@@ -1050,7 +1050,7 @@ mod tests {
                 "href": "wss://signal.example/actr",
                 "x-extra": true
             }],
-            "realm_signing_keys": {
+            "app_signing_keys": {
                 "sequence": 3,
                 "keys": [{
                     "id": "rs-2026-1",
@@ -1082,7 +1082,7 @@ mod tests {
     fn validates_realm_signing_keys() {
         let uri = "actr://example.com".parse::<ActrUri>().unwrap();
         let mut descriptor = descriptor("actr://example.com");
-        descriptor.realm_signing_keys = Some(signing_keys());
+        descriptor.app_signing_keys = Some(signing_keys());
         descriptor.validate_for(&uri).unwrap();
 
         let cases: Vec<fn(&mut RealmSigningKeys)> = vec![
@@ -1104,7 +1104,7 @@ mod tests {
         for (index, mutate) in cases.into_iter().enumerate() {
             let mut keys = signing_keys();
             mutate(&mut keys);
-            descriptor.realm_signing_keys = Some(keys);
+            descriptor.app_signing_keys = Some(keys);
             assert!(
                 matches!(
                     descriptor.validate_for(&uri),
@@ -1165,13 +1165,14 @@ mod tests {
     #[test]
     fn signed_members_are_optional_on_the_wire() {
         let json = serde_json::to_value(descriptor("actr://example.com")).unwrap();
-        assert!(json.get("realm_signing_keys").is_none());
+        assert!(json.get("app_signing_keys").is_none());
         assert!(json.get("publisher").is_none());
 
         let mut with_keys = descriptor("actr://example.com");
-        with_keys.realm_signing_keys = Some(signing_keys());
+        with_keys.app_signing_keys = Some(signing_keys());
         let json = serde_json::to_value(&with_keys).unwrap();
-        assert_eq!(json["realm_signing_keys"]["keys"][0]["status"], "active");
+        assert!(json.get("realm_signing_keys").is_none());
+        assert_eq!(json["app_signing_keys"]["keys"][0]["status"], "active");
         let parsed: AuthorityDescriptor = serde_json::from_value(json).unwrap();
         assert_eq!(parsed, with_keys);
     }

@@ -112,10 +112,10 @@ GET https://<domain>/.well-known/actr
 
 它不是独立文件，而是 authority descriptor 中的两项内容，已在 [Actr Authority Discovery](../../../actr/protocols/authority-discovery.zh.md) §4.3–4.4 定义：
 
-- 可选成员 `realm_signing_keys`：当前和历史 Realm 签名 key 与 key id、轮换签名链、单调 `sequence`，以及整体 `signature`；
+- 可选成员 `app_signing_keys`：当前和历史 Realm 签名 key 与 key id、轮换签名链、单调 `sequence`，以及整体 `signature`；
 - core relation `apps`，protocol `actr-app-profile/1`：`href` 指向 App Profile 服务。
 
-`realm_signing_keys.signature` 由某个 `active` key 对去掉 `signature` 后的该成员做 RFC 8785 JCS 规范化后签名，覆盖 `sequence`，在固定 key 之后提供回滚保护。authority descriptor 的其余部分仍是无签名的公开文档。
+`app_signing_keys.signature` 由某个 `active` key 对去掉 `signature` 后的该成员做 RFC 8785 JCS 规范化后签名，覆盖 `sequence`，在固定 key 之后提供回滚保护。authority descriptor 的其余部分仍是无签名的公开文档。
 
 规则：
 
@@ -123,7 +123,7 @@ GET https://<domain>/.well-known/actr
 - 每个域名只发布一次，之后在该域名下创建 Realm 不需要再改动域名；
 - 首次信任来自 Web PKI 或企业预置的 key pin；descriptor 内的签名不能自证首个 root；
 - Realm 签名 key 轮换时，旧 key 签名 `{from, to, public_key, sequence}` 形成轮换链；没有有效轮换链的 key 变化按身份变化处理，必须重新确认信任；
-- 从 `keys` 中移除某个 key 即吊销它签过的一切：客户端与 Actr Facility Provider 以刷新 App Profile 的节奏刷新 `realm_signing_keys`，已接受 App Profile 的签名 key 被移除时，丢弃该 App Profile 及其 `sequence` 基线，改用最后一份由仍列出的 key 签名的 App Profile（没有则重新获取）；
+- 从 `keys` 中移除某个 key 即吊销它签过的一切：客户端与 Actr Facility Provider 以刷新 App Profile 的节奏刷新 `app_signing_keys`，已接受 App Profile 的签名 key 被移除时，丢弃该 App Profile 及其 `sequence` 基线，改用最后一份由仍列出的 key 签名的 App Profile（没有则重新获取）；
 - descriptor 中的 `signaling`、`identity`、`ice-config` 等服务于该 authority 自身，与该域名下的 Realm 无关；访问某个 Realm 只使用其 App Profile 指定的 Actr Facility Provider。App Profile 取不到、验证失败或已退役时，客户端不得使用任何其他 Actr Facility Provider 与该 Realm 通信；
 - descriptor 不列出 Realm 清单，避免实例被枚举。
 
@@ -272,7 +272,7 @@ Actrium 不写死：
 - 创建实例时，Actrium 在该域名下创建新 Realm，实例创建者是该 Realm 唯一的 owner；
 - 其他用户通过 Realm 邀请加入这个实例的 Realm，取得 Realm membership；
 - Actr 运行时使用 App Profile 中的 Actr Facility Provider，该 Actr Facility Provider 在 Realm 生命周期内不变；
-- App Profile 与 `realm_signing_keys` 的更新都必须验证签名、轮换链和 `sequence`。
+- App Profile 与 `app_signing_keys` 的更新都必须验证签名、轮换链和 `sequence`。
 
 ## 6. Actr 身份
 
@@ -365,7 +365,7 @@ Actr Host 为 workload 出口闭包提供证据时，必须使用独立、可验
 
 信任域名（每个域名一次）：
 
-1. 按 Authority Discovery 获取 `https://<domain>/.well-known/actr`，读取 `realm_signing_keys`；
+1. 按 Authority Discovery 获取 `https://<domain>/.well-known/actr`，读取 `app_signing_keys`；
 2. 用户或管理员确认该 Realm 域名；
 3. Actrium 固定其 Realm 签名 key，建立域名 record。
 

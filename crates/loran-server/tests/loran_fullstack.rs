@@ -2343,12 +2343,12 @@ async fn authority_descriptor_publishes_signed_realm_signing_keys() {
     assert!(management.href.ends_with("/actr/realm-management"));
 
     // The member is self-signed over its JCS form without `signature`.
-    let keys = descriptor.realm_signing_keys.expect("realm_signing_keys");
+    let keys = descriptor.app_signing_keys.expect("app_signing_keys");
     assert_eq!(keys.keys.len(), 1);
     assert_eq!(keys.keys[0].id, "realm-signing:localhost");
     assert_eq!(keys.signature.key_id, "realm-signing:localhost");
     let mut payload: Value = serde_json::from_slice(&body).expect("json");
-    let payload = payload["realm_signing_keys"]
+    let payload = payload["app_signing_keys"]
         .as_object_mut()
         .map(|member| {
             member.remove("signature");
@@ -2411,7 +2411,7 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
         .json()
         .await
         .expect("descriptor json");
-    let keys = descriptor.realm_signing_keys.expect("realm_signing_keys");
+    let keys = descriptor.app_signing_keys.expect("app_signing_keys");
 
     let login: Value = client
         .post(format!("{base}/admin/api/auth/login"))

@@ -99,7 +99,7 @@
 | ID | 需求 |
 |---|---|
 | FR-NET-001 | Actrium 必须内置 signaling client 和本机 Realm 支持，不写死唯一全球服务器。 |
-| FR-NET-002 | 域名的 Realm 签名 key（authority descriptor 的 `realm_signing_keys` 成员，已在 Actr Authority Discovery §4.4 定义）必须通过 HTTPS 获取；App Profile 必须由已信任的 Realm 签名 key 签名，其有效性不取决于获取位置。 |
+| FR-NET-002 | 域名的 Realm 签名 key（authority descriptor 的 `app_signing_keys` 成员，已在 Actr Authority Discovery §4.4 定义）必须通过 HTTPS 获取；App Profile 必须由已信任的 Realm 签名 key 签名，其有效性不取决于获取位置。 |
 | FR-NET-003 | 一个 Realm 必须可委派多个 signaling/TURN endpoint。 |
 | FR-NET-004 | v1 Front 与 Service 必须处于同一 Realm，即同一应用实例的 Realm；类型发现只在本 Realm 内进行。 |
 | FR-NET-005 | Actr credential 必须绑定 ActrId、Actr key、Actr 类型、Realm 和有效期。 |

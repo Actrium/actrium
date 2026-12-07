@@ -102,7 +102,7 @@ See [12 §10](12-reference-spec.md) for the full list. Those related to links:
 | `URI_LABEL_INVALID` | RealmId is invalid |
 | `URI_LEGACY_FORM` | Legacy form; needs the migration tool to import |
 | `URI_LOCAL_REALM_FOREIGN` | Local Realm address does not belong to this installation |
-| `REALM_KEYS_INVALID` | The domain's `realm_signing_keys` is missing, its signature or rotation chain is invalid, or `sequence` rolls back |
+| `REALM_KEYS_INVALID` | The domain's `app_signing_keys` is missing, its signature or rotation chain is invalid, or `sequence` rolls back |
 | `APP_PROFILE_UNAVAILABLE` | Could not fetch a valid App Profile |
 | `APP_PROFILE_INVALID` | App Profile signature is invalid or the Realm name does not match |
 | `APP_PROFILE_ROLLBACK` | The App Profile's `sequence` rolls back |

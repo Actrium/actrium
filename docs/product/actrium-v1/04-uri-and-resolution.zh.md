@@ -78,7 +78,7 @@ Actrium 验证已签名的 App Profile，从 `packages` 解析 `primary_package`
 | `URI_LABEL_INVALID` | RealmId 不合法 |
 | `URI_LEGACY_FORM` | 旧格式，需要迁移工具导入 |
 | `URI_LOCAL_REALM_FOREIGN` | 本机 Realm 地址不属于本安装 |
-| `REALM_KEYS_INVALID` | 域名的 `realm_signing_keys` 缺失、签名或轮换链无效，或 `sequence` 回退 |
+| `REALM_KEYS_INVALID` | 域名的 `app_signing_keys` 缺失、签名或轮换链无效，或 `sequence` 回退 |
 | `APP_PROFILE_UNAVAILABLE` | 取不到有效 App Profile |
 | `APP_PROFILE_INVALID` | App Profile 签名无效或 Realm 名不符 |
 | `APP_PROFILE_ROLLBACK` | App Profile 的 `sequence` 回退 |

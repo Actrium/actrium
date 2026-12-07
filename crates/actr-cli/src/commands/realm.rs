@@ -24,13 +24,13 @@ pub struct RealmArgs {
 #[derive(Subcommand, Debug)]
 pub enum RealmCommand {
     /// Create a Realm signing key and print its self-signed
-    /// `realm_signing_keys` member for the domain's authority descriptor.
+    /// `app_signing_keys` member for the domain's authority descriptor.
     Keygen(KeygenArgs),
 }
 
 #[derive(Args, Debug)]
 pub struct KeygenArgs {
-    /// Key id listed in `realm_signing_keys`
+    /// Key id listed in `app_signing_keys`
     #[arg(long, value_name = "ID")]
     pub key_id: String,
     /// Key file to write
@@ -114,7 +114,7 @@ pub(super) fn keygen(args: &KeygenArgs) -> Result<Value> {
     .with_context(|| format!("Failed to write key file: {}", args.output.display()))?;
     eprintln!(
         "Realm signing key written to {}; publish the member below as \
-         `realm_signing_keys` in the domain's /.well-known/actr",
+         `app_signing_keys` in the domain's /.well-known/actr",
         args.output.display()
     );
 

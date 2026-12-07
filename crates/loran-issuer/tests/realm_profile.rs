@@ -371,7 +371,7 @@ async fn stores_an_owner_update_only_for_the_current_owner() {
     assert_ne!(digest().await, before);
 }
 
-/// `acme.com` as its key holder: a signed `realm_signing_keys` member and
+/// `acme.com` as its key holder: a signed `app_signing_keys` member and
 /// App Profiles for `provider.example`.
 struct Domain {
     keys: Vec<(&'static str, SigningKey)>,
@@ -402,7 +402,7 @@ impl Domain {
                 "href": "https://acme.com/apps/",
                 "protocol": "actr-app-profile/1"
             }],
-            "realm_signing_keys": member,
+            "app_signing_keys": member,
         }))
         .unwrap()
     }

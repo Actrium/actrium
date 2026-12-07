@@ -238,7 +238,7 @@ async fn authority_composition(
         authority: parsed_authority.authority_uri(),
         services,
         links: (!links.is_empty()).then(|| links.clone()),
-        realm_signing_keys: None,
+        app_signing_keys: None,
         publisher: None,
     };
     descriptor
@@ -263,7 +263,7 @@ async fn get_descriptor(State(state): State<Arc<AuthorityState>>) -> Response {
     if let Some(profiles) = &state.profiles {
         // Only the background task talks to the Signer; a public request never does.
         match profiles.signing_keys() {
-            Some(member) => descriptor.realm_signing_keys = Some(member.clone()),
+            Some(member) => descriptor.app_signing_keys = Some(member.clone()),
             None => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         }
     }
@@ -656,14 +656,14 @@ mod tests {
                 "https://provider.example/issuer",
             )],
             links: None,
-            realm_signing_keys: Some(member.clone()),
+            app_signing_keys: Some(member.clone()),
             publisher: None,
         };
         let uri = "actr://provider.example".parse().unwrap();
         descriptor.validate_for(&uri).unwrap();
 
         // The signature covers the member as served, minus `signature`.
-        let mut served = serde_json::to_value(&descriptor).unwrap()["realm_signing_keys"].clone();
+        let mut served = serde_json::to_value(&descriptor).unwrap()["app_signing_keys"].clone();
         served.as_object_mut().unwrap().remove("signature");
         assert_eq!(jcs(&served), payload);
         let signature: [u8; 64] = BASE64

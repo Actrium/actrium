@@ -90,7 +90,7 @@ try {
   const descriptor = {
     version: 1,
     authority: "actr://" + domain,
-    realm_signing_keys: keys,
+    app_signing_keys: keys,
     services: [{ rel: "apps", href: "https://" + domain + "/apps", protocol: "actr-app-profile/1" }],
   };
   const published = JSON.parse(await readFile(docs, "utf8"));

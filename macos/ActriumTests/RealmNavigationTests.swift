@@ -2573,7 +2573,7 @@ final class RealmNavigationTests: XCTestCase {
             "services": [[
                 "rel": "apps", "href": "https://\(domain)/apps", "protocol": "actr-app-profile/1"
             ]],
-            "realm_signing_keys": try JSONSerialization.jsonObject(with: Data(keys.utf8))
+            "app_signing_keys": try JSONSerialization.jsonObject(with: Data(keys.utf8))
         ])
         return [
             "https://\(domain)/.well-known/actr": descriptor,

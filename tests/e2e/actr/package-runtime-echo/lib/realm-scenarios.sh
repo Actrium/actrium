@@ -301,7 +301,7 @@ PY
         run_actr realm keygen --key-id realm-e2e --output "$RUN_DIR/domain-key.json" \
             >"$RUN_DIR/domain-keys.json"
         jq -n --slurpfile keys "$RUN_DIR/domain-keys.json" \
-            '{version:1,authority:"actr://tenant.realm-e2e.test",realm_signing_keys:$keys[0],services:[{rel:"apps",href:"https://tenant.realm-e2e.test/apps",protocol:"actr-app-profile/1"}]}' >"$descriptor"
+            '{version:1,authority:"actr://tenant.realm-e2e.test",app_signing_keys:$keys[0],services:[{rel:"apps",href:"https://tenant.realm-e2e.test/apps",protocol:"actr-app-profile/1"}]}' >"$descriptor"
         publish_realm_document "https://$REALM_DOMAIN/.well-known/actr" "$descriptor"
         run_actr app create-request --key "$RUN_DIR/domain-key.json" --app "$REALM" \
             --provider localhost --selection "$selection" >"$RUN_DIR/create-request.json"

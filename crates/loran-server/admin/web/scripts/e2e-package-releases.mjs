@@ -50,7 +50,7 @@ function canonical(value) {
 }
 function signed(profile) {
   const { signature, ...document } = profile;
-  const publicKey = authority.realm_signing_keys.keys.find((key) => key.id === signature.key_id);
+  const publicKey = authority.app_signing_keys.keys.find((key) => key.id === signature.key_id);
   assert(publicKey);
   const key = createPublicKey({
     key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(publicKey.public_key, "base64")]),

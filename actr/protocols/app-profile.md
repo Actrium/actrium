@@ -81,7 +81,7 @@ document applies to DNS Realm domains only.
 For an App ID `<app_id>@<domain>`, which is also its full Realm name, an Actr Host:
 
 1. obtains and verifies the authority descriptor of `actr://<domain>` and its
-   `realm_signing_keys` member, as defined by Actr Authority Discovery;
+   `app_signing_keys` member, as defined by Actr Authority Discovery;
 2. selects the service links with `rel` `apps` and protocol
    `actr-app-profile/1`;
 3. for each link in document order, removes any trailing `/` from `href` and
@@ -206,7 +206,7 @@ following hold:
 
 1. `schema` is `actr.app/v1`, and `app.name` equals the Realm name being
    resolved;
-2. `signature.key_id` names a key listed in the accepted `realm_signing_keys`
+2. `signature.key_id` names a key listed in the accepted `app_signing_keys`
    member of the Realm's domain (Actr Authority Discovery, Section 4.4), and
    the signature verifies with that key;
 3. the selection passes the field checks in Section 4.2 and the update checks in Section 7.2.
@@ -266,7 +266,7 @@ unrevoked Realm client keys ([Actr Realm Membership](realm-membership.md)); appl
 permissions inside the instance are decided by the application, not by this
 document.
 
-An Actr Host **SHOULD** refresh the domain's `realm_signing_keys` member and
+An Actr Host **SHOULD** refresh the domain's `app_signing_keys` member and
 the App Profile from its `apps` location when it establishes a session
 with the Realm, and at least every 24 hours while it stays connected. An Actr Facility
 Provider **SHOULD** refresh both for the Realms it serves at the same
@@ -546,7 +546,7 @@ quotas per Realm domain and per Realm.
   as the trust root. This is an accepted limitation.
 - A compromised Realm signing key is revoked by removing it from `keys` and
   re-signing the affected App Profiles (Section 6). An Actr Host that has
-  not yet seen the updated `realm_signing_keys` member cannot tell; this is a
+  not yet seen the updated `app_signing_keys` member cannot tell; this is a
   residual risk bounded by refreshing.
 - Removing a key also drops the retired App Profiles and `provider.id`
   baselines that rest on App Profiles it signed. This is an accepted

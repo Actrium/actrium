@@ -48,7 +48,7 @@ pub struct JoinArgs {
     pub output: PathBuf,
     /// Issuer URL, for a Realm without an App Profile. Otherwise the
     /// Issuer and Actr Facility Provider come from the App Profile, verified with
-    /// the `realm_signing_keys` of `https://<domain>/.well-known/actr`.
+    /// the `app_signing_keys` of `https://<domain>/.well-known/actr`.
     #[arg(long, value_name = "URL")]
     pub issuer: Option<String>,
     /// Actr Facility Provider ID with `--issuer`; defaults to its `host[:port]`
@@ -260,7 +260,7 @@ async fn fetch_public(client: &reqwest::Client, url: String) -> Result<Vec<u8>> 
 }
 
 /// The App Profile of `realm` (`app-profile.md` sections 3 and 5): the
-/// domain's `realm_signing_keys` from `https://<domain>/.well-known/actr`,
+/// domain's `app_signing_keys` from `https://<domain>/.well-known/actr`,
 /// then the first App Profile from its `apps` links that verifies with
 /// them. `embedded`, an invite's App Profile, counts only if it verifies
 /// with the same keys; if both do, the higher sequence is taken, and it must
@@ -305,11 +305,11 @@ where
         .validate_for(&ActrUri::from_domain(uri.domain())?)
         .with_context(|| format!("{url} is not a valid authority descriptor"))?;
     let member = value
-        .get_mut("realm_signing_keys")
+        .get_mut("app_signing_keys")
         .map(Value::take)
-        .with_context(|| format!("{url} lists no realm_signing_keys"))?;
+        .with_context(|| format!("{url} lists no app_signing_keys"))?;
     let (keys, outcome) = RealmSigningKeys::accept(&member, pins)
-        .with_context(|| format!("{url}: realm_signing_keys"))?;
+        .with_context(|| format!("{url}: app_signing_keys"))?;
 
     let actr_protocol::KeyPinOutcome::Accepted(pins) = outcome else {
         bail!("Realm signing identity changed for {realm}");
@@ -1168,7 +1168,7 @@ mod tests {
         assert_eq!(sent["provider_id"], url_authority(&issuer).unwrap());
     }
 
-    /// A Realm signing key's self-signed `realm_signing_keys` member in an
+    /// A Realm signing key's self-signed `app_signing_keys` member in an
     /// authority descriptor of `acme.com` whose `apps` link is
     /// `https://acme.com/actr/apps/`.
     fn descriptor(key: &SigningKey) -> Value {
@@ -1188,7 +1188,7 @@ mod tests {
                 "href": "https://acme.com/actr/apps/",
                 "protocol": "actr-app-profile/1",
             }],
-            "realm_signing_keys": member,
+            "app_signing_keys": member,
         })
     }
 

@@ -1064,7 +1064,7 @@ dictionary RealmSigningKeyInfo {
 dictionary AuthorityDiscoveryInfo {
     /// Apps service href; App Profile GETs append `/<app_id>`.
     string apps_href;
-    /// Sequence of the accepted `realm_signing_keys` member.
+    /// Sequence of the accepted `app_signing_keys` member.
     u64 keys_sequence;
     sequence<RealmSigningKeyInfo> signing_keys;
     /// The accepted member serialized; pass back to `accept_app_profile`.

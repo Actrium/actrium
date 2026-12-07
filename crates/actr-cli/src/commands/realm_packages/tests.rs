@@ -169,7 +169,7 @@ fn fixture_with_publisher(front_proto: &[u8], pk: &SigningKey) -> (Documents, Si
     let (front, fb) = package(KEEL_GUEST_PROFILE_V1, front_proto, pk, None);
     let mut realm_keys = json!({"sequence":1,"keys":[key("realm-test",&rk)]});
     sign_document(&mut realm_keys, "realm-test", &rk);
-    let rd = json!({"version":1,"authority":"actr://realm.example","services":[{"rel":"apps","href":"https://realm.example/apps","protocol":"actr-app-profile/1"}],"realm_signing_keys":realm_keys});
+    let rd = json!({"version":1,"authority":"actr://realm.example","services":[{"rel":"apps","href":"https://realm.example/apps","protocol":"actr-app-profile/1"}],"app_signing_keys":realm_keys});
     let now = chrono::Utc::now();
     let mut publisher = json!({"schema":"actr.publisher/v1","domain":"publisher.example","sequence":1,
         "profile_signing_keys":[key("pub-root",&root)],"keys":[key(&actr_protocol::package_key_id(pk.verifying_key().as_bytes()),pk)],

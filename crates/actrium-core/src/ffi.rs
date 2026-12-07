@@ -804,7 +804,7 @@ pub struct RealmSigningKeyInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthorityDiscoveryInfo {
     pub apps_href: String,
-    /// Sequence of the accepted `realm_signing_keys` member.
+    /// Sequence of the accepted `app_signing_keys` member.
     pub keys_sequence: u64,
     pub signing_keys: Vec<RealmSigningKeyInfo>,
     /// The accepted member serialized; pass back to `accept_app_profile`.
@@ -1045,8 +1045,8 @@ pub fn accept_realm_authority(
         .clone();
 
     let member = value
-        .get("realm_signing_keys")
-        .ok_or_else(|| invalid("descriptor carries no realm_signing_keys".to_string()))?;
+        .get("app_signing_keys")
+        .ok_or_else(|| invalid("descriptor carries no app_signing_keys".to_string()))?;
     let previous: Option<KeyPins> = match (previous_pins_json, legacy_signing_keys_json) {
         (Some(pins), _) => Some(
             serde_json::from_str(&pins)

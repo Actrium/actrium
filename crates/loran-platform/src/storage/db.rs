@@ -291,7 +291,7 @@ impl Database {
         .execute(&mut *tx)
         .await?;
 
-        // Accepted `realm_signing_keys` of a Realm domain: the member as
+        // Accepted `app_signing_keys` of a Realm domain: the member as
         // received and the key pins (every key ever accepted, with its last
         // status, and the accepted sequence).
         sqlx::query(

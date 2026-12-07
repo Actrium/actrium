@@ -2834,7 +2834,7 @@ public struct AuthorityDiscoveryInfo {
      */
     public var appsHref: String
     /**
-     * Sequence of the accepted `realm_signing_keys` member.
+     * Sequence of the accepted `app_signing_keys` member.
      */
     public var keysSequence: UInt64
     public var signingKeys: [RealmSigningKeyInfo]
@@ -2850,7 +2850,7 @@ public struct AuthorityDiscoveryInfo {
          * Apps service href; App Profile GETs append `/<app_id>`.
          */appsHref: String,
         /**
-         * Sequence of the accepted `realm_signing_keys` member.
+         * Sequence of the accepted `app_signing_keys` member.
          */keysSequence: UInt64, signingKeys: [RealmSigningKeyInfo],
         /**
          * The accepted member serialized; pass back to `accept_app_profile`.

@@ -158,16 +158,16 @@ by that Realm's accepted App Profile and **MUST NOT** use any other Actr Facilit
 Provider, including these links, when the App Profile is unavailable,
 invalid, or retired.
 
-### 4.4 `realm_signing_keys`
+### 4.4 `app_signing_keys`
 
-`realm_signing_keys` is an optional member. When present, the domain is the
+`app_signing_keys` is an optional member. When present, the domain is the
 domain of Realm names `<realm_id>@<domain>`.
 
 The member publishes the Realm signing keys, which are the long-term trust
 root of every Realm named under the domain:
 
 ```json
-"realm_signing_keys": {
+"app_signing_keys": {
   "sequence": 3,
   "keys": [
     { "id": "rs-2026-1", "algorithm": "Ed25519", "public_key": "<base64>", "status": "active" },
@@ -313,7 +313,7 @@ domain are Realm links: `https://<domain><prefix><realm_id>…` corresponds to
 ### 4.7 Signed and unsigned parts
 
 The descriptor as a whole remains an unsigned public document protected by
-HTTPS. `realm_signing_keys` and `publisher` are verified only by their own
+HTTPS. `app_signing_keys` and `publisher` are verified only by their own
 signatures, and a valid signature on one of them does not authenticate any
 other member. The document size limit in Section 6 applies to the whole
 descriptor, including signed members.
@@ -363,7 +363,7 @@ Credentialed cross-origin discovery is not defined by this specification.
 
 Compatible revisions may add optional members, new URI-valued extension
 relations, or clarification without changing `version`. The `apps` relation
-and the `realm_signing_keys`, `publisher`, and `links` members are such additions: clients
+and the `app_signing_keys`, `publisher`, and `links` members are such additions: clients
 that do not implement them ignore them. A revision that
 changes the meaning of an existing member or makes a previously valid
 descriptor invalid requires a new descriptor version.

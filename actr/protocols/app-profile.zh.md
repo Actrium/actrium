@@ -63,7 +63,7 @@ Actr Host 为每个本机 Realm 保存本地记录，其中包含选定 Service 
 App ID `<app_id>@<domain>` 同时也是完整的 Realm 名。Actr Host 按以下步骤定位 Profile。
 
 1. 按 Actr Authority Discovery 取得并验证 `actr://<domain>` 的 authority descriptor 及其
-   `realm_signing_keys` member；
+   `app_signing_keys` member；
 2. 选出 `rel` 为 `apps`、protocol 为 `actr-app-profile/1` 的 service link；
 3. 按文档顺序逐条处理：去掉 `href` 末尾的 `/`，以 `Accept: application/json` 发送
    `GET <href>/<app_id>`，得到有效 App Profile 即停止。
@@ -174,7 +174,7 @@ Realm 从 `packages` 中选定本实例的 Service 和 Front。其余条目供�
 Actr Host 或 Actr Facility Provider 只在以下条件全部满足时接受 App Profile：
 
 1. `schema` 为 `actr.app/v1`，且 `app.name` 与正在解析的 Realm 名一致；
-2. `signature.key_id` 指向该 Realm 域名已接受的 `realm_signing_keys` member 中列出的 key
+2. `signature.key_id` 指向该 Realm 域名已接受的 `app_signing_keys` member 中列出的 key
    （Actr Authority Discovery 第 4.4 节），且用该 key 验签通过；
 3. 包选择满足 §4.2 的字段校验和 §7.2 的更新规则。
 4. 若此前已接受过该 Realm 的 App Profile：
@@ -219,7 +219,7 @@ Realm membership 指客户端已在该 Realm 注册其 Realm 客户端 key 且�
 进入该实例的网络，Issuer 只向已注册且未撤销的 Realm 客户端 key 签发 Actr credential（[Actr Realm
 Membership](realm-membership.zh.md)）。实例内的应用权限由应用决定，不属于本文范围。
 
-Actr Host **SHOULD** 在与 Realm 建立会话时刷新该域名的 `realm_signing_keys` member，并从
+Actr Host **SHOULD** 在与 Realm 建立会话时刷新该域名的 `app_signing_keys` member，并从
 `apps` 位置刷新 App Profile，保持连接期间至少每 24 小时刷新一次。Actr Facility Provider
 **SHOULD** 以同样间隔为其服务的 Realm 刷新这两者；最新 App Profile 已退役或不再列出自己
 用于签发的 Realm issuer key 时，停止为该 Realm 签发 Actr credential。
@@ -422,7 +422,7 @@ Authority Discovery 第 4.5 节用它登记 publisher，Actr Realm Membership �
 - Actr Host 看不到域名所有者已委托 Actr Facility Provider 代持 Realm 签名 key；对这类 Realm，信任根
   显示为 Realm 域名。这是已接受的限制。
 - 泄露的 Realm 签名 key 通过从 `keys` 中移除并重签受影响的 App Profile 来吊销（第 6
-  节）。尚未见到更新后 `realm_signing_keys` member 的 Actr Host 无法分辨，这是残余风险，由
+  节）。尚未见到更新后 `app_signing_keys` member 的 Actr Host 无法分辨，这是残余风险，由
   刷新限定窗口。
 - 移除 key 也会使建立在其所签 App Profile 上的退役 App Profile 与 `provider.id` 基线
   失效。这是域名所有者信任边界内接受的后果：「Realm 名永不复用」是对所有者的要求，Actr Host

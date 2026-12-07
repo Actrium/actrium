@@ -36,7 +36,7 @@ Publisher Profile 作为 authority descriptor 的可选成员 `publisher` 发布
 GET https://<publisher>/.well-known/actr
 ```
 
-`publisher` 成员已在 Actr Authority Discovery §4.5 定义；按 authority-discovery 的规定，`/.well-known/actr` 之下不定义子路径，因此 Publisher 不另设 well-known 文件。同一份 descriptor 还可以承载 `realm_signing_keys`（若该域名下也有 Realm）与 `services`。
+`publisher` 成员已在 Actr Authority Discovery §4.5 定义；按 authority-discovery 的规定，`/.well-known/actr` 之下不定义子路径，因此 Publisher 不另设 well-known 文件。同一份 descriptor 还可以承载 `app_signing_keys`（若该域名下也有 Realm）与 `services`。
 
 bootstrap URL 由 Publisher 身份域名直接导出，必须使用标准 HTTPS 443。
 

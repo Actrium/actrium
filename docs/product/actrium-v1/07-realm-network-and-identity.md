@@ -110,10 +110,10 @@ GET https://<domain>/.well-known/actr
 
 It is not a separate file; it is two items in the authority descriptor, already defined in [Actr Authority Discovery](../../../actr/protocols/authority-discovery.md) §4.3–4.4:
 
-- Optional member `realm_signing_keys`: the current and historical Realm signing keys and key ids, the rotation signature chain, a monotonic `sequence`, and an overall `signature`;
+- Optional member `app_signing_keys`: the current and historical Realm signing keys and key ids, the rotation signature chain, a monotonic `sequence`, and an overall `signature`;
 - Core relation `apps`, protocol `actr-app-profile/1`: its `href` points to the App Profile service.
 
-`realm_signing_keys.signature` is made by an `active` key over the RFC 8785 JCS canonical form of the member with `signature` removed; it covers `sequence` and provides rollback protection once the key is pinned. The rest of the authority descriptor remains an unsigned public document.
+`app_signing_keys.signature` is made by an `active` key over the RFC 8785 JCS canonical form of the member with `signature` removed; it covers `sequence` and provides rollback protection once the key is pinned. The rest of the authority descriptor remains an unsigned public document.
 
 Rules:
 
@@ -121,7 +121,7 @@ Rules:
 - Published once per domain; creating further Realms under the domain afterward requires no change to the domain;
 - First trust comes from Web PKI or an enterprise-provisioned key pin; a signature inside the descriptor cannot vouch for the first root;
 - On Realm signing key rotation, the old key signs `{from, to, public_key, sequence}` to form a rotation chain; a key change without a valid rotation chain is treated as an identity change and requires trust to be reconfirmed;
-- Removing a key from `keys` revokes everything it signed: clients and Actr Facility Providers refresh `realm_signing_keys` on the same cadence as they refresh App Profiles, and when the signing key of an accepted App Profile has been removed, they discard that App Profile and its `sequence` baseline and fall back to the last App Profile signed by a key still listed (or fetch again if there is none);
+- Removing a key from `keys` revokes everything it signed: clients and Actr Facility Providers refresh `app_signing_keys` on the same cadence as they refresh App Profiles, and when the signing key of an accepted App Profile has been removed, they discard that App Profile and its `sequence` baseline and fall back to the last App Profile signed by a key still listed (or fetch again if there is none);
 - The `signaling`, `identity`, `ice-config` and similar services in the descriptor serve that authority itself and have nothing to do with the Realms under the domain; a Realm is reached only through the Actr Facility Provider named in its App Profile. When the App Profile cannot be fetched, fails verification, or is retired, the client must not use any other Actr Facility Provider to communicate with that Realm;
 - The descriptor does not list Realms, so instances cannot be enumerated.
 
@@ -270,7 +270,7 @@ A networked instance's Realm lives under a domain:
 - When the instance is created, Actrium creates a new Realm under that domain; the instance's creator is the Realm's only owner;
 - Other users join this instance's Realm through a Realm invitation and obtain Realm membership;
 - The Actr runtime uses the Actr Facility Provider named in the App Profile, which stays the same for the Realm's lifetime;
-- Updates to the App Profile and to `realm_signing_keys` must both verify signatures, the rotation chain, and `sequence`.
+- Updates to the App Profile and to `app_signing_keys` must both verify signatures, the rotation chain, and `sequence`.
 
 ## 6. Actr identity
 
@@ -363,7 +363,7 @@ A remote verifier decides according to its own policy whether to trust that Actr
 
 Trusting a domain (once per domain):
 
-1. Fetch `https://<domain>/.well-known/actr` per Authority Discovery and read `realm_signing_keys`;
+1. Fetch `https://<domain>/.well-known/actr` per Authority Discovery and read `app_signing_keys`;
 2. The user or an administrator confirms the Realm domain;
 3. Actrium pins its Realm signing key and creates a domain record.
 

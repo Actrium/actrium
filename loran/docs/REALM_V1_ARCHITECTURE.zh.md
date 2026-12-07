@@ -75,7 +75,7 @@ Workspace，同一 Workspace 可按写入并发策略被多个 Service 使用；
 
 1. Realm 签名 key（Ed25519）是一个 Realm 域名下所有 Realm 的长期信任根，由 Realm 签名
    key 持有方（域名所有者，或受其委托代持的 Actr Facility Provider）持有，
-   声明在该域名 authority descriptor 的 `realm_signing_keys` 成员中，支持多把与轮换链。
+   声明在该域名 authority descriptor 的 `app_signing_keys` 成员中，支持多把与轮换链。
    首次信任来自对 `domain` 的 HTTPS（Web PKI）访问，或企业预置的 key pin。
 2. App Profile 由 Realm 签名 key 签名，把 Realm issuer key 与 Actr Facility Provider 端点委派给
    某个 Actr Facility Provider。App Profile 的有效性只取决于签名，不取决于从哪里取到。
@@ -89,7 +89,7 @@ Workspace，同一 Workspace 可按写入并发策略被多个 Service 使用；
 信任链：
 
 ```text
-Web PKI 或企业 pin → authority descriptor → realm_signing_keys（Realm 签名 key）
+Web PKI 或企业 pin → authority descriptor → app_signing_keys（Realm 签名 key）
   → App Profile → Realm issuer key → Actr credential（Actr 长期 key 另行绑定）
 ```
 
@@ -123,7 +123,7 @@ Service 的 ACL；无 ACL 时默认拒绝发现/中继。
 
 1. 调用方（Realm 签名 key 持有方的签名工具、实例运营者或 supervisor）以 3.2 的 Realm 管理
    请求提交 `create_realm`，其中携带两个包引用和完整 `packages`；
-2. Loran 获取该域名的 authority descriptor（见 5.1）并验证 `realm_signing_keys`，再用
+2. Loran 获取该域名的 authority descriptor（见 5.1）并验证 `app_signing_keys`，再用
    其中的 key 验证请求签名；通过后创建 `pending` Realm，在 Issuer Signer 中生成该 Realm
    的 Realm issuer key，在响应中返回待签 App Profile payload（包选择、Realm issuer
    key、端点、`provider.id`）；
@@ -204,11 +204,11 @@ Actr 管理信封（Actr management envelope），只有 `op` 与操作字段不
 - `expires_at - issued_at` 不超过 5 分钟，Loran 拒绝已过期或尚未生效的请求；
 - Loran 在有效期内记录 `nonce`，拒绝重复使用；nonce 只防字节级重放，重试靠 3.1 的
   幂等键；
-- 签名 key 必须是 `realm_signing_keys` 中的 `active` key。
+- 签名 key 必须是 `app_signing_keys` 中的 `active` key。
 
 ### 3.3 持续校验
 
-Loran 以同一节奏周期性重新获取 authority descriptor（含 `realm_signing_keys`）与
+Loran 以同一节奏周期性重新获取 authority descriptor（含 `app_signing_keys`）与
 App Profile。若已接受 App Profile 的签名 key 已从 `keys` 中移除（吊销），丢弃该 Profile 及其
 `sequence` 基线，改用最后一份由仍列出的 key 签名的 App Profile；没有则按从未接受处理并
 重新获取。出现以下任一情况时，本地挂起该 Realm，不再签发新 Actr credential：
@@ -216,8 +216,8 @@ App Profile。若已接受 App Profile 的签名 key 已从 `keys` 中移除（�
 - App Profile 的 `provider.id` 不是本 Actr Facility Provider，或未把本 Actr Facility Provider 当前签发用的
   Realm issuer key 列为 `active`；
 - App Profile `status` 为 `retired`；
-- 找不到由 `realm_signing_keys` 中仍列出的 key 签名的有效 App Profile；
-- App Profile 或 `realm_signing_keys` 的 `sequence` 低于已接受的值（回滚）。
+- 找不到由 `app_signing_keys` 中仍列出的 key 签名的有效 App Profile；
+- App Profile 或 `app_signing_keys` 的 `sequence` 低于已接受的值（回滚）。
 
 ### 3.4 退役
 
@@ -256,7 +256,7 @@ Realm 客户端 key 仍按 Realm 独立。
 
 Realm 域名等于 Actr Facility Provider ID 时（如 `k7m2q9xh@provider.example`），Actr Facility Provider 的
 `/.well-known/actr` 同时承载它自己的 `services`（signaling、identity、ice-config、
-realm-management 等）与该域名的 `realm_signing_keys`、`apps`，是同一份 descriptor；Realm
+realm-management 等）与该域名的 `app_signing_keys`、`apps`，是同一份 descriptor；Realm
 域名是其子域名时（如 `realms.provider.example`），两者各有一份 descriptor。
 
 ### 3.7 配额
@@ -352,7 +352,7 @@ GET https://<domain>/.well-known/actr
 下不定义任何子路径，因此 Realm 相关信息全部以 descriptor 成员与 service relation 表达
 （Actr Authority Discovery §4.3–4.4）：
 
-- 可选成员 `realm_signing_keys`：Realm 签名 key（当前与历史，含 `key_id`）、轮换签名链、
+- 可选成员 `app_signing_keys`：Realm 签名 key（当前与历史，含 `key_id`）、轮换签名链、
   单调递增的 `sequence` 与 `signature`。`signature` 由某个 `active` key 对该成员（去掉
   `signature` 字段后按 RFC 8785 JCS 规范化）签名，覆盖 `sequence`，为已固定 key 的客户端
   和 Loran 提供回滚保护；authority descriptor 其余部分仍是无签名的公开文档；
@@ -363,7 +363,7 @@ GET https://<domain>/.well-known/actr
   Provider：取不到、验不过或已退役的 App Profile 时，客户端不得使用 App Profile 以外的
   任何 Actr Facility Provider。创建时选哪个 Actr Facility Provider 由 Actrium、用户或持有方策略决定。
 
-协议对象字段一律使用 snake_case（如 `realm_signing_keys`、`display_name`、`public_key`、
+协议对象字段一律使用 snake_case（如 `app_signing_keys`、`display_name`、`public_key`、
 `key_id`、`credential_audience`）。
 
 Realm 签名 key 轮换时，新 key 由旧 key 签名，形成 Realm 签名 key 轮换链（轮换项 payload 为
@@ -470,7 +470,7 @@ publisher 登记到本 Actr Facility Provider 的 Publisher Registry（用于验
 Publisher 的包签名，包文件托管独立配置），与 Realm 管理请求共用同一端点 `POST /actr/realm-management`。它复用
 3.2 的 Actr 管理信封：以 `publisher` 字段取代 `realm`，由 Publisher Profile 中 `active` 的
 Publisher Profile 签名 key 签名，同样绑定 `provider_id`、5 分钟有效期与 nonce；公开文档中
-不放 challenge。首个 Publisher Profile 固定其 `profile_signing_keys`；之后按与 `realm_signing_keys`
+不放 challenge。首个 Publisher Profile 固定其 `profile_signing_keys`；之后按与 `app_signing_keys`
 相同的 §4.4 算法接受（`publisher.profile_pins`），身份变化拒绝，直到运营者重新确认。包签名 key 的 `id` 须为
 `actr-pub-<SHA-256 前 16 hex>`；Publisher Profile 列 1 至 2 把 `active` 包签名 key，两把都可
 验证包签名（轮换重叠期），原当前 key 只要仍 `active` 就保持当前；不再 `active` 的 key
@@ -510,7 +510,7 @@ v4 已以 Realm 名为键：`realm` 表以列 `name`（完整 Realm 名）为主
 
 表结构：
 
-- `realm_domain`：`domain`、已接受的 `realm_signing_keys` 成员原文、key pins（每把曾接受的
+- `realm_domain`：`domain`、已接受的 `app_signing_keys` 成员原文、key pins（每把曾接受的
   key 的公钥与最后状态、已接受的 `sequence` 与内容 digest）、固定与最近校验时间；
 - `realm`：以完整 Realm 名（列 `name`）为主键、状态（`pending` | `active` | `retired`，
   实例运营者的本地挂起用独立的 `enabled` 开关）、pending 到期时间、请求方（`requester`）；Actr Facility
@@ -539,7 +539,7 @@ Actr Registry 的持久元数据在 Signaling 自己的缓存库 `signaling_cach
 当前代码已承载多个 Realm，以下差异仍需跟进：
 
 - 已实现：authority descriptor 获取（逐跳 SSRF 检查、最多 5 次重定向、64 KiB、缓存含失败、按
-  主机限流）、`realm_signing_keys` 成员自签名验证与按 key pin 的接受（Actr Authority Discovery
+  主机限流）、`app_signing_keys` 成员自签名验证与按 key pin 的接受（Actr Authority Discovery
   §4.4 六步算法，跟随轮换链，身份变化拒绝；以 `contracts/actr/test-vectors/realm-signing-keys-rotation.json`
   逐条测试）、Actr Facility Provider 域名下 Realm 的 App Profile 签发、`realm_profile`
   存储与 `GET /actr/apps/{domain}/{app_id}`、其他域名 Realm 的周期性刷新（含 key 移除后丢弃
@@ -560,7 +560,7 @@ Actr Registry 的持久元数据在 Signaling 自己的缓存库 `signaling_cach
   `/register`、`/reissue`、`/renew` 请求新签证明；`actr app` 提供 `join`、`invite`、`members`、
   `revoke-invite`、`revoke-client`、`remove-member`、`set-role`、`transfer-owner`、`leave`（请求有连接与总
   超时、不跟随重定向）。`join` 不给 `--issuer` 时取 `https://<domain>/.well-known/actr` 的
-  `realm_signing_keys`，从 `apps` 位置取 App Profile 并验证（公开文档只走 HTTPS、上限 64 KiB），用其 `issuer.url` 与 `provider.id`；邀请内嵌的
+  `app_signing_keys`，从 `apps` 位置取 App Profile 并验证（公开文档只走 HTTPS、上限 64 KiB），用其 `issuer.url` 与 `provider.id`；邀请内嵌的
   App Profile 只在同样验证通过时使用，两份都有效时取 sequence 高者（须为合法后继）；`--issuer` 留给没有
   App Profile 的 Realm。脚本以 stdin（`-`）传邀请。Admin Web 有每个 Realm 的只读成员列表。
   e2e `package-runtime-echo` 走 owner 邀请 → 邀请 editor → 移除后拒签的全流程。尚未实现：Web（sw-host）

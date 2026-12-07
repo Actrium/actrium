@@ -4,7 +4,7 @@
 //! For its own Provider domain Loran holds the Realm signing key in the
 //! Signer (`realm-signing:<domain>`) and signs the Profiles itself. For other
 //! domains it only keeps the Profiles their key holders signed, and refreshes
-//! them together with the domain's pinned `realm_signing_keys`.
+//! them together with the domain's pinned `app_signing_keys`.
 //!
 //! Each Realm's issuer keys rotate as section 6.1 describes: a new key is
 //! listed first, signs once a Profile listing it has been accepted for
@@ -176,7 +176,7 @@ pub struct AppProfiles {
     credential_ttl_secs: u64,
     /// SQLite data directory for the credential key cache and Publisher trust records.
     sqlite_path: std::path::PathBuf,
-    /// Signer key id and the self-signed `realm_signing_keys` member.
+    /// Signer key id and the self-signed `app_signing_keys` member.
     member: OnceCell<(u32, RealmSigningKeys)>,
     /// One Profile signed at a time, so sequences never collide.
     signing: Mutex<()>,
@@ -210,14 +210,14 @@ impl AppProfiles {
             .is_some_and(|(_, domain)| domain == self.endpoints.provider_id)
     }
 
-    /// The Provider domain's `realm_signing_keys` member, once
+    /// The Provider domain's `app_signing_keys` member, once
     /// [`Self::ensure_signing_keys`] has produced it. Never calls the Signer.
     pub fn signing_keys(&self) -> Option<&RealmSigningKeys> {
         self.member.get().map(|(_, member)| member)
     }
 
     /// Generate (first time) the Realm signing key and self-sign the
-    /// one-key `realm_signing_keys` member.
+    /// one-key `app_signing_keys` member.
     pub async fn ensure_signing_keys(&self) -> anyhow::Result<&RealmSigningKeys> {
         let (_, member) = self
             .member
@@ -452,7 +452,7 @@ impl AppProfiles {
     }
 
     /// Refresh the Realms of other domains that have an accepted Profile:
-    /// accept each domain's current `realm_signing_keys` under its pin, then
+    /// accept each domain's current `app_signing_keys` under its pin, then
     /// take a newer Profile from the domain's `apps` locations.
     ///
     /// A Profile whose signing key the domain removed is dropped as a
@@ -865,7 +865,7 @@ async fn store_fetched(
     Ok(AppProfileRecord::store_fetched(profile, document, previous_digest).await?)
 }
 
-/// A one-key `realm_signing_keys` member with an empty signature value, and
+/// A one-key `app_signing_keys` member with an empty signature value, and
 /// the RFC 8785 JCS payload that the key must sign (the member without
 /// `signature`).
 pub fn unsigned_realm_signing_keys(

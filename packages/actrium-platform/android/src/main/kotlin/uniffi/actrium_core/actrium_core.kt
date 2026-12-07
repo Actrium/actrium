@@ -5294,7 +5294,7 @@ data class AuthorityDiscoveryInfo (
      */
     var `appsHref`: kotlin.String,
     /**
-     * Sequence of the accepted `realm_signing_keys` member.
+     * Sequence of the accepted `app_signing_keys` member.
      */
     var `keysSequence`: kotlin.ULong,
     var `signingKeys`: List<RealmSigningKeyInfo>,

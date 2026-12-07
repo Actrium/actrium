@@ -36,7 +36,7 @@ The Publisher Profile is published as the optional `publisher` member of the aut
 GET https://<publisher>/.well-known/actr
 ```
 
-The `publisher` member is defined in Actr Authority Discovery §4.5; per the authority-discovery rules, no sub-paths are defined under `/.well-known/actr`, so Publishers do not get a separate well-known file. The same descriptor may also carry `realm_signing_keys` (if the domain also has Realms) and `services`.
+The `publisher` member is defined in Actr Authority Discovery §4.5; per the authority-discovery rules, no sub-paths are defined under `/.well-known/actr`, so Publishers do not get a separate well-known file. The same descriptor may also carry `app_signing_keys` (if the domain also has Realms) and `services`.
 
 The bootstrap URL is derived directly from the Publisher's identity domain and must use standard HTTPS on port 443.
 
