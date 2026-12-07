@@ -5,7 +5,7 @@
 # android-verify.yml, ...) should follow the same <platform>-verify.yml
 # naming when they land; this file deliberately does not try to cover them.
 #
-# Two Windows jobs:
+# Two jobs on windows-latest:
 #   verify  - layout contract, actrium_core.dll build, the full rg-based +
 #             P/Invoke test harness (scripts/actrium/verify-windows.sh, zero-warning
 #             gate), and a Release build of the app.
@@ -128,8 +128,7 @@ jobs:
 
   package:
     name: Portable zip
-    # The Helper currently targets Visual Studio 2022's v143 UWP toolset.
-    runs-on: windows-2022
+    runs-on: windows-latest
     needs: verify
     timeout-minutes: 90
     permissions:
@@ -192,11 +191,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
-          $vsPath = & $vswhere -latest -version '[17.0,18.0)' -property installationPath
-          if (!$vsPath) { throw 'Visual Studio 2022 was not found.' }
+          $vsQuery = @('-latest', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64')
+          $vsPath = & $vswhere @vsQuery -property installationPath
+          if (!$vsPath) { throw 'Visual Studio with x64 C++ tools was not found.' }
           $required = 'Microsoft.VisualStudio.ComponentGroup.UWP.VC', 'Microsoft.VisualStudio.Component.VC.ATL', 'Microsoft.VisualStudio.Component.Windows11SDK.26100'
           $missing = @($required | Where-Object {
-            !(& $vswhere -latest -version '[17.0,18.0)' -requires $_ -property installationPath)
+            (& $vswhere @vsQuery $_ -property installationPath) -ne $vsPath
           })
           if ($missing.Count) {
             $arguments = @('modify', '--installPath', "`"$vsPath`"", '--quiet', '--norestart', '--nocache')
