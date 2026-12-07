@@ -8,6 +8,7 @@
 
 import Foundation
 import AppKit
+import Security
 
 // MARK: - Service XPC Logging
 
@@ -286,19 +287,164 @@ public final class ServiceXPCListener: NSObject {
 
     // MARK: - Connection Validation
 
-    /// Validate the connecting client
-    /// For sandboxed apps, this checks code signing
+    /// Derive the expected host app bundle identifier from this service's own bundle ID
+    /// (for example `<host>.renderer` -> `<host>`).
+    private func expectedHostBundleIdentifiers() -> Set<String> {
+        var allowed: Set<String> = []
+        for suffix in [".renderer", ".viewservice", ".ActriumViewService"] {
+            if serviceBundleId.hasSuffix(suffix) {
+                let hostId = String(serviceBundleId.dropLast(suffix.count))
+                if !hostId.isEmpty {
+                    allowed.insert(hostId)
+                }
+            }
+        }
+        // Fallback: drop the last dot-separated component if structured as `<host>.<helper>`.
+        if allowed.isEmpty, let lastDot = serviceBundleId.lastIndex(of: ".") {
+            let hostId = String(serviceBundleId[..<lastDot])
+            if !hostId.isEmpty {
+                allowed.insert(hostId)
+            }
+        }
+        return allowed
+    }
+
+    /// Extract signing identifier and Team ID for a `SecCode`.
+    private func signingIdentity(for code: SecCode) -> (identifier: String?, teamId: String?, path: String?)? {
+        var staticCode: SecStaticCode?
+        let staticStatus = SecCodeCopyStaticCode(code, SecCSFlags(), &staticCode)
+        guard staticStatus == errSecSuccess, let resolvedStaticCode = staticCode else {
+            xpcLog("SecCodeCopyStaticCode failed with OSStatus \(staticStatus)")
+            return nil
+        }
+
+        var infoDict: CFDictionary?
+        let infoStatus = SecCodeCopySigningInformation(
+            resolvedStaticCode,
+            SecCSFlags(rawValue: kSecCSSigningInformation),
+            &infoDict
+        )
+        guard infoStatus == errSecSuccess, let info = infoDict as? [String: Any] else {
+            xpcLog("SecCodeCopySigningInformation failed with OSStatus \(infoStatus)")
+            return nil
+        }
+
+        let identifier = info[kSecCodeInfoIdentifier as String] as? String
+        let teamId = info[kSecCodeInfoTeamIdentifier as String] as? String
+        let mainExecUrl = info[kSecCodeInfoMainExecutable as String] as? URL
+        return (identifier, teamId, mainExecUrl?.standardizedFileURL.path)
+    }
+
+    /// Resolve the enclosing `.app` bundle path for an executable path, if any.
+    private func enclosingAppBundlePath(for executablePath: String) -> String? {
+        var url = URL(fileURLWithPath: executablePath).standardizedFileURL
+        while url.path != "/" {
+            if url.pathExtension == "app" {
+                return url.path
+            }
+            url.deleteLastPathComponent()
+        }
+        return nil
+    }
+
+    /// Validate the connecting XPC client using UID, optional host PID, and macOS code signing.
     private func validateClient(_ connection: NSXPCConnection) -> Bool {
-        // In production, verify the client's code signature matches our expectations
-        // For now, we trust all connections from the same app bundle
-
         let pid = connection.processIdentifier
-        NSLog("[ServiceXPC] Validating client with PID: %d", pid)
+        guard pid > 0 else {
+            xpcLog("Rejecting XPC client with invalid PID: \(pid)")
+            return false
+        }
 
-        // TODO: Implement proper code signature validation
-        // let code = SecCodeCreateWithPID(pid, ...)
-        // SecCodeCheckValidity(code, kSecCSDefaultFlags, requirement)
+        // Enforce same effective UID to block cross-user local connections.
+        let expectedUid = geteuid()
+        guard connection.effectiveUserIdentifier == expectedUid else {
+            xpcLog("Rejecting XPC client PID \(pid): UID \(connection.effectiveUserIdentifier) != \(expectedUid)")
+            return false
+        }
 
+        // When the parent ViewBridge host PID is known, require an exact match.
+        if let expectedPid = hostProcessId, pid != expectedPid {
+            xpcLog("Rejecting XPC client PID \(pid): expected host PID \(expectedPid)")
+            return false
+        }
+
+        // Inspect our own code signature to determine the expected Team ID and bundle path.
+        var selfCode: SecCode?
+        let selfStatus = SecCodeCopySelf(SecCSFlags(), &selfCode)
+        guard selfStatus == errSecSuccess, let resolvedSelfCode = selfCode,
+              let selfIdentity = signingIdentity(for: resolvedSelfCode) else {
+            xpcLog("Rejecting XPC client PID \(pid): failed to inspect service signing identity (OSStatus \(selfStatus))")
+            return false
+        }
+
+        // Obtain the connecting client's dynamic SecCode.
+        var clientCode: SecCode?
+        let attributes = [kSecGuestAttributePid as String: NSNumber(value: pid)] as CFDictionary
+        let guestStatus = SecCodeCopyGuestWithAttributes(nil, attributes, SecCSFlags(), &clientCode)
+        guard guestStatus == errSecSuccess, let resolvedClientCode = clientCode else {
+            xpcLog("Rejecting XPC client PID \(pid): SecCodeCopyGuestWithAttributes failed (OSStatus \(guestStatus))")
+            return false
+        }
+
+        guard let clientIdentity = signingIdentity(for: resolvedClientCode),
+              let clientIdentifier = clientIdentity.identifier, !clientIdentifier.isEmpty else {
+            xpcLog("Rejecting XPC client PID \(pid): missing signing identifier")
+            return false
+        }
+
+        let allowedIdentifiers = expectedHostBundleIdentifiers()
+        guard !allowedIdentifiers.isEmpty, allowedIdentifiers.contains(clientIdentifier) else {
+            xpcLog("Rejecting XPC client PID \(pid): unexpected signing identifier '\(clientIdentifier)' (expected one of \(allowedIdentifiers.sorted()))")
+            return false
+        }
+
+        // Signed build path: enforce Apple generic anchor + exact bundle ID + matching Team ID.
+        if let selfTeamId = selfIdentity.teamId, !selfTeamId.isEmpty {
+            guard clientIdentity.teamId == selfTeamId else {
+                xpcLog("Rejecting XPC client PID \(pid): Team ID mismatch ('\(clientIdentity.teamId ?? "none")' != '\(selfTeamId)')")
+                return false
+            }
+
+            let requirementString = "anchor apple generic and identifier \"\(clientIdentifier)\" and certificate leaf[subject.OU] = \"\(selfTeamId)\""
+            var requirement: SecRequirement?
+            let reqStatus = SecRequirementCreateWithString(
+                requirementString as CFString,
+                SecCSFlags(),
+                &requirement
+            )
+            guard reqStatus == errSecSuccess, let resolvedRequirement = requirement else {
+                xpcLog("Rejecting XPC client PID \(pid): failed to build SecRequirement (OSStatus \(reqStatus))")
+                return false
+            }
+
+            let validityStatus = SecCodeCheckValidity(resolvedClientCode, SecCSFlags(), resolvedRequirement)
+            guard validityStatus == errSecSuccess else {
+                xpcLog("Rejecting XPC client PID \(pid): SecCodeCheckValidity failed (OSStatus \(validityStatus))")
+                return false
+            }
+
+            xpcLog("Validated signed XPC client PID \(pid) (id=\(clientIdentifier), team=\(selfTeamId))")
+            return true
+        }
+
+        // Ad-hoc / unsigned local build path (e.g. local dev or `--unsigned` DMG):
+        // verify intact code signature and require the client executable to be the
+        // enclosing host `.app` bundle that houses this renderer service.
+        let validityStatus = SecCodeCheckValidity(resolvedClientCode, SecCSFlags(), nil)
+        guard validityStatus == errSecSuccess else {
+            xpcLog("Rejecting ad-hoc XPC client PID \(pid): SecCodeCheckValidity failed (OSStatus \(validityStatus))")
+            return false
+        }
+
+        guard let selfPath = selfIdentity.path,
+              let clientPath = clientIdentity.path,
+              let hostAppBundle = enclosingAppBundlePath(for: clientPath),
+              selfPath.hasPrefix(hostAppBundle + "/") else {
+            xpcLog("Rejecting ad-hoc XPC client PID \(pid): executable is not the enclosing host app bundle")
+            return false
+        }
+
+        xpcLog("Validated ad-hoc XPC client PID \(pid) (id=\(clientIdentifier), bundle=\(hostAppBundle))")
         return true
     }
 }
