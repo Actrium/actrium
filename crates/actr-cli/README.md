@@ -15,6 +15,19 @@ Meta (3):               actr config | version | completion
 
 Full help: `actr --help`, then drill down with `actr <command> --help`.
 
+## Developer signing keys
+
+Generate a Publisher-bound Ed25519 key pair for Actr Package submissions.
+
+```sh
+actr publisher developer keygen --publisher apps.example.com --output ./ed25519-key.json
+```
+
+Register `ed25519-public.json` in the Publisher Console. Use `ed25519-key.json`
+with `actr pkg pack --key` to sign packages for that Publisher. The command
+prints both local paths and the `actr-pub-…` fingerprint. Use a new output path
+for another pair, or explicitly pass `--force` to replace both files.
+
 ## Publisher Profile keys and signing
 
 The Publisher Profile signing key signs the domain's public metadata. The

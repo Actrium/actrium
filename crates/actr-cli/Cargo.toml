@@ -41,7 +41,7 @@ actr = { path = "../actr", version = "0.10.7", features = ["config"] }
 actr-hyper = { path = "../actr-hyper", version = "0.10.7" }
 
 # Actrium v1 session service (packaged Service host accepts Attach)
-actrium-runtime = { path = "../actrium-runtime" }
+actrium-runtime.workspace = true
 
 # Package format (.actr ZIP STORE)
 actr-pack = { workspace = true, features = ["profile-validation"] }
@@ -107,7 +107,7 @@ handlebars = "5.1"
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json.workspace = true
 serde_yaml = "0.9"
 toml.workspace = true
 toml_edit = "0.22"

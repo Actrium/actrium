@@ -130,8 +130,11 @@ fn realm_group_exposes_signing_keys() {
 }
 
 #[test]
-fn publisher_group_exposes_profile_and_registration() {
-    assert_eq!(subcommand_names("publisher"), ["profile", "register"]);
+fn publisher_group_exposes_profile_registration_and_developer_tools() {
+    assert_eq!(
+        subcommand_names("publisher"),
+        ["profile", "register", "developer"]
+    );
 }
 
 #[test]

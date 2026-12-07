@@ -1,16 +1,17 @@
-//! Offline Publisher Profile keys and signing for `/.well-known/actr`.
+//! Publisher Profiles, registration, and developer package keys.
 //!
-//! Profile signing keys authorize the domain's metadata. Package signing keys
-//! are generated separately by `actr pkg keygen` and listed by public key only.
+//! Profile signing keys authorize the domain's metadata at `/.well-known/actr`.
+//! Developer keys sign packages submitted to a Publisher.
 
+use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use actr_protocol::app_profile::sign_document;
 use actr_protocol::realm_management::ManagementOp;
 use actr_protocol::{
-    KeyStatus, PUBLISHER_PROFILE_SCHEMA, PackageSigningKey, PublisherProfile, RealmSigningKey,
-    SIGNATURE_ALGORITHM, package_key_id, parse_authority_member,
+    ActrType, KeyStatus, PUBLISHER_PROFILE_SCHEMA, PackageSigningKey, PublisherProfile,
+    RealmSigningKey, SIGNATURE_ALGORITHM, package_key_id, parse_authority_member,
 };
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -22,6 +23,7 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::pkg::{PkgKeygenArgs, generate_key_files};
 use super::realm::{RealmKeyFile, new_request};
 use super::realm_members;
 use crate::core::{Command, CommandContext, CommandResult, ComponentType};
@@ -38,6 +40,8 @@ pub enum PublisherCommand {
     Profile(ProfileArgs),
     /// Register a Publisher Profile with an Actr Facility Provider
     Register(RegisterPublisherArgs),
+    /// Manage developer keys for signing package submissions
+    Developer(DeveloperArgs),
 }
 
 #[derive(Args, Debug)]
@@ -60,6 +64,31 @@ pub struct RegisterPublisherArgs {
     /// Print the signed request instead of sending it
     #[arg(long)]
     pub print: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct DeveloperArgs {
+    #[command(subcommand)]
+    pub command: DeveloperCommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DeveloperCommand {
+    /// Generate a Publisher-bound Ed25519 key pair for Actr Package submissions
+    Keygen(DeveloperKeygenArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct DeveloperKeygenArgs {
+    /// Publisher domain to bind the developer key to
+    #[arg(long, value_name = "DOMAIN")]
+    pub publisher: String,
+    /// Private key file path, for example ./ed25519-key.json
+    #[arg(long, short = 'o', value_name = "FILE")]
+    pub output: PathBuf,
+    /// Replace the existing private and public key files
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[derive(Args, Debug)]
@@ -157,6 +186,11 @@ impl Command for PublisherArgs {
                 ProfileCommand::Sign(args) => sign_profile(args)?,
             },
             PublisherCommand::Register(args) => register_publisher(args).await?,
+            PublisherCommand::Developer(args) => match &args.command {
+                DeveloperCommand::Keygen(args) => {
+                    return developer_keygen(args).map(CommandResult::Success);
+                }
+            },
         };
         Ok(CommandResult::Success(serde_json::to_string_pretty(
             &output,
@@ -172,7 +206,7 @@ impl Command for PublisherArgs {
     }
 
     fn description(&self) -> &str {
-        "Manage Publisher Profiles and registration"
+        "Manage Publisher Profiles, registration, and developer signing keys"
     }
 }
 
@@ -220,6 +254,39 @@ async fn realm_management_endpoint(provider: &str) -> Result<String> {
         .await
         .with_context(|| format!("{url} is not an authority descriptor"))?;
     Ok(descriptor.require_service("realm-management")?.href.clone())
+}
+
+fn developer_keygen(args: &DeveloperKeygenArgs) -> Result<String> {
+    let publisher = args.publisher.to_ascii_lowercase();
+    ActrType::validate_publisher(&publisher)
+        .context("--publisher must be a valid Publisher name")?;
+    let stem = args
+        .output
+        .file_stem()
+        .context("--output must name a file")?;
+    let mut public_name = stem
+        .to_str()
+        .and_then(|name| name.strip_suffix("-key"))
+        .filter(|name| !name.is_empty())
+        .map_or_else(|| stem.to_os_string(), OsString::from);
+    public_name.push("-public.json");
+    let public_path = args.output.with_file_name(public_name);
+    let generated = generate_key_files(
+        &PkgKeygenArgs {
+            output: Some(args.output.clone()),
+            force: args.force,
+            publisher: Some(publisher),
+            no_register: true,
+            public_key_output: Some(public_path.clone()),
+        },
+        "Developer signing key for Actr Package submissions",
+    )?;
+    Ok(format!(
+        "Private key: {}\nPublic key: {}\nKey ID: {}",
+        args.output.display(),
+        public_path.display(),
+        package_key_id(&generated.public_key),
+    ))
 }
 
 fn validate_key_id(id: &str) -> Result<()> {
