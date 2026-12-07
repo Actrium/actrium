@@ -187,13 +187,27 @@ internal static class BrowserLocalListDocumentPolicy
 
     private static string BuildItem(BrowserLocalListDocumentItem item, string removeAttribute)
     {
-        if (!Uri.TryCreate(item.Address, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https" or "file"))
+        if (!Uri.TryCreate(item.Address, UriKind.Absolute, out var uri))
             return "";
 
+        string linkAddress;
+        if (uri.Scheme == "actr")
+        {
+            if (!ActrAddressInput.TryGetRestoreAddress(item.Address, out linkAddress))
+                return "";
+        }
+        else if (uri.Scheme is "http" or "https" or "file")
+        {
+            linkAddress = uri.UserInfo.Length == 0
+                ? item.Address
+                : new UriBuilder(uri) { UserName = "", Password = "" }.Uri.AbsoluteUri;
+        }
+        else
+        {
+            return "";
+        }
+
         var title = WebUtility.HtmlEncode(item.Title);
-        var linkAddress = uri.UserInfo.Length == 0
-            ? item.Address
-            : new UriBuilder(uri) { UserName = "", Password = "" }.Uri.AbsoluteUri;
         var address = WebUtility.HtmlEncode(linkAddress);
         var visitId = WebUtility.HtmlEncode(item.VisitId ?? "");
         var time = item.Time is null ? "" : $"<time>{WebUtility.HtmlEncode(item.Time)}</time>";

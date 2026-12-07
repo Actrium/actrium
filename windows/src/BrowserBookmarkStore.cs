@@ -148,9 +148,14 @@ internal sealed class BrowserBookmarkStore
 
     internal static bool TryNormalizeBookmarkAddress(string? address, out string normalizedAddress)
     {
-        if (string.IsNullOrWhiteSpace(address)
-            || NavigationPolicy.IsInternalAddress(address)
-            || !NavigationPolicy.TryNormalizeAddress(address, out normalizedAddress)
+        normalizedAddress = string.Empty;
+        if (string.IsNullOrWhiteSpace(address) || NavigationPolicy.IsInternalAddress(address))
+            return false;
+
+        if (ActrAddressInput.IsActrInput(address))
+            return ActrAddressInput.TryGetRestoreAddress(address, out normalizedAddress);
+
+        if (!NavigationPolicy.TryNormalizeAddress(address, out normalizedAddress)
             || !Uri.TryCreate(normalizedAddress, UriKind.Absolute, out var uri)
             || !IsBookmarkableUri(uri))
         {

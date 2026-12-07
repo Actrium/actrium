@@ -1167,6 +1167,35 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertFalse(document.Contains("q=<x>", StringComparison.Ordinal));
         return Task.CompletedTask;
     }),
+    ("stores and opens ACTR bookmarks without invite arguments", () =>
+    {
+        var filePath = CreateTempPath();
+        try
+        {
+            const string address = "actr://realm.example/k7m2q9xh";
+            const string input = address + "?args=%7B%22invite%22%3A%22test-proof%22%7D#section";
+            var store = new BrowserBookmarkStore(filePath);
+            AssertFalse(BrowserBookmarkStore.CanBookmarkAddress("ri_test-proof"));
+            AssertTrue(store.AddOrUpdate("ACTR fixture", input, DateTimeOffset.UtcNow));
+            var bookmark = store.Load().Items.Single();
+            AssertEqual(address, bookmark.Address);
+            AssertTrue(store.ContainsAddress(input));
+
+            var document = BrowserBookmarksDocumentPolicy.BuildDocument([bookmark with { Address = input }]);
+            AssertTrue(document.Contains($"href=\"{address}\"", StringComparison.Ordinal));
+            AssertFalse(document.Contains("test-proof", StringComparison.Ordinal));
+            var startPage = BrowserHomeDocumentPolicy.BuildDocument([bookmark], []);
+            AssertTrue(startPage.Contains($"href=\"{address}\"", StringComparison.Ordinal));
+            AssertTrue(startPage.Contains("window.actriumHost.openTab", StringComparison.Ordinal));
+            AssertTrue(store.RemoveAddress(address));
+            AssertFalse(store.ContainsAddress(address));
+        }
+        finally
+        {
+            DeleteBrowserStoreFiles(filePath);
+        }
+        return Task.CompletedTask;
+    }),
     ("deletes individual history visits and preserves legacy history pages", () =>
     {
         var filePath = CreateTempPath();

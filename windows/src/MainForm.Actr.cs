@@ -12,6 +12,15 @@ internal sealed partial class MainForm
             activeTab?.WebView.Focus();
     }
 
+    private void ShowTabWebView(BrowserTab tab)
+    {
+        // Keep the WebView2 controller attached as tabs come in and out of view.
+        if (tab.WebView.Parent != webViewHost)
+            webViewHost.Controls.Add(tab.WebView);
+        tab.WebView.BringToFront();
+        tab.WebView.Show();
+    }
+
     private void ShowWebContent(BrowserTab tab)
     {
         if (tab.ActrContent is not { } renderer)
@@ -20,10 +29,7 @@ internal sealed partial class MainForm
         renderer.SetActive(false);
         renderer.Dispose();
         if (activeTab == tab)
-        {
-            webViewHost.Controls.Add(tab.WebView);
-            tab.WebView.BringToFront();
-        }
+            ShowTabWebView(tab);
     }
 
     private async Task PresentActrAsync(BrowserTab tab, string address, VerifiedActrLaunch package,
@@ -73,7 +79,7 @@ internal sealed partial class MainForm
             tab.Favicon = null;
             attached = true;
             if (previous is null)
-                webViewHost.Controls.Remove(tab.WebView);
+                tab.WebView.Hide();
             else
             {
                 previous.SetActive(false);

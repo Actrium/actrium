@@ -67,7 +67,24 @@ internal static class BrowserHomeDocumentPolicy
               a:hover, a:focus-visible { color: var(--accent); }
             </style>
           </head>
-          <body><main>{{content}}</main></body>
+          <body>
+            <main>{{content}}<p role="status" data-open-error hidden></p></main>
+            <script>
+              document.querySelector("main").addEventListener("click", async event => {
+                const link = event.target.closest('a[href^="actr://"]');
+                if (!link || !window.actriumHost) return;
+                event.preventDefault();
+                const error = document.querySelector("[data-open-error]");
+                error.hidden = true;
+                try {
+                  await window.actriumHost.openTab({ url: link.getAttribute("href") });
+                } catch (cause) {
+                  error.textContent = cause?.message || "Could not open the bookmark.";
+                  error.hidden = false;
+                }
+              });
+            </script>
+          </body>
         </html>
         """;
     }

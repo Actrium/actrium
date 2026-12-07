@@ -1409,9 +1409,9 @@ internal sealed partial class MainForm : Form
 
         if (wasActive)
         {
-            webViewHost.Controls.Remove(tab.WebView);
             activeTab = null;
         }
+        webViewHost.Controls.Remove(tab.WebView);
 
         // Drop the closing tab (and its favicon image, disposed just below)
         // from the strip before the resources go away.
@@ -1465,7 +1465,7 @@ internal sealed partial class MainForm : Form
             else
             {
                 _ = CaptureTabSnapshotAsync(outgoingTab);
-                webViewHost.Controls.Remove(outgoingTab.WebView);
+                outgoingTab.WebView.Hide();
             }
         }
 
@@ -1476,8 +1476,7 @@ internal sealed partial class MainForm : Form
         }
         else
         {
-            webViewHost.Controls.Add(tab.WebView);
-            tab.WebView.BringToFront();
+            ShowTabWebView(tab);
         }
         activeTab = tab;
         if (tab.WebView.CoreWebView2 is not null && !tab.IsNavigating
@@ -2123,7 +2122,9 @@ internal sealed partial class MainForm : Form
             }
             else
             {
-                var title = activeTab.WebView.CoreWebView2?.DocumentTitle;
+                var title = activeTab.ActrContent is null
+                    ? activeTab.WebView.CoreWebView2?.DocumentTitle
+                    : activeTab.DisplayTitle;
                 if (bookmarkStore.AddOrUpdate(
                         string.IsNullOrWhiteSpace(title) ? activeTab.DisplayTitle : title,
                         activeTab.Address,
@@ -3082,7 +3083,7 @@ internal sealed partial class MainForm : Form
     {
         var previousActiveTabId = activeTab?.Id;
         var requestedAddress = FirstNonBlank(request.Url, request.Address, request.AppUrl);
-        var initialAddress = NormalizeOptionalHostAddress(requestedAddress);
+        var initialAddress = NormalizeOptionalHostAddress(sourceTabId, requestedAddress);
         var tab = await CreateAndActivateTabAsync(initialAddress);
 
         if (!string.IsNullOrWhiteSpace(request.Title))
@@ -3247,7 +3248,7 @@ internal sealed partial class MainForm : Form
             tab.WebView.CoreWebView2?.CanGoForward == true);
     }
 
-    private static string? NormalizeOptionalHostAddress(string? requestedAddress)
+    private string? NormalizeOptionalHostAddress(Guid sourceTabId, string? requestedAddress)
     {
         if (string.IsNullOrWhiteSpace(requestedAddress)
             || NavigationPolicy.IsHomeAddress(requestedAddress))
@@ -3263,6 +3264,15 @@ internal sealed partial class MainForm : Form
         if (NavigationPolicy.IsBookmarksAddress(requestedAddress))
         {
             return NavigationPolicy.BookmarksAddress;
+        }
+
+        if (ActrAddressInput.IsActrInput(requestedAddress)
+            && tabs.Any(tab => tab.Id == sourceTabId
+                && (NavigationPolicy.IsHomeAddress(tab.Address) || NavigationPolicy.IsBookmarksAddress(tab.Address)))
+            && BrowserBookmarkStore.TryNormalizeBookmarkAddress(requestedAddress, out var actrAddress)
+            && IsAddressBookmarked(actrAddress))
+        {
+            return actrAddress;
         }
 
         if (NavigationPolicy.TryNormalizeAddress(requestedAddress, out var normalizedAddress))

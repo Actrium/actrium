@@ -1,3 +1,4 @@
+use actr_protocol::uri::ActrUri;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -27188,7 +27189,7 @@ fn normalize_browser_storage_sync_payload(
         }
         BrowserStorageSyncPayload::Bookmark(payload) => {
             let id = normalize_required_sync_id(&payload.id)?;
-            let address = normalize_external_address(&payload.address)?;
+            let address = normalize_bookmark_address(&payload.address)?;
             let owner_kind = normalize_bookmark_owner_kind(&payload.owner_kind);
             let owner_id = normalize_bookmark_owner_id(&owner_kind, &payload.owner_id);
             Some(BrowserStorageSyncPayload::Bookmark(
@@ -28166,7 +28167,7 @@ fn normalize_history_item(item: BrowserHistoryItem) -> Option<BrowserHistoryItem
 }
 
 fn normalize_bookmark_item(item: BrowserBookmarkItem) -> Option<BrowserBookmarkItem> {
-    let address = normalize_external_address(&item.address)?;
+    let address = normalize_bookmark_address(&item.address)?;
     Some(BrowserBookmarkItem {
         title: normalize_title(&item.title, &address, "Bookmarked Page"),
         address,
@@ -28249,6 +28250,20 @@ fn normalize_session_address(address: &str) -> Option<String> {
 
 fn normalize_external_address(address: &str) -> Option<String> {
     canonicalize_external_address(address)
+}
+
+fn normalize_bookmark_address(address: &str) -> Option<String> {
+    let address = address.trim();
+    let (scheme, _) = address.split_once(':')?;
+    if !scheme.eq_ignore_ascii_case("actr") {
+        return normalize_external_address(address);
+    }
+
+    // Bookmarks name an Actr or Realm, without passing along navigation arguments.
+    let uri: ActrUri = address.split(['?', '#']).next()?.parse().ok()?;
+    uri.realm_id()?;
+    let canonical = uri.to_string();
+    (canonical.chars().count() <= MAX_SYNC_URL_LENGTH).then_some(canonical)
 }
 
 fn canonicalize_internal_address(address: &str) -> Option<&'static str> {
@@ -31334,7 +31349,7 @@ fn parse_browser_storage_bookmark_restore_bookmark_input(
     let id = normalize_required_sync_id(&browser_storage_value_string(value, &["id"])?)?;
     let folder_id = browser_storage_value_string(value, &["folderId", "folder_id"])
         .and_then(|folder_id| normalize_optional_sync_id(Some(folder_id)));
-    let address = normalize_external_address(&browser_storage_value_string(value, &["address"])?)?;
+    let address = normalize_bookmark_address(&browser_storage_value_string(value, &["address"])?)?;
     let title = browser_storage_value_string(value, &["title"]).unwrap_or_default();
     let sort_order = normalize_browser_storage_sort_order(browser_storage_value_i64(
         value,
@@ -31744,7 +31759,7 @@ fn parse_browser_storage_bookmark_ownership_input(
     let id = normalize_required_sync_id(&browser_storage_value_string(value, &["id"])?)?;
     let folder_id = browser_storage_value_string(value, &["folderId", "folder_id"])
         .and_then(|folder_id| normalize_optional_sync_id(Some(folder_id)));
-    let address = normalize_external_address(&browser_storage_value_string(value, &["address"])?)?;
+    let address = normalize_bookmark_address(&browser_storage_value_string(value, &["address"])?)?;
     let title = browser_storage_value_string(value, &["title"]).unwrap_or_default();
     let sort_order = normalize_browser_storage_sort_order(browser_storage_value_i64(
         value,

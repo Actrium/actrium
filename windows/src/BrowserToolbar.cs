@@ -61,7 +61,7 @@ internal sealed class BrowserToolbar : UserControl
             AccessibleName = BrowserStrings.Get("toolbar.address"),
             PlaceholderText = BrowserStrings.Get("toolbar.addressPlaceholder"),
         };
-        addressPanel = new BrowserThemedBorderPanel(addressBox);
+        addressPanel = new BrowserThemedBorderPanel(addressBox, drawBorder: false);
 
         Controls.Add(TabStrip);
         Controls.Add(newTabButton);
@@ -266,9 +266,9 @@ internal sealed class BrowserToolbar : UserControl
             ? BrowserGlyphs.BookmarkStarFilled
             : BrowserGlyphs.BookmarkStar).ToString();
         bookmarkButton.EnabledForeground = isBookmarked ? theme.Accent : null;
-        toolTip.SetToolTip(
-            bookmarkButton,
-            BrowserStrings.Get(isBookmarked ? "toolbar.tooltip.removeBookmark" : "toolbar.tooltip.bookmark"));
+        var label = BrowserStrings.Get(isBookmarked ? "toolbar.tooltip.removeBookmark" : "toolbar.tooltip.bookmark");
+        bookmarkButton.AccessibleName = label;
+        toolTip.SetToolTip(bookmarkButton, label);
     }
 
     private BrowserThemedButton CreateGlyphButton(char glyph, string tooltipKey)
@@ -479,12 +479,14 @@ internal sealed class BrowserThemedBorderPanel : Panel
 {
     private readonly TextBox innerBox;
     private readonly Control? trailingControl;
+    private readonly bool drawBorder;
     private BrowserTheme theme = BrowserTheme.Light;
 
-    public BrowserThemedBorderPanel(TextBox innerBox, Control? trailingControl = null)
+    public BrowserThemedBorderPanel(TextBox innerBox, Control? trailingControl = null, bool drawBorder = true)
     {
         this.innerBox = innerBox;
         this.trailingControl = trailingControl;
+        this.drawBorder = drawBorder;
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
         Controls.Add(innerBox);
         if (trailingControl is not null)
@@ -501,8 +503,8 @@ internal sealed class BrowserThemedBorderPanel : Panel
     public void ApplyTheme(BrowserTheme theme)
     {
         this.theme = theme;
-        BackColor = theme.InputBackground;
-        innerBox.BackColor = theme.InputBackground;
+        BackColor = drawBorder ? theme.InputBackground : theme.TabActiveBackground;
+        innerBox.BackColor = BackColor;
         innerBox.ForeColor = theme.InputForeground;
         LayoutInnerBox();
         Invalidate();
@@ -511,6 +513,9 @@ internal sealed class BrowserThemedBorderPanel : Panel
     protected override void OnPaint(PaintEventArgs args)
     {
         base.OnPaint(args);
+        if (!drawBorder)
+            return;
+
         var borderColor = innerBox.Focused ? theme.Accent : theme.Border;
         var thickness = BrowserTheme.Metrics.Scale(BrowserTheme.Metrics.BorderThickness, DeviceDpi);
         using var pen = new Pen(borderColor, thickness);
