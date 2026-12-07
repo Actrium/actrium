@@ -2065,7 +2065,10 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 }
 
                 let previous = loadedRealmFronts[replacingTabId]
-                let available = RealmFrontSelection(front: accepted.frontSelectionKey, service: accepted.serviceSelectionKey)
+                let available = RealmFrontSelection(
+                    front: accepted.frontSelectionKey, service: accepted.serviceSelectionKey,
+                    applicationTemplateId: profile.applicationTemplateId
+                )
                 let installedBody = previous == nil ? savedInstalledProfile : nil
                 let installed = installedBody.flatMap { body in
                     try? ActriumCore.acceptRealmProfileUpdate(
@@ -2074,8 +2077,11 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     )
                 }
                 let installedSelection: RealmFrontSelection? = installed.flatMap { snapshot in
-                    guard snapshot.profile != nil else { return nil }
-                    return RealmFrontSelection(front: snapshot.frontSelectionKey, service: snapshot.serviceSelectionKey)
+                    guard let profile = snapshot.profile else { return nil }
+                    return RealmFrontSelection(
+                        front: snapshot.frontSelectionKey, service: snapshot.serviceSelectionKey,
+                        applicationTemplateId: profile.applicationTemplateId
+                    )
                 }
                 let front = profile.packages.first { $0.reference == profile.frontPackage }
                 let reloadLocalFront = localFrontApprovals[replacingTabId] != nil && front?.localPath != nil
@@ -2122,12 +2128,16 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 let publisher = try await realmPublisher(for: profile.packageType)
                 try Task.checkCancellation()
                 guard try profileIsCurrent() else { return }
+                guard let publisherIdentity = publisher.storageIdentity else {
+                    throw GuestLocalStorageError.InvalidPublisher(message: "Verified Publisher identity is missing.")
+                }
                 let publisherDomain = publisher.domain
                 if let front, let localPath = front.localPath {
                     let selectedProfile = RealmProfileStore.AcceptedRealm(info: profile, signingKeyId: accepted.signingKeyId)
                     if let installedTabId = try await loadLocalRealmFront(
                         front, policy: localPath, accepted: selectedProfile, profileData: profileData,
-                        publisher: publisher, address: address.absoluteString, tabId: replacingTabId,
+                        publisher: publisher, publisherIdentity: publisherIdentity,
+                        address: address.absoluteString, tabId: replacingTabId,
                         isCurrent: { (try? profileIsCurrent()) == true }
                     ) {
                         loadedRealmFronts[installedTabId] = loadedFront
@@ -2238,7 +2248,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 guard try profileIsCurrent(), let storageIndex = tabIndex() else { return }
                 let preparedStorage = try await RendererProcessPool.shared.prepareLocalStorage(
                     tabId: replacingTabId, reloadKey: tabs[storageIndex].reloadNonce,
-                    origin: manifest.storageOrigin(devDirectory: nil), publisherIdentity: publisher.storageIdentity,
+                    origin: manifest.storageOrigin(devDirectory: nil, applicationTemplateId: profile.applicationTemplateId),
+                    publisherIdentity: publisherIdentity,
                     manifest: manifest.capabilityManifestJSON, permissions: manifest.permissions
                 )
                 try Task.checkCancellation()
@@ -2248,9 +2259,6 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                 ], database: guestStorageDatabase) {
                     try Task.checkCancellation()
                     guard try profileIsCurrent() else { return }
-                    guard let publisherIdentity = publisher.storageIdentity else {
-                        throw GuestLocalStorageError.InvalidPublisher(message: "Verified Publisher identity is missing.")
-                    }
                     guard importACTRPackage(
                         from: cachedArchiveURL,
                         knownDigest: digest,
@@ -2258,6 +2266,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                         requireSignature: true,
                         additionalTrustedKeys: publisherKeys,
                         publisherStorageIdentity: publisherIdentity,
+                        storageApplicationTemplateId: profile.applicationTemplateId,
                         preparedLocalStorage: preparedStorage,
                         replacingTabId: replacingTabId,
                         realmAddress: address,
@@ -2329,6 +2338,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         accepted: RealmProfileStore.AcceptedRealm,
         profileData: Data,
         publisher: PublisherProfileInfo,
+        publisherIdentity: String,
         address: String,
         tabId: UUID,
         isCurrent: @MainActor () -> Bool
@@ -2475,9 +2485,10 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
             }.value
         }
         guard let storageIndex = tabs.firstIndex(where: { $0.id == tabId }) else { return nil }
+        let storageOrigin = manifest.storageOrigin(devDirectory: nil, applicationTemplateId: profile.applicationTemplateId)
         let preparedStorage = try await RendererProcessPool.shared.prepareLocalStorage(
             tabId: tabId, reloadKey: tabs[storageIndex].reloadNonce,
-            origin: manifest.storageOrigin(devDirectory: nil), publisherIdentity: publisher.storageIdentity,
+            origin: storageOrigin, publisherIdentity: publisherIdentity,
             manifest: capabilities, permissions: manifest.permissions
         )
         try await RealmProfileStore.requirePublisherKeys(publisherKeys, database: guestStorageDatabase)
@@ -2512,8 +2523,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     appId: "actrium.local-front/\(profile.realmName)/\(digest)",
                     groupId: tabs[index].groupId, unifiedScript: script, guestExtractedPath: root.path,
                     guestEntry: entry, capabilityManifestJSON: capabilities,
-                    localStorageOrigin: manifest.storageOrigin(devDirectory: nil),
-                    localStoragePublisherIdentity: publisher.storageIdentity, preparedLocalStorage: preparedStorage,
+                    localStorageOrigin: storageOrigin,
+                    localStoragePublisherIdentity: publisherIdentity, preparedLocalStorage: preparedStorage,
                     contractName: manifest.contractName,
                     contractVersion: manifest.contractVersion, permissions: manifest.permissions,
                     leftPanelDefaultVisible: manifest.leftPanelDefaultVisible,
@@ -2997,6 +3008,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         requireSignature: Bool = true,
         additionalTrustedKeys: [Data] = [],
         publisherStorageIdentity: String? = nil,
+        storageApplicationTemplateId: String? = nil,
         preparedLocalStorage: PreparedLocalStorage? = nil,
         replacingTabId: UUID? = nil,
         realmAddress: URL? = nil,
@@ -3122,7 +3134,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                     permissions: manifestInfo.permissions,
                     capabilityManifestJSON: manifestInfo.capabilityManifestJSON,
                     localStorageOrigin: manifestInfo.storageOrigin(
-                        devDirectory: isDirectory.boolValue ? resolvedURL : nil
+                        devDirectory: isDirectory.boolValue ? resolvedURL : nil,
+                        applicationTemplateId: storageApplicationTemplateId
                     ),
                     localStoragePublisherIdentity: publisherStorageIdentity,
                     preparedLocalStorage: preparedLocalStorage,

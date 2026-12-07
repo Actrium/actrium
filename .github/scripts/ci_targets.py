@@ -54,9 +54,11 @@ CSHARP_CORE_DEPENDENCY_PREFIXES = (
     "crates/actr-pack/",
     "crates/actr-platform-traits/",
     "crates/actr-protocol/",
+    "crates/actr-relay-security/",
     "crates/actr-runtime/",
     "crates/actr-runtime-mailbox/",
     "crates/actr-service-compat/",
+    "crates/actrium-runtime/",
 )
 
 ACTR_CORE_PREFIXES = (
@@ -69,9 +71,24 @@ ACTR_CORE_PREFIXES = (
     "crates/actr-platform-native/",
     "crates/actr-platform-traits/",
     "crates/actr-protocol/",
+    "crates/actr-relay-security/",
     "crates/actr-runtime/",
     "crates/actr-runtime-mailbox/",
     "crates/actr-service-compat/",
+    "crates/actrium-runtime/",
+)
+
+OTHER_RUST_WORKSPACE_PREFIXES = (
+    "crates/actr-cli/",
+    "crates/actr-error-fixture/",
+    "crates/actr-ffi/",
+    "crates/actr-mock-loran/",
+    "crates/actrium-core/",
+    "crates/actrium-sync/",
+    "crates/actrium-vault/",
+    "crates/keel-native-guest/",
+    "tools/actr/wit-compile-web/",
+    "tools/actr/wit-lint/",
 )
 
 
@@ -168,6 +185,15 @@ def detect_targets(changed_files: list[str], full_run: bool) -> tuple[dict[str, 
             reasons.append(f"core_dependency:{path}")
             continue
 
+        if path == "loran/deploy/Cargo.lock":
+            targets["rust_core"] = True
+            reasons.append(f"loran_deploy_lock:{path}")
+            continue
+
+        if path.startswith("loran/deploy/"):
+            # Excluded from root Cargo.toml; covered by ci-loran-deploy.yml.
+            continue
+
         if path.startswith("crates/loran-") or path.startswith("loran/"):
             targets["rust_core"] = True
             reasons.append(f"loran_workspace:{path}")
@@ -195,9 +221,12 @@ def detect_targets(changed_files: list[str], full_run: bool) -> tuple[dict[str, 
             reasons.append(f"kotlin_codegen:{path}")
             continue
 
-        if path.startswith(("crates/actr-cli/", "crates/actr-ffi/")):
+        if path.startswith(OTHER_RUST_WORKSPACE_PREFIXES):
             targets["rust_core"] = True
             reasons.append(f"rust_workspace:{path}")
+            if path.startswith("crates/actrium-core/"):
+                targets["macos_host"] = True
+                reasons.append(f"macos_host:{path}")
             continue
 
         if path.startswith("tools/actr/protoc-gen/rust/"):

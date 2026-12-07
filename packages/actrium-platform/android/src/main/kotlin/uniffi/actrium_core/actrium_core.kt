@@ -1307,6 +1307,8 @@ internal open class UniffiVTableCallbackInterfaceGuestLocalStorageDeadline(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is
 // rather `InterfaceTooLargeException`, caused by too many methods
@@ -1892,6 +1894,8 @@ fun uniffi_actrium_core_checksum_method_guestlocalstorage_write_authorized(
 ): Short
 fun uniffi_actrium_core_checksum_constructor_guestlocalstorage_new(
 ): Short
+fun uniffi_actrium_core_checksum_constructor_guestlocalstorage_new_encrypted_split(
+): Short
 fun uniffi_actrium_core_checksum_constructor_guestlocalstorage_new_split(
 ): Short
 fun uniffi_actrium_core_checksum_method_guestlocalstoragedeadline_expired(
@@ -1951,6 +1955,8 @@ internal interface UniffiLib : Library {
 fun uniffi_actrium_core_fn_free_guestlocalstorage(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 fun uniffi_actrium_core_fn_constructor_guestlocalstorage_new(`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): Pointer
+fun uniffi_actrium_core_fn_constructor_guestlocalstorage_new_encrypted_split(`path`: RustBuffer.ByValue,`publisher`: Pointer,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Pointer
 fun uniffi_actrium_core_fn_constructor_guestlocalstorage_new_split(`path`: RustBuffer.ByValue,`publisher`: Pointer,uniffi_out_err: UniffiRustCallStatus,
 ): Pointer
@@ -3505,6 +3511,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actrium_core_checksum_constructor_guestlocalstorage_new() != 18051.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_actrium_core_checksum_constructor_guestlocalstorage_new_encrypted_split() != 31397.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_actrium_core_checksum_constructor_guestlocalstorage_new_split() != 32500.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -4293,6 +4302,17 @@ open class GuestLocalStorage: Disposable, AutoCloseable, GuestLocalStorageInterf
 
 
     companion object {
+
+    @Throws(GuestLocalStorageException::class) fun `newEncryptedSplit`(`path`: kotlin.String, `publisher`: GuestLocalStorage, `key`: kotlin.ByteArray): GuestLocalStorage {
+            return FfiConverterTypeGuestLocalStorage.lift(
+    uniffiRustCallWithError(GuestLocalStorageException) { _status ->
+    UniffiLib.INSTANCE.uniffi_actrium_core_fn_constructor_guestlocalstorage_new_encrypted_split(
+        FfiConverterString.lower(`path`),FfiConverterTypeGuestLocalStorage.lower(`publisher`),FfiConverterByteArray.lower(`key`),_status)
+}
+    )
+    }
+
+
          fun `newSplit`(`path`: kotlin.String, `publisher`: GuestLocalStorage): GuestLocalStorage {
             return FfiConverterTypeGuestLocalStorage.lift(
     uniffiRustCall() { _status ->
@@ -6807,6 +6827,7 @@ data class RealmProfileInfo (
      * Canonical Realm name `<realm_id>@<domain>`.
      */
     var `realmName`: kotlin.String,
+    var `applicationTemplateId`: kotlin.String,
     var `displayName`: kotlin.String,
     /**
      * Always `active`; retired Realms are rejected.
@@ -6858,6 +6879,7 @@ public object FfiConverterTypeRealmProfileInfo: FfiConverterRustBuffer<RealmProf
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
             FfiConverterULong.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
@@ -6876,6 +6898,7 @@ public object FfiConverterTypeRealmProfileInfo: FfiConverterRustBuffer<RealmProf
 
     override fun allocationSize(value: RealmProfileInfo) = (
             FfiConverterString.allocationSize(value.`realmName`) +
+            FfiConverterString.allocationSize(value.`applicationTemplateId`) +
             FfiConverterString.allocationSize(value.`displayName`) +
             FfiConverterString.allocationSize(value.`status`) +
             FfiConverterULong.allocationSize(value.`sequence`) +
@@ -6895,6 +6918,7 @@ public object FfiConverterTypeRealmProfileInfo: FfiConverterRustBuffer<RealmProf
 
     override fun write(value: RealmProfileInfo, buf: ByteBuffer) {
             FfiConverterString.write(value.`realmName`, buf)
+            FfiConverterString.write(value.`applicationTemplateId`, buf)
             FfiConverterString.write(value.`displayName`, buf)
             FfiConverterString.write(value.`status`, buf)
             FfiConverterULong.write(value.`sequence`, buf)
@@ -7959,6 +7983,10 @@ sealed class GuestLocalStorageException(message: String): kotlin.Exception(messa
 
         class ExpiredBeforeStart(message: String) : GuestLocalStorageException(message)
 
+        class EncryptionUnavailable(message: String) : GuestLocalStorageException(message)
+
+        class DatabaseUnlockFailed(message: String) : GuestLocalStorageException(message)
+
 
     companion object ErrorHandler : UniffiRustCallStatusErrorHandler<GuestLocalStorageException> {
         override fun lift(error_buf: RustBuffer.ByValue): GuestLocalStorageException = FfiConverterTypeGuestLocalStorageError.lift(error_buf)
@@ -7982,6 +8010,8 @@ public object FfiConverterTypeGuestLocalStorageError : FfiConverterRustBuffer<Gu
             8 -> GuestLocalStorageException.MigrationConflict(FfiConverterString.read(buf))
             9 -> GuestLocalStorageException.Conflict(FfiConverterString.read(buf))
             10 -> GuestLocalStorageException.ExpiredBeforeStart(FfiConverterString.read(buf))
+            11 -> GuestLocalStorageException.EncryptionUnavailable(FfiConverterString.read(buf))
+            12 -> GuestLocalStorageException.DatabaseUnlockFailed(FfiConverterString.read(buf))
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
 
@@ -8031,6 +8061,14 @@ public object FfiConverterTypeGuestLocalStorageError : FfiConverterRustBuffer<Gu
             }
             is GuestLocalStorageException.ExpiredBeforeStart -> {
                 buf.putInt(10)
+                Unit
+            }
+            is GuestLocalStorageException.EncryptionUnavailable -> {
+                buf.putInt(11)
+                Unit
+            }
+            is GuestLocalStorageException.DatabaseUnlockFailed -> {
+                buf.putInt(12)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }

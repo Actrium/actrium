@@ -124,6 +124,16 @@ async fn build_admin_ui_router(
         .as_ref()
         .map(|profiles| super::realm_management::router(profiles.clone(), config.realm.clone()));
     let provider = realm_profiles.as_ref().map(|p| p.provider_id().to_owned());
+    let app_domain = provider.clone().unwrap_or_else(|| {
+        config
+            .bind
+            .http
+            .as_ref()
+            .and_then(|http| actr_protocol::uri::ActrUri::from_domain(&http.domain_name).ok())
+            .filter(|uri| !uri.is_local())
+            .map(|uri| uri.domain().to_owned())
+            .unwrap_or_else(|| "localhost".into())
+    });
     if let Some(issuer) = aid_issuer {
         service = service.with_aid_issuer(issuer);
     }
@@ -185,6 +195,7 @@ async fn build_admin_ui_router(
         app_management,
         domain_management,
         provider,
+        app_domain,
         package_verifier: Default::default(),
         package_uploads: super::admin_api::package_upload::PackageUploads::configured(config)?,
         package_catalog: super::admin_api::packages::PackageCatalog::configured(config)

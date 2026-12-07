@@ -77,6 +77,23 @@ pub struct RealmInfo {
     pub name: String,
     pub display_name: String,
     pub status: RealmStatus,
+    /// ID in the application catalog used to create this Realm.
+    pub application_template_id: String,
+}
+
+pub fn check_application_template_id(id: &str) -> Result<(), &'static str> {
+    if id.len() <= 64
+        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    {
+        Ok(())
+    } else {
+        Err(
+            "Template ID must start with a letter or digit and use at most 64 letters, digits, dots, underscores, or hyphens.",
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -627,6 +644,7 @@ impl RealmProfile {
                 self.realm.name
             ));
         }
+        check_application_template_id(&self.realm.application_template_id)?;
         if self.selection.is_none()
             && self.stored_primary.is_none()
             && self.realm.status == RealmStatus::Active
@@ -870,7 +888,7 @@ mod tests {
         json!({
             "schema": "actr.realm/v1",
             "sequence": sequence,
-            "realm": { "name": NAME, "display_name": "Acme Notes", "status": "active" },
+            "realm": { "name": NAME, "display_name": "Acme Notes", "status": "active", "application_template_id": "notes" },
             "primary_package": "service",
             "front_package": "ui",
             "packages": {

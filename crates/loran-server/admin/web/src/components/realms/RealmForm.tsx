@@ -23,15 +23,12 @@ interface RealmFormProps {
  */
 export function RealmForm({ onSubmit, onClose, onRefresh, provider, limit, packageVerifierAvailable }: RealmFormProps) {
   const [policy, setPolicy] = useState<RealmPolicy>({ membership: "invite-only" });
-  const [name, setName] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [selection, setSelection] = useState<PackageSelection>(emptyPackageSelection);
   const [templates, setTemplates] = useState<ApplicationTemplate[]>([]);
   const [templateId, setTemplateId] = useState("");
   const [templateError, setTemplateError] = useState("");
-  const [saveAsTemplate, setSaveAsTemplate] = useState(false);
   const [templateName, setTemplateName] = useState("");
-  const [templateResult, setTemplateResult] = useState<{ message: string; failed?: boolean }>();
   const [advanced, setAdvanced] = useState(false);
   const [selectionText, setSelectionText] = useState("");
   const jsonSelection = advanced ? parseSelection(selectionText) : null;
@@ -96,38 +93,31 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, limit, packa
     setLoading(true);
 
     try {
-      if (provider && name.split("@")[1] !== provider)
-        throw Error(
-          "Create an app under " + provider + " here. For another domain use External domain · signed requests.",
-        );
       if (!activeSelection) throw Error(jsonSelection?.error ?? "Invalid package selection.");
       if (!advanced && front.local_path && !validLocalFrontPath(front.href)) {
         throw Error("Enter a safe absolute .actr path or a file name.");
       }
+      let selectedTemplateId = templateId;
+      if (provider && !selectedTemplateId) {
+        const savedTemplate = await api.saveApplicationTemplate({ name: templateName, selection: activeSelection });
+        setTemplates((existing) => [...existing, savedTemplate]);
+        setTemplateId(savedTemplate.id);
+        selectedTemplateId = savedTemplate.id;
+      }
       const resp = await onSubmit({
-        realm: name,
         policy,
         enabled: false,
         ...(displayName ? { display_name: displayName } : {}),
-        ...(templateId ? { template_id: templateId } : {}),
+        ...(selectedTemplateId ? { template_id: selectedTemplateId } : {}),
         ...((advanced || selectingPackages) ? activeSelection : {}),
       });
-      if (!resp.success) throw Error(resp.error_message || "App creation failed");
-      setCreatedRealm(resp.realm?.realm ?? name);
+      if (!resp.success || !resp.realm?.realm) throw Error(resp.error_message || "App creation failed");
+      setCreatedRealm(resp.realm.realm);
       if (resp.owner_invite) {
         setOwnerInvite(resp.owner_invite);
         setInviteExpiresAt(resp.owner_invite_expires_at ?? null);
       }
       setStep("success");
-      if (provider && !templateId && saveAsTemplate) {
-        const requested = { id: name.split("@")[0], name: templateName, selection: activeSelection };
-        setTemplateResult({ message: "Saving template..." });
-        void api.saveApplicationTemplate(requested).then(() => {
-          setTemplateResult({ message: "Application template saved." });
-        }).catch((err) => {
-          setTemplateResult({ message: "Application template could not be saved. " + err.message, failed: true });
-        });
-      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Operation failed");
     } finally {
@@ -166,12 +156,6 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, limit, packa
     }
   }
 
-  const templateStatus = templateResult && (
-    <p role={templateResult.failed ? "alert" : "status"} className={templateResult.failed ? "text-sm text-red-700" : "text-sm text-gray-600"}>
-      {templateResult.message}
-    </p>
-  );
-
   if (step === "success" && !ownerInvite) {
     return (
       <div role="dialog" className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
@@ -180,7 +164,6 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, limit, packa
           <p className="text-sm">
             {createdRealm} is suspended. Open the app to review its status and use Owner recovery if needed.
           </p>
-          {templateStatus}
           <button type="button" onClick={onClose} className="rounded border px-3 py-2">
             Close
           </button>
@@ -201,7 +184,6 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, limit, packa
           </div>
 
           <div className="space-y-6">
-            {templateStatus}
             <div className="rounded-lg bg-amber-50 border border-amber-200 p-4">
               <div className="flex items-start gap-3">
                 <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
@@ -285,25 +267,6 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, limit, packa
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">App ID</label>
-            <input
-              type="text"
-              aria-label="App ID"
-              value={name}
-              onChange={(e) => setName(e.target.value.trim())}
-              placeholder="realm-id@example.com"
-              title="<realm_id>@<domain>"
-              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 disabled:bg-gray-50 disabled:text-gray-500 font-mono"
-              required
-              autoFocus
-            />
-            <p className="mt-1 text-xs text-gray-500">
-              Use {provider ? "an ID ending in @" + provider : "the full Realm name"}. The App ID stays fixed,
-              including after retirement.
-            </p>
-          </div>
-
-          <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">
               Display Name <span className="font-normal text-gray-400">(optional)</span>
             </label>
@@ -312,6 +275,7 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, limit, packa
               aria-label="Display name"
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
+              autoFocus
               className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
             />
           </div>
@@ -331,7 +295,7 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, limit, packa
                   disabled={loading}
                   onChange={(event) => chooseTemplate(event.target.value)}
                 >
-                  <option value="">Select packages directly</option>
+                  <option value="">Create template from selected packages</option>
                   {templates.map((template) => <option value={template.id} key={template.id}>{template.name}</option>)}
                 </select>
               </label>
@@ -378,19 +342,11 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, limit, packa
               A signed App needs one main Service and one Front.
             </p>
             {provider && !templateId && (
-              <>
-                <label className="flex items-center gap-2 text-sm">
-                  <input type="checkbox" checked={saveAsTemplate} onChange={(event) => setSaveAsTemplate(event.target.checked)} />
-                  Save as application template
-                </label>
-                {saveAsTemplate && (
-                  <label className="grid gap-1 text-sm">
-                    Template name
-                    <input className="rounded-lg border border-gray-300 px-3 py-2" value={templateName}
-                      onChange={(event) => setTemplateName(event.target.value)} maxLength={64} required />
-                  </label>
-                )}
-              </>
+              <label className="grid gap-1 text-sm">
+                Template name
+                <input className="rounded-lg border border-gray-300 px-3 py-2" value={templateName}
+                  onChange={(event) => setTemplateName(event.target.value)} maxLength={64} required disabled={loading} />
+              </label>
             )}
           </div>
 

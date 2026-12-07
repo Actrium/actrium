@@ -1,7 +1,6 @@
 // Run against a disposable loopback AFP with authority and local Relay disabled,
 // relay.public_url set, and no actr verifier. Uses the same browser variables as e2e-apps.
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 
@@ -49,9 +48,12 @@ try {
   });
   assert.equal(verification.status(), 503);
   await advanced.uncheck();
-  const app = "standalone-e2e-" + randomUUID().slice(0, 8) + "@localhost";
-  await page.getByLabel("App ID", { exact: true }).fill(app);
+  assert.equal(await page.getByLabel("App ID", { exact: true }).count(), 0);
+  const creation = page.waitForResponse((r) => r.url() === url("/admin/api/realms") && r.request().method() === "POST");
   await button("Next").click();
+  const created = await creation;
+  assert.equal(created.status(), 201);
+  const app = (await created.json()).realm.realm;
   await button("I have saved the invite, resume app").click();
   console.log("PASS missing verifier disables only package verification");
 

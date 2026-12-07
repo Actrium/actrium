@@ -536,7 +536,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             "sha256": digest, "type": format!("{PUBLISHER}/{program}@1.0.0") })
     };
     let created = create_provider_realm_with(&client, &base, token, json!({
-        "realm": REALM, "front_package":"front", "primary_package":"service", "packages": {
+        "realm": REALM, "application_template_id": "precheck", "front_package":"front", "primary_package":"service", "packages": {
             "front": selected(FRONT, &front_archive), "service": selected(SERVICE, &service_archive),
         }
     })).await;
@@ -858,7 +858,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     // A hosted Realm whose verified packages declare net.https / UI_OUTPUT gets
     // signed UNCONTROLLED conclusions, and omitting net.https or Text is rejected.
     let red_created = create_provider_realm_with(&client, &base, token, json!({
-        "realm": RED_REALM, "front_package": "front", "primary_package": "service", "packages": {
+        "realm": RED_REALM, "application_template_id": "precheck-red", "front_package": "front", "primary_package": "service", "packages": {
             "front": selected(UI_FRONT, &ui_front_archive),
             "service": selected(HTTPS_SERVICE, &https_service_archive),
         }

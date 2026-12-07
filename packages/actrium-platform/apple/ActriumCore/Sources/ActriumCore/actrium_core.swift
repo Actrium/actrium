@@ -662,6 +662,16 @@ public convenience init(path: String) {
     }
 
 
+public static func newEncryptedSplit(path: String, publisher: GuestLocalStorage, key: Data)throws  -> GuestLocalStorage  {
+    return try  FfiConverterTypeGuestLocalStorage_lift(try rustCallWithError(FfiConverterTypeGuestLocalStorageError_lift) {
+    uniffi_actrium_core_fn_constructor_guestlocalstorage_new_encrypted_split(
+        FfiConverterString.lower(path),
+        FfiConverterTypeGuestLocalStorage_lower(publisher),
+        FfiConverterData.lower(key),$0
+    )
+})
+}
+
 public static func newSplit(path: String, publisher: GuestLocalStorage) -> GuestLocalStorage  {
     return try!  FfiConverterTypeGuestLocalStorage_lift(try! rustCall() {
     uniffi_actrium_core_fn_constructor_guestlocalstorage_new_split(
@@ -6043,6 +6053,7 @@ public struct RealmProfileInfo {
      * Canonical Realm name `<realm_id>@<domain>`.
      */
     public var realmName: String
+    public var applicationTemplateId: String
     public var displayName: String
     /**
      * Always `active`; retired Realms are rejected.
@@ -6086,7 +6097,7 @@ public struct RealmProfileInfo {
     public init(
         /**
          * Canonical Realm name `<realm_id>@<domain>`.
-         */realmName: String, displayName: String,
+         */realmName: String, applicationTemplateId: String, displayName: String,
         /**
          * Always `active`; retired Realms are rejected.
          */status: String, sequence: UInt64, primaryPackage: String, frontPackage: String, packages: [RealmPackageInfo],
@@ -6110,6 +6121,7 @@ public struct RealmProfileInfo {
          * Actr Facility Provider ID; a membership client binds to it.
          */providerId: String, verifier: RealmVerifierInfo?) {
         self.realmName = realmName
+        self.applicationTemplateId = applicationTemplateId
         self.displayName = displayName
         self.status = status
         self.sequence = sequence
@@ -6136,6 +6148,9 @@ extension RealmProfileInfo: Sendable {}
 extension RealmProfileInfo: Equatable, Hashable {
     public static func ==(lhs: RealmProfileInfo, rhs: RealmProfileInfo) -> Bool {
         if lhs.realmName != rhs.realmName {
+            return false
+        }
+        if lhs.applicationTemplateId != rhs.applicationTemplateId {
             return false
         }
         if lhs.displayName != rhs.displayName {
@@ -6188,6 +6203,7 @@ extension RealmProfileInfo: Equatable, Hashable {
 
     public func hash(into hasher: inout Hasher) {
         hasher.combine(realmName)
+        hasher.combine(applicationTemplateId)
         hasher.combine(displayName)
         hasher.combine(status)
         hasher.combine(sequence)
@@ -6216,6 +6232,7 @@ public struct FfiConverterTypeRealmProfileInfo: FfiConverterRustBuffer {
         return
             try RealmProfileInfo(
                 realmName: FfiConverterString.read(from: &buf),
+                applicationTemplateId: FfiConverterString.read(from: &buf),
                 displayName: FfiConverterString.read(from: &buf),
                 status: FfiConverterString.read(from: &buf),
                 sequence: FfiConverterUInt64.read(from: &buf),
@@ -6236,6 +6253,7 @@ public struct FfiConverterTypeRealmProfileInfo: FfiConverterRustBuffer {
 
     public static func write(_ value: RealmProfileInfo, into buf: inout [UInt8]) {
         FfiConverterString.write(value.realmName, into: &buf)
+        FfiConverterString.write(value.applicationTemplateId, into: &buf)
         FfiConverterString.write(value.displayName, into: &buf)
         FfiConverterString.write(value.status, into: &buf)
         FfiConverterUInt64.write(value.sequence, into: &buf)
@@ -8348,6 +8366,10 @@ public enum GuestLocalStorageError: Swift.Error {
 
     case ExpiredBeforeStart(message: String)
 
+    case EncryptionUnavailable(message: String)
+
+    case DatabaseUnlockFailed(message: String)
+
 }
 
 
@@ -8404,6 +8426,14 @@ public struct FfiConverterTypeGuestLocalStorageError: FfiConverterRustBuffer {
             message: try FfiConverterString.read(from: &buf)
         )
 
+        case 11: return .EncryptionUnavailable(
+            message: try FfiConverterString.read(from: &buf)
+        )
+
+        case 12: return .DatabaseUnlockFailed(
+            message: try FfiConverterString.read(from: &buf)
+        )
+
 
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -8435,6 +8465,10 @@ public struct FfiConverterTypeGuestLocalStorageError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(9))
         case .ExpiredBeforeStart(_ /* message is ignored*/):
             writeInt(&buf, Int32(10))
+        case .EncryptionUnavailable(_ /* message is ignored*/):
+            writeInt(&buf, Int32(11))
+        case .DatabaseUnlockFailed(_ /* message is ignored*/):
+            writeInt(&buf, Int32(12))
 
 
         }
@@ -12901,6 +12935,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_actrium_core_checksum_constructor_guestlocalstorage_new() != 18051) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_actrium_core_checksum_constructor_guestlocalstorage_new_encrypted_split() != 31397) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_actrium_core_checksum_constructor_guestlocalstorage_new_split() != 32500) {

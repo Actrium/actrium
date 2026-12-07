@@ -430,7 +430,7 @@ async fn admin_http_upload_serves_only_verified_packages_and_reuses_segments() {
     assert_eq!(downloaded.as_ref(), next.as_slice());
     let packages_list = list_published_packages(&client, &base, token).await;
     let cli_package = json!({
-        "actor_type": "v2-publisher.example/echo@1.0.1",
+        "actr_type": "v2-publisher.example/echo@1.0.1",
         "runtime": "actr.native/1",
         "href": receipt["href"],
         "sha256": receipt["sha256"],
@@ -2462,12 +2462,22 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     // domains get no Loran-signed Profile.
     let missing = create(json!({ "realm": name })).await.expect("create");
     assert_eq!(missing.status(), reqwest::StatusCode::BAD_REQUEST);
+    let mut missing_template = package_selection("acme.com/notes@1.0.0");
+    missing_template["realm"] = json!(name);
+    for body in [missing_template.clone(), {
+        missing_template["application_template_id"] = Value::Null;
+        missing_template
+    }] {
+        let response = create(body).await.expect("create without template ID");
+        assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    }
     let foreign = create(create_body(SECOND_REALM)).await.expect("create");
     assert_eq!(foreign.status(), reqwest::StatusCode::BAD_REQUEST);
 
     let created = create({
         let mut body = create_body(name);
         body["display_name"] = json!("Notes");
+        body["application_template_id"] = json!("console-notes");
         body
     })
     .await
@@ -2484,6 +2494,7 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     let first = RealmProfile::verify(&body, name, &keys).expect("verifies");
     assert_eq!(first.sequence, 1);
     assert_eq!(first.realm.display_name, "Notes");
+    assert_eq!(first.realm.application_template_id, "console-notes");
     assert_eq!(first.provider.id, "localhost");
     assert!(first.issuer.url.starts_with("https://"));
     assert!(
@@ -2555,6 +2566,10 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     let last = RealmProfile::verify(&body, name, &keys).expect("verifies");
     first.check_successor(&last).expect("successor");
     assert_eq!(last.realm.status, RealmStatus::Retired);
+    assert_eq!(
+        last.realm.application_template_id,
+        first.realm.application_template_id
+    );
 
     harness.shutdown();
 }
@@ -6234,6 +6249,7 @@ fn package_selection(service_type: &str) -> Value {
 fn create_body(realm: &str) -> Value {
     let mut body = package_selection("acme.com/notes@1.0.0");
     body["realm"] = json!(realm);
+    body["application_template_id"] = json!("notes");
     body
 }
 
@@ -6490,6 +6506,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         .await
         .unwrap();
     assert_eq!(submitted["status"], "pending_review");
+    assert_eq!(submitted["actr_type"], manifest.actr_type());
     let id = submitted["id"].as_i64().unwrap();
     let release = format!("{requests}/{id}");
     let sign = format!("{release}/sign");
@@ -6679,7 +6696,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     let published = list_published_packages(&client, &base, token).await;
     assert_eq!(published.len(), 1);
     let selected = &published[0];
-    assert_eq!(selected["actor_type"], manifest.actr_type());
+    assert_eq!(selected["actr_type"], manifest.actr_type());
     assert_eq!(selected["runtime"], manifest.workload.profile);
     assert_eq!(selected["sha256"], digest);
     assert_eq!(
@@ -6739,15 +6756,15 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 
     let mut selection = package_selection("acme.com/notes@1.0.0");
     selection["packages"]["ui"] = json!({
-        "type": selected["actor_type"],
+        "type": selected["actr_type"],
         "href": selected["href"],
         "sha256": selected["sha256"],
     });
-    let template = json!({ "id": "echo-chat", "name": "Echo Chat", "selection": selection });
-    let created: Value = client
+    let template_input = json!({ "name": "Echo Chat", "selection": selection });
+    let template: Value = client
         .post(&templates)
         .bearer_auth(token)
-        .json(&template)
+        .json(&template_input)
         .send()
         .await
         .unwrap()
@@ -6756,7 +6773,10 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         .json()
         .await
         .unwrap();
-    assert_eq!(created, template);
+    assert_eq!(template["name"], template_input["name"]);
+    assert_eq!(template["selection"], template_input["selection"]);
+    let template_id = template["id"].as_str().unwrap();
+    assert!(Uuid::parse_str(template_id.strip_prefix("tpl-").unwrap()).is_ok());
     assert_eq!(
         client
             .post(&templates)
@@ -6768,20 +6788,39 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             .status(),
         StatusCode::CONFLICT
     );
+    let renamed: Value = client
+        .put(format!("{templates}/{template_id}"))
+        .bearer_auth(token)
+        .json(&json!({
+            "name": "Echo Chat Template",
+            "selection": template["selection"],
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(renamed["id"], template_id);
+    assert_eq!(renamed["name"], "Echo Chat Template");
     let app = create_provider_realm_with(
         &client,
         &base,
         token,
         json!({
-            "realm": "using-template@localhost", "template_id": "echo-chat",
+            "template_id": template_id,
         }),
     )
     .await;
     assert!(app["owner_invite"].is_string());
+    let app_id = app["realm"]["realm"].as_str().unwrap();
+    let realm = actr_protocol::uri::parse_realm_name(app_id).unwrap();
+    assert_eq!(realm.domain(), "localhost");
+    assert!(Uuid::parse_str(realm.realm_id().unwrap().strip_prefix("app-").unwrap()).is_ok());
     let profile: Value = client
-        .get(format!(
-            "{base}/admin/api/realms/using-template%40localhost/profile"
-        ))
+        .get(format!("{base}/admin/api/realms/{app_id}/profile"))
         .bearer_auth(token)
         .send()
         .await
@@ -6794,6 +6833,10 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     assert_eq!(
         profile["profile"]["packages"],
         template["selection"]["packages"]
+    );
+    assert_eq!(
+        profile["profile"]["realm"]["application_template_id"],
+        template_id
     );
     harness.shutdown();
 }

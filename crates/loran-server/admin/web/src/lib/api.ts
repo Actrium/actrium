@@ -175,10 +175,11 @@ export interface ApplicationTemplate {
   name: string;
   selection: PackageSelection;
 }
+export type ApplicationTemplateInput = Omit<ApplicationTemplate, "id">;
 
 export interface PublisherRelease {
   id: number;
-  actor_type: string;
+  actr_type: string;
   publisher: string;
   runtime: string;
   manifest_sha256: string;
@@ -188,7 +189,7 @@ export interface PublisherRelease {
   package_href: string | null;
 }
 export interface PublishedPackage {
-  actor_type: string;
+  actr_type: string;
   runtime: string;
   sha256: string;
   href: string;
@@ -200,7 +201,7 @@ export interface RealmPackageState {
 }
 export interface AppProfile {
   sequence: number;
-  realm: { name: string; display_name: string; status: string };
+  realm: { name: string; display_name: string; status: string; application_template_id: string };
   provider: { id: string; signaling?: {url: string}[]; ice?: {urls: string[]}[] };
   issuer?: { url: string; keys?: {id:string;status:string}[] };
   primary_package?: string;
@@ -332,7 +333,7 @@ export const api = {
   listRealms: () => request<RealmsResponse>("/realms"),
 
   listApplicationTemplates: () => request<ApplicationTemplate[]>("/application-templates"),
-  saveApplicationTemplate: (template: ApplicationTemplate, existingId?: string) =>
+  saveApplicationTemplate: (template: ApplicationTemplateInput, existingId?: string) =>
     request<ApplicationTemplate>(
       existingId ? `/application-templates/${encodeURIComponent(existingId)}` : "/application-templates",
       { method: existingId ? "PUT" : "POST", body: JSON.stringify(template) },
@@ -357,7 +358,7 @@ export const api = {
 
   /** A Realm under the Provider domain needs the Service and Front selection of its first Realm Profile. */
   createRealm: (data: {
-    realm: string;
+    realm?: string;
     policy?: RealmPolicy;
     enabled?: boolean;
     display_name?: string;

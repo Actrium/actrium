@@ -1119,6 +1119,7 @@ dictionary RealmVerifierInfo {
 dictionary RealmProfileInfo {
     /// Canonical Realm name `<realm_id>@<domain>`.
     string realm_name;
+    string application_template_id;
     string display_name;
     /// Always `active`; retired Realms are rejected.
     string status;
@@ -1688,6 +1689,8 @@ enum GuestLocalStorageError {
     "MigrationConflict",
     "Conflict",
     "ExpiredBeforeStart",
+    "EncryptionUnavailable",
+    "DatabaseUnlockFailed",
 };
 
 dictionary GuestLocalStorageItem {
@@ -1711,6 +1714,8 @@ interface GuestLocalStorage {
     constructor(string path);
     [Name=new_split]
     constructor(string path, GuestLocalStorage publisher);
+    [Name=new_encrypted_split, Throws=GuestLocalStorageError]
+    constructor(string path, GuestLocalStorage publisher, bytes key);
     [Throws=GuestLocalStorageError]
     sequence<PublisherProfileInfo> accepted_publishers(sequence<string> domains);
     [Throws=GuestLocalStorageError]
