@@ -22,6 +22,7 @@ impl Snapshot {
         manifest: &actr_pack::ActrPackageManifest,
         archive_digest: [u8; 32],
         components: Option<Vec<String>>,
+        scoped_egress: bool,
     ) -> Self {
         let profile = manifest.workload.profile.as_str();
         let mut snapshot = Self::base(profile, archive_digest);
@@ -33,13 +34,25 @@ impl Snapshot {
             aliases: BTreeMap::new(),
             components: Vec::new(),
         };
+        let mut implicit_wasm = Vec::new();
+        if profile == WASM_PROFILE {
+            // Both scoped and unscoped WASM currently forward DataStream
+            // (`SendDataChunk` / `RegisterStream`, see TODO(#486)). Unscoped
+            // WASM additionally exposes the legacy RPC bridge and guest logs.
+            implicit_wasm.push(WASM_DATA_STREAM_CAPABILITY);
+            if !scoped_egress {
+                implicit_wasm.push(WASM_LEGACY_RPC_CAPABILITY);
+                implicit_wasm.push(WASM_GUEST_LOG_CAPABILITY);
+            }
+        }
         snapshot.capabilities.requested_capabilities = expand_capabilities(
             host.map_or(&empty, |host| &host.catalog),
             manifest
                 .host
                 .required_capabilities
                 .iter()
-                .map(String::as_str),
+                .map(String::as_str)
+                .chain(implicit_wasm),
             manifest
                 .host
                 .optional_capabilities

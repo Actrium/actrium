@@ -662,6 +662,8 @@ pub(crate) struct LoadedWorkload {
     pub v2_service_spec: Option<ServiceSpec>,
     /// Backend selected from the signed workload profile or legacy target.
     pub binary_kind: BinaryKind,
+    /// Whether the loaded WASM component runs with scoped egress active.
+    pub scoped_egress: bool,
     /// Ready-to-attach runtime workload.
     pub workload: crate::workload::Workload,
 }
@@ -999,6 +1001,7 @@ impl Node<Init> {
                 front_manifest,
                 actr_protocol::verifier::hash_bytes(front.bytes()),
                 components,
+                false,
             );
             if !verified_components {
                 snapshot.capabilities.catalog_digest = None;
@@ -1118,6 +1121,7 @@ impl Node<Init> {
                 manifest,
                 actr_protocol::verifier::hash_bytes(package.bytes()),
                 None,
+                loaded.scoped_egress,
             )
         });
         self.finish_package_attach(loaded, precheck).await
@@ -2229,6 +2233,7 @@ async fn load_oci_workload(
     Ok(LoadedWorkload {
         verified: verified.verification().clone(),
         binary_kind: BinaryKind::Oci,
+        scoped_egress: false,
         workload: crate::workload::Workload::Oci(workload),
         packaged_lock: lock,
         v2_service_spec,
@@ -2245,7 +2250,7 @@ pub(crate) async fn load_workload_package_inner(
     let verified = verify_package_for_hyper(inner, bytes).await?;
     let max_bytes = inner.config.resolved_wasm_limits().max_component_bytes;
     let RuntimePackageManifest::V2(manifest) = &verified.manifest;
-    let (binary_kind, workload, packaged_lock, v2_service_spec) = {
+    let (binary_kind, has_scoped_egress, workload, packaged_lock, v2_service_spec) = {
         let privacy_contract = manifest
             .read_privacy_contract(bytes, max_bytes)
             .map_err(|error| HyperError::InvalidManifest(error.to_string()))?;
@@ -2270,6 +2275,7 @@ pub(crate) async fn load_workload_package_inner(
             ));
         }
         let native = manifest.workload.profile == "actr.native/1";
+        let has_scoped_egress = !native && scoped_egress.is_some();
         let grants = if native {
             package_runtime::validate_native_host(manifest)?;
             None
@@ -2319,11 +2325,18 @@ pub(crate) async fn load_workload_package_inner(
                 .await?,
             )
         };
-        (binary_kind, workload, packaged_lock, service_spec)
+        (
+            binary_kind,
+            has_scoped_egress,
+            workload,
+            packaged_lock,
+            service_spec,
+        )
     };
     Ok(LoadedWorkload {
         verified,
         binary_kind,
+        scoped_egress: has_scoped_egress,
         workload,
         packaged_lock,
         v2_service_spec,

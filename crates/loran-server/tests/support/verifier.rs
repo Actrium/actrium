@@ -11,6 +11,7 @@ const RED_REALM: &str = "red-check@localhost";
 const OTHER_REALM: &str = "other-check@localhost";
 const FRONT: &str = "precheck-front";
 const SERVICE: &str = "precheck-service";
+const UNSCOPED_SERVICE: &str = "precheck-unscoped-service";
 const HTTPS_SERVICE: &str = "precheck-https-service";
 const UI_FRONT: &str = "precheck-ui-front";
 const PUBLISHER: &str = "example.test";
@@ -87,7 +88,12 @@ fn signed_front_archive(
     .unwrap()
 }
 
-fn signed_service_archive(program: &str, capabilities: &[&str], signer: &SigningKey) -> Vec<u8> {
+fn signed_service_archive(
+    program: &str,
+    capabilities: &[&str],
+    with_privacy_contract: bool,
+    signer: &SigningKey,
+) -> Vec<u8> {
     let mut manifest = ActrPackageManifest::from_toml(include_str!(
         "../../../actr-pack/tests/fixtures/registration-v2.toml"
     ))
@@ -100,13 +106,26 @@ fn signed_service_archive(program: &str, capabilities: &[&str], signer: &Signing
         manifest.workload.entry.clone(),
         include_bytes!("../../../actr-hyper/tests/fixtures/v1_synclift_guest.wasm").to_vec(),
     );
-    if capabilities.contains(&"net.https") {
+    if with_privacy_contract || capabilities.contains(&"net.https") {
         let actr_type = manifest.actr_type();
         let mut privacy_file = manifest.files[0].clone();
         privacy_file.path = "contracts/privacy.toml".into();
         privacy_file.role = "contract".into();
         privacy_file.media_type = "application/toml".into();
         manifest.files.push(privacy_file);
+        let terminal = if capabilities.contains(&"net.https") {
+            r#"
+[[privacy_contract.terminal]]
+alias = "external-api"
+source = "service"
+url = "https://api.example.test/v1/echo"
+method = "POST"
+required = true
+data_classes = ["public"]
+"#
+        } else {
+            ""
+        };
         payloads.insert(
             "contracts/privacy.toml".into(),
             format!(
@@ -117,14 +136,7 @@ release_id = {actr_type:?}
 [[privacy_contract.actr_role]]
 role = "service"
 actr_type = {actr_type:?}
-[[privacy_contract.terminal]]
-alias = "external-api"
-source = "service"
-url = "https://api.example.test/v1/echo"
-method = "POST"
-required = true
-data_classes = ["public"]
-"#
+{terminal}"#
             )
             .into_bytes(),
         );
@@ -398,7 +410,16 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         KEEL_PROFILE,
         &[("service.call", true), ("service.tell", false)],
     );
-    let wasm = host(WASM_PROFILE, &[("actr.receive", true), ("net.https", true)]);
+    let wasm = host(
+        WASM_PROFILE,
+        &[
+            ("actr.receive", true),
+            ("net.https", true),
+            (WASM_DATA_STREAM_CAPABILITY, true),
+            (WASM_LEGACY_RPC_CAPABILITY, true),
+            (WASM_GUEST_LOG_CAPABILITY, true),
+        ],
+    );
     let rules = PrecheckPolicy {
         assurance_ttl_ms: "30000".into(),
         host_catalogs: [&keel, &wasm]
@@ -411,6 +432,16 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
                     .catalog
                     .capabilities
                     .iter()
+                    // Keep the implicit WASM Host capabilities unclassified so
+                    // WASM stays UNKNOWN until #486 / #484 account for them.
+                    .filter(|(name, _)| {
+                        !matches!(
+                            name.as_str(),
+                            WASM_DATA_STREAM_CAPABILITY
+                                | WASM_LEGACY_RPC_CAPABILITY
+                                | WASM_GUEST_LOG_CAPABILITY
+                        )
+                    })
                     .map(|(name, implemented)| {
                         (
                             name.clone(),
@@ -428,9 +459,10 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             .collect(),
     };
     let front_archive = signed_front_archive(FRONT, SERVICE, &["service.call"], &[], &key);
-    let service_archive = signed_service_archive(SERVICE, &["actr.receive"], &key);
+    let service_archive = signed_service_archive(SERVICE, &["actr.receive"], true, &key);
+    let unscoped_service_archive = signed_service_archive(UNSCOPED_SERVICE, &[], false, &key);
     let https_service_archive =
-        signed_service_archive(HTTPS_SERVICE, &["actr.receive", "net.https"], &key);
+        signed_service_archive(HTTPS_SERVICE, &["actr.receive", "net.https"], true, &key);
     let ui_front_archive =
         signed_front_archive(UI_FRONT, HTTPS_SERVICE, &["service.call"], &["Text"], &key);
     let signer_link = SignerLink::new().await;
@@ -446,6 +478,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         for (program, archive) in [
             (FRONT, &front_archive),
             (SERVICE, &service_archive),
+            (UNSCOPED_SERVICE, &unscoped_service_archive),
             (HTTPS_SERVICE, &https_service_archive),
             (UI_FRONT, &ui_front_archive),
         ] {
@@ -549,8 +582,47 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     };
 
     let front_evidence = front.evidence(1, &front_archive, &keel, &rules, &["service.call"], &[]);
-    let mut service_evidence =
+    // Malicious scoped WASM omitting the effective `host:wasm.data-stream` capability
+    // must be rejected with 400 EVIDENCE_INVALID before persistence.
+    let omitting_data_stream =
         service.evidence(1, &service_archive, &wasm, &rules, &["actr.receive"], &[]);
+    rejected(
+        service
+            .post(STATE_PATH, service.wrap(STATE_PATH, omitting_data_stream))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "EVIDENCE_INVALID",
+    )
+    .await;
+    // Reporting only one of the two unscoped capabilities is also invalid.
+    let half_unscoped = service.evidence(
+        1,
+        &service_archive,
+        &wasm,
+        &rules,
+        &[
+            "actr.receive",
+            WASM_DATA_STREAM_CAPABILITY,
+            WASM_LEGACY_RPC_CAPABILITY,
+        ],
+        &[],
+    );
+    rejected(
+        service
+            .post(STATE_PATH, service.wrap(STATE_PATH, half_unscoped))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "EVIDENCE_INVALID",
+    )
+    .await;
+    let mut service_evidence = service.evidence(
+        1,
+        &service_archive,
+        &wasm,
+        &rules,
+        &["actr.receive", WASM_DATA_STREAM_CAPABILITY],
+        &[],
+    );
     let front_ok = front.submit(&front_evidence).await;
     assert_eq!(
         front_ok.claims.as_ref().unwrap().result,
@@ -590,9 +662,62 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         Some(actr_assurance_item::Outcome::Assurance(_))
     )));
     let service_ok = service.submit(&service_evidence).await;
-    let green = batch(&front, &request).await;
-    let Some(Application(app)) = green.application_outcome else {
-        panic!("{green:?}")
+    let service_claims = service_ok.claims.as_ref().unwrap();
+    // Scoped WASM carries the unclassified `host:wasm.data-stream` output path
+    // until #486 gates DataStream, so it must evaluate to UNKNOWN (never green).
+    assert_eq!(service_claims.result, AssuranceResult::Unknown as i32);
+    assert_eq!(service_claims.findings.len(), 1);
+    assert_eq!(service_claims.findings[0].code, "UNCLASSIFIED_CAPABILITY");
+    assert_eq!(
+        service_claims.findings[0].capability_id.as_deref(),
+        Some(WASM_DATA_STREAM_CAPABILITY)
+    );
+    // An unscoped WASM package (no `contracts/privacy.toml`) must report all
+    // three implicit Host capabilities and yields 3 UNCLASSIFIED_CAPABILITY findings.
+    let unscoped_service =
+        Reporter::register(&harness, REALM, &unscoped_service_archive, &key, label).await;
+    let fake_scoped = unscoped_service.evidence(
+        1,
+        &unscoped_service_archive,
+        &wasm,
+        &rules,
+        &[WASM_DATA_STREAM_CAPABILITY],
+        &[],
+    );
+    rejected(
+        unscoped_service
+            .post(STATE_PATH, unscoped_service.wrap(STATE_PATH, fake_scoped))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "EVIDENCE_INVALID",
+    )
+    .await;
+    let unscoped_ok = unscoped_service
+        .submit(&unscoped_service.evidence(
+            1,
+            &unscoped_service_archive,
+            &wasm,
+            &rules,
+            &[
+                WASM_DATA_STREAM_CAPABILITY,
+                WASM_LEGACY_RPC_CAPABILITY,
+                WASM_GUEST_LOG_CAPABILITY,
+            ],
+            &[],
+        ))
+        .await;
+    let unscoped_claims = unscoped_ok.claims.as_ref().unwrap();
+    assert_eq!(unscoped_claims.result, AssuranceResult::Unknown as i32);
+    assert_eq!(unscoped_claims.findings.len(), 3);
+    assert!(
+        unscoped_claims
+            .findings
+            .iter()
+            .all(|f| f.code == "UNCLASSIFIED_CAPABILITY")
+    );
+    let batch_reply = batch(&front, &request).await;
+    let Some(Application(app)) = batch_reply.application_outcome else {
+        panic!("{batch_reply:?}")
     };
     let claims = verify_application_assurance(
         &binding,
@@ -604,7 +729,8 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         now_ms(),
     )
     .unwrap();
-    assert_eq!(claims.result, AssuranceResult::PrecheckControlled as i32);
+    // Weakest of front (PRECHECK_CONTROLLED) and scoped WASM service (UNKNOWN) is UNKNOWN.
+    assert_eq!(claims.result, AssuranceResult::Unknown as i32);
     assert_eq!(
         claims.not_after_ms,
         front_ok
@@ -766,7 +892,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         &https_service_archive,
         &wasm,
         &rules,
-        &["actr.receive"],
+        &["actr.receive", WASM_DATA_STREAM_CAPABILITY],
         &[],
     );
     rejected(
@@ -804,7 +930,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             &https_service_archive,
             &wasm,
             &rules,
-            &["actr.receive", "net.https"],
+            &["actr.receive", "net.https", WASM_DATA_STREAM_CAPABILITY],
             &[],
         ))
         .await;
@@ -812,9 +938,14 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         red_front_ok.claims.as_ref().unwrap().findings[0].code,
         "UI_OUTPUT"
     );
-    assert_eq!(
-        red_service_ok.claims.as_ref().unwrap().findings[0].code,
-        "POSSIBLE_EGRESS"
+    assert!(
+        red_service_ok
+            .claims
+            .as_ref()
+            .unwrap()
+            .findings
+            .iter()
+            .any(|f| f.code == "POSSIBLE_EGRESS" && f.capability_id.as_deref() == Some("net.https"))
     );
     let red_batch = batch(
         &red_front,
@@ -861,7 +992,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     let rev2 = service.submit(&service_evidence).await;
     assert_eq!(
         rev2.claims.as_ref().unwrap().result,
-        AssuranceResult::PrecheckControlled as i32
+        AssuranceResult::Unknown as i32
     );
     rejected(
         service

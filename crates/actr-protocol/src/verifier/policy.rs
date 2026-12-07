@@ -11,6 +11,15 @@ pub const KEEL_PROFILE: &str = "keel.guest/1";
 pub const NATIVE_PROFILE: &str = "actr.native/1";
 pub const LINKED_PROFILE: &str = "actr.linked/1";
 
+/// Legacy WASM RPC / Tell / Discover host bridge available when scoped egress
+/// is inactive.
+pub const WASM_LEGACY_RPC_CAPABILITY: &str = "host:wasm.legacy-rpc";
+/// Guest-authored tracing log import available when scoped egress is inactive.
+pub const WASM_GUEST_LOG_CAPABILITY: &str = "host:wasm.guest-log";
+/// DataStream (`SendDataChunk` / `RegisterStream`) host path forwarded in both
+/// scoped and unscoped WASM modes until `#486` gates it behind a scoped grant.
+pub const WASM_DATA_STREAM_CAPABILITY: &str = "host:wasm.data-stream";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostCapabilityCatalog {

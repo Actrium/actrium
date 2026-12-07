@@ -462,4 +462,70 @@ mod tests {
         .unwrap();
         assert_eq!(another.revision, 1);
     }
+
+    #[test]
+    fn wasm_catalog_and_snapshots_include_effective_implicit_capabilities() {
+        let catalog = wasm_catalog();
+        for name in [
+            WASM_DATA_STREAM_CAPABILITY,
+            WASM_LEGACY_RPC_CAPABILITY,
+            WASM_GUEST_LOG_CAPABILITY,
+        ] {
+            assert_eq!(
+                catalog.capabilities.get(name),
+                Some(&cfg!(feature = "wasm-engine")),
+                "missing implicit WASM capability {name} in wasm_catalog()"
+            );
+        }
+
+        let mut manifest = actr_pack::ActrPackageManifest::from_toml(include_str!(
+            "../../../actr-pack/tests/fixtures/registration-v2.toml"
+        ))
+        .unwrap();
+        manifest.host.required_capabilities = vec!["actr.receive".into()];
+
+        let scoped = Snapshot::package(&manifest, [1; 32], None, true);
+        let scoped_caps: Vec<(&str, bool)> = scoped
+            .capabilities
+            .requested_capabilities
+            .iter()
+            .map(|c| (c.capability_id.as_str(), c.optional_request))
+            .collect();
+        assert_eq!(
+            scoped_caps,
+            vec![
+                ("actr.receive", false),
+                (WASM_DATA_STREAM_CAPABILITY, false),
+            ]
+        );
+
+        let unscoped = Snapshot::package(&manifest, [1; 32], None, false);
+        let unscoped_caps: Vec<(&str, bool)> = unscoped
+            .capabilities
+            .requested_capabilities
+            .iter()
+            .map(|c| (c.capability_id.as_str(), c.optional_request))
+            .collect();
+        assert_eq!(
+            unscoped_caps,
+            vec![
+                ("actr.receive", false),
+                (WASM_DATA_STREAM_CAPABILITY, false),
+                (WASM_GUEST_LOG_CAPABILITY, false),
+                (WASM_LEGACY_RPC_CAPABILITY, false),
+            ]
+        );
+
+        let mut keel_manifest = manifest;
+        keel_manifest.workload.profile = KEEL_PROFILE.into();
+        keel_manifest.host.required_capabilities = vec!["service.call".into()];
+        let keel = Snapshot::package(&keel_manifest, [2; 32], Some(vec![]), false);
+        let keel_caps: Vec<&str> = keel
+            .capabilities
+            .requested_capabilities
+            .iter()
+            .map(|c| c.capability_id.as_str())
+            .collect();
+        assert_eq!(keel_caps, vec!["service.call"]);
+    }
 }
