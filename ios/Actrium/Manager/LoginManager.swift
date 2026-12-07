@@ -1,5 +1,7 @@
 import A1SDK
 import Combine
+import Foundation
+import WebKit
 
 // Login Type Count
 enum LoginType {
@@ -117,7 +119,7 @@ class LoginManager: ObservableObject {
             self.isLoggedIn = false
             self.currentUser = nil
             self.loginType = nil
-            self.clearGlobalUserInfo()
+            self.clearUserData()
         }
     }
     
@@ -233,13 +235,79 @@ class LoginManager: ObservableObject {
         AuthCoreBridge.storageSuffix(for: authEnvironmentName(for: environment))
     }
     
+    /// Clear local session, persisted user info, HTTP caches, cookies, and web view storage.
     private func clearUserData() {
-        // TODO: Clear User Data
+        authContext = nil
+        userEnvironment = nil
+
+        // Clear global user info across all environments in UserDefaults.
+        let environments: [A1Environment] = [.dev, .beta, .prod]
+        for env in environments {
+            let envSuffix = storageSuffix(for: env)
+            let key = "\(globalUserInfoKeyPrefix)\(envSuffix)"
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+        UserDefaults.standard.synchronize()
+
+        // Remove persisted local user info and ensure React Native is notified
+        // even when no local record was present.
+        let deleted = UserInfoManager.shared.deleteUser()
+        UserInfoManager.shared.clearAll()
+        if !deleted {
+            #if canImport(React)
+            UserInfoModule.notifyUserLogout()
+            UserInfoModule.notifyLoginStatusChanged([UserInfoBridgeContract.keyIsLoggedIn: false])
+            #endif
+        }
+
+        // Clear HTTP cookies and URL cache entries that may retain authenticated session state.
+        HTTPCookieStorage.shared.removeCookies(since: .distantPast)
+        URLCache.shared.removeAllCachedResponses()
+
+        // Clear WKWebView website data (cookies, localStorage, IndexedDB, caches).
+        let dataStore = WKWebsiteDataStore.default()
+        let allTypes = WKWebsiteDataStore.allWebsiteDataTypes()
+        dataStore.removeData(ofTypes: allTypes, modifiedSince: .distantPast) {
+            logger.debug("[LoginManager] Cleared WKWebsiteDataStore data on logout")
+        }
+
+        logger.info("[LoginManager] Cleared local user data, cookies, caches, and web storage")
     }
 
     // MARK: - Local Storage Support Method
-    /// Will UserDetailData Sequenced and saved to local databases (%1)UserInfoManager)
-    func saveUserToLocal() {}
+    /// Persist the current `UserDetailData` into both global UserDefaults and `UserInfoManager`.
+    func saveUserToLocal() {
+        guard let user = currentUser else {
+            logger.warning("[LoginManager] saveUserToLocal skipped: currentUser is nil")
+            return
+        }
+
+        saveGlobalUserInfo(user)
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let userInfoJson: String
+        do {
+            let data = try encoder.encode(user)
+            userInfoJson = String(data: data, encoding: .utf8) ?? ""
+        } catch {
+            logger.error("[LoginManager] Failed to encode currentUser for local storage: \(error.localizedDescription)")
+            return
+        }
+
+        let existing = UserInfoManager.shared.getUser()
+        let loginApiUrl = authContext?[AuthContextKeys.appUrl] ?? existing?.loginApiUrl ?? ""
+        let sessionToken = existing?.sessionToken ?? ""
+        let storageInfo = UserStorageInfo(
+            loginApiUrl: loginApiUrl,
+            userInfo: userInfoJson,
+            userIdentity: user.user.cn,
+            sessionToken: sessionToken,
+            createdAt: existing?.createdAt ?? Date(),
+            updatedAt: Date()
+        )
+        UserInfoManager.shared.addOrUpdateUser(storageInfo)
+    }
 
     // MARK: - Global user information (used to determine differences) appId (Accessors are consistent)
     private let globalUserInfoKeyPrefix = "Actro.globalUserInfo"
@@ -281,26 +349,15 @@ class LoginManager: ObservableObject {
         logger.debug("Cleared specified global user information, environment: \(envSuffix), key: \(key)")
     }
     
-    /// Remove global user information for all settings
+    /// Remove global user information and local session data for all environments
     func clearAllEnvironmentsUserInfo() {
-        // A1SDK.shared.auth.logout() // Remove A1SDK Call
-        
-        // Remove user information for all settings
-        let environments: [A1Environment] = [.dev, .beta, .prod]
-        for env in environments {
-            let envSuffix = storageSuffix(for: env)
-            let key = "\(globalUserInfoKeyPrefix)\(envSuffix)"
-            UserDefaults.standard.removeObject(forKey: key)
-            logger.debug("Cleared Environment \(env) Global User Information, key: \(key)")
-        }
-        
-        // Reset current login status
         DispatchQueue.main.async {
             self.currentUser = nil
             self.isLoggedIn = false
             self.loginType = nil
+            self.clearUserData()
         }
-        
+
         logger.debug("Cleared global user information for all environments")
     }
 
