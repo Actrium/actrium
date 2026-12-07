@@ -1022,11 +1022,12 @@ test_publish_mode_uses_prepared_versions_without_mutating() {
   assert_eq "set_release_sha" "${calls[3]}" "release identity after registry validation"
 }
 
-test_prepare_only_updates_validates_and_commits_without_publishing() {
+test_prepare_only_updates_validates_and_commits_without_publishing() (
   reset_release_train_state
 
   local calls=()
   update_versions() { calls+=("update_versions"); }
+  cargo() { calls+=("cargo $*"); }
   run_validation_suite() { calls+=("run_validation_suite"); }
   commit_release_prepare() { calls+=("commit_release_prepare"); }
   ensure_versions_prepared() { calls+=("ensure_versions_prepared"); }
@@ -1040,8 +1041,10 @@ test_prepare_only_updates_validates_and_commits_without_publishing() {
   run_release_train
 
   assert_eq "update_versions" "${calls[0]}" "first prepare step"
-  assert_eq "run_validation_suite" "${calls[1]}" "second prepare step"
-  assert_eq "commit_release_prepare" "${calls[2]}" "third prepare step"
+  assert_eq "cargo update --workspace --manifest-path examples/actr/rust/Cargo.toml" "${calls[4]}" "refresh Rust examples"
+  assert_eq "cargo update --workspace --manifest-path examples/actr/audio-capture/rust-receiver/Cargo.toml" "${calls[5]}" "refresh audio receiver"
+  assert_eq "run_validation_suite" "${calls[6]}" "validate after lockfile refresh"
+  assert_eq "commit_release_prepare" "${calls[7]}" "commit after validation"
 
   local joined
   joined=$(printf '%s\n' "${calls[@]}")
@@ -1049,7 +1052,7 @@ test_prepare_only_updates_validates_and_commits_without_publishing() {
     printf 'prepare-only mode must stop before publish-only steps\n' >&2
     exit 1
   fi
-}
+)
 
 test_create_tag_dry_run_does_not_push() {
   reset_release_train_state
@@ -1564,6 +1567,33 @@ test_report_keeps_required_macos_failures() (
   assert_eq 1 "$(jq -r '.components|length' "$REPORT_JSON")" "intentional skip adds no macOS row"
 )
 
+test_report_keeps_registry_failures() (
+  reset_release_train_state
+
+  REPORT_DIR=$(mktemp -d)
+  trap 'rm -rf "$REPORT_DIR"' EXIT
+  VERSION="1.2.3"
+  STAGE="report"
+  STATE_FILE="$REPORT_DIR/report.tsv"
+  REPORT_MARKDOWN="$REPORT_DIR/report.md"
+  REPORT_JSON="$REPORT_DIR/report.json"
+
+  REGISTRY_PUBLISH_JOB_RESULTS=$'publish-rust=failure\npublish-typescript=skipped' generate_report
+  assert_eq failure "$(jq -r .overall_status "$REPORT_JSON")" "failed Rust job without state"
+  assert_eq "Registry release jobs failed: publish-rust=failure" "$(jq -r .failure_reason "$REPORT_JSON")" "missing Rust job detail"
+
+  REGISTRY_PUBLISH_JOB_RESULTS="publish-web=cancelled" generate_report
+  assert_eq failure "$(jq -r .overall_status "$REPORT_JSON")" "cancelled npm job without state"
+
+  REGISTRY_PUBLISH_JOB_RESULTS="publish-rust=skipped" generate_report
+  assert_eq success "$(jq -r .overall_status "$REPORT_JSON")" "intentional registry skip"
+
+  printf 'actr\tsdk\tcrate\t1.2.3\tfailure\tpublish_failed\t-\tabc123\n' >"$(stage_state_file publish-rust)"
+  generate_report
+  assert_eq failure "$(jq -r .overall_status "$REPORT_JSON")" "recorded Rust crate failure"
+  assert_eq publish_failed "$(jq -r '.components[0].mode' "$REPORT_JSON")" "recorded Rust crate detail"
+)
+
 test_release_prepare_stages_workload_lockfile() {
   local stage_function
   stage_function=$(declare -f stage_release_version_files)
@@ -1679,6 +1709,7 @@ EOF
   # Stub out all Cargo.toml paths.
   for f in \
     Cargo.toml \
+    examples/actr/rust/Cargo.toml \
     crates/actr-relay-security/Cargo.toml \
     crates/loran-relay-protocol/Cargo.toml \
     crates/loran-relay/Cargo.toml \
@@ -1722,6 +1753,16 @@ EOF
     printf '[package]\nversion = "0.2.0"\n' >"$temp_dir/$f"
   done
 
+  cat >"$temp_dir/examples/actr/rust/Cargo.toml" <<'EOF'
+[workspace.package]
+version = "0.2.1"
+
+[workspace.dependencies]
+actr = { version = "0.2.0" }
+actr-hyper = { version = "0.2.0", features = ["opentelemetry"] }
+serde = { version = "1.0" }
+EOF
+
   cat >"$temp_dir/crates/loran-platform/Cargo.toml" <<'EOF'
 [package]
 version.workspace = true
@@ -1761,6 +1802,20 @@ println("    0.2.0")
 EOF
 
   update_versions
+
+  python3 - "$temp_dir/examples/actr/rust/Cargo.toml" <<'PY'
+import sys
+import tomllib
+from pathlib import Path
+
+workspace = tomllib.loads(Path(sys.argv[1]).read_text())["workspace"]
+assert workspace["package"]["version"] == "0.2.1"
+assert workspace["dependencies"] == {
+    "actr": {"version": "0.3.0"},
+    "actr-hyper": {"version": "0.3.0", "features": ["opentelemetry"]},
+    "serde": {"version": "1.0"},
+}
+PY
 
   assert_eq \
     'version = "0.3.0"' \
@@ -1835,6 +1890,7 @@ test_update_versions_rewrites_prerelease_embedded_versions() {
   # Stub out all Cargo.toml paths.
   for f in \
     Cargo.toml \
+    examples/actr/rust/Cargo.toml \
     crates/actr-relay-security/Cargo.toml \
     crates/loran-relay-protocol/Cargo.toml \
     crates/loran-relay/Cargo.toml \
@@ -2724,6 +2780,7 @@ test_release_train_workflow_downloads_only_typescript_native_artifacts
 test_release_prepare_workflow_skips_release_commits
 test_report_stage_merges_state_files
 test_report_keeps_required_macos_failures
+test_report_keeps_registry_failures
 test_release_prepare_stages_workload_lockfile
 test_release_prepare_stages_actr_facade_manifest
 test_notify_wechat_includes_nuget_packages

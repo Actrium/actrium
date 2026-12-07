@@ -305,7 +305,6 @@ jobs:
     needs:
       - context
       - create-tag
-    if: github.event_name == 'registry-publishing-disabled'
     runs-on: ubuntu-latest
     env:
       CARGO_TERM_COLOR: always
@@ -516,7 +515,6 @@ jobs:
     needs:
       - context
       - create-tag
-    if: github.event_name == 'registry-publishing-disabled'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -671,7 +669,6 @@ jobs:
     needs:
       - context
       - create-tag
-    if: github.event_name == 'registry-publishing-disabled'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout target branch
@@ -721,7 +718,6 @@ jobs:
       - context
       - build-typescript-native
       - publish-typescript-workload
-    if: github.event_name == 'registry-publishing-disabled'
     runs-on: ubuntu-latest
     env:
       CARGO_TERM_COLOR: always
@@ -900,6 +896,12 @@ jobs:
       - name: Run report stage
         env:
           MACOS_RELEASE_JOB_RESULT: ${{ needs.context.outputs.target_branch == 'main' && needs.context.outputs.pre_release == 'false' && needs.publish-actrium-macos.result || '' }}
+          REGISTRY_PUBLISH_JOB_RESULTS: |
+            publish-rust=${{ needs.publish-rust.result }}
+            publish-web=${{ needs.publish-web.result }}
+            build-typescript-native=${{ needs.build-typescript-native.result }}
+            publish-typescript-workload=${{ needs.publish-typescript-workload.result }}
+            publish-typescript=${{ needs.publish-typescript.result }}
         run: |
           args=(--stage report --branch "${{ needs.context.outputs.target_branch }}" --version "${{ needs.context.outputs.version }}")
           if [[ "${{ needs.context.outputs.skip_python }}" == "true" ]]; then
