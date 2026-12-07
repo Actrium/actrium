@@ -215,6 +215,7 @@ pub enum MembershipOp {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MembershipRequest {
     pub op: MembershipOp,
+    #[serde(rename = "app")]
     pub realm: String,
     /// Actr Facility Provider ID of the receiver.
     pub provider_id: String,
@@ -280,13 +281,14 @@ fn rfc3339(time: DateTime<Utc>) -> String {
     time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-/// Parse a signed envelope `document`: the value and the JCS form of it
-/// without `signature`.
+fn parse_document(document: &[u8]) -> Result<Value, MembershipError> {
+    crate::signed_json::parse(document).map_err(|error| invalid(format!("not valid JSON: {error}")))
+}
+
+/// Decode the envelope and canonicalize the original JSON without its signature.
 fn parse_envelope<T: serde::de::DeserializeOwned>(
-    document: &[u8],
+    mut value: Value,
 ) -> Result<(T, String), MembershipError> {
-    let mut value = crate::signed_json::parse(document)
-        .map_err(|error| invalid(format!("not valid JSON: {error}")))?;
     let parsed: T = serde_json::from_value(value.clone())
         .map_err(|error| invalid(format!("malformed request: {error}")))?;
     if let Value::Object(members) = &mut value {
@@ -389,7 +391,13 @@ impl MembershipRequest {
 
     /// Parse a signed envelope.
     pub fn parse(document: &[u8]) -> Result<Self, MembershipError> {
-        let (request, signed_payload): (Self, String) = parse_envelope(document)?;
+        let value = parse_document(document)?;
+        if value.get("realm").is_some() {
+            return Err(invalid(
+                "membership requests identify the application with 'app'",
+            ));
+        }
+        let (request, signed_payload): (Self, String) = parse_envelope(value)?;
         if request.signature.is_none() {
             return Err(invalid("request is not signed"));
         }
@@ -518,7 +526,7 @@ impl ClientProof {
         let document = URL_SAFE_NO_PAD
             .decode(value.trim())
             .map_err(|error| invalid(format!("client proof is not base64url: {error}")))?;
-        let (proof, signed_payload): (Self, String) = parse_envelope(&document)?;
+        let (proof, signed_payload): (Self, String) = parse_envelope(parse_document(&document)?)?;
         if proof.signature.is_none() {
             return Err(invalid("client proof is not signed"));
         }
@@ -737,6 +745,8 @@ mod tests {
         request.invite = Some(URL_SAFE_NO_PAD.encode([1u8; 32]));
         request.public_key = Some(BASE64.encode(key.verifying_key().to_bytes()));
         let document = request.sign(&key);
+        assert_eq!(document["app"], REALM);
+        assert!(document.get("realm").is_none());
         let parsed = MembershipRequest::parse(document.to_string().as_bytes()).unwrap();
         parsed.check("p.example", Utc::now()).unwrap();
         assert!(parsed.check("q.example", Utc::now()).is_err());

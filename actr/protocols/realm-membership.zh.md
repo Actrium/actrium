@@ -58,10 +58,12 @@ v1 不定义 Actr Facility Provider 账号、多个 owner 或域名级 SSO。
 ## 4. Membership 请求
 
 Actr Host 以 HTTPS `POST <issuer.url>/membership` 发送 membership 请求（protocol
-`actr-realm-membership/1`），`issuer.url` 取自该 Realm 已接受的 App Profile。请求体是
-[Actr App Profile](app-profile.zh.md) 第 8 节的 Actr 管理信封：`op`、`realm`、`provider_id`、`nonce`、
-`issued_at`、`expires_at` 与各操作的字段，签名 key 是 Realm 客户端 key，`signature.key_id` 为其 `key_id`。
-信封的规范化、有效期（不超过五分钟）、`provider_id` 绑定与 nonce 规则不变；membership 请求不带 `requester`。
+`actr-realm-membership/1`），`issuer.url` 取自该 Realm 已接受的 App Profile。签名 JSON 包含
+`op`、`app`、`provider_id`、`nonce`、`issued_at`、`expires_at` 和各操作的字段。必填的
+`app` 是应用的完整 Realm 名称（`<realm_id>@<domain>`）。Issuer **MUST** 拒绝带有顶层
+`realm` 字段的请求。`signature.key_id` 标识签名使用的 Realm 客户端 key。规范化、最长五分钟的
+有效期、`provider_id` 绑定和 nonce 规则见 [Actr App Profile](app-profile.zh.md) 第 8 节。
+Membership 请求不带 `requester`。
 
 | `op` | 字段 | 谁可以发 | 效果 |
 | --- | --- | --- | --- |

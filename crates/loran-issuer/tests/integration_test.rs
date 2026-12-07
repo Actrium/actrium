@@ -4488,7 +4488,16 @@ async fn test_membership_requests_over_http() {
     let mut invite = membership_request(MembershipOp::CreateInvite, realm);
     invite.role = Some(Role::Editor);
     invite.invite_expires_at = Some((chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339());
-    let (status, created) = post_membership(app.clone(), invite.sign(&owner_key)).await;
+    let signed = invite.sign(&owner_key);
+    let mut legacy = signed.clone();
+    let fields = legacy.as_object_mut().unwrap();
+    let app_id = fields.remove("app").unwrap();
+    fields.insert("realm".into(), app_id);
+    let (status, rejected) = post_membership(app.clone(), legacy).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+    assert_eq!(rejected["error"], "invalid_request");
+
+    let (status, created) = post_membership(app.clone(), signed).await;
     assert_eq!(status, StatusCode::OK, "{created}");
     let text = created["invite"].as_str().unwrap().to_string();
 

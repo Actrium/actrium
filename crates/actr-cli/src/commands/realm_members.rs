@@ -1198,7 +1198,7 @@ mod tests {
         let mut profile = serde_json::json!({
             "schema": "actr.app/v1",
             "sequence": sequence,
-            "app": { "name": REALM, "display_name": "Notes", "status": "active" },
+            "app": { "name": REALM, "display_name": "Notes", "status": "active", "application_template_id": "notes" },
             "primary_package": "service",
             "front_package": "ui",
             "packages": {

@@ -9,7 +9,7 @@ instance management.
 ```
 Development (flat, 5):  actr init | gen | build | check | doc
 Runtime (flat, 7):      actr run | ps | logs | start | stop | restart | rm
-Resources (grouped, 7): actr deps | pkg | oci | registry | dlq | realm | publisher
+Resources (grouped, 8): actr deps | pkg | oci | registry | dlq | app | realm | publisher
 Meta (3):               actr config | version | completion
 ```
 
@@ -74,6 +74,12 @@ Pass the full Realm name (`<realm_id>@<domain>`) as the App ID. Use
 `actr realm keygen` to generate the Realm domain signing key.
 
 Use a JSON file with `primary_package`, `front_package` and the complete `packages` map. The [signed Echo example](../../actr/protocols/examples/app-profile.json) shows the two references and archive fields. Replace its example addresses and digests with the ones supplied by your Publishers.
+
+For the first signing, include the catalog's `application_template_id` at the top level of `selection.json`, alongside the package fields. The CLI writes it into `app.application_template_id` before signing. Revisions retain the ID in the signed Profile. To prepare this file from a Loran application template record with `id` and `selection`, run the following command.
+
+```sh
+jq '.selection + {application_template_id: .id}' application-template.json > selection.json
+```
 
 ```sh
 actr app create-request --key realm-key.json --app echo@realm.example \

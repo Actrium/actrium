@@ -55,8 +55,8 @@ fixture for implementations in any language:
 - `key_sets` contains separately acquired, self-signed Realm signing-key lists.
   Signing-key rotation/pinning transitions have their own existing vector file.
 - `profiles` contains complete documents and their exact unsigned `jcs` strings
-  (UTF-8 signature input). Signatures use public RFC 8032 section 7.1 test keys,
-  independently generated with Python's `cryptography` implementation. No private
+  (UTF-8 signature input). Signatures use public RFC 8032 section 7.1 test keys
+  and are generated independently of the protocol verifier. No private
   key material is included. Unicode extension keys exercise UTF-16 JCS ordering.
 - `verification_cases` selects a Profile, accepted key set and optional requested
   Realm, with independent `schema_valid` and protocol `result` expectations.

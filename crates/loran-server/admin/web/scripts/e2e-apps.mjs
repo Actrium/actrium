@@ -103,7 +103,7 @@ const owner = device(),
 async function membership(client, op, fields = {}, expected = 200, id = realm) {
   const envelope = {
     op,
-    app_id: id,
+    app: id,
     provider_id: provider,
     nonce: randomUUID(),
     issued_at: now(),
@@ -225,6 +225,7 @@ try {
     await button("Create app").click();
     assert.equal(await page.getByLabel("App ID", { exact: true }).count(), 0);
     await page.getByLabel("Display name", { exact: true }).fill(appName);
+    await page.getByLabel("Template name", { exact: true }).fill(appName);
     await page.getByLabel("Edit complete package selection").check();
     await page.getByLabel(/Package selection JSON/).fill(JSON.stringify(selection));
     const creation = page.waitForResponse(
@@ -253,6 +254,7 @@ try {
     assert.equal(decodeURIComponent(new URL(page.url()).pathname), "/admin/apps/" + realm);
     const { profile } = await http(endpoint(realm, "/profile"), null, true);
     assert.equal(profile.app.name, realm);
+    assert.equal(profile.app.application_template_id, creationResponse.request().postDataJSON().template_id);
     assert.equal(profile.primary_package, "core");
     assert.equal(profile.front_package, "ui");
     assert.deepEqual(Object.keys(profile.packages).sort(), ["core", "extra", "ui"]);
@@ -349,6 +351,7 @@ try {
     await button("Create app").click();
     assert.equal(await page.getByLabel("App ID", { exact: true }).count(), 0);
     await page.getByLabel("Display name", { exact: true }).fill(otherName);
+    await page.getByLabel("Template name", { exact: true }).fill(otherName);
     await page.getByRole("combobox", { name: "Membership", exact: true }).selectOption("open");
     await page.getByLabel("Invite-free joins per minute", { exact: true }).fill("1");
     await page.getByLabel("Member limit", { exact: true }).fill("4");

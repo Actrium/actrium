@@ -4,12 +4,13 @@ use std::path::{Path, PathBuf};
 
 use actr_protocol::app_profile::{
     APP_PROFILE_SCHEMA, AppPackageSelection, AppProfile, MAX_APP_PROFILE_BYTES, MembershipMode,
-    RealmPolicy, sign_document,
+    RealmPolicy, check_application_template_id, sign_document,
 };
 use actr_protocol::realm_management::ManagementOp;
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use clap::{Args, Subcommand};
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
@@ -109,7 +110,7 @@ pub struct SignProfileArgs {
     /// New display name
     #[arg(long, value_name = "NAME")]
     pub display_name: Option<String>,
-    /// Expected selection for first activation, or a complete replacement for an update
+    /// Package selection JSON. First activation also requires application_template_id.
     #[arg(long, value_name = "FILE")]
     pub selection: Option<PathBuf>,
     /// Operation ID (32 lowercase hex digits) for a conditional Front-only publish.
@@ -157,7 +158,11 @@ impl Command for AppArgs {
                 request.sign(&key_id, &key)
             }
             AppCommand::SignProfile(args) => {
-                let selection = args.selection.as_deref().map(read_selection).transpose()?;
+                let selection = args
+                    .selection
+                    .as_deref()
+                    .map(read_selection_file)
+                    .transpose()?;
                 let profile = read_profile(&args.profile)?;
                 if let Some(operation_id) = &args.front_operation {
                     sign_front_profile(
@@ -220,18 +225,28 @@ impl Command for AppArgs {
     }
 }
 
-/// Read and validate the application package selection.
+#[derive(Deserialize)]
+struct SelectionFile {
+    /// Template ID supplied by the Realm domain holder at first activation.
+    application_template_id: Option<String>,
+    #[serde(flatten)]
+    selection: AppPackageSelection,
+}
+
 pub(super) fn read_selection(path: &Path) -> Result<AppPackageSelection> {
+    Ok(read_selection_file(path)?.selection)
+}
+
+fn read_selection_file(path: &Path) -> Result<SelectionFile> {
     let bytes =
         std::fs::read(path).with_context(|| format!("read selection {}", path.display()))?;
     anyhow::ensure!(
         bytes.len() <= MAX_APP_PROFILE_BYTES,
         "package selection exceeds 64 KiB"
     );
-    let selection: AppPackageSelection =
-        serde_json::from_value(actr_protocol::signed_json::parse(&bytes)?)?;
-    selection.check().map_err(anyhow::Error::msg)?;
-    Ok(selection)
+    let input: SelectionFile = serde_json::from_value(actr_protocol::signed_json::parse(&bytes)?)?;
+    input.selection.check().map_err(anyhow::Error::msg)?;
+    Ok(input)
 }
 
 /// Read an App Profile or the `profile` field from a creation reply.
@@ -262,7 +277,7 @@ fn sign_profile(
     key_path: &Path,
     mut profile: Value,
     display_name: Option<&str>,
-    selection: Option<AppPackageSelection>,
+    selection: Option<SelectionFile>,
 ) -> Result<Value> {
     if profile.get("signature").is_some() {
         let sequence = profile["sequence"]
@@ -280,13 +295,19 @@ fn sign_profile(
         let expected = selection
             .as_ref()
             .context("first activation requires --selection to check the draft")?;
+        let id = expected
+            .application_template_id
+            .as_deref()
+            .context("first activation requires application_template_id in the --selection JSON")?;
+        check_application_template_id(id).map_err(anyhow::Error::msg)?;
         let drafted: AppPackageSelection = serde_json::from_value(profile.clone())?;
         anyhow::ensure!(
-            expected == &drafted,
+            expected.selection == drafted,
             "first draft differs from the requested package selection"
         );
+        profile["app"]["application_template_id"] = id.into();
     }
-    if let Some(selection) = selection {
+    if let Some(SelectionFile { selection, .. }) = selection {
         selection.check().map_err(anyhow::Error::msg)?;
         if let Some(fields) = profile.as_object_mut() {
             fields.remove("package");
@@ -302,7 +323,7 @@ fn sign_profile(
     let (key_id, key) = RealmKeyFile::load(key_path)?;
     let realm = profile["app"]["name"]
         .as_str()
-        .context("App Profile has no realm.name")?
+        .context("App Profile has no app.name")?
         .to_string();
     let provider = profile["provider"]["id"]
         .as_str()
@@ -326,7 +347,7 @@ fn sign_profile(
 fn sign_front_profile(
     key_path: &Path,
     profile: Value,
-    selection: AppPackageSelection,
+    selection: SelectionFile,
     operation_id: &str,
 ) -> Result<Value> {
     use actr_protocol::app_profile::FrontUpdate;
@@ -340,10 +361,10 @@ fn sign_front_profile(
         .as_ref()
         .context("Profile has no selection")?;
     previous_selection
-        .check_unchanged_service(&selection)
+        .check_unchanged_service(&selection.selection)
         .map_err(anyhow::Error::msg)?;
     previous_selection
-        .check_successor(&selection)
+        .check_successor(&selection.selection)
         .map_err(anyhow::Error::msg)?;
     let update = FrontUpdate {
         operation_id: operation_id.to_owned(),
@@ -429,8 +450,36 @@ mod tests {
         let reply_path = dir.path().join("reply.json");
         std::fs::write(&reply_path, reply.to_string()).unwrap();
         let profile = read_profile(&reply_path).unwrap();
-        let expected = serde_json::from_value(profile.clone()).unwrap();
-        let request = sign_profile(&key_path, profile, Some("Notes"), Some(expected)).unwrap();
+        let expected: AppPackageSelection = serde_json::from_value(profile.clone()).unwrap();
+        let selection_path = dir.path().join("selection.json");
+        let mut selection_json = serde_json::to_value(&expected).unwrap();
+        for (id, error) in [
+            (None, "application_template_id in the --selection JSON"),
+            (
+                Some(Value::Null),
+                "application_template_id in the --selection JSON",
+            ),
+            (Some(json!("invalid/id")), "Template ID must start"),
+        ] {
+            if let Some(id) = id {
+                selection_json["application_template_id"] = id;
+            }
+            std::fs::write(&selection_path, selection_json.to_string()).unwrap();
+            let selection = read_selection_file(&selection_path).unwrap();
+            let rejected =
+                sign_profile(&key_path, profile.clone(), None, Some(selection)).unwrap_err();
+            assert!(rejected.to_string().contains(error), "{rejected:#}");
+        }
+        selection_json["application_template_id"] = json!("notes");
+        std::fs::write(&selection_path, selection_json.to_string()).unwrap();
+        assert_eq!(read_selection(&selection_path).unwrap(), expected);
+        let request = sign_profile(
+            &key_path,
+            profile,
+            Some("Notes"),
+            Some(read_selection_file(&selection_path).unwrap()),
+        )
+        .unwrap();
 
         let parsed = ManagementRequest::parse(request.to_string().as_bytes()).unwrap();
         parsed.verify(&keys.keys).unwrap();
@@ -443,9 +492,25 @@ mod tests {
             (first.sequence, first.app.display_name.as_str()),
             (1, "Notes")
         );
+        assert_eq!(first.app.application_template_id, "notes");
+
+        selection_json["application_template_id"] = json!("other-template");
+        std::fs::write(&selection_path, selection_json.to_string()).unwrap();
+        let updated = sign_profile(
+            &key_path,
+            signed,
+            None,
+            Some(read_selection_file(&selection_path).unwrap()),
+        )
+        .unwrap()["profile"]
+            .clone();
+        let second =
+            AppProfile::verify(updated.to_string().as_bytes(), "k7m2q9xh@acme.com", &keys).unwrap();
+        first.check_successor(&second).unwrap();
+        assert_eq!(second.app.application_template_id, "notes");
 
         // Retiring the signed Profile moves to the next sequence.
-        let request = retire_request(&key_path, signed).unwrap();
+        let request = retire_request(&key_path, updated).unwrap();
         let parsed = ManagementRequest::parse(request.to_string().as_bytes()).unwrap();
         let last = AppProfile::verify(
             parsed.profile.unwrap().to_string().as_bytes(),
@@ -453,8 +518,12 @@ mod tests {
             &keys,
         )
         .unwrap();
-        first.check_successor(&last).unwrap();
-        assert_eq!(last.sequence, 2);
+        second.check_successor(&last).unwrap();
+        assert_eq!(last.sequence, 3);
+        assert_eq!(
+            last.app.application_template_id,
+            first.app.application_template_id
+        );
         assert!(last.selection.is_none());
 
         // The key file is not overwritten by accident.

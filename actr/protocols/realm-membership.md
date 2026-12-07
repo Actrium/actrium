@@ -78,13 +78,14 @@ JSON's UTF-8 bytes, suitable for a message, an email, a QR code or a file.
 
 An Actr Host sends membership requests as HTTPS `POST <issuer.url>/membership`
 (protocol `actr-realm-membership/1`), with `issuer.url` taken from the Realm's
-accepted App Profile. The body is the Actr management envelope of
-[Actr App Profile](app-profile.md) section 8: `op`, `realm`,
-`provider_id`, `nonce`, `issued_at`, `expires_at` and the operation's fields,
-signed with a Realm client key whose `key_id` is `signature.key_id`. The
-envelope's canonicalization, validity window (at most five minutes),
-`provider_id` binding and nonce rules are unchanged; membership requests carry
-no `requester`.
+accepted App Profile. The signed JSON contains `op`, `app`, `provider_id`,
+`nonce`, `issued_at`, `expires_at` and the operation's fields. The required
+`app` is the application's full Realm name (`<realm_id>@<domain>`). The
+issuer **MUST** reject a request containing a top-level `realm` field.
+`signature.key_id` identifies the Realm client key that signed the request.
+The canonicalization, maximum five-minute validity window, `provider_id`
+binding and nonce rules follow [Actr App Profile](app-profile.md) section 8.
+Membership requests carry no `requester`.
 
 | `op` | Fields | Who may send it | Effect |
 | --- | --- | --- | --- |

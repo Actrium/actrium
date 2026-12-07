@@ -312,7 +312,7 @@ async fn credentials_are_signed_with_the_realm_issuer_key() {
         |bytes: &[u8]| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
     let mut document = serde_json::json!({
         "schema": "actr.app/v1", "sequence": 1,
-        "app": { "name": TEST_REALM, "display_name": "Keys", "status": "active" },
+        "app": { "name": TEST_REALM, "display_name": "Keys", "status": "active", "application_template_id": "keys" },
         "primary_package": "service",
             "front_package": "ui",
             "packages": {

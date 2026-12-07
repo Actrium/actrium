@@ -1,7 +1,7 @@
 //! Shared App Profile vectors exercise both the JSON Schema and the real
 //! signature/successor verifier. Schema acceptance alone never grants trust.
 
-use actr_protocol::app_profile::{AppPackageSelection, AppProfile, jcs};
+use actr_protocol::app_profile::{AppPackageSelection, AppProfile, jcs, sign_document};
 use actr_protocol::{KeyPinOutcome, RealmSigningKeys};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -166,6 +166,47 @@ fn schema_rejects_malformed_shapes_but_allows_extensions() {
 }
 
 #[test]
+fn application_template_id_is_required_and_matches_the_schema() {
+    let vectors = vectors();
+    let schema = schema();
+    let signer = SigningKey::from_bytes(&rand::random());
+    let key_id = "rs-a";
+    let mut key_document = vectors["key_sets"]["initial"]["document"].clone();
+    key_document["keys"][0]["public_key"] = json!(BASE64.encode(signer.verifying_key().to_bytes()));
+    sign_document(&mut key_document, key_id, &signer);
+    let (keys, _) = RealmSigningKeys::accept(&key_document, None).unwrap();
+    let realm = vectors["realm"].as_str().unwrap();
+
+    for (name, id, valid) in [
+        ("missing", None, false),
+        ("null", Some(Value::Null), false),
+        ("number", Some(json!(1)), false),
+        ("empty", Some(json!("")), false),
+        ("too long", Some(json!("x".repeat(65))), false),
+        ("invalid character", Some(json!("x/y")), false),
+        ("invalid first character", Some(json!("-echo")), false),
+        ("one character", Some(json!("0")), true),
+        (
+            "64 characters",
+            Some(json!(format!("A{}", "._-".repeat(21)))),
+            true,
+        ),
+    ] {
+        let mut document = vectors["profiles"]["active"]["document"].clone();
+        let members = document["app"].as_object_mut().unwrap();
+        if let Some(id) = id {
+            members.insert("application_template_id".to_owned(), id);
+        } else {
+            members.remove("application_template_id");
+        }
+        sign_document(&mut document, key_id, &signer);
+        assert_eq!(schema.is_valid(&document), valid, "{name}");
+        let result = AppProfile::verify(&serde_json::to_vec(&document).unwrap(), realm, &keys);
+        assert_eq!(result.is_ok(), valid, "{name}: {result:?}");
+    }
+}
+
+#[test]
 fn endpoint_vectors_match_schema_and_signed_verification() {
     let vectors = vectors();
     let schema = schema();
@@ -284,13 +325,14 @@ fn published_echo_example_selects_service_and_front() {
         id: "rs-demo-minimal-1".into(),
         algorithm: "Ed25519".into(),
         status: actr_protocol::KeyStatus::Active,
-        public_key: "7pOk9m+NFrgZu5vrn/zN/NwUEuh/7moyTCqZoeDmcUg=".into(),
+        public_key: "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=".into(),
     };
     // As in a host with a preconfigured Realm trust root.
     let mut trusted = keys(&vectors(), "initial");
     trusted.signature.key_id = key.id.clone();
     trusted.keys = vec![key];
     let checked = AppProfile::verify(bytes, "echo@realm.example", &trusted).unwrap();
+    assert_eq!(checked.app.application_template_id, "echo");
     let (service, front) = checked.selection.as_ref().unwrap().selected().unwrap();
     assert_eq!(service.r#type, "publisher.example/echo@0.1.1");
     assert_eq!(front.r#type, "publisher.example/echo-ui@0.1.1");

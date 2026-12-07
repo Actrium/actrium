@@ -176,7 +176,7 @@ fn fixture_with_publisher(front_proto: &[u8], pk: &SigningKey) -> (Documents, Si
         "profile_issued_at":(now-chrono::Duration::hours(1)).to_rfc3339(),"profile_expires_at":(now+chrono::Duration::days(1)).to_rfc3339()});
     sign_document(&mut publisher, "pub-root", &root);
     let pd = json!({"version":1,"authority":"actr://publisher.example","services":[{"rel":"contracts","href":"https://publisher.example/contracts"}],"publisher":publisher});
-    let mut p = json!({"schema":"actr.app/v1","sequence":1,"app":{"name":REALM,"display_name":"Echo","status":"active"},
+    let mut p = json!({"schema":"actr.app/v1","sequence":1,"app":{"name":REALM,"display_name":"Echo","status":"active","application_template_id":"echo"},
        "primary_package":"svc","front_package":"view","packages":{"svc":service,"view":front},
        "issuer":{"url":"https://afp.example/issuer","keys":[key("1",&rk)]},"provider":{"id":"afp.example","ice":[],"signaling":[]},
        "policy":{"membership":"invite-only"},"issued_at":"2026-01-01T00:00:00Z"});

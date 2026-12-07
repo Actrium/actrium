@@ -283,7 +283,7 @@ PY
     front_href="https://packages.realm-e2e.test/${front_hash}.actr"
     jq -n --arg href "$package_href" --arg sha "$package_hash" --arg type "$package_type" \
         --arg fh "$front_href" --arg fs "$front_hash" --arg ft "$PUBLISHER/EchoFront@1.0.0" \
-        '{primary_package:"service",front_package:"front",packages:{service:{href:$href,sha256:$sha,type:$type},front:{href:$fh,sha256:$fs,type:$ft}}}' >"$selection"
+        '{application_template_id:"echo",primary_package:"service",front_package:"front",packages:{service:{href:$href,sha256:$sha,type:$type},front:{href:$fh,sha256:$fs,type:$ft}}}' >"$selection"
     if [ "$REALM_MODE" = provider ]; then
         jq --arg app_id "$REALM" '. + {app_id:$app_id}' "$selection" >"$RUN_DIR/create-body.json"
         realm_curl --fail-with-body -sS -X POST "$base/admin/api/apps" \
@@ -329,7 +329,7 @@ PY
     publish_realm_document "https://$REALM_DOMAIN/.well-known/actr" "$descriptor"
     publish_realm_document "https://$REALM_DOMAIN/apps/${REALM%@*}" "$profile"
     jq -e --arg realm "$REALM" --arg hash "$package_hash" --arg type "$package_type" \
-        '.app.name == $realm and .packages[.primary_package].sha256 == $hash and .packages[.primary_package].type == $type and .provider.id == "localhost"' "$profile" >/dev/null
+        '.app.name == $realm and .app.application_template_id == "echo" and .packages[.primary_package].sha256 == $hash and .packages[.primary_package].type == $type and .provider.id == "localhost"' "$profile" >/dev/null
     jq -r '.owner_invite' "$create" >"$RUN_DIR/owner-invite.txt"
     REALM_OWNER_KEY="$RUN_DIR/keys/owner.json"
     REALM_CLIENT_KEY="$RUN_DIR/keys/client.json"

@@ -1,4 +1,4 @@
-use actr_protocol::app_profile::AppPackageSelection;
+use actr_protocol::app_profile::{AppPackageSelection, check_application_template_id};
 use axum::{
     Json, Router,
     extract::{ConnectInfo, Path, Query, State},
@@ -315,6 +315,8 @@ struct CreateAppBody {
     )]
     selection: Option<AppPackageSelection>,
     template_id: Option<String>,
+    /// Template ID from a caller's catalog when it supplies the package selection.
+    application_template_id: Option<String>,
     #[serde(default)]
     display_name: Option<String>,
 }
@@ -331,17 +333,25 @@ async fn create_app(
         return realm_writes_disabled_response();
     }
 
-    let selection = match body.template_id.as_deref() {
+    let (selection, application_template_id) = match body.template_id.as_deref() {
         Some(id) => {
             match application_templates::find(platform::storage::db::get_database().get_pool(), id)
                 .await
             {
-                Ok(template) => body.selection.or(Some(template.selection)),
+                Ok(template) => (
+                    body.selection.or(Some(template.selection)),
+                    Some(template.id),
+                ),
                 Err(error) => return error.into_response(),
             }
         }
-        None => body.selection,
+        None => (body.selection, body.application_template_id),
     };
+    if let Some(id) = &application_template_id
+        && let Err(message) = check_application_template_id(id)
+    {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": message }))).into_response();
+    }
     let req = CreateRealmRequest {
         realm: body
             .app_id
@@ -355,6 +365,7 @@ async fn create_app(
         policy: body.policy,
         selection,
         display_name: body.display_name,
+        application_template_id,
         ..Default::default()
     };
     match state
@@ -1189,11 +1200,18 @@ pub fn build_admin_api_router(
     state: Arc<AdminApiState>,
     publisher_registry_router: Option<Router>,
 ) -> Router {
+    let not_found = any(|| async { StatusCode::NOT_FOUND });
+    let api_fallback = Router::new()
+        .route("/admin/api", not_found.clone())
+        .route("/admin/api/", not_found.clone())
+        .route("/admin/api/{*path}", not_found)
+        .layer(middleware::from_fn(admin_security_headers));
     let authed_api = Router::new()
         .merge(app_routes())
         .merge(application_templates::routes())
         .merge(package_upload::routes())
         .merge(packages::routes())
+        .merge(api_fallback)
         .route("/admin/api/capabilities", get(get_admin_capabilities))
         .route("/admin/api/node", get(get_node_info))
         .route("/admin/api/node/services", get(get_node_services))
@@ -1264,10 +1282,6 @@ pub fn build_admin_api_router(
     // ADM-09: Attach hardening response headers (CSP, nosniff, no-referrer) to
     // the whole Admin UI tree.
     let spa = Router::new()
-        .route(
-            "/admin/api/{*path}",
-            any(|| async { StatusCode::NOT_FOUND }),
-        )
         .route("/admin/{*path}", get(serve_spa))
         .route("/admin", get(serve_spa))
         .layer(middleware::from_fn(admin_security_headers));
@@ -1320,11 +1334,11 @@ fn log_login_attempt(source_ip: std::net::IpAddr, success: bool) {
     let _ = emit_with_callsite(record, file!(), line!(), module_path!());
 }
 
-/// ADM-09: Attach hardening response headers to every Admin UI response.
+/// ADM-09: Attach hardening headers to the Admin SPA and API not-found responses.
 ///
 /// tower-http's `set-header` feature is not enabled in this build, so we add the
 /// static headers through a small axum middleware instead of `SetResponseHeaderLayer`
-/// (no new dependency). Applied to the `/admin` SPA tree.
+/// (no new dependency).
 async fn admin_security_headers(request: axum::extract::Request, next: Next) -> Response {
     use axum::http::HeaderValue;
 

@@ -312,8 +312,9 @@ Signaling 的发现在本 Realm 内按该类型找到它；Actr Registry 不另�
   secret 的 SHA-256、角色或目标成员、签发者、过期 / 使用 / 撤销时间）。每个 Realm 至多一个 active
   owner，由部分唯一索引保证。
 - membership 请求：`POST /issuer/membership`（即 App Profile 的 `issuer.url` 加 `/membership`），
-  Actr 管理信封，签名 key 为成员的 Realm 客户端 key，与 Realm 管理请求共用 nonce 记录；兑换、撤销、
-  移除、转让各在一个 `BEGIN IMMEDIATE` 事务中完成。信封的 `provider_id` 为本 Actr Facility Provider ID；
+  以签名字段 `app` 指定完整 Realm 名称，签名 key 为成员的 Realm 客户端 key。该请求与 Realm 管理
+  请求共用 nonce 记录。兑换、撤销、移除、转让各在一个 `BEGIN IMMEDIATE` 事务中完成。
+  信封的 `provider_id` 为本 Actr Facility Provider ID；
   没有 App Profile 的 Realm（Loran 不是 Actr Facility Provider 时创建，开发与 e2e）也接受 Issuer URL 的
   authority（Loran 以请求的 `Host` 比较）。
 - 申请 Actr credential：`/issuer/register`、`/issuer/reissue`、`/issuer/renew` 都须带

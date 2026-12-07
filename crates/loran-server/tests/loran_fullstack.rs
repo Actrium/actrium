@@ -2443,12 +2443,22 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     );
     let missing = create(json!({ "app_id": name })).await.expect("create");
     assert_eq!(missing.status(), reqwest::StatusCode::BAD_REQUEST);
+    let mut missing_template = package_selection("acme.com/notes@1.0.0");
+    missing_template["app_id"] = json!(name);
+    for body in [missing_template.clone(), {
+        missing_template["application_template_id"] = Value::Null;
+        missing_template
+    }] {
+        let response = create(body).await.expect("create without template ID");
+        assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    }
     let foreign = create(create_body(SECOND_REALM)).await.expect("create");
     assert_eq!(foreign.status(), reqwest::StatusCode::BAD_REQUEST);
 
     let created = create({
         let mut body = create_body(name);
         body["display_name"] = json!("Notes");
+        body["application_template_id"] = json!("console-notes");
         body
     })
     .await
@@ -2466,6 +2476,7 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     let first = AppProfile::verify(&body, name, &keys).expect("verifies");
     assert_eq!(first.sequence, 1);
     assert_eq!(first.app.display_name, "Notes");
+    assert_eq!(first.app.application_template_id, "console-notes");
     assert_eq!(first.provider.id, "localhost");
     assert!(first.issuer.url.starts_with("https://"));
     assert!(
@@ -2556,6 +2567,10 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     let last = AppProfile::verify(&body, name, &keys).expect("verifies");
     first.check_successor(&last).expect("successor");
     assert_eq!(last.app.status, AppStatus::Retired);
+    assert_eq!(
+        last.app.application_template_id,
+        first.app.application_template_id
+    );
 
     harness.shutdown();
 }
@@ -5733,6 +5748,60 @@ async fn admin_realm_admission_controls_real_issuer_joins() {
 
 #[tokio::test]
 #[serial]
+async fn admin_api_fallback_authenticates_before_not_found() {
+    use reqwest::{Method, StatusCode};
+
+    let harness = LoranHarness::start_tls(DEFAULT_TOKEN_TTL).await;
+    let client = test_http_client();
+    let base = harness.base_url();
+    let login: Value = client
+        .post(format!("{base}/admin/api/auth/login"))
+        .json(&json!({ "password": "testpassword123" }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = login["token"].as_str().unwrap();
+
+    for (method, path) in [
+        (Method::GET, "/admin/api"),
+        (Method::GET, "/admin/api/"),
+        (Method::GET, "/admin/api/realms"),
+        (Method::POST, "/admin/api/apps/nonexistent/unknown-action"),
+        (
+            Method::GET,
+            "/admin/api/publishers/nonexistent/unknown-action",
+        ),
+    ] {
+        let request = || client.request(method.clone(), format!("{base}{path}"));
+        let anonymous = request().send().await.unwrap();
+        assert_eq!(
+            anonymous.status(),
+            StatusCode::UNAUTHORIZED,
+            "{method} {path}"
+        );
+        let invalid = request().bearer_auth("invalid-jwt").send().await.unwrap();
+        assert_eq!(
+            invalid.status(),
+            StatusCode::UNAUTHORIZED,
+            "{method} {path}"
+        );
+        let authorized = request().bearer_auth(token).send().await.unwrap();
+        assert_eq!(
+            authorized.status(),
+            StatusCode::NOT_FOUND,
+            "{method} {path}"
+        );
+        assert_eq!(authorized.headers()["x-content-type-options"], "nosniff");
+    }
+}
+
+#[tokio::test]
+#[serial]
 async fn admin_api_manages_many_realms_by_name() {
     let harness = LoranHarness::start_tls(DEFAULT_TOKEN_TTL).await;
     let client = test_http_client();
@@ -6235,6 +6304,7 @@ fn package_selection(service_type: &str) -> Value {
 fn create_body(realm: &str) -> Value {
     let mut body = package_selection("acme.com/notes@1.0.0");
     body["app_id"] = json!(realm);
+    body["application_template_id"] = json!("notes");
     body
 }
 
@@ -6812,6 +6882,10 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     assert_eq!(
         profile["profile"]["packages"],
         template["selection"]["packages"]
+    );
+    assert_eq!(
+        profile["profile"]["app"]["application_template_id"],
+        template_id
     );
     harness.shutdown();
 }

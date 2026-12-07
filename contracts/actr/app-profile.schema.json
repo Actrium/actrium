@@ -126,7 +126,8 @@
       "required": [
         "name",
         "display_name",
-        "status"
+        "status",
+        "application_template_id"
       ],
       "properties": {
         "name": {
@@ -140,6 +141,16 @@
         },
         "display_name": {
           "type": "string"
+        },
+        "application_template_id": {
+          "description": "ID in the application catalog used to create this application.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "not": {
+            "pattern": "[^A-Za-z0-9._-]"
+          }
         },
         "status": {
           "enum": [

@@ -201,7 +201,7 @@ export interface AppPackageState {
 }
 export interface AppProfile {
   sequence: number;
-  app: { name: string; display_name: string; status: string };
+  app: { name: string; display_name: string; status: string; application_template_id: string };
   provider: { id: string; signaling?: {url: string}[]; ice?: {urls: string[]}[] };
   issuer?: { url: string; keys?: {id:string;status:string}[] };
   primary_package?: string;

@@ -2621,7 +2621,12 @@ final class RealmNavigationTests: XCTestCase {
         let body = try sign([
             "schema": "actr.app/v1",
             "sequence": sequence,
-            "app": ["name": realmName ?? self.realmName, "display_name": "Echo", "status": "active"],
+            "app": [
+                "name": realmName ?? self.realmName,
+                "display_name": "Echo",
+                "status": "active",
+                "application_template_id": "echo"
+            ],
             "primary_package": "service",
             "front_package": "front",
             "packages": [
