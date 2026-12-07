@@ -6,7 +6,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-if (-not $Workspace) { $Workspace = Join-Path $repo 'target/windows-rnw-helper' }
+# RNW 0.81.4 provides TextInput TSF support. Build from source to fix its DPI conversion.
+$rnwVersion = '0.81.4'
+$reactNativeVersion = '0.81.5'
+if (-not $Workspace) { $Workspace = Join-Path $repo "target/windows-rnw-helper-$rnwVersion" }
 $work = (New-Item -Path $Workspace -ItemType Directory -Force).FullName
 $name = 'ActriumRnwHelper'
 $vsArgs = @('-latest', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
@@ -15,8 +18,33 @@ $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere
 if (-not $msbuild) { throw 'Visual Studio x64 C++ Build Tools and MSBuild are required.' }
 
 function Invoke-Checked([string] $command, [string[]] $arguments) {
-    & $command @arguments
+    & $command @arguments | ForEach-Object { Write-Host $_ }
     if ($LASTEXITCODE -ne 0) { throw "$command failed with exit code $LASTEXITCODE." }
+}
+
+function Update-TextInputCoordinates([string] $sourceRoot) {
+    $path = Join-Path $sourceRoot 'Microsoft.ReactNative/Fabric/Composition/TextInput/WindowsTextInputComponentView.cpp'
+    $source = [IO.File]::ReadAllText($path)
+    # RichEdit's points are physical pixels relative to the island. The RNW
+    # coordinate converter takes or returns logical points on the island side.
+    $toScreen = 'const float scale = m_outer->m_layoutMetrics.pointScaleFactor;' + [Environment]::NewLine +
+        '    auto screenpt = m_outer->LocalToScreen({pt.X / scale, pt.Y / scale});'
+    $changes = [ordered]@{
+        'lppt->x = static_cast<LONG>(localpt.X);' = 'lppt->x = static_cast<LONG>(localpt.X * m_outer->m_layoutMetrics.pointScaleFactor);'
+        'lppt->y = static_cast<LONG>(localpt.Y);' = 'lppt->y = static_cast<LONG>(localpt.Y * m_outer->m_layoutMetrics.pointScaleFactor);'
+        'auto screenpt = m_outer->LocalToScreen(pt);' = $toScreen
+    }
+    $updated = $source
+    foreach ($before in $changes.Keys) {
+        $after = $changes[$before]
+        if ($updated.Contains($after)) { continue }
+        if ($updated.IndexOf($before, [StringComparison]::Ordinal) -lt 0 -or
+            $updated.IndexOf($before, [StringComparison]::Ordinal) -ne $updated.LastIndexOf($before, [StringComparison]::Ordinal)) {
+            throw "The TextInput coordinate patch does not match RNW $rnwVersion."
+        }
+        $updated = $updated.Replace($before, $after)
+    }
+    if ($updated -cne $source) { [IO.File]::WriteAllText($path, $updated) }
 }
 
 Push-Location -LiteralPath $work
@@ -27,9 +55,13 @@ try {
                 ConvertTo-Json | Set-Content -LiteralPath 'package.json'
         }
         Invoke-Checked npm @('--prefix', $work, 'install', '--ignore-scripts', '--no-audit', '--no-fund', '--save-exact',
-            'react@19.0.0', 'react-native@0.79.6', 'react-native-windows@0.79.5',
-            '@react-native/metro-config@0.79.6', '@react-native/babel-preset@0.79.6',
-            '@babel/core', '@react-native-community/cli@15.1.3', 'markdown-it@14.1.0')
+            'react@19.1.0', "react-native@$reactNativeVersion", "react-native-windows@$rnwVersion",
+            "@react-native/metro-config@$reactNativeVersion", "@react-native/babel-preset@$reactNativeVersion",
+            '@babel/core', '@react-native-community/cli@20.0.0', 'markdown-it@14.1.0')
+    }
+    $installedRnw = Get-Content -LiteralPath 'node_modules/react-native-windows/package.json' -Raw | ConvertFrom-Json
+    if ($installedRnw.version -ne $rnwVersion) {
+        throw "The Helper workspace contains RNW $($installedRnw.version). Use a fresh workspace for RNW $rnwVersion."
     }
     $cli = 'node_modules/react-native/cli.js'
     $project = "windows/$name/$name.vcxproj"
@@ -37,18 +69,21 @@ try {
         Invoke-Checked node @($cli, 'init-windows', '--template', 'cpp-app', '--name', $name,
             '--namespace', $name, '--overwrite', '--no-telemetry')
     }
-    $nuget = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget/packages' }
-    $rnw = Join-Path $nuget 'microsoft.reactnative.cxx/0.79.5/tools/Microsoft.ReactNative.Cxx'
+    $rnwSource = (Resolve-Path -LiteralPath 'node_modules/react-native-windows').Path
+    Update-TextInputCoordinates $rnwSource
+    $rnw = Join-Path $rnwSource 'Microsoft.ReactNative.Cxx'
+    # RNW's source project references must inherit the Helper's x64 platform.
     $solution = "windows/$name.sln"
-    $buildArgs = @($solution, '-restore', '-p:RestorePackagesConfig=true', "-t:$name", '-p:Configuration=Release', '-p:Platform=x64',
-        "-p:WindowsTargetPlatformVersion=$WindowsSdkVersion", '-p:UseBundle=false',
-        '-p:AppxGeneratePriEnabled=false', '-p:EnableCoreMrtTooling=false', '-p:EnableMsixTooling=false',
+    $buildArgs = @($solution, '-restore', '-p:RestorePackagesConfig=true', '-p:UseExperimentalNuget=false',
+        "-t:$name", '-p:Configuration=Release', '-p:Platform=x64',
+        '-p:ShouldUnsetParentConfigurationAndPlatform=false',
+        '-p:PlatformToolset=v143', "-p:WindowsTargetPlatformVersion=$WindowsSdkVersion",
+        "-p:TargetPlatformVersion=$WindowsSdkVersion", '-p:UseBundle=false',
+        '-p:WindowsPackageType=None', '-p:AppxPackage=false', '-p:AppxGeneratePriEnabled=false',
+        '-p:SkipAppxManifestValidation=true', '-p:AppxGeneratePackageRecipeEnabled=false',
+        '-p:EnableCoreMrtTooling=false', '-p:EnableMsixTooling=false', '-p:MsixPackageSupport=false',
         '-p:IncludeCopyLocalFilesOutputGroup=false',
         '-p:WindowsAppSDKSelfContained=true', '-m:3', '-nologo', '-verbosity:minimal')
-    if (-not (Test-Path (Join-Path $rnw 'JSI/jsi.cpp'))) {
-        Invoke-Checked $msbuild @($solution, '-t:Restore', '-p:Configuration=Release', '-p:Platform=x64',
-            "-p:WindowsTargetPlatformVersion=$WindowsSdkVersion", '-p:RestorePackagesConfig=true', '-verbosity:minimal')
-    }
     $quick = Join-Path $work 'quickjs'
     Invoke-Checked $Cmake @('-S', (Join-Path $repo 'examples/keel/windows-demo/windows/KeelSandboxNative'),
         '-B', $quick, '-G', 'Visual Studio 17 2022', '-A', 'x64', "-DRNW_CXX_DIR=$($rnw.Replace('\','/'))")

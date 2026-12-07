@@ -16,6 +16,9 @@ module.exports = mergeConfig(defaults, {
     platforms: [...defaults.resolver.platforms, 'windows'],
     nodeModulesPaths: [modules, ...shared.resolver.nodeModulesPaths],
     resolveRequest(context, name, platform) {
+      if (platform === 'windows' && (name === 'react' || name.startsWith('react/'))) {
+        return { type: 'sourceFile', filePath: require.resolve(name, { paths: [modules] }) };
+      }
       if (platform === 'windows' && (name === 'react-native' || name.startsWith('react-native/'))) {
         return context.resolveRequest(context, name.replace(/^react-native/, 'react-native-windows'), platform);
       }

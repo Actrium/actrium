@@ -27,8 +27,9 @@ function Invoke-Checked([string] $command, [string[]] $arguments) {
 Push-Location -LiteralPath $repo
 try {
     $target = Join-Path $repo 'target'
-    $workspace = Join-Path $target 'windows-rnw-helper'
-    & (Join-Path $repo 'windows/rnw/Build.ps1') -Workspace $workspace -Cmake $Cmake -WindowsSdkVersion $WindowsSdkVersion
+    $helperExecutable = & (Join-Path $repo 'windows/rnw/Build.ps1') -Cmake $Cmake -WindowsSdkVersion $WindowsSdkVersion |
+        Select-Object -Last 1
+    $helperOutput = Split-Path -Parent (Resolve-Path -LiteralPath $helperExecutable).Path
 
     Invoke-Checked cargo @('build', '--locked', '--release', '-p', 'actrium-core', '-p', 'libactr',
         '--lib', '--target-dir', $target)
@@ -47,7 +48,6 @@ try {
         '--output', $destination, "-p:CoreBindingsFile=$core/actrium_core.cs", "-p:RuntimeBindingsFile=$runtime/actr.cs")
     Copy-Item -LiteralPath (Join-Path $native 'actrium_core.dll'), (Join-Path $native 'actr.dll') -Destination $destination -Force
 
-    $helperOutput = Join-Path $workspace 'windows/x64/Release'
     $helperDestination = (New-Item -Path (Join-Path $destination 'rnw') -ItemType Directory).FullName
     foreach ($entry in Get-ChildItem -LiteralPath $helperOutput -Force) {
         if ($entry.Extension -eq '.pdb' -or $entry.Name -eq 'sourcemaps') { continue }
