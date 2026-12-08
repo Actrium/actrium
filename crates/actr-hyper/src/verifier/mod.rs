@@ -89,6 +89,33 @@ async fn identity(shared: &ActrRefShared) -> Result<Identity, VerifierError> {
     })
 }
 
+fn next_proof_expiry(
+    latest_proof_expiry: &AtomicU64,
+    now: u64,
+    credential_expiry: u64,
+) -> Result<u64, VerifierError> {
+    let last = credential_expiry.min(now.saturating_add(MAX_PROOF_TTL_MS));
+    let mut previous = latest_proof_expiry.load(Ordering::Relaxed);
+    loop {
+        let Some(next) = previous.checked_add(1) else {
+            return Err(VerifierError("UNAUTHENTICATED"));
+        };
+        let expiry = now.saturating_add(30_000).min(last).max(next);
+        if !(now < expiry && expiry <= last) {
+            return Err(VerifierError("UNAUTHENTICATED"));
+        }
+        match latest_proof_expiry.compare_exchange_weak(
+            previous,
+            expiry,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return Ok(expiry),
+            Err(actual) => previous = actual,
+        }
+    }
+}
+
 impl Client {
     fn new(binding: VerifierBinding) -> Result<Self, VerifierError> {
         binding
@@ -127,18 +154,7 @@ impl Client {
     }
 
     fn proof_expiry(&self, now: u64, credential_expiry: u64) -> Result<u64, VerifierError> {
-        let last = credential_expiry.min(now.saturating_add(MAX_PROOF_TTL_MS));
-        let mut expiry = 0;
-        self.latest_proof_expiry
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |previous| {
-                expiry = now
-                    .saturating_add(30_000)
-                    .min(last)
-                    .max(previous.saturating_add(1));
-                (now < expiry && expiry <= last).then_some(expiry)
-            })
-            .map_err(|_| VerifierError("UNAUTHENTICATED"))?;
-        Ok(expiry)
+        next_proof_expiry(&self.latest_proof_expiry, now, credential_expiry)
     }
 
     async fn send<M: Message + Default>(
@@ -527,5 +543,42 @@ mod tests {
             .map(|c| c.capability_id.as_str())
             .collect();
         assert_eq!(keel_caps, vec!["service.call"]);
+    }
+
+    #[test]
+    fn proof_expiry_advances_monotonically_within_ttl_and_rejects_exhausted_bounds() {
+        let latest = AtomicU64::new(0);
+        let now = 1_000_000;
+        let cred_expiry = now + MAX_PROOF_TTL_MS + 10_000;
+
+        let first = next_proof_expiry(&latest, now, cred_expiry).unwrap();
+        let second = next_proof_expiry(&latest, now, cred_expiry).unwrap();
+        assert_eq!(first, now + 30_000);
+        assert_eq!(second, first + 1);
+
+        // Credential expiry tighter than MAX_PROOF_TTL_MS caps the proof expiry.
+        let tight = AtomicU64::new(0);
+        let capped = next_proof_expiry(&tight, now, now + 5_000).unwrap();
+        assert_eq!(capped, now + 5_000);
+        assert_eq!(
+            next_proof_expiry(&tight, now, now + 5_000)
+                .unwrap_err()
+                .code(),
+            "UNAUTHENTICATED"
+        );
+
+        // Expired credentials or saturated atomics are rejected cleanly.
+        assert_eq!(
+            next_proof_expiry(&AtomicU64::new(0), now, now)
+                .unwrap_err()
+                .code(),
+            "UNAUTHENTICATED"
+        );
+        assert_eq!(
+            next_proof_expiry(&AtomicU64::new(u64::MAX), now, cred_expiry)
+                .unwrap_err()
+                .code(),
+            "UNAUTHENTICATED"
+        );
     }
 }
