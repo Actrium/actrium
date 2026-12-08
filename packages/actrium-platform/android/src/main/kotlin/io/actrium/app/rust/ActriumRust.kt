@@ -13,10 +13,10 @@ typealias AuthorityDiscoveryInfo = uniffi.actrium_core.AuthorityDiscoveryInfo
 typealias PublisherPackageKeyInfo = uniffi.actrium_core.PublisherPackageKeyInfo
 typealias PublisherProfileAcceptance = uniffi.actrium_core.PublisherProfileAcceptance
 typealias PublisherProfileInfo = uniffi.actrium_core.PublisherProfileInfo
+typealias AppProfileAcceptance = uniffi.actrium_core.AppProfileAcceptance
+typealias AppProfileInfo = uniffi.actrium_core.AppProfileInfo
 typealias RealmAuthorityAcceptance = uniffi.actrium_core.RealmAuthorityAcceptance
 typealias RealmPackageInfo = uniffi.actrium_core.RealmPackageInfo
-typealias RealmProfileAcceptance = uniffi.actrium_core.RealmProfileAcceptance
-typealias RealmProfileInfo = uniffi.actrium_core.RealmProfileInfo
 typealias RealmSigningKeyInfo = uniffi.actrium_core.RealmSigningKeyInfo
 typealias PackageIntegrityFilePlanInfo = uniffi.actrium_core.PackageIntegrityFilePlanInfo
 typealias PackageIntegrityPlanInfo = uniffi.actrium_core.PackageIntegrityPlanInfo
@@ -1094,15 +1094,15 @@ object ActriumCore {
     ): RealmAuthorityAcceptance =
         uniffi.actrium_core.acceptRealmAuthority(body, domain, previousPinsJson, legacySigningKeysJson)
 
-    /** Layer 2: verify a Realm Profile document against realm signing keys, with rollback protection. */
+    /** Layer 2: verify an App Profile document against realm signing keys, with rollback protection. */
     @Throws(CoreException::class)
-    fun acceptRealmProfileSuccessor(
+    fun acceptAppProfileSuccessor(
         body: String,
         realmName: String,
         signingKeysJson: String,
         previousDocuments: List<String>,
-    ): RealmProfileAcceptance =
-        uniffi.actrium_core.acceptRealmProfileSuccessor(body, realmName, signingKeysJson, previousDocuments)
+    ): AppProfileAcceptance =
+        uniffi.actrium_core.acceptAppProfileSuccessor(body, realmName, signingKeysJson, previousDocuments)
 
     /** Layer 3: verify a Publisher Profile and pin its package signing keys. */
     @Throws(CoreException::class)
@@ -1118,7 +1118,7 @@ object ActriumCore {
     fun verifyRealmFrontPackage(
         archive: ByteArray,
         trustedPublicKey: ByteArray,
-        profile: RealmProfileInfo,
+        profile: AppProfileInfo,
     ): VerifiedActrPackageInfo =
         uniffi.actrium_core.verifyRealmFrontPackage(archive, trustedPublicKey, profile)
 
@@ -1128,16 +1128,16 @@ object ActriumCore {
         uniffi.actrium_core.decodeActrInvite(inviteText)
 
     /**
-     * Re-verify the cached Realm Profile baseline against the current authority
+     * Re-verify the cached App Profile baseline against the current authority
      * signing keys (profile fallback after signer revocation).
      */
     @Throws(CoreException::class)
-    fun recoverRealmProfileBaseline(
+    fun recoverAppProfileBaseline(
         realmName: String,
         signingKeysJson: String,
         previousDocuments: List<String>,
-    ): RealmProfileAcceptance? =
-        uniffi.actrium_core.recoverRealmProfileBaseline(realmName, signingKeysJson, previousDocuments)
+    ): AppProfileAcceptance? =
+        uniffi.actrium_core.recoverAppProfileBaseline(realmName, signingKeysJson, previousDocuments)
 
     fun parseAppSourceType(raw: String): String? = uniffi.actrium_core.parseAppSourceType(raw)
 

@@ -8,8 +8,8 @@ import io.actrium.app.home.InstallationIdProvider
 import io.actrium.app.rust.ActriumCore
 import io.actrium.app.rust.ActrPackageVerificationException
 import io.actrium.app.rust.PublisherProfileInfo
-import io.actrium.app.rust.RealmProfileAcceptance
-import io.actrium.app.rust.RealmProfileInfo
+import io.actrium.app.rust.AppProfileAcceptance
+import io.actrium.app.rust.AppProfileInfo
 import io.actrium.app.rust.VerifiedActrPackageInfo
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -24,7 +24,7 @@ import java.util.zip.ZipInputStream
  *   parseActrUri
  *   → GET https://<domain>/.well-known/actr      → acceptRealmAuthority        (layer 1, TOFU pins)
  *     └ reconcile cached profiles on signer revocation (macOS reconcileRevokedSigners)
- *   → GET <realms_href>/<realm_id>               → acceptRealmProfileSuccessor (layer 2, rollback protection)
+ *   → GET <realms_href>/<realm_id>               → acceptAppProfileSuccessor  (layer 2, rollback protection)
  *     └ on failure: fall back to the last trusted profile (macOS fallbackRealm)
  *   → admission: invite redemption / joinOpen / membership check
  *     (macOS RealmJoinService; throws [RealmJoinService.InviteRequiredException]
@@ -55,7 +55,7 @@ class RealmFrontResolver(context: Context) {
         val address: String,
         val realmName: String,
         val displayName: String,
-        val profile: RealmProfileInfo,
+        val profile: AppProfileInfo,
         val publisherDomain: String,
         val verified: VerifiedActrPackageInfo,
         val capabilitiesJson: String,
@@ -124,13 +124,13 @@ class RealmFrontResolver(context: Context) {
 
         // Layer 2: Realm Profile with rollback protection; on failure fall
         // back to the last trusted profile (macOS resolveProfile fallback).
-        val profileUrl = descriptor.realmsHref.trimEnd('/') + "/" + realmId
+        val profileUrl = descriptor.appsHref.trimEnd('/') + "/" + realmId
         onProgress("Fetching the Realm Profile…\n$profileUrl")
         val profileBody = fetchText(profileUrl, "the Realm Profile")
         val previous = trust.readProfile(realmName)
         var usedFallback = false
         val acceptance = try {
-            ActriumCore.acceptRealmProfileSuccessor(
+            ActriumCore.acceptAppProfileSuccessor(
                 body = profileBody,
                 realmName = realmName,
                 signingKeysJson = descriptor.signingKeysJson,
@@ -309,7 +309,7 @@ class RealmFrontResolver(context: Context) {
         for (saved in trust.profilesForDomain(domain)) {
             try {
                 val documents = saved.documents
-                val recovered = ActriumCore.recoverRealmProfileBaseline(
+                val recovered = ActriumCore.recoverAppProfileBaseline(
                     realmName = saved.realmName,
                     signingKeysJson = signingKeysJson,
                     previousDocuments = documents,
@@ -339,11 +339,11 @@ class RealmFrontResolver(context: Context) {
      * revocation racing a profile fetch), reuse the last trusted profile if
      * and only if it survived reconciliation under the fallback flag.
      */
-    private fun fallbackRealm(realmName: String, signingKeysJson: String): RealmProfileAcceptance? {
+    private fun fallbackRealm(realmName: String, signingKeysJson: String): AppProfileAcceptance? {
         val saved = trust.readProfile(realmName) ?: return null
         if (!saved.authorityFallback) return null
         val recovered = try {
-            ActriumCore.recoverRealmProfileBaseline(
+            ActriumCore.recoverAppProfileBaseline(
                 realmName = realmName,
                 signingKeysJson = signingKeysJson,
                 previousDocuments = saved.documents,
@@ -390,7 +390,7 @@ class RealmFrontResolver(context: Context) {
     private fun packageDigestPins(
         cached: RealmTrustStore.ProfileState?,
         documents: List<String>,
-        acceptance: RealmProfileAcceptance,
+        acceptance: AppProfileAcceptance,
     ): Map<String, Map<String, String>> {
         val trustedSigners = acceptance.baselineDocuments
             .map { parseSignedPackages(it).keyId }
