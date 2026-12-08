@@ -34,7 +34,14 @@ import {
 import { createHostModules, type ActrCall } from './host-modules';
 import { createGuestMenuComponents, guestMenuNames } from './guest-menu';
 import { GuestTTS, type GuestTTSBridge } from './guest-tts';
-import { isAllowedImageSource, pickGuestImageProps } from './image-asset';
+import { guestImage } from './GuestFileImage';
+import {
+  createFilePreviewRequests,
+  fileImageSource,
+  isAllowedImageSource,
+  pickGuestImageProps,
+  selectedFileImageURI,
+} from './image-asset';
 import { bindNativeLocalStorage } from './local-storage';
 import { Supramark } from './guest-markdown-renderer';
 import { Svg } from './guest-svg-renderer';
@@ -195,6 +202,11 @@ type CachedFileResult = { read: { filename: string; base64: string }; preview: s
 type FileImportBridge = {
   pick?: NativePick;
   pickCached?: NativePick;
+  pickReferenced?: NativePick;
+  accessFile?(
+    tabId: string, reloadKey: number, operation: 'read' | 'release' | 'image' | 'thumbnail',
+    fileId: string, offset: number
+  ): Promise<string | null>;
   cachedAttachment?<Action extends keyof CachedFileResult>(
     tabId: string, reloadKey: number, action: Action, fileId: string
   ): Promise<CachedFileResult[Action]>;
@@ -225,6 +237,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   const [content, setContent] = React.useState<React.ReactElement | null>(null);
   const [error, setError] = React.useState<{ code: string; detail?: string } | null>(null);
   const [preview, setPreview] = React.useState<{ fileId: string; uri: string } | null>(null);
+  const [previewRequests] = React.useState(createFilePreviewRequests);
   const [voiceNotice, setVoiceNotice] = React.useState<{ message: string } | null>(null);
   React.useEffect(() => {
     if (!voiceNotice) return;
@@ -293,6 +306,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     // failure keeps rendering even after the new bundle loads successfully.
     setError(null);
     setContent(null);
+    previewRequests.invalidate();
     setPreview(null);
     setVoiceNotice(null);
 
@@ -411,6 +425,8 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     const nativeSave = fileExport?.save?.bind(fileExport, tab.id, tab.reloadKey ?? 0);
     const nativePick = fileImport?.pick?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
     const nativePickCached = fileImport?.pickCached?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
+    const nativePickReferenced = fileImport?.pickReferenced?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
+    const accessReferencedFile = fileImport?.accessFile?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
     if (requiresModule('host:file-import') && !nativePick) {
       failMissingFeature('File import is unavailable.');
       return;
@@ -445,6 +461,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     const dispose = () => {
       if (disposed) return;
       disposed = true;
+      previewRequests.invalidate();
       try {
         cancelSpeech();
         void tts?.dispose().catch(reportTTSCleanupError);
@@ -457,6 +474,10 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     };
     const start = async () => {
       if (disposed) return;
+    const resolveFileImage = async (fileId: string, variant: 'image' | 'thumbnail') => {
+      if (disposed || !accessReferencedFile) throw new Error('The selected image is unavailable.');
+      return (await accessReferencedFile(variant, fileId, 0)) ?? null;
+    };
     const hostModules = createHostModules({
       hasServiceCapability,
       hasServiceOnCapability,
@@ -477,20 +498,42 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         return nativeSave(input.name, input.base64);
       }),
       pickFiles: nativePick && ((input) => {
-        const pick = input.cache ? nativePickCached : nativePick;
-        if (!pick) throw new Error('Cached file selection is unavailable.');
+        const pick = input.reference ? nativePickReferenced : input.cache ? nativePickCached : nativePick;
+        if (disposed || !pick) throw new Error('The requested file selection is unavailable.');
         return pick(input.source ?? 'files', input.accept ?? [], input.multiple ?? false);
       }),
-      openFilePreview: async (fileId) => {
-        if (disposed || !fileImport?.cachedAttachment) throw new Error('The attachment preview is unavailable.');
-        const uri = await fileImport.cachedAttachment(tab.id, tab.reloadKey ?? 0, 'preview', fileId);
-        if (typeof uri !== 'string' || !uri.startsWith('file:///')) throw new Error('Invalid native attachment preview.');
-        if (!disposed) setPreview({ fileId, uri });
+      readFile: async ({ fileId, offset }) => {
+        if (disposed || !accessReferencedFile) throw new Error('The selected file reader is unavailable.');
+        const data = await accessReferencedFile('read', fileId, offset);
+        if (typeof data !== 'string') throw new Error('The selected file did not return a read chunk.');
+        return data;
       },
-      releaseCachedFile: async (fileId) => {
-        if (disposed || !fileImport?.cachedAttachment) throw new Error('The attachment cache is unavailable.');
-        await fileImport.cachedAttachment(tab.id, tab.reloadKey ?? 0, 'release', fileId);
-        if (!disposed) setPreview((current) => current?.fileId === fileId ? null : current);
+      fileThumbnail: (fileId) => resolveFileImage(fileId, 'thumbnail'),
+      openFilePreview: async (fileId, reference) => {
+        if (disposed) throw new Error('The attachment preview is unavailable.');
+        await previewRequests.open(fileId, async () => {
+          if (reference) {
+            const base64 = await resolveFileImage(fileId, 'image');
+            if (!base64) throw new Error('The selected file cannot be displayed as an image.');
+            return selectedFileImageURI(base64);
+          }
+          if (!fileImport?.cachedAttachment) throw new Error('The attachment preview is unavailable.');
+          const uri = await fileImport.cachedAttachment(tab.id, tab.reloadKey ?? 0, 'preview', fileId);
+          if (typeof uri !== 'string' || !uri.startsWith('file:///')) throw new Error('Invalid native attachment preview.');
+          return uri;
+        }, (uri) => setPreview({ fileId, uri }));
+      },
+      releaseCachedFile: async (fileId, reference) => {
+        if (reference) {
+          if (disposed || !accessReferencedFile) throw new Error('The selected file session has ended.');
+          await accessReferencedFile('release', fileId, 0);
+        } else {
+          if (disposed || !fileImport?.cachedAttachment) throw new Error('The attachment cache is unavailable.');
+          await fileImport.cachedAttachment(tab.id, tab.reloadKey ?? 0, 'release', fileId);
+        }
+        if (disposed) return;
+        previewRequests.invalidate(fileId);
+        setPreview((current) => current?.fileId === fileId ? null : current);
       },
       recognizeSpeech: speechAvailable ? (input, onInterim, onState) => {
         if (disposed) throw new Error('The speech recognition session has ended.');
@@ -520,9 +563,12 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         })
       : new Engine({ debug: false, reportRootRenderErrors: true, contract, hostModules });
     const resolveAsset = nativeModules?.GuestImage?.resolve as ResolveImageAsset | undefined;
+    const FileImage = guestImage(resolveFileImage);
     const image = resolveAsset
-      ? (props: GuestImageProps) => <GuestImage {...props} resolveAsset={resolveAsset} />
-      : GuestImage;
+      ? (props: GuestImageProps) => fileImageSource(props.source)
+        ? <FileImage {...props} />
+        : <GuestImage {...props} resolveAsset={resolveAsset} />
+      : FileImage;
     const components = {
       ...hostComponents,
       // The SDK's Image alias and v1 ImageAsset share the same verified asset source.
@@ -647,6 +693,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     tab.localStorageDocumentId,
     permissionsKey,
     capabilitySnapshotAvailable,
+    previewRequests,
     recognizeSpeech,
     stopSpeech,
     cancelSpeech,
@@ -678,7 +725,10 @@ export const StandaloneGuestApp: React.FC<Props> = ({
           <NativeActivityIndicator color='#60a5fa' />
         </NativeView>
       )}
-      {preview ? <CachedImagePreview key={preview.uri} uri={preview.uri} close={() => setPreview(null)} /> : null}
+      {preview ? <CachedImagePreview key={preview.uri} uri={preview.uri} close={() => {
+        previewRequests.invalidate();
+        setPreview(null);
+      }} /> : null}
       {voiceNotice && (
         <NativeView pointerEvents="none" style={{
           position: 'absolute', bottom: 24, left: 16, right: 16, alignItems: 'center',
