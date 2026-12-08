@@ -11,6 +11,8 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is ["--private-close"])
+            return PrivateWindowStorageProbe.Run();
         if (args.Length != 3)
             throw new ArgumentException("Expected a trusted profile, a signed Guest and the portable Helper path.");
         var assembly = Assembly.Load("Actrium");

@@ -34,12 +34,12 @@ internal sealed class ActrTabStorage : IDisposable
             return null;
         var program = package.ActorType[..package.ActorType.LastIndexOf('@')];
         var origin = $"signed:{package.SigningPublicKey}:{program}";
-        var database = DatabasePath(privateRoot ?? root);
+        var database = Path.Combine(privateRoot ?? root, "actr", "guest-storage.db");
         if (publisherIdentity is not null && privateRoot is null)
         {
             try
             {
-                using var resolver = new GuestLocalStorage(database);
+                using var resolver = OpenDatabase(database);
                 origin = resolver.ResolveSignedOrigin(origin, publisherIdentity, null);
             }
             catch (GuestLocalStorageException error)
@@ -69,7 +69,19 @@ internal sealed class ActrTabStorage : IDisposable
         using var input = JsonDocument.Parse(payload.GetProperty("inputJson").GetString()!);
         var arguments = input.RootElement;
         var key = arguments.GetProperty("key").GetString() ?? throw new InvalidDataException("Missing ACTR storage key.");
-        var store = GetStorage();
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed), this);
+            return PerformOperation(storage ??= OpenDatabase(database), operation, key, arguments);
+        }
+#else
+        throw new PlatformNotSupportedException("ACTR storage requires the Core bindings.");
+#endif
+    }
+
+#if ACTRIUM_CORE_BINDINGS
+    private string PerformOperation(GuestLocalStorage store, string operation, string key, JsonElement arguments)
+    {
         switch (operation)
         {
             case "getItem":
@@ -93,38 +105,25 @@ internal sealed class ActrTabStorage : IDisposable
                 throw new InvalidDataException("Unknown ACTR storage operation.");
         }
         return "null";
-#else
-        throw new PlatformNotSupportedException("ACTR storage requires the Core bindings.");
-#endif
     }
 
-#if ACTRIUM_CORE_BINDINGS
-    private GuestLocalStorage GetStorage()
+    private static GuestLocalStorage OpenDatabase(string database)
     {
-        lock (gate)
-        {
-            ObjectDisposedException.ThrowIf(disposed, this);
-            return storage ??= new GuestLocalStorage(database);
-        }
+        Directory.CreateDirectory(Path.GetDirectoryName(database)!);
+        return new GuestLocalStorage(database);
     }
 #endif
 
     public void Dispose()
     {
 #if ACTRIUM_CORE_BINDINGS
+        // Reject queued operations while waiting for the current SQLite call.
+        Volatile.Write(ref disposed, true);
         lock (gate)
         {
-            disposed = true;
             storage?.Dispose();
             storage = null;
         }
 #endif
-    }
-
-    private static string DatabasePath(string root)
-    {
-        var directory = Path.Combine(root, "actr");
-        Directory.CreateDirectory(directory);
-        return Path.Combine(directory, "guest-storage.db");
     }
 }
