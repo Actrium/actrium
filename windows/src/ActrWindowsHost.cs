@@ -21,14 +21,17 @@ internal sealed class ActrWindowsHost(
     private bool prompting;
     private bool disposed;
     private int revision = 1;
+    public ActrFileReferences FileReferences => files.References;
 
     public bool Handles(string? method) => method is "permission.request" or "clipboard.write" or "menu.show"
-        or "file.pick" or "file.cached" or "file.save" or "asset.image" or "tab.title";
+        or "file.pick" or "file.cached" or "file.access" or "file.save" or "asset.image" or "tab.title";
 
-    public Task<object?> ReceiveAsync(string method, JsonElement input, CancellationToken cancellation) =>
-        method == "asset.image"
-            ? ReadImageAsync(input, cancellation)
-            : OnUiAsync(() => DispatchAsync(method, input, cancellation), cancellation);
+    public Task<object?> ReceiveAsync(string method, JsonElement input, CancellationToken cancellation) => method switch
+    {
+        "asset.image" => ReadImageAsync(input, cancellation),
+        "file.access" => AccessFileAsync(input, cancellation),
+        _ => OnUiAsync(() => DispatchAsync(method, input, cancellation), cancellation),
+    };
 
     private async Task<object?> DispatchAsync(string method, JsonElement input, CancellationToken cancellation)
     {
@@ -55,7 +58,7 @@ internal sealed class ActrWindowsHost(
                 return null;
             case "file.pick":
                 RequireGrant("host:file-import.pick");
-                return files.Pick(input, RequireActive);
+                return await files.PickAsync(input, RequireActive, cancellation);
             case "file.cached":
                 return CachedFile(input);
             case "file.save":
@@ -135,6 +138,52 @@ internal sealed class ActrWindowsHost(
         if (action == "preview") RequireCapability("host:file-import.openPreview");
         if (action == "release") RequireCapability("host:file-import.release");
         return files.Cached(action, ReadString(input, "fileId", 40));
+    }
+
+    private async Task<object?> AccessFileAsync(JsonElement input, CancellationToken cancellation)
+    {
+        var operation = ReadString(input, "operation", 9);
+        var fileId = ActrFileReferences.ReadId(input);
+        if (operation == "release")
+        {
+            RequireCapability("host:file-import.release");
+            FileReferences.Release(fileId);
+            return null;
+        }
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        var file = FileReferences.Acquire(fileId);
+        try
+        {
+            var bytes = await AccessSelectedFileAsync(operation, input, file, deadline.Token).ConfigureAwait(false);
+            deadline.Token.ThrowIfCancellationRequested();
+            FileReferences.RequireCurrent(fileId);
+            // Count the operation while the reply waits for the renderer pipe.
+            return new ActrRendererReply(bytes is null ? null : Convert.ToBase64String(bytes), file);
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
+    }
+
+    private Task<byte[]?> AccessSelectedFileAsync(string operation, JsonElement input,
+        ActrFileReferences.Lease file, CancellationToken cancellation) => operation switch
+    {
+        "read" => ReadSelectedFileAsync(input, file, cancellation),
+        "image" or "thumbnail" => ActrSelectedFileImage.RenderAsync(file, operation == "thumbnail", cancellation),
+        _ => throw new InvalidDataException("Unknown ACTR file reference operation."),
+    };
+
+    private async Task<byte[]?> ReadSelectedFileAsync(JsonElement input, ActrFileReferences.Lease file, CancellationToken cancellation)
+    {
+        RequireCapability("host:file-import.read");
+        if (!input.TryGetProperty("offset", out var value) || value.ValueKind != JsonValueKind.Number
+            || !value.TryGetInt64(out var offset))
+            throw new InvalidDataException("Invalid selected ACTR file read offset.");
+        return await file.ReadAsync(offset, ActrFileReferences.ReadChunkBytes, cancellation).ConfigureAwait(false);
     }
 
     private async Task<object?> ShowMenuAsync(JsonElement input, CancellationToken cancellation)

@@ -26,6 +26,7 @@ internal static class RealmFrontProbe
             await VerifyServicePlanAsync(root, realm, first);
             await ServiceEventProbe.RunAsync(root, realm, first);
             await ServiceUploadProbe.RunAsync(root, realm, first);
+            await SelectedFileImageProbe.RunAsync(root);
             CoreProbe.Equal(1, endpoint.ArchiveDownloads);
 
             endpoint.Publisher = "publisher-next.json";
@@ -93,6 +94,7 @@ internal static class RealmFrontProbe
         var withStreams = plan with { ReplyStreamsAllowed = true, UploadsAllowed = true };
         withStreams.ValidateReplyStream("probe_stream-1");
         withStreams.ValidateUpload("probe_stream-1", 7 * 1024 * 1024, 65_535, 10);
+        withStreams.ValidateUpload("probe_stream-1", 16 * 1024 * 1024, 65_535, 10, referenced: true);
         RejectServiceCall(() => withStreams.ValidateReplyStream("outside/path"));
         RejectServiceCall(() => withStreams.ValidateUpload("probe_stream-1", 7 * 1024 * 1024 + 1, 1, 10));
         var path = Path.Combine(root, "probe-service.toml");
