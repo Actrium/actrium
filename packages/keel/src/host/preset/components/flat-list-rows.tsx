@@ -58,7 +58,7 @@ function RowCell({
       collapsable={false}
       style={style}
       {...{ onFocusCapture }}
-      onLayout={(event) => {
+      onLayout={(event: LayoutChangeEvent) => {
         onLayout?.(event);
         rowLayout?.(item, event.nativeEvent.layout);
       }}
