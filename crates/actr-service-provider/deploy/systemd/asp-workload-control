@@ -52,5 +52,8 @@ case "$1" in
         /usr/bin/rm -rf -- "/run/asp-workloads/$id"
         exec /usr/bin/env -i /usr/bin/systemctl --system --no-ask-password start "asp-workload-cleanup@$id.service"
         ;;
+    read-ready)
+        exec /usr/sbin/runuser -u asp-service -- /usr/bin/head -c 512 "/var/lib/asp-workloads/$id/ready-actor"
+        ;;
     *) exit 64 ;;
 esac
