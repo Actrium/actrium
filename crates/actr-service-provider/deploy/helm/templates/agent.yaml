@@ -163,6 +163,8 @@ spec:
         runAsNonRoot: true
         runAsUser: 10001
         fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: agent
           image: {{ .Values.image | quote }}
@@ -174,12 +176,21 @@ spec:
               value: info
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
           volumeMounts:
             - {name: configuration, mountPath: /config, readOnly: true}
             - {name: connection, mountPath: /connection, readOnly: true}
             - {name: state, mountPath: /state}
+            - {name: tmp, mountPath: /tmp}
             - {name: verifier, mountPath: /verifier, readOnly: true}
             {{- if .Values.ociConfigMap }}
             - {name: oci, mountPath: /oci, readOnly: true}
@@ -191,9 +202,12 @@ spec:
         - name: connection
           secret:
             secretName: {{ .Values.connectionSecret | quote }}
+            defaultMode: 256
         - name: state
           persistentVolumeClaim:
             claimName: {{ .Release.Name }}-state
+        - name: tmp
+          emptyDir: {}
         - name: verifier
           configMap:
             name: {{ $verifier | quote }}

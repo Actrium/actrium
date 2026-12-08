@@ -517,15 +517,18 @@ impl Store {
 
     pub fn provisioning(&self) -> Result<Vec<(Service, Operation)>> {
         self.tx(|tx| {
-            let mut query =
-                tx.prepare("SELECT document FROM operations WHERE task IS NULL ORDER BY rowid")?;
+            let mut query = tx.prepare(
+                "SELECT document FROM operations
+                 WHERE task IS NULL
+                   AND json_extract(document, '$.needs_realm') = 1
+                   AND json_extract(document, '$.phase') = 'queued'
+                 ORDER BY rowid",
+            )?;
             let rows = query.query_map([], |row| row.get::<_, String>(0))?;
             let mut pending = Vec::new();
             for row in rows {
                 let operation: Operation = serde_json::from_str(&row?)?;
-                if operation.needs_realm && operation.phase == Phase::Queued {
-                    pending.push((load_service(tx, operation.service_id)?, operation));
-                }
+                pending.push((load_service(tx, operation.service_id)?, operation));
             }
             Ok(pending)
         })
@@ -890,59 +893,39 @@ impl Store {
             if busy {
                 return Ok(None);
             }
-            let mut query = tx.prepare(
-                "SELECT document,task FROM operations WHERE task IS NOT NULL ORDER BY rowid",
-            )?;
-            let rows = query.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?;
-            for row in rows {
-                let (document, task) = row?;
-                let mut operation: Operation = serde_json::from_str(&document)?;
-                if !matches!(
-                    operation.phase,
-                    Phase::Queued | Phase::WaitingForAgent | Phase::Running
-                ) {
-                    continue;
-                }
-                let task: Task = serde_json::from_str(&task)?;
-                if task.pool_id != pool {
-                    continue;
-                }
-                let mut service = load_service(tx, task.service_id)?;
-                if service.revision != task.revision {
-                    continue;
-                }
-                if !enabled && service.actr_id.is_none() && task.action != Action::Delete {
-                    continue;
-                }
-                if operation.phase != Phase::Running
-                    && matches!(task.action, Action::Start | Action::Restart)
-                    && check_dependencies(tx, &mut service)?.is_none()
-                {
-                    continue;
-                }
-                operation.phase = Phase::Running;
-                operation.claimed = true;
-                save_operation(tx, &operation)?;
-                return Ok(Some(task));
-            }
-            Ok(None)
+            claim_next_task(tx, pool, enabled)
+        })
+    }
+
+    pub fn poll_next_task(&self, pool: Uuid, certificate: &str) -> Result<Option<Task>> {
+        self.tx(|tx| {
+            let enabled: bool = tx
+                .query_row(
+                    "SELECT enabled FROM pools WHERE id=?1 AND certificate_hash=?2",
+                    params![pool.to_string(), certificate],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .context("Agent certificate is not registered for this resource pool")?;
+            claim_next_task(tx, pool, enabled)
         })
     }
 
     pub fn pending_retirement(&self) -> Result<Vec<(Service, Operation)>> {
         self.tx(|tx| {
-            let mut query = tx.prepare("SELECT document FROM operations ORDER BY rowid")?;
+            let mut query = tx.prepare(
+                "SELECT document FROM operations
+                 WHERE json_extract(document, '$.action') = 'delete'
+                   AND json_extract(document, '$.phase') = 'running'
+                 ORDER BY rowid",
+            )?;
             let rows = query.query_map([], |row| row.get::<_, String>(0))?;
             let mut pending = Vec::new();
             for row in rows {
                 let operation: Operation = serde_json::from_str(&row?)?;
-                if operation.action == Action::Delete && operation.phase == Phase::Running {
-                    let service = load_service(tx, operation.service_id)?;
-                    if service.state == "retiring" {
-                        pending.push((service, operation));
-                    }
+                let service = load_service(tx, operation.service_id)?;
+                if service.state == "retiring" {
+                    pending.push((service, operation));
                 }
             }
             Ok(pending)
@@ -1186,6 +1169,44 @@ fn remember(tx: &Transaction<'_>, key: &str, fingerprint: &str, id: Uuid) -> Res
         params![key, fingerprint, id.to_string()],
     )?;
     Ok(())
+}
+
+fn claim_next_task(tx: &Transaction<'_>, pool: Uuid, enabled: bool) -> Result<Option<Task>> {
+    let mut query = tx.prepare(
+        "SELECT document,task FROM operations
+         WHERE task IS NOT NULL
+           AND json_extract(document, '$.phase') IN ('queued', 'waiting_for_agent', 'running')
+         ORDER BY rowid",
+    )?;
+    let rows = query.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (document, task) = row?;
+        let mut operation: Operation = serde_json::from_str(&document)?;
+        let task: Task = serde_json::from_str(&task)?;
+        if task.pool_id != pool {
+            continue;
+        }
+        let mut service = load_service(tx, task.service_id)?;
+        if service.revision != task.revision {
+            continue;
+        }
+        if !enabled && service.actr_id.is_none() && task.action != Action::Delete {
+            continue;
+        }
+        if operation.phase != Phase::Running
+            && matches!(task.action, Action::Start | Action::Restart)
+            && check_dependencies(tx, &mut service)?.is_none()
+        {
+            continue;
+        }
+        operation.phase = Phase::Running;
+        operation.claimed = true;
+        save_operation(tx, &operation)?;
+        return Ok(Some(task));
+    }
+    Ok(None)
 }
 
 fn load_service(tx: &Transaction<'_>, id: Uuid) -> Result<Service> {

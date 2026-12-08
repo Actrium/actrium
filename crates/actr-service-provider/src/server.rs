@@ -172,7 +172,7 @@ impl Server {
             IpAddr::V6(ip) if ip.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
             ip => ip,
         };
-        let dispatch_client = reqwest::Client::builder()
+        let mut dispatch_builder = reqwest::Client::builder()
             .use_rustls_tls()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -183,8 +183,12 @@ impl Server {
                     .host_str()
                     .context("ASP origin has no host")?,
                 SocketAddr::new(internal_ip, config.listen.port()),
-            )
-            .build()?;
+            );
+        for cert in reqwest::Certificate::from_pem_bundle(&std::fs::read(&config.tls_certificate)?)?
+        {
+            dispatch_builder = dispatch_builder.add_root_certificate(cert);
+        }
+        let dispatch_client = dispatch_builder.build()?;
         Ok((
             Self {
                 state,
@@ -291,6 +295,7 @@ fn read_string(path: &Path) -> Result<String> {
 
 async fn reconcile(state: Shared) {
     let mut interval = tokio::time::interval(Duration::from_secs(2));
+    let mut retirement_backoff: HashMap<Uuid, (u32, tokio::time::Instant)> = HashMap::new();
     loop {
         interval.tick().await;
         match state.store.provisioning() {
@@ -336,17 +341,45 @@ async fn reconcile(state: Shared) {
         }
         match state.store.pending_retirement() {
             Ok(jobs) => {
+                let now = tokio::time::Instant::now();
+                let active: std::collections::HashSet<Uuid> =
+                    jobs.iter().map(|(_, op)| op.id).collect();
+                retirement_backoff.retain(|id, _| active.contains(id));
                 for (service, operation) in jobs {
+                    if retirement_backoff
+                        .get(&operation.id)
+                        .is_some_and(|(_, next)| now < *next)
+                    {
+                        continue;
+                    }
                     let Some(realm) = service.realm.as_deref() else {
                         continue;
                     };
-                    if let Err(error) = state
+                    let operation_id = operation.id;
+                    match state
                         .loran
                         .retire(realm)
                         .await
                         .and_then(|()| state.store.retired(operation))
                     {
-                        tracing::warn!(%error, service_id = %service.id, "Realm retirement is pending");
+                        Ok(()) => {
+                            retirement_backoff.remove(&operation_id);
+                        }
+                        Err(error) => {
+                            let attempts = retirement_backoff
+                                .get(&operation_id)
+                                .map_or(0, |(count, _)| *count)
+                                .saturating_add(1);
+                            let delay_secs = (2u64 << attempts.min(5)).min(60);
+                            retirement_backoff.insert(
+                                operation_id,
+                                (
+                                    attempts,
+                                    tokio::time::Instant::now() + Duration::from_secs(delay_secs),
+                                ),
+                            );
+                            tracing::warn!(%error, service_id = %service.id, retry_in_secs = delay_secs, "Realm retirement is pending");
+                        }
                     }
                 }
             }
@@ -1205,34 +1238,38 @@ async fn poll(
             "Agent client certificate required".into(),
         )
     })?;
+    let map_poll_error = |error: anyhow::Error| {
+        let message = error.to_string();
+        if message == "Agent certificate is not registered for this resource pool" {
+            ApiError(StatusCode::FORBIDDEN, message)
+        } else {
+            ApiError::from(error)
+        }
+    };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    let mut reports = input.reports.as_slice();
-    let mut observations = input.observations.as_slice();
+    let task = state
+        .store
+        .poll(
+            id,
+            &certificate,
+            &input.capacity,
+            &input.reports,
+            &input.observations,
+            input.busy,
+        )
+        .map_err(map_poll_error)?;
+    if input.busy || task.is_some() || tokio::time::Instant::now() >= deadline {
+        return Ok(Json(task));
+    }
     loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
         let task = state
             .store
-            .poll(
-                id,
-                &certificate,
-                &input.capacity,
-                reports,
-                observations,
-                input.busy,
-            )
-            .map_err(|error| {
-                let message = error.to_string();
-                if message == "Agent certificate is not registered for this resource pool" {
-                    ApiError(StatusCode::FORBIDDEN, message)
-                } else {
-                    ApiError::from(error)
-                }
-            })?;
-        if input.busy || task.is_some() || tokio::time::Instant::now() >= deadline {
+            .poll_next_task(id, &certificate)
+            .map_err(map_poll_error)?;
+        if task.is_some() || tokio::time::Instant::now() >= deadline {
             return Ok(Json(task));
         }
-        reports = &[];
-        observations = &[];
-        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 

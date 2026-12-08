@@ -431,7 +431,6 @@ impl ActrAcl {
         to_type: &str,
     ) -> Result<bool, RealmError> {
         if source.realm != target.realm
-            || Self::instance_policy(target).await?.is_some()
             || Self::get_by_types(&target.realm, &source.realm, from_type, to_type)
                 .await?
                 .is_some_and(|acl| !acl.access())

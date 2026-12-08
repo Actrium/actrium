@@ -13,8 +13,12 @@ test "$(cat /proc/self/cgroup)" = '0::/'
 install -d -m 0700 "$work" "$work/cgroup" "$work/proc" "$work/images"
 mount -t cgroup2 -o nosuid,nodev,noexec cgroup2 "$work/cgroup"
 mount --bind "$work/cgroup" "$cgroups"
+umount "$work/cgroup"
+rmdir "$work/cgroup"
 mount -t proc -o rw,nosuid,nodev,noexec proc "$work/proc"
 mount --bind "$work/proc" /proc
+umount "$work/proc"
+rmdir "$work/proc"
 
 mkdir "$cgroups/asp-bootstrap" "$delegate"
 echo 0 > "$cgroups/asp-bootstrap/cgroup.procs"
@@ -29,7 +33,7 @@ chown "$uid:$uid" "$delegate" "$delegate/cgroup.procs" \
 mount -t tmpfs -o size=2g,nr_inodes=8192,mode=0700,uid=$uid,gid=$uid,nodev,nosuid tmpfs "$work/images"
 mkdir -m 0700 "$work/runtime"
 chown "$uid:$uid" "$work" "$work/runtime" "$state"
-rm -f "$state/ready-actor"
+rm -f "${ASP_WORKLOAD_READY_FILE:-$state/ready-actor}"
 
 exec /usr/bin/setpriv --reuid "$uid" --regid "$uid" --clear-groups \
     --no-new-privs --bounding-set=-all /usr/local/bin/asp-agent workload \

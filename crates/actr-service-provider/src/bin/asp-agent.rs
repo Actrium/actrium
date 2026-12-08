@@ -1235,10 +1235,12 @@ async fn kubernetes(config: &Config, task: &Task) -> Result<Option<String>> {
         "x86_64" => "amd64",
         other => other,
     };
-    let mut configuration =
-        json!({"deployment.json":serde_json::to_string(&runtime_deployment(task))?});
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let mut configuration = json!({
+        "deployment.json": STANDARD.encode(serde_json::to_vec(&runtime_deployment(task))?),
+    });
     if let Some(key) = task.realm_client.as_ref() {
-        configuration["realm-client.json"] = serde_json::to_string(key)?.into();
+        configuration["realm-client.json"] = STANDARD.encode(serde_json::to_vec(key)?).into();
     }
     let is_oci = profile.package.profile == "actr.container/1";
     if is_oci {
@@ -1246,7 +1248,7 @@ async fn kubernetes(config: &Config, task: &Task) -> Result<Option<String>> {
             .oci_template
             .as_ref()
             .context("missing OCI host configuration")?;
-        configuration["oci-host.toml"] = fs::read_to_string(source)?.into();
+        configuration["oci-host.toml"] = STANDARD.encode(fs::read(source)?).into();
     }
     let mut pod_spec = json!({
         "automountServiceAccountToken": false,
@@ -1257,7 +1259,11 @@ async fn kubernetes(config: &Config, task: &Task) -> Result<Option<String>> {
             "name": "workload", "image": image, "command": ["/usr/local/bin/asp-agent"],
             "args": ["workload", "--deployment", "/config/deployment.json", "--state", "/state"],
             "env": [{"name": "ASP_WORKLOAD_READY_FILE", "value": "/tmp/asp-ready-actor"}],
-            "securityContext": {"allowPrivilegeEscalation": false, "capabilities": {"drop": ["ALL"]}},
+            "securityContext": {
+                "allowPrivilegeEscalation": false,
+                "capabilities": {"drop": ["ALL"]},
+                "seccompProfile": {"type": "RuntimeDefault"}
+            },
             "resources": {
                 "requests": {"cpu": format!("{}m", profile.cpu_millis), "memory": profile.memory_bytes.to_string()},
                 "limits": {"cpu": format!("{}m", profile.cpu_millis), "memory": profile.memory_bytes.to_string()}
@@ -1300,10 +1306,28 @@ async fn kubernetes(config: &Config, task: &Task) -> Result<Option<String>> {
             json!({"name": "oci-bootstrap", "configMap": {"name": oci.bootstrap_config_map, "items": [{"key": "bootstrap.sh", "path": "bootstrap.sh"}]}}),
         );
     }
+    let secret = json!({
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "metadata": {"name": name, "labels": labels},
+        "data": configuration
+    });
+    kube(
+        config,
+        &[
+            "apply",
+            "--server-side",
+            "--field-manager=asp-agent",
+            "--force-conflicts",
+            "-f",
+            "-",
+        ],
+        Some(serde_json::to_vec(&secret)?),
+    )
+    .await?;
     let objects = json!({"apiVersion":"v1","kind":"List","items":[
     {"apiVersion":"v1","kind":"Service","metadata":{"name":name,"labels":labels},"spec":{"clusterIP":"None","selector":labels,"ports":[{"name":"placeholder","port":9}]}},
     {"apiVersion":"v1","kind":"PersistentVolumeClaim","metadata":{"name":name,"labels":labels},"spec":{"accessModes":["ReadWriteOnce"],"storageClassName":class,"resources":{"requests":{"storage":profile.storage_bytes.to_string()}}}},
-    {"apiVersion":"v1","kind":"Secret","metadata":{"name":name,"labels":labels},"stringData":configuration},
     {"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":name,"labels":labels},"spec":{
         "replicas":1,"serviceName":name,"selector":{"matchLabels":labels},"template":{
             "metadata":{"labels":labels,"annotations":{"actrium.io/restart":generation,"actrium.io/asp-revision":task.revision.to_string(),"actrium.io/asp-operation":task.operation_id.to_string()}},

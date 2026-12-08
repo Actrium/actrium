@@ -164,15 +164,19 @@ impl Catalog {
 
     pub fn service_manifest_digest(&self, package: &Package) -> Result<[u8; 32]> {
         let path = self.path(&package.service.sha256)?;
-        let manifest = if package.profile == "actr.container/1" {
-            let archive =
-                actr_pack::oci::OciArchive::snapshot(fs::File::open(path)?, Default::default())?;
-            archive.metadata().manifest_raw.clone()
-        } else {
-            actr_pack::inspect_actr_package(&fs::read(path)?)?.manifest_raw
-        };
-        Ok(Sha256::digest(&manifest).into())
+        service_manifest_digest_from_path(&path, &package.profile)
     }
+}
+
+pub(crate) fn service_manifest_digest_from_path(path: &Path, profile: &str) -> Result<[u8; 32]> {
+    let manifest = if profile == "actr.container/1" {
+        let archive =
+            actr_pack::oci::OciArchive::snapshot(fs::File::open(path)?, Default::default())?;
+        archive.metadata().manifest_raw.clone()
+    } else {
+        actr_pack::inspect_actr_package(&fs::read(path)?)?.manifest_raw
+    };
+    Ok(Sha256::digest(&manifest).into())
 }
 
 pub(crate) fn verify_front_selection(path: &Path, service: &Artifact) -> Result<()> {
