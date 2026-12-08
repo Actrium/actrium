@@ -83,7 +83,11 @@ pub(super) async fn inventory(
          FROM asp_application_dispatch d
          LEFT JOIN realm r ON r.name = d.realm
          LEFT JOIN asp_application_plan p ON p.operation_id = d.operation_id
-         WHERE d.queued = 0 AND (r.status IS NULL OR r.status <> 'retired')",
+         WHERE d.queued = 0
+           AND (r.status IS NULL OR r.status <> 'retired')
+           AND (COALESCE(p.canceled, 0) = 0 OR COALESCE(p.last_attempt, 0) >= unixepoch() - 86400)
+         ORDER BY COALESCE(p.last_attempt, 0) DESC, d.rowid DESC
+         LIMIT 100",
     )
     .fetch_all(get_database().get_pool())
     .await

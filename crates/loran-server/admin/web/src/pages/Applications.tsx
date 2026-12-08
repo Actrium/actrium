@@ -13,13 +13,14 @@ export function Applications() {
   const navigate = useNavigate();
   const [apps, setApps] = useState<AppInfo[]>([]);
   const [services, setServices] = useState<AspManagedService[]>([]);
-  const [unpublished, setUnpublished] = useState<AspInventory["pending_applications"]>([]);
+  const [pendingApplications, setPendingApplications] = useState<AspInventory["pending_applications"]>([]);
   const [canceling, setCanceling] = useState(false);
   const [caps, setCaps] = useState<AdminCapabilities | null>(null);
   const [error, setError] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [showPreparedForm, setShowPreparedForm] = useState(false);
   const [pendingService, setPendingService] = useState("");
+  const unpublished = pendingApplications.filter((item) => !item.realm_published);
   const refresh = useCallback(async () => {
     const [list, capabilities] = await Promise.all([api.listApps(), api.getCapabilities()]);
     setApps(list.apps);
@@ -33,7 +34,7 @@ export function Applications() {
     const inventory = await api.getAspInventory(signal);
     if (!signal?.aborted) {
       setServices(inventory.services);
-      setUnpublished(inventory.pending_applications.filter((item) => !item.realm_published));
+      setPendingApplications(inventory.pending_applications);
     }
   }, []);
   useEffect(() => {
@@ -50,18 +51,24 @@ export function Applications() {
     if (!pendingService) return;
     const timer = window.setInterval(() => {
       void refresh().catch((e) => setError(e.message));
+      void refreshInventory().catch(() => undefined);
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [pendingService, refresh]);
+  }, [pendingService, refresh, refreshInventory]);
   useEffect(() => {
+    if (!pendingService) return;
     const service = services.find((item) => item.id === pendingService);
-    if (service?.state === "failed") {
-      setError(service.detail || "Application deployment failed.");
+    if (service?.state === "failed" || service?.state === "canceled") {
+      if (service.state === "failed") {
+        setError(service.detail || "Application deployment failed.");
+      }
       setPendingService("");
     } else if (service && apps.some((app) => app.app_id === service.realm)) {
       setPendingService("");
+    } else if (!service && !pendingApplications.some((item) => !item.canceled && !item.creation_failed)) {
+      setPendingService("");
     }
-  }, [apps, services, pendingService]);
+  }, [apps, services, pendingApplications, pendingService]);
   return (
     <ApplicationPublisherLayout
       description="Applications hosted by this node. Each App ID is its full Realm name."
@@ -98,6 +105,7 @@ export function Applications() {
             setShowPreparedForm(false);
             setPendingService(id);
             void refresh().catch((e) => setError(e.message));
+            void refreshInventory().catch(() => undefined);
           }}
         />
       )}

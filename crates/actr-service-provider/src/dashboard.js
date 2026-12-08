@@ -398,7 +398,7 @@ function serviceDetails(service) {
     node("div", undefined, "actions"),
     details([
       ["Service ID", service.id], ["Actor type", service.package.service.actor_type], ["Profile", profile(service.package.profile)],
-      ["Publisher", service.package.publisher_id ? publisherName(service.package.publisher_id) : "Built-in catalog"],
+      ["Publisher", service.package.publisher_id ? publisherName(service.package.publisher_id) : (service.package.front ? "Built-in catalog" : "Loran")],
       ["Front", service.package.front?.actor_type],
       ["Resource pool", poolName(service.pool_id)], ["Actor ID", service.actor_id], ["Realm address", address],
     ]),
@@ -406,10 +406,14 @@ function serviceDetails(service) {
   contents[0].append(badge(human(service.state), stateTone[service.state]));
   if (address) contents[0].append(button("Copy Realm address", (trigger) => copy(address, trigger)));
 
-  if (service.state === "available" && !service.package.front) {
+  if (service.state === "available" && !service.package.front && service.package.publisher_id) {
     contents.push(section("Front selection", [
       node("p", "Select a compatible Front before reserving a resource pool for deployment.", "subtle"),
       button("Select Front", (trigger) => chooseFront(service, trigger), "primary"),
+    ]));
+  } else if (service.state === "available" && !service.package.front) {
+    contents.push(section("Front selection", [
+      node("p", "This Service is prepared for Application deployment in Loran and does not select a standalone Front here.", "subtle"),
     ]));
   } else if (service.state === "available") {
     contents.push(section("Resource placement", [

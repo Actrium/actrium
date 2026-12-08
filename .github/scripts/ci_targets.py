@@ -82,7 +82,6 @@ OTHER_RUST_WORKSPACE_PREFIXES = (
     "crates/actr-error-fixture/",
     "crates/actr-ffi/",
     "crates/actr-mock-loran/",
-    "crates/actr-service-provider/",
     "crates/actrium-core/",
     "crates/actrium-sync/",
     "crates/actrium-vault/",

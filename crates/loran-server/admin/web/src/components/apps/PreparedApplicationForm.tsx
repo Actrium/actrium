@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, type ApplicationTemplate, type AspApplicationRequest, type AspInventory } from "../../lib/api";
 import { formatAspResources } from "../../lib/asp-resources";
+import { operationId } from "../../lib/utils";
 import { ManagementDialog } from "../ui/ManagementDialog";
 import { managementButton } from "../ui/ManagementControls";
 
@@ -75,7 +76,7 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
       open: multiService || fields.get("membership") === "open",
     };
     const payload = JSON.stringify(options);
-    const id = attempt.current?.payload === payload ? attempt.current.id : crypto.randomUUID();
+    const id = attempt.current?.payload === payload ? attempt.current.id : operationId();
     attempt.current = { payload, id };
     setBusy(true);
     setError("");
@@ -87,7 +88,7 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
       onFailed();
       void api.getAspInventory().then((current) => {
         setInventory(current);
-        if (current.pending_applications.some((item) => item.operation_id === id && item.creation_failed)) {
+        if (current.pending_applications.some((item) => item.operation_id === id && (item.creation_failed || item.canceled))) {
           attempt.current = undefined;
         }
       }, () => undefined);

@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { api, type AspInventory, type PublishedPackage } from "../../lib/api";
 import { aspServiceStatus } from "../../lib/asp-services";
 import { formatAspResources } from "../../lib/asp-resources";
+import { operationId } from "../../lib/utils";
 import { managementButton, managementCard, managementCell, managementRow, ManagementTable } from "../../components/ui/ManagementControls";
 
 const field = "w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm";
@@ -76,7 +77,7 @@ export function PublishedServices() {
       service_digest: serviceDigest,
     };
     const fingerprint = JSON.stringify(options);
-    const requestId = attempt.current?.fingerprint === fingerprint ? attempt.current.id : crypto.randomUUID();
+    const requestId = attempt.current?.fingerprint === fingerprint ? attempt.current.id : operationId();
     attempt.current = { fingerprint, id: requestId };
     setSubmitting(true);
     setDeploymentError("");

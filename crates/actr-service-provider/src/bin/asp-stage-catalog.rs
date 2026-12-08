@@ -68,7 +68,10 @@ fn main() -> Result<()> {
         staging.path().join("catalog.json"),
         serde_json::to_vec_pretty(&packages)?,
     )?;
-    Catalog::load(staging.path().into())?;
+    let catalog = Catalog::load(staging.path().into())?;
+    for package in &packages {
+        catalog.verify(package)?;
+    }
     fs::rename(staging.path(), &args.output)?;
     Ok(())
 }

@@ -92,29 +92,30 @@ function DetailsPage({ id }: { id: string }) {
   useEffect(() => {
     void refresh().catch((e) => setError(e.message));
   }, [refresh]);
+  const refreshInventory = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const inventory = await api.getAspInventory(signal);
+      if (!signal?.aborted) {
+        setManagedServices(inventory.services.filter((service) => service.realm === id));
+        setPendingDeployment(inventory.pending_applications.find((application) => application.realm === id));
+      }
+    } catch {
+      if (!signal?.aborted) {
+        setManagedServices([]);
+        setPendingDeployment(undefined);
+      }
+    }
+  }, [id]);
   useEffect(() => {
     const controller = new AbortController();
-    const load = () => void api.getAspInventory(controller.signal).then(
-      (inventory) => {
-        if (!controller.signal.aborted) {
-          setManagedServices(inventory.services.filter((service) => service.realm === id));
-          setPendingDeployment(inventory.pending_applications.find((application) => application.realm === id));
-        }
-      },
-      () => {
-        if (!controller.signal.aborted) {
-          setManagedServices([]);
-          setPendingDeployment(undefined);
-        }
-      },
-    );
+    const load = () => void refreshInventory(controller.signal);
     load();
     const timer = window.setInterval(load, 10_000);
     return () => {
       controller.abort();
       window.clearInterval(timer);
     };
-  }, [id]);
+  }, [refreshInventory]);
   useEffect(() => {
     if (!issued?.invite) return;
     const timer = setTimeout(() => setIssued(null), 120_000);
@@ -131,7 +132,7 @@ function DetailsPage({ id }: { id: string }) {
       setError(e instanceof Error ? e.message : "Operation failed");
     } finally {
       try {
-        await refresh();
+        await Promise.all([refresh(), refreshInventory()]);
       } catch (e) {
         setError(e instanceof Error ? e.message : "Refresh failed");
       }

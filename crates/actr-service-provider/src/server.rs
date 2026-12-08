@@ -462,9 +462,10 @@ async fn require_admin(
 
 fn session_cookie(headers: &HeaderMap) -> Option<&str> {
     headers
-        .get(header::COOKIE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|cookies| {
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find_map(|cookies| {
             cookies
                 .split(';')
                 .find_map(|cookie| cookie.trim().strip_prefix("__Host-asp="))
@@ -1168,12 +1169,28 @@ async fn enroll(State(state): State<Shared>, Json(input): Json<Enroll>) -> Api<J
             "invalid enrollment request".into(),
         ));
     }
-    Ok(Json(state.store.enroll(
-        &digest(input.invitation.as_bytes()),
-        &input.csr,
-        &input.capacity,
-        |id| new_client_certificate(&state.agent_ca, &state.agent_ca_key, &input.csr, id),
-    )?))
+    let enrollment = state
+        .store
+        .enroll(
+            &digest(input.invitation.as_bytes()),
+            &input.csr,
+            &input.capacity,
+            |id| new_client_certificate(&state.agent_ca, &state.agent_ca_key, &input.csr, id),
+        )
+        .map_err(|error| {
+            if error.downcast_ref::<std::io::Error>().is_some()
+                || error.downcast_ref::<rusqlite::Error>().is_some()
+            {
+                tracing::warn!(%error, "agent enrollment failed");
+                ApiError(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "enrollment failed".into(),
+                )
+            } else {
+                ApiError::from(error)
+            }
+        })?;
+    Ok(Json(enrollment))
 }
 
 async fn poll(
@@ -1192,14 +1209,24 @@ async fn poll(
     let mut reports = input.reports.as_slice();
     let mut observations = input.observations.as_slice();
     loop {
-        let task = state.store.poll(
-            id,
-            &certificate,
-            &input.capacity,
-            reports,
-            observations,
-            input.busy,
-        )?;
+        let task = state
+            .store
+            .poll(
+                id,
+                &certificate,
+                &input.capacity,
+                reports,
+                observations,
+                input.busy,
+            )
+            .map_err(|error| {
+                let message = error.to_string();
+                if message == "Agent certificate is not registered for this resource pool" {
+                    ApiError(StatusCode::FORBIDDEN, message)
+                } else {
+                    ApiError::from(error)
+                }
+            })?;
         if input.busy || task.is_some() || tokio::time::Instant::now() >= deadline {
             return Ok(Json(task));
         }

@@ -192,20 +192,7 @@ async fn capacity(config: &Config) -> Result<Capacity> {
         let memory_quantity = resources["memory"]
             .as_str()
             .context("node has no allocatable memory")?;
-        let bytes = ["Ki", "Mi", "Gi", "Ti"]
-            .into_iter()
-            .enumerate()
-            .find_map(|(index, suffix)| {
-                memory_quantity
-                    .strip_suffix(suffix)
-                    .map(|value| (index, value))
-            })
-            .map(|(index, value)| {
-                value
-                    .parse::<u64>()
-                    .map(|value| value.saturating_mul(1024u64.pow(index as u32 + 1)))
-            })
-            .unwrap_or_else(|| memory_quantity.parse())?;
+        let bytes = parse_k8s_memory_bytes(memory_quantity)?;
         add_node(&mut group.ready, millis, bytes);
         let tainted = node["spec"]["taints"]
             .as_array()
@@ -235,6 +222,29 @@ fn add_node(total: &mut NodeResources, cpu_millis: u64, memory_bytes: u64) {
     total.nodes += 1;
     total.cpu_millis = total.cpu_millis.saturating_add(cpu_millis);
     total.memory_bytes = total.memory_bytes.saturating_add(memory_bytes);
+}
+
+fn parse_k8s_memory_bytes(quantity: &str) -> Result<u64> {
+    const SUFFIXES: &[(&str, u64)] = &[
+        ("Ki", 1024),
+        ("Mi", 1024u64.pow(2)),
+        ("Gi", 1024u64.pow(3)),
+        ("Ti", 1024u64.pow(4)),
+        ("Pi", 1024u64.pow(5)),
+        ("Ei", 1024u64.pow(6)),
+        ("k", 1000),
+        ("M", 1000u64.pow(2)),
+        ("G", 1000u64.pow(3)),
+        ("T", 1000u64.pow(4)),
+        ("P", 1000u64.pow(5)),
+        ("E", 1000u64.pow(6)),
+    ];
+    for &(suffix, multiplier) in SUFFIXES {
+        if let Some(value) = quantity.strip_suffix(suffix) {
+            return Ok(value.parse::<u64>()?.saturating_mul(multiplier));
+        }
+    }
+    Ok(quantity.parse()?)
 }
 
 #[tokio::main]
@@ -802,15 +812,15 @@ async fn command_with_timeout(
         })
         .kill_on_drop(true)
         .spawn()?;
-    if let Some(bytes) = input {
-        child
-            .stdin
-            .take()
-            .context("missing subprocess stdin")?
-            .write_all(&bytes)
-            .await?;
-    }
-    let output = tokio::time::timeout(timeout, child.wait_with_output()).await??;
+    let output = tokio::time::timeout(timeout, async {
+        if let Some(bytes) = input {
+            let mut stdin = child.stdin.take().context("missing subprocess stdin")?;
+            stdin.write_all(&bytes).await?;
+            drop(stdin);
+        }
+        Ok::<_, anyhow::Error>(child.wait_with_output().await?)
+    })
+    .await??;
     ensure!(
         output.status.success(),
         "{} {} failed ({})",
@@ -1391,12 +1401,13 @@ async fn workload(
         ensure!(
             package.dependencies.len() == deployment.dependencies.len()
                 && package.dependencies.iter().all(|(alias, reference)| {
-                    let target = &selection.packages[reference];
-                    deployment.dependencies.get(alias).is_some_and(|binding| {
-                        target.fixed_digest() == Some(binding.package_sha256.as_str())
-                            && target.r#type == binding.actr_type
-                            && actr_protocol::ActrId::from_string_repr(&binding.target)
-                                .is_ok_and(|id| id.realm == deployment.realm)
+                    selection.packages.get(reference).is_some_and(|target| {
+                        deployment.dependencies.get(alias).is_some_and(|binding| {
+                            target.fixed_digest() == Some(binding.package_sha256.as_str())
+                                && target.r#type == binding.actr_type
+                                && actr_protocol::ActrId::from_string_repr(&binding.target)
+                                    .is_ok_and(|id| id.realm == deployment.realm)
+                        })
                     })
                 }),
             "managed dependency bindings do not match the signed Profile"
