@@ -2,6 +2,7 @@ package io.actrium.app.home
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -41,10 +42,11 @@ object GuestTabStore {
 
     private val openTabs = mutableListOf<GuestTab>()
 
-    /** In-memory content thumbnails keyed by tabId (macOS
-     *  TabSnapshotCacheManager parity: never persisted, so tabs restored
-     *  from disk show the placeholder card until they render again). */
+    /** Content thumbnails keyed by tabId, persisted to disk (one PNG per tab
+     *  under filesDir/tab_snapshots) so a session restored after a restart
+     *  keeps its visuals. */
     private val snapshots = mutableMapOf<String, Bitmap>()
+    private var snapshotDir: File? = null
 
     /** Tabs closed from the overview whose renderer sessions still need to be
      *  torn down by HomeActivity (the renderer pool lives there). */
@@ -62,6 +64,8 @@ object GuestTabStore {
         if (sessionFile != null) return
         val file = File(context.filesDir, SESSION_FILE_NAME)
         sessionFile = file
+        val dir = File(context.filesDir, SNAPSHOT_DIR_NAME)
+        snapshotDir = dir
         if (!file.exists()) return
         runCatching {
             val json = JSONObject(file.readText())
@@ -83,6 +87,14 @@ object GuestTabStore {
             activeTabId = json.optString("activeTabId").takeIf { id ->
                 id.isNotEmpty() && restored.any { it.tabId == id }
             } ?: restored.firstOrNull()?.tabId
+            // Restored tabs keep the thumbnail captured when they were last
+            // visible (stale, but far better than a black placeholder).
+            for (tab in restored) {
+                val png = File(dir, "${tab.tabId}.png")
+                if (png.exists()) {
+                    BitmapFactory.decodeFile(png.absolutePath)?.let { snapshots[tab.tabId] = it }
+                }
+            }
         }
     }
 
@@ -93,10 +105,19 @@ object GuestTabStore {
     fun snapshot(tabId: String): Bitmap? = snapshots[tabId]
 
     /** Stores the thumbnail only for a known tab; an untracked surface (the
-     *  debug smoke test) never enters the overview. */
+     *  debug smoke test) never enters the overview. Also written to disk so
+     *  the thumbnail survives a restart. */
     fun setSnapshot(tabId: String, bitmap: Bitmap) {
-        if (openTabs.any { it.tabId == tabId }) {
-            snapshots[tabId] = bitmap
+        if (openTabs.none { it.tabId == tabId }) return
+        snapshots[tabId] = bitmap
+        val dir = snapshotDir ?: return
+        persistExecutor.execute {
+            runCatching {
+                dir.mkdirs()
+                File(dir, "$tabId.png").outputStream().use {
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+            }
         }
     }
 
@@ -134,6 +155,9 @@ object GuestTabStore {
         openTabs.removeAt(index)
         pendingRendererClose += tabId
         snapshots.remove(tabId)
+        snapshotDir?.let { dir ->
+            persistExecutor.execute { runCatching { File(dir, "$tabId.png").delete() } }
+        }
         if (activeTabId == tabId) {
             activeTabId = openTabs.getOrNull(index)?.tabId
                 ?: openTabs.lastOrNull()?.tabId
@@ -166,4 +190,5 @@ object GuestTabStore {
     }
 
     private const val SESSION_FILE_NAME = "tab_session.json"
+    private const val SNAPSHOT_DIR_NAME = "tab_snapshots"
 }
