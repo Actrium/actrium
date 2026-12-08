@@ -1,139 +1,116 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { api } from "../../lib/api";
-import { formatAspResources } from "../../lib/asp-resources";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
+import { useSearchParams } from "react-router-dom";
+import {
+  Boxes,
+  LayoutDashboard,
+  PackageCheck,
+  RefreshCw,
+  Server,
+  Store,
+} from "lucide-react";
+import { api, type AspInventory } from "../../lib/api";
 import { operationId } from "../../lib/utils";
-import { managementButton, managementCard, managementCell, managementRow, ManagementTable } from "../../components/ui/ManagementControls";
+import {
+  ManagementStatus,
+  managementButton,
+} from "../../components/ui/ManagementControls";
+import { PublishedServices } from "./PublishedServices";
+import { AspOverview } from "./AspOverview";
+import { AspResourcePools } from "./AspResourcePools";
+import { AspPublishers } from "./AspPublishers";
+import { AspManagedServices } from "./AspManagedServices";
+import type { Dashboard } from "./asp-management-types";
+import type { TabId } from "./asp-ui-common";
 
-const field = "w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm";
+const tabs = [
+  { id: "overview", label: "Overview", icon: LayoutDashboard },
+  { id: "pools", label: "Resource pools", icon: Server },
+  { id: "publishers", label: "Publishers", icon: Store },
+  { id: "prepared", label: "Prepared Services", icon: PackageCheck },
+  { id: "managed", label: "Managed Services", icon: Boxes },
+] as const;
 
-interface NodeResources {
-  nodes: number;
-  cpu_millis: number;
-  memory_bytes: number;
-}
-interface Capacity extends NodeResources {
-  backend: string;
-  architecture: string;
-  storage_bytes: number;
-  storage_class: string | null;
-  profiles: string[];
-  kubernetes?: {
-    architectures: Record<string, { nodes: number; ready: NodeResources }>;
-    eligible: NodeResources;
-  };
-}
-interface Pool {
-  id: string;
-  name: string;
-  enabled: boolean;
-  online: boolean;
-  capacity: Capacity;
-}
-interface Publisher {
-  id: string;
-  name: string;
-  url: string;
-  key_id: string;
-}
-interface Release {
-  type: string;
-  sha256: string;
-  profile: string;
-}
-interface Service {
-  id: string;
-  name: string;
-  state: string;
-  pool_id: string | null;
-  lease_id: string | null;
-  lease_until: number | null;
-  realm: string | null;
-  actr_id: string | null;
-  application?: unknown;
-  deployment: { open_join: boolean } | null;
-  package: { name: string; profile: string; service: { actor_type: string }; front: { actor_type: string } | null; publisher_id: string | null };
-}
-interface Operation {
-  id: string;
-  service_id: string;
-  action: string;
-  phase: string;
-  detail: string;
-}
-interface Dashboard {
-  pools: Pool[];
-  publishers: Publisher[];
-  packages: Record<string, { name: string; profile: string }>;
-  services: Service[];
-  operations: Operation[];
-}
-
-function size(bytes: number) {
-  return (bytes / 1024 ** 3).toLocaleString(undefined, { maximumFractionDigits: 2 }) + " GiB";
-}
-
-function poolSummary(pool: Pool) {
-  const cluster = pool.capacity.kubernetes;
-  if (!cluster) return pool.capacity.backend === "kubernetes" ? "Awaiting inventory" : "Linux VM";
-  const groups = Object.values(cluster.architectures);
-  const total = groups.reduce((sum, group) => sum + group.nodes, 0);
-  const ready = groups.reduce((sum, group) => sum + group.ready.nodes, 0);
-  return `${pool.online ? "" : "Last report · "}${ready} / ${total} Ready nodes`;
-}
-
-export function AspManagement() {
+export function AspManagement({
+  aspUrl,
+  guide,
+}: {
+  aspUrl: string;
+  guide: ReactNode;
+}) {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedTab = searchParams.get("tab");
+  const active: TabId =
+    tabs.find((tab) => tab.id === requestedTab)?.id ?? "overview";
+  const refs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
-  const [error, setError] = useState("");
+  const [inventory, setInventory] = useState<AspInventory | null>(null);
+  const [dashboardError, setDashboardError] = useState("");
+  const [inventoryError, setInventoryError] = useState("");
+  const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [invitation, setInvitation] = useState("");
-  const [selectedPool, setSelectedPool] = useState<Pool | null>(null);
-  const [publisherId, setPublisherId] = useState("");
-  const [releases, setReleases] = useState<Release[]>([]);
-  const [release, setRelease] = useState("");
-  const [serviceId, setServiceId] = useState("");
-  const [front, setFront] = useState("");
-  const [poolId, setPoolId] = useState("");
-  const [membership, setMembership] = useState("open");
-  const [ownerInvite, setOwnerInvite] = useState("");
   const attempts = useRef(new Map<string, string>());
-  const publisherRequest = useRef(0);
-
   const refresh = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const data = await api.aspManagement<Dashboard>("/dashboard", undefined, signal);
-      if (signal?.aborted) return;
-      setDashboard(data);
-      setError("");
-      setSelectedPool((pool) => pool ? data.pools.find((item) => item.id === pool.id) ?? null : null);
-    } catch (cause) {
-      if (!signal?.aborted) setError(cause instanceof Error ? cause.message : "Could not load ASP management.");
-    }
+    const [management, managed] = await Promise.allSettled([
+      api.aspManagement<Dashboard>("/dashboard", undefined, signal),
+      api.getAspInventory(signal),
+    ]);
+    if (signal?.aborted) return;
+    if (management.status === "fulfilled") {
+      setDashboard(management.value);
+      setDashboardError("");
+    } else
+      setDashboardError(
+        management.reason instanceof Error
+          ? management.reason.message
+          : "Could not load ASP management.",
+      );
+    if (managed.status === "fulfilled") {
+      setInventory(managed.value);
+      setInventoryError("");
+    } else
+      setInventoryError(
+        managed.reason instanceof Error
+          ? managed.reason.message
+          : "Could not load Service inventory.",
+      );
   }, []);
-
   useEffect(() => {
     const controller = new AbortController();
     void refresh(controller.signal);
-    const timer = window.setInterval(() => void refresh(controller.signal), 10000);
-    return () => { controller.abort(); window.clearInterval(timer); };
+    const timer = window.setInterval(
+      () => void refresh(controller.signal),
+      10_000,
+    );
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
   }, [refresh]);
-
   async function run(action: () => Promise<unknown>, success: string) {
     if (busy) return;
     setBusy(true);
-    setError("");
+    setActionError("");
     setNotice("");
     try {
       await action();
       setNotice(success);
       await refresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "The operation failed.");
+      setActionError(
+        cause instanceof Error ? cause.message : "The operation failed.",
+      );
     } finally {
       setBusy(false);
     }
   }
-
   async function request(path: string, body: Record<string, unknown>) {
     const fingerprint = JSON.stringify([path, body]);
     const id = attempts.current.get(fingerprint) ?? operationId();
@@ -142,191 +119,158 @@ export function AspManagement() {
     attempts.current.delete(fingerprint);
     return result;
   }
-
-  async function invite(event: FormEvent<HTMLFormElement>) {
+  function clearFeedback() {
+    setActionError("");
+    setNotice("");
+  }
+  function selectTab(tab: TabId) {
+    const params = new URLSearchParams(searchParams);
+    if (tab === "overview") params.delete("tab");
+    else params.set("tab", tab);
+    setSearchParams(params);
+    setActionError("");
+    setNotice("");
+  }
+  function onTabKey(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    let target = index;
+    if (event.key === "ArrowRight") target = (index + 1) % tabs.length;
+    else if (event.key === "ArrowLeft")
+      target = (index - 1 + tabs.length) % tabs.length;
+    else if (event.key === "Home") target = 0;
+    else if (event.key === "End") target = tabs.length - 1;
+    else return;
     event.preventDefault();
-    const name = String(new FormData(event.currentTarget).get("name")).trim();
-    setInvitation("");
-    await run(async () => {
-      const result = await api.aspManagement<{ invitation: string; expires_in: number }>("/invitations", { name });
-      setInvitation(result.invitation);
-    }, "Invitation created. It expires in 10 minutes.");
+    selectTab(tabs[target].id);
+    refs.current[tabs[target].id]?.focus();
   }
-
-  async function addPublisher(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const fields = new FormData(form);
-    await run(async () => {
-      await api.aspManagement("/publishers", {
-        name: String(fields.get("name")).trim(),
-        url: String(fields.get("url")).trim(),
-        public_key: String(fields.get("public_key")).trim(),
-        token: String(fields.get("token")),
-      });
-      form.reset();
-    }, "Publisher added.");
-  }
-
-  async function updatePublisherToken(event: FormEvent<HTMLFormElement>, id: string) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const token = String(new FormData(form).get("token"));
-    await run(async () => { await api.aspManagement(`/publishers/${encodeURIComponent(id)}/token`, { token }); form.reset(); }, "Publisher token updated.");
-  }
-
-  async function selectPublisher(id: string) {
-    const revision = ++publisherRequest.current;
-    setPublisherId(id);
-    setRelease("");
-    setFront("");
-    setReleases([]);
-    if (!id) return;
-    setError("");
-    try {
-      const result = await api.aspManagement<Release[]>(`/publishers/${encodeURIComponent(id)}/packages`);
-      if (publisherRequest.current === revision) setReleases(result);
-    } catch (cause) {
-      if (publisherRequest.current === revision) setError(cause instanceof Error ? cause.message : "Could not load Publisher releases.");
-    }
-  }
-
-  async function prepare(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const name = String(new FormData(form).get("name")).trim();
-    await run(async () => {
-      await request("/services", { name, package: release, publisher_id: publisherId || null, front: null });
-      form.reset();
-      setRelease("");
-    }, "Service prepared.");
-  }
-
-  const selected = dashboard?.services.find((service) => service.id === serviceId);
-  const supportedPools = dashboard?.pools.filter((pool) => pool.enabled && pool.online && selected && pool.capacity.profiles.includes(selected.package.profile)) ?? [];
-  const frontReleases = releases.filter((item) => item.profile === "keel.guest/1");
-
   return (
     <>
-      <section className={managementCard + " space-y-4 p-5"}>
-        <div className="flex items-center justify-between gap-3">
-          <h2 className="font-semibold">Resource pools</h2>
-          <button type="button" className={managementButton.secondary} onClick={() => void refresh()} disabled={busy}>Refresh</button>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm">
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
+          <ManagementStatus tone="success">Configured</ManagementStatus>
+          <span className="text-gray-500">Agent endpoint</span>
+          <code className="break-all text-xs text-gray-700">{aspUrl}</code>
         </div>
-        {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
-        {notice && <p role="status" className="text-sm text-green-700">{notice}</p>}
-        <form className="flex flex-wrap items-end gap-3 text-sm" onSubmit={(event) => void invite(event)}>
-          <label className="min-w-48 flex-1">Resource pool name<input className={field} name="name" maxLength={128} required /></label>
-          <button className={managementButton.primary} disabled={busy}>Create invitation</button>
-        </form>
-        {invitation && <div className="space-y-2 rounded-lg bg-blue-50 p-3 text-sm">
-          <p>Save this one-time invitation for the Agent.</p>
-          <code className="block break-all select-all">{invitation}</code>
-          <button type="button" className={managementButton.secondary} onClick={() => void navigator.clipboard.writeText(invitation)}>Copy invitation</button>
-        </div>}
-        <ManagementTable label="Resource pools" columns={["Name", "Backend", "Observed", "Deployment budget", "Status", "Actions"]}>
-          {(dashboard?.pools ?? []).map((pool) => (
-            <tr key={pool.id} className={managementRow}>
-              <td className={managementCell}><div>{pool.name}</div><code className="text-xs">{pool.id}</code></td>
-              <td className={managementCell}>{pool.capacity.backend}<div className="text-xs">{pool.capacity.profiles.join(", ")}</div></td>
-              <td className={managementCell}>{poolSummary(pool)}</td>
-              <td className={managementCell}>{formatAspResources(pool.capacity)}</td>
-              <td className={managementCell}>{!pool.online ? "Offline" : pool.enabled ? "Ready" : "Placement paused"}</td>
-              <td className={managementCell}><button type="button" className={managementButton.secondary} onClick={() => setSelectedPool(pool)}>Details</button></td>
-            </tr>
-          ))}
-        </ManagementTable>
-        {selectedPool && <div className="space-y-2 rounded-lg border border-gray-200 p-4 text-sm">
-          <div className="flex items-center justify-between"><h3 className="font-semibold">{selectedPool.name}</h3><button type="button" onClick={() => setSelectedPool(null)}>Close</button></div>
-          <p>Architecture: {selectedPool.capacity.architecture} · Storage: {selectedPool.capacity.storage_class ?? "—"}</p>
-          <p>ASP deployment budget: {selectedPool.capacity.cpu_millis / 1000} vCPU · {size(selectedPool.capacity.memory_bytes)} · {size(selectedPool.capacity.storage_bytes)} storage</p>
-          {selectedPool.capacity.kubernetes && <>
-            {Object.entries(selectedPool.capacity.kubernetes.architectures).map(([arch, group]) => <p key={arch}>{arch}: {group.ready.nodes} / {group.nodes} Ready nodes · {group.ready.cpu_millis / 1000} vCPU · {size(group.ready.memory_bytes)} allocatable</p>)}
-            <p>{selectedPool.capacity.kubernetes.eligible.nodes} nodes match ASP placement.</p>
-          </>}
-          <button type="button" className={managementButton.secondary} disabled={busy} onClick={() => void run(
-            () => api.aspManagement(`/pools/${selectedPool.id}/enable`, { enabled: !selectedPool.enabled }),
-            selectedPool.enabled ? "Placement paused." : "Placement enabled.",
-          )}>{selectedPool.enabled ? "Pause placement" : "Enable placement"}</button>
-        </div>}
-      </section>
-
-      <section className={managementCard + " space-y-4 p-5"}>
-        <h2 className="font-semibold">actr publisher</h2>
-        <form className="grid gap-3 text-sm sm:grid-cols-2" onSubmit={(event) => void addPublisher(event)}>
-          <label>Name<input className={field} name="name" maxLength={128} required /></label>
-          <label>HTTPS origin<input className={field} name="url" type="url" required /></label>
-          <label>Ed25519 public key (Base64)<input className={field} name="public_key" required /></label>
-          <label>Publisher access token (optional)<input className={field} name="token" type="password" autoComplete="new-password" /></label>
-          <div><button className={managementButton.primary} disabled={busy}>Add actr publisher</button></div>
-        </form>
-        <ManagementTable label="actr publishers" columns={["Name", "Origin", "Verification key", "Actions"]}>
-          {(dashboard?.publishers ?? []).map((publisher) => <tr key={publisher.id} className={managementRow}>
-            <td className={managementCell}>{publisher.name}</td><td className={managementCell}>{publisher.url}</td>
-            <td className={managementCell}><code>{publisher.key_id}</code></td>
-            <td className={managementCell}><button type="button" className={managementButton.secondary} onClick={() => void selectPublisher(publisher.id)}>Browse packages</button><form className="mt-2 flex gap-2" onSubmit={(event) => void updatePublisherToken(event, publisher.id)}><input className={field} name="token" type="password" autoComplete="new-password" placeholder="New access token" aria-label="New Publisher access token" /><button className={managementButton.secondary} disabled={busy}>Update token</button></form></td>
-          </tr>)}
-        </ManagementTable>
-      </section>
-
-      <section className={managementCard + " space-y-4 p-5"}>
-        <h2 className="font-semibold">Prepare Service</h2>
-        <form className="grid gap-3 text-sm sm:grid-cols-3" onSubmit={(event) => void prepare(event)}>
-          <label>Service name<input className={field} name="name" maxLength={128} required /></label>
-          <label>Package source<select className={field} value={publisherId} onChange={(event) => void selectPublisher(event.currentTarget.value)}>
-            <option value="">Built-in catalog</option>{(dashboard?.publishers ?? []).map((publisher) => <option key={publisher.id} value={publisher.id}>{publisher.name}</option>)}
-          </select></label>
-          <label>Service release<select className={field} value={release} onChange={(event) => setRelease(event.currentTarget.value)} required>
-            <option value="">Select a Service</option>
-            {publisherId ? releases.filter((item) => ["actr.component/1", "actr.container/1", "actr.native/1"].includes(item.profile)).map((item) => <option key={item.sha256} value={item.sha256}>{item.type} · {item.sha256.slice(0, 12)}</option>) : Object.values(dashboard?.packages ?? {}).map((item) => <option key={item.name} value={item.name}>{item.name} · {item.profile}</option>)}
-          </select></label>
-          <div><button className={managementButton.primary} disabled={busy || !release}>Prepare Service</button></div>
-        </form>
-      </section>
-
-      <section className={managementCard + " space-y-4 p-5"}>
-        <h2 className="font-semibold">Service operations</h2>
-        <label className="block text-sm">Service<select className={field} value={serviceId} onChange={(event) => { setServiceId(event.currentTarget.value); setOwnerInvite(""); setPoolId(""); }}>
-          <option value="">Select a Service</option>{(dashboard?.services ?? []).filter((service) => service.state !== "deleted").map((service) => <option key={service.id} value={service.id}>{service.name} · {service.state}</option>)}
-        </select></label>
-        {selected && <div className="space-y-3 text-sm">
-          <p><code>{selected.package.service.actor_type}</code> · {selected.package.profile}</p>
-          <p>Status: {selected.state} · Pool: {dashboard?.pools.find((pool) => pool.id === selected.pool_id)?.name ?? "—"}</p>
-          {selected.realm && <p>Application: {selected.realm} · Actr ID: {selected.actr_id ?? "pending"}</p>}
-          {selected.state === "available" && !selected.package.front && selected.package.publisher_id && <>
-            <button type="button" className={managementButton.secondary} onClick={() => void selectPublisher(selected.package.publisher_id!)}>Load matching Front releases</button>
-            {publisherId === selected.package.publisher_id && frontReleases.length > 0 && <div className="flex gap-2"><select className={field} value={front} onChange={(event) => setFront(event.currentTarget.value)}><option value="">Select a Front</option>{frontReleases.map((item) => <option key={item.sha256} value={item.sha256}>{item.type}</option>)}</select><button type="button" className={managementButton.secondary} disabled={busy || !front} onClick={() => void run(() => api.aspManagement(`/services/${selected.id}/front`, { sha256: front }), "Front attached.")}>Attach Front</button></div>}
-          </>}
-          {selected.state === "available" && selected.package.front && <div className="flex gap-2"><select className={field} value={poolId} onChange={(event) => setPoolId(event.currentTarget.value)}><option value="">Select a resource pool</option>{supportedPools.map((pool) => <option key={pool.id} value={pool.id}>{pool.name}</option>)}</select><button type="button" className={managementButton.secondary} disabled={busy || !poolId} onClick={() => void run(() => api.aspManagement(`/services/${selected.id}/reserve`, { pool_id: poolId }), "Service reserved.")}>Reserve</button></div>}
-          {selected.state === "reserved" && selected.lease_id && <>
-            <p>Reserved until {new Date((selected.lease_until ?? 0) * 1000).toLocaleString()}</p>
-            <div className="flex flex-wrap gap-2">
-              {[true, false].map((renew) => <button type="button" key={String(renew)} className={managementButton.secondary} disabled={busy} onClick={() => void run(() => api.aspManagement(`/services/${selected.id}/lease`, { lease_id: selected.lease_id, renew }), renew ? "Reservation renewed." : "Reservation released.")}>{renew ? "Renew reservation" : "Release reservation"}</button>)}
-              <select className={field} value={membership} onChange={(event) => setMembership(event.currentTarget.value)}><option value="open">Open</option><option value="invite-only">Invitation required</option></select>
-              <button type="button" className={managementButton.primary} disabled={busy} onClick={() => void run(() => request(`/services/${selected.id}/initialize`, { lease_id: selected.lease_id, open: membership === "open" }), "Initialization requested.")}>Initialize</button>
-            </div>
-          </>}
-          <div className="flex flex-wrap gap-2">
-            {(["start", "stop", "restart", "delete"] as const).filter((action) => ({
-              start: ["stopped", "failed"], stop: ["running"], restart: ["running"], delete: ["running", "stopped", "failed"],
-            })[action].includes(selected.state) && (action !== "delete" || selected.deployment || (selected.state === "failed" && !selected.application))).map((action) => <button type="button" key={action} className={managementButton.secondary} disabled={busy} onClick={() => {
-              if (action === "delete" && !window.confirm("Delete this Service and its dedicated data?")) return;
-              void run(() => request(`/services/${selected.id}/actions`, { action }), `${action} requested.`);
-            }}>{action[0].toUpperCase() + action.slice(1)}</button>)}
-            {selected.state === "running" && selected.deployment?.open_join === false && <button type="button" className={managementButton.secondary} disabled={busy} onClick={() => void run(async () => {
-              const result = await api.aspManagement<{ invite: string }>(`/services/${selected.id}/owner-invite`);
-              setOwnerInvite(result.invite);
-            }, "Owner invitation available.")}>Show owner invitation</button>}
-          </div>
-          {ownerInvite && <code className="block break-all select-all">{ownerInvite}</code>}
-        </div>}
-      </section>
-
-      <section className={managementCard + " overflow-hidden"}>
-        <h2 className="px-4 py-3 font-semibold">Operations</h2>
-        <ManagementTable label="ASP operations" columns={["Operation", "Service", "Status", "Details"]}>
-          {(dashboard?.operations ?? []).map((item) => <tr key={item.id} className={managementRow}><td className={managementCell}>{item.action}</td><td className={managementCell}>{dashboard?.services.find((service) => service.id === item.service_id)?.name ?? item.service_id}</td><td className={managementCell}>{item.phase}</td><td className={managementCell}>{item.detail}</td></tr>)}
-        </ManagementTable>
+        <button
+          type="button"
+          className={managementButton.secondary}
+          disabled={busy}
+          onClick={() => void refresh()}
+        >
+          <RefreshCw size={14} /> Refresh
+        </button>
+      </div>
+      <div className="overflow-x-auto border-b border-gray-200">
+        <div
+          role="tablist"
+          aria-label="ASP sections"
+          className="flex min-w-max gap-1"
+        >
+          {tabs.map((tab, index) => {
+            const Icon = tab.icon;
+            return (
+              <button
+                key={tab.id}
+                ref={(node) => {
+                  refs.current[tab.id] = node;
+                }}
+                id={`asp-tab-${tab.id}`}
+                type="button"
+                role="tab"
+                aria-selected={active === tab.id}
+                aria-controls={`asp-panel-${tab.id}`}
+                tabIndex={active === tab.id ? 0 : -1}
+                onKeyDown={(event) => onTabKey(event, index)}
+                onClick={() => selectTab(tab.id)}
+                className={`inline-flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors ${active === tab.id ? "border-blue-600 text-blue-700" : "border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-800"}`}
+              >
+                <Icon size={16} aria-hidden="true" />
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      {(dashboardError || inventoryError) && (
+        <div
+          role="alert"
+          className="space-y-1 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+        >
+          {dashboardError && <p>ASP management: {dashboardError}</p>}
+          {inventoryError && <p>Service inventory: {inventoryError}</p>}
+          <p>Previously loaded information may be out of date.</p>
+        </div>
+      )}
+      {actionError && (
+        <p
+          role="alert"
+          className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+        >
+          {actionError}
+        </p>
+      )}
+      {notice && (
+        <p
+          role="status"
+          className="rounded-lg bg-green-50 px-4 py-3 text-sm text-green-800"
+        >
+          {notice}
+        </p>
+      )}
+      <section
+        role="tabpanel"
+        id={`asp-panel-${active}`}
+        aria-labelledby={`asp-tab-${active}`}
+        tabIndex={0}
+      >
+        {active === "overview" && (
+          <AspOverview
+            dashboard={dashboard}
+            inventory={inventory}
+            guide={guide}
+            selectTab={selectTab}
+          />
+        )}
+        {active === "pools" && (
+          <AspResourcePools
+            dashboard={dashboard}
+            busy={busy}
+            run={run}
+            guide={guide}
+            error={actionError}
+            notice={notice}
+            clearFeedback={clearFeedback}
+          />
+        )}
+        {active === "publishers" && (
+          <AspPublishers
+            dashboard={dashboard}
+            busy={busy}
+            run={run}
+            error={actionError}
+            notice={notice}
+            clearFeedback={clearFeedback}
+          />
+        )}
+        {active === "prepared" && (
+          <PublishedServices
+            inventory={inventory}
+            dashboard={dashboard}
+            onRefresh={() => refresh()}
+          />
+        )}
+        {active === "managed" && (
+          <AspManagedServices
+            dashboard={dashboard}
+            inventory={inventory}
+            busy={busy}
+            run={run}
+            request={request}
+            error={actionError}
+            notice={notice}
+            clearFeedback={clearFeedback}
+          />
+        )}
       </section>
     </>
   );
