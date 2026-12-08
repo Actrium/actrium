@@ -1,5 +1,7 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Actrium.Windows;
 
 internal static class RealmProbe
@@ -23,7 +25,14 @@ internal static class RealmProbe
             var pasted = discovery.ParseAddress(invite);
             CoreProbe.Equal("actr://realm.example/echo", pasted.Address);
             CoreProbe.Equal(true, pasted.ExplicitInvite);
+            var legacyProfile = await File.ReadAllTextAsync(Path.Combine(fixtures, "legacy-profile.json"));
+            var legacyState = JsonSerializer.Serialize(new { document = legacyProfile, digests = new Dictionary<string, string>() });
+            var legacyKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(link.RealmName)));
+            var legacyPath = Path.Combine(state, "actr", "trust", $"profile-{legacyKey}.json");
+            var legacyRecord = JsonSerializer.Serialize(new SavedRealmProfile(legacyState, "", new(), false));
+            await File.WriteAllTextAsync(legacyPath, legacyRecord);
             await VerifyDiscoveryAsync(discovery, handler, link);
+            CoreProbe.Equal(legacyRecord, await File.ReadAllTextAsync(legacyPath));
             await VerifyRevocationAsync(state, fixtures, http, handler);
             foreach (var file in Directory.EnumerateFiles(state, "*", SearchOption.AllDirectories))
                 CoreProbe.Equal(false, (await File.ReadAllTextAsync(file)).Contains(invite, StringComparison.Ordinal));
@@ -66,10 +75,10 @@ internal static class RealmProbe
         CoreProbe.Equal("echo@realm.example", result.Profile.realmName);
         CoreProbe.Equal(false, result.IsOpen);
         CoreProbe.Equal(true, discovery.IsCurrent(result));
-        CoreProbe.Equal("https://realm.example/realm/echo", handler.LastAddress);
+        CoreProbe.Equal("https://realm.example/apps/echo", handler.LastAddress);
         handler.NotFoundPath = "/.well-known/actr";
         await RejectAsync(() => discovery.LoadProfileAsync(link), "The Realm Authority server returned HTTP 404.");
-        handler.NotFoundPath = "/realm/echo";
+        handler.NotFoundPath = "/apps/echo";
         await RejectAsync(() => discovery.LoadProfileAsync(link), "The Realm Profile server returned HTTP 404.");
         handler.NotFoundPath = null;
         var mismatch = discovery.ParseAddress("actr://realm.example/other");

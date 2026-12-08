@@ -61,7 +61,7 @@ internal static class RealmFrontProbe
 
     private static string? ReadInstalledProfile(string root)
     {
-        var record = Directory.GetFiles(Path.Combine(root, "actr", "trust"), "profile-*.json").Single();
+        var record = Directory.GetFiles(Path.Combine(root, "actr", "trust"), "app-profile-v1-*.json").Single();
         using var json = JsonDocument.Parse(File.ReadAllText(record));
         return json.RootElement.GetProperty("InstalledProfile").GetString();
     }
