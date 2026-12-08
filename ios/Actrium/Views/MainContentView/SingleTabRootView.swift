@@ -5,22 +5,34 @@ import React_RCTAppDelegate
 
 private let logger = AppLogger.reactNative
 
+struct SingleTabRootIdentity: Hashable {
+    let tabId: UUID
+    let runtimeFingerprint: String
+    let rebuildGeneration: Int
+}
+
 /// Single Tab RootView - Every one. Tab Independent React Native RootView
 /// One. Bridge + Multiple RootView Structure
 struct SingleTabRootView: View {
     let tab: Tab
     @ObservedObject var viewModel: BrowserViewModel
+    @ObservedObject private var runtimePool = RuntimeInstancePool.shared
     var historyVM: HistoryViewModel?
     let containerSize: CGSize
 
     var body: some View {
+        let fingerprint = RuntimeInstancePool.canonicalFingerprint(tab.runtimeFingerprint)
         SingleTabRootRepresentable(
             tab: tab,
             viewModel: viewModel,
             historyVM: historyVM,
             containerSize: containerSize
         )
-        .id(tab.id)
+        .id(SingleTabRootIdentity(
+            tabId: tab.id,
+            runtimeFingerprint: fingerprint,
+            rebuildGeneration: runtimePool.rebuildGeneration(for: fingerprint)
+        ))
     }
 }
 
@@ -38,8 +50,12 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
         #if canImport(React)
         logger.notice("[SingleTabRootView] Getting RootView for Tab: \(tab.title) (\(tab.id.uuidString.prefix(8)))")
 
-        let properties = makeProperties()
-        let rootView = ActriumReactNativeHost.shared.viewForTab(tabId: tab.id, initialProperties: properties)
+        let properties = makeProperties(includeScrollOffsets: true)
+        let rootView = ActriumReactNativeHost.shared.viewForTab(
+            tabId: tab.id,
+            fingerprint: tab.runtimeFingerprint,
+            initialProperties: properties
+        )
 
         if let rctRootView = rootView as? RCTRootView {
             context.coordinator.rootView = rctRootView
@@ -72,16 +88,18 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
         let currentIsLeftPanelVisible = viewModel.isLeftPanelVisible(for: tab.id)
         let sizeChanged = coordinator.lastUpdatedSize != containerSize
         let reloadKeyChanged = coordinator.lastReloadKey != tab.reloadNonce
+        let capabilityRevisionChanged = coordinator.lastCapabilityRevision != tab.capabilityRevision
         let leftPanelChanged = coordinator.lastLeftPanelVisible != currentIsLeftPanelVisible
 
         // 🛑 Guard: Skip if there is no change in key attributes — Prevention SwiftUI ↔ RN Feedback cycle
-        if !leftPanelChanged && !reloadKeyChanged && !sizeChanged && coordinator.lastPropsSize == containerSize {
+        if !leftPanelChanged && !reloadKeyChanged && !capabilityRevisionChanged && !sizeChanged && coordinator.lastPropsSize == containerSize {
             return
         }
 
-        if leftPanelChanged || reloadKeyChanged {
+        if leftPanelChanged || reloadKeyChanged || capabilityRevisionChanged {
             coordinator.lastLeftPanelVisible = currentIsLeftPanelVisible
             coordinator.lastReloadKey = tab.reloadNonce
+            coordinator.lastCapabilityRevision = tab.capabilityRevision
             rootView.appProperties = self.makeProperties()
             logger.debug("[SingleTabRootView] Key attribute change, update immediately props (tab: \(tab.title))")
         }
@@ -148,7 +166,7 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
         ])
     }
 
-    private func makeProperties() -> [String: Any] {
+    private func makeProperties(includeScrollOffsets: Bool = false) -> [String: Any] {
         let runtimeProperties = tab.runtimeSingleRootProperties(
             isLeftPanelVisible: viewModel.isLeftPanelVisible(for: tab.id),
             containerHeight: runtimeDimension(containerSize.height),
@@ -157,6 +175,11 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
 
         var tabDict = runtimeProperties.tab
         tabDict[RuntimeBridgeContract.status] = tab.status.rawValue
+        if includeScrollOffsets && !tab.scrollOffsets.isEmpty {
+            tabDict[RuntimeBridgeContract.scrollOffsets] = tab.scrollOffsets.mapValues { offset in
+                ["x": offset.x, "y": offset.y]
+            }
+        }
 
         // Add icon and appUrl if available
         if let icon = tab.icon {
@@ -226,10 +249,33 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
             if !tab.permissions.isEmpty {
                 tabDict["permissions"] = tab.permissions
             }
+            // Realm fronts: the signed capability manifest plus a snapshot of
+            // this tab's session-only grants. The guest runtime requires both
+            // when the front declares host modules.
+            if let capabilityManifestJSON = tab.capabilityManifestJSON {
+                tabDict["capabilityManifestJSON"] = capabilityManifestJSON
+                let capabilitySnapshot = viewModel.capabilitySessionGrants.snapshot(for: tab.id)
+                if let snapshot = RealmCapabilitySnapshot.makeJSON(
+                    appId: tab.appId,
+                    version: nil,
+                    declaredCapabilities: tab.permissions,
+                    grants: capabilitySnapshot.grants,
+                    revision: capabilitySnapshot.revision
+                ) {
+                    tabDict["capabilitySnapshotJSON"] = snapshot
+                }
+            }
 
             // v2.0: Single Engine Structure
             if let unifiedScript = tab.unifiedScript {
-                tabDict[RuntimeTabPropsContract.unifiedScript] = unifiedScript
+                // Prefer the verified bytes from the extracted package
+                // directory; falls back to the inline script when unreadable.
+                let resolvedScript = GuestScriptResolver.resolvedGuestScript(
+                    extractedPath: tab.guestExtractedPath,
+                    entry: tab.guestEntry,
+                    inlineScript: unifiedScript
+                ) ?? unifiedScript
+                tabDict[RuntimeTabPropsContract.unifiedScript] = resolvedScript
                 tabDict[RuntimeTabPropsContract.rightPanelDefaultVisible] = tab.rightPanelDefaultVisible
             }
             // Legacy: Double Engine Structure
@@ -243,6 +289,15 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
             // Compatible old architecture
             else if let guestScript = tab.guestScript {
                 tabDict["guestScript"] = guestScript
+            }
+
+            // Verified-bytes source (extraction dir + entry) so the runtime
+            // can re-read guest bytes without the inline copy.
+            if let extractedPath = tab.guestExtractedPath {
+                tabDict["guestExtractedPath"] = extractedPath
+                if let entry = tab.guestEntry {
+                    tabDict["guestEntry"] = entry
+                }
             }
         }
 
@@ -280,6 +335,7 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
         var lastUpdatedSize: CGSize = .zero
         var lastLeftPanelVisible: Bool? = nil  // Tracks the visible changes on the left panel
         var lastReloadKey: Int = 0             // Track Load State
+        var lastCapabilityRevision: Int         // Track session grant snapshot updates
         var lastPropsSize: CGSize = .zero      // Track Last Sync props Size
         var pendingSize: CGSize?
         var throttleWorkItem: DispatchWorkItem?
@@ -293,6 +349,7 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
         init(tab: Tab, viewModel: BrowserViewModel) {
             self.tab = tab
             self.viewModel = viewModel
+            self.lastCapabilityRevision = tab.capabilityRevision
         }
 
         deinit {
