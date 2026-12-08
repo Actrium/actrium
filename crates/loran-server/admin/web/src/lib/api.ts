@@ -48,7 +48,7 @@ export interface AppConnectionSettings {
   issuer_url: string;
   signaling_urls: string[];
   stun_urls: string[];
-  turn: { urls: string[]; credential_audience?: string }[];
+  turn_urls: string[];
 }
 
 export type AppConnectionOverrides = Partial<AppConnectionSettings>;

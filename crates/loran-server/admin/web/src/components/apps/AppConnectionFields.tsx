@@ -7,7 +7,7 @@ interface ConnectionDraft {
   issuerUrl: string;
   signalingUrls: string[];
   stunUrls: string;
-  turn: { urls: string; audience: string }[];
+  turnUrls: string;
 }
 
 export function connectionDraft(defaults: AppConnectionSettings): ConnectionDraft {
@@ -15,10 +15,7 @@ export function connectionDraft(defaults: AppConnectionSettings): ConnectionDraf
     issuerUrl: defaults.issuer_url,
     signalingUrls: defaults.signaling_urls,
     stunUrls: defaults.stun_urls.join("\n"),
-    turn: defaults.turn.map(({ urls, credential_audience }) => ({
-      urls: urls.join("\n"),
-      audience: credential_audience ?? "",
-    })),
+    turnUrls: defaults.turn_urls.join("\n"),
   };
 }
 
@@ -30,20 +27,14 @@ export function connectionOverrides(draft: ConnectionDraft, defaults: AppConnect
   const issuer = draft.issuerUrl.trim();
   const signaling = nonEmptyUrls(draft.signalingUrls);
   const stun = nonEmptyUrls(draft.stunUrls.split("\n"));
-  const turn = draft.turn.map(({ urls, audience }) => ({
-    urls: nonEmptyUrls(urls.split("\n")),
-    ...(audience.trim() ? { credential_audience: audience.trim() } : {}),
-  }));
+  const turn = nonEmptyUrls(draft.turnUrls.split("\n"));
   const overrides: AppConnectionOverrides = {};
   if (issuer !== defaults.issuer_url) overrides.issuer_url = issuer;
-  if (JSON.stringify(signaling) !== JSON.stringify(defaults.signaling_urls)) overrides.signaling_urls = signaling;
+  if (signaling.length > 0 && JSON.stringify(signaling) !== JSON.stringify(defaults.signaling_urls)) {
+    overrides.signaling_urls = signaling;
+  }
   if (JSON.stringify(stun) !== JSON.stringify(defaults.stun_urls)) overrides.stun_urls = stun;
-  const sameTurnGroups = turn.length === defaults.turn.length && turn.every((group, index) => {
-    const inherited = defaults.turn[index];
-    return group.credential_audience === inherited.credential_audience &&
-      JSON.stringify(group.urls) === JSON.stringify(inherited.urls);
-  });
-  if (!sameTurnGroups) overrides.turn = turn;
+  if (JSON.stringify(turn) !== JSON.stringify(defaults.turn_urls)) overrides.turn_urls = turn;
   return Object.keys(overrides).length ? overrides : undefined;
 }
 
@@ -59,10 +50,7 @@ export function AppConnectionFields({ value, onChange, relayUrl, customized, dis
   disabled: boolean;
 }) {
   const chinese = navigator.language.toLowerCase().startsWith("zh");
-
-  function updateTurn(index: number, patch: Partial<ConnectionDraft["turn"][number]>) {
-    onChange({ ...value, turn: value.turn.map((group, position) => position === index ? { ...group, ...patch } : group) });
-  }
+  const inheritingSignalingDefaults = nonEmptyUrls(value.signalingUrls).length === 0;
 
   return (
     <details className="group rounded-lg border border-gray-200">
@@ -108,45 +96,24 @@ export function AppConnectionFields({ value, onChange, relayUrl, customized, dis
               </button>
             </div>
           ))}
+          {inheritingSignalingDefaults && (
+            <p className="text-xs text-gray-500">Leave empty to inherit the provider&apos;s default signaling endpoints.</p>
+          )}
           {value.signalingUrls.length > 1 && <p className="text-xs text-gray-500">The first address has the highest priority.</p>}
         </section>
 
         <section className="space-y-2 border-t border-gray-100 pt-3" aria-label="ICE">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-gray-900">ICE</h3>
-            <button type="button" className={action}
-              onClick={() => onChange({ ...value, turn: [...value.turn, { urls: "", audience: "actr.turn" }] })}>
-              Add TURN group
-            </button>
-          </div>
+          <h3 className="text-sm font-semibold text-gray-900">ICE</h3>
           <label className={field}>
             STUN URL (one per line)
             <textarea className={input} rows={2} spellCheck={false} value={value.stunUrls}
               onChange={(event) => onChange({ ...value, stunUrls: event.target.value })} />
           </label>
-          {value.turn.map(({ urls, audience }, index) => (
-            <div key={index} className="space-y-2 rounded-lg border border-gray-200 p-2">
-              <div className="flex items-center justify-between gap-2 text-xs font-medium text-gray-600">
-                <span>TURN group {index + 1}</span>
-                <button type="button" className={action} aria-label={"Remove TURN group " + (index + 1)}
-                  onClick={() => onChange({ ...value, turn: value.turn.filter((_, position) => position !== index) })}>
-                  Remove
-                </button>
-              </div>
-              <div className="grid gap-2 sm:grid-cols-2">
-                <label className={field}>
-                  TURN URL (one per line)
-                  <textarea className={input} rows={2} spellCheck={false} value={urls}
-                    onChange={(event) => updateTurn(index, { urls: event.target.value })} />
-                </label>
-                <label className={field + " content-start"}>
-                  Credential audience
-                  <input className={input} type="text" spellCheck={false} autoComplete="off" value={audience}
-                    onChange={(event) => updateTurn(index, { audience: event.target.value })} />
-                </label>
-              </div>
-            </div>
-          ))}
+          <label className={field}>
+            TURN URL (one per line)
+            <textarea className={input} rows={2} spellCheck={false} value={value.turnUrls}
+              onChange={(event) => onChange({ ...value, turnUrls: event.target.value })} />
+          </label>
         </section>
 
         <dl className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-t border-gray-100 pt-3 text-xs">

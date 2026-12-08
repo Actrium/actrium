@@ -2495,6 +2495,42 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
             .contains("STUN URL")
     );
 
+    // An explicitly empty signaling override inherits the provider's advertised
+    // signaling endpoints instead of signing an empty signaling list.
+    let fallback_name = "m9p4x2qv@localhost";
+    let fallback_created = create({
+        let mut body = create_body(fallback_name);
+        body["connection_overrides"] = json!({ "signaling_urls": [] });
+        body
+    })
+    .await
+    .expect("create with empty signaling override");
+    assert_eq!(fallback_created.status(), reqwest::StatusCode::CREATED);
+    let fallback_body = client
+        .get(format!("{base}/actr/apps/localhost/m9p4x2qv"))
+        .send()
+        .await
+        .expect("fallback profile")
+        .bytes()
+        .await
+        .expect("fallback profile body");
+    let fallback_profile =
+        AppProfile::verify(&fallback_body, fallback_name, &keys).expect("verifies fallback");
+    assert_eq!(
+        fallback_profile
+            .provider
+            .signaling
+            .iter()
+            .map(|endpoint| endpoint.url.as_str())
+            .collect::<Vec<_>>(),
+        defaults["signaling_urls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|url| url.as_str().unwrap())
+            .collect::<Vec<_>>()
+    );
+
     let issuer_url = "https://identity.example.com/issuer";
     let signaling_urls = ["wss://signal.example.com/ws", "wss://backup.example.com/ws"];
     let stun_url = "stun:stun.example.com:3478";
@@ -2507,7 +2543,7 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
             "issuer_url": issuer_url,
             "signaling_urls": signaling_urls,
             "stun_urls": [stun_url],
-            "turn": [{"urls": [turn_url], "credential_audience": "notes.turn"}],
+            "turn_urls": [turn_url],
         });
         body
     })
@@ -2541,7 +2577,7 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     assert_eq!(first.provider.ice[1].urls, [turn_url]);
     assert_eq!(
         first.provider.ice[1].credential_audience.as_deref(),
-        Some("notes.turn")
+        Some("actr.turn")
     );
     assert_eq!(capabilities().await["connection_defaults"], defaults);
     assert_eq!(

@@ -233,6 +233,7 @@ try {
     assert.equal(await advanced.getByRole("spinbutton").count(), 0);
     assert.equal(await advanced.getByLabel("Control plane ID").count(), 0);
     assert.equal(await advanced.getByLabel("Ticket audience").count(), 0);
+    assert.equal(await advanced.getByLabel("Credential audience").count(), 0);
     await advanced.locator("summary").click();
     assert.equal(await page.getByLabel("App ID", { exact: true }).count(), 0);
     await page.getByLabel("Display name", { exact: true }).fill(appName);

@@ -9,24 +9,26 @@ use super::{ProfileError, ProviderEndpoints};
 // The signed Profile already contains the values. Keep their origin with the
 // same revision so re-signing can still pick up defaults for inherited fields.
 const OVERRIDES_MEMBER: &str = "x-loran-connection-overrides";
+const TURN_CREDENTIAL_AUDIENCE: &str = "actr.turn";
 
 #[derive(Clone, Serialize)]
 pub struct ConnectionDefaults {
     issuer_url: String,
     signaling_urls: Vec<String>,
     stun_urls: Vec<String>,
-    turn: Vec<IceEndpoint>,
+    turn_urls: Vec<String>,
 }
 
-/// Omitted fields inherit the Provider's current settings. Empty URL lists
-/// explicitly clear that kind of endpoint in this Realm Profile.
+/// Omitted fields inherit the Provider's current settings. An empty
+/// `signaling_urls` list also inherits the advertised signaling defaults, while
+/// empty ICE lists explicitly clear STUN or TURN endpoints.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectionOverrides {
     pub issuer_url: Option<String>,
     pub signaling_urls: Option<Vec<String>>,
     pub stun_urls: Option<Vec<String>>,
-    pub turn: Option<Vec<IceEndpoint>>,
+    pub turn_urls: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -57,7 +59,7 @@ impl ProviderEndpoints {
             issuer_url: self.issuer_url.clone(),
             signaling_urls: signaling_urls(&self.signaling),
             stun_urls: stun_urls(&self.ice),
-            turn: turn_groups(&self.ice),
+            turn_urls: turn_urls(&self.ice),
         }
     }
 }
@@ -67,7 +69,7 @@ impl ConnectionOverrides {
         self.issuer_url.is_none()
             && self.signaling_urls.is_none()
             && self.stun_urls.is_none()
-            && self.turn.is_none()
+            && self.turn_urls.is_none()
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -89,18 +91,12 @@ impl ConnectionOverrides {
                 check_ice_uri(url).map_err(|error| format!("STUN URL {}: {error}", index + 1))?;
             }
         }
-        if let Some(groups) = &self.turn {
-            for (index, group) in groups.iter().enumerate() {
-                if group.urls.is_empty() {
-                    return Err(format!("TURN group {} needs a URL", index + 1));
+        if let Some(urls) = &self.turn_urls {
+            for (index, url) in urls.iter().enumerate() {
+                if !is_turn(url) {
+                    return Err(format!("TURN URL {} needs turn: or turns:", index + 1));
                 }
-                for url in &group.urls {
-                    if !is_turn(url) {
-                        return Err(format!("TURN group {} needs turn: or turns:", index + 1));
-                    }
-                    check_ice_uri(url)
-                        .map_err(|error| format!("TURN group {}: {error}", index + 1))?;
-                }
+                check_ice_uri(url).map_err(|error| format!("TURN URL {}: {error}", index + 1))?;
             }
         }
         Ok(())
@@ -121,13 +117,14 @@ impl ConnectionOverrides {
                 .then(|| profile.issuer.url.clone()),
             signaling_urls: fields
                 .contains(&ConnectionField::Signaling)
-                .then(|| signaling_urls(&profile.provider.signaling)),
+                .then(|| signaling_urls(&profile.provider.signaling))
+                .filter(|urls| !urls.is_empty()),
             stun_urls: fields
                 .contains(&ConnectionField::Stun)
                 .then(|| stun_urls(&profile.provider.ice)),
-            turn: fields
+            turn_urls: fields
                 .contains(&ConnectionField::Turn)
-                .then(|| turn_groups(&profile.provider.ice)),
+                .then(|| turn_urls(&profile.provider.ice)),
         })
     }
 
@@ -137,7 +134,7 @@ impl ConnectionOverrides {
             document["issuer"]["url"] = json!(url);
             fields.push(ConnectionField::Issuer);
         }
-        if let Some(urls) = self.signaling_urls {
+        if let Some(urls) = self.signaling_urls.filter(|urls| !urls.is_empty()) {
             let signaling: Vec<_> = urls
                 .into_iter()
                 .enumerate()
@@ -148,23 +145,28 @@ impl ConnectionOverrides {
             document["provider"]["signaling"] = json!(signaling);
             fields.push(ConnectionField::Signaling);
         }
-        if self.stun_urls.is_some() || self.turn.is_some() {
+        if self.stun_urls.is_some() || self.turn_urls.is_some() {
             if self.stun_urls.is_some() {
                 fields.push(ConnectionField::Stun);
             }
-            if self.turn.is_some() {
+            if self.turn_urls.is_some() {
                 fields.push(ConnectionField::Turn);
             }
             let stun = self.stun_urls.unwrap_or_else(|| stun_urls(&defaults.ice));
-            let mut ice = self.turn.unwrap_or_else(|| turn_groups(&defaults.ice));
+            let mut ice = Vec::new();
             if !stun.is_empty() {
-                ice.insert(
-                    0,
-                    IceEndpoint {
-                        urls: stun,
-                        credential_audience: None,
-                    },
-                );
+                ice.push(IceEndpoint {
+                    urls: stun,
+                    credential_audience: None,
+                });
+            }
+            match self.turn_urls {
+                Some(urls) if !urls.is_empty() => ice.push(IceEndpoint {
+                    urls,
+                    credential_audience: Some(TURN_CREDENTIAL_AUDIENCE.to_owned()),
+                }),
+                Some(_) => {}
+                None => ice.extend(turn_groups(&defaults.ice)),
             }
             document["provider"]["ice"] = json!(ice);
         }
@@ -197,6 +199,14 @@ fn stun_urls(ice: &[IceEndpoint]) -> Vec<String> {
         .collect()
 }
 
+fn turn_urls(ice: &[IceEndpoint]) -> Vec<String> {
+    ice.iter()
+        .flat_map(|endpoint| &endpoint.urls)
+        .filter(|url| is_turn(url))
+        .cloned()
+        .collect()
+}
+
 fn turn_groups(ice: &[IceEndpoint]) -> Vec<IceEndpoint> {
     ice.iter()
         .filter_map(|endpoint| {
@@ -212,4 +222,104 @@ fn turn_groups(ice: &[IceEndpoint]) -> Vec<IceEndpoint> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn defaults() -> ProviderEndpoints {
+        ProviderEndpoints {
+            provider_id: "provider.example".to_owned(),
+            issuer_url: "https://provider.example/issuer".to_owned(),
+            signaling: vec![provider_signaling_endpoint(
+                "provider.example",
+                "wss://signal.provider.example/ws".to_owned(),
+                0,
+            )],
+            ice: vec![
+                IceEndpoint {
+                    urls: vec!["stun:stun.provider.example:3478".to_owned()],
+                    credential_audience: None,
+                },
+                IceEndpoint {
+                    urls: vec!["turns:turn.provider.example:5349".to_owned()],
+                    credential_audience: Some(TURN_CREDENTIAL_AUDIENCE.to_owned()),
+                },
+            ],
+            apps_base: "https://provider.example/actr/apps/".to_owned(),
+        }
+    }
+
+    fn base_document(defaults: &ProviderEndpoints) -> Value {
+        json!({
+            "issuer": { "url": defaults.issuer_url },
+            "provider": {
+                "id": defaults.provider_id,
+                "signaling": defaults.signaling,
+                "ice": defaults.ice,
+            }
+        })
+    }
+
+    #[test]
+    fn empty_signaling_override_inherits_provider_defaults() {
+        let defaults = defaults();
+        let mut document = base_document(&defaults);
+        let overrides = ConnectionOverrides {
+            signaling_urls: Some(Vec::new()),
+            ..Default::default()
+        };
+        overrides.validate().expect("empty signaling list is valid");
+        overrides.apply(&mut document, &defaults);
+
+        assert_eq!(document["provider"]["signaling"], json!(defaults.signaling));
+        assert!(document.get(OVERRIDES_MEMBER).is_none());
+    }
+
+    #[test]
+    fn turn_override_uses_fixed_actr_turn_audience() {
+        let defaults = defaults();
+        let mut document = base_document(&defaults);
+        let overrides = ConnectionOverrides {
+            turn_urls: Some(vec!["turns:custom.turn.example:5349".to_owned()]),
+            ..Default::default()
+        };
+        overrides.validate().expect("valid turn url");
+        overrides.apply(&mut document, &defaults);
+
+        let ice: Vec<IceEndpoint> =
+            serde_json::from_value(document["provider"]["ice"].clone()).expect("ice");
+        assert_eq!(
+            ice,
+            vec![
+                IceEndpoint {
+                    urls: vec!["stun:stun.provider.example:3478".to_owned()],
+                    credential_audience: None,
+                },
+                IceEndpoint {
+                    urls: vec!["turns:custom.turn.example:5349".to_owned()],
+                    credential_audience: Some("actr.turn".to_owned()),
+                },
+            ]
+        );
+        assert_eq!(document[OVERRIDES_MEMBER], json!(["turn"]));
+    }
+
+    #[test]
+    fn rejects_custom_turn_audience_field_and_invalid_turn_scheme() {
+        assert!(
+            serde_json::from_value::<ConnectionOverrides>(json!({
+                "turn": [{"urls": ["turns:turn.example:5349"], "credential_audience": "notes.turn"}]
+            }))
+            .is_err()
+        );
+
+        let invalid = ConnectionOverrides {
+            turn_urls: Some(vec!["stun:stun.example:3478".to_owned()]),
+            ..Default::default()
+        };
+        let error = invalid.validate().expect_err("rejects stun in turn_urls");
+        assert!(error.contains("TURN URL"));
+    }
 }
