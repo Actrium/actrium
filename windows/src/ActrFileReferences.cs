@@ -101,8 +101,9 @@ internal sealed class ActrFileReferences : IDisposable
         var opened = false;
         try
         {
+            // Keep the selected bytes stable even if the path is renamed or replaced.
             handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete, FileOptions.Asynchronous | FileOptions.RandomAccess);
+                FileShare.Read | FileShare.Delete, FileOptions.Asynchronous | FileOptions.RandomAccess);
             var size = RandomAccess.GetLength(handle);
             if (size is < 0 or > MaximumFileSize)
                 throw new IOException("The selected ACTR file size is unavailable.");
