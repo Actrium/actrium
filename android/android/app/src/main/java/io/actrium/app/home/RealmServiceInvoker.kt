@@ -56,6 +56,7 @@ class RealmServiceInvoker(
         uploadId: String?,
         completion: (KeelCapabilityResult) -> Unit,
     ) {
+        val requestGeneration = runtimeGenerations[request.tabId] ?: 0L
         scope.launch {
             val response = try {
                 val payload = Base64.decode(payloadBase64, Base64.DEFAULT)
@@ -68,7 +69,7 @@ class RealmServiceInvoker(
                         callResult(upload.runtime.reference.callPeer(upload.runtime.target, route, payload, timeoutMs))
                     }
                     "call", "open" -> {
-                        val runtime = runtimeFor(request)
+                        val runtime = runtimeFor(request, requestGeneration)
                         require(route in runtime.routes) { "The Service route is not declared by this Front" }
                         if (operation == "call") {
                             callResult(runtime.reference.callPeer(runtime.target, route, payload, timeoutMs))
@@ -113,12 +114,13 @@ class RealmServiceInvoker(
         events: List<String>,
         completion: (KeelCapabilityResult) -> Unit,
     ) {
+        val requestGeneration = runtimeGenerations[request.tabId] ?: 0L
         scope.launch {
             try {
                 require(events.isNotEmpty() && events.size == events.toSet().size) {
                     "The Service event subscription is empty or contains duplicates"
                 }
-                val runtime = runtimeFor(request)
+                val runtime = runtimeFor(request, requestGeneration)
                 require(runtime.events.containsAll(events)) {
                     "The Service event subscription is outside this Front's declarations"
                 }
@@ -174,10 +176,11 @@ class RealmServiceInvoker(
         streamId: String,
         completion: (KeelCapabilityResult) -> Unit,
     ) {
+        val requestGeneration = runtimeGenerations[request.tabId] ?: 0L
         scope.launch {
             try {
                 require(STREAM_ID.matches(streamId)) { "The Service DataStream ID is invalid" }
-                val runtime = runtimeFor(request)
+                val runtime = runtimeFor(request, requestGeneration)
                 val id = UUID.randomUUID().toString()
                 val registration = ReplyStream(id, request.tabId, runtime, streamId)
                 synchronized(replyStreams) {
@@ -440,28 +443,40 @@ class RealmServiceInvoker(
         .apply { uploadId?.let { put("uploadId", it) } }
         .toString()
 
-    private suspend fun runtimeFor(request: KeelCapabilityRequest): Runtime {
+    // Public entry points capture requestGeneration before launching their
+    // coroutine. A queued request must never adopt a later Front's generation
+    // and then build a runtime from its own stale package or profile.
+    private suspend fun runtimeFor(request: KeelCapabilityRequest, requestGeneration: Long): Runtime {
         if (closed.get()) error("The browser closed")
-        val generation = runtimeGenerations[request.tabId] ?: 0L
-        runtimes[request.tabId]?.takeIf { it.generation == generation }?.let { return it }
+        checkRequestGeneration(request.tabId, requestGeneration)
+        runtimes[request.tabId]?.takeIf { it.generation == requestGeneration }?.let { return it }
         val lock = runtimeLocks.getOrPut(request.tabId) { Mutex() }
         return lock.withLock {
             if (closed.get()) error("The browser closed")
-            if ((runtimeGenerations[request.tabId] ?: 0L) != generation) error("The guest tab closed")
+            checkRequestGeneration(request.tabId, requestGeneration)
             runtimes[request.tabId]?.let { existing ->
-                if (existing.generation == generation) return@withLock existing
+                if (existing.generation == requestGeneration) return@withLock existing
                 runtimes.remove(request.tabId, existing)
                 existing.shutdown()
             }
-            val opened = openRuntime(request, generation)
-            if (closed.get() || (runtimeGenerations[request.tabId] ?: 0L) != generation) {
+            val opened = openRuntime(request, requestGeneration)
+            if (closed.get() || !isRequestGenerationCurrent(request.tabId, requestGeneration)) {
                 opened.shutdown()
-                error("The guest tab closed")
+                error("The Front changed while the Service runtime was opening")
             }
             runtimes[request.tabId] = opened
             opened
         }
     }
+
+    private fun checkRequestGeneration(tabId: String, requestGeneration: Long) {
+        check(isRequestGenerationCurrent(tabId, requestGeneration)) {
+            "The Front changed before the Service request was dispatched"
+        }
+    }
+
+    private fun isRequestGenerationCurrent(tabId: String, requestGeneration: Long): Boolean =
+        (runtimeGenerations[tabId] ?: 0L) == requestGeneration
 
     private suspend fun openRuntime(request: KeelCapabilityRequest, generation: Long): Runtime {
         val profile = JSONObject(request.profileJson ?: error("The verified Realm metadata is unavailable"))
