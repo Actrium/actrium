@@ -7,6 +7,9 @@ on:
       tag: { required: false, type: string, default: "" }
       publish: { required: true, type: boolean }
       signed_dry_run: { required: false, type: boolean, default: false }
+      skip_notary: { required: false, type: boolean, default: false }
+      unsigned_preview: { required: false, type: boolean, default: false }
+      unsigned_release: { required: false, type: boolean, default: false }
     secrets:
       MACOS_SIGNING_P12_BASE64: { required: false }
       MACOS_SIGNING_P12_PASSWORD: { required: false }
@@ -33,7 +36,10 @@ jobs:
       SOURCE_SHA: ${{ inputs.source_sha }}
       RELEASE_TAG: ${{ inputs.tag }}
       PUBLISH: ${{ inputs.publish }}
-      SIGN_DMG: ${{ inputs.publish || inputs.signed_dry_run }}
+      UNSIGNED_PREVIEW: ${{ inputs.unsigned_preview }}
+      UNSIGNED_RELEASE: ${{ inputs.unsigned_release }}
+      SIGN_DMG: ${{ (inputs.publish || inputs.signed_dry_run) && !inputs.unsigned_preview && !inputs.unsigned_release }}
+      NOTARIZE_DMG: ${{ (inputs.publish || inputs.signed_dry_run) && !inputs.unsigned_preview && !inputs.unsigned_release && !inputs.skip_notary }}
       SIGNING_TEAM_ID: ${{ vars.MACOS_NOTARY_TEAM_ID }}
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
@@ -63,9 +69,19 @@ jobs:
         run: |
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          if [[ "$UNSIGNED_RELEASE" == true && ( -z "$RELEASE_TAG" || "$UNSIGNED_PREVIEW" == true ) ]]; then
+            echo '::error::Unsigned release mode requires a stable tag and cannot be combined with unsigned preview mode.'
+            exit 1
+          fi
+          if [[ "$UNSIGNED_PREVIEW" == true && "$PUBLISH" == true && -n "$RELEASE_TAG" ]]; then
+            echo '::error::Leave tag blank to publish an unsigned preview prerelease.'
+            exit 1
+          fi
           if [[ -z "$RELEASE_TAG" ]]; then
             test "$GITHUB_REF" = refs/heads/main
-            python3 ../automation/.github/scripts/macos_snapshot_tag.py >> "$GITHUB_ENV"
+            tag_args=()
+            if [[ "$UNSIGNED_PREVIEW" == true ]]; then tag_args+=(--unsigned-preview); fi
+            python3 ../automation/.github/scripts/macos_snapshot_tag.py "${tag_args[@]}" >> "$GITHUB_ENV"
             exit 0
           fi
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -78,14 +94,19 @@ jobs:
           printf 'TAG=%s\nAPP_VERSION=%s\n' "$RELEASE_TAG" "$version" >> "$GITHUB_ENV"
 
       - name: Check the release signing configuration
-        if: inputs.publish || inputs.signed_dry_run
+        if: env.SIGN_DMG == 'true'
         env:
-          SIGNING_CONFIGURED: ${{ secrets.MACOS_SIGNING_P12_BASE64 != '' && secrets.MACOS_SIGNING_P12_PASSWORD != '' && secrets.MACOS_HOST_PROFILE_BASE64 != '' && secrets.MACOS_RENDERER_PROFILE_BASE64 != '' && secrets.MACOS_NOTARY_APPLE_ID != '' && secrets.MACOS_NOTARY_APP_PASSWORD != '' }}
+          SIGNING_CONFIGURED: ${{ secrets.MACOS_SIGNING_P12_BASE64 != '' && secrets.MACOS_SIGNING_P12_PASSWORD != '' && secrets.MACOS_HOST_PROFILE_BASE64 != '' && secrets.MACOS_RENDERER_PROFILE_BASE64 != '' }}
+          NOTARY_CONFIGURED: ${{ secrets.MACOS_NOTARY_APPLE_ID != '' && secrets.MACOS_NOTARY_APP_PASSWORD != '' }}
           IDENTITY_NAME: ${{ vars.MACOS_SIGNING_IDENTITY }}
         run: |
           if [[ "$SIGNING_CONFIGURED" != true || "$IDENTITY_NAME" != "Developer ID Application: "* ||
                 ! "$SIGNING_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]; then
-            echo '::error::Configure the Developer ID Application certificate, Host and Renderer profiles, and notarization credentials.'
+            echo '::error::Configure the Developer ID Application certificate and the Host and Renderer provisioning profiles.'
+            exit 1
+          fi
+          if [[ "$NOTARIZE_DMG" == true && "$NOTARY_CONFIGURED" != true ]]; then
+            echo '::error::Configure the notarization credentials.'
             exit 1
           fi
 
@@ -127,8 +148,8 @@ jobs:
             "$APP_VERSION" "$GITHUB_RUN_NUMBER" > "$config"
           printf 'XCODE_XCCONFIG_FILE=%s\n' "$config" >> "$GITHUB_ENV"
 
-      - name: Build the signed and notarized Release DMG
-        if: inputs.publish || inputs.signed_dry_run
+      - name: Build the Developer ID-signed Release DMG
+        if: env.SIGN_DMG == 'true'
         env:
           APP_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
           P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
@@ -149,10 +170,14 @@ jobs:
             printf '%s' "$RENDERER_PROFILE_BASE64" | base64 --decode > "$RENDERER_PROVISIONING_PROFILE"
           )
           unset HOST_PROFILE_BASE64 RENDERER_PROFILE_BASE64
-          bash macos/scripts/package-dmg.sh
+          if [[ "$NOTARIZE_DMG" == true ]]; then
+            bash macos/scripts/package-dmg.sh
+          else
+            bash macos/scripts/package-dmg.sh --skip-notary
+          fi
 
-      - name: Build the unsigned validation DMG
-        if: '!inputs.publish && !inputs.signed_dry_run'
+      - name: Build the unsigned DMG
+        if: env.SIGN_DMG == 'false'
         run: |
           npm run package:macos:dmg -- --unsigned
 
@@ -161,11 +186,12 @@ jobs:
         run: |
           cd macos/dist
           suffix="_unsigned"
-          if [[ "$SIGN_DMG" == true ]]; then suffix=""; fi
+          if [[ "$SIGN_DMG" == true ]]; then suffix="_unnotarized"; fi
+          if [[ "$NOTARIZE_DMG" == true ]]; then suffix=""; fi
           asset="Actrium_${TAG}_macos-arm64${suffix}.dmg"
           mv "$DMG_PATH" "$asset"
           bash ../../../automation/.github/scripts/verify_macos_dmg.sh \
-            "$asset" "$APP_VERSION" "$GITHUB_RUN_NUMBER" "$SIGN_DMG" "$SIGNING_TEAM_ID"
+            "$asset" "$APP_VERSION" "$GITHUB_RUN_NUMBER" "$SIGN_DMG" "$SIGNING_TEAM_ID" "$NOTARIZE_DMG"
           printf 'MACOS_DMG_ASSET=%s\n' "$asset" >> "$GITHUB_ENV"
 
       - name: Store the dry-run DMG and checksum
@@ -179,7 +205,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-      - name: Publish the alpha snapshot
+      - name: Publish the macOS snapshot
         if: inputs.publish && inputs.tag == ''
         env:
           GH_TOKEN: ${{ github.token }}
@@ -197,10 +223,10 @@ jobs:
           if release=$(gh release view "$TAG" --json isPrerelease,isDraft,body); then
             jq -e '.isPrerelease and (if .isDraft then (.body // "" | contains("<!-- actrium-macos-build:start -->")) else true end)' <<< "$release" >/dev/null
             draft=$(jq -r '.isDraft' <<< "$release")
-            printf '%s' "$release" | python3 ../automation/.github/scripts/macos_snapshot_notes.py "$SOURCE_SHA" > "$notes"
+            printf '%s' "$release" | python3 ../automation/.github/scripts/macos_snapshot_notes.py "$SOURCE_SHA" "$SIGN_DMG" "$NOTARIZE_DMG" > "$notes"
           else
             draft=true
-            printf '{"body":""}' | python3 ../automation/.github/scripts/macos_snapshot_notes.py "$SOURCE_SHA" > "$notes"
+            printf '{"body":""}' | python3 ../automation/.github/scripts/macos_snapshot_notes.py "$SOURCE_SHA" "$SIGN_DMG" "$NOTARIZE_DMG" > "$notes"
             gh release create "$TAG" --verify-tag --draft --prerelease --latest=false --title "$TAG" --notes-file "$notes"
           fi
           gh release upload "$TAG" "$asset" "$asset.sha256" --clobber

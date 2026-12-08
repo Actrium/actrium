@@ -1,5 +1,6 @@
-"""Choose the numeric alpha tag for a workspace commit from fetched repository tags."""
+"""Choose the numeric macOS snapshot tag for a workspace commit."""
 
+import argparse
 import re
 import subprocess
 import tomllib
@@ -11,13 +12,17 @@ def git(*args):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--unsigned-preview", action="store_true")
+    args = parser.parse_args()
     with Path("Cargo.toml").open("rb") as manifest:
         version = tomllib.load(manifest)["workspace"]["package"]["version"]
     match = re.fullmatch(r"(\d+\.\d+\.\d+)(?:[-+][0-9A-Za-z.+-]+)?", version)
     if not match:
         raise SystemExit(f"Invalid workspace version: {version}")
     base = match[1]
-    prefix = f"{base}-alpha."
+    channel = "unsigned-preview" if args.unsigned_preview else "alpha"
+    prefix = f"{base}-{channel}."
     commit = git("rev-parse", "HEAD")
     highest = 0
     reuse = []

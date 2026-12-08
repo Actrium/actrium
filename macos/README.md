@@ -133,19 +133,47 @@ identity and `MACOS_NOTARY_TEAM_ID` to the corresponding Apple Team ID. Keep
 the same signing team and existing Host bundle identifier across releases so
 the updated Host can read the existing Guest storage key.
 
+To attach a DMG to an existing stable GitHub Release, enter its tag (for
+example, `v0.11.0`) in the manual workflow. The build uses the commit referenced
+by that tag.
+
+For a Developer ID-signed DMG without notarization, enable `skip_notary` in
+the manual workflow. Configure the signing certificate, both profiles, and the
+signing identity and Team ID. The notarization credentials are optional in
+this mode. The workflow verifies the mounted Host and Renderer signatures and
+profiles, then names the asset with an `_unnotarized` suffix. macOS may prompt
+the recipient to allow the app in Privacy & Security on first launch.
+
 For workspace version `0.10.7`, the first snapshot is `0.10.7-alpha.1`.
 Each new commit gets the next numeric suffix for that version. Rebuilding a
-previously tagged commit reuses its tag and replaces only its two assets.
+previously tagged commit reuses its tag and replaces the matching DMG and checksum.
 Snapshots are prereleases and never marked Latest. On failure, rerun all jobs.
 Build metadata is updated in a marked block in the snapshot release notes.
 New snapshots stay in draft until both assets are uploaded. Rerunning a failed
 upload resumes the snapshot draft.
 
-For stable releases from `main`, Release Train automatically builds the same
-signed and notarized DMG from the release tag and attaches it and its SHA-256
-file to the existing `vX.Y.Z` Release. A Release Train dry run saves an unsigned
-validation DMG and checksum as an Actions artifact. The release report includes
-the macOS result.
+### Verify an unsigned preview
+
+Use `unsigned_preview=true` and `publish=false` in the manual macOS workflow to
+build an `_unsigned.dmg` and checksum as an Actions artifact. Set `tag` to a
+stable release such as `v0.11.0` to test its exact source. To publish a preview
+after runtime validation, leave `tag` blank and set `publish=true`. Unsigned
+previews use separate prerelease tags such as `0.11.0-unsigned-preview.1` and are
+labelled unsigned and unnotarized in the release notes.
+
+The unsigned build omits the Renderer App Sandbox and the shared App Group
+entitlements. Use an isolated macOS account and a disposable Realm to verify that the
+Renderer displays the system and Guest UI, a Realm connects and reconnects,
+and Guest storage can write and read encrypted data across an app restart.
+Use those results to decide whether to share the preview with testers.
+
+For stable releases from `main`, Release Train automatically builds an Apple
+Silicon `_unsigned.dmg` from the release tag and attaches it and its SHA-256 file
+to the `vX.Y.Z` GitHub Release. This job requires no Apple signing or notarization
+credentials. The release notes identify the DMG as an isolated testing build
+with the limitations above. A Release Train dry run saves the same unsigned
+build and its checksum as an Actions artifact. The release report includes the
+macOS result.
 
 ### Verify a Guest storage upgrade
 

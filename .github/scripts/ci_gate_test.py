@@ -516,32 +516,70 @@ def test_release_train_reuses_actrsharp_workflow() -> None:
     assert release_script.count("packages/actr-cabi/csharp/ActrSharp/ActrSharp.csproj") >= 2
 
 
-def test_macos_delivery_requires_stable_signing() -> None:
+def test_macos_release_train_publishes_unsigned_dmg() -> None:
     workflows = ROOT / ".github/workflows"
     workflow = (workflows / "_actrium-macos-release.yml").read_text(encoding="utf-8")
     snapshot = (workflows / "release-actrium-macos.yml").read_text(encoding="utf-8")
     release = RELEASE_TRAIN_WORKFLOW.read_text(encoding="utf-8")
-    assert "SIGN_DMG: ${{ inputs.publish || inputs.signed_dry_run }}" in workflow
-    assert "if: inputs.publish || inputs.signed_dry_run" in workflow
-    assert "if: '!inputs.publish && !inputs.signed_dry_run'" in workflow
-    assert '"$SIGN_DMG" "$SIGNING_TEAM_ID"' in workflow
+    signing = "(inputs.publish || inputs.signed_dry_run) && !inputs.unsigned_preview && !inputs.unsigned_release"
+    assert f"SIGN_DMG: ${{{{ {signing} }}}}" in workflow
+    assert f"NOTARIZE_DMG: ${{{{ {signing} && !inputs.skip_notary }}}}" in workflow
+    assert "if: env.SIGN_DMG == 'true'" in workflow
+    assert "if: env.SIGN_DMG == 'false'" in workflow
+    assert 'if [[ "$UNSIGNED_PREVIEW" == true && "$PUBLISH" == true && -n "$RELEASE_TAG" ]]' in workflow
+    assert 'if [[ "$UNSIGNED_RELEASE" == true && ( -z "$RELEASE_TAG" || "$UNSIGNED_PREVIEW" == true ) ]]' in workflow
+    assert "npm run package:macos:dmg -- --unsigned" in workflow
+    assert 'suffix="_unsigned"' in workflow
+    assert '"$SIGN_DMG" "$SIGNING_TEAM_ID" "$NOTARIZE_DMG"' in workflow
+    assert "macos/scripts/package-dmg.sh --skip-notary" in workflow
+    assert 'suffix="_unnotarized"' in workflow
     assert 'base64 --decode > "$APP_PROVISIONING_PROFILE"' in workflow
     assert 'base64 --decode > "$RENDERER_PROVISIONING_PROFILE"' in workflow
     verifier = (ROOT / ".github/scripts/verify_macos_dmg.sh").read_text(encoding="utf-8")
     assert '"$profile_tool" "$bundle" "$team_id"' in verifier
     assert '"$profile_tool" "$renderer" "$team_id"' in verifier
     assert workflow.count('asset="macos/dist/$MACOS_DMG_ASSET"') == 2
+    assert 'gh release upload "$TAG" "$asset" "$asset.sha256" --clobber' in workflow
     assert "signed_dry_run: ${{ !inputs.publish }}" in snapshot
-    for caller in (snapshot, _job(release, "publish-actrium-macos", "publish-loran")):
-        for secret in (
-            "MACOS_SIGNING_P12_BASE64",
-            "MACOS_SIGNING_P12_PASSWORD",
-            "MACOS_HOST_PROFILE_BASE64",
-            "MACOS_RENDERER_PROFILE_BASE64",
-            "MACOS_NOTARY_APPLE_ID",
-            "MACOS_NOTARY_APP_PASSWORD",
-        ):
-            assert f"{secret}: ${{{{ secrets.{secret} }}}}" in caller
+    assert "skip_notary: ${{ inputs.skip_notary }}" in snapshot
+    assert "unsigned_preview: ${{ inputs.unsigned_preview }}" in snapshot
+    assert "tag: ${{ inputs.tag }}" in snapshot
+    stable_job = _job(release, "publish-actrium-macos", "publish-loran")
+    assert "unsigned_release: true" in stable_job
+    assert "secrets:" not in stable_job
+    assert "skip_notary" not in stable_job
+    assert "unsigned_preview" not in stable_job
+    assert 'if [[ "$RELEASE_BRANCH" == main && "$PRE_RELEASE" == false ]]; then' in release
+    assert "The Apple Silicon `_unsigned.dmg` is unsigned and unnotarized." in release
+    for secret in (
+        "MACOS_SIGNING_P12_BASE64",
+        "MACOS_SIGNING_P12_PASSWORD",
+        "MACOS_HOST_PROFILE_BASE64",
+        "MACOS_RENDERER_PROFILE_BASE64",
+        "MACOS_NOTARY_APPLE_ID",
+        "MACOS_NOTARY_APP_PASSWORD",
+    ):
+        assert f"{secret}: ${{{{ secrets.{secret} }}}}" in snapshot
+
+
+def test_unsigned_macos_previews_have_their_own_tags() -> None:
+    tag_script = ROOT / ".github/scripts/macos_snapshot_tag.py"
+    with tempfile.TemporaryDirectory() as temp_dir:
+        repo = Path(temp_dir)
+        (repo / "Cargo.toml").write_text('[workspace.package]\nversion = "0.11.0"\n', encoding="utf-8")
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run([
+            "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
+            "commit", "--quiet", "--allow-empty", "--no-gpg-sign", "-m", "Fixture",
+        ], cwd=repo, check=True)
+        subprocess.run(["git", "tag", "0.11.0-alpha.1"], cwd=repo, check=True)
+        preview = ["python3", str(tag_script), "--unsigned-preview"]
+        assert subprocess.check_output(preview, cwd=repo, text=True) == (
+            "APP_VERSION=0.11.0\nTAG=0.11.0-unsigned-preview.1\n"
+        )
+        subprocess.run(["git", "tag", "0.11.0-unsigned-preview.1"], cwd=repo, check=True)
+        assert subprocess.check_output(preview, cwd=repo, text=True).endswith("TAG=0.11.0-unsigned-preview.1\n")
+        assert subprocess.check_output(["python3", str(tag_script)], cwd=repo, text=True).endswith("TAG=0.11.0-alpha.1\n")
 
 
 def test_csharp_pr_gate_uses_light_fixture_and_nightly_keeps_full_matrix() -> None:
@@ -1159,7 +1197,8 @@ if __name__ == "__main__":
     test_only_release_prepare_can_write_pull_requests()
     test_pull_request_permission_scanner_handles_supported_syntax()
     test_release_train_reuses_actrsharp_workflow()
-    test_macos_delivery_requires_stable_signing()
+    test_macos_release_train_publishes_unsigned_dmg()
+    test_unsigned_macos_previews_have_their_own_tags()
     test_csharp_pr_gate_uses_light_fixture_and_nightly_keeps_full_matrix()
     test_release_train_forwards_release_context()
     test_release_train_supports_generic_maintenance_branches()
