@@ -412,6 +412,8 @@
       throw new Error('thenable-boom');
     },
   };
+  // A thenable whose `then` throws before settling rejects the adopted Guest
+  // Promise with the thrown value (Promise/A+ assimilation).
   ctx.inject('throwingThenable', throwingThenable);
   assert(
     ctx.eval('throwingThenable instanceof Promise') === true,

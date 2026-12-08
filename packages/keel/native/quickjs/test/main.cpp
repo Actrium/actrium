@@ -82,7 +82,10 @@ bool runHostPromiseTests(jsi::Runtime &runtime) {
     return false;
   }
   auto interruptState = std::make_shared<quickjs_sandbox::InterruptState>();
-  quickjs_sandbox::QuickJSSandboxContext context(
+  // The settle callbacks capture weak_from_this() on the context, so the
+  // context must be shared_ptr-managed (as production contexts are); a
+  // stack-allocated context leaves the weak_ptr expired and drops settlement.
+  auto context = std::make_shared<quickjs_sandbox::QuickJSSandboxContext>(
       runtime, nativeRuntime, 0, interruptState);
 
   auto asyncHostCall = jsi::Function::createFromHostFunction(
@@ -110,18 +113,18 @@ bool runHostPromiseTests(jsi::Runtime &runtime) {
         return ctor.getPropertyAsFunction(rt, "reject")
             .callWithThis(rt, ctor, std::move(error));
       });
-  context.inject(runtime, "asyncHostCall",
-                 jsi::Value(std::move(asyncHostCall)));
-  context.inject(runtime, "asyncHostReject",
-                 jsi::Value(std::move(asyncHostReject)));
+  context->inject(runtime, "asyncHostCall",
+                  jsi::Value(std::move(asyncHostCall)));
+  context->inject(runtime, "asyncHostReject",
+                  jsi::Value(std::move(asyncHostReject)));
 
-  context.eval(
+  context->eval(
       runtime,
       "globalThis.asyncHostResult = null; globalThis.asyncHostError = null;"
       "globalThis.asyncHostPromise = asyncHostCall();"
       "asyncHostPromise.then(function(v) { asyncHostResult = v; });"
       "asyncHostReject().catch(function(e) { asyncHostError = e; });");
-  check(context.eval(runtime, "asyncHostPromise instanceof Promise").getBool(),
+  check(context->eval(runtime, "asyncHostPromise instanceof Promise").getBool(),
         "Host function returns a real Guest Promise");
 
   // A fresh host evaluation returns control to the runtime, which drains the
@@ -129,21 +132,21 @@ bool runHostPromiseTests(jsi::Runtime &runtime) {
   auto drainBuffer = std::make_shared<jsi::StringBuffer>("0");
   runtime.evaluateJavaScript(drainBuffer, "host_promise_drain.js");
 
-  check(context.eval(runtime, "asyncHostResult ? asyncHostResult.answer : null")
+  check(context->eval(runtime, "asyncHostResult ? asyncHostResult.answer : null")
             .getNumber() == 42,
         "Async Host fulfillment drains Guest Promise reactions");
-  check(context.eval(runtime, "asyncHostError instanceof TypeError").getBool(),
+  check(context->eval(runtime, "asyncHostError instanceof TypeError").getBool(),
         "Async Host rejection preserves its Error subtype");
-  check(context.eval(runtime, "asyncHostError ? asyncHostError.message : null")
+  check(context->eval(runtime, "asyncHostError ? asyncHostError.message : null")
             .getString(runtime)
             .utf8(runtime) == "async-host-boom",
         "Async Host rejection preserves its message");
-  check(context.eval(runtime, "asyncHostError ? asyncHostError.code : null")
+  check(context->eval(runtime, "asyncHostError ? asyncHostError.code : null")
             .getString(runtime)
             .utf8(runtime) == "E_ASYNC",
         "Async Host rejection preserves custom fields");
 
-  context.dispose();
+  context->dispose();
   JS_FreeRuntime(nativeRuntime);
   return passed;
 }

@@ -570,10 +570,25 @@ JSValue QuickJSSandboxContext::wrapHostPromise(jsi::Runtime &rt,
   try {
     then.callWithThis(rt, object, makeHandler(true), makeHandler(false));
   } catch (...) {
-    auto pending = hostPromises_.extract(id);
-    if (!pending.empty()) releaseHostPromise(pending.mapped());
-    JS_FreeValue(qjsContext_, guestPromise);
-    throw;
+    if (!hostPromises_.count(id)) {
+      // The thenable already settled; a throw after settlement is ignored
+      // per Promise/A+ (first settlement wins). The guest promise stands.
+      return guestPromise;
+    }
+    // The thenable threw before settling: reject the guest promise with the
+    // thrown value rather than propagating a host-side exception.
+    // settleHostPromise extracts and releases the pending entry itself.
+    try {
+      throw;
+    } catch (const jsi::JSError &e) {
+      settleHostPromise(rt, id, /*resolved=*/false, e.value());
+    } catch (const std::exception &e) {
+      settleHostPromise(rt, id, /*resolved=*/false,
+                        jsi::String::createFromUtf8(rt, e.what()));
+    } catch (...) {
+      settleHostPromise(rt, id, /*resolved=*/false,
+                        jsi::String::createFromUtf8(rt, "host thenable threw"));
+    }
   }
   return guestPromise;
 }
@@ -597,11 +612,30 @@ void QuickJSSandboxContext::settleHostPromise(jsi::Runtime &rt,
     if (!resolved && value.isObject() && JS_IsObject(argument)) {
       const auto error = value.getObject(rt);
       if (error.instanceOf(rt, rt.global().getPropertyAsFunction(rt, "Error"))) {
-        auto guestError = JS_NewError(qjsContext_);
-        auto prototype = JS_GetPrototype(qjsContext_, guestError);
+        // Preserve the concrete Error subtype (TypeError, RangeError, ...):
+        // match the host error's name against the guest globals and adopt
+        // that constructor's prototype, falling back to plain Error.
+        JSValue prototype = JS_NULL;
+        const auto name = error.getProperty(rt, "name");
+        if (name.isString()) {
+          const auto ctorName = name.getString(rt).utf8(rt);
+          const JSValue globalObj = JS_GetGlobalObject(qjsContext_);
+          const JSValue ctor =
+              JS_GetPropertyStr(qjsContext_, globalObj, ctorName.c_str());
+          if (JS_IsFunction(qjsContext_, ctor)) {
+            prototype = JS_GetPropertyStr(qjsContext_, ctor, "prototype");
+          }
+          JS_FreeValue(qjsContext_, ctor);
+          JS_FreeValue(qjsContext_, globalObj);
+        }
+        if (!JS_IsObject(prototype)) {
+          JS_FreeValue(qjsContext_, prototype);
+          auto guestError = JS_NewError(qjsContext_);
+          prototype = JS_GetPrototype(qjsContext_, guestError);
+          JS_FreeValue(qjsContext_, guestError);
+        }
         JS_SetPrototype(qjsContext_, argument, prototype);
         JS_FreeValue(qjsContext_, prototype);
-        JS_FreeValue(qjsContext_, guestError);
       }
       for (const char *property : {"name", "message"}) {
         const auto field = error.getProperty(rt, property);
@@ -679,7 +713,14 @@ void QuickJSSandboxContext::inject(jsi::Runtime &rt, const std::string &name,
   }
 
   JSValue global = JS_GetGlobalObject(qjsContext_);
-  JSValue qjsValue = jsiToQJS(rt, value);
+  JSValue qjsValue;
+  try {
+    qjsValue = jsiToQJS(rt, value);
+  } catch (...) {
+    // Do not leak the global reference if host-to-guest conversion throws.
+    JS_FreeValue(qjsContext_, global);
+    throw;
+  }
   JS_SetPropertyStr(qjsContext_, global, name.c_str(), qjsValue);
   JS_FreeValue(qjsContext_, global);
 }
@@ -819,6 +860,17 @@ JSValue QuickJSSandboxContext::jsiToQJS(jsi::Runtime &rt,
     if (obj.isFunction(rt)) {
       jsi::Function func = obj.asFunction(rt);
       return wrapFunctionForSandbox(rt, std::move(func));
+    }
+
+    // Adopt host thenables as Guest Promises, mirroring the host-function
+    // return path: a callable `then` property marks a Promise/A+ thenable.
+    // Without this, the plain-object copy below turns it into a data object
+    // and its settlement never reaches the guest.
+    {
+      jsi::Value then = obj.getProperty(rt, "then");
+      if (then.isObject() && then.getObject(rt).isFunction(rt)) {
+        return wrapHostPromise(rt, obj, then.getObject(rt).getFunction(rt));
+      }
     }
 
     // Binary passthrough (host -> sandbox): a host capability result carrying
