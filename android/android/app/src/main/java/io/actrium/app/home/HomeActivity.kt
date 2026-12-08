@@ -21,6 +21,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import io.actrium.app.core.actr.ActrLinkInvite
 import io.actrium.app.core.actr.ActrPackageVerifier
 import io.actrium.app.BuildConfig
 import io.actrium.app.core.actr.RealmFrontResolver
@@ -526,8 +527,7 @@ class HomeActivity : AppCompatActivity() {
     /** Address-bar star (macOS bookmark toggle): adds the current address to
      *  favorites, or removes it when already favorited. */
     private fun toggleFavorite() {
-        val address = binding.etAddress.text.toString()
-        if (address.isEmpty()) return
+        val address = favoriteAddress() ?: return
         if (FavoriteStore.contains(address)) {
             FavoriteStore.remove(address)
         } else {
@@ -536,14 +536,20 @@ class HomeActivity : AppCompatActivity() {
         updateStar()
     }
 
+    /** Favorites never persist invite arguments, even when the user stars an
+     *  editable address before submitting it through the navigation flow. */
+    private fun favoriteAddress(): String? =
+        ActrLinkInvite.strippingInviteArgs(binding.etAddress.text.toString())
+            ?.takeIf { it.isNotEmpty() }
+
     /** The title of the tab at this address when it is open, else the
      *  address itself (macOS falls back to a placeholder). */
     private fun favoriteTitle(address: String): String =
         GuestTabStore.tabs().firstOrNull { it.address == address }?.title ?: address
 
     private fun updateStar() {
-        val address = binding.etAddress.text.toString()
-        val favorited = address.isNotEmpty() && FavoriteStore.contains(address)
+        val address = favoriteAddress()
+        val favorited = address != null && FavoriteStore.contains(address)
         binding.ivStar.setColorFilter(
             Color.parseColor(if (favorited) "#FFD60A" else "#8E8E93"),
         )
