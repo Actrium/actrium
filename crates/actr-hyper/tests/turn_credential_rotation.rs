@@ -21,15 +21,6 @@ const TURN_REALM: &str = "actr.test";
 const TURN_SHARED_TEST_KEY: &str = "loran-turn-rotation-integration-test-key";
 const WAIT: Duration = Duration::from_secs(60);
 
-/// TEMP CI diagnostics, to be reverted: these TURN cases time out only on the
-/// Linux runners, and nextest prints captured output for failing tests only.
-pub(crate) fn init_turn_diagnostics() {
-    let _ = tracing_subscriber::fmt()
-        .with_max_level(tracing::level_filters::LevelFilter::DEBUG)
-        .with_test_writer()
-        .try_init();
-}
-
 #[path = "turn_credential_rotation/issue_248.rs"]
 mod issue_248;
 
@@ -164,7 +155,6 @@ async fn start_turn(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn turn_credential_rotation_propagates_new_relay_credentials_to_loran_turn() {
     install_test_crypto_provider();
-    init_turn_diagnostics();
     let authenticator = Arc::new(
         turn::Authenticator::new(
             TURN_SHARED_TEST_KEY.to_owned(),
@@ -247,7 +237,6 @@ async fn turn_credential_rotation_propagates_new_relay_credentials_to_loran_turn
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn plain_ice_restart_rebinds_and_refreshes_relay_allocation() {
     install_test_crypto_provider();
-    init_turn_diagnostics();
     let (counting, auth_calls) = CountingAuthenticator::new();
     let (turn_address, turn_server) = start_turn(Arc::new(counting)).await;
     let now = SystemTime::now()
