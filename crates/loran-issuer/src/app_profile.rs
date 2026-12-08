@@ -38,7 +38,9 @@ use tokio::sync::{Mutex, OnceCell};
 
 use crate::signer_client_wrapper::SignerClientWrapper;
 
+mod connections;
 mod package_verification;
+pub use connections::{ConnectionDefaults, ConnectionOverrides, provider_signaling_endpoint};
 
 /// Signer key name, and descriptor key id, of a domain's Realm signing key.
 pub fn realm_signing_key_id(domain: &str) -> String {
@@ -143,6 +145,7 @@ pub struct ProfileChange {
     pub display_name: Option<String>,
     /// Template used at creation. Retain the signed ID on later revisions.
     pub application_template_id: Option<String>,
+    pub connection_overrides: ConnectionOverrides,
     pub retire: bool,
     /// The owner who requested the change. The Profile is stored only if,
     /// in the storing transaction, it still is the owner.
@@ -201,6 +204,10 @@ impl AppProfiles {
 
     pub fn provider_id(&self) -> &str {
         &self.endpoints.provider_id
+    }
+
+    pub fn connection_defaults(&self) -> ConnectionDefaults {
+        self.endpoints.connection_defaults()
     }
 
     /// Whether Loran holds the Realm signing key of `realm`'s domain.
@@ -310,6 +317,19 @@ impl AppProfiles {
             .as_ref()
             .map(|record| record.verify_for_update(keys))
             .transpose()?;
+        let connection_overrides = if let Some(previous) = &previous {
+            if !change.connection_overrides.is_empty() {
+                return Err(ProfileError::Invalid(
+                    "connection overrides can only be set when creating an app".into(),
+                ));
+            }
+            ConnectionOverrides::from_profile(previous)?
+        } else {
+            change.connection_overrides
+        };
+        connection_overrides
+            .validate()
+            .map_err(ProfileError::Invalid)?;
         if change.owner.is_some()
             && change.front_update.is_none()
             && change.service_update.is_none()
@@ -360,6 +380,7 @@ impl AppProfiles {
                 change.retire,
             )
             .await?;
+        connection_overrides.apply(&mut document, &self.endpoints);
         document["policy"] = json!(change.policy.unwrap_or(current.policy));
         let signature = self
             .signer
