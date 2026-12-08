@@ -1,5 +1,5 @@
 //! HTTPS Verifier wire contracts and RFC 8785 signing inputs.
-use crate::{ActrId, realm_profile::jcs};
+use crate::{ActrId, app_profile::jcs};
 use ed25519_dalek::{Signature, VerifyingKey};
 use fluent_uri::Uri;
 use serde::{Deserialize, Serialize};

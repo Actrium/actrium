@@ -803,7 +803,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         let turnURLs: [String]
         let verifierProfileSequence: UInt64?
 
-        init(profile: RealmProfileInfo, verifiedProfileBody: Data) throws {
+        init(profile: AppProfileInfo, verifiedProfileBody: Data) throws {
             let provider = try JSONDecoder().decode(ProfileDocument.self, from: verifiedProfileBody).provider
             guard let signaling = provider.signaling.sorted(by: { $0.priority < $1.priority }).first,
                   URL(string: signaling.url)?.scheme?.lowercased() == "wss" else {
@@ -856,7 +856,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     private let directory = FileManager.default.temporaryDirectory
         .appendingPathComponent("actrium-front-" + UUID().uuidString, isDirectory: true)
     nonisolated let connection: Connection
-    private let profile: RealmProfileInfo
+    private let profile: AppProfileInfo
     private let front: Data
     private let metadata: ActriumSessionMetadata
     private let frontType: String
@@ -895,7 +895,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     private var stopped = false
 
     init(
-        profile: RealmProfileInfo,
+        profile: AppProfileInfo,
         verifiedProfileBody: Data,
         front: Data,
         metadata: ActriumSessionMetadata,
@@ -937,7 +937,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
 
     private init(
         connection: Connection,
-        profile: RealmProfileInfo,
+        profile: AppProfileInfo,
         front: Data,
         metadata: ActriumSessionMetadata,
         frontType: String,
@@ -1250,7 +1250,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     }
 
     static func discoverySnapshot(
-        in profile: RealmProfileInfo, publish: @escaping DiscoveryPublisher,
+        in profile: AppProfileInfo, publish: @escaping DiscoveryPublisher,
         connect: () async throws -> DiscoveryConnection
     ) async throws -> DiscoveryResult {
         let targets = try discoveryTargets(in: profile)
@@ -1281,19 +1281,19 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     }
 
     static func discoverDependencies(
-        in profile: RealmProfileInfo, publish: @escaping DiscoveryPublisher = { _, _ in }, lookup: @escaping DiscoveryLookup
+        in profile: AppProfileInfo, publish: @escaping DiscoveryPublisher = { _, _ in }, lookup: @escaping DiscoveryLookup
     ) async throws -> [RealmDiscoveryDependency] {
         try await discoverDependencies(discoveryTargets(in: profile), publish: publish, validate: {}, lookup: lookup)
     }
 
-    private static func discoveryTargets(in profile: RealmProfileInfo) throws -> [DiscoveryTarget] {
+    private static func discoveryTargets(in profile: AppProfileInfo) throws -> [DiscoveryTarget] {
         guard let service = profile.packages.first(where: { $0.reference == profile.primaryPackage }) else {
-            throw RealmServiceError(message: "The verified Realm Profile is missing its primary package.")
+            throw RealmServiceError(message: "The verified App Profile is missing its primary package.")
         }
         let groups = Dictionary(grouping: service.dependencies, by: \.targetPackage)
         return try groups.map { reference, dependencies in
             guard let package = profile.packages.first(where: { $0.reference == reference }) else {
-                throw RealmServiceError(message: "The verified Realm Profile is missing dependency package \(reference).")
+                throw RealmServiceError(message: "The verified App Profile is missing dependency package \(reference).")
             }
             return DiscoveryTarget(actrType: package.actrType, aliases: dependencies.map(\.alias))
         }
@@ -1382,7 +1382,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
 
     private func findService(using reference: ActrRefWrapper) async throws -> ActrBindings.ActrId {
         // Every Front, downloaded or local, must discover the unique Service
-        // selected by the verified Realm Profile rather than an arbitrary peer.
+        // selected by the verified App Profile rather than an arbitrary peer.
         try await reference.discoverService(serviceType: serviceType)
     }
 

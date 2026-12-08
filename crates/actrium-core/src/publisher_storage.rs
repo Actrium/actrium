@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use actr_protocol::{
     KeyPinOutcome, KeyPins, PackageSigningKey, PublisherKeys, PublisherProfile,
-    realm_profile::check_application_template_id,
+    app_profile::check_application_template_id,
 };
 use base64::{
     Engine,

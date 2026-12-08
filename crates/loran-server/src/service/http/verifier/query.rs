@@ -1,11 +1,11 @@
 use super::*;
-use actr_protocol::realm_profile::{RealmPackage, RealmPackageSelection};
+use actr_protocol::app_profile::{AppPackageSelection, AppProfilePackage};
 use std::collections::BTreeMap;
 
 struct Selection<'a> {
-    documents: &'a RealmPackageSelection,
-    primary: &'a RealmPackage,
-    front: &'a RealmPackage,
+    documents: &'a AppPackageSelection,
+    primary: &'a AppProfilePackage,
+    front: &'a AppProfilePackage,
     service_manifest: Option<&'a actr_pack::ActrPackageManifest>,
 }
 

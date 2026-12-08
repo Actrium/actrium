@@ -1,6 +1,6 @@
 use super::*;
 use actr_pack::{ActrPackOptions, ActrPackageManifest, pack_actr_package};
-use actr_protocol::{IdentityClaims, realm_profile::RealmProfile, verifier::*};
+use actr_protocol::{IdentityClaims, app_profile::AppProfile, verifier::*};
 use ed25519_dalek::{Signer as _, SigningKey};
 use reqwest::StatusCode;
 use serial_test::serial;
@@ -536,7 +536,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             "sha256": digest, "type": format!("{PUBLISHER}/{program}@1.0.0") })
     };
     let created = create_provider_realm_with(&client, &base, token, json!({
-        "realm": REALM, "application_template_id": "precheck", "front_package":"front", "primary_package":"service", "packages": {
+        "app_id": REALM, "application_template_id": "precheck", "front_package":"front", "primary_package":"service", "packages": {
             "front": selected(FRONT, &front_archive), "service": selected(SERVICE, &service_archive),
         }
     })).await;
@@ -562,9 +562,9 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         .await
         .unwrap();
     let (keys, _) =
-        actr_protocol::RealmSigningKeys::accept(&descriptor["realm_signing_keys"], None).unwrap();
+        actr_protocol::RealmSigningKeys::accept(&descriptor["app_signing_keys"], None).unwrap();
     let raw = client
-        .get(format!("{base}/actr/realms/localhost/precheck"))
+        .get(format!("{base}/actr/apps/localhost/precheck"))
         .send()
         .await
         .unwrap()
@@ -573,7 +573,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         .bytes()
         .await
         .unwrap();
-    let profile = RealmProfile::verify(&raw, REALM, &keys).unwrap();
+    let profile = AppProfile::verify(&raw, REALM, &keys).unwrap();
     let config = profile.verifier.unwrap();
     assert_eq!(config.policy_bytes().unwrap(), rules.digest());
 
@@ -858,7 +858,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     // A hosted Realm whose verified packages declare net.https / UI_OUTPUT gets
     // signed UNCONTROLLED conclusions, and omitting net.https or Text is rejected.
     let red_created = create_provider_realm_with(&client, &base, token, json!({
-        "realm": RED_REALM, "application_template_id": "precheck-red", "front_package": "front", "primary_package": "service", "packages": {
+        "app_id": RED_REALM, "application_template_id": "precheck-red", "front_package": "front", "primary_package": "service", "packages": {
             "front": selected(UI_FRONT, &ui_front_archive),
             "service": selected(HTTPS_SERVICE, &https_service_archive),
         }
@@ -877,7 +877,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     let red_service =
         Reporter::register(&harness, RED_REALM, &https_service_archive, &key, red_label).await;
     let red_raw = client
-        .get(format!("{base}/actr/realms/localhost/red-check"))
+        .get(format!("{base}/actr/apps/localhost/red-check"))
         .send()
         .await
         .unwrap()
@@ -886,7 +886,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         .bytes()
         .await
         .unwrap();
-    let red_profile = RealmProfile::verify(&red_raw, RED_REALM, &keys).unwrap();
+    let red_profile = AppProfile::verify(&red_raw, RED_REALM, &keys).unwrap();
     let red_config = red_profile.verifier.unwrap();
     // Compromised Hyper trying to hide net.https on https_service_archive => 400 EVIDENCE_INVALID
     let lying_service = red_service.evidence(

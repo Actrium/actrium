@@ -64,7 +64,7 @@ pub struct RuntimeConfig {
     pub verifier: Option<actr_protocol::verifier::VerifierBinding>,
 
     // ── Optional runtime fields ──
-    /// Realm client key file (`actr realm join`) that signs the Issuer
+    /// Realm client key file (`actr app join`) that signs the Issuer
     /// requests' `x-actr-client-proof`
     pub realm_client_key: Option<PathBuf>,
 

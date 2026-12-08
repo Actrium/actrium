@@ -2,7 +2,7 @@
 use actr_protocol::{
     AIdCredential, ActrId, ActrType, IdentityClaims,
     prost::Message,
-    realm_profile::RealmProfile,
+    app_profile::AppProfile,
     verifier::{self as wire, *},
 };
 use axum::{
@@ -13,7 +13,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use issuer::realm_profile::RealmProfiles;
+use issuer::app_profile::AppProfiles;
 use loran_packages::PackageDistributor;
 use nonce_auth::{NonceError, storage::NonceStorage};
 use platform::{
@@ -28,7 +28,7 @@ mod query;
 mod state;
 
 struct Verifier {
-    profiles: Arc<RealmProfiles>,
+    profiles: Arc<AppProfiles>,
     policies: Arc<platform::config::verifier::VerifierPolicies>,
     pool: SqlitePool,
     nonces: SqliteNonceStorage,
@@ -113,7 +113,7 @@ fn protobuf(message: impl Message) -> Response {
 }
 
 pub(super) async fn router(
-    profiles: Arc<RealmProfiles>,
+    profiles: Arc<AppProfiles>,
     packages: Option<PackageDistributor>,
     sqlite_path: &Path,
 ) -> anyhow::Result<Router> {
@@ -181,7 +181,7 @@ struct Caller {
 }
 
 struct Context {
-    profile: RealmProfile,
+    profile: AppProfile,
     config: RealmVerifier,
     config_digest: [u8; 32],
     policy: Arc<LoadedPolicy>,
@@ -300,7 +300,7 @@ impl Verifier {
                 .await?
                 .ok_or(Error::NotConfigured)?;
         // Only accepted, signature-verified Profiles can enter this table.
-        let profile: RealmProfile = serde_json::from_str(&document).map_err(|_| Error::Trust)?;
+        let profile: AppProfile = serde_json::from_str(&document).map_err(|_| Error::Trust)?;
         let config = profile.verifier.clone().ok_or(Error::NotConfigured)?;
         config.validate().map_err(|_| Error::Trust)?;
         if config.url != self.policies.url || profile.provider.id != self.profiles.provider_id() {

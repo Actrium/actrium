@@ -85,7 +85,7 @@ type GraphAssurance = { healthFor(id?: string): Health | undefined; openDetails(
 function ServiceDependencies({ snapshot, pendingAliases, discovering, healthFor, openDetails }: GraphContent & GraphAssurance) {
   const { dependencies } = snapshot;
   if (dependencies.length === 0) {
-    return <Text style={styles.graphNote}>No Service dependencies listed in the Realm Profile.</Text>;
+    return <Text style={styles.graphNote}>No Service dependencies listed in the App Profile.</Text>;
   }
 
   return (
@@ -95,7 +95,7 @@ function ServiceDependencies({ snapshot, pendingAliases, discovering, healthFor,
         <View key={dependency.alias} style={styles.branch}>
           <View
             accessible
-            accessibilityLabel={`Realm Profile dependency from Service ACTR to ${dependency.alias}`}
+            accessibilityLabel={`App Profile dependency from Service ACTR to ${dependency.alias}`}
             style={styles.branchConnector}
           >
             <View style={[styles.branchStem, index === dependencies.length - 1 && styles.branchStemEnd]} />
@@ -119,7 +119,7 @@ function ServiceDependencies({ snapshot, pendingAliases, discovering, healthFor,
           </View>
         </View>
       ))}
-      <Text style={styles.graphNote}>Dependencies from Realm Profile · Instance IDs from Front discovery</Text>
+      <Text style={styles.graphNote}>Dependencies from App Profile · Instance IDs from Front discovery</Text>
     </View>
   );
 }
@@ -132,7 +132,7 @@ function DependencyGraph(graph: GraphContent & GraphAssurance) {
       <ActrNode label="Front Actr" type={snapshot.frontType} id={snapshot.frontId} missing={missing}
         health={graph.healthFor(snapshot.frontId)} showDetails={graph.openDetails(snapshot.frontId)} />
       <View style={styles.edgeSlot}>
-        <View accessible accessibilityLabel="Realm Profile dependency from Front Actr to Service Actr" style={styles.edge}>
+        <View accessible accessibilityLabel="App Profile dependency from Front Actr to Service Actr" style={styles.edge}>
           <View style={styles.edgeLine} />
           <View style={styles.arrowhead} />
         </View>
@@ -419,7 +419,7 @@ function DiscoveryView({
         </Pressable>
       </View>
       {state.status === 'loading' && (
-        <Text style={styles.message}>{source ? 'Loading Realm Profile…' : 'Loading open Realm tabs…'}</Text>
+        <Text style={styles.message}>{source ? 'Loading App Profile…' : 'Loading open Realm tabs…'}</Text>
       )}
       {error && <Text accessibilityRole="alert" style={styles.message}>{error}</Text>}
       {scope && (

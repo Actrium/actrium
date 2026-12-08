@@ -367,7 +367,7 @@ struct RealmDiscoveryTests {
     private func profile(
         dependencies: [RealmDependencyInfo], realm: String = "demo@example.test", sequence: UInt64 = 1,
         verifier: RealmVerifierInfo? = nil
-    ) -> RealmProfileInfo {
+    ) -> AppProfileInfo {
         let packages = [
             package("front", dependencies: [.init(alias: "service", targetPackage: "service")]),
             package("service", dependencies: dependencies),
@@ -376,7 +376,7 @@ struct RealmDiscoveryTests {
             package("blocked"),
             package("nested"),
         ]
-        return RealmProfileInfo(
+        return AppProfileInfo(
             realmName: realm, applicationTemplateId: "demo", displayName: "Demo", status: "active", sequence: sequence,
             primaryPackage: "service", frontPackage: "front", packages: packages,
             packageHref: packages[0].href, packageSha256: "", packageType: packages[0].actrType,

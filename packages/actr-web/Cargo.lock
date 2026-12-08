@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "actr-config"
-version = "0.10.7"
+version = "0.11.0"
 dependencies = [
  "actr-protocol",
  "chrono",
@@ -18,7 +18,7 @@ dependencies = [
 
 [[package]]
 name = "actr-dom-bridge"
-version = "0.10.7"
+version = "0.11.0"
 dependencies = [
  "actr-protocol",
  "actr-web-common",
@@ -44,7 +44,7 @@ dependencies = [
 
 [[package]]
 name = "actr-framework"
-version = "0.10.7"
+version = "0.11.0"
 dependencies = [
  "actr-protocol",
  "anyhow",
@@ -61,7 +61,7 @@ dependencies = [
 
 [[package]]
 name = "actr-mailbox-web"
-version = "0.10.7"
+version = "0.11.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -81,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "actr-pack"
-version = "0.10.7"
+version = "0.11.0"
 dependencies = [
  "actr-config",
  "actr-protocol",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "actr-platform-traits"
-version = "0.10.7"
+version = "0.11.0"
 dependencies = [
  "async-trait",
  "hex",
@@ -114,7 +114,7 @@ dependencies = [
 
 [[package]]
 name = "actr-platform-web"
-version = "0.10.7"
+version = "0.11.0"
 dependencies = [
  "actr-platform-traits",
  "actr-protocol",
@@ -141,7 +141,7 @@ dependencies = [
 
 [[package]]
 name = "actr-protocol"
-version = "0.10.7"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -166,7 +166,7 @@ dependencies = [
 
 [[package]]
 name = "actr-relay-security"
-version = "0.10.5"
+version = "0.11.0"
 dependencies = [
  "chacha20poly1305",
  "curve25519-dalek",
@@ -183,7 +183,7 @@ dependencies = [
 
 [[package]]
 name = "actr-runtime-mailbox"
-version = "0.10.7"
+version = "0.11.0"
 dependencies = [
  "actr-protocol",
  "anyhow",
@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "actr-service-compat"
-version = "0.10.7"
+version = "0.11.0"
 dependencies = [
  "actr-protocol",
  "anyhow",
@@ -218,7 +218,7 @@ dependencies = [
 
 [[package]]
 name = "actr-sw-host"
-version = "0.10.7"
+version = "0.11.0"
 dependencies = [
  "actr-framework",
  "actr-mailbox-web",
@@ -262,7 +262,7 @@ dependencies = [
 
 [[package]]
 name = "actr-web-abi"
-version = "0.10.7"
+version = "0.11.0"
 dependencies = [
  "async-trait",
  "js-sys",
@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "actr-web-common"
-version = "0.10.7"
+version = "0.11.0"
 dependencies = [
  "actr-protocol",
  "bytes",
@@ -2034,9 +2034,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.150"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8014e44b4736ed0538adeecded0fce2a272f22dc9578a7eb6b2d9993c74cfb9"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
