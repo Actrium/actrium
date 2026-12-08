@@ -21,7 +21,10 @@ final class CapabilityPermissionModule: NSObject {
 
             let promptKey = "\(uuid.uuidString):\(capability)"
             guard !Self.pendingPrompts.contains(promptKey),
-                  let window = ActriumReactNativeHost.shared.cachedViewForTab(tabId: uuid)?.window,
+                  let window = ActriumReactNativeHost.shared.cachedViewForTab(
+                    tabId: uuid,
+                    windowId: viewModel.windowId
+                  )?.window,
                   let presenter = Self.presenter(in: window) else {
                 return
             }

@@ -134,21 +134,23 @@ final class RuntimeViewStateTests: XCTestCase {
 
     func testRootIdentityIncludesCanonicalRuntimeFingerprint() {
         let tabId = UUID()
+        let windowId = UUID()
         let first = SingleTabRootIdentity(
-            tabId: tabId, runtimeFingerprint: "script.first", rebuildGeneration: 0
+            tabId: tabId, windowId: windowId, runtimeFingerprint: "script.first", rebuildGeneration: 0
         )
         let replacement = SingleTabRootIdentity(
-            tabId: tabId, runtimeFingerprint: "script.replacement", rebuildGeneration: 0
+            tabId: tabId, windowId: windowId, runtimeFingerprint: "script.replacement", rebuildGeneration: 0
         )
 
         XCTAssertNotEqual(first, replacement)
         XCTAssertEqual(first, SingleTabRootIdentity(
-            tabId: tabId, runtimeFingerprint: "script.first", rebuildGeneration: 0
+            tabId: tabId, windowId: windowId, runtimeFingerprint: "script.first", rebuildGeneration: 0
         ))
     }
 
     func testSameFingerprintKeepsRootIdentityAcrossGuestSessions() {
         let tabId = UUID()
+        let windowId = UUID()
         let original = Tab(
             id: tabId, title: "Realm A", appId: "realm.a", unifiedScript: "shared script", reloadNonce: 3
         )
@@ -159,9 +161,10 @@ final class RuntimeViewStateTests: XCTestCase {
 
         XCTAssertEqual(fingerprint, RuntimeInstancePool.canonicalFingerprint(replacement.runtimeFingerprint))
         XCTAssertEqual(
-            SingleTabRootIdentity(tabId: tabId, runtimeFingerprint: fingerprint, rebuildGeneration: 0),
+            SingleTabRootIdentity(tabId: tabId, windowId: windowId, runtimeFingerprint: fingerprint, rebuildGeneration: 0),
             SingleTabRootIdentity(
                 tabId: tabId,
+                windowId: windowId,
                 runtimeFingerprint: RuntimeInstancePool.canonicalFingerprint(replacement.runtimeFingerprint),
                 rebuildGeneration: 0
             )

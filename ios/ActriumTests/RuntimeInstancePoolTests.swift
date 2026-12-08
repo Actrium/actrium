@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 @testable import Actrium
 
 /// Allocation-rule tests for the in-process RN runtime pool, mirroring the
@@ -108,6 +109,68 @@ final class RuntimeInstancePoolTests: XCTestCase {
     func testDestroyUnknownTabIsNoOp() {
         pool.destroyTab(tabId: UUID())
         XCTAssertEqual(pool.instanceCount, 0)
+    }
+
+    func testRestoredTabHandoffKeepsIndependentWindowRootsAndOffsets() {
+        let tabId = UUID()
+        let windowA = UUID()
+        let windowB = UUID()
+        var initialConfigs: [[String: Any]] = []
+        let createRoot: ([String: Any]) -> UIView = { config in
+            initialConfigs.append(config)
+            return UIView()
+        }
+        func config(y: Int) -> [String: Any] {
+            ["tab": ["scrollOffsets": ["scroll:main": ["x": 0, "y": y]]]]
+        }
+
+        let firstRuntime = pool.instance(for: tabId, windowId: windowA, fingerprint: "script.shared")
+        let rootA = firstRuntime.loadContent(
+            tabId: tabId,
+            windowId: windowA,
+            config: config(y: 40),
+            rootViewProvider: createRoot
+        )
+        let secondRuntime = pool.instance(for: tabId, windowId: windowB, fingerprint: "script.shared")
+        let rootB = secondRuntime.loadContent(
+            tabId: tabId,
+            windowId: windowB,
+            config: config(y: 360),
+            rootViewProvider: createRoot
+        )
+
+        XCTAssertTrue(firstRuntime === secondRuntime)
+        XCTAssertFalse(rootA === rootB)
+        let handoffA = pool.instance(for: tabId, windowId: windowA, fingerprint: "script.shared")
+            .loadContent(
+                tabId: tabId,
+                windowId: windowA,
+                config: config(y: 480),
+                rootViewProvider: createRoot
+            )
+        let handoffB = pool.instance(for: tabId, windowId: windowB, fingerprint: "script.shared")
+            .loadContent(
+                tabId: tabId,
+                windowId: windowB,
+                config: config(y: 720),
+                rootViewProvider: createRoot
+            )
+        XCTAssertTrue(handoffA === rootA)
+        XCTAssertTrue(handoffB === rootB)
+
+        let initialYs = initialConfigs.compactMap { config -> Int? in
+            let tab = config["tab"] as? [String: Any]
+            let offsets = tab?["scrollOffsets"] as? [String: Any]
+            let main = offsets?["scroll:main"] as? [String: Any]
+            return main?["y"] as? Int
+        }
+        XCTAssertEqual(initialYs, [40, 360])
+
+        pool.destroyTab(tabId: tabId, windowId: windowA)
+        XCTAssertNil(pool.cachedView(tabId: tabId, windowId: windowA))
+        XCTAssertTrue(pool.cachedView(tabId: tabId, windowId: windowB) === rootB)
+        XCTAssertNil(pool.fingerprint(for: tabId, windowId: windowA))
+        XCTAssertEqual(pool.fingerprint(for: tabId, windowId: windowB), "script.shared")
     }
 
     // MARK: - Instance cap + LRU eviction (phase 3)

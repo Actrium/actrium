@@ -169,9 +169,12 @@ final class GuestFileImportModule: NSObject {
     @MainActor
     private static func owningWindow(tabId: String, reloadKey: Int) -> UIWindow? {
         guard let id = UUID(uuidString: tabId),
-              BrowserViewModel.instance(containingTabId: id, reloadNonce: reloadKey) != nil
+              let viewModel = BrowserViewModel.instance(containingTabId: id, reloadNonce: reloadKey)
         else { return nil }
-        return ActriumReactNativeHost.shared.cachedViewForTab(tabId: id)?.window
+        return ActriumReactNativeHost.shared.cachedViewForTab(
+            tabId: id,
+            windowId: viewModel.windowId
+        )?.window
     }
 
     @MainActor

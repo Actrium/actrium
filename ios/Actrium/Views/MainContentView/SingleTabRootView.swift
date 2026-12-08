@@ -7,6 +7,7 @@ private let logger = AppLogger.reactNative
 
 struct SingleTabRootIdentity: Hashable {
     let tabId: UUID
+    let windowId: UUID
     let runtimeFingerprint: String
     let rebuildGeneration: Int
 }
@@ -30,6 +31,7 @@ struct SingleTabRootView: View {
         )
         .id(SingleTabRootIdentity(
             tabId: tab.id,
+            windowId: viewModel.windowId,
             runtimeFingerprint: fingerprint,
             rebuildGeneration: runtimePool.rebuildGeneration(for: fingerprint)
         ))
@@ -53,15 +55,13 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
         let properties = makeProperties(includeScrollOffsets: true)
         let rootView = ActriumReactNativeHost.shared.viewForTab(
             tabId: tab.id,
+            windowId: viewModel.windowId,
             fingerprint: tab.runtimeFingerprint,
             initialProperties: properties
         )
 
         if let rctRootView = rootView as? RCTRootView {
             context.coordinator.rootView = rctRootView
-            // A cached root can be reattached by another window when restored
-            // tabs share a UUID. Refresh its current owner's windowId.
-            rctRootView.appProperties = properties
         }
 
         rootView.translatesAutoresizingMaskIntoConstraints = true

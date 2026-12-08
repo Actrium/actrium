@@ -623,7 +623,7 @@ class BrowserViewModel: ObservableObject {
         GuestFileImportModule.discardCachedFiles(forTab: id)
 
         // Cleans up caches View
-        ActriumReactNativeHost.shared.removeViewForTab(tabId: id)
+        ActriumReactNativeHost.shared.removeViewForTab(tabId: id, windowId: windowId)
 
         // Clean up the snapshot.
         tabSnapshots.removeValue(forKey: id)
@@ -784,7 +784,7 @@ class BrowserViewModel: ObservableObject {
 
         // 1. Release all inactive Tab It's... RootView
         for tab in tabs where tab.id != activeTabId {
-            ActriumReactNativeHost.shared.removeViewForTab(tabId: tab.id)
+            ActriumReactNativeHost.shared.removeViewForTab(tabId: tab.id, windowId: windowId)
             releasedCount += 1
         }
 
@@ -1826,7 +1826,10 @@ class BrowserViewModel: ObservableObject {
             )
             if previousRuntimeFingerprint != replacementRuntimeFingerprint {
                 // The changed root identity recreates the UIView and rebinds it.
-                ActriumReactNativeHost.shared.removeViewForTab(tabId: replacingTabId)
+                ActriumReactNativeHost.shared.removeViewForTab(
+                    tabId: replacingTabId,
+                    windowId: windowId
+                )
             }
             // Equal fingerprints retain the RootView and its pool binding;
             // reloadNonce still starts the replacement Guest through new props.
@@ -2164,7 +2167,10 @@ extension BrowserViewModel {
     /// view yet, in which case the previous snapshot is left in place.
     @discardableResult
     func captureTabSnapshot(for tabId: UUID) -> Bool {
-        guard let view = ActriumReactNativeHost.shared.cachedViewForTab(tabId: tabId),
+        guard let view = ActriumReactNativeHost.shared.cachedViewForTab(
+            tabId: tabId,
+            windowId: windowId
+        ),
               view.bounds.width > 0,
               view.bounds.height > 0 else {
             return false
