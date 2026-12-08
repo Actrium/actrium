@@ -412,7 +412,9 @@ async fn check_managed_registration<'e>(
             .manifest_raw
             .as_deref()
             .ok_or_else(|| error("managed Service requires a signed package"))?;
-        if profile["sequence"].as_i64() != Some(sequence)
+        if profile["sequence"]
+            .as_i64()
+            .is_none_or(|current| current < sequence)
             || profile["policy"]["membership"] != "invite-only"
             || primary.r#type != actr_type
             || request.actr_type.to_string_repr() != actr_type

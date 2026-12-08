@@ -943,39 +943,73 @@ pub async fn provision_managed_service_client(
         );
     }
     let key_id = actr_protocol::realm_membership::client_key_id(public_key);
-    let existing: Option<(String, u64, String, Vec<u8>)> = sqlx::query_as(
+    let now = now_secs();
+    let existing: Option<(String, i64, String, Vec<u8>)> = sqlx::query_as(
         "SELECT client_key_id, profile_sequence, actr_type, manifest_digest
          FROM managed_service_client WHERE realm = ?",
     )
     .bind(realm)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some(existing) = existing {
-        if existing
-            != (
-                key_id.clone(),
-                expected_sequence,
-                expected_type.to_owned(),
-                manifest_digest.to_vec(),
+    let mut revoked_actrs = Vec::new();
+    let mut reuse_member_id: Option<String> = None;
+    if let Some((old_key_id, old_sequence, old_type, old_manifest)) = existing {
+        if old_key_id == key_id {
+            check_key_on(&mut tx, realm, &key_id).await?;
+            if old_sequence == expected_sequence as i64
+                && old_type == expected_type
+                && old_manifest == manifest_digest
+            {
+                return Ok(key_id);
+            }
+            let reset_actr_key = old_type != expected_type || old_manifest != manifest_digest;
+            sqlx::query(
+                "UPDATE managed_service_client
+                 SET profile_sequence = ?, actr_type = ?, manifest_digest = ?,
+                     actr_public_key = CASE WHEN ? THEN NULL ELSE actr_public_key END
+                 WHERE realm = ? AND client_key_id = ?",
             )
-        {
-            return fail(
-                Code::Conflict,
-                "Realm already has a different managed Service client",
-            );
+            .bind(expected_sequence as i64)
+            .bind(expected_type)
+            .bind(manifest_digest.as_slice())
+            .bind(reset_actr_key)
+            .bind(realm)
+            .bind(&key_id)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            return Ok(key_id);
         }
-        check_key_on(&mut tx, realm, &key_id).await?;
-        return Ok(key_id);
+        reuse_member_id = sqlx::query_scalar(
+            "SELECT k.member_id
+             FROM realm_client_key k
+             JOIN realm_member m ON m.realm = k.realm AND m.member_id = k.member_id
+             WHERE k.realm = ? AND k.key_id = ? AND m.status = 'active'",
+        )
+        .bind(realm)
+        .bind(&old_key_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        revoked_actrs =
+            revoke_keys_in(&mut tx, realm, std::slice::from_ref(&old_key_id), now).await?;
+        sqlx::query("DELETE FROM managed_service_client WHERE realm = ?")
+            .bind(realm)
+            .execute(&mut *tx)
+            .await?;
     }
-    let now = now_secs();
-    let member_id = insert_member(
-        &mut tx,
-        realm,
-        Role::Viewer,
-        now,
-        policy.member_limit(limits.max_members),
-    )
-    .await?;
+    let member_id = match reuse_member_id {
+        Some(member_id) => member_id,
+        None => {
+            insert_member(
+                &mut tx,
+                realm,
+                Role::Viewer,
+                now,
+                policy.member_limit(limits.max_members),
+            )
+            .await?
+        }
+    };
     insert_client(
         &mut tx,
         realm,
@@ -998,6 +1032,7 @@ pub async fn provision_managed_service_client(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    announce(&revoked_actrs);
     Ok(key_id)
 }
 

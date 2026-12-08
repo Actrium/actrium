@@ -86,6 +86,19 @@ impl Listener {
     }
 
     pub async fn serve(self, app: Router, cancel: CancellationToken) -> Result<()> {
+        const MAX_CONNECTIONS: usize = 512;
+        const MAX_HANDSHAKES: usize = 64;
+        const MAX_UNAUTHENTICATED_CONNECTIONS: usize = 64;
+        const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+        const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+        const H2_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(20);
+        const H2_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(10);
+        const UNAUTHENTICATED_LIFETIME: Duration = Duration::from_secs(60);
+
+        let total_permits = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+        let handshake_permits = Arc::new(tokio::sync::Semaphore::new(MAX_HANDSHAKES));
+        let unauthenticated_permits =
+            Arc::new(tokio::sync::Semaphore::new(MAX_UNAUTHENTICATED_CONNECTIONS));
         let mut connections = JoinSet::new();
         loop {
             let (stream, _) = tokio::select! {
@@ -94,15 +107,21 @@ impl Listener {
                 _ = connections.join_next(), if !connections.is_empty() => continue,
                 result = self.socket.accept() => result?,
             };
-            if connections.len() >= 128 {
+            let Ok(total_permit) = total_permits.clone().try_acquire_owned() else {
                 continue;
-            }
+            };
+            let Ok(handshake_permit) = handshake_permits.clone().try_acquire_owned() else {
+                continue;
+            };
             let acceptor = self.acceptor.clone();
             let app = app.clone();
+            let unauthenticated_permits = unauthenticated_permits.clone();
             connections.spawn(async move {
-                let Ok(Ok(stream)) =
-                    tokio::time::timeout(Duration::from_secs(10), acceptor.accept(stream)).await
-                else {
+                let _total_permit = total_permit;
+                let accepted =
+                    tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await;
+                drop(handshake_permit);
+                let Ok(Ok(stream)) = accepted else {
                     return;
                 };
                 let fingerprint = stream
@@ -111,6 +130,15 @@ impl Listener {
                     .peer_certificates()
                     .and_then(|chain| chain.first())
                     .map(|cert| digest(cert.as_ref()));
+                let _unauth_permit = if fingerprint.is_none() {
+                    let Ok(permit) = unauthenticated_permits.try_acquire_owned() else {
+                        return;
+                    };
+                    Some(permit)
+                } else {
+                    None
+                };
+                let unauthenticated = fingerprint.is_none();
                 let service = hyper_util::service::TowerToHyperService::new(tower::service_fn(
                     move |mut request: Request<hyper::body::Incoming>| {
                         let app = app.clone();
@@ -121,11 +149,25 @@ impl Listener {
                     },
                 ));
                 let io = hyper_util::rt::TokioIo::new(stream);
-                let _ = hyper_util::server::conn::auto::Builder::new(
+                let timer = hyper_util::rt::TokioTimer::new();
+                let mut builder = hyper_util::server::conn::auto::Builder::new(
                     hyper_util::rt::TokioExecutor::new(),
-                )
-                .serve_connection(io, service)
-                .await;
+                );
+                builder
+                    .http1()
+                    .timer(timer.clone())
+                    .header_read_timeout(HEADER_READ_TIMEOUT);
+                builder
+                    .http2()
+                    .timer(timer)
+                    .keep_alive_interval(H2_KEEP_ALIVE_INTERVAL)
+                    .keep_alive_timeout(H2_KEEP_ALIVE_TIMEOUT);
+                let connection = builder.serve_connection(io, service);
+                if unauthenticated {
+                    let _ = tokio::time::timeout(UNAUTHENTICATED_LIFETIME, connection).await;
+                } else {
+                    let _ = connection.await;
+                }
             });
         }
         connections.shutdown().await;

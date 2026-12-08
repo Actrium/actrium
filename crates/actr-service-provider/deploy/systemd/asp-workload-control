@@ -14,11 +14,42 @@ esac
 digits=$(printf '%s' "$id" | /usr/bin/tr -d '-')
 [ "${#digits}" -eq 32 ] || exit 64
 
+stage_credentials() {
+    src="/var/lib/asp-agent/services/$id"
+    dst="/run/asp-workloads/$id"
+    uid=$(/usr/bin/id -u asp-agent)
+    gid=$(/usr/bin/id -g asp-agent)
+    /usr/bin/install -d -m 0700 -o root -g root /run/asp-workloads
+    /usr/bin/rm -rf -- "$dst"
+    /usr/bin/install -d -m 0700 -o root -g root "$dst"
+    for name in deployment.json realm-client.json oci-host.toml; do
+        if [ -L "$src/$name" ] || [ ! -f "$src/$name" ]; then
+            /usr/bin/rm -rf -- "$dst"
+            exit 65
+        fi
+        /usr/bin/install -m 0600 -o root -g root /dev/null "$dst/$name"
+        if ! /usr/bin/setpriv --reuid="$uid" --regid="$gid" --clear-groups -- \
+            /usr/bin/dd if="$src/$name" iflag=nofollow status=none > "$dst/$name"; then
+            /usr/bin/rm -rf -- "$dst"
+            exit 65
+        fi
+    done
+}
+
 case "$1" in
-    start | stop)
-        exec /usr/bin/env -i /usr/bin/systemctl --system --no-ask-password "$1" "asp-workload@$id.service"
+    start)
+        stage_credentials
+        if ! /usr/bin/env -i /usr/bin/systemctl --system --no-ask-password start "asp-workload@$id.service"; then
+            /usr/bin/rm -rf -- "/run/asp-workloads/$id"
+            exit 1
+        fi
+        ;;
+    stop)
+        /usr/bin/env -i /usr/bin/systemctl --system --no-ask-password stop "asp-workload@$id.service"
+        /usr/bin/rm -rf -- "/run/asp-workloads/$id"
         ;;
     clean)
+        /usr/bin/rm -rf -- "/run/asp-workloads/$id"
         exec /usr/bin/env -i /usr/bin/systemctl --system --no-ask-password start "asp-workload-cleanup@$id.service"
         ;;
     *) exit 64 ;;

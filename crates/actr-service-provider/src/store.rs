@@ -158,6 +158,13 @@ type DependencyBindings = BTreeMap<String, actr_protocol::managed_egress::Manage
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            std::fs::create_dir_all(parent)?;
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+        }
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -197,6 +204,14 @@ impl Store {
                  request_key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL
              );",
         )?;
+        for suffix in ["-wal", "-shm"] {
+            let mut sidecar = path.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            let sidecar_path = std::path::PathBuf::from(sidecar);
+            if sidecar_path.exists() {
+                std::fs::set_permissions(&sidecar_path, std::fs::Permissions::from_mode(0o600))?;
+            }
+        }
         Ok(Self(Mutex::new(connection)))
     }
 

@@ -1302,8 +1302,8 @@ impl AIdIssuer {
         // The Actr type is the one recorded when the identity was issued.
         let issued = Self::issued_actr(&mut *conn, actr_id).await?;
         let (actr_type, auth_mode) = (&issued.actr_type, issued.auth_mode);
-        let managed: Option<(String, i64, Option<String>)> = sqlx::query_as(
-            "SELECT c.client_key_id,c.profile_sequence,p.document
+        let managed: Option<(String, i64, String, Option<String>)> = sqlx::query_as(
+            "SELECT c.client_key_id,c.profile_sequence,c.actr_type,p.document
              FROM managed_actr_registration r
              JOIN managed_service_client c ON c.realm=r.realm AND c.client_key_id=r.client_key_id
              LEFT JOIN realm_profile p ON p.realm=c.realm
@@ -1314,15 +1314,22 @@ impl AIdIssuer {
         .fetch_optional(&mut *conn)
         .await
         .map_err(|error| AidError::GenerationFailed(error.to_string()))?;
-        if let Some((key_id, sequence, document)) = managed {
-            let current = document
-                .and_then(|document| actr_protocol::signed_json::parse(document.as_bytes()).ok());
-            if signer.key_id != key_id
-                || !current.is_some_and(|profile| {
-                    profile["sequence"].as_i64() == Some(sequence)
-                        && profile["policy"]["membership"] == "invite-only"
-                })
-            {
+        if let Some((key_id, sequence, managed_actr_type, document)) = managed {
+            let current = document.and_then(|document| {
+                serde_json::from_str::<actr_protocol::app_profile::AppProfile>(&document).ok()
+            });
+            let authorized = current.is_some_and(|profile| {
+                profile.sequence >= sequence as u64
+                    && profile.policy.membership
+                        == actr_protocol::app_profile::MembershipMode::InviteOnly
+                    && profile.selection.as_ref().is_some_and(|selection| {
+                        selection
+                            .packages
+                            .get(&selection.primary_package)
+                            .is_some_and(|package| package.r#type == managed_actr_type)
+                    })
+            });
+            if signer.key_id != key_id || !authorized {
                 return Err(AidError::Membership(
                     "managed Service authorization no longer applies".into(),
                 ));

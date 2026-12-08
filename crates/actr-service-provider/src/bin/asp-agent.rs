@@ -1486,13 +1486,9 @@ async fn workload(
         config["deployment"]["realm_client_key"] = serde_json::to_value(key_path)?;
     }
     if deployment.package.profile == "actr.container/1" {
-        let local = state.join("oci-host.toml");
-        let source = if local.is_file() {
-            local
-        } else {
-            source.join("oci-host.toml")
-        };
-        let (mut template, oci) = oci_configuration(&source, &deployment.package.service.sha256)?;
+        let oci_source = source.join("oci-host.toml");
+        let (mut template, oci) =
+            oci_configuration(&oci_source, &deployment.package.service.sha256)?;
         template.insert(
             "memory-limit-bytes".into(),
             oci.memory_limit_bytes
