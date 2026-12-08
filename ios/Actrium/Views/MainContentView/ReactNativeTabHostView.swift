@@ -7,6 +7,7 @@ private let logger = AppLogger.reactNative
 
 struct ReactNativeTabHostView: View {
     @ObservedObject var viewModel: BrowserViewModel
+    @ObservedObject private var runtimePool = RuntimeInstancePool.shared
     var historyVM: HistoryViewModel?
     let isLeftPanelVisible: Bool
     let isRightPanelVisible: Bool
@@ -24,6 +25,7 @@ struct ReactNativeTabHostView: View {
             containerSize: containerSize,  // 🔴 Use imported dimensions directly
             onCoordinatorReady: onCoordinatorReady
         )
+        .id(runtimePool.rebuildGeneration(for: RuntimeInstancePool.legacyHostFingerprint))
     }
 }
 
@@ -53,7 +55,10 @@ struct ReactNativeRootRepresentable: UIViewRepresentable {
         logger.debug("[makeUIView] properties keys: \(properties.keys.joined(separator: ", "))")
         logger.debug("[makeUIView] calling ActriumReactNativeHost.shared.createRootView")
 
-        let rootView = ActriumReactNativeHost.shared.createRootView(initialProperties: properties)
+        let rootView = ActriumReactNativeHost.shared.createRootView(
+            initialProperties: properties,
+            fingerprint: RuntimeInstancePool.legacyHostFingerprint
+        )
         logger.debug("[makeUIView] RootView created, bounds: \(rootView.bounds.size)")
 
         if let rctRootView = rootView as? RCTRootView {
