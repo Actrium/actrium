@@ -168,6 +168,7 @@ class HomeActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         GuestTabStore.init(applicationContext)
+        FavoriteStore.init(applicationContext)
         binding = ActivityHomeBinding.inflate(layoutInflater)
         setContentView(binding.root)
         configureKeyboardAvoidance()
@@ -199,6 +200,13 @@ class HomeActivity : AppCompatActivity() {
                 false
             }
         }
+        binding.etAddress.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+
+            override fun afterTextChanged(s: android.text.Editable?) = updateStar()
+        })
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -211,6 +219,7 @@ class HomeActivity : AppCompatActivity() {
                         state.guestTitles.forEach { (tabId, title) ->
                             GuestTabStore.updateTitle(tabId, title)
                         }
+                        updateStar()
                     }
                 }
                 launch { viewModel.effects.collect(::performEffect) }
@@ -369,12 +378,24 @@ class HomeActivity : AppCompatActivity() {
     }
 
     /** Applies what the tab overview changed while this activity was stopped:
-     *  renderer teardown for closed tabs, then showing whichever tab the
-     *  store says is active (or a blank content area for a fresh tab). */
+     *  renderer teardown for closed tabs, an open request from the favorites
+     *  grid, then showing whichever tab the store says is active (or a blank
+     *  content area for a fresh tab). */
     private fun applyOverviewChanges() {
         GuestTabStore.pendingRendererClose.toList().forEach { tabId ->
             GuestTabStore.pendingRendererClose.remove(tabId)
             rendererPool.closeTab(tabId)
+        }
+        val openAddress = GuestTabStore.takeOpenRequest()
+        if (openAddress != null) {
+            val openTab = GuestTabStore.tabs().firstOrNull { it.address == openAddress }
+            if (openTab == null || !openTab.isLoaded) {
+                // Not open yet (or content dropped): navigate like an address
+                // submission, which creates/switches the tab once resolved.
+                viewModel.submit(openAddress)
+                return
+            }
+            GuestTabStore.setActive(openTab.tabId)
         }
         val active = GuestTabStore.activeTab()
         when {
@@ -539,13 +560,29 @@ class HomeActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private var isFavorite = false
-
+    /** Address-bar star (macOS bookmark toggle): adds the current address to
+     *  favorites, or removes it when already favorited. */
     private fun toggleFavorite() {
-        // No bookmark model exists yet; local UI state only until one does.
-        isFavorite = !isFavorite
+        val address = binding.etAddress.text.toString()
+        if (address.isEmpty()) return
+        if (FavoriteStore.contains(address)) {
+            FavoriteStore.remove(address)
+        } else {
+            FavoriteStore.add(title = favoriteTitle(address), address = address)
+        }
+        updateStar()
+    }
+
+    /** The title of the tab at this address when it is open, else the
+     *  address itself (macOS falls back to a placeholder). */
+    private fun favoriteTitle(address: String): String =
+        GuestTabStore.tabs().firstOrNull { it.address == address }?.title ?: address
+
+    private fun updateStar() {
+        val address = binding.etAddress.text.toString()
+        val favorited = address.isNotEmpty() && FavoriteStore.contains(address)
         binding.ivStar.setColorFilter(
-            Color.parseColor(if (isFavorite) "#FFD60A" else "#8E8E93"),
+            Color.parseColor(if (favorited) "#FFD60A" else "#8E8E93"),
         )
     }
 
