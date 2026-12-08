@@ -5,7 +5,7 @@ import io.actrium.actr.RealmMembershipException
 import io.actrium.actr.dsl.RealmIdentityStore
 import io.actrium.app.core.log.AppLog
 import io.actrium.app.rust.ActriumCore
-import io.actrium.app.rust.RealmProfileInfo
+import io.actrium.app.rust.AppProfileInfo
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -48,7 +48,7 @@ class RealmJoinService(context: Context) {
     /** A Realm Profile accepted by the verification funnel, plus its admission policy. */
     data class VerifiedProfile(
         val body: String,
-        val info: RealmProfileInfo,
+        val info: AppProfileInfo,
     ) {
         /** Read from the same bytes the core verified (macOS VerifiedProfile.isOpen). */
         val isOpen: Boolean
@@ -171,7 +171,7 @@ class RealmJoinService(context: Context) {
      * this Realm and this device's key; the confirmation is persisted for
      * [hasConfirmedMembership] even if the navigation is later cancelled.
      */
-    private fun join(info: RealmProfileInfo, inviteText: String, label: String): String {
+    private fun join(info: AppProfileInfo, inviteText: String, label: String): String {
         val membership = identities.membership(info.realmName, info.providerId, info.issuerUrl)
         val keyId = membership.keyId()
         val json = try {
@@ -206,7 +206,7 @@ class RealmJoinService(context: Context) {
         prefs.edit().putStringSet(KEY_REDEEMED_REALMS, updated).apply()
     }
 
-    private fun confirmationKey(info: RealmProfileInfo, keyId: String): String {
+    private fun confirmationKey(info: AppProfileInfo, keyId: String): String {
         val scope = listOf(info.realmName, info.providerId, info.issuerUrl, keyId)
             .joinToString("\u0000") // macOS: joined(separator: "\u{0}")
         val digest = MessageDigest.getInstance("SHA-256")
