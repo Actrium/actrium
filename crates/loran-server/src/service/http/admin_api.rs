@@ -1277,6 +1277,10 @@ pub fn build_admin_api_router(
             post(asp::retry_managed_service),
         )
         .route(
+            "/admin/api/services/asp/services/{id}/restart",
+            post(asp::restart_managed_service),
+        )
+        .route(
             "/admin/api/services/asp/services/{id}/cancel",
             post(asp::cancel_managed_service),
         )

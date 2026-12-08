@@ -548,7 +548,7 @@ export const api = {
     await apiResponse(`/services/asp/applications/${encodeURIComponent(id)}/cancel`, { method: "POST" });
   },
 
-  updateAspServiceDeployment: (id: string, action: "retry" | "cancel", requestId: string) =>
+  updateAspServiceDeployment: (id: string, action: "retry" | "restart" | "cancel", requestId: string) =>
     request<{ id: string; service_id: string }>(`/services/asp/services/${encodeURIComponent(id)}/${action}`, {
       method: "POST",
       body: JSON.stringify({ request_id: requestId }),

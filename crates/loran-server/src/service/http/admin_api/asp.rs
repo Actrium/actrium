@@ -693,6 +693,26 @@ pub(super) async fn retry_managed_service(
     Ok((StatusCode::ACCEPTED, Json(receipt)))
 }
 
+pub(super) async fn restart_managed_service(
+    State(state): State<Arc<AdminApiState>>,
+    Path(id): Path<Uuid>,
+    Json(input): Json<ServiceRecoveryRequest>,
+) -> Result<(StatusCode, Json<DeploymentReceipt>), ApiError> {
+    if !state.realm_writes_enabled {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "Application changes are disabled on this node.",
+        ));
+    }
+    let receipt = hosted_asp(&state)?
+        .restart_managed_service(id, input.request_id)
+        .map_err(|cause| {
+            let (status, message) = cause.into_parts();
+            error(status, message)
+        })?;
+    Ok((StatusCode::ACCEPTED, Json(receipt)))
+}
+
 pub(super) async fn cancel_managed_service(
     State(state): State<Arc<AdminApiState>>,
     Path(id): Path<Uuid>,

@@ -710,6 +710,21 @@ impl Server {
         })
     }
 
+    pub fn restart_managed_service(
+        &self,
+        service: Uuid,
+        request_id: Uuid,
+    ) -> Api<DeploymentReceipt> {
+        let operation = self
+            .state
+            .store
+            .restart_unhealthy_service(service, request_id)?;
+        Ok(DeploymentReceipt {
+            id: operation.id,
+            service_id: service,
+        })
+    }
+
     pub async fn deploy_published(&self, release: StartPublished) -> Api<DeploymentReceipt> {
         let state = &self.state;
         check_name(&release.name)?;

@@ -696,12 +696,51 @@ impl Store {
     }
 
     pub fn action(&self, id: Uuid, action: Action, key: &str) -> Result<Operation> {
+        self.action_with_policy(id, action, key, false)
+    }
+
+    pub(crate) fn restart_unhealthy_service(
+        &self,
+        id: Uuid,
+        request_id: Uuid,
+    ) -> Result<Operation> {
+        self.action_with_policy(
+            id,
+            Action::Restart,
+            &format!("restart-unhealthy-service:{request_id}"),
+            true,
+        )
+    }
+
+    fn action_with_policy(
+        &self,
+        id: Uuid,
+        action: Action,
+        key: &str,
+        require_unhealthy: bool,
+    ) -> Result<Operation> {
         self.tx(|tx| {
             let fingerprint = format!("{action:?}:{id}");
             if let Some(id) = request(tx, key, &fingerprint)? {
                 return load_operation(tx, id.parse()?);
             }
             let mut service = load_service(tx, id)?;
+            if require_unhealthy {
+                ensure!(
+                    service.application.is_some()
+                        && service.state == "running"
+                        && service.workload_health(now()).0 == WorkloadHealth::NotReady,
+                    "only managed Services reported as not ready can be restarted here"
+                );
+                let last_seen: Option<u64> = tx
+                    .query_row(
+                        "SELECT last_seen FROM pools WHERE id=?1",
+                        [service.pool_id.map(|pool| pool.to_string())],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                ensure!(last_seen.is_some_and(recent), "Service resource pool is offline");
+            }
             ensure!(matches!(service.state.as_str(), "running" | "stopped" | "failed"), "Service has no completed deployment action");
             ensure!(
                 action != Action::Start || matches!(service.state.as_str(), "stopped" | "failed"),
@@ -1332,23 +1371,43 @@ fn check_dependencies(
                 ));
                 break;
             }
-            if let Some(actor) = dependency.actor_id.as_ref().filter(|_| {
-                dependency.state == "running"
-                    && dependency.workload_health(now()).0 == WorkloadHealth::Ready
-            }) {
-                bindings.insert(
-                    alias.clone(),
-                    actr_protocol::managed_egress::ManagedActrBinding {
-                        target: actor.clone(),
-                        package_sha256: dependency.package.service.sha256,
-                        actr_type: dependency.package.service.actor_type,
-                    },
-                );
-            } else {
-                waiting.get_or_insert_with(|| {
-                    format!("Waiting for dependency {} to become ready", dependency.name)
-                });
+            if dependency.state == "running" {
+                let (health, reason, _) = dependency.workload_health(now());
+                match (health, dependency.actor_id) {
+                    (WorkloadHealth::NotReady, _) => {
+                        let detail = format!("Dependency {} is not ready", dependency.name);
+                        blocked = Some(match reason {
+                            Some(reason) => format!("{detail}: {reason}"),
+                            None => detail,
+                        });
+                        break;
+                    }
+                    (WorkloadHealth::Unknown, _) => {
+                        waiting.get_or_insert_with(|| {
+                            format!(
+                                "Waiting for health information about dependency {}",
+                                dependency.name
+                            )
+                        });
+                        continue;
+                    }
+                    (WorkloadHealth::Ready, Some(actor)) => {
+                        bindings.insert(
+                            alias.clone(),
+                            actr_protocol::managed_egress::ManagedActrBinding {
+                                target: actor,
+                                package_sha256: dependency.package.service.sha256,
+                                actr_type: dependency.package.service.actor_type,
+                            },
+                        );
+                        continue;
+                    }
+                    (WorkloadHealth::Ready, None) => {}
+                }
             }
+            waiting.get_or_insert_with(|| {
+                format!("Waiting for dependency {} to become ready", dependency.name)
+            });
         }
     }
     let blocked_state = blocked.is_some();
@@ -1890,6 +1949,110 @@ mod tests {
     }
 
     #[test]
+    fn unhealthy_dependency_blocks_dispatch_until_restart_is_ready() -> Result<()> {
+        let (_dir, store, pool, [upstream, downstream]) = application_fixture()?;
+        let capacity = dependent_application(&store, pool, upstream, downstream)?;
+        let poll = |reports: &[Report], observations: &[WorkloadObservation]| {
+            store.poll(pool, "certificate", &capacity, reports, observations, false)
+        };
+        store.provisioned(
+            pending_job(&store, upstream)?,
+            deployment_fixture(&store.service(upstream)?),
+            None,
+        )?;
+        let start = poll(&[], &[])?.unwrap();
+        assert_eq!(start.service_id, upstream);
+        let actor_id = "1.test@example.com".to_owned();
+        let ready = WorkloadObservation {
+            service_id: upstream,
+            revision: start.revision,
+            health: WorkloadHealth::Ready,
+            reason: None,
+        };
+        let start_report = successful_report(&start, Some(actor_id.clone()));
+        assert!(poll(&[start_report], &[])?.is_none());
+
+        let child = pending_job(&store, downstream)?;
+        assert!(store.dependency_bindings(&child)?.is_none());
+        let waiting = store.service(downstream)?;
+        assert_eq!(waiting.state, "pending");
+        assert!(
+            waiting
+                .dependency_detail
+                .unwrap()
+                .contains("Waiting for health information")
+        );
+        let request = Uuid::new_v4();
+        assert!(store.restart_unhealthy_service(upstream, request).is_err());
+        assert!(poll(&[], std::slice::from_ref(&ready))?.is_none());
+        assert!(store.restart_unhealthy_service(upstream, request).is_err());
+        store.provisioned(
+            child.clone(),
+            deployment_fixture(&store.service(downstream)?),
+            None,
+        )?;
+
+        let crashed = WorkloadObservation {
+            health: WorkloadHealth::NotReady,
+            reason: Some("CrashLoopBackOff".into()),
+            ..ready.clone()
+        };
+        assert!(poll(&[], &[crashed])?.is_none());
+        assert_eq!(store.service(upstream)?.state, "running");
+        let blocked = store.service(downstream)?;
+        assert_eq!(blocked.state, "blocked");
+        assert!(
+            blocked
+                .dependency_detail
+                .unwrap()
+                .contains("CrashLoopBackOff")
+        );
+
+        store.tx(|tx| {
+            tx.execute(
+                "UPDATE pools SET last_seen=0 WHERE id=?1",
+                [pool.to_string()],
+            )?;
+            Ok(())
+        })?;
+        assert!(matches!(
+            store.restart_unhealthy_service(upstream, request),
+            Err(error) if error.to_string().contains("resource pool is offline")
+        ));
+        assert!(poll(&[], &[])?.is_none());
+
+        let restart = store.restart_unhealthy_service(upstream, request)?;
+        assert_eq!(
+            store.restart_unhealthy_service(upstream, request)?.id,
+            restart.id
+        );
+        assert!(
+            store
+                .restart_unhealthy_service(upstream, Uuid::new_v4())
+                .is_err()
+        );
+        let task = poll(&[], &[])?.unwrap();
+        assert_eq!(task.operation_id, restart.id);
+        assert_eq!(task.action, Action::Restart);
+
+        let restart_report = successful_report(&task, Some(actor_id.clone()));
+        assert!(poll(&[restart_report], std::slice::from_ref(&ready))?.is_none());
+        assert_eq!(store.service(downstream)?.state, "pending");
+        let recovered = WorkloadObservation {
+            revision: task.revision,
+            ..ready
+        };
+        let task = poll(&[], &[recovered])?.unwrap();
+        assert_eq!(task.operation_id, child.id);
+        assert_eq!(task.deployment.dependencies["index"].target, actor_id);
+        assert!(store.service(downstream)?.dependency_detail.is_none());
+        let report = successful_report(&task, Some("2.test@example.com".into()));
+        assert!(poll(&[report], &[])?.is_none());
+        assert_eq!(store.service(downstream)?.state, "running");
+        Ok(())
+    }
+
+    #[test]
     fn canceling_blocked_service_releases_capacity_and_fences_old_provisioning() -> Result<()> {
         let (_dir, store, pool, [upstream, downstream]) = application_fixture()?;
         let capacity = dependent_application(&store, pool, upstream, downstream)?;
@@ -1911,11 +2074,25 @@ mod tests {
                 .provisioned(child, deployment_fixture(&service), None)
                 .is_err()
         );
+        let retry = store.action(upstream, Action::Start, "retry-index")?;
+        store.provisioned(retry, deployment_fixture(&store.service(upstream)?), None)?;
+        let task = store
+            .poll(pool, "certificate", &capacity, &[], &[], false)?
+            .unwrap();
+        assert_eq!(task.service_id, upstream);
+        let report = successful_report(&task, Some("1.test@example.com".into()));
+        let ready = WorkloadObservation {
+            service_id: upstream,
+            revision: task.revision,
+            health: WorkloadHealth::Ready,
+            reason: None,
+        };
         assert!(
             store
-                .poll(pool, "certificate", &capacity, &[], &[], false)?
+                .poll(pool, "certificate", &capacity, &[report], &[ready], false)?
                 .is_none()
         );
+        assert_eq!(store.service(downstream)?.state, "canceled");
         Ok(())
     }
 

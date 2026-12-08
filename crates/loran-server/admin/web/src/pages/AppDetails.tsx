@@ -283,6 +283,14 @@ function DetailsPage({ id }: { id: string }) {
                         Retry Service
                       </button>
                     )}
+                    {data.capabilities.realm_writes_enabled && service.application_managed && service.pool_online
+                      && service.state === "running" && service.health === "not_ready" && (
+                        <button className={button} disabled={busy} onClick={() => void run(async () => {
+                          await api.updateAspServiceDeployment(service.id, "restart", operationId());
+                        })}>
+                          Restart Service
+                        </button>
+                    )}
                     {data.capabilities.realm_writes_enabled && service.application_managed && !service.actor_id
                       && ["pending", "blocked", "failed", "cancel_failed"].includes(service.state) && (
                         <button className={button} disabled={busy} onClick={() => cancelService(service)}>
@@ -316,7 +324,7 @@ function DetailsPage({ id }: { id: string }) {
                   {!active ? "Activate the application before opening it."
                     : !matchesDeployment ? "The current Realm Profile does not match the deployed Service."
                     : managedServices.some((service) => !service.pool_online) ? "A Service resource pool is offline."
-                    : "Wait for the Service to start before opening the application."}
+                    : "Wait for the Services to become ready before opening the App."}
                 </p>
               )}
             </section>
