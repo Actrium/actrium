@@ -1,6 +1,27 @@
 import { decodeBase64 } from './base64';
 import type { FileImageSource } from 'keel/guest';
 
+export function createFilePreviewRequests() {
+  let latest: { fileId: string } | undefined;
+  return {
+    async open(fileId: string, load: () => Promise<string>, show: (uri: string) => void) {
+      const request = { fileId };
+      latest = request;
+      try {
+        const uri = await load();
+        if (latest === request) show(uri);
+      } catch (error) {
+        if (latest === request) throw error;
+      } finally {
+        if (latest === request) latest = undefined;
+      }
+    },
+    invalidate(fileId?: string) {
+      if (fileId === undefined || latest?.fileId === fileId) latest = undefined;
+    },
+  };
+}
+
 const JPEG_PREFIX = 'data:image/jpeg;base64,';
 const MAX_THUMBNAIL_BASE64_LENGTH = 16 * 1024;
 

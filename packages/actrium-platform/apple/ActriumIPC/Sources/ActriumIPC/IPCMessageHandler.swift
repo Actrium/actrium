@@ -195,6 +195,20 @@ public final class IPCConnection {
         try sendOneWay(message)
     }
 
+    /// Attempt to enqueue a best-effort event without waiting or closing a full connection.
+    @discardableResult
+    public func sendHostEventIfRoom(name: String, userInfoJSON: String, tabId: String) throws -> Bool {
+        do {
+            try enqueueHostStreamEvent(
+                name: name, tabId: tabId, retainedBytes: userInfoJSON.utf8.count,
+                encode: { userInfoJSON }, deadline: server.streamWriteDeadline()
+            )
+            return true
+        } catch IPCError.sendQueueFull {
+            return false
+        }
+    }
+
     func enqueueHostStreamEvent(
         name: String, tabId: String, retainedBytes: Int, terminal: Bool = false,
         encode: @escaping @Sendable () throws -> String,

@@ -165,6 +165,35 @@ final class HostIPCWriterTests: XCTestCase {
         XCTAssertEqual(viewports, [300])
     }
 
+    func testSaturatedHostCanDropABusyReplyAndStillDeliverAnotherTabsRPC() async throws {
+        let (host, renderer) = try connectedPair()
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal(); renderer.disconnect(); host.stop() }
+        try await blockWriter(host, gate: gate)
+
+        for _ in 2..<IPCFrameLimits.maxQueuedRendererFrames {
+            try host.sendHostEvent(name: "required", userInfoJSON: "{}", tabId: "one")
+        }
+        try host.sendHostEvent(name: RealmServiceCall.responseEvent, userInfoJSON: "{}", tabId: "two")
+        let busy = try GuestFileAccessReply(id: UUID(), error: "File operations are busy.").encodedJSON()
+        XCTAssertFalse(try host.sendHostEventIfRoom(
+            name: GuestFileAccessCall.responseEvent, userInfoJSON: busy, tabId: "one"
+        ))
+
+        let rpc = expectation(description: "Another tab receives its already queued RPC reply")
+        let admitted = expectation(description: "A later busy reply arrives after capacity returns")
+        renderer.onHostEvent = { name, json, tab in
+            if name == RealmServiceCall.responseEvent, tab == "two" { rpc.fulfill() }
+            if name == GuestFileAccessCall.responseEvent, tab == "one", json == busy { admitted.fulfill() }
+        }
+        gate.signal()
+        await fulfillment(of: [rpc], timeout: 5)
+        XCTAssertTrue(try host.sendHostEventIfRoom(
+            name: GuestFileAccessCall.responseEvent, userInfoJSON: busy, tabId: "one"
+        ))
+        await fulfillment(of: [admitted], timeout: 5)
+    }
+
     func testCancelledQueuedStreamDoesNotWriteAfterTheReaderRecovers() async throws {
         try await checkQueuedStreamStops(cancel: true)
     }
