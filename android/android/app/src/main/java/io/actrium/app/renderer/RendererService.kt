@@ -83,7 +83,7 @@ open class RendererService : Service() {
             try {
                 val bytes = ParcelFileDescriptor.AutoCloseInputStream(packageFd).use { it.readBytes() }
                 val code = extractGuestBundle(bytes, profileJson)
-                RendererGuestHolder.setGuestCode(code, profileJson ?: "{}")
+                RendererGuestHolder.setGuestCode(tabId, code, profileJson ?: "{}")
                 AppLog.i(TAG) { "guest bundle ready for $tabId: ${code.length} chars (pid=${Process.myPid()})" }
             } catch (e: Exception) {
                 AppLog.e(TAG, e) { "failed to load package for $tabId" }
@@ -136,6 +136,7 @@ open class RendererService : Service() {
         override fun closeTab(tabId: String) {
             mainHandler.post {
                 tabs.remove(tabId)?.scvh?.release()
+                RendererGuestHolder.remove(tabId)
                 AppLog.i(TAG) { "closeTab $tabId (pid=${Process.myPid()})" }
             }
         }

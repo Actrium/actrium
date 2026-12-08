@@ -11,19 +11,29 @@ import com.facebook.react.uimanager.ViewManager
 import java.lang.ref.WeakReference
 
 /**
- * Holds the verified guest bundle source for the current renderer process.
- * The renderer loads it from the verified .actr bytes; the JS guest host
- * pulls it once its RN instance is up (which may be after loadPackage).
+ * Holds the verified guest bundle source per tab in this renderer process.
+ * The renderer loads each package from the verified .actr bytes; the JS guest
+ * host pulls its own tab's bundle once its RN instance is up (which may be
+ * after loadPackage). Keyed by tabId because one process hosts multiple tabs
+ * of the same fingerprint — a single slot would let a later tab's package
+ * overwrite a not-yet-started tab's code and capability declarations.
  */
 object RendererGuestHolder {
     data class GuestPackage(val code: String, val profileJson: String)
 
-    @Volatile
-    var guestPackage: GuestPackage? = null
-        private set
+    private val packages = mutableMapOf<String, GuestPackage>()
 
-    fun setGuestCode(code: String, profileJson: String) {
-        guestPackage = GuestPackage(code, profileJson)
+    @Synchronized
+    fun setGuestCode(tabId: String, code: String, profileJson: String) {
+        packages[tabId] = GuestPackage(code, profileJson)
+    }
+
+    @Synchronized
+    fun guestPackage(tabId: String): GuestPackage? = packages[tabId]
+
+    @Synchronized
+    fun remove(tabId: String) {
+        packages.remove(tabId)
     }
 }
 
@@ -74,22 +84,22 @@ class RendererGuestModule(reactContext: ReactApplicationContext) :
     fun removeListeners(count: Int) = Unit
 
     @ReactMethod
-    fun getGuestCode(promise: Promise) {
-        val code = RendererGuestHolder.guestPackage?.code
+    fun getGuestCode(tabId: String, promise: Promise) {
+        val code = RendererGuestHolder.guestPackage(tabId)?.code
         if (code != null) {
             promise.resolve(code)
         } else {
-            promise.reject("NO_GUEST", "No verified guest bundle in this renderer yet")
+            promise.reject("NO_GUEST", "No verified guest bundle for tab $tabId in this renderer yet")
         }
     }
 
     @ReactMethod
-    fun getGuestProfile(promise: Promise) {
-        val profile = RendererGuestHolder.guestPackage?.profileJson
+    fun getGuestProfile(tabId: String, promise: Promise) {
+        val profile = RendererGuestHolder.guestPackage(tabId)?.profileJson
         if (profile != null) {
             promise.resolve(profile)
         } else {
-            promise.reject("NO_GUEST", "No verified guest metadata in this renderer yet")
+            promise.reject("NO_GUEST", "No verified guest metadata for tab $tabId in this renderer yet")
         }
     }
 

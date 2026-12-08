@@ -315,9 +315,11 @@ function ActriumGuestHost({ tabId }) {
     let attempts = 0;
     const pull = () => {
       if (!mounted || !RendererGuestModule) return;
+      // One process hosts multiple tabs of the same fingerprint, so the pull
+      // is keyed by tabId — each root gets its own package and profile.
       Promise.all([
-        RendererGuestModule.getGuestCode(),
-        RendererGuestModule.getGuestProfile(),
+        RendererGuestModule.getGuestCode(tabId),
+        RendererGuestModule.getGuestProfile(tabId),
       ])
         .then(([code, profileJson]) => {
           if (!mounted) return;
