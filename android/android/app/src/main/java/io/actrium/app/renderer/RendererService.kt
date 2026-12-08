@@ -13,7 +13,6 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.view.Display
 import android.view.SurfaceControlViewHost
-import android.view.View
 import com.facebook.react.ReactApplication
 import com.facebook.react.ReactRootView
 import io.actrium.app.BuildConfig
@@ -49,7 +48,7 @@ open class RendererService : Service() {
 
     private data class TabSurface(
         val scvh: SurfaceControlViewHost,
-        val view: View,
+        val view: ReactRootView,
     )
 
     private val binder = object : IRendererService.Stub() {
@@ -83,7 +82,18 @@ open class RendererService : Service() {
             try {
                 val bytes = ParcelFileDescriptor.AutoCloseInputStream(packageFd).use { it.readBytes() }
                 val code = extractGuestBundle(bytes, profileJson)
+                val replaceRunningGuest = RendererGuestHolder.guestPackage(tabId) != null
                 RendererGuestHolder.setGuestCode(tabId, code, profileJson ?: "{}")
+                if (replaceRunningGuest) {
+                    mainHandler.post {
+                        val root = tabs[tabId]?.view ?: return@post
+                        // The guest host pulls its package only on mount. Restart
+                        // the root after both new package and profile are visible
+                        // so the old Front cannot run with new host authorization.
+                        root.unmountReactApplication()
+                        startGuestApplication(root, tabId)
+                    }
+                }
                 AppLog.i(TAG) { "guest bundle ready for $tabId: ${code.length} chars (pid=${Process.myPid()})" }
             } catch (e: Exception) {
                 AppLog.e(TAG, e) { "failed to load package for $tabId" }
@@ -190,13 +200,18 @@ open class RendererService : Service() {
     /** Starts this process's RN instance on the ActriumGuestHost component.
      *  The verified guest code is pulled by JS via RendererGuestModule once
      *  the bundle is up (loadPackage may land before or after RN is ready). */
-    private fun buildGuestView(context: Context, tabId: String): View {
+    private fun buildGuestView(context: Context, tabId: String): ReactRootView {
         val reactRootView = ReactRootView(context)
         // ReactDelegate does this for Activity-hosted roots. A manually created
         // root defaults to Paper; in the app's bridgeless/Fabric runtime that
         // runs JS with a root tag that Paper never registers, so every
         // UIManager.createView fails with "Root node ... doesn't exist".
         reactRootView.setIsFabric(BuildConfig.IS_NEW_ARCHITECTURE_ENABLED)
+        startGuestApplication(reactRootView, tabId)
+        return reactRootView
+    }
+
+    private fun startGuestApplication(reactRootView: ReactRootView, tabId: String) {
         val reactInstanceManager = (application as ReactApplication)
             .reactNativeHost.reactInstanceManager
         // There is no Activity in a renderer process to deliver this lifecycle
@@ -209,7 +224,6 @@ open class RendererService : Service() {
             GUEST_COMPONENT_NAME,
             initialProps,
         )
-        return reactRootView
     }
 
     /** Reads guest.bundle.js (or the manifest's entry) out of the verified
