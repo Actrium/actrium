@@ -260,13 +260,11 @@ function useScrollToEndOnLayout(
 ) {
   const active = React.useRef(enabled);
   const frame = React.useRef<number | undefined>(undefined);
-  // Viewport and content measurements can arrive in separate frames. Suppress
-  // both initial frames without also skipping a later content update when they
-  // arrive together.
+  // Filter each source's initial measurement before scheduling so it cannot
+  // suppress a follow scroll already queued by a later update.
   const pendingInitial = React.useRef(
     preserveInitialOffset ? new Set<LayoutScrollSource>(['viewport', 'content']) : undefined
   );
-  const skipInitial = React.useRef(false);
   React.useLayoutEffect(() => {
     active.current = enabled;
     return () => {
@@ -278,16 +276,11 @@ function useScrollToEndOnLayout(
 
   return React.useCallback(
     (source: LayoutScrollSource) => {
-      if (!active.current) return;
-      if (pendingInitial.current?.delete(source)) skipInitial.current = true;
+      if (!active.current || pendingInitial.current?.delete(source)) return;
       if (frame.current !== undefined) return;
       frame.current = requestAnimationFrame(() => {
         frame.current = undefined;
         if (!active.current) return;
-        if (skipInitial.current) {
-          skipInitial.current = false;
-          return;
-        }
         view.current?.scrollToEnd({ animated: false });
       });
     },

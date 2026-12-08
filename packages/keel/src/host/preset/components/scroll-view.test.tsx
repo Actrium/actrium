@@ -344,6 +344,74 @@ test('preserves a restored offset through the first layout before resuming layou
   }
 });
 
+test('keeps a later content update queued with the first viewport layout', async () => {
+  const { flushFrame, restore } = mockAnimationFrames();
+  const calls: { animated: boolean }[] = [];
+  const nativeView = { scrollToEnd: (options: { animated: boolean }) => calls.push(options) };
+  let renderer: ReturnType<typeof create> | undefined;
+  try {
+    await act(async () => {
+      renderer = create(
+        <ScrollView contentOffset={{ x: 0, y: 240 }} scrollToEndOnLayout />,
+        { createNodeMock: () => nativeView }
+      );
+    });
+    const nativeScroll = renderer!.root.findByType(NativeScrollView);
+
+    await act(async () => {
+      nativeScroll.props.onContentSizeChange(600, 1000);
+      flushFrame();
+    });
+    expect(calls).toEqual([]);
+
+    await act(async () => {
+      nativeScroll.props.onContentSizeChange(600, 1200);
+      nativeScroll.props.onLayout(viewportLayout);
+      flushFrame();
+    });
+    expect(calls).toEqual([{ animated: false }]);
+  } finally {
+    await act(async () => { renderer?.unmount(); });
+    restore();
+  }
+});
+
+test('does not carry initial suppression across a layout-following toggle', async () => {
+  const { flushFrame, restore } = mockAnimationFrames();
+  const calls: { animated: boolean }[] = [];
+  const nativeView = { scrollToEnd: (options: { animated: boolean }) => calls.push(options) };
+  const tree = (enabled: boolean) => (
+    <ScrollView contentOffset={{ x: 0, y: 240 }} scrollToEndOnLayout={enabled} />
+  );
+  let renderer: ReturnType<typeof create> | undefined;
+  const nativeScroll = () => renderer!.root.findByType(NativeScrollView);
+  try {
+    await act(async () => {
+      renderer = create(tree(true), { createNodeMock: () => nativeView });
+    });
+    await act(async () => {
+      nativeScroll().props.onLayout(viewportLayout);
+      flushFrame();
+    });
+    expect(calls).toEqual([]);
+
+    await act(async () => {
+      nativeScroll().props.onContentSizeChange(600, 1000);
+      renderer!.update(tree(false));
+    });
+    await act(async () => { flushFrame(); });
+    await act(async () => { renderer!.update(tree(true)); });
+    await act(async () => {
+      nativeScroll().props.onContentSizeChange(600, 1200);
+      flushFrame();
+    });
+    expect(calls).toEqual([{ animated: false }]);
+  } finally {
+    await act(async () => { renderer?.unmount(); });
+    restore();
+  }
+});
+
 test('preserves a restored offset across split initial layout frames', async () => {
   const { flushFrame, restore } = mockAnimationFrames();
   const calls: { animated: boolean }[] = [];
