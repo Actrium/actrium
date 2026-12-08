@@ -183,16 +183,20 @@ the `asp-service` account.
 
 ## Use an actr publisher
 
-In **actr publisher**, add a Console HTTPS origin and pin its Ed25519
-public key as Base64. Supply a read-only Publisher access token when required. Create and revoke tokens
-in the Publisher page. ASP stores the token in its private state database and
-sends it as a Bearer credential for inventory and package downloads.
+In **Publishers**, add a name, HTTPS origin, and a read-only access token when
+required. ASP verifies the origin's signed Publisher Profile and accepts its
+identity through the Loran Publisher Registry. On first registration, the
+HTTPS domain and verified profile establish the initial trust pins; later
+updates must follow the accepted rotation chain. Create and revoke access
+tokens in the Publisher page. ASP stores the token in its private state database
+and sends it as a Bearer credential for inventory and package downloads.
 
 Choose the Publisher under **Prepare Service** and select a published digest.
 ASP checks the archive size, SHA-256, manifest identity, profile, and signature
-before publishing the verified copy in its cache. A Service may be prepared
-without a Front. Select a matching Front when preparing or from the prepared
-Service's details before reserving a resource pool for initialization.
+before publishing the verified copy in its cache. The signing key is resolved
+from the Publisher Registry for the release's Publisher and key ID. The
+Publisher Profile is refreshed under the existing pins before preparing a
+release. Prepare does not require a Front or a Realm Profile.
 
 ## Deploy and verify
 

@@ -47,7 +47,6 @@ export function AspPublishers({
       await api.aspManagement("/publishers", {
         name: String(fields.get("name")).trim(),
         url: String(fields.get("url")).trim(),
-        public_key: String(fields.get("public_key")).trim(),
         token: String(fields.get("token")),
       });
       setAdding(false);
@@ -129,7 +128,7 @@ export function AspPublishers({
       <section className={managementCard + " overflow-hidden"}>
         <ManagementTable
           label="actr publishers"
-          columns={["Name", "Origin", "Verification key", ""]}
+          columns={["Name", "Origin", ""]}
         >
           {(dashboard?.publishers ?? []).map((publisher) => (
             <tr key={publisher.id} className={managementRow}>
@@ -137,9 +136,6 @@ export function AspPublishers({
                 {publisher.name}
               </td>
               <td className={managementCell}>{publisher.url}</td>
-              <td className={managementCell}>
-                <code className="text-xs">{publisher.key_id}</code>
-              </td>
               <td className={managementCell}>
                 <button
                   type="button"
@@ -156,7 +152,7 @@ export function AspPublishers({
           ))}
           {dashboard && !dashboard.publishers.length && (
             <tr>
-              <td colSpan={4} className={managementCell + " text-gray-500"}>
+              <td colSpan={3} className={managementCell + " text-gray-500"}>
                 No external Publishers added. The local actr publisher is
                 available when preparing a Service.
               </td>
@@ -164,7 +160,7 @@ export function AspPublishers({
           )}
           {!dashboard && (
             <tr>
-              <td colSpan={4} className={managementCell + " text-gray-500"}>
+              <td colSpan={3} className={managementCell + " text-gray-500"}>
                 Loading Publishers…
               </td>
             </tr>
@@ -207,15 +203,6 @@ export function AspPublishers({
               />
             </label>
             <label className="block">
-              Ed25519 public key (Base64)
-              <input
-                className={field}
-                name="public_key"
-                required
-                disabled={busy}
-              />
-            </label>
-            <label className="block">
               Publisher access token (optional)
               <input
                 className={field}
@@ -226,8 +213,8 @@ export function AspPublishers({
               />
             </label>
             <p className="text-gray-500">
-              The public key verifies packages. The token grants read-only
-              access when required by the Publisher.
+              ASP verifies the Publisher Profile and package signatures
+              automatically. The token grants read-only access when required.
             </p>
             <div className="flex justify-end gap-2">
               <button
@@ -260,7 +247,7 @@ export function AspPublishers({
               </div>
               <div>
                 <dt className="font-medium text-gray-500">
-                  Verification key ID
+                  Signing key at registration
                 </dt>
                 <dd className="break-all font-mono text-xs">
                   {selected.key_id}

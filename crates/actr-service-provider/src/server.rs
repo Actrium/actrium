@@ -13,7 +13,7 @@ use crate::{
         Action, DeploymentReceipt, DispatchApplication, Enroll, Enrollment, ManagedInventory,
         ManagedPool, ManagedService, Poll, PreparePublished, PreparedService, StartPublished, Task,
     },
-    publishers::{ConsolePublishers, PublisherSummary, RegisterPublisher, Release},
+    publishers::{ConsolePublishers, PublisherSummary, PublisherTrust, RegisterPublisher, Release},
     store::{ApplicationService, Operation, Pool, Service, Store, now},
     tls::{Listener, PeerCertificate, digest, new_client_certificate},
 };
@@ -104,7 +104,7 @@ impl IntoResponse for ApiError {
 }
 
 impl Server {
-    pub async fn bind(config: Config) -> Result<(Self, Listener)> {
+    pub async fn bind(config: Config, trust: Arc<dyn PublisherTrust>) -> Result<(Self, Listener)> {
         ensure!(
             config.public_url.scheme() == "https"
                 && config.public_url.path() == "/"
@@ -124,7 +124,7 @@ impl Server {
                 .transpose()?
                 .unwrap_or_default()
                 .with_cache(config.database.with_extension("packages"))?,
-            publishers: ConsolePublishers::new()?,
+            publishers: ConsolePublishers::new(trust)?,
             loran: Loran::new(
                 config.loran_url,
                 read_string(&config.loran_password_file)?,
@@ -799,8 +799,8 @@ async fn register_publisher(
     State(state): State<Shared>,
     Json(input): Json<RegisterPublisher>,
 ) -> Api<(StatusCode, Json<PublisherSummary>)> {
-    let publisher = input.validate()?;
-    state.publishers.releases(&publisher).await?;
+    let mut publisher = input.validate()?;
+    state.publishers.connect(&mut publisher).await?;
     state.store.add_publisher(&publisher)?;
     Ok((StatusCode::CREATED, Json(publisher.summary)))
 }

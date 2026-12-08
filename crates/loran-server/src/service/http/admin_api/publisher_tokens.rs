@@ -134,6 +134,7 @@ struct Release {
     sha256: String,
     profile: String,
     size: u64,
+    signing_key_id: String,
 }
 async fn inventory(
     State(state): State<Arc<AdminApiState>>,
@@ -143,21 +144,47 @@ async fn inventory(
     let Json(packages) = packages::list_published(State(state.clone())).await?;
     let mut releases = Vec::new();
     for p in packages {
-        let size = if let Some(store) = &state.package_uploads {
-            store
-                .published_manifest(p.sha256.clone())
-                .await?
-                .map(|(_, size)| size)
+        let stored = if let Some(store) = &state.package_uploads {
+            store.published_manifest(p.sha256.clone()).await?
         } else {
             None
         };
-        let size=match size {Some(n)=>n,None=>sqlx::query_scalar::<_,i64>("SELECT published_size FROM publisher_release WHERE published_sha256=? AND status='published'").bind(&p.sha256).fetch_optional(get_database().get_pool()).await.map_err(|_|unavailable())?.unwrap_or(0) as u64};
+        let (manifest, size) = match stored {
+            Some(release) => release,
+            None => {
+                let size: i64 = sqlx::query_scalar("SELECT published_size FROM publisher_release WHERE published_sha256=? AND status='published'")
+                    .bind(&p.sha256)
+                    .fetch_optional(get_database().get_pool())
+                    .await
+                    .map_err(|_| unavailable())?
+                    .ok_or_else(unavailable)?;
+                let path = state
+                    .package_catalog
+                    .as_ref()
+                    .ok_or_else(unavailable)?
+                    .staging_parent
+                    .join("managed-packages")
+                    .join(format!("published-{}.actr", p.sha256));
+                let manifest = tokio::task::spawn_blocking(move || {
+                    let file = std::fs::File::open(path)?;
+                    actr_pack::read_actr_package_file_manifest(&file).map_err(std::io::Error::other)
+                })
+                .await
+                .map_err(|_| unavailable())?
+                .map_err(|_| unavailable())?;
+                (manifest, u64::try_from(size).map_err(|_| unavailable())?)
+            }
+        };
         if size > 0 {
+            if manifest.actr_type() != p.actr_type || manifest.workload.profile != p.runtime {
+                return Err(unavailable());
+            }
             releases.push(Release {
                 actor_type: p.actr_type,
                 sha256: p.sha256,
                 profile: p.runtime,
                 size,
+                signing_key_id: manifest.signature.key_id,
             });
         }
     }

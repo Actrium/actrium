@@ -746,7 +746,11 @@ impl ServiceManager {
             public_https: asp.public_https.clone(),
             realm_domain,
         };
-        Server::bind(config)
+        let trust = Arc::new(super::publisher_trust::LoranPublisherTrust::new(
+            platform::storage::db::get_database().get_pool().clone(),
+            self.config.realm.max_publishers(),
+        ));
+        Server::bind(config, trust)
             .await
             .map(Some)
             .context("initialize embedded ASP")

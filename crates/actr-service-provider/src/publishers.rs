@@ -1,8 +1,6 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use ed25519_dalek::VerifyingKey;
 use reqwest::{Client, Response, Url};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -13,6 +11,27 @@ use crate::{
 };
 
 const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
+const MAX_DESCRIPTOR_BYTES: usize = 1024 * 1024;
+
+/// The embedding host owns Publisher identity pins and key rotation policy.
+#[async_trait::async_trait]
+pub trait PublisherTrust: Send + Sync {
+    async fn accept_profile(
+        &self,
+        domain: &str,
+        descriptor: &[u8],
+        allow_new: bool,
+    ) -> Result<TrustedKey>;
+
+    async fn package_key(&self, domain: &str, key_id: &str) -> Result<TrustedKey>;
+
+    async fn refresh_registered_domain(&self, domain: &str) -> Result<()>;
+}
+
+pub struct TrustedKey {
+    pub key_id: String,
+    pub public_key: String,
+}
 
 #[derive(Clone, Serialize)]
 pub struct PublisherSummary {
@@ -32,7 +51,6 @@ pub struct Publisher {
 pub struct RegisterPublisher {
     pub name: String,
     pub url: Url,
-    pub public_key: String,
     pub token: String,
 }
 
@@ -57,20 +75,14 @@ impl RegisterPublisher {
             self.token.len() <= 1024 && self.token.bytes().all(|b| b.is_ascii_graphic()),
             "Publisher token is invalid"
         );
-        let raw: [u8; 32] = STANDARD
-            .decode(self.public_key.trim())
-            .context("Publisher key must be base64-encoded")?
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("Publisher public key must be 32 bytes"))?;
-        VerifyingKey::from_bytes(&raw).context("invalid Ed25519 public key")?;
         Ok(Publisher {
             summary: PublisherSummary {
                 id: Uuid::new_v4(),
                 name: name.into(),
                 url: self.url,
-                key_id: actr_pack::compute_key_id(&raw),
+                key_id: String::new(),
             },
-            public_key: STANDARD.encode(raw),
+            public_key: String::new(),
             token: self.token,
         })
     }
@@ -83,6 +95,7 @@ pub struct Release {
     pub sha256: String,
     pub profile: String,
     pub size: u64,
+    pub signing_key_id: String,
 }
 
 impl Release {
@@ -101,6 +114,15 @@ impl Release {
         validate_digest(&self.sha256)?;
         actr_protocol::ActrType::from_string_repr(&self.actor_type)?;
         ensure!(
+            self.signing_key_id
+                .strip_prefix("actr-pub-")
+                .is_some_and(|suffix| suffix.len() == 16
+                    && suffix
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
+            "invalid package signing key ID"
+        );
+        ensure!(
             self.size > 0 && self.size <= self.limit(),
             "released archive size exceeds the Workload Profile limit"
         );
@@ -118,10 +140,11 @@ impl Release {
 
 pub struct ConsolePublishers {
     client: Client,
+    trust: Arc<dyn PublisherTrust>,
 }
 
 impl ConsolePublishers {
-    pub fn new() -> Result<Self> {
+    pub fn new(trust: Arc<dyn PublisherTrust>) -> Result<Self> {
         Ok(Self {
             client: Client::builder()
                 .use_rustls_tls()
@@ -129,7 +152,36 @@ impl ConsolePublishers {
                 .timeout(Duration::from_secs(120))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
+            trust,
         })
+    }
+
+    async fn accept_origin(&self, publisher: &Publisher, allow_new: bool) -> Result<TrustedKey> {
+        let domain = publisher
+            .summary
+            .url
+            .host_str()
+            .context("Publisher origin has no host")?;
+        let endpoint = publisher.summary.url.join(".well-known/actr")?;
+        let response = self
+            .client
+            .get(endpoint)
+            .timeout(Duration::from_secs(12))
+            .send()
+            .await?
+            .error_for_status()?;
+        let descriptor = read_bounded(response, MAX_DESCRIPTOR_BYTES).await?;
+        self.trust
+            .accept_profile(domain, &descriptor, allow_new)
+            .await
+    }
+
+    pub async fn connect(&self, publisher: &mut Publisher) -> Result<()> {
+        self.releases(publisher).await?;
+        let key = self.accept_origin(publisher, true).await?;
+        publisher.summary.key_id = key.key_id;
+        publisher.public_key = key.public_key;
+        Ok(())
     }
 
     pub async fn releases(&self, publisher: &Publisher) -> Result<Vec<Release>> {
@@ -202,11 +254,30 @@ impl ConsolePublishers {
         release: &Release,
         catalog: &Catalog,
     ) -> Result<Artifact> {
+        let actor_type = actr_protocol::ActrType::from_string_repr(&release.actor_type)?;
+        if publisher.summary.url.host_str() == Some(actor_type.publisher.as_str()) {
+            // Refresh under the original registry pins before resolving rotated keys.
+            self.accept_origin(publisher, false).await?;
+        } else {
+            // A distribution endpoint may host packages from other Publishers.
+            // Those identities must already be trusted by the embedding host.
+            self.trust
+                .refresh_registered_domain(&actor_type.publisher)
+                .await?;
+        }
+        let key = self
+            .trust
+            .package_key(&actor_type.publisher, &release.signing_key_id)
+            .await?;
+        ensure!(
+            key.key_id == release.signing_key_id,
+            "Publisher signing key ID mismatch"
+        );
         let expected = Artifact {
             sha256: release.sha256.clone(),
             actor_type: release.actor_type.clone(),
-            public_key: publisher.public_key.clone(),
-            key_id: publisher.summary.key_id.clone(),
+            public_key: key.public_key,
+            key_id: key.key_id,
         };
         let href = publisher
             .summary
@@ -239,4 +310,36 @@ async fn read_bounded(mut response: Response, limit: usize) -> Result<Vec<u8>> {
         body.extend_from_slice(&chunk);
     }
     Ok(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publisher_registration_requires_no_manual_key() -> Result<()> {
+        let input: RegisterPublisher = serde_json::from_value(serde_json::json!({
+            "name": "Example Publisher", "url": "https://publisher.example/", "token": "read-token"
+        }))?;
+        let publisher = input.validate()?;
+        assert_eq!(publisher.summary.name, "Example Publisher");
+        assert!(publisher.public_key.is_empty());
+        assert!(publisher.summary.key_id.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn release_requires_a_canonical_signing_key_id() -> Result<()> {
+        let mut release = Release {
+            actor_type: "publisher.example/service@1.0.0".into(),
+            sha256: "a".repeat(64),
+            profile: "actr.component/1".into(),
+            size: 1,
+            signing_key_id: "actr-pub-0123456789abcdef".into(),
+        };
+        release.validate()?;
+        release.signing_key_id = "invalid".into();
+        assert!(release.validate().is_err());
+        Ok(())
+    }
 }
