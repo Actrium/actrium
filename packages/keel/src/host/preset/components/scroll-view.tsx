@@ -260,23 +260,42 @@ function useScrollToEndOnLayout(
 ) {
   const active = React.useRef(enabled);
   const frame = React.useRef<number | undefined>(undefined);
-  // Filter each source's initial measurement before scheduling so it cannot
-  // suppress a follow scroll already queued by a later update.
+  // Keep each source suppressed through its own initial frame. Repeated
+  // measurements in that frame must not overwrite the restored offset.
   const pendingInitial = React.useRef(
     preserveInitialOffset ? new Set<LayoutScrollSource>(['viewport', 'content']) : undefined
   );
+  const initialFrames = React.useRef(new Map<LayoutScrollSource, number>());
   React.useLayoutEffect(() => {
     active.current = enabled;
     return () => {
       active.current = false;
       if (frame.current !== undefined) cancelAnimationFrame(frame.current);
       frame.current = undefined;
+      for (const [source, id] of initialFrames.current) {
+        cancelAnimationFrame(id);
+        pendingInitial.current?.delete(source);
+      }
+      initialFrames.current.clear();
     };
   }, [enabled]);
 
   return React.useCallback(
     (source: LayoutScrollSource) => {
-      if (!active.current || pendingInitial.current?.delete(source)) return;
+      const initial = pendingInitial.current?.has(source) ?? false;
+      if (!active.current) {
+        if (initial) pendingInitial.current?.delete(source);
+        return;
+      }
+      if (initial) {
+        if (initialFrames.current.has(source)) return;
+        const id = requestAnimationFrame(() => {
+          pendingInitial.current?.delete(source);
+          initialFrames.current.delete(source);
+        });
+        initialFrames.current.set(source, id);
+        return;
+      }
       if (frame.current !== undefined) return;
       frame.current = requestAnimationFrame(() => {
         frame.current = undefined;
