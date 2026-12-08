@@ -246,6 +246,13 @@ class SigningTests(unittest.TestCase):
         self.assertEqual(validation.returncode, 0, validation.stdout + validation.stderr)
         checksum = image.with_suffix(".dmg.sha256")
         checksum.unlink()
+        unnotarized = subprocess.run(
+            [*verify, "true", "0123456789", "false"], capture_output=True, text=True,
+        )
+        self.assertNotEqual(unnotarized.returncode, 0, unnotarized.stdout + unnotarized.stderr)
+        self.assertIn("actrium-mount.", unnotarized.stdout)
+        self.assertIn("code failed to satisfy specified code requirement", unnotarized.stderr)
+        self.assertFalse(checksum.exists())
         subprocess.run(
             ["codesign", "--sign", "-", "--timestamp=none", str(image)],
             capture_output=True, check=True,

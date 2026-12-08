@@ -284,11 +284,27 @@ jobs:
           set -euo pipefail
           VERSION="${TAG#v}"
           NOTES_FILE=$(mktemp)
+          HEADER_FILE=$(mktemp)
+          cp .github/release-notes-header.md "$HEADER_FILE"
+          if [[ "$RELEASE_BRANCH" == main && "$PRE_RELEASE" == false ]]; then
+            cat >> "$HEADER_FILE" <<'EOF'
+
+          ## Actrium for macOS
+
+          The Apple Silicon `_unsigned.dmg` is unsigned and unnotarized. macOS may
+          block it on first launch. Use it only for isolated testing with disposable
+          data. The Renderer lacks the App Sandbox entitlement and the bundled apps
+          lack their shared App Group entitlement. Realm connectivity and encrypted
+          storage across updates require runtime verification.
+
+          ---
+          EOF
+          fi
           if [[ "$DRY_RUN" == "true" ]]; then
             # A rehearsal can start from a commit without reviewed release notes.
             python3 scripts/actr/generate-changelog.py \
               --version "$VERSION" --to-ref HEAD --branch "$RELEASE_BRANCH" \
-              --header .github/release-notes-header.md --output "$NOTES_FILE"
+              --header "$HEADER_FILE" --output "$NOTES_FILE"
             echo "[dry-run] Generated release notes for $TAG without publishing"
             exit 0
           fi
@@ -300,7 +316,7 @@ jobs:
 
           python3 scripts/actr/generate-changelog.py \
             --version "$VERSION" --to-ref HEAD --from-release-commit \
-            --header .github/release-notes-header.md --output "$NOTES_FILE"
+            --header "$HEADER_FILE" --output "$NOTES_FILE"
 
           args=(
             --repo "$GITHUB_REPOSITORY"
@@ -844,13 +860,7 @@ jobs:
       tag: v${{ needs.context.outputs.version }}
       source_sha: ${{ needs.context.outputs.release_sha }}
       publish: ${{ !fromJSON(needs.context.outputs.dry_run) }}
-    secrets:
-      MACOS_SIGNING_P12_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
-      MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
-      MACOS_HOST_PROFILE_BASE64: ${{ secrets.MACOS_HOST_PROFILE_BASE64 }}
-      MACOS_RENDERER_PROFILE_BASE64: ${{ secrets.MACOS_RENDERER_PROFILE_BASE64 }}
-      MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
-      MACOS_NOTARY_APP_PASSWORD: ${{ secrets.MACOS_NOTARY_APP_PASSWORD }}
+      unsigned_release: true
 
   # ── Publish Loran server binaries ───────────────────────────────────────
   publish-loran:

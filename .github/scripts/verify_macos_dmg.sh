@@ -6,8 +6,17 @@ app_version=$2
 build_number=$3
 signed=${4-false}
 team_id=${5:-}
+notarized=${6-$signed}
 if [[ "$signed" != true && "$signed" != false ]]; then
   echo 'ERROR: Expected true or false for signed DMG verification.' >&2
+  exit 1
+fi
+if [[ "$notarized" != true && "$notarized" != false ]]; then
+  echo 'ERROR: Expected true or false for notarized DMG verification.' >&2
+  exit 1
+fi
+if [[ "$notarized" == true && "$signed" != true ]]; then
+  echo 'ERROR: Notarized DMG verification requires signed app verification.' >&2
   exit 1
 fi
 if [[ "$signed" == true ]]; then
@@ -19,6 +28,8 @@ if [[ "$signed" == true ]]; then
     and certificate 1[field.1.2.840.113635.100.6.2.6] exists
     and certificate leaf[field.1.2.840.113635.100.6.1.13] exists
     and certificate leaf[subject.OU] = \"$team_id\""
+fi
+if [[ "$notarized" == true ]]; then
   codesign --verify --strict -R "=$developer_id" "$asset"
   xcrun stapler validate "$asset"
 fi
@@ -63,7 +74,9 @@ if [[ "$signed" == true ]]; then
   codesign --verify --strict -R "=$developer_id" "$renderer"
   /usr/bin/python3 "$profile_tool" "$bundle" "$team_id"
   /usr/bin/python3 "$profile_tool" "$renderer" "$team_id"
-  xcrun stapler validate "$bundle"
+  if [[ "$notarized" == true ]]; then
+    xcrun stapler validate "$bundle"
+  fi
 fi
 
 shasum -a 256 "$asset" > "$asset.sha256"
