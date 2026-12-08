@@ -5,12 +5,15 @@ using uniffi.actrium_core;
 
 namespace Actrium.Windows;
 
-internal sealed class ActrTabStorage
+internal sealed class ActrTabStorage : IDisposable
 {
 #if ACTRIUM_CORE_BINDINGS
+    private readonly object gate = new();
     private readonly string database;
     private readonly string origin;
     private readonly IReadOnlyList<string> permissions;
+    private GuestLocalStorage? storage;
+    private bool disposed;
 
     private ActrTabStorage(string database, string origin, IReadOnlyList<string> permissions)
     {
@@ -66,20 +69,22 @@ internal sealed class ActrTabStorage
         using var input = JsonDocument.Parse(payload.GetProperty("inputJson").GetString()!);
         var arguments = input.RootElement;
         var key = arguments.GetProperty("key").GetString() ?? throw new InvalidDataException("Missing ACTR storage key.");
-        using var storage = new GuestLocalStorage(database);
+        var store = GetStorage();
         switch (operation)
         {
             case "getItem":
-                return JsonSerializer.Serialize(storage.GetItem(origin, key));
+                return JsonSerializer.Serialize(store.GetItem(origin, key));
             case "setItem":
-                storage.SetItem(origin, key, arguments.GetProperty("value").GetString()!);
+                if (!arguments.TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.String)
+                    throw new InvalidDataException("The ACTR storage setItem value must be a string.");
+                store.SetItem(origin, key, value.GetString()!);
                 break;
             case "removeItem":
-                storage.RemoveItem(origin, key);
+                store.RemoveItem(origin, key);
                 break;
             case "replaceItems":
                 var replacement = arguments.GetProperty("replacement");
-                storage.ReplaceItems(origin, key, replacement.GetProperty("expected").GetString(),
+                store.ReplaceItems(origin, key, replacement.GetProperty("expected").GetString(),
                     replacement.GetProperty("remove").EnumerateArray().Select(item => item.GetString()!).ToArray(),
                     replacement.GetProperty("set").EnumerateArray().Select(item =>
                         new GuestLocalStorageItem(item.GetProperty("key").GetString()!, item.GetProperty("value").GetString()!)).ToArray());
@@ -90,6 +95,29 @@ internal sealed class ActrTabStorage
         return "null";
 #else
         throw new PlatformNotSupportedException("ACTR storage requires the Core bindings.");
+#endif
+    }
+
+#if ACTRIUM_CORE_BINDINGS
+    private GuestLocalStorage GetStorage()
+    {
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            return storage ??= new GuestLocalStorage(database);
+        }
+    }
+#endif
+
+    public void Dispose()
+    {
+#if ACTRIUM_CORE_BINDINGS
+        lock (gate)
+        {
+            disposed = true;
+            storage?.Dispose();
+            storage = null;
+        }
 #endif
     }
 

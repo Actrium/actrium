@@ -12,10 +12,15 @@ IME candidate placement. The build workspace is reused on later runs.
 pwsh -File windows/rnw/Build.ps1
 ```
 
-Set `ACTRIUM_WINDOWS_RNW_HELPER` to the absolute path printed by the build
-to use it from a development copy of the WinForms application. For a
-portable layout place the Helper's output directory under `rnw` beside
-`Actrium.exe`.
+For a portable layout, place the Helper's output directory under `rnw`
+beside `Actrium.exe`. The Host defaults to `rnw/ActriumRnwHelper.exe`.
+
+For development and smoke tests, set `ACTRIUM_WINDOWS_RNW_HELPER` to the
+absolute executable path printed by the build. The override is supported in
+Debug and Release because the Windows renderer smoke test runs in Release.
+The Host launches the selected executable with the current user's privileges,
+so set this variable only in a trusted launch environment and point it to a
+Helper build you trust.
 
 The Host accepts packages and owns navigation, permissions and Service
 sessions. The renderer protocol assigns each view a Tab ID and generation.

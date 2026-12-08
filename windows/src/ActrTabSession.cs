@@ -174,6 +174,7 @@ internal sealed class ActrTabSession : IDisposable
     {
         try
         {
+            storage?.Dispose();
             if (renderer is not null)
                 await renderer.DisposeAsync();
         }

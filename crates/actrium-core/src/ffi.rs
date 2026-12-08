@@ -4171,6 +4171,25 @@ mod tests {
         assert_eq!(info.system_app_type, None);
     }
 
+    #[test]
+    fn ffi_optional_capabilities_requires_a_valid_manifest() {
+        let manifest = FFI_TEST_MANIFEST.replace(
+            "[extensions.actrium]",
+            r#"optional-capabilities = ["host:local-storage"]
+                [extensions.actrium]"#,
+        );
+        assert_eq!(
+            actr_package_optional_capabilities(manifest.clone()).unwrap(),
+            ["host:local-storage"]
+        );
+
+        let invalid = manifest.replace("algorithm = \"ed25519\"", "algorithm = \"invalid\"");
+        assert!(matches!(
+            actr_package_optional_capabilities(invalid),
+            Err(CoreError::InvalidJson(_))
+        ));
+    }
+
     fn signed_test_package(key: SigningKey, workload: &[u8]) -> Vec<u8> {
         let manifest = ActrPackageManifest::from_toml(FFI_TEST_MANIFEST).unwrap();
         actr_pack::pack_actr_package(&actr_pack::ActrPackOptions {

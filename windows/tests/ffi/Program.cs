@@ -137,7 +137,7 @@ internal sealed class CoreProbe(string fixtures)
             throw new InvalidOperationException($"Expected {expected}, got {actual}.");
     }
 
-    private static void Throws<T>(Action test) where T : Exception
+    internal static void Throws<T>(Action test) where T : Exception
     {
         try
         {
