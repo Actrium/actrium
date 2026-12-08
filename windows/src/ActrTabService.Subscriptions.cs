@@ -14,6 +14,7 @@ internal sealed partial class ActrTabService
     private HashSet<string> declaredEvents = [];
     private Func<string, object, Task>? publish;
     private Task? eventPump;
+    private bool restartEventPumpOnExit;
 
     public void BindPublisher(Func<string, object, Task> publisher) => publish = publisher;
 
@@ -55,10 +56,18 @@ internal sealed partial class ActrTabService
                 throw new InvalidOperationException("The ACTR tab has too many Service event subscriptions.");
             var id = Guid.NewGuid().ToString("N");
             eventSubscriptions[id] = requested;
-            if (eventPump is null || eventPump.IsCompleted)
-                eventPump = Task.Run(() => PumpEventsAsync(reader));
+            if (eventPump is null)
+                StartEventPump(reader);
+            else
+                restartEventPumpOnExit = true;
             return id;
         }
+    }
+
+    private void StartEventPump(ChannelReader<ServiceEventBridge> reader)
+    {
+        restartEventPumpOnExit = false;
+        eventPump = Task.Run(() => PumpEventsAsync(reader));
     }
 
     private async Task PumpRepliesAsync(string id, string stream, ChannelReader<DataChunk> reader)
@@ -115,6 +124,16 @@ internal sealed partial class ActrTabService
         catch (Exception error) when (error is OperationCanceledException or IOException or InvalidOperationException)
         {
             // A later subscription can restart forwarding if the event channel is still open.
+        }
+        finally
+        {
+            lock (gate)
+            {
+                eventPump = null;
+                // A subscription accepted while forwarding was active may already be waiting for events.
+                if (restartEventPumpOnExit && !closed && !reader.Completion.IsCompleted)
+                    StartEventPump(reader);
+            }
         }
     }
 }
