@@ -1132,6 +1132,30 @@ def test_dependency_audit_covers_all_workspace_lockfiles() -> None:
         assert lockfile in audit_job, f"missing lockfile in audit job: {lockfile}"
 
 
+def test_windows_release_matches_macos_triggers() -> None:
+    train = RELEASE_TRAIN_WORKFLOW.read_text(encoding="utf-8")
+    macos = _job(train, "publish-actrium-macos", "publish-actrium-windows")
+    windows = _job(train, "publish-actrium-windows", "publish-loran")
+    for key in ("needs", "if", "tag", "source_sha", "publish"):
+        pattern = rf"^ +{key}: (.+)$"
+        assert re.search(pattern, windows, re.M)[1] == re.search(pattern, macos, re.M)[1], key
+
+    workflows = RELEASE_TRAIN_WORKFLOW.parent
+    macos_manual = (workflows / "release-actrium-macos.yml").read_text(encoding="utf-8")
+    windows_manual = (workflows / "release-actrium-windows.yml").read_text(encoding="utf-8")
+    manual_events = windows_manual.split("on:\n", 1)[1].split("permissions:", 1)[0]
+    assert re.findall(r"^  (\w+):", manual_events, re.M) == ["workflow_dispatch"]
+    for key in ("default", "source_sha", "publish"):
+        pattern = rf"^ +{key}: (.+)$"
+        assert re.search(pattern, windows_manual, re.M)[1] == re.search(pattern, macos_manual, re.M)[1], key
+
+    reusable = (workflows / "_actrium-windows-release.yml").read_text(encoding="utf-8")
+    assert "if: inputs.publish && inputs.tag == ''" in reusable
+    assert "if: inputs.publish && inputs.tag != ''" in reusable
+    assert 'if: "!inputs.publish"' in reusable
+    assert "refs/heads/main" in reusable
+
+
 if __name__ == "__main__":
     test_dependency_audit_covers_all_workspace_lockfiles()
     test_gate_aggregates_webrtc_domain()
@@ -1160,6 +1184,7 @@ if __name__ == "__main__":
     test_pull_request_permission_scanner_handles_supported_syntax()
     test_release_train_reuses_actrsharp_workflow()
     test_macos_delivery_requires_stable_signing()
+    test_windows_release_matches_macos_triggers()
     test_csharp_pr_gate_uses_light_fixture_and_nightly_keeps_full_matrix()
     test_release_train_forwards_release_context()
     test_release_train_supports_generic_maintenance_branches()

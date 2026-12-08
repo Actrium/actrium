@@ -121,6 +121,7 @@ required_files=(
   "docs/migration/actrium/windows-client.md"
   "windows/VERSION"
   "windows/packaging/actrium-installer.iss"
+  "windows/packaging/build-installer.ps1"
   "scripts/actrium/package-windows.sh"
   "scripts/actrium/package-windows.ps1"
 )
@@ -1950,12 +1951,13 @@ for packaging_symbol in \
   '[-][-]self-contained' \
   'actrium_core\.dll' \
   'Compress-Archive' \
+  'build-installer\.ps1' \
   'ISCC' \
   'actrium-installer\.iss' \
   'LinkId=2124703' \
   'code-signing certificate'
 do
-  if ! rg -q "$packaging_symbol" scripts/actrium/package-windows.ps1; then
+  if ! rg -q "$packaging_symbol" scripts/actrium/package-windows.ps1 windows/packaging/build-installer.ps1; then
     missing_packaging_pipeline_symbols+=("$packaging_symbol")
   fi
 done
