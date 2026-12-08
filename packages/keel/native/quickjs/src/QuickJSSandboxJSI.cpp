@@ -328,25 +328,45 @@ void QuickJSSandboxContext::rejectionTracker(JSContext *ctx,
     return;
   }
 
-  // Read only plain data properties: running guest getters or toString here
-  // would re-enter the sandbox from inside a QuickJS internal callback.
+  // Inspect only own data descriptors on real Error objects. Generic property
+  // reads can invoke guest accessors or Proxy traps inside this QuickJS
+  // internal callback; other objects therefore get only a generic label.
   std::string message;
-  auto appendProp = [&](const char *prop) {
-    JSValue value = JS_GetPropertyStr(ctx, reason, prop);
-    if (JS_IsString(value)) {
-      const char *str = JS_ToCString(ctx, value);
+  auto appendErrorDataProp = [&](const char *prop) {
+    JSAtom atom = JS_NewAtom(ctx, prop);
+    if (atom == JS_ATOM_NULL) {
+      JS_FreeValue(ctx, JS_GetException(ctx));
+      return;
+    }
+    JSPropertyDescriptor desc;
+    const int status = JS_GetOwnProperty(ctx, &desc, reason, atom);
+    JS_FreeAtom(ctx, atom);
+    if (status < 0) {
+      JS_FreeValue(ctx, JS_GetException(ctx));
+      return;
+    }
+    if (status == 0)
+      return;
+    if (!(desc.flags & JS_PROP_GETSET) && JS_IsString(desc.value)) {
+      const char *str = JS_ToCString(ctx, desc.value);
       if (str) {
         if (!message.empty())
           message += "\n";
         message += str;
         JS_FreeCString(ctx, str);
+      } else {
+        JS_FreeValue(ctx, JS_GetException(ctx));
       }
     }
-    JS_FreeValue(ctx, value);
+    JS_FreeValue(ctx, desc.value);
+    JS_FreeValue(ctx, desc.getter);
+    JS_FreeValue(ctx, desc.setter);
   };
   if (JS_IsObject(reason)) {
-    appendProp("message");
-    appendProp("stack");
+    if (JS_IsError(ctx, reason)) {
+      appendErrorDataProp("message");
+      appendErrorDataProp("stack");
+    }
     if (message.empty())
       message = "<object rejection without message>";
   } else {
@@ -354,6 +374,8 @@ void QuickJSSandboxContext::rejectionTracker(JSContext *ctx,
     message = str ? str : "<unprintable rejection>";
     if (str)
       JS_FreeCString(ctx, str);
+    else
+      JS_FreeValue(ctx, JS_GetException(ctx));
   }
 
   try {

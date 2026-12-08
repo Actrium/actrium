@@ -471,6 +471,42 @@
   assert(ctx.eval('settledValue') === 7, 'First settlement wins when then settles then throws');
   assert(ctx.eval('settledRejection') === null, 'Late throw after settlement is ignored');
 
+  // 24c. Rejection tracking must not execute Guest code while formatting logs.
+  console.log('\n24c. Rejection tracker property access');
+  var rejectionRuntime = sandbox.createRuntime();
+  var rejectionCtx = rejectionRuntime.createContext();
+  rejectionCtx.eval(
+    'globalThis.rejectionGetterCalls = 0;' +
+      'var rejectionError = new Error("safe-message");' +
+      'Object.defineProperty(rejectionError, "message", {' +
+      '  get: function() {' +
+      '    globalThis.rejectionGetterCalls++;' +
+      '    throw new Error("rejection-getter-boom");' +
+      '  }' +
+      '});' +
+      'Promise.reject(rejectionError);'
+  );
+  assert(
+    rejectionCtx.eval('rejectionGetterCalls') === 0,
+    'Rejection tracker does not invoke Error accessors'
+  );
+
+  rejectionCtx.eval(
+    'globalThis.rejectionProxyTrapCalls = 0;' +
+      'var rejectionProxy = new Proxy({}, {' +
+      '  get: function() {' +
+      '    globalThis.rejectionProxyTrapCalls++;' +
+      '    throw new Error("rejection-proxy-boom");' +
+      '  }' +
+      '});' +
+      'Promise.reject(rejectionProxy);'
+  );
+  assert(
+    rejectionCtx.eval('rejectionProxyTrapCalls') === 0,
+    'Rejection tracker does not invoke Proxy traps'
+  );
+  rejectionCtx.dispose();
+
   // 25. JSON serialization
   console.log('\n25. JSON Serialization');
   var jsonObj = { name: 'test', count: 42, active: true, items: [1, 2, 3] };
