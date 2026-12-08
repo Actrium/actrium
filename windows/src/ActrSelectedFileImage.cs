@@ -11,7 +11,8 @@ internal static class ActrSelectedFileImage
     private const int PreviewBytes = 2 * 1024 * 1024;
     private static readonly int[] ThumbnailSizes = [128];
     private static readonly int[] PreviewSizes = [2048, 1024, 512];
-    private static readonly SemaphoreSlim Decoders = new(4, 4);
+    // Interlaced images can allocate a full frame in the codec before scaling.
+    private static readonly SemaphoreSlim Decoders = new(2, 2);
 
     public static async Task<byte[]?> RenderAsync(ActrFileReferences.Lease file, bool thumbnail, CancellationToken cancellation)
     {

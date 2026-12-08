@@ -144,9 +144,16 @@ internal sealed class ActrWindowsHost(
     {
         var operation = ReadString(input, "operation", 9);
         var fileId = ActrFileReferences.ReadId(input);
+        RequireCapability(operation switch
+        {
+            "read" => "host:file-import.read",
+            "image" => "host:file-import.openPreview",
+            "thumbnail" => "host:file-import.thumbnail",
+            "release" => "host:file-import.release",
+            _ => throw new InvalidDataException("Unknown ACTR file reference operation."),
+        });
         if (operation == "release")
         {
-            RequireCapability("host:file-import.release");
             FileReferences.Release(fileId);
             return null;
         }
@@ -156,7 +163,10 @@ internal sealed class ActrWindowsHost(
         var file = FileReferences.Acquire(fileId);
         try
         {
-            var bytes = await AccessSelectedFileAsync(operation, input, file, deadline.Token).ConfigureAwait(false);
+            var read = operation == "read"
+                ? ReadSelectedFileAsync(input, file, deadline.Token)
+                : ActrSelectedFileImage.RenderAsync(file, operation == "thumbnail", deadline.Token);
+            var bytes = await read.ConfigureAwait(false);
             deadline.Token.ThrowIfCancellationRequested();
             FileReferences.RequireCurrent(fileId);
             // Count the operation while the reply waits for the renderer pipe.
@@ -169,17 +179,8 @@ internal sealed class ActrWindowsHost(
         }
     }
 
-    private Task<byte[]?> AccessSelectedFileAsync(string operation, JsonElement input,
-        ActrFileReferences.Lease file, CancellationToken cancellation) => operation switch
+    private static async Task<byte[]?> ReadSelectedFileAsync(JsonElement input, ActrFileReferences.Lease file, CancellationToken cancellation)
     {
-        "read" => ReadSelectedFileAsync(input, file, cancellation),
-        "image" or "thumbnail" => ActrSelectedFileImage.RenderAsync(file, operation == "thumbnail", cancellation),
-        _ => throw new InvalidDataException("Unknown ACTR file reference operation."),
-    };
-
-    private async Task<byte[]?> ReadSelectedFileAsync(JsonElement input, ActrFileReferences.Lease file, CancellationToken cancellation)
-    {
-        RequireCapability("host:file-import.read");
         if (!input.TryGetProperty("offset", out var value) || value.ValueKind != JsonValueKind.Number
             || !value.TryGetInt64(out var offset))
             throw new InvalidDataException("Invalid selected ACTR file read offset.");

@@ -18,6 +18,8 @@ internal static class ActrFileReferenceTests
 
             using var document = new ActrFileReferences();
             using var other = new ActrFileReferences();
+            if (OperatingSystem.IsWindows())
+                RejectFileSymlink(document, path, Path.Combine(root.FullName, "attachment-link.txt"));
             Reject<IOException>(() => document.Select([path, Path.Combine(root.FullName, "missing.txt")]));
             using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None)) { }
             if (OperatingSystem.IsWindows())
@@ -61,6 +63,20 @@ internal static class ActrFileReferenceTests
         {
             root.Delete(recursive: true);
         }
+    }
+
+    private static void RejectFileSymlink(ActrFileReferences document, string target, string link)
+    {
+        try
+        {
+            File.CreateSymbolicLink(link, target);
+        }
+        catch (IOException error) when ((error.HResult & 0xffff) == 1314)
+        {
+            // Windows may require Developer Mode or the create-symlink privilege.
+            return;
+        }
+        Reject<IOException>(() => document.Select([link]));
     }
 
     private static void RewriteLastByte(string path, long size)

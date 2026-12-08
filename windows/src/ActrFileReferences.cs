@@ -1,4 +1,6 @@
 using Microsoft.Win32.SafeHandles;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace Actrium.Windows;
@@ -102,8 +104,18 @@ internal sealed class ActrFileReferences : IDisposable
         try
         {
             // Keep the selected bytes stable even if the path is renamed or replaced.
-            handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read,
-                FileShare.Read | FileShare.Delete, FileOptions.Asynchronous | FileOptions.RandomAccess);
+            const FileShare share = FileShare.Read | FileShare.Delete;
+            const FileOptions options = FileOptions.Asynchronous | FileOptions.RandomAccess;
+            if (OperatingSystem.IsWindows())
+            {
+                handle = CreateFile(WindowsFilePath(path), GenericRead, share, 0, FileMode.Open,
+                    (uint)options | OpenReparsePoint | AnonymousSecurityQos, 0);
+                RequireRegularWindowsFile(handle);
+            }
+            else
+            {
+                handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, share, options);
+            }
             var size = RandomAccess.GetLength(handle);
             if (size is < 0 or > MaximumFileSize)
                 throw new IOException("The selected ACTR file size is unavailable.");
@@ -121,6 +133,49 @@ internal sealed class ActrFileReferences : IDisposable
             if (!opened) handle?.Dispose();
         }
     }
+
+    private static string WindowsFilePath(string path)
+    {
+        var fullPath = Path.GetFullPath(path);
+        if (fullPath.StartsWith(@"\\?\", StringComparison.Ordinal)
+            || fullPath.StartsWith(@"\\.\", StringComparison.Ordinal))
+            return fullPath;
+        return fullPath.StartsWith(@"\\", StringComparison.Ordinal)
+            ? @"\\?\UNC\" + fullPath[2..]
+            : @"\\?\" + fullPath;
+    }
+
+    private static void RequireRegularWindowsFile(SafeFileHandle handle)
+    {
+        if (handle.IsInvalid || !GetFileInformationByHandleEx(handle, FileAttributeTagInfoClass,
+                out var info, (uint)Marshal.SizeOf<FileAttributeTagInfo>()))
+            throw new IOException("Could not open or inspect the selected file.",
+                new Win32Exception(Marshal.GetLastPInvokeError()));
+        if ((info.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory | FileAttributes.Device)) != 0)
+            throw new IOException("The selected ACTR path must be a regular file.");
+    }
+
+    private const uint GenericRead = 0x80000000;
+    private const uint OpenReparsePoint = 0x00200000;
+    private const uint AnonymousSecurityQos = 0x00100000;
+    private const int FileAttributeTagInfoClass = 9;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileAttributeTagInfo
+    {
+        public FileAttributes Attributes;
+        public uint ReparseTag;
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode,
+        ExactSpelling = true, SetLastError = true)]
+    private static extern SafeFileHandle CreateFile(string path, uint access, FileShare share,
+        nint securityAttributes, FileMode mode, uint flags, nint template);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int informationClass,
+        out FileAttributeTagInfo information, uint size);
 
     private static void Remove(SelectedFile file)
     {
