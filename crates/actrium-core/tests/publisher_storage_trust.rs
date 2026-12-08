@@ -81,7 +81,7 @@ fn different_publishers_keep_the_same_template_id_separate() {
     other["authority"] = json!(format!("actr://{domain}"));
     other["services"][0]["href"] = json!(format!("https://{domain}/contracts"));
     other["publisher"]["domain"] = json!(domain);
-    actr_protocol::realm_profile::sign_document(&mut other["publisher"], "root", &other_root);
+    actr_protocol::app_profile::sign_document(&mut other["publisher"], "root", &other_root);
     let second = store
         .accept_publisher_profile(other.to_string(), domain.into(), None, None)
         .unwrap()
@@ -214,7 +214,7 @@ fn invalid_signatures_domains_and_expired_profiles_are_rejected() {
     );
     let mut expired: Value = serde_json::from_str(&valid).unwrap();
     expired["publisher"]["profile_expires_at"] = json!("2001-01-01T00:00:00Z");
-    actr_protocol::realm_profile::sign_document(&mut expired["publisher"], "root", &root);
+    actr_protocol::app_profile::sign_document(&mut expired["publisher"], "root", &root);
     assert!(
         store
             .accept_publisher_profile(expired.to_string(), "publisher.example".into(), None, None)

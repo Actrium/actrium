@@ -156,7 +156,7 @@ impl ChannelState {
 /// ```
 ///
 /// The peer verifies this certificate using the Issuer key from the accepted
-/// Realm Profile, never from a signaling-supplied key.
+/// App Profile, never from a signaling-supplied key.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActrChannelCertificate {
     /// Realm this certificate is valid for.
@@ -198,7 +198,7 @@ pub struct ActrChannelCertificate {
 pub const ACTR_CHANNEL_AUDIENCE: &str = "actr.channel";
 
 impl ActrChannelCertificate {
-    /// Check structural consistency against the accepted Realm Profile.
+    /// Check structural consistency against the accepted App Profile.
     ///
     /// This mirrors the admission rules the wire path enforces in
     /// `actr_relay_security::verify_actr_channel_certificate`: the pinned
@@ -208,7 +208,7 @@ impl ActrChannelCertificate {
     /// reinterpreted as a channel credential here either.
     ///
     /// The caller must still verify `signature` against the Issuer key from
-    /// the accepted Realm Profile; this method never authenticates the
+    /// the accepted App Profile; this method never authenticates the
     /// certificate by itself.
     pub fn is_consistent(
         &self,

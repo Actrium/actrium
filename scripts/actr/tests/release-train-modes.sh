@@ -1043,8 +1043,14 @@ test_prepare_only_updates_validates_and_commits_without_publishing() (
   assert_eq "update_versions" "${calls[0]}" "first prepare step"
   assert_eq "cargo update --workspace --manifest-path examples/actr/rust/Cargo.toml" "${calls[4]}" "refresh Rust examples"
   assert_eq "cargo update --workspace --manifest-path examples/actr/audio-capture/rust-receiver/Cargo.toml" "${calls[5]}" "refresh audio receiver"
-  assert_eq "run_validation_suite" "${calls[6]}" "validate after lockfile refresh"
-  assert_eq "commit_release_prepare" "${calls[7]}" "commit after validation"
+  assert_eq "cargo update --workspace --manifest-path crates/actr-hyper/tests/dynclib_actr_fixture/Cargo.toml" "${calls[6]}" "refresh native fixture"
+  assert_eq "run_validation_suite" "${calls[7]}" "validate after lockfile refresh"
+  assert_eq "commit_release_prepare" "${calls[8]}" "commit after validation"
+
+  if ! declare -f stage_release_version_files | grep -F 'crates/actr-hyper/tests/dynclib_actr_fixture/Cargo.lock' >/dev/null; then
+    printf 'release prepare must stage the native fixture lockfile\n' >&2
+    exit 1
+  fi
 
   local joined
   joined=$(printf '%s\n' "${calls[@]}")

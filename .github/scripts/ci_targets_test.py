@@ -48,12 +48,11 @@ class CiTargetsTest(unittest.TestCase):
         self.assertTrue(targets["rust_core"])
         self.assertIn(f"mobile_fixture_cfg:{path}", reasons)
 
-    def test_upstream_overrides_run_the_full_gate(self) -> None:
+    def test_rtc_dependency_checks_run_the_full_gate(self) -> None:
         for path in (
             "Cargo.toml",
-            "scripts/actr/check-upstream-patches.py",
-            "scripts/actr/apply-upstream-patches.py",
-            "scripts/actr/tests/test_apply_upstream_patches.py",
+            "scripts/actr/check-rtc-dependencies.py",
+            "scripts/actr/tests/test_registry_consumers.py",
         ):
             with self.subTest(path=path):
                 targets, reasons = ci_targets.detect_targets([path], full_run=False)

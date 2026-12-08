@@ -1916,6 +1916,7 @@ stage_release_version_files() {
     examples/actr/rust/Cargo.toml \
     examples/actr/rust/Cargo.lock \
     examples/actr/audio-capture/rust-receiver/Cargo.lock \
+    crates/actr-hyper/tests/dynclib_actr_fixture/Cargo.lock \
     crates/actr-relay-security/Cargo.toml \
     crates/loran-relay-protocol/Cargo.toml \
     crates/loran-relay/Cargo.toml \
@@ -2560,6 +2561,7 @@ run_release_train() {
     cargo update --manifest-path packages/actr-typescript/Cargo.toml -p actr-protocol -p actr-framework -p actr-config -p actr-hyper
     cargo update --workspace --manifest-path examples/actr/rust/Cargo.toml
     cargo update --workspace --manifest-path examples/actr/audio-capture/rust-receiver/Cargo.toml
+    cargo update --workspace --manifest-path crates/actr-hyper/tests/dynclib_actr_fixture/Cargo.toml
     run_validation_suite
     commit_release_prepare
     return
