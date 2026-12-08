@@ -1793,7 +1793,7 @@ mod tests {
                 .await
                 .unwrap();
             let mut request = [0u8; 2048];
-            stream.read(&mut request).await.unwrap();
+            assert!(stream.read(&mut request).await.unwrap() > 0);
             let headers = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 declared_length

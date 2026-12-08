@@ -444,7 +444,7 @@ function serviceDetails(service) {
 
   const controls = node("div", undefined, "actions");
   for (const [action, statuses] of Object.entries(lifecycle)) {
-    if (!statuses.includes(service.state) || (action === "delete" && !service.deployment)) continue;
+    if (!statuses.includes(service.state) || (action === "delete" && !service.deployment && !(service.state === "failed" && !service.application))) continue;
     controls.append(button(human(action), (trigger) => {
       if (action === "delete") {
         openDialog("Delete " + service.name + "?", [

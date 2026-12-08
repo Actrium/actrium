@@ -277,16 +277,46 @@ pub(super) async fn create_application(
                 None => {
                     let selection = match selection {
                         Some(selection) => selection,
-                        None => {
-                            super::application_templates::find(db, &input.template_id)
-                                .await?
-                                .selection
-                        }
+                        None => match super::application_templates::find(db, &input.template_id)
+                            .await
+                        {
+                            Ok(template) => template.selection,
+                            Err((status, body)) => {
+                                let detail = body.0["error"]
+                                    .as_str()
+                                    .unwrap_or("Application template lookup failed.");
+                                if status.is_client_error()
+                                    && record_unpublished_rejection(db, &operation, detail).await?
+                                {
+                                    if let Err(cleanup_error) =
+                                        finish_creation_cleanup(db, input.request_id, |id| {
+                                            asp.cancel_application(id)
+                                        })
+                                        .await
+                                    {
+                                        tracing::warn!(?cleanup_error, %operation, "Application binding cleanup is pending");
+                                    }
+                                }
+                                return Err((status, body));
+                            }
+                        },
                     };
                     // Persist ownership before publishing the Realm. A crash
                     // between publication and dispatch cannot release the slots.
-                    asp.bind_application(&input, &selection)
-                        .map_err(|cause| error(StatusCode::CONFLICT, cause.to_string()))?;
+                    if let Err(cause) = asp.bind_application(&input, &selection) {
+                        let detail = cause.to_string();
+                        if record_unpublished_rejection(db, &operation, &detail).await? {
+                            if let Err(cleanup_error) =
+                                finish_creation_cleanup(db, input.request_id, |id| {
+                                    asp.cancel_application(id)
+                                })
+                                .await
+                            {
+                                tracing::warn!(?cleanup_error, %operation, "Application binding cleanup is pending");
+                            }
+                        }
+                        return Err(error(StatusCode::CONFLICT, detail));
+                    }
                     let membership = if input.open {
                         MembershipMode::Open
                     } else {
@@ -663,9 +693,23 @@ async fn retry_dispatches(state: Weak<AdminApiState>) {
                     tracing::warn!(%error, %operation, "could not record Application retry");
                     continue;
                 }
-                if let Ok(input) = serde_json::from_str::<CreatePublishedApplication>(&fingerprint)
-                {
-                    let _ = create_application(State(Arc::clone(&state)), Json(input)).await;
+                match serde_json::from_str::<CreatePublishedApplication>(&fingerprint) {
+                    Ok(input) => {
+                        if let Err(error) =
+                            create_application(State(Arc::clone(&state)), Json(input)).await
+                        {
+                            tracing::warn!(?error, %operation, "Application creation retry failed");
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, %operation, "stored Application reservation is malformed");
+                        let _ = record_unpublished_rejection(
+                            get_database().get_pool(),
+                            &operation,
+                            "Stored Application creation request is invalid.",
+                        )
+                        .await;
+                    }
                 }
             }
         }

@@ -766,7 +766,38 @@ impl Store {
                 "only stopped or failed Services can be started"
             );
             if service.deployment.is_none() {
-                ensure!(service.state == "failed" && action == Action::Start, "Service has not been provisioned");
+                if service.state == "failed"
+                    && action == Action::Delete
+                    && service.application.is_none()
+                {
+                    let mut operation = begin_operation(tx, &mut service, action)?;
+                    service.pool_id = None;
+                    service.lease_id = None;
+                    service.lease_until = None;
+                    let needs_retirement = service.realm.is_some()
+                        && !realm_has_other_services(tx, &service)?;
+                    if needs_retirement {
+                        service.state = "retiring".into();
+                        operation.phase = Phase::Running;
+                        operation.detail = "Retiring Realm".into();
+                    } else {
+                        service.state = "deleted".into();
+                        operation.phase = Phase::Succeeded;
+                        operation.detail = "Deleted failed unprovisioned Service".into();
+                        tx.execute(
+                            "DELETE FROM service_credentials WHERE service_id=?1",
+                            [service.id.to_string()],
+                        )?;
+                    }
+                    save_service(tx, &service)?;
+                    save_operation(tx, &operation)?;
+                    remember(tx, key, &fingerprint, operation.id)?;
+                    return Ok(operation);
+                }
+                ensure!(
+                    service.state == "failed" && action == Action::Start,
+                    "Service has not been provisioned"
+                );
                 let prior: String = tx.query_row(
                     "SELECT document FROM operations WHERE service_id=?1 ORDER BY rowid DESC LIMIT 1",
                     [id.to_string()], |row| row.get(0),
@@ -2305,6 +2336,93 @@ mod tests {
             deployed.realm.as_deref(),
             Some(format!("service-{}@afp.example", deployed.id.simple()).as_str())
         );
+        Ok(())
+    }
+
+    #[test]
+    fn deleting_failed_unprovisioned_standalone_service_releases_capacity() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().join("asp.db"))?;
+        let pool = Uuid::new_v4();
+        let service = Artifact {
+            sha256: "a".repeat(64),
+            actor_type: "acme.example/echo@1.0.0".into(),
+            public_key: String::new(),
+            key_id: String::new(),
+        };
+        let front = Artifact {
+            sha256: "b".repeat(64),
+            actor_type: "acme.example/echo-front@1.0.0".into(),
+            ..service.clone()
+        };
+        let package = Package {
+            name: service.actor_type.clone(),
+            profile: "actr.component/1".into(),
+            service,
+            front: Some(front),
+            publisher_id: None,
+        };
+        let resources = Resources::for_profile(&package.profile);
+        let capacity = Capacity {
+            backend: Backend::Vm,
+            architecture: "amd64".into(),
+            cpu_millis: resources.cpu_millis,
+            memory_bytes: resources.memory_bytes,
+            storage_bytes: resources.storage_bytes,
+            profiles: vec![package.profile.clone()],
+            storage_class: None,
+            kubernetes: None,
+        };
+        store.tx(|tx| {
+            tx.execute(
+                "INSERT INTO pools VALUES (?1,'Single-Slot VM','cert-hash',1,?2,?3)",
+                params![pool.to_string(), serde_json::to_string(&capacity)?, now()],
+            )?;
+            Ok(())
+        })?;
+        let input = crate::protocol::StartPublished {
+            name: "Standalone Echo".into(),
+            service_digest: package.service.sha256.clone(),
+            front_digest: package.front.as_ref().unwrap().sha256.clone(),
+            pool_id: pool,
+            open: true,
+            request_id: Uuid::new_v4(),
+        };
+        let provision_op =
+            store.deploy_published(package.clone(), &input, "deploy-1", "fp-1", "afp.example")?;
+        store.provisioning_failed(provision_op.clone(), "Loran unavailable".into())?;
+
+        // Capacity is still held while the failed Service exists.
+        let second = crate::protocol::StartPublished {
+            name: "Replacement Echo".into(),
+            service_digest: package.service.sha256.clone(),
+            front_digest: package.front.as_ref().unwrap().sha256.clone(),
+            pool_id: pool,
+            open: true,
+            request_id: Uuid::new_v4(),
+        };
+        assert!(
+            store
+                .deploy_published(package.clone(), &second, "deploy-2", "fp-2", "afp.example")
+                .is_err()
+        );
+
+        // Deleting the failed unprovisioned standalone Service releases pool capacity immediately
+        // and schedules Realm retirement if a Realm name was assigned.
+        let delete_op = store.action(provision_op.service_id, Action::Delete, "delete-1")?;
+        assert_eq!(delete_op.phase, Phase::Running);
+        let deleted = store.service(provision_op.service_id)?;
+        assert_eq!(deleted.pool_id, None);
+        assert_eq!(deleted.state, "retiring");
+        assert_eq!(store.pending_retirement()?.len(), 1);
+
+        // Pool capacity is immediately available for a new standalone Service.
+        store.deploy_published(package, &second, "deploy-2", "fp-2", "afp.example")?;
+
+        // Completing retirement transitions the deleted Service to "deleted".
+        store.retired(delete_op)?;
+        assert_eq!(store.service(provision_op.service_id)?.state, "deleted");
+        assert!(store.pending_retirement()?.is_empty());
         Ok(())
     }
 }
