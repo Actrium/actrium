@@ -1310,6 +1310,62 @@ async fn lane_pump_withholds_opened_when_actr_authentication_fails() {
     );
 }
 
+/// The proof budget starts at `OnOpen`, not at the pump spawn. TURN setup takes
+/// longer than the whole budget on slow runners, and charging ICE/DTLS/SCTP to
+/// the proof closed the lane as soon as it opened, before the first frame could
+/// be answered — the CI-only `turn_credential_rotation` timeouts.
+#[tokio::test(start_paused = true)]
+async fn lane_pump_budgets_authentication_from_the_lane_opening() {
+    use super::effects::test_support::{NoopSessionOps, gated_recording_data_channel};
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    let peer = test_actr_id(1);
+    let local = test_actr_id(2);
+    let gate = Arc::new(super::session::InboundGenerationGate::with_generation(0));
+    gate.register_security(1);
+    let open_gate = Arc::new(Notify::new());
+    let channel = gated_recording_data_channel("RPC_RELIABLE", open_gate.clone());
+    let authentication = super::authentication::RtcAuthentication::new(
+        super::authentication::ActrChannelCredentials::fixture(&local),
+        Arc::new(NoopSessionOps),
+        peer.clone(),
+        1,
+    );
+    let (lane_tx, mut lane_rx) = mpsc::channel(4);
+    let pump = tokio::spawn(super::session::lane_pump(
+        1,
+        LaneKind::RpcReliable,
+        channel.clone(),
+        super::session::LanePlumbing {
+            peer_id: peer,
+            lane_tx,
+            inbound: Arc::new(crate::wire::webrtc::rtc::inbound::InboundRouter::discard()),
+            inbound_generation: gate,
+            reassembly_limits: crate::transport::ReassemblyLimits::default(),
+        },
+        tokio_util::sync::CancellationToken::new(),
+        Some(authentication),
+    ));
+
+    // Let the pump arm its deadline, then spend longer than the entire proof
+    // budget on connection setup before the DataChannel opens.
+    tokio::task::yield_now().await;
+    tokio::time::advance(std::time::Duration::from_secs(30)).await;
+    open_gate.notify_one();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+    assert!(
+        !pump.is_finished(),
+        "a slow open must not spend the proof budget before the lane opens"
+    );
+    assert!(
+        lane_rx.try_recv().is_err(),
+        "the lane stays up while the peer's proof is still outstanding"
+    );
+    pump.abort();
+}
+
 /// A late message from a recovering/retired generation must not reach the
 /// workload just because its DataChannel pump is still draining. The gate is
 /// set to a different generation to model an atomic replacement already being

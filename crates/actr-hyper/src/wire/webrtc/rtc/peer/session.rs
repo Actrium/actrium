@@ -618,6 +618,11 @@ fn channel_rotation_preserves_time_for_reauthentication() {
     assert_eq!(channel_rotation_delay(100, 100).as_secs(), 0);
 }
 
+/// Budget for the Actr proof exchange once its lane is open. Over TURN the
+/// ICE/DTLS/SCTP stages routinely take most of the initial connection attempt,
+/// so this starts at `OnOpen` rather than at the pump spawn.
+const ACTR_AUTHENTICATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Poll a data channel as its single `poll()` consumer (RFC §"DataChannel
 /// model": "There MUST be only one `DataChannel::poll()` consumer per
 /// DataChannel"), covering every `DataChannelEvent`:
@@ -670,9 +675,9 @@ pub(super) async fn lane_pump(
 
     let secure = inbound_generation.security(generation);
     let mut authentication = authentication;
-    let mut security_deadline = authentication
-        .as_ref()
-        .map(|_| Instant::now() + std::time::Duration::from_secs(10));
+    // Set when the lane opens: the proof cannot start before then, so budgeting
+    // it from the pump spawn would charge the ICE/DTLS/SCTP stages against it.
+    let mut security_deadline = None;
     loop {
         let event = if let Some(deadline) = security_deadline {
             match crate::timer::timeout_at(
@@ -683,7 +688,26 @@ pub(super) async fn lane_pump(
             .await
             {
                 Ok(event) => event,
-                Err(_) => break,
+                Err(_) => {
+                    // An expired rotation deadline is routine; a proof that never
+                    // completed is not, and used to exit here without a trace.
+                    if secure.verified_peer().is_some() {
+                        tracing::debug!(
+                            peer = %peer_id.to_string_repr(),
+                            generation,
+                            ?lane,
+                            "RTC lane rotation deadline elapsed; closing the lane"
+                        );
+                    } else {
+                        tracing::warn!(
+                            peer = %peer_id.to_string_repr(),
+                            generation,
+                            ?lane,
+                            "RTC Actr authentication deadline elapsed; closing the lane"
+                        );
+                    }
+                    break;
+                }
             }
         } else {
             channel.poll().await
@@ -693,6 +717,9 @@ pub(super) async fn lane_pump(
         };
         match event {
             E::OnOpen => {
+                if authentication.is_some() {
+                    security_deadline = Some(Instant::now() + ACTR_AUTHENTICATION_TIMEOUT);
+                }
                 if let (Some(auth), Some(deadline)) = (authentication.as_mut(), security_deadline) {
                     let start = crate::timer::timeout_at(
                         crate::timer::ids::WEBRTC_ACTR_AUTHENTICATION,
