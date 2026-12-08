@@ -735,7 +735,6 @@ impl ServiceManager {
             public_url: Url::parse(&asp.public_url)?,
             database: asp.database.clone(),
             catalog: asp.catalog.clone(),
-            admin_password_hash: asp.admin_password_hash.clone(),
             tls_certificate: asp.tls_certificate.clone(),
             tls_private_key: asp.tls_private_key.clone(),
             agent_ca: asp.agent_ca.clone(),

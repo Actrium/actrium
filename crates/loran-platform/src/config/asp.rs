@@ -12,7 +12,6 @@ pub struct AspServiceConfig {
     pub public_url: String,
     pub database: PathBuf,
     pub catalog: Option<PathBuf>,
-    pub admin_password_hash: PathBuf,
     pub tls_certificate: PathBuf,
     pub tls_private_key: PathBuf,
     pub agent_ca: PathBuf,

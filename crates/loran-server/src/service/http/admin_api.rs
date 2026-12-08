@@ -1326,12 +1326,49 @@ pub fn build_admin_api_router(
         .route("/admin", get(serve_spa))
         .layer(middleware::from_fn(admin_security_headers));
 
+    let asp_management = state
+        .asp
+        .as_ref()
+        .filter(|asp| state.provider.as_deref() == Some(asp.provider()))
+        .map(|asp| {
+            Router::new()
+                .nest("/admin/api/asp-management", asp.management_router())
+                .layer(middleware::from_fn_with_state(
+                    state.clone(),
+                    asp_management_writes,
+                ))
+                .layer(middleware::from_fn_with_state(
+                    state.clone(),
+                    auth_middleware,
+                ))
+        });
     let combined = public.merge(authed_api).merge(spa);
+    let combined = if let Some(asp) = asp_management {
+        combined.merge(asp)
+    } else {
+        combined
+    };
     if let Some(publisher) = authed_publisher_registry {
         combined.merge(publisher)
     } else {
         combined
     }
+}
+
+async fn asp_management_writes(
+    State(state): State<Arc<AdminApiState>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if request.method() != axum::http::Method::GET && !state.realm_writes_enabled {
+        return realm_writes_disabled_response();
+    }
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
 }
 
 // ── Helpers ────────────────────────────────────────────────────

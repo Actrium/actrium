@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 
@@ -18,14 +18,13 @@ use crate::{
     tls::{Listener, PeerCertificate, digest, new_client_certificate},
 };
 use anyhow::{Context, Result, ensure};
-use argon2::{Argon2, PasswordHash, PasswordVerifier};
 use axum::{
     Extension, Json, Router,
     body::Body,
     extract::{Path as RoutePath, State},
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
-    response::{Html, IntoResponse, Response},
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use reqwest::Url;
@@ -40,7 +39,6 @@ pub struct Config {
     pub public_url: Url,
     pub database: PathBuf,
     pub catalog: Option<PathBuf>,
-    pub admin_password_hash: PathBuf,
     pub tls_certificate: PathBuf,
     pub tls_private_key: PathBuf,
     pub agent_ca: PathBuf,
@@ -75,20 +73,11 @@ struct App {
     catalog: Catalog,
     publishers: ConsolePublishers,
     loran: Loran,
-    admin_password_hash: String,
-    sessions: Mutex<Sessions>,
-    origin: String,
     domain: String,
     agent_ca: PathBuf,
     agent_ca_key: PathBuf,
     dispatch_token: String,
     public_https: BTreeMap<String, BTreeMap<String, String>>,
-}
-
-#[derive(Default)]
-struct Sessions {
-    active: HashMap<String, u64>,
-    login_attempts: Vec<u64>,
 }
 
 type Shared = Arc<App>;
@@ -127,13 +116,6 @@ impl Server {
         );
         actr_protocol::uri::parse_realm_name(&format!("echo@{}", config.realm_domain))
             .map_err(anyhow::Error::msg)?;
-        let admin_password_hash = read_string(&config.admin_password_hash)?;
-        let parsed = PasswordHash::new(&admin_password_hash)
-            .map_err(|_| anyhow::anyhow!("invalid administrator password hash"))?;
-        ensure!(
-            parsed.algorithm.as_str() == "argon2id",
-            "administrator password hash must use Argon2id"
-        );
         let state = Arc::new(App {
             store: Store::open(&config.database)?,
             catalog: config
@@ -151,9 +133,6 @@ impl Server {
                 config.realm_domain.clone(),
                 config.public_url.clone(),
             )?,
-            admin_password_hash,
-            sessions: Mutex::default(),
-            origin: config.public_url.origin().ascii_serialization(),
             domain: config.realm_domain,
             agent_ca: config.agent_ca.clone(),
             agent_ca_key: config.agent_ca_key,
@@ -207,6 +186,11 @@ impl Server {
         &self.state.domain
     }
 
+    /// Management routes for a host that applies its own administrator authentication.
+    pub fn management_router(&self) -> Router {
+        management_routes().with_state(self.state.clone())
+    }
+
     pub async fn serve(self, listener: Listener, cancel: CancellationToken) -> Result<()> {
         tokio::select! {
             result = listener.serve(router(self.state.clone()), cancel) => result,
@@ -215,45 +199,26 @@ impl Server {
     }
 }
 
-fn router(state: Shared) -> Router {
-    let admin = Router::new()
-        .route("/v1/dashboard", get(dashboard))
-        .route("/v1/logout", post(logout))
-        .route("/v1/publishers", get(publishers).post(register_publisher))
-        .route("/v1/publishers/{id}/packages", get(publisher_packages))
-        .route("/v1/invitations", post(invite))
-        .route("/v1/pools/{id}/enable", post(enable))
-        .route("/v1/services", post(prepare))
-        .route("/v1/services/{id}/front", post(attach_front))
-        .route("/v1/services/{id}/reserve", post(reserve))
-        .route("/v1/services/{id}/lease", post(edit_lease))
-        .route("/v1/services/{id}/initialize", post(initialize))
-        .route("/v1/services/{id}/actions", post(action))
-        .route("/v1/services/{id}/owner-invite", get(owner_invite))
-        .route("/v1/operations/{id}", get(operation))
-        .route_layer(middleware::from_fn_with_state(state.clone(), require_admin));
+fn management_routes() -> Router<Shared> {
     Router::new()
-        .route("/", get(|| async { Html(include_str!("dashboard.html")) }))
-        .route(
-            "/assets/dashboard.css",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-                    include_str!("dashboard.css"),
-                )
-            }),
-        )
-        .route(
-            "/assets/dashboard.js",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    include_str!("dashboard.js"),
-                )
-            }),
-        )
+        .route("/dashboard", get(dashboard))
+        .route("/publishers", get(publishers).post(register_publisher))
+        .route("/publishers/{id}/packages", get(publisher_packages))
+        .route("/invitations", post(invite))
+        .route("/pools/{id}/enable", post(enable))
+        .route("/services", post(prepare))
+        .route("/services/{id}/front", post(attach_front))
+        .route("/services/{id}/reserve", post(reserve))
+        .route("/services/{id}/lease", post(edit_lease))
+        .route("/services/{id}/initialize", post(initialize))
+        .route("/services/{id}/actions", post(action))
+        .route("/services/{id}/owner-invite", get(owner_invite))
+        .route("/operations/{id}", get(operation))
+}
+
+fn router(state: Shared) -> Router {
+    Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .route("/v1/login", post(login))
         .route(
             "/v1/internal/application-deployments",
             post(accept_dispatch),
@@ -261,7 +226,6 @@ fn router(state: Shared) -> Router {
         .route("/v1/agent/enroll", post(enroll))
         .route("/v1/agent/{id}/poll", post(poll))
         .route("/packages/{name}", get(package_download))
-        .merge(admin)
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
 }
@@ -386,142 +350,6 @@ async fn reconcile(state: Shared) {
             Err(error) => tracing::warn!(%error, "could not load pending retirements"),
         }
     }
-}
-
-#[derive(Deserialize)]
-struct Login {
-    password: String,
-}
-
-async fn login(
-    State(state): State<Shared>,
-    headers: HeaderMap,
-    Json(input): Json<Login>,
-) -> Api<Response> {
-    check_origin(&state, &headers)?;
-    if input.password.len() > 1024 {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid password".into()));
-    }
-    {
-        let mut sessions = state
-            .sessions
-            .lock()
-            .map_err(|_| anyhow::anyhow!("session lock failed"))?;
-        sessions
-            .login_attempts
-            .retain(|time| now().saturating_sub(*time) < 60);
-        if sessions.login_attempts.len() >= 12 {
-            return Err(ApiError(
-                StatusCode::TOO_MANY_REQUESTS,
-                "too many login attempts".into(),
-            ));
-        }
-        sessions.login_attempts.push(now());
-    }
-    let hash = state.admin_password_hash.clone();
-    let valid = tokio::task::spawn_blocking(move || {
-        PasswordHash::new(&hash).is_ok_and(|parsed| {
-            Argon2::default()
-                .verify_password(input.password.as_bytes(), &parsed)
-                .is_ok()
-        })
-    })
-    .await
-    .map_err(anyhow::Error::from)?;
-    if !valid {
-        return Err(ApiError(
-            StatusCode::UNAUTHORIZED,
-            "invalid password".into(),
-        ));
-    }
-    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    let mut sessions = state
-        .sessions
-        .lock()
-        .map_err(|_| anyhow::anyhow!("session lock failed"))?;
-    sessions.active.retain(|_, expires| *expires > now());
-    sessions
-        .active
-        .insert(digest(token.as_bytes()), now() + 8 * 3600);
-    Ok((
-        [(
-            header::SET_COOKIE,
-            format!("__Host-asp={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=28800"),
-        )],
-        StatusCode::NO_CONTENT,
-    )
-        .into_response())
-}
-
-fn check_origin(state: &App, headers: &HeaderMap) -> Api<()> {
-    if headers
-        .get(header::ORIGIN)
-        .and_then(|value| value.to_str().ok())
-        != Some(state.origin.as_str())
-    {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "request must originate from the ASP dashboard".into(),
-        ));
-    }
-    Ok(())
-}
-
-async fn require_admin(
-    State(state): State<Shared>,
-    request: axum::extract::Request,
-    next: Next,
-) -> Api<Response> {
-    let token = session_cookie(request.headers());
-    let valid = token.is_some_and(|token| {
-        state.sessions.lock().is_ok_and(|sessions| {
-            sessions
-                .active
-                .get(&digest(token.as_bytes()))
-                .is_some_and(|expiry| *expiry > now())
-        })
-    });
-    if !valid {
-        return Err(ApiError(
-            StatusCode::UNAUTHORIZED,
-            "administrator sign-in required".into(),
-        ));
-    }
-    if request.method() != axum::http::Method::GET {
-        check_origin(&state, request.headers())?;
-    }
-    Ok(next.run(request).await)
-}
-
-fn session_cookie(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .find_map(|cookies| {
-            cookies
-                .split(';')
-                .find_map(|cookie| cookie.trim().strip_prefix("__Host-asp="))
-        })
-}
-
-async fn logout(State(state): State<Shared>, headers: HeaderMap) -> Api<Response> {
-    if let Some(token) = session_cookie(&headers) {
-        state
-            .sessions
-            .lock()
-            .map_err(|_| anyhow::anyhow!("session lock failed"))?
-            .active
-            .remove(&digest(token.as_bytes()));
-    }
-    Ok((
-        [(
-            header::SET_COOKIE,
-            "__Host-asp=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0",
-        )],
-        StatusCode::NO_CONTENT,
-    )
-        .into_response())
 }
 
 async fn dashboard(State(state): State<Shared>) -> Api<Json<Value>> {

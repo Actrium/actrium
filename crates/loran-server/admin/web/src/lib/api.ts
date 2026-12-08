@@ -520,6 +520,11 @@ export const api = {
   getAspStatus: (signal: AbortSignal) =>
     request<AspStatus>("/services/asp", { signal, cache: "no-store" }),
 
+  aspManagement: <T>(path: string, body?: unknown, signal?: AbortSignal) =>
+    request<T>(`/asp-management${path}`, body === undefined
+      ? { signal, cache: "no-store" }
+      : { method: "POST", body: JSON.stringify(body), signal }),
+
   getAspInventory: (signal?: AbortSignal) =>
     request<AspInventory>("/services/asp/inventory", { signal, cache: "no-store" }),
 

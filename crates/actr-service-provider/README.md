@@ -3,8 +3,8 @@
 Loran hosts ASP in the same process with a dedicated HTTPS listener. A resource pool is either one Kubernetes
 cluster or one Linux VM. An ASP Agent enrolls over HTTPS, then uses outbound
 mTLS to report capacity, claim operations, and report results. Kubernetes API
-credentials stay in the Agent pod. The ASP dashboard uses a local Argon2id
-administrator password and HTTPS-only session cookies.
+credentials stay in the Agent pod. Loran Admin authenticates ASP management
+requests using its administrator session.
 
 ## Build and stage the built-in catalog
 
@@ -63,7 +63,6 @@ public_url = "https://asp.example.com:8443"
 database = "/var/lib/loran/asp/asp.sqlite3"
 # Omit catalog to deploy from Loran's published package catalog only.
 catalog = "/etc/loran/asp/catalog"
-admin_password_hash = "/etc/loran/asp/admin.argon2"
 tls_certificate = "/etc/loran/asp/server.pem"
 tls_private_key = "/etc/loran/asp/server-key.pem"
 agent_ca = "/etc/loran/asp/agent-ca.pem"
@@ -76,9 +75,7 @@ realm_signing_keys = "/etc/loran/asp/realm-signing-keys.json"
 
 Provide the same trusted AFP Realm signing keys advertised by Loran, and
 provide the Loran admin password for ASP's Realm API calls. The optional
-`loran_ca` file adds a trust root for those calls. Generate the console hash
-with `asp-password-hash`, which reads the password on standard input. Keep the
-keys and password file private to the Loran runtime user.
+`loran_ca` file adds a trust root for those calls. Keep the keys and password file private to the Loran runtime user.
 
 Place the Linux binaries `asp-agent` and `actr` in `deploy/dist`. Build the Workload
 CLI on Linux with the features required by the image:
@@ -94,7 +91,7 @@ Agent image, supply a `kubectl` compatible with the managed cluster. Use
 
 ## Enroll a resource pool
 
-1. Sign in to ASP and create a one-time invitation for the pool.
+1. In Loran Admin, open **Services → ASP** and create a one-time invitation for the pool.
 2. For Kubernetes, create a Secret in a dedicated managed namespace with
    `asp-ca.pem` and `invitation`. Install the Helm chart with the ASP HTTPS
    origin, this Secret, Agent and Workload images, the allowed StorageClass,
@@ -104,7 +101,7 @@ Agent image, supply a `kubectl` compatible with the managed cluster. Use
    `Delete` reclaim policy.
 3. For a VM, install the systemd system units under
    [Install the VM Agent](#install-the-vm-agent).
-4. Approve the connected pool in ASP. Keep Agent state on a persistent volume
+4. Enable placement for the connected pool in Loran Admin. Keep Agent state on a persistent volume
    or directory to preserve the pool identity and operation journal.
 
 The capacity in Agent settings is the administrator's placement budget for
@@ -262,7 +259,7 @@ Once the Service is running and its deployment matches the current Realm
 Profile, use **Open in Actrium** on the application page. For an invite-only
 Realm with no active Owner, retrieve the initial invitation from the same page.
 
-Prepare one built-in release in the dashboard, reserve it on an enabled
+Prepare one built-in release in Loran Admin, reserve it on an enabled
 resource pool, and initialize it with the desired Realm membership policy.
 Open the reported explicit `actr://` address in Actrium. In invite-only mode,
 redeem the initial Owner invitation shown by ASP. The managed Service uses a
