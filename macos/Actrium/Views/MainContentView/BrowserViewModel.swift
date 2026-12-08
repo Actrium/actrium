@@ -5,6 +5,7 @@ import CryptoKit
 import UniformTypeIdentifiers
 import ActrBindings
 import ActriumCore  // AppleActrPackageSignatureError (15-B B8 error pages)
+import WebKit     // hasOnlySecureContent for the tab security badge
 
 private let logger = AppLogger.viewModel
 
@@ -396,6 +397,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         currentTabId = id
         // Ensure actrium is in focus mode when switching tabs
         actriumMode = .focus(tabId: id)
+        // The badge reflects the tab being brought forward, not the one left.
+        refreshTabSecurityState(for: id)
         persistBrowserPageSession()
     }
 
@@ -1016,6 +1019,20 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         guard let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
         tabs[index].title = title
         persistBrowserPageSession()
+    }
+
+    /// Re-read a tab's address verdict from its live web view and store it, so
+    /// the security badge matches what WebKit currently reports. Called on
+    /// navigation events and tab switches; never creates a web view.
+    func refreshTabSecurityState(for tabId: UUID) {
+        guard let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        let webView = WebViewHolderManager.shared.existingHolder(for: tabId)?.webView
+        let state = TabSecurityState.resolve(
+            url: tabs[index].url ?? webView?.url,
+            hasOnlySecureContent: webView?.hasOnlySecureContent
+        )
+        guard tabs[index].securityState != state else { return }
+        tabs[index].securityState = state
     }
 
     /// Update URL for a specific tab (for web navigation)

@@ -288,6 +288,7 @@ struct WorkspaceMainView: View {
                                         historyVM.recordVisit(tab: tab)
                                     }
                                 }
+                                viewModel.refreshTabSecurityState(for: focusedTabId)
                                 // Update snapshot for Overview mode (delayed to allow rendering)
                                 Task {
                                     try? await Task.sleep(nanoseconds: 500_000_000) // 0.5s delay
@@ -299,6 +300,7 @@ struct WorkspaceMainView: View {
                                 if let newURL = newURL {
                                     NSLog("🔗 WorkspaceMainView: Updating tab \(focusedTabId) URL to: \(newURL.absoluteString)")
                                     viewModel.updateTabURL(for: focusedTabId, url: newURL)
+                                    viewModel.refreshTabSecurityState(for: focusedTabId)
 
                                     // The page content changed (SPA navigation).
                                     // Refresh the latest snapshot so the next
@@ -315,6 +317,9 @@ struct WorkspaceMainView: View {
                             onLoadingStateChanged: { loading in
                                 isWebLoading = loading
                                 viewModel.isCurrentTabLoading = loading
+                                // A fresh load has no verdict yet: https falls
+                                // back to 灰 until WebKit reports the content mix.
+                                viewModel.refreshTabSecurityState(for: focusedTabId)
                             },
                             onOpenNewWindow: { newURL in
                                 // Open target="_blank" links in a new tab (don't focus address bar)

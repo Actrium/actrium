@@ -71,6 +71,34 @@ enum AppColors {
     static var separator: NSColor { .separatorColor }
     static var separatorColor: Color { Color(nsColor: separator) }
 
+    // Security badge on the current tab. Each state keeps its own value per
+    // appearance so the glyph stays legible on the light #ECECEC and the dark
+    // #242424 chrome.
+    static func securityBadgeColor(for state: TabSecurityState) -> Color {
+        switch state {
+        case .trusted:
+            // 深绿 — very safe and clean
+            return usesDarkAppearance
+                ? Color(nsColor: NSColor(srgbRed: 63 / 255, green: 191 / 255, blue: 106 / 255, alpha: 1))
+                : Color(nsColor: NSColor(srgbRed: 23 / 255, green: 138 / 255, blue: 63 / 255, alpha: 1))
+        case .fair:
+            // 浅绿 — safe, with caveats
+            return usesDarkAppearance
+                ? Color(nsColor: NSColor(srgbRed: 143 / 255, green: 215 / 255, blue: 155 / 255, alpha: 1))
+                : Color(nsColor: NSColor(srgbRed: 111 / 255, green: 191 / 255, blue: 115 / 255, alpha: 1))
+        case .warning:
+            // 黄 — warning
+            return usesDarkAppearance
+                ? Color(nsColor: NSColor(srgbRed: 240 / 255, green: 194 / 255, blue: 74 / 255, alpha: 1))
+                : Color(nsColor: NSColor(srgbRed: 201 / 255, green: 138 / 255, blue: 14 / 255, alpha: 1))
+        case .unknown:
+            // 灰 — unknown
+            return usesDarkAppearance
+                ? Color(nsColor: NSColor(srgbRed: 152 / 255, green: 152 / 255, blue: 157 / 255, alpha: 1))
+                : Color(nsColor: NSColor(srgbRed: 138 / 255, green: 138 / 255, blue: 142 / 255, alpha: 1))
+        }
+    }
+
     static var bodyBorder: NSColor {
         separator.withAlphaComponent(usesDarkAppearance ? 0.58 : 0.42)
     }
