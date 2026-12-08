@@ -7,29 +7,27 @@ using Microsoft.Web.WebView2.WinForms;
 internal static class PrivateWindowStorageProbe
 {
     private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
-    private const string RootVariable = "ACTRO_USER_DATA_ROOT";
 
-    public static int Run()
+    public static int Run(Assembly host, string profileVariable)
     {
         var root = Directory.CreateTempSubdirectory("actrium-private-close-");
-        var previousRoot = Environment.GetEnvironmentVariable(RootVariable);
-        Environment.SetEnvironmentVariable(RootVariable, root.FullName);
+        var previousRoot = Environment.GetEnvironmentVariable(profileVariable);
+        Environment.SetEnvironmentVariable(profileVariable, root.FullName);
         try
         {
-            return Run(root.FullName);
+            return RunWithProfile(host, root.FullName);
         }
         finally
         {
-            Environment.SetEnvironmentVariable(RootVariable, previousRoot);
+            Environment.SetEnvironmentVariable(profileVariable, previousRoot);
             SqliteConnection.ClearAllPools();
             root.Delete(recursive: true);
         }
     }
 
-    private static int Run(string root)
+    private static int RunWithProfile(Assembly host, string root)
     {
         ApplicationConfiguration.Initialize();
-        var host = Assembly.Load("Actrium");
         Type HostType(string name) => host.GetType("Actrium.Windows." + name, throwOnError: true)!;
         var options = HostType("WindowsStartupOptions").GetMethod("FromArgs")!.Invoke(null, [new[] { "--private" }]);
         using var context = (ApplicationContext)Activator.CreateInstance(HostType("BrowserApplicationContext"), options)!;

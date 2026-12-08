@@ -11,13 +11,15 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args is ["--private-close"])
-            return PrivateWindowStorageProbe.Run();
-        if (args.Length != 3)
+        var privateClose = args is ["--private-close"];
+        if (!privateClose && args.Length != 3)
             throw new ArgumentException("Expected a trusted profile, a signed Guest and the portable Helper path.");
         var assembly = Assembly.Load("Actrium");
         var pathsType = assembly.GetType("Actrium.Windows.WindowsAppPaths", throwOnError: true)!;
         var profileVariable = (string)pathsType.GetField("UserDataRootEnvironmentVariable")!.GetRawConstantValue()!;
+        if (privateClose)
+            return PrivateWindowStorageProbe.Run(assembly, profileVariable);
+
         Environment.SetEnvironmentVariable(profileVariable, args[0]);
         Environment.SetEnvironmentVariable("ACTRIUM_WINDOWS_RNW_HELPER", args[2]);
         ApplicationConfiguration.Initialize();
