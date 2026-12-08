@@ -166,7 +166,7 @@ check_pattern_in_each_file \
   windows/src/Program.cs
 
 missing_application_context_symbols=()
-for app_context_symbol in BrowserApplicationContext OpenWindow FormClosed ExitThread IsPrivate restoreSession persistSession restoreWindowState persistWindowState isPrivateWindow NewPrivateWindowRequested GetPrivateUserDataFolder TryDeleteUserDataFolder; do
+for app_context_symbol in BrowserApplicationContext OpenWindow FormClosed ExitThread IsPrivate restoreSession persistSession restoreWindowState persistWindowState isPrivateWindow NewPrivateWindowRequested GetPrivateUserDataFolder; do
   if ! rg -q "$app_context_symbol" windows/src/BrowserApplicationContext.cs; then
     missing_application_context_symbols+=("$app_context_symbol")
   fi
@@ -178,6 +178,18 @@ if [[ "${#missing_application_context_symbols[@]}" -ne 0 ]]; then
 else
   print_ok "Windows browser application context owns multi-window lifecycle"
 fi
+
+check_pattern_in_each_file \
+  'await window\.DeletePrivateProfileAsync\(\)' \
+  "Windows application context waits for private profile cleanup" \
+  "Windows application context does not wait for private profile cleanup" \
+  windows/src/BrowserApplicationContext.cs
+
+check_pattern_in_each_file \
+  'BrowserProfilePolicy\.TryDeleteUserDataFolder\(' \
+  "Windows main form removes the private profile" \
+  "Windows main form does not remove the private profile" \
+  windows/src/MainForm.cs
 
 missing_startup_option_symbols=()
 for startup_symbol in WindowsStartupOptions InitialAddresses InitialUrl IsPrivate FromArgs StartsWith '--private' '--private-window' '--incognito'; do

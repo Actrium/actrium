@@ -4,6 +4,8 @@ namespace Actrium.Windows;
 
 internal sealed partial class MainForm
 {
+    private readonly HashSet<ActrTabSession> startingActrSessions = [];
+
     private void FocusActiveContent()
     {
         if (activeTab?.ActrContent is { } renderer)
@@ -70,6 +72,7 @@ internal sealed partial class MainForm
                     try { windowsHost.Dispose(); }
                     finally { if (close is not null) await close(); }
                 }, storage, windowsHost.Deactivate);
+            startingActrSessions.Add(session);
             bindPublisher?.Invoke(session.PublishAsync);
             presentation.Content.Dock = DockStyle.Fill;
             webViewHost.Controls.Add(presentation.Content);
@@ -134,9 +137,13 @@ internal sealed partial class MainForm
         }
         finally
         {
-            if (!attached && session is not null)
-                session.Dispose();
-            else if (session is null)
+            if (session is not null)
+            {
+                startingActrSessions.Remove(session);
+                if (!attached)
+                    session.Dispose();
+            }
+            else
             {
                 presentation.Dispose();
                 package.Dispose();

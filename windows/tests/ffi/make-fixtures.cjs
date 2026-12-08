@@ -87,6 +87,7 @@ capabilities = "workload/capabilities.json"
 profile = "actr.host/1"
 api = "^1"
 required-capabilities = ${capabilities}
+optional-capabilities = ["host:local-storage"]
 [extensions.actrium]
 title = "Echo"
 [dependencies.service]
