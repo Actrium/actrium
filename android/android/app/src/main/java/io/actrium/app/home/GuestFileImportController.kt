@@ -143,9 +143,13 @@ class GuestFileImportController(
     ) {
         activity.runOnUiThread {
             try {
-                val cached = ownedFile(request, fileId)
+                // Releasing an already absent file is idempotent (shared
+                // contract, macOS acks it too) — only an owned file deletes.
+                val cached = cachedFiles[fileId] ?: return@runOnUiThread completion(
+                    KeelCapabilityResult.success(),
+                )
                 cachedFiles.remove(fileId)
-                require(cached.file.delete()) { "Could not delete the attachment" }
+                cached.file.delete()
                 completion(KeelCapabilityResult.success())
             } catch (e: Exception) {
                 completion(KeelCapabilityResult.failure(e.message ?: "Could not release the attachment"))

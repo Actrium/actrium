@@ -447,43 +447,57 @@ class RealmFrontResolver(context: Context) {
     private fun fetchText(url: String, what: String): String =
         String(fetchBytes(url, MAX_DOCUMENT_BYTES, what), Charsets.UTF_8)
 
+    /** Follows redirects manually (macOS fetchRealmDocument parity): every
+     *  hop must be HTTPS — HttpURLConnection's automatic following would let
+     *  an https→http downgrade leak the request on a plaintext link before
+     *  the final-hop check could reject it. */
     private fun fetchBytes(urlString: String, maxBytes: Long, what: String): ByteArray {
-        val url = URL(urlString)
-        if (!url.protocol.equals("https", ignoreCase = true)) {
-            throw RealmFlowException("The address for $what is not HTTPS: $urlString")
-        }
-        val conn = url.openConnection() as HttpURLConnection
-        try {
-            conn.connectTimeout = 15_000
-            conn.readTimeout = 30_000
-            conn.instanceFollowRedirects = true
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                throw RealmFlowException("Failed to fetch $what: HTTP $code ($urlString)")
+        var current = urlString
+        for (hop in 0..MAX_REDIRECT_HOPS) {
+            val url = URL(current)
+            if (!url.protocol.equals("https", ignoreCase = true)) {
+                throw RealmFlowException("The address for $what is not HTTPS: $current")
             }
-            if (!conn.url.protocol.equals("https", ignoreCase = true)) {
-                throw RealmFlowException("$what was served over an insecure connection (redirected to ${conn.url.protocol})")
-            }
-            val out = java.io.ByteArrayOutputStream()
-            conn.inputStream.use { input ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    out.write(buffer, 0, read)
-                    if (out.size() > maxBytes) {
-                        throw RealmFlowException("$what exceeds the size limit (${maxBytes / (1024 * 1024)} MiB)")
+            val conn = url.openConnection() as HttpURLConnection
+            try {
+                conn.connectTimeout = 15_000
+                conn.readTimeout = 30_000
+                conn.instanceFollowRedirects = false
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val location = conn.getHeaderField("Location")
+                        ?: throw RealmFlowException("Failed to fetch $what: HTTP $code without a Location header")
+                    if (hop == MAX_REDIRECT_HOPS) {
+                        throw RealmFlowException("Failed to fetch $what: too many redirects")
+                    }
+                    current = URL(URL(current), location).toString()
+                    continue
+                }
+                if (code !in 200..299) {
+                    throw RealmFlowException("Failed to fetch $what: HTTP $code ($current)")
+                }
+                val out = java.io.ByteArrayOutputStream()
+                conn.inputStream.use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        out.write(buffer, 0, read)
+                        if (out.size() > maxBytes) {
+                            throw RealmFlowException("$what exceeds the size limit (${maxBytes / (1024 * 1024)} MiB)")
+                        }
                     }
                 }
+                return out.toByteArray()
+            } catch (e: RealmFlowException) {
+                throw e
+            } catch (e: Exception) {
+                throw RealmFlowException("Failed to fetch $what: ${e.message}", e)
+            } finally {
+                conn.disconnect()
             }
-            return out.toByteArray()
-        } catch (e: RealmFlowException) {
-            throw e
-        } catch (e: Exception) {
-            throw RealmFlowException("Failed to fetch $what: ${e.message}", e)
-        } finally {
-            conn.disconnect()
         }
+        throw RealmFlowException("Failed to fetch $what: too many redirects")
     }
 
     private fun sha256Hex(bytes: ByteArray): String =
@@ -491,6 +505,7 @@ class RealmFrontResolver(context: Context) {
 
     companion object {
         private const val TAG = "RealmFrontResolver"
+        private const val MAX_REDIRECT_HOPS = 4
         private const val MAX_DOCUMENT_BYTES = 1024L * 1024
         private const val MAX_PACKAGE_BYTES = 64L * 1024 * 1024
     }
