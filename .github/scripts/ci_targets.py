@@ -40,9 +40,8 @@ FULL_TRIGGER_PATTERNS = (
     "deny.toml",
     "CHANGELOG.md",
     "scripts/actr/release-train.sh",
-    "scripts/actr/check-upstream-patches.py",
-    "scripts/actr/apply-upstream-patches.py",
-    "scripts/actr/tests/test_apply_upstream_patches.py",
+    "scripts/actr/check-rtc-dependencies.py",
+    "scripts/actr/tests/test_registry_consumers.py",
     "scripts/actr/generate-changelog.py",
     "scripts/actr/merge-release-pr.py",
 )
@@ -133,7 +132,9 @@ def detect_targets(changed_files: list[str], full_run: bool) -> tuple[dict[str, 
         ):
             targets["macos_host"] = True
             reasons.append(f"macos_host:{path}")
-            continue
+            # SQLCipher is built only by the macOS host job.
+            if path == "crates/actrium-core/src/guest_local_storage/encryption.rs":
+                continue
 
         if path == "crates/actr-cli/tests/e2e_typescript_generated_echo_web.rs":
             targets["rust_core"] = True

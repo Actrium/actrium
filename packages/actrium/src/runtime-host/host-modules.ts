@@ -110,7 +110,7 @@ export function createHostModules(options: {
   trackServiceEventSubscription?: (cleanup: () => void) => () => void;
   writeClipboardText: (text: string) => Promise<void>;
   /** Runtime tab title update, analogous to `document.title`. */
-  setTabTitle?: (title: string) => void;
+  setTabTitle?: (title: string) => void | Promise<void>;
   localStorage?: LocalStorageCall;
   pickFiles?: (input: FileImportPickInput) => Promise<FileImportPickOutput>;
   saveFile?: HostModules['host:file-export']['save'];
@@ -121,8 +121,13 @@ export function createHostModules(options: {
   ) => Promise<SpeechRecognizeOutput>;
   stopSpeech?: () => Promise<void>;
   tts?: GuestTTS;
+  onVoiceUnavailable?: (message: string) => void;
 }): HostModules {
   let requestSequence = 0;
+  const voiceUnavailable = (message: string): Error => {
+    options.onVoiceUnavailable?.(message);
+    return new Error(message);
+  };
   const localStorage: LocalStorageCall = async (operation, input) => {
     await options.authorizeCapability(`host:local-storage.${operation}`);
     if (!options.localStorage) throw new Error('The host local storage module is unavailable.');
@@ -296,7 +301,7 @@ export function createHostModules(options: {
         if (!options.setTabTitle) {
           throw new Error('The host tab title module is unavailable.');
         }
-        options.setTabTitle(input.title);
+        await options.setTabTitle(input.title);
       },
     },
     'host:local-storage': {
@@ -328,7 +333,7 @@ export function createHostModules(options: {
     },
     'host:speech': {
       recognize: async (input) => {
-        if (!options.recognizeSpeech) throw new Error('Speech recognition is unavailable.');
+        if (!options.recognizeSpeech) throw voiceUnavailable('Speech recognition is unavailable.');
         if (cancelSpeechAuthorization) throw new Error('Speech recognition is already in progress.');
         const cancellation = new Error('Speech recognition was cancelled.');
         let cancel!: () => void;
@@ -359,7 +364,7 @@ export function createHostModules(options: {
     },
     'host:tts': {
       speak: async (input) => {
-        if (!options.tts) throw new Error('Text-to-speech is unavailable.');
+        if (!options.tts) throw voiceUnavailable('Text-to-speech is unavailable.');
         return options.tts.speak(input);
       },
       stop: async () => {

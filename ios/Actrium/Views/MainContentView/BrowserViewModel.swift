@@ -2336,21 +2336,21 @@ extension BrowserViewModel {
                 logger.notice("🌐 [discoverAuthority] Authority accepted for \(domain): keys sequence=\(descriptor.keysSequence)")
 
                 // ② Realm Profile: GET <realms_href>/<realm_id>.
-                var profilePath = descriptor.realmsHref
+                var profilePath = descriptor.appsHref
                 if profilePath.hasSuffix("/") { profilePath.removeLast() }
                 profilePath += "/\(realmId)"
                 guard let profileURL = URL(string: profilePath) else {
                     throw RealmServiceError(message: "The Realm Profile location is invalid.")
                 }
-                var verifiedUpdate: RealmProfileUpdateInfo?
+                var verifiedUpdate: AppProfileUpdateInfo?
                 @MainActor func validateProfile(_ data: Data) throws {
                     guard let document = String(data: data, encoding: .utf8) else {
-                        throw CoreError.RealmProfileInvalid(message: "The Realm Profile is not valid text.")
+                        throw CoreError.AppProfileInvalid(message: "The Realm Profile is not valid text.")
                     }
                     guard let pinned = RealmProfileStore.pinnedAuthority(for: realmName, preferences: .standard),
                           try self.readRealmTrust(.authority, name: domain) == pinned.pins
                     else { throw CancellationError() }
-                    verifiedUpdate = try ActriumCore.acceptRealmProfileUpdate(
+                    verifiedUpdate = try ActriumCore.acceptAppProfileUpdate(
                         body: document, realmName: realmName, signingKeysJson: pinned.signedKeys,
                         previousStateJson: self.readRealmTrust(.profile, name: realmName),
                         authorityPinsJson: pinned.pins, installedProfileJson: nil
@@ -2439,7 +2439,7 @@ extension BrowserViewModel {
 
                 let digest = profile.packageSha256.lowercased()
                 guard ActrPackageCache.isValidDigest(digest) else {
-                    throw CoreError.RealmProfileInvalid(message: "The Front package digest is invalid.")
+                    throw CoreError.AppProfileInvalid(message: "The Front package digest is invalid.")
                 }
                 let cachedArchiveURL = ActrPackageCache.archiveURL(forDigest: digest)
                 let verified: VerifiedRealmFront
@@ -2607,9 +2607,9 @@ extension BrowserViewModel {
     }
 
     /// Apply the same signed digest, publisher and Service checks to cached and downloaded Fronts.
-    private static func verifyRealmFront(at url: URL, profile: RealmProfileInfo, publisherKeys: [Data]) throws -> VerifiedRealmFront {
+    private static func verifyRealmFront(at url: URL, profile: AppProfileInfo, publisherKeys: [Data]) throws -> VerifiedRealmFront {
         guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
-            throw CoreError.RealmProfileInvalid(message: "The Front archive is unavailable.")
+            throw CoreError.AppProfileInvalid(message: "The Front archive is unavailable.")
         }
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
@@ -2703,7 +2703,7 @@ extension BrowserViewModel {
         switch error {
         case CoreError.AuthorityDescriptorInvalid:
             message = "The authority information for this domain is invalid."
-        case CoreError.RealmProfileInvalid:
+        case CoreError.AppProfileInvalid:
             message = "The Realm Profile for this instance is invalid."
         case CoreError.RealmRetired:
             message = "This Realm instance has been retired."
