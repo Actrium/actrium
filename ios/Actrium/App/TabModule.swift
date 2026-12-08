@@ -336,7 +336,7 @@ class TabModule: NSObject {
         guard let payload = RuntimeTabMutationContract.viewState(from: options),
               !payload.scrollOffsets.isEmpty else { return }
         DispatchQueue.main.async {
-            BrowserViewModel.active?.updateScrollOffsets(
+            BrowserViewModel.instance(containingTabId: payload.tabId)?.updateScrollOffsets(
                 payload.scrollOffsets,
                 for: payload.tabId
             )

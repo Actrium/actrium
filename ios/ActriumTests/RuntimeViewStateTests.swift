@@ -55,6 +55,35 @@ final class RuntimeViewStateTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testViewStateReportUpdatesOwningWindowInsteadOfActiveWindow() async {
+        let tabId = UUID()
+        let firstWindow = BrowserViewModel()
+        firstWindow.tabs = [Tab(id: tabId, title: "First window")]
+        let otherOffsets = ["scroll:other": TabScrollOffset(x: 0, y: 40)]
+        let secondWindow = BrowserViewModel()
+        secondWindow.tabs = [Tab(title: "Second window", scrollOffsets: otherOffsets)]
+        XCTAssertTrue(BrowserViewModel.active === secondWindow)
+
+        let options: NSDictionary = [
+            RuntimeBridgeContract.tabId: tabId.uuidString,
+            RuntimeBridgeContract.scrollOffsets: NSDictionary(dictionary: [
+                "scroll:main": NSDictionary(dictionary: ["x": 0, "y": 240]),
+            ]),
+        ]
+        TabModule().reportViewState(options)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+
+        XCTAssertEqual(
+            firstWindow.tabs[0].scrollOffsets,
+            ["scroll:main": TabScrollOffset(x: 0, y: 240)]
+        )
+        XCTAssertEqual(secondWindow.tabs[0].scrollOffsets, otherOffsets)
+        withExtendedLifetime((firstWindow, secondWindow)) {}
+    }
+
     func testRootIdentityIncludesCanonicalRuntimeFingerprint() {
         let tabId = UUID()
         let first = SingleTabRootIdentity(
