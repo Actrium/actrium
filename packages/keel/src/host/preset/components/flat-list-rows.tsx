@@ -114,6 +114,8 @@ function useRowContent(props: RowsFlatListProps) {
   const heights = React.useRef(new Map<string, number>());
   const rows = React.useMemo(() => {
     const children = React.Children.toArray(props.children);
+    // A partial snapshot cannot safely associate children with row IDs.
+    if (children.length !== props.renderedRowIds.length) return new Map<string, React.ReactNode>();
     return new Map(props.renderedRowIds.map((id, index) => [id, children[index]]));
   }, [props.children, props.renderedRowIds]);
   const render: ListRenderItem<string> = React.useCallback(
@@ -188,24 +190,13 @@ function useScrollRequest(
       restartAtEnd();
       return;
     }
-    if (target === 'end' && props.nativeEndFollowing && list.current) {
-      scrollToMeasuredEnd(list.current, end, false, animated);
-    } else {
-      list.current?.scrollToOffset({
-        offset: target === 'end' ? end : Math.max(0, target),
-        animated,
-      });
-    }
-  }, [
-    list,
-    mounted,
-    position.hidden,
-    props.nativeEndFollowing,
-    restartAtEnd,
-    rowIds,
-    scrollRequest,
-    size,
-  ]);
+    // The native ScrollView infers the axis of scrollToEnd from its bounds.
+    // Row lists are vertical even if a child extends beyond the viewport.
+    list.current?.scrollToOffset({
+      offset: target === 'end' ? end : Math.max(0, target),
+      animated,
+    });
+  }, [list, mounted, position.hidden, restartAtEnd, rowIds, scrollRequest, size]);
 }
 
 function useNextFrame(callback: () => void) {
@@ -230,19 +221,14 @@ function useNextFrame(callback: () => void) {
   }, []);
 }
 
-function scrollToMeasuredEnd(
-  list: NativeList,
-  offset: number,
-  positioning: boolean,
-  animated = false
-) {
+function scrollToMeasuredEnd(list: NativeList, offset: number, positioning: boolean) {
   // The native responder can already know about a growing cell before the
   // list's content-size callback publishes the new total to JavaScript.
   const responder = positioning ? null : list.getScrollResponder?.();
   if (responder && 'scrollToEnd' in responder && typeof responder.scrollToEnd === 'function') {
-    responder.scrollToEnd({ animated });
+    responder.scrollToEnd({ animated: false });
   } else {
-    list.scrollToOffset({ offset, animated });
+    list.scrollToOffset({ offset, animated: false });
   }
 }
 

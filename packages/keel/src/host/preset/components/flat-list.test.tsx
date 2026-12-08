@@ -79,6 +79,28 @@ test('renders Guest children by row ID and requests only mounted native cells', 
   }
 });
 
+test('does not associate a child with the wrong row while a Guest snapshot is incomplete', async () => {
+  let list: ReturnType<typeof create> | undefined;
+  let cell: ReturnType<typeof create> | undefined;
+  const tree = (renderedRowIds: string[]) => (
+    <FlatList rowIds={['older', 'latest']} renderedRowIds={renderedRowIds} onRenderRows={() => {}}>
+      <Text>Latest</Text>
+    </FlatList>
+  );
+  try {
+    await act(async () => { list = create(tree(['older', 'latest'])); });
+    const renderRow = (item: string, index: number) =>
+      list!.root.findByType(nativeListTag).props.renderItem({ item, index });
+    await act(async () => { cell = create(renderRow('older', 0)); });
+    expect(cell!.root.findAllByType(Text)).toHaveLength(0);
+    await act(async () => { list!.update(tree(['latest'])); });
+    await act(async () => { cell!.update(renderRow('latest', 1)); });
+    expect(cell!.root.findByType(Text).props.children).toBe('Latest');
+  } finally {
+    await act(async () => { cell?.unmount(); list?.unmount(); });
+  }
+});
+
 test('opens a long list at its measured end and follows subsequent layout only while enabled', async () => {
   const frames = animationFrames();
   const rowIds = Array.from({ length: 80 }, (_, index) => String(index));
@@ -280,6 +302,41 @@ test('passes follow state to the native view without queuing repeated JS scrolls
     expect(offsets).toEqual([]);
     await act(async () => { list!.update(tree(false)); });
     expect(native().props.actriumScrollToEndOnLayout).toBe(false);
+  } finally {
+    await act(async () => { list?.unmount(); });
+    frames.restore();
+  }
+});
+
+test('an explicit end request targets the vertical axis even when content is wider than the viewport', async () => {
+  const frames = animationFrames();
+  const offsets: number[] = [];
+  const nativeScrollToEnd = mock(() => {});
+  let list: ReturnType<typeof create> | undefined;
+  const tree = (scrollRequest?: ScrollRequest) => (
+    <FlatList rowIds={['latest']} renderedRowIds={['latest']} onRenderRows={() => {}}
+      nativeEndFollowing scrollRequest={scrollRequest}><Text>Latest</Text></FlatList>
+  );
+  try {
+    await act(async () => {
+      list = create(tree(), { createNodeMock: () => ({
+        getScrollResponder: () => ({ scrollToEnd: nativeScrollToEnd }),
+        scrollToOffset: ({ offset }: { offset: number }) => offsets.push(offset),
+      }) });
+    });
+    await act(async () => {
+      const native = list!.root.findByType(nativeListTag);
+      native.props.onLayout({ nativeEvent: { layout: { width: 600, height: 300 } } });
+      native.props.onContentSizeChange(1100, 1000);
+      native.props.onScroll({ nativeEvent: {
+        contentOffset: { x: 0, y: 680 }, contentSize: { width: 1100, height: 1000 },
+        layoutMeasurement: { width: 600, height: 300 },
+      } });
+      frames.flush();
+    });
+    await act(async () => { list!.update(tree({ id: 1, target: 'end' })); });
+    expect(offsets).toEqual([700]);
+    expect(nativeScrollToEnd).not.toHaveBeenCalled();
   } finally {
     await act(async () => { list?.unmount(); });
     frames.restore();

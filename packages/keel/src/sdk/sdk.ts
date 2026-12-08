@@ -708,7 +708,7 @@ export interface FlatListRowsProps
     | 'keyboardShouldPersistTaps'
   > {
   rowIds: readonly string[];
-  /** IDs corresponding to the current children, in the same order. */
+  /** One ID per mounted child, in the same order. */
   renderedRowIds: readonly string[];
   onRenderRows: (ids: string[]) => void;
   onRowLayout?: (id: string, layout: LayoutEvent['nativeEvent']['layout']) => void;
