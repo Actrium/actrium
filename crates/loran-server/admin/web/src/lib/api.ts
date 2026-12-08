@@ -392,6 +392,9 @@ export const api = {
     request<{ success: boolean }>(`/application-templates/${encodeURIComponent(id)}`, { method: "DELETE" }),
   listPublishedPackages: () => request<PublishedPackage[]>("/published-packages"),
   listPublisherReleases: () => request<PublisherRelease[]>("/publisher-signing-requests"),
+  listPublisherTokens: () => request<{id: string; name: string; created_at: number; expires_at: number | null}[]>("/publisher-tokens"),
+  createPublisherToken: (name: string, expires_in_days: number | null) => request<{token: string}>("/publisher-tokens", {method: "POST", body: JSON.stringify({name, expires_in_days})}),
+  revokePublisherToken: async (id: string) => { await apiResponse(`/publisher-tokens/${encodeURIComponent(id)}`, {method: "DELETE"}); },
   checkPublisherManifest: (manifest: File) =>
     request<string[]>("/publisher-signing-requests/check-manifest", {
       method: "POST", body: manifest, headers: { "Content-Type": "application/toml" },

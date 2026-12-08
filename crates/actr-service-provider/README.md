@@ -184,10 +184,9 @@ the `asp-service` account.
 ## Use an actr publisher
 
 In **actr publisher**, add a Console HTTPS origin and pin its Ed25519
-public key as Base64. Supply the Console administrator password if its release
-inventory requires local sign-in. ASP keeps the credential in its private state
-database. Archive downloads use the Publisher's digest route without the
-inventory session.
+public key as Base64. Supply a read-only Publisher access token when required. Create and revoke tokens
+in the Publisher page. ASP stores the token in its private state database and
+sends it as a Bearer credential for inventory and package downloads.
 
 Choose the Publisher under **Prepare Service** and select a published digest.
 ASP checks the archive size, SHA-256, manifest identity, profile, and signature

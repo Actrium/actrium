@@ -197,6 +197,10 @@ impl Store {
                  id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, origin TEXT NOT NULL UNIQUE,
                  public_key TEXT NOT NULL, key_id TEXT NOT NULL, password TEXT NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS publisher_tokens (
+                 publisher_id TEXT PRIMARY KEY REFERENCES package_publishers(id), token TEXT NOT NULL
+             );
+             UPDATE package_publishers SET password = '' WHERE password != '';
              CREATE TABLE IF NOT EXISTS service_credentials (
                  service_id TEXT PRIMARY KEY REFERENCES services(id), key_seed BLOB,
                  realm_client TEXT, owner_invite TEXT
@@ -316,10 +320,22 @@ impl Store {
                     entry.url.as_str(),
                     publisher.public_key,
                     entry.key_id,
-                    publisher.password
+                    ""
                 ],
             )
             .context("could not add Publisher; its name or URL may already be registered")?;
+            tx.execute(
+                "INSERT INTO publisher_tokens (publisher_id, token) VALUES (?1, ?2)",
+                params![entry.id.to_string(), publisher.token],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn update_publisher_token(&self, id: Uuid, token: &str) -> Result<()> {
+        self.tx(|tx| {
+            ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM package_publishers WHERE id=?1)", [id.to_string()], |row| row.get::<_, bool>(0))?, "unknown actr publisher");
+            tx.execute("INSERT INTO publisher_tokens (publisher_id, token) VALUES (?1, ?2) ON CONFLICT(publisher_id) DO UPDATE SET token=excluded.token", params![id.to_string(), token])?;
             Ok(())
         })
     }
@@ -351,13 +367,13 @@ impl Store {
 
     pub fn publisher(&self, id: Uuid) -> Result<Publisher> {
         self.tx(|tx| {
-            let (name, url, key_id, public_key, password): (String, String, String, String, String) =
-                tx.query_row("SELECT name,origin,key_id,public_key,password FROM package_publishers WHERE id=?1",
+            let (name, url, key_id, public_key, token): (String, String, String, String, String) =
+                tx.query_row("SELECT name,origin,key_id,public_key,COALESCE((SELECT token FROM publisher_tokens WHERE publisher_id=package_publishers.id), '') FROM package_publishers WHERE id=?1",
                     [id.to_string()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))
                     .optional()?.context("unknown actr publisher")?;
             Ok(Publisher {
                 summary: PublisherSummary { id, name, url: url.parse()?, key_id },
-                public_key, password,
+                public_key, token,
             })
         })
     }

@@ -162,10 +162,17 @@ export function AspManagement() {
         name: String(fields.get("name")).trim(),
         url: String(fields.get("url")).trim(),
         public_key: String(fields.get("public_key")).trim(),
-        password: String(fields.get("password")),
+        token: String(fields.get("token")),
       });
       form.reset();
     }, "Publisher added.");
+  }
+
+  async function updatePublisherToken(event: FormEvent<HTMLFormElement>, id: string) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const token = String(new FormData(form).get("token"));
+    await run(async () => { await api.aspManagement(`/publishers/${encodeURIComponent(id)}/token`, { token }); form.reset(); }, "Publisher token updated.");
   }
 
   async function selectPublisher(id: string) {
@@ -250,14 +257,14 @@ export function AspManagement() {
           <label>Name<input className={field} name="name" maxLength={128} required /></label>
           <label>HTTPS origin<input className={field} name="url" type="url" required /></label>
           <label>Ed25519 public key (Base64)<input className={field} name="public_key" required /></label>
-          <label>Publisher password<input className={field} name="password" type="password" autoComplete="new-password" /></label>
+          <label>Publisher access token (optional)<input className={field} name="token" type="password" autoComplete="new-password" /></label>
           <div><button className={managementButton.primary} disabled={busy}>Add actr publisher</button></div>
         </form>
         <ManagementTable label="actr publishers" columns={["Name", "Origin", "Verification key", "Actions"]}>
           {(dashboard?.publishers ?? []).map((publisher) => <tr key={publisher.id} className={managementRow}>
             <td className={managementCell}>{publisher.name}</td><td className={managementCell}>{publisher.url}</td>
             <td className={managementCell}><code>{publisher.key_id}</code></td>
-            <td className={managementCell}><button type="button" className={managementButton.secondary} onClick={() => void selectPublisher(publisher.id)}>Browse packages</button></td>
+            <td className={managementCell}><button type="button" className={managementButton.secondary} onClick={() => void selectPublisher(publisher.id)}>Browse packages</button><form className="mt-2 flex gap-2" onSubmit={(event) => void updatePublisherToken(event, publisher.id)}><input className={field} name="token" type="password" autoComplete="new-password" placeholder="New access token" aria-label="New Publisher access token" /><button className={managementButton.secondary} disabled={busy}>Update token</button></form></td>
           </tr>)}
         </ManagementTable>
       </section>

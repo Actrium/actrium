@@ -38,7 +38,7 @@ mod upload;
 const RELEASES_PATH: &str = "/actr/packages/releases";
 
 pub(in crate::service::http) struct PackageCatalog {
-    staging_parent: PathBuf,
+    pub(super) staging_parent: PathBuf,
     origin: String,
     release_signers: BTreeMap<String, u32>,
     signer: Option<SignerClientWrapper>,
@@ -141,7 +141,7 @@ const RELEASE_PROJECTION: &str = "SELECT r.id, actr_type, publisher, runtime, ma
     FROM publisher_signing_request r
     LEFT JOIN publisher_signing_artifact a ON a.request_id = r.id";
 
-type ApiError = (StatusCode, Json<serde_json::Value>);
+pub(super) type ApiError = (StatusCode, Json<serde_json::Value>);
 
 fn error(status: StatusCode, message: impl Into<String>) -> ApiError {
     (status, Json(json!({ "error": message.into() })))
@@ -605,7 +605,7 @@ async fn download_package(
     Ok(response)
 }
 
-async fn list_published(
+pub(super) async fn list_published(
     State(state): State<Arc<AdminApiState>>,
 ) -> Result<Json<Vec<PublishedPackage>>, ApiError> {
     let catalog = catalog(&state)?;
@@ -639,7 +639,7 @@ async fn list_published(
     Ok(Json(packages))
 }
 
-async fn download_published(
+pub(super) async fn download_published(
     State(directory): State<PathBuf>,
     RoutePath(digest): RoutePath<String>,
 ) -> Result<Response, ApiError> {

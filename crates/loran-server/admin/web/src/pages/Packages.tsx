@@ -1,3 +1,4 @@
+import { PublisherTokens } from "./PublisherTokens";
 import { useEffect, useState, type FormEvent } from "react";
 import { ServicePageLayout } from "../components/layout/ServicePageLayout";
 import { ManagementDialog } from "../components/ui/ManagementDialog";
@@ -180,6 +181,7 @@ export function Packages() {
       headerActions={<button className={managementButton.primary} type="button" disabled={!releases} onClick={() => setUploading(true)}>Upload signing files</button>}
     >
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      <PublisherTokens />
       {releases && (
         <div className={managementCard + " overflow-hidden"}>
           <ManagementTable label="Publisher Releases" columns={["Candidate package", "Publisher", "Status", "Actions"]}>

@@ -204,6 +204,7 @@ fn management_routes() -> Router<Shared> {
         .route("/dashboard", get(dashboard))
         .route("/publishers", get(publishers).post(register_publisher))
         .route("/publishers/{id}/packages", get(publisher_packages))
+        .route("/publishers/{id}/token", post(update_publisher_token))
         .route("/invitations", post(invite))
         .route("/pools/{id}/enable", post(enable))
         .route("/services", post(prepare))
@@ -787,6 +788,29 @@ async fn register_publisher(
     state.publishers.releases(&publisher).await?;
     state.store.add_publisher(&publisher)?;
     Ok((StatusCode::CREATED, Json(publisher.summary)))
+}
+
+#[derive(Deserialize)]
+struct PublisherToken {
+    token: String,
+}
+
+async fn update_publisher_token(
+    State(state): State<Shared>,
+    RoutePath(id): RoutePath<Uuid>,
+    Json(input): Json<PublisherToken>,
+) -> Api<Json<Value>> {
+    if input.token.len() > 1024 || !input.token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Publisher token is invalid".into(),
+        ));
+    }
+    let mut publisher = state.store.publisher(id)?;
+    publisher.token = input.token;
+    state.publishers.releases(&publisher).await?;
+    state.store.update_publisher_token(id, &publisher.token)?;
+    Ok(Json(json!({"updated": true})))
 }
 
 async fn publisher_packages(

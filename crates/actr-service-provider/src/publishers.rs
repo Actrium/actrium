@@ -1,9 +1,9 @@
-use std::{collections::HashMap, sync::Mutex, time::Duration};
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::VerifyingKey;
-use reqwest::{Client, Response, StatusCode, Url, header};
+use reqwest::{Client, Response, Url};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -13,7 +13,6 @@ use crate::{
 };
 
 const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
-const MAX_LOGIN_BYTES: usize = 128 * 1024;
 
 #[derive(Clone, Serialize)]
 pub struct PublisherSummary {
@@ -26,7 +25,7 @@ pub struct PublisherSummary {
 pub struct Publisher {
     pub summary: PublisherSummary,
     pub public_key: String,
-    pub password: String,
+    pub token: String,
 }
 
 #[derive(Deserialize)]
@@ -34,7 +33,7 @@ pub struct RegisterPublisher {
     pub name: String,
     pub url: Url,
     pub public_key: String,
-    pub password: String,
+    pub token: String,
 }
 
 impl RegisterPublisher {
@@ -54,7 +53,10 @@ impl RegisterPublisher {
                 && self.url.fragment().is_none(),
             "Publisher URL must be an HTTPS origin without credentials, a path, or a query"
         );
-        ensure!(self.password.len() <= 1024, "Console password is too long");
+        ensure!(
+            self.token.len() <= 1024 && self.token.bytes().all(|b| b.is_ascii_graphic()),
+            "Publisher token is invalid"
+        );
         let raw: [u8; 32] = STANDARD
             .decode(self.public_key.trim())
             .context("Publisher key must be base64-encoded")?
@@ -69,7 +71,7 @@ impl RegisterPublisher {
                 key_id: actr_pack::compute_key_id(&raw),
             },
             public_key: STANDARD.encode(raw),
-            password: self.password,
+            token: self.token,
         })
     }
 }
@@ -116,7 +118,6 @@ impl Release {
 
 pub struct ConsolePublishers {
     client: Client,
-    sessions: Mutex<HashMap<Uuid, String>>,
 }
 
 impl ConsolePublishers {
@@ -128,49 +129,24 @@ impl ConsolePublishers {
                 .timeout(Duration::from_secs(120))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
-            sessions: Mutex::default(),
         })
     }
 
-    fn cached_session(&self, id: Uuid) -> Result<Option<String>> {
-        Ok(self
-            .sessions
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Publisher session lock failed"))?
-            .get(&id)
-            .cloned())
-    }
-
     pub async fn releases(&self, publisher: &Publisher) -> Result<Vec<Release>> {
-        let endpoint = publisher.summary.url.join("api/packages")?;
-        let id = publisher.summary.id;
-        let request = || {
-            self.client
-                .get(endpoint.clone())
-                .timeout(Duration::from_secs(12))
-        };
-        let mut response = match self.cached_session(id)? {
-            Some(session) => request().header(header::COOKIE, session).send().await?,
-            None => request().send().await?,
-        };
-        if response.status() == StatusCode::UNAUTHORIZED && !publisher.password.is_empty() {
-            let session = self.sign_in(publisher).await?;
-            response = request().header(header::COOKIE, &session).send().await?;
-            if response.status().is_success() {
-                self.sessions
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("Publisher session lock failed"))?
-                    .insert(id, session);
-            }
+        let endpoint = publisher.summary.url.join("actr/publisher/v1/packages")?;
+        let mut request = self.client.get(endpoint).timeout(Duration::from_secs(12));
+        if !publisher.token.is_empty() {
+            request = request.bearer_auth(&publisher.token);
         }
+        let response = request.send().await?;
         ensure!(
             response.status().is_success(),
-            "Console package inventory returned HTTP {}",
+            "Publisher package inventory returned HTTP {}",
             response.status()
         );
         let releases: Vec<Release> =
             serde_json::from_slice(&read_bounded(response, MAX_CATALOG_BYTES).await?)
-                .context("Console returned an invalid release inventory")?;
+                .context("Publisher returned an invalid release inventory")?;
         let releases = releases
             .into_iter()
             .filter(|release| release.is_service() || release.is_front())
@@ -179,41 +155,6 @@ impl ConsolePublishers {
             release.validate()?;
         }
         Ok(releases)
-    }
-
-    async fn sign_in(&self, publisher: &Publisher) -> Result<String> {
-        let url = publisher.summary.url.join("auth/login")?;
-        let origin = publisher.summary.url.origin().ascii_serialization();
-        let form = self
-            .client
-            .get(url.clone())
-            .timeout(Duration::from_secs(12))
-            .send()
-            .await?
-            .error_for_status()?;
-        let cookie = response_cookie(&form, "aa_login")
-            .context("Console did not provide its sign-in cookie")?;
-        let body = String::from_utf8(read_bounded(form, MAX_LOGIN_BYTES).await?)?;
-        let csrf = body
-            .split_once(r#"name="state" value=""#)
-            .and_then(|(_, right)| right.split_once('"').map(|(value, _)| value))
-            .filter(|value| (16..=128).contains(&value.len()) && value.bytes().all(nonce_character))
-            .context("Console did not provide a compatible local sign-in form")?;
-        let reply = self
-            .client
-            .post(url)
-            .timeout(Duration::from_secs(12))
-            .header(header::COOKIE, cookie)
-            .header(header::ORIGIN, origin)
-            .form(&[("state", csrf), ("password", publisher.password.as_str())])
-            .send()
-            .await?;
-        ensure!(
-            reply.status() == StatusCode::SEE_OTHER,
-            "Console sign-in returned HTTP {}",
-            reply.status()
-        );
-        response_cookie(&reply, "aa_session").context("Console rejected the sign-in")
     }
 
     pub async fn prepare(
@@ -270,7 +211,11 @@ impl ConsolePublishers {
         let href = publisher
             .summary
             .url
-            .join(&format!("packages/{}.actr", release.sha256))?;
+            .join(&format!("actr/publisher/v1/packages/{}", release.sha256))?;
+        let mut request = self.client.get(href);
+        if !publisher.token.is_empty() {
+            request = request.bearer_auth(&publisher.token);
+        }
         catalog
             .cache_release(
                 PublishedRelease {
@@ -278,26 +223,10 @@ impl ConsolePublishers {
                     profile: release.profile.clone(),
                     size: release.size,
                 },
-                self.client.get(href),
+                request,
             )
             .await
     }
-}
-
-fn nonce_character(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
-}
-
-fn response_cookie(response: &Response, name: &str) -> Option<String> {
-    response
-        .headers()
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .filter_map(|line| line.to_str().ok()?.split(';').next()?.split_once('='))
-        .find(|(key, value)| {
-            *key == name && !value.is_empty() && value.bytes().all(nonce_character)
-        })
-        .map(|(key, value)| format!("{key}={value}"))
 }
 
 async fn read_bounded(mut response: Response, limit: usize) -> Result<Vec<u8>> {
@@ -305,7 +234,7 @@ async fn read_bounded(mut response: Response, limit: usize) -> Result<Vec<u8>> {
     while let Some(chunk) = response.chunk().await? {
         ensure!(
             chunk.len() <= limit.saturating_sub(body.len()),
-            "Console response exceeds its size limit"
+            "Publisher response exceeds its size limit"
         );
         body.extend_from_slice(&chunk);
     }

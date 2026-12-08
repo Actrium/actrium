@@ -29,6 +29,7 @@ mod login_admission;
 mod package_release;
 pub(super) mod package_upload;
 pub(super) mod packages;
+mod publisher_tokens;
 mod service_access;
 pub(super) use app_members::AppManagement;
 pub(super) use service_access::service_access;
@@ -1218,6 +1219,7 @@ pub fn build_admin_api_router(
         .merge(application_templates::routes())
         .merge(package_upload::routes())
         .merge(packages::routes())
+        .merge(publisher_tokens::admin_routes())
         .merge(api_fallback)
         .route("/admin/api/capabilities", get(get_admin_capabilities))
         .route("/admin/api/node", get(get_node_info))
@@ -1342,7 +1344,10 @@ pub fn build_admin_api_router(
                     auth_middleware,
                 ))
         });
-    let combined = public.merge(authed_api).merge(spa);
+    let combined = public
+        .merge(authed_api)
+        .merge(spa)
+        .merge(publisher_tokens::distribution_routes(state.clone()));
     let combined = if let Some(asp) = asp_management {
         combined.merge(asp)
     } else {
