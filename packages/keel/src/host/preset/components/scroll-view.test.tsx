@@ -303,3 +303,43 @@ test('uses initial contentOffset ahead of the default end position and merges gu
     await act(async () => { renderer?.unmount(); });
   }
 });
+
+test('preserves a restored offset through the first layout before resuming layout following', async () => {
+  const { flushFrame, restore } = mockAnimationFrames();
+  const calls: { animated: boolean }[] = [];
+  const completed: unknown[] = [];
+  const nativeView = { scrollToEnd: (options: { animated: boolean }) => calls.push(options) };
+  let renderer: ReturnType<typeof create> | undefined;
+  try {
+    await act(async () => {
+      renderer = create(
+        <ScrollView
+          contentOffset={{ x: 0, y: 240 }}
+          scrollToEndOnLayout
+          onInitialScrollComplete={(offset) => completed.push(offset)}
+        />,
+        { createNodeMock: () => nativeView }
+      );
+    });
+    const nativeScroll = renderer!.root.findByType(NativeScrollView);
+    expect(nativeScroll.props.contentOffset).toEqual({ x: 0, y: 240 });
+    expect(completed).toEqual([{ x: 0, y: 240 }]);
+
+    await act(async () => {
+      nativeScroll.props.onLayout(viewportLayout);
+      nativeScroll.props.onContentSizeChange(600, 1000);
+      flushFrame();
+    });
+    expect(calls).toEqual([]);
+    expect(nativeScroll.props.contentOffset).toEqual({ x: 0, y: 240 });
+
+    await act(async () => {
+      nativeScroll.props.onContentSizeChange(600, 1200);
+      flushFrame();
+    });
+    expect(calls).toEqual([{ animated: false }]);
+  } finally {
+    await act(async () => { renderer?.unmount(); });
+    restore();
+  }
+});

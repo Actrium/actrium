@@ -112,7 +112,11 @@ export const ScrollView = React.forwardRef<NativeScrollView, ScrollViewProps>(
     );
     useScrollRequest(nativeRef, scrollRequest, initial.hidden, horizontal);
     const followLayout = scrollToEndOnLayout === true && !initial.hidden;
-    const scheduleLayoutScroll = useScrollToEndOnLayout(nativeRef, followLayout);
+    const scheduleLayoutScroll = useScrollToEndOnLayout(
+      nativeRef,
+      followLayout,
+      initialContentOffset !== undefined
+    );
     // Convert event format
     const handleScroll = onScroll
       ? (event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -247,9 +251,16 @@ function useScrollRequest(
   }, [horizontal, initializing, nativeRef, request]);
 }
 
-function useScrollToEndOnLayout(view: React.RefObject<NativeScrollView | null>, enabled: boolean) {
+function useScrollToEndOnLayout(
+  view: React.RefObject<NativeScrollView | null>,
+  enabled: boolean,
+  preserveInitialOffset: boolean
+) {
   const active = React.useRef(enabled);
   const frame = React.useRef<number | undefined>(undefined);
+  // Layout and content-size events share one frame. Skip that first frame for
+  // a restored offset without disabling follow behavior for later content.
+  const skipInitial = React.useRef(preserveInitialOffset);
   React.useLayoutEffect(() => {
     active.current = enabled;
     return () => {
@@ -263,7 +274,12 @@ function useScrollToEndOnLayout(view: React.RefObject<NativeScrollView | null>, 
     if (!active.current || frame.current !== undefined) return;
     frame.current = requestAnimationFrame(() => {
       frame.current = undefined;
-      if (active.current) view.current?.scrollToEnd({ animated: false });
+      if (!active.current) return;
+      if (skipInitial.current) {
+        skipInitial.current = false;
+        return;
+      }
+      view.current?.scrollToEnd({ animated: false });
     });
   }, [view]);
 }
