@@ -148,7 +148,7 @@ export function AspManagement({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm">
         <div className="flex min-w-0 flex-wrap items-center gap-3">
           <ManagementStatus tone="success">Configured</ManagementStatus>
-          <span className="text-gray-500">Agent endpoint</span>
+          <span className="text-gray-500">ASP URL</span>
           <code className="break-all text-xs text-gray-700">{aspUrl}</code>
         </div>
         <button
