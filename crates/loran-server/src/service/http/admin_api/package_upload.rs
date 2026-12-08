@@ -48,12 +48,16 @@ mod catalog;
 mod pending;
 use pending::PendingSegments;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(super) struct PublishedPackage {
     pub(super) actr_type: String,
     pub(super) runtime: String,
     pub(super) sha256: String,
     pub(super) href: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) source_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) source_name: Option<String>,
 }
 
 pub(in crate::service::http) struct PackageUploads {
@@ -195,7 +199,7 @@ impl PackageUploads {
         Ok((temp, received))
     }
 
-    fn artifact_href(&self, digest: &str) -> String {
+    pub(super) fn artifact_href(&self, digest: &str) -> String {
         let mut url = self.artifact_url.clone();
         url.query_pairs_mut().append_pair("sha256", digest);
         url.into()
@@ -223,6 +227,8 @@ impl PackageUploads {
                         runtime: entry.runtime,
                         href: uploads.artifact_href(&sha256),
                         sha256,
+                        source_id: Some("local".to_owned()),
+                        source_name: Some("Local".to_owned()),
                     })
                     .collect(),
             )

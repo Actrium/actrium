@@ -202,12 +202,25 @@ export interface PublisherRelease {
   signing_key_id: string;
   signing_available: boolean;
   package_href: string | null;
+  package_sha256?: string | null;
+  published_href?: string | null;
 }
 export interface PublishedPackage {
   actr_type: string;
   runtime: string;
   sha256: string;
   href: string;
+  source_id?: string | null;
+  source_name?: string | null;
+}
+export interface ActrPublisherSource {
+  id: string;
+  name: string;
+  url: string;
+  has_token: boolean;
+  created_at: number;
+  updated_at: number;
+  package_count?: number;
 }
 export interface AspManagedService {
   id: string;
@@ -402,6 +415,19 @@ export const api = {
   deleteApplicationTemplate: (id: string) =>
     request<{ success: boolean }>(`/application-templates/${encodeURIComponent(id)}`, { method: "DELETE" }),
   listPublishedPackages: () => request<PublishedPackage[]>("/published-packages"),
+  listActrPublishers: () => request<ActrPublisherSource[]>("/actr-publishers"),
+  createActrPublisher: (data: { name: string; url: string; token?: string }) =>
+    request<ActrPublisherSource>("/actr-publishers", { method: "POST", body: JSON.stringify(data) }),
+  updateActrPublisher: (id: string, data: { name: string; url: string; token?: string }) =>
+    request<ActrPublisherSource>(`/actr-publishers/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+  deleteActrPublisher: async (id: string) => {
+    await apiResponse(`/actr-publishers/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+  listActrPublisherPackages: (id: string) =>
+    request<PublishedPackage[]>(`/actr-publishers/${encodeURIComponent(id)}/packages`),
   listPublisherReleases: () => request<PublisherRelease[]>("/publisher-signing-requests"),
   checkPublisherManifest: (manifest: File) =>
     request<string[]>("/publisher-signing-requests/check-manifest", {

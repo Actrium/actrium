@@ -5,6 +5,7 @@ import { Login } from "./pages/Login";
 import { Dashboard } from "./pages/Dashboard";
 import { AppDetails } from "./pages/AppDetails";
 import { ApplicationTemplates } from "./pages/ApplicationTemplates";
+import { ActrPublishers } from "./pages/ActrPublishers";
 import { Packages } from "./pages/Packages";
 import { AspService } from "./pages/services/AspService";
 import { RelayService } from "./pages/services/RelayService";
@@ -48,6 +49,7 @@ export function App() {
             <Route index element={<Dashboard />} />
             <Route path="apps" element={<Applications />} />
             <Route path="apps/templates" element={<ApplicationTemplates />} />
+            <Route path="apps/publishers" element={<ActrPublishers />} />
             <Route path="apps/:appId" element={<AppDetails />} />
             <Route path="application-templates" element={<Navigate to="/admin/apps/templates" replace />} />
             <Route path="packages" element={<Packages />} />

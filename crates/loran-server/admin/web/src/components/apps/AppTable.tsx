@@ -1,6 +1,7 @@
 import type { AppInfo, AspManagedService } from "../../lib/api";
 import { aspServiceStatus } from "../../lib/asp-services";
 import { ManagementStatus, ManagementTable, managementCard, managementCell, managementRow } from "../ui/ManagementControls";
+import { TablePagination, usePagination } from "../ui/TablePagination";
 
 export function appAccessStatus(app: AppInfo) {
   if (app.status === "retired") return "Retired";
@@ -9,6 +10,7 @@ export function appAccessStatus(app: AppInfo) {
 }
 
 export function AppTable({ apps, services, onOpen }: { apps: AppInfo[]; services: AspManagedService[]; onOpen: (id: string) => void }) {
+  const pagination = usePagination(apps, 20);
   if (!apps.length)
     return <p className={managementCard + " p-6 text-sm text-gray-500"}>No applications yet.</p>;
   const tones = { Enabled: "success", Paused: "warning", Pending: "info", Retired: "neutral" } as const;
@@ -23,7 +25,7 @@ export function AppTable({ apps, services, onOpen }: { apps: AppInfo[]; services
   return (
     <div className={"overflow-hidden " + managementCard}>
       <ManagementTable label="Applications" columns={columns}>
-        {apps.map((app) => {
+        {pagination.pagedItems.map((app) => {
           const status = appAccessStatus(app);
           const group = managed.get(app.app_id);
           return (
@@ -47,6 +49,15 @@ export function AppTable({ apps, services, onOpen }: { apps: AppInfo[]; services
           );
         })}
       </ManagementTable>
+      <TablePagination
+        label="Applications pagination"
+        page={pagination.page}
+        pageSize={pagination.pageSize}
+        totalItems={pagination.totalItems}
+        totalPages={pagination.totalPages}
+        onPageChange={pagination.setPage}
+        onPageSizeChange={pagination.setPageSize}
+      />
     </div>
   );
 }

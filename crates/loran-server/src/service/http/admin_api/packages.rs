@@ -77,7 +77,7 @@ impl PackageCatalog {
         }))
     }
 
-    fn view(&self, release: Release) -> ReleaseView {
+    fn view(&self, release: Release, uploads: Option<&PackageUploads>) -> ReleaseView {
         let signing_available = release.has_signature
             || (self.signer.is_some() && self.release_signers.contains_key(&release.publisher));
         let package_href = release.package_sha256.as_ref().map(|_| {
@@ -86,10 +86,16 @@ impl PackageCatalog {
                 release.id
             )
         });
+        let published_href = release.package_sha256.as_deref().map(|digest| {
+            uploads
+                .map(|store| store.artifact_href(digest))
+                .unwrap_or_else(|| format!("{}{RELEASES_PATH}/{digest}", self.origin))
+        });
         ReleaseView {
             release,
             signing_available,
             package_href,
+            published_href,
         }
     }
 
@@ -107,7 +113,6 @@ struct Release {
     manifest_sha256: String,
     signing_key_id: String,
     status: String,
-    #[serde(skip)]
     package_sha256: Option<String>,
     #[serde(skip)]
     has_signature: bool,
@@ -119,6 +124,7 @@ struct ReleaseView {
     release: Release,
     signing_available: bool,
     package_href: Option<String>,
+    published_href: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -207,7 +213,7 @@ async fn list(State(state): State<Arc<AdminApiState>>) -> Result<Json<Vec<Releas
     Ok(Json(
         releases
             .into_iter()
-            .map(|release| catalog.view(release))
+            .map(|release| catalog.view(release, state.package_uploads.as_deref()))
             .collect(),
     ))
 }
@@ -260,7 +266,7 @@ async fn submit(
     } else {
         release
     };
-    Ok(Json(catalog.view(release)))
+    Ok(Json(catalog.view(release, state.package_uploads.as_deref())))
 }
 
 async fn check_manifest(document: Bytes) -> Result<Json<Vec<String>>, ApiError> {
@@ -285,7 +291,9 @@ async fn approve(
         .execute(get_database().get_pool())
         .await
         .map_err(internal)?;
-    Ok(Json(catalog.view(find(id).await?)))
+    Ok(Json(
+        catalog.view(find(id).await?, state.package_uploads.as_deref()),
+    ))
 }
 
 async fn trusted_signing_key(
@@ -325,7 +333,7 @@ async fn sign(
 ) -> Result<Json<ReleaseView>, ApiError> {
     let catalog = catalog(&state)?;
     let release = complete_package(catalog, &state, id).await?;
-    Ok(Json(catalog.view(release)))
+    Ok(Json(catalog.view(release, state.package_uploads.as_deref())))
 }
 
 async fn ready_or_reupload(id: i64) -> Result<Release, ApiError> {
@@ -605,10 +613,10 @@ async fn download_package(
     Ok(response)
 }
 
-pub(super) async fn list_published(
-    State(state): State<Arc<AdminApiState>>,
-) -> Result<Json<Vec<PublishedPackage>>, ApiError> {
-    let catalog = catalog(&state)?;
+pub(super) async fn list_local_published(
+    state: &AdminApiState,
+) -> Result<Vec<PublishedPackage>, ApiError> {
+    let catalog = catalog(state)?;
     let legacy = sqlx::query_as::<_, (String, String, String)>(
         "SELECT actr_type, runtime, published_sha256 FROM publisher_release
          WHERE status = 'published' AND published_sha256 IS NOT NULL ORDER BY actr_type",
@@ -626,6 +634,8 @@ pub(super) async fn list_published(
                 runtime,
                 sha256,
                 href,
+                source_id: Some("local".to_owned()),
+                source_name: Some("Local".to_owned()),
             },
         );
     }
@@ -633,6 +643,23 @@ pub(super) async fn list_published(
         for item in store.list_published().await? {
             packages.insert(item.sha256.clone(), item);
         }
+    }
+    let mut packages: Vec<_> = packages.into_values().collect();
+    packages.sort_by(|a, b| a.actr_type.cmp(&b.actr_type));
+    Ok(packages)
+}
+
+pub(super) async fn list_published(
+    State(state): State<Arc<AdminApiState>>,
+) -> Result<Json<Vec<PublishedPackage>>, ApiError> {
+    let mut packages = BTreeMap::new();
+    if state.package_catalog.is_some() {
+        for item in list_local_published(&state).await? {
+            packages.insert(item.sha256.clone(), item);
+        }
+    }
+    for item in super::actr_publishers::list_remote_published().await {
+        packages.entry(item.sha256.clone()).or_insert(item);
     }
     let mut packages: Vec<_> = packages.into_values().collect();
     packages.sort_by(|a, b| a.actr_type.cmp(&b.actr_type));

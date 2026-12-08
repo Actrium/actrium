@@ -174,6 +174,19 @@ impl Database {
         .await?;
 
         sqlx::query(
+            "CREATE TABLE IF NOT EXISTS application_actr_publisher (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                url TEXT NOT NULL UNIQUE,
+                access_token TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
             "CREATE TABLE IF NOT EXISTS asp_application_dispatch (
                 operation_id TEXT PRIMARY KEY,
                 fingerprint TEXT NOT NULL,

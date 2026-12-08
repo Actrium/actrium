@@ -20,6 +20,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod actr_publishers;
 mod app_members;
 mod app_profiles;
 mod application_templates;
@@ -1222,6 +1223,7 @@ pub fn build_admin_api_router(
     let authed_api = Router::new()
         .merge(app_routes())
         .merge(application_templates::routes())
+        .merge(actr_publishers::routes())
         .merge(package_upload::routes())
         .merge(packages::routes())
         .merge(api_fallback)

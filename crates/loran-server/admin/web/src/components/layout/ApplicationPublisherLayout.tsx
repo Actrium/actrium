@@ -6,6 +6,7 @@ import { ServicePageLayout } from "./ServicePageLayout";
 const sections = [
   { to: "/admin/apps", label: "Applications" },
   { to: "/admin/apps/templates", label: "Application Templates" },
+  { to: "/admin/apps/publishers", label: "Actr Publishers" },
 ];
 
 export function ApplicationPublisherLayout({ description, headerActions, children }: {
