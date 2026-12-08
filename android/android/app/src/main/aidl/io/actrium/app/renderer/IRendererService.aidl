@@ -23,8 +23,9 @@ interface IRendererService {
     Bundle attachTab(String tabId, IBinder hostToken, int width, int height, in Bundle config);
 
     /**
-     * Feeds a verified .actr package to the tab. The fd is positioned at 0 and
-     * owned by the renderer after the call (it must close it).
+     * Feeds a verified .actr package to the tab. The fd is positioned at 0;
+     * the renderer receives its own dup and closes it after reading. The
+     * caller closes its descriptor once the call returns.
      */
     void loadPackage(String tabId, in ParcelFileDescriptor packageFd, String profileJson);
 

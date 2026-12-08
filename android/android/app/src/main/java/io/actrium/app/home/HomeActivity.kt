@@ -131,6 +131,11 @@ class HomeActivity : AppCompatActivity() {
                     .put("permissions", org.json.JSONArray(resolved.verified.manifest.permissions))
                     .toString()
                 runOnUiThread {
+                    // tabId is the realm name, so one realm owns exactly one
+                    // tab: navigating to the same realm again refreshes that
+                    // tab in place (upsert by tabId) rather than opening a
+                    // second one. This fixes the product model assumption
+                    // that realm:address is 1:1.
                     GuestTabStore.upsert(
                         GuestTabStore.GuestTab(
                             tabId = resolved.realmName,
@@ -307,7 +312,9 @@ class HomeActivity : AppCompatActivity() {
         }
         val proceeded = java.util.concurrent.atomic.AtomicBoolean(false)
         val proceed = {
-            if (proceeded.compareAndSet(false, true)) next()
+            // Guard against the activity being gone when the delayed
+            // timeout or the late renderer reply fires.
+            if (proceeded.compareAndSet(false, true) && !isFinishing && !isDestroyed) next()
         }
         binding.root.postDelayed(proceed, SNAPSHOT_TIMEOUT_MS)
         guestSurfaceController.captureSnapshot(tabId, SNAPSHOT_MAX_WIDTH) { bytes ->

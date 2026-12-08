@@ -39,6 +39,11 @@ class RendererProcessPool(
 
     private val appContext = context.applicationContext
     private val executor = Executors.newSingleThreadExecutor()
+    /** Dedicated lane for the only blocking binder call (captureTab): a
+     *  wedged renderer main thread must never freeze the pool executor, or
+     *  every attach/close/viewport behind it would stall. A stuck capture
+     *  only occupies this sacrificial thread. */
+    private val snapshotExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val closed = AtomicBoolean(false)
 
@@ -116,7 +121,9 @@ class RendererProcessPool(
         }
     }
 
-    /** Ships verified bytes over an fd; the renderer closes it after reading. */
+    /** Ships verified bytes over an fd; the renderer closes its dup after
+     *  reading. The local descriptor is closed here — the binder transfer
+     *  gives the renderer its own copy. */
     private fun feedPackage(
         service: IRendererService,
         tabId: String,
@@ -126,8 +133,9 @@ class RendererProcessPool(
         val temp = File.createTempFile("guest-feed", ".actr", appContext.cacheDir)
         try {
             temp.writeBytes(packageBytes)
-            val fd = ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY)
-            service.loadPackage(tabId, fd, profileJson)
+            ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                service.loadPackage(tabId, fd, profileJson)
+            }
         } finally {
             temp.delete()
         }
@@ -141,19 +149,25 @@ class RendererProcessPool(
     }
 
     /** Has the renderer draw the tab's view into a PNG thumbnail. The
-     *  callback fires on the main thread with the PNG bytes, or null when
-     *  the tab is gone or the capture failed. */
+     *  blocking binder transaction runs on a dedicated thread (never the pool
+     *  executor), and the callback fires on the main thread with the PNG
+     *  bytes, or null when the tab is gone or the capture failed. The caller
+     *  decides how long to wait; a late result is discarded by its guard. */
     fun captureSnapshot(tabId: String, maxWidth: Int, callback: (ByteArray?) -> Unit) {
         execute {
             val service = slots.firstOrNull { tabId in it.tabIds }?.service
-            val bytes = service?.let {
-                runCatching {
-                    it.captureTab(tabId, maxWidth)?.use { fd ->
+            if (service == null) {
+                mainHandler.post { callback(null) }
+                return@execute
+            }
+            snapshotExecutor.execute {
+                val bytes = runCatching {
+                    service.captureTab(tabId, maxWidth)?.use { fd ->
                         ParcelFileDescriptor.AutoCloseInputStream(fd).use { stream -> stream.readBytes() }
                     }
                 }.onFailure { e -> AppLog.w(TAG, e) { "failed to capture tab $tabId" } }.getOrNull()
+                mainHandler.post { callback(bytes) }
             }
-            mainHandler.post { callback(bytes) }
         }
     }
 
