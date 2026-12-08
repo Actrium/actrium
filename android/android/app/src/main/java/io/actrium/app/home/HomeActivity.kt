@@ -540,11 +540,13 @@ class HomeActivity : AppCompatActivity() {
         updateStar()
     }
 
-    /** Favorites never persist invite arguments, even when the user stars an
-     *  editable address before submitting it through the navigation flow. */
-    private fun favoriteAddress(): String? =
-        ActrLinkInvite.strippingInviteArgs(binding.etAddress.text.toString())
-            ?.takeIf { it.isNotEmpty() }
+    /** Favorites never persist invite arguments or standalone invite codes,
+     *  even when the user stars an editable address before submitting it. */
+    private fun favoriteAddress(): String? {
+        val raw = binding.etAddress.text.toString()
+        if (AddressEntry.parse(raw) is AddressEntry.StandaloneInvite) return null
+        return ActrLinkInvite.strippingInviteArgs(raw)?.takeIf { it.isNotEmpty() }
+    }
 
     /** The title of the tab at this address when it is open, else the
      *  address itself (macOS falls back to a placeholder). */
