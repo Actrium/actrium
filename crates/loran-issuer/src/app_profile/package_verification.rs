@@ -1,5 +1,5 @@
 use super::ProfileError;
-use actr_protocol::realm_profile::RealmPackageSelection;
+use actr_protocol::app_profile::AppPackageSelection;
 use platform::realm::{PACKAGE_VERIFICATION_TIMEOUT, PackageRelease};
 use serde::Deserialize;
 use std::{io, path::Path};
@@ -7,14 +7,14 @@ use tokio::process::Command;
 
 #[derive(Deserialize)]
 struct VerificationReport {
-    selection: RealmPackageSelection,
+    selection: AppPackageSelection,
     front: Option<String>,
 }
 
 impl VerificationReport {
     fn check(
         self,
-        selection: &RealmPackageSelection,
+        selection: &AppPackageSelection,
         release: PackageRelease<'_>,
     ) -> Result<(), ProfileError> {
         if &self.selection != selection {
@@ -38,7 +38,7 @@ impl VerificationReport {
 
 pub(super) async fn verify(
     data_dir: &Path,
-    selection: &RealmPackageSelection,
+    selection: &AppPackageSelection,
     release: PackageRelease<'_>,
 ) -> Result<(), ProfileError> {
     let executable = std::env::var_os("LORAN_PACKAGE_VERIFIER").ok_or_else(|| {
@@ -66,7 +66,7 @@ pub(super) async fn verify(
     command
         .kill_on_drop(true)
         .env_remove("RUST_LOG")
-        .args(["realm", "check-selection", "--selection"])
+        .args(["app", "check-selection", "--selection"])
         .arg(selection_path)
         .arg("--output")
         .arg(work.path().join("verified"))
@@ -122,7 +122,7 @@ fn private_directory(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use actr_protocol::realm_profile::FrontUpdate;
+    use actr_protocol::app_profile::FrontUpdate;
     use serde_json::json;
 
     #[test]
@@ -144,13 +144,13 @@ mod tests {
                 }
             }
         });
-        let local: RealmPackageSelection = serde_json::from_value(document.clone()).unwrap();
+        let local: AppPackageSelection = serde_json::from_value(document.clone()).unwrap();
         local.check().unwrap();
         let front = document["packages"]["front"].as_object_mut().unwrap();
         front.remove("local_path");
         front.insert("href".into(), json!("https://publisher.example/front.actr"));
         front.insert("sha256".into(), json!("b".repeat(64)));
-        let downloadable: RealmPackageSelection = serde_json::from_value(document).unwrap();
+        let downloadable: AppPackageSelection = serde_json::from_value(document).unwrap();
         downloadable.check().unwrap();
 
         for rollback in [false, true] {
@@ -160,7 +160,7 @@ mod tests {
                 rollback,
             };
             let release = PackageRelease::Service(&operation);
-            let report = |selection: &RealmPackageSelection| VerificationReport {
+            let report = |selection: &AppPackageSelection| VerificationReport {
                 selection: selection.clone(),
                 front: None,
             };

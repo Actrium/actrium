@@ -101,7 +101,7 @@ wait_actr_registered() {
 
 # A Realm client key file for $REALM. mock-loran has no membership endpoint
 # and accepts any client proof, so the key is made locally instead of with
-# `actr realm join`.
+# `actr app join`.
 write_realm_client_key() {
   local signing_key="$RUN_ROOT/realm-signing-key.json"
   REALM_CLIENT_KEY="$RUN_ROOT/realm-client.json"

@@ -291,7 +291,7 @@ impl Database {
         .execute(&mut *tx)
         .await?;
 
-        // Accepted `realm_signing_keys` of a Realm domain: the member as
+        // Accepted `app_signing_keys` of a Realm domain: the member as
         // received and the key pins (every key ever accepted, with its last
         // status, and the accepted sequence).
         sqlx::query(
@@ -308,7 +308,7 @@ impl Database {
 
         // Realm issuer keys this Actr Facility Provider holds in the Signer. `key_id`
         // is the Signer key id, the credential `key_id` and, in decimal, the
-        // Realm Profile issuer key id. `next` is listed in the Realm Profile
+        // App Profile issuer key id. `next` is listed in the App Profile
         // but does not sign yet, `current` signs, `retired` only verifies
         // until `remove_after`. At most one `next` and one `current`.
         sqlx::query(
@@ -336,7 +336,7 @@ impl Database {
         .execute(&mut *tx)
         .await?;
 
-        // Latest accepted Realm Profile of each Realm, stored verbatim.
+        // Latest accepted App Profile of each Realm, stored verbatim.
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS realm_profile (
                 realm TEXT PRIMARY KEY,

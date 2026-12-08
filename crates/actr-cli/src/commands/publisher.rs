@@ -1,4 +1,4 @@
-//! Offline Publisher Profile signing and developer package keys.
+//! Publisher Profiles, registration, and developer package keys.
 //!
 //! Profile signing keys authorize the domain's metadata at `/.well-known/actr`.
 //! Developer keys sign packages submitted to a Publisher.
@@ -7,7 +7,8 @@ use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use actr_protocol::realm_profile::sign_document;
+use actr_protocol::app_profile::sign_document;
+use actr_protocol::realm_management::ManagementOp;
 use actr_protocol::{
     ActrType, KeyStatus, PUBLISHER_PROFILE_SCHEMA, PackageSigningKey, PublisherProfile,
     RealmSigningKey, SIGNATURE_ALGORITHM, package_key_id, parse_authority_member,
@@ -23,6 +24,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::pkg::{PkgKeygenArgs, generate_key_files};
+use super::realm::{RealmKeyFile, new_request};
+use super::realm_members;
 use crate::core::{Command, CommandContext, CommandResult, ComponentType};
 
 #[derive(Args, Debug)]
@@ -35,8 +38,32 @@ pub struct PublisherArgs {
 pub enum PublisherCommand {
     /// Generate Profile signing keys and sign a domain's Publisher Profile
     Profile(ProfileArgs),
+    /// Register a Publisher Profile with an Actr Facility Provider
+    Register(RegisterPublisherArgs),
     /// Manage developer keys for signing package submissions
     Developer(DeveloperArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct RegisterPublisherArgs {
+    /// Active Publisher Profile key from `actr publisher profile keygen`
+    /// (also accepts the realm keygen format)
+    #[arg(long, value_name = "FILE")]
+    pub key: PathBuf,
+    /// Publisher ID: the normalized domain whose `/.well-known/actr` carries
+    /// the Publisher Profile
+    #[arg(long, value_name = "DOMAIN")]
+    pub publisher: String,
+    /// Actr Facility Provider ID of the receiving Actr Facility Provider
+    #[arg(long, value_name = "ID")]
+    pub provider: String,
+    /// `realm-management` endpoint to send to, instead of the one listed in
+    /// `https://<provider>/.well-known/actr`
+    #[arg(long, value_name = "URL")]
+    pub endpoint: Option<String>,
+    /// Print the signed request instead of sending it
+    #[arg(long)]
+    pub print: bool,
 }
 
 #[derive(Args, Debug)]
@@ -83,7 +110,7 @@ pub struct ProfileKeygenArgs {
     /// ID of this key in the Publisher Profile's profile_signing_keys
     #[arg(long, value_name = "ID")]
     pub key_id: String,
-    /// Private key file to write; compatible with realm register-publisher
+    /// Private key file to write; compatible with publisher register
     #[arg(long, short = 'o', value_name = "FILE")]
     pub output: PathBuf,
     /// Replace an existing key file
@@ -114,7 +141,7 @@ pub struct ProfileSignArgs {
     pub valid_for_days: u32,
 }
 
-// Keep the format accepted by `realm register-publisher`, without reusing the
+// Keep the format accepted by `publisher register`, without reusing the
 // Realm keygen command or changing the global package-signing keychain setting.
 #[derive(Serialize, Deserialize)]
 struct ProfileKeyFile {
@@ -153,22 +180,21 @@ impl ProfileKeyFile {
 #[async_trait]
 impl Command for PublisherArgs {
     async fn execute(&self, _ctx: &CommandContext) -> Result<CommandResult> {
-        match &self.command {
-            PublisherCommand::Profile(args) => {
-                let output = match &args.command {
-                    ProfileCommand::Keygen(args) => keygen(args)?,
-                    ProfileCommand::Sign(args) => sign_profile(args)?,
-                };
-                Ok(CommandResult::Success(serde_json::to_string_pretty(
-                    &output,
-                )?))
-            }
+        let output = match &self.command {
+            PublisherCommand::Profile(args) => match &args.command {
+                ProfileCommand::Keygen(args) => keygen(args)?,
+                ProfileCommand::Sign(args) => sign_profile(args)?,
+            },
+            PublisherCommand::Register(args) => register_publisher(args).await?,
             PublisherCommand::Developer(args) => match &args.command {
                 DeveloperCommand::Keygen(args) => {
-                    developer_keygen(args).map(CommandResult::Success)
+                    return developer_keygen(args).map(CommandResult::Success);
                 }
             },
-        }
+        };
+        Ok(CommandResult::Success(serde_json::to_string_pretty(
+            &output,
+        )?))
     }
 
     fn required_components(&self) -> Vec<ComponentType> {
@@ -180,8 +206,54 @@ impl Command for PublisherArgs {
     }
 
     fn description(&self) -> &str {
-        "Publisher Profiles and developer signing keys"
+        "Manage Publisher Profiles, registration, and developer signing keys"
     }
+}
+
+fn register_publisher_request(args: &RegisterPublisherArgs) -> Result<Value> {
+    let (key_id, key) = RealmKeyFile::load(&args.key)?;
+    let mut request = new_request(ManagementOp::RegisterPublisher, "", &args.provider);
+    request.publisher = args.publisher.clone();
+    Ok(request.sign(&key_id, &key))
+}
+
+/// Sign `register_publisher` and send it; returns the Actr Facility Provider's reply.
+async fn register_publisher(args: &RegisterPublisherArgs) -> Result<Value> {
+    let request = register_publisher_request(args)?;
+    if args.print {
+        return Ok(request);
+    }
+    let endpoint = match &args.endpoint {
+        Some(endpoint) => endpoint.clone(),
+        None => realm_management_endpoint(&args.provider).await?,
+    };
+    let response = realm_members::http_client()?
+        .post(&endpoint)
+        .json(&request)
+        .send()
+        .await
+        .with_context(|| format!("Failed to send register_publisher to {endpoint}"))?;
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    if !status.is_success() {
+        bail!("register_publisher refused (HTTP {status}): {body}");
+    }
+    serde_json::from_str(&body).context("register_publisher reply is not JSON")
+}
+
+/// The `realm-management` link of the Actr Facility Provider's authority descriptor.
+async fn realm_management_endpoint(provider: &str) -> Result<String> {
+    let url = format!("https://{provider}/.well-known/actr");
+    let descriptor: actr_protocol::AuthorityDescriptor = realm_members::discovery_client()?
+        .get(&url)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .with_context(|| format!("Failed to fetch {url}"))?
+        .json()
+        .await
+        .with_context(|| format!("{url} is not an authority descriptor"))?;
+    Ok(descriptor.require_service("realm-management")?.href.clone())
 }
 
 fn developer_keygen(args: &DeveloperKeygenArgs) -> Result<String> {
@@ -367,4 +439,72 @@ fn sign_profile(args: &ProfileSignArgs) -> Result<Value> {
         .accept(domain, now, None)
         .context("Publisher Profile is not acceptable")?;
     Ok(profile)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn register_publisher_sends_a_request_the_actr_facility_provider_verifies() {
+        use crate::commands::realm::{KeygenArgs, keygen};
+        use actr_protocol::RealmSigningKeys;
+        use actr_protocol::realm_management::ManagementRequest;
+        use axum::{Json, Router, routing::post};
+
+        let dir = tempfile::tempdir().unwrap();
+        let key_path = dir.path().join("publisher-key.json");
+        let member = keygen(&KeygenArgs {
+            key_id: "root-1".into(),
+            output: key_path.clone(),
+            force: false,
+        })
+        .unwrap();
+        let keys: RealmSigningKeys = serde_json::from_value(member).unwrap();
+
+        // A realm-management endpoint that verifies and echoes the request.
+        let verifying_keys = keys.keys.clone();
+        let app = Router::new().route(
+            "/actr/realm-management",
+            post(move |body: axum::body::Bytes| async move {
+                let request = ManagementRequest::parse(&body).unwrap();
+                request.verify(&verifying_keys).unwrap();
+                Json(serde_json::json!({
+                    "op": request.op,
+                    "publisher": request.publisher,
+                    "realm": request.realm,
+                    "provider_id": request.provider_id,
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let mut args = RegisterPublisherArgs {
+            key: key_path,
+            publisher: "apps.acme.com".into(),
+            provider: "p.example".into(),
+            endpoint: Some(format!("http://{address}/actr/realm-management")),
+            print: false,
+        };
+        let reply = register_publisher(&args).await.unwrap();
+        assert_eq!(
+            reply,
+            serde_json::json!({
+                "op": "register_publisher",
+                "publisher": "apps.acme.com",
+                "realm": "",
+                "provider_id": "p.example",
+            })
+        );
+
+        // --print only prints the signed request.
+        args.endpoint = Some("http://127.0.0.1:9/unreachable".into());
+        args.print = true;
+        let printed = register_publisher(&args).await.unwrap();
+        let request = ManagementRequest::parse(printed.to_string().as_bytes()).unwrap();
+        request.verify(&keys.keys).unwrap();
+        assert_eq!(request.op, ManagementOp::RegisterPublisher);
+    }
 }

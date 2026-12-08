@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { ApplicationPublisherLayout } from "../components/layout/ApplicationPublisherLayout";
-import { emptyPackageSelection, PackageSelectionFields, parseSelection } from "../components/realms/PackageSelectionFields";
+import { emptyPackageSelection, PackageSelectionFields, parseSelection } from "../components/apps/PackageSelectionFields";
 import { ConfirmModal } from "../components/ui/ConfirmModal";
 import { ManagementDialog } from "../components/ui/ManagementDialog";
 import { ManagementTable, managementButton, managementCard, managementCell, managementRow } from "../components/ui/ManagementControls";

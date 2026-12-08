@@ -156,8 +156,8 @@ struct PublisherStorageIdentityTests {
         let acceptance = try await database.acceptPublisherProfile(body: fixture.publisher, domain: "publisher.example")
         let publisher = acceptance.profile
         #expect(publisher.packageSigningKeys.count == 2)
-        let profile = try ActriumCore.acceptRealmProfile(
-            body: fixture.realm_profile, realmName: fixture.realm_name, signingKeysJson: fixture.realm_keys
+        let profile = try ActriumCore.acceptAppProfile(
+            body: fixture.app_profile, realmName: fixture.realm_name, signingKeysJson: fixture.realm_keys
         )
         let keys = publisher.fixedArchiveVerificationKeys
         #expect(keys.first != fixture.signer)
@@ -176,7 +176,7 @@ struct PublisherStorageIdentityTests {
         return try JSONDecoder().decode(PackageFixture.self, from: Data(contentsOf: url))
     }
 
-    private func signedProfile(_ fixture: PackageFixture, realmName: String, template: String) throws -> RealmProfileInfo {
+    private func signedProfile(_ fixture: PackageFixture, realmName: String, template: String) throws -> AppProfileInfo {
         let payload = PublisherStorageFixture.payload
         let signer = try PublisherStorageFixture.key(5)
         func signed(_ body: [String: Any]) throws -> String {
@@ -187,15 +187,15 @@ struct PublisherStorageIdentityTests {
             ]
             return String(decoding: try payload(document), as: UTF8.self)
         }
-        var profile = try #require(JSONSerialization.jsonObject(with: Data(fixture.realm_profile.utf8)) as? [String: Any])
+        var profile = try #require(JSONSerialization.jsonObject(with: Data(fixture.app_profile.utf8)) as? [String: Any])
         profile.removeValue(forKey: "signature")
         // Keep the fixture's Unicode canonicalization vector out of these storage profiles.
         profile.removeValue(forKey: "x-extension")
-        profile["realm"] = [
+        profile["app"] = [
             "name": realmName, "display_name": "Test", "status": "active", "application_template_id": template,
         ]
         let keys: [String: Any] = ["sequence": 1, "keys": [try PublisherStorageFixture.entry(5, id: "realm-test")]]
-        return try ActriumCore.acceptRealmProfile(body: signed(profile), realmName: realmName, signingKeysJson: signed(keys))
+        return try ActriumCore.acceptAppProfile(body: signed(profile), realmName: realmName, signingKeysJson: signed(keys))
     }
 
     private func document(_ config: [String: Any]) throws -> UUID {
@@ -217,7 +217,7 @@ struct PublisherStorageIdentityTests {
 private struct PackageFixture: Decodable {
     let archive: Data
     let realm_name: String
-    let realm_profile: String
+    let app_profile: String
     let realm_keys: String
     let publisher: String
     let signer: Data
