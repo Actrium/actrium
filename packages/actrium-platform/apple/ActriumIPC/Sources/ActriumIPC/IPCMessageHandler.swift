@@ -195,13 +195,15 @@ public final class IPCConnection {
         try sendOneWay(message)
     }
 
-    /// Attempt to enqueue a best-effort event without waiting or closing a full connection.
+    /// Queue an immediate file reply without waiting or closing a full connection.
+    /// The Renderer uses its request deadline if the reply cannot be admitted.
     @discardableResult
-    public func sendHostEventIfRoom(name: String, userInfoJSON: String, tabId: String) throws -> Bool {
+    public func sendImmediateFileAccessReply(_ reply: GuestFileAccessReply, tabId: String) throws -> Bool {
+        let json = try reply.encodedJSON()
         do {
             try enqueueHostStreamEvent(
-                name: name, tabId: tabId, retainedBytes: userInfoJSON.utf8.count,
-                encode: { userInfoJSON }, deadline: server.streamWriteDeadline()
+                name: GuestFileAccessCall.responseEvent, tabId: tabId, retainedBytes: json.utf8.count,
+                encode: { json }, deadline: server.streamWriteDeadline()
             )
             return true
         } catch IPCError.sendQueueFull {

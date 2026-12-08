@@ -1126,17 +1126,7 @@ final class RendererProcessPool: ObservableObject {
             }
         } immediate: { reply in
             do {
-                let json = try reply.encodedJSON()
-                if reply.error != nil {
-                    // A saturated queue may drop this reply; the Renderer already has a request deadline.
-                    try worker.connection.sendHostEventIfRoom(
-                        name: GuestFileAccessCall.responseEvent, userInfoJSON: json, tabId: tabId.uuidString
-                    )
-                } else {
-                    try worker.connection.sendHostEvent(
-                        name: GuestFileAccessCall.responseEvent, userInfoJSON: json, tabId: tabId.uuidString
-                    )
-                }
+                try worker.connection.sendImmediateFileAccessReply(reply, tabId: tabId.uuidString)
             } catch {
                 AppLogger.reactNative.error("Could not reply to selected file request: \(error.localizedDescription)")
             }
