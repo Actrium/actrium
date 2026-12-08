@@ -33,6 +33,7 @@ final class RuntimeViewStateTests: XCTestCase {
 
     func testViewStatePayloadFiltersInvalidContainersAndOffsets() {
         let id = UUID()
+        let windowId = UUID()
         let offsets: NSDictionary = [
             "stable": NSDictionary(dictionary: ["x": 12.5, "y": -8]),
             "": NSDictionary(dictionary: ["x": 1, "y": 2]),
@@ -43,12 +44,14 @@ final class RuntimeViewStateTests: XCTestCase {
         ]
         let options: NSDictionary = [
             RuntimeBridgeContract.tabId: id.uuidString,
+            RuntimeBridgeContract.windowId: windowId.uuidString,
             RuntimeBridgeContract.scrollOffsets: offsets,
         ]
 
         let payload = RuntimeTabMutationContract.viewState(from: options)
 
         XCTAssertEqual(payload?.tabId, id)
+        XCTAssertEqual(payload?.windowId, windowId)
         XCTAssertEqual(
             payload?.scrollOffsets,
             ["stable": TabScrollOffset(x: 12.5, y: -8)]
@@ -67,6 +70,7 @@ final class RuntimeViewStateTests: XCTestCase {
 
         let options: NSDictionary = [
             RuntimeBridgeContract.tabId: tabId.uuidString,
+            RuntimeBridgeContract.windowId: firstWindow.windowId.uuidString,
             RuntimeBridgeContract.scrollOffsets: NSDictionary(dictionary: [
                 "scroll:main": NSDictionary(dictionary: ["x": 0, "y": 240]),
             ]),
@@ -81,6 +85,50 @@ final class RuntimeViewStateTests: XCTestCase {
             ["scroll:main": TabScrollOffset(x: 0, y: 240)]
         )
         XCTAssertEqual(secondWindow.tabs[0].scrollOffsets, otherOffsets)
+        withExtendedLifetime((firstWindow, secondWindow)) {}
+    }
+
+    @MainActor
+    func testViewStateReportDistinguishesWindowsRestoringSamePersistedTab() async throws {
+        let tabId = UUID()
+        let originalOffsets = ["scroll:main": TabScrollOffset(x: 0, y: 40)]
+        let persistedData = try JSONEncoder().encode([
+            PersistedTab(from: Tab(id: tabId, title: "Shared tab", scrollOffsets: originalOffsets)),
+        ])
+        let defaults = UserDefaults.standard
+        let previousData = defaults.data(forKey: "persistedTabs")
+        defaults.set(persistedData, forKey: "persistedTabs")
+
+        let firstWindow = BrowserViewModel()
+        let secondWindow = BrowserViewModel()
+        defer {
+            firstWindow.saveTabs()
+            secondWindow.saveTabs()
+            if let previousData {
+                defaults.set(previousData, forKey: "persistedTabs")
+            } else {
+                defaults.removeObject(forKey: "persistedTabs")
+            }
+        }
+        XCTAssertEqual(firstWindow.tabs.map(\.id), [tabId])
+        XCTAssertEqual(secondWindow.tabs.map(\.id), [tabId])
+        XCTAssertNotEqual(firstWindow.windowId, secondWindow.windowId)
+
+        let reportedOffsets = ["scroll:main": TabScrollOffset(x: 0, y: 360)]
+        let options: NSDictionary = [
+            RuntimeBridgeContract.tabId: tabId.uuidString,
+            RuntimeBridgeContract.windowId: secondWindow.windowId.uuidString,
+            RuntimeBridgeContract.scrollOffsets: NSDictionary(dictionary: [
+                "scroll:main": NSDictionary(dictionary: ["x": 0, "y": 360]),
+            ]),
+        ]
+        TabModule().reportViewState(options)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+
+        XCTAssertEqual(firstWindow.tabs[0].scrollOffsets, originalOffsets)
+        XCTAssertEqual(secondWindow.tabs[0].scrollOffsets, reportedOffsets)
         withExtendedLifetime((firstWindow, secondWindow)) {}
     }
 
@@ -123,6 +171,16 @@ final class RuntimeViewStateTests: XCTestCase {
     func testViewStatePayloadRejectsInvalidTabID() {
         let options: NSDictionary = [
             RuntimeBridgeContract.tabId: "not-a-uuid",
+            RuntimeBridgeContract.windowId: UUID().uuidString,
+            RuntimeBridgeContract.scrollOffsets: NSDictionary(),
+        ]
+
+        XCTAssertNil(RuntimeTabMutationContract.viewState(from: options))
+    }
+
+    func testViewStatePayloadRejectsMissingWindowID() {
+        let options: NSDictionary = [
+            RuntimeBridgeContract.tabId: UUID().uuidString,
             RuntimeBridgeContract.scrollOffsets: NSDictionary(),
         ]
 

@@ -8,6 +8,7 @@ enum RuntimeBridgeContract {
     static let icon = runtimeBridgeIconKey()
     static let appUrl = runtimeBridgeAppUrlKey()
     static let scrollOffsets = "scrollOffsets"
+    static let windowId = "windowId"
     static let isBookmarked = runtimeBridgeIsBookmarkedKey()
     static let containerWidth = runtimeBridgeContainerWidthKey()
     static let containerHeight = runtimeBridgeContainerHeightKey()
@@ -116,6 +117,7 @@ struct RuntimeTabUpdatePayload {
 
 struct RuntimeTabViewStatePayload {
     let tabId: UUID
+    let windowId: UUID
     let scrollOffsets: [String: TabScrollOffset]
 }
 
@@ -137,6 +139,8 @@ enum RuntimeTabMutationContract {
     static func viewState(from options: NSDictionary) -> RuntimeTabViewStatePayload? {
         guard let tabIdString = options[RuntimeBridgeContract.tabId] as? String,
               let tabId = UUID(uuidString: tabIdString),
+              let windowIdString = options[RuntimeBridgeContract.windowId] as? String,
+              let windowId = UUID(uuidString: windowIdString),
               let rawOffsets = options[RuntimeBridgeContract.scrollOffsets] as? NSDictionary else {
             return nil
         }
@@ -150,7 +154,11 @@ enum RuntimeTabMutationContract {
                   let y = finiteOffset(rawOffset["y"]) else { continue }
             scrollOffsets[containerId] = TabScrollOffset(x: x, y: y)
         }
-        return RuntimeTabViewStatePayload(tabId: tabId, scrollOffsets: scrollOffsets)
+        return RuntimeTabViewStatePayload(
+            tabId: tabId,
+            windowId: windowId,
+            scrollOffsets: scrollOffsets
+        )
     }
 
     private static func finiteOffset(_ value: Any?) -> Double? {

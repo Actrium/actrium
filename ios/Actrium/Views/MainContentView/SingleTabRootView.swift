@@ -59,6 +59,9 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
 
         if let rctRootView = rootView as? RCTRootView {
             context.coordinator.rootView = rctRootView
+            // A cached root can be reattached by another window when restored
+            // tabs share a UUID. Refresh its current owner's windowId.
+            rctRootView.appProperties = properties
         }
 
         rootView.translatesAutoresizingMaskIntoConstraints = true
@@ -174,6 +177,7 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
         )
 
         var tabDict = runtimeProperties.tab
+        tabDict[RuntimeBridgeContract.windowId] = viewModel.windowId.uuidString
         tabDict[RuntimeBridgeContract.status] = tab.status.rawValue
         if includeScrollOffsets && !tab.scrollOffsets.isEmpty {
             tabDict[RuntimeBridgeContract.scrollOffsets] = tab.scrollOffsets.mapValues { offset in

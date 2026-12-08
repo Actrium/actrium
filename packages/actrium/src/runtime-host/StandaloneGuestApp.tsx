@@ -722,6 +722,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   const body = (
     <ScrollRecoveryProvider
       tabId={tab.id}
+      windowId={tab.windowId}
       scrollOffsets={tab.scrollOffsets}
       scrollViewComponent={NativeScrollView}
       reportViewState={reportTabViewState}

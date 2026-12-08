@@ -36,6 +36,8 @@ export type BookmarkData = {
 
 export type TabConfig = {
   id: string;
+  /** iOS window session that owns this root and receives its native view-state reports. */
+  windowId?: string;
   title: string;
   scrollOffsets?: Record<string, { x: number; y: number }>;
   url?: string;

@@ -18,7 +18,7 @@ type Renderer = {
 const { create } = require('react-test-renderer') as {
   create(element: React.ReactElement): Renderer;
 };
-const reports: { tabId: string; scrollOffsets: Record<string, Offset> }[] = [];
+const reports: { tabId: string; windowId?: string; scrollOffsets: Record<string, Offset> }[] = [];
 
 const MockScrollView = React.forwardRef<unknown, { children?: React.ReactNode }>((props, ref) => {
   React.useImperativeHandle(ref, () => ({}));
@@ -57,6 +57,7 @@ test('a stable recovery key restores the saved offset after a remount', async ()
   const first = render(
     <ScrollRecoveryProvider
       tabId='tab-1'
+      windowId='window-1'
       scrollOffsets={{}}
       scrollViewComponent={scrollViewComponent}
       reportViewState={reportViewState}
@@ -71,13 +72,14 @@ test('a stable recovery key restores the saved offset after a remount', async ()
   });
   act(() => first.unmount());
   expect(reports).toEqual([
-    { tabId: 'tab-1', scrollOffsets: { conversation: { x: 0, y: 180 } } },
+    { tabId: 'tab-1', windowId: 'window-1', scrollOffsets: { conversation: { x: 0, y: 180 } } },
   ]);
   savedOffsets = reports[0].scrollOffsets;
 
   const second = render(
     <ScrollRecoveryProvider
       tabId='tab-1'
+      windowId='window-1'
       scrollOffsets={savedOffsets}
       scrollViewComponent={scrollViewComponent}
       reportViewState={reportViewState}
