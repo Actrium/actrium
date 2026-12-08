@@ -11,6 +11,7 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.view.SurfaceControlViewHost
 import android.view.SurfaceView
+import androidx.core.os.BundleCompat
 import io.actrium.app.core.log.AppLog
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -104,7 +105,8 @@ class RendererProcessPool(
                     height,
                     config,
                 )
-                val surfacePackage = result.getParcelable(
+                val surfacePackage = BundleCompat.getParcelable(
+                    result,
                     RendererService.KEY_SURFACE_PACKAGE,
                     SurfaceControlViewHost.SurfacePackage::class.java,
                 ) ?: error("renderer returned no SurfacePackage")
