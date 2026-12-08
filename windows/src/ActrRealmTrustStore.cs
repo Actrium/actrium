@@ -15,7 +15,6 @@ internal sealed record SavedRealmProfile(string State, string Signer, Dictionary
 
 internal sealed class ActrRealmTrustStore(string root)
 {
-    // The previous signed Realm Profile schema cannot be reverified as an App Profile.
     private const string ProfileRecordKind = "app-profile-v1";
     private readonly string directory = Path.Combine(Path.GetFullPath(root), "actr", "trust");
 
@@ -49,7 +48,7 @@ internal sealed class ActrRealmTrustStore(string root)
         cancellation.ThrowIfCancellationRequested();
         CheckAuthority(address, authority);
         return AcceptProfileUnderLock(address, authority, body,
-            Read<SavedRealmProfile>(RecordPath(ProfileRecordKind, address.RealmName)), authorityFallback: false);
+            ReadProfileBaseline(address.RealmName), authorityFallback: false);
     });
 
     public DiscoveredRealm? RecoverProfile(ActrRealmAddress address, RealmAuthorityAcceptance authority,
@@ -57,15 +56,37 @@ internal sealed class ActrRealmTrustStore(string root)
     {
         cancellation.ThrowIfCancellationRequested();
         CheckAuthority(address, authority);
-        var previous = Read<SavedRealmProfile>(RecordPath(ProfileRecordKind, address.RealmName));
+        var previous = ReadProfileBaseline(address.RealmName);
         if (previous is null || !previous.AuthorityFallback && authority.descriptor.signingKeys.Any(item => item.id == previous.Signer))
             return null;
         var documents = previous.InstalledProfile is { } installed
             ? previous.Documents.Values.Append(installed).Distinct(StringComparer.Ordinal).ToArray()
             : previous.Documents.Values.ToArray();
-        var recovered = Core.RecoverAppProfileBaseline(address.RealmName, authority.signedKeysJson, documents);
+        var recoverable = documents.Where(body => !IsLegacyProfileDocument(body)).ToArray();
+        var recovered = Core.RecoverAppProfileBaseline(address.RealmName, authority.signedKeysJson, recoverable);
         return recovered is null ? null : AcceptProfileUnderLock(address, authority, recovered.body, previous, authorityFallback: true);
     });
+
+    private SavedRealmProfile? ReadProfileBaseline(string realmName) =>
+        Read<SavedRealmProfile>(RecordPath(ProfileRecordKind, realmName))
+        ?? Read<SavedRealmProfile>(RecordPath("profile", realmName));
+
+    private static bool IsLegacyProfileDocument(string body)
+    {
+        // Legacy documents can constrain an update, but cannot be opened as current Profiles.
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("schema", out var schema)
+                && schema.ValueKind == JsonValueKind.String
+                && schema.GetString() == "actr.realm/v1";
+        }
+        catch (JsonException error)
+        {
+            throw new InvalidDataException("An ACTR trust record is damaged.", error);
+        }
+    }
 
     public bool IsCurrent(DiscoveredRealm candidate) => UseLock(() => CurrentProfile(candidate) is not null);
 

@@ -35,6 +35,7 @@ internal static class Program
         {
             try
             {
+                await SelectedFileCapabilityProbe.RunAsync(form, args[0]);
                 await VerifyNavigationAsync(form, new Uri(args[1]).AbsoluteUri, firstPage, nextPage);
                 Console.WriteLine("[ok] Guest keeps the same active tab and address while the old WebView attempts navigation or opens a popup");
                 result = 0;

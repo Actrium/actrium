@@ -225,6 +225,7 @@ write('profile-local.json', signed({
 }, realmKey));
 write('profile-fallback.json', signed(profile, remainingRealmKey));
 write('profile-new.json', signed({ ...profile, sequence: 2 }, realmKey));
+write('legacy-profile-upgrade.json', readFileSync(join(__dirname, 'fixtures', 'legacy-profile-upgrade.json')));
 write('profile-retired.json', signed({
   ...profile,
   sequence: 3,
