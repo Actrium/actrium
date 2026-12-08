@@ -46,7 +46,7 @@ final class AppearanceManager {
     func apply() { NSApplication.shared.appearance = mode.appKitAppearance }
 }
 
-/// The frame and compact header share one live AppKit material.
+/// Tints for the opaque window frame and compact header chrome.
 enum WindowChromeStyle: String, CaseIterable, Identifiable {
     case clearGlass, graphiteGlass, oceanGlass, auroraGlass, roseGlass
 
@@ -62,19 +62,15 @@ enum WindowChromeStyle: String, CaseIterable, Identifiable {
         }
     }
 
-    var material: NSVisualEffectView.Material {
-        switch self {
-        case .clearGlass: .headerView
-        case .graphiteGlass: .underWindowBackground
-        case .oceanGlass, .auroraGlass, .roseGlass: .hudWindow
-        }
-    }
-
     var tintColor: NSColor {
         let isDark = AppColors.usesDarkAppearance
         return switch self {
         case .clearGlass:
-            NSColor(calibratedWhite: isDark ? 0.36 : 0.92, alpha: 1)
+            // #242424 window chrome in dark appearance, matching the toolbar
+            // plate so the header, tabs and window base read as one surface.
+            isDark
+                ? NSColor(srgbRed: 36 / 255, green: 36 / 255, blue: 36 / 255, alpha: 1)
+                : NSColor(calibratedWhite: 0.92, alpha: 1)
         case .graphiteGlass:
             NSColor(calibratedRed: 0.24, green: 0.27, blue: 0.32,
                     alpha: isDark ? 0.36 : 0.24)

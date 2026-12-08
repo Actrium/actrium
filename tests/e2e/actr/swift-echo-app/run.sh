@@ -278,9 +278,9 @@ capture_diagnostics() {
             echo "=== signaling_cache.db ==="
             echo "--- Tables ---"
             sqlite3 "$db_path" ".tables" 2>/dev/null || true
-            echo "--- Actor registry ---"
+            echo "--- Actr registry ---"
             sqlite3 "$db_path" \
-                "SELECT actor_realm, actor_publisher, actor_device_name, service_name, status, last_heartbeat_at FROM actor_registry;" \
+                "SELECT actr_realm, actr_publisher, actr_device_name, service_name, status, last_heartbeat_at FROM actr_registry;" \
                 2>/dev/null || true
         } >"$diag_dir/signaling-cache.txt" 2>/dev/null || true
     fi
@@ -566,7 +566,6 @@ scaffold_service_guest() {
 
     pin_workspace_actr_dependencies "$TMP_SERVICE_DIR/Cargo.toml"
     append_workspace_patch "$TMP_SERVICE_DIR/Cargo.toml"
-    python3 "$REPO_ROOT/scripts/actr/apply-upstream-patches.py" "$TMP_SERVICE_DIR/Cargo.toml"
     mkdir -p "$(dirname "$SERVICE_KEYCHAIN")"
     cp "$PROVISIONED_KEYCHAIN" "$SERVICE_KEYCHAIN"
     cp "$PROVISIONED_PUBLIC_KEY" "$SERVICE_PUBLIC_KEY"
@@ -877,7 +876,7 @@ check_service_ready() {
         echo "Service registrations observed before timeout:" >&2
         if [ -f "$db_path" ]; then
             sqlite3 "$db_path" \
-                "SELECT actor_realm, actor_publisher, actor_device_name, service_name, status, last_heartbeat_at FROM actor_registry;" \
+                "SELECT actr_realm, actr_publisher, actr_device_name, service_name, status, last_heartbeat_at FROM actr_registry;" \
                 >&2 2>/dev/null || true
         else
             echo "  signaling_cache.db not found at $db_path" >&2
@@ -887,11 +886,11 @@ check_service_ready() {
     fi
 
     sqlite3 "$db_path" "
-        SELECT actor_realm, actor_publisher, actor_device_name, service_name, status
-        FROM actor_registry
-        WHERE actor_realm = '${REALM}'
-          AND actor_publisher = '${PUBLISHER}'
-          AND actor_device_name = 'EchoService'
+        SELECT actr_realm, actr_publisher, actr_device_name, service_name, status
+        FROM actr_registry
+        WHERE actr_realm = '${REALM}'
+          AND actr_publisher = '${PUBLISHER}'
+          AND actr_device_name = 'EchoService'
           AND service_name = '${PUBLISHER}:EchoService'
           AND status = 'Available';
     " 2>/dev/null | while read -r line; do

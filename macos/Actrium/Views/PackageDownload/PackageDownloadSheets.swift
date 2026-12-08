@@ -80,7 +80,6 @@ struct PackageDownloadConfirmSheet: View {
 /// Progress sheet: downloading → SHA-256 verifying, or failed with retry.
 struct ActivePackageDownloadSheet: View {
     let active: ActivePackageDownload
-    let onRetry: () -> Void
     let onCancel: () -> Void
 
     var body: some View {
@@ -89,14 +88,12 @@ struct ActivePackageDownloadSheet: View {
                 Text("Downloading: \(active.pending.filename)")
                     .font(.headline)
                 Spacer()
-                if active.phase != .failed {
-                    Button(action: onCancel) {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.title2)
-                            .foregroundColor(.secondary)
-                    }
-                    .buttonStyle(.plain)
+                Button(action: onCancel) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title2)
+                        .foregroundColor(.secondary)
                 }
+                .buttonStyle(.plain)
             }
             .padding()
 
@@ -123,17 +120,6 @@ struct ActivePackageDownloadSheet: View {
                         Text("Computing SHA-256 checksum…")
                             .foregroundColor(.secondary)
                     }
-                case .failed:
-                    Label {
-                        Text(active.errorMessage ?? "Download failed")
-                            .foregroundColor(.primary)
-                    } icon: {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundColor(.orange)
-                    }
-                    Text("Check the network and address, then retry.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -143,15 +129,8 @@ struct ActivePackageDownloadSheet: View {
 
             HStack {
                 Spacer()
-                if active.phase == .failed {
-                    Button("Cancel", action: onCancel)
-                        .keyboardShortcut(.cancelAction)
-                    Button("Retry", action: onRetry)
-                        .keyboardShortcut(.defaultAction)
-                } else {
-                    Button("Cancel Download", action: onCancel)
-                        .keyboardShortcut(.cancelAction)
-                }
+                Button("Cancel Download", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
             }
             .padding()
         }
@@ -170,7 +149,7 @@ struct PackageInstanceConfirmSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Create App Instance")
+                Text("Create App")
                     .font(.headline)
                 Spacer()
                 Button(action: onCancel) {
@@ -250,7 +229,7 @@ struct PackageInstanceConfirmSheet: View {
 }
 
 /// Notice shown for formal `actr://` addresses in the prototype period:
-/// Realm Profile resolution is pending (04 §3 open flow), so the address
+/// App Profile resolution is pending (04 §3 open flow), so the address
 /// cannot be opened yet; the notice says what works instead.
 struct ActrUriNoticeSheet: View {
     let notice: ActrUriNotice
@@ -286,7 +265,7 @@ struct ActrUriNoticeSheet: View {
                 if let detail = notice.detail {
                     Text(detail)
                 } else {
-                    Text("Formal instance addresses (domain \(notice.domain.isEmpty ? "unknown" : notice.domain)) require Realm Profile resolution, which the prototype does not support yet.")
+                    Text("Formal instance addresses (domain \(notice.domain.isEmpty ? "unknown" : notice.domain)) require App Profile resolution, which the prototype does not support yet.")
                     Text("During the prototype, use a package direct link (an https URL ending in .actr) or a local .actr file path.")
                         .font(.caption)
                         .foregroundColor(.secondary)

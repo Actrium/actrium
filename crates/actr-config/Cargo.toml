@@ -4,11 +4,11 @@ opentelemetry = []
 
 [package]
 name = "actr-config"
-version = "0.10.7"
+version = "0.11.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Configuration file parser and project manifest support for Actor-RTC framework"
+description = "Configuration file parser and project manifest support for Actr framework"
 repository = "https://github.com/Actrium/actrium"
 
 [lints]
@@ -35,4 +35,4 @@ tempfile = "3.23"
 
 [dev-dependencies]
 # JSON serialization for tests
-serde_json = "1.0"
+serde_json.workspace = true

@@ -21,8 +21,8 @@ use url::Url;
 use crate::commands::discovery::StandaloneDiscoverConfig;
 use crate::commands::oci::OciArgs;
 use crate::commands::{
-    BuildCommand, CheckCommand, CompletionCommand, ConfigCommand, DepsArgs, DlqArgs, DocCommand,
-    GenCommand, InitCommand, LogsCommand, PkgArgs, PsCommand, PublisherArgs, RealmArgs,
+    AppArgs, BuildCommand, CheckCommand, CompletionCommand, ConfigCommand, DepsArgs, DlqArgs,
+    DocCommand, GenCommand, InitCommand, LogsCommand, PkgArgs, PsCommand, PublisherArgs, RealmArgs,
     RegistryArgs, RegistryCommand, RestartCommand, RmCommand, RunCommand, StartCommand,
     StopCommand, VersionCommand,
 };
@@ -37,12 +37,12 @@ use crate::core::{
 #[derive(Parser)]
 #[command(name = "actr")]
 #[command(
-    about = "Actor-RTC Command Line Tool",
-    long_about = "Actor-RTC Command Line Tool.\n\n\
+    about = "Actr Command Line Tool",
+    long_about = "Actr Command Line Tool.\n\n\
         Commands are grouped by audience:\n  \
         development:  init / gen / build / check / doc\n  \
         runtime:      run / ps / logs / start / stop / restart / rm\n  \
-        resources:    deps / pkg / registry / dlq / realm / publisher\n  \
+        resources:    deps / pkg / oci / registry / dlq / app / realm / publisher\n  \
         meta:         config / version / completion",
     version,
     disable_version_flag = true
@@ -59,7 +59,7 @@ pub struct Cli {
 #[derive(Subcommand)]
 pub enum Commands {
     // ── development (flat, high-frequency) ──
-    /// Initialize a new Actor project
+    /// Initialize a new Actr project
     Init(InitCommand),
     /// Generate code from proto files
     Gen(GenCommand),
@@ -89,15 +89,17 @@ pub enum Commands {
     // ── resources (grouped) ──
     /// Local dependency management (install)
     Deps(DepsArgs),
-    /// Local package operations (sign, verify, keygen)
+    /// Package operations (pack, publish, sign, verify, keygen)
     Pkg(PkgArgs),
     /// Inspect and reconcile the OCI execution environment
     Oci(OciArgs),
-    /// Remote Actor Registry (discover, fingerprint)
+    /// Remote Actr Registry (discover, fingerprint)
     Registry(RegistryArgs),
     /// Dead Letter Queue inspection and remediation
     Dlq(DlqArgs),
-    /// Realm signing key holder's tool (keys, Realm management requests)
+    /// Manage applications, members, packages and signed App Profiles
+    App(AppArgs),
+    /// Manage Realm signing keys
     Realm(RealmArgs),
     /// Publisher Profile keys and signed domain metadata
     Publisher(PublisherArgs),
@@ -132,6 +134,7 @@ impl Commands {
             Commands::Oci(c) => c,
             Commands::Registry(c) => c,
             Commands::Dlq(c) => c,
+            Commands::App(c) => c,
             Commands::Realm(c) => c,
             Commands::Publisher(c) => c,
             Commands::Config(c) => c,

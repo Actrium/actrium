@@ -162,7 +162,7 @@ Admin UI 密码只接受 Argon2id PHC hash，明文密码字段不存在。v1 �
 ## Recording 与监控
 
 `recording` 支持 stderr、文件与 OTLP sink，并将 observability、audit、security、
-operations 分成独立 channel。secret、Actor credential、Authorization、WebSocket 身份
+operations 分成独立 channel。secret、Actr credential、Authorization、WebSocket 身份
 材料不得写入普通日志。
 
 `/health` 与 `/metrics` 可用 CIDR allowlist 或 htpasswd 保护。公网生产环境不要在
@@ -178,7 +178,7 @@ Provider 域名下的 Realm 由系统管理员经 Admin API 代办创建；收�
 消息与 TURN 配额尚未实现，见架构契约第 9 节。
 
 `[realm] profile_refresh_secs`（默认 3600，限定在 60–86400）是 Loran 刷新其他域名
-`realm_signing_keys` 与 Realm Profile 的间隔（API.zh.md「Realm discovery」），每轮同时清除过期的
+`app_signing_keys` 与 Realm Profile 的间隔（API.zh.md「Realm discovery」），每轮同时清除过期的
 `pending` Realm。Realm 管理请求（API.zh.md「Realm 管理请求」）的 `create_realm` 另受：
 
 - `max_realms_per_domain`：每个 Realm 域名的 `pending` 与 `active` Realm 数，默认不限；
@@ -199,7 +199,7 @@ Realm membership（API.zh.md「Realm membership」）的限额，超出返回 `4
 邀请有效期不超过 30 天，owner 邀请固定 7 天。
 
 Actr Facility Provider ID 取 `[authority] uri`（`actr://<domain>`，不带端口）的规范化 DNS 域名。
-启用 Issuer、Signaling 或 TURN 时 `uri` 必填，缺失或非法即配置校验失败；它写入 Actor
+启用 Issuer、Signaling 或 TURN 时 `uri` 必填，缺失或非法即配置校验失败；它写入 Actr
 credential 与 TURN username 的 `provider`，并由 Signaling、TURN 校验。`[authority] enabled`
 控制是否提供 `/.well-known/actr`（此时域名须与 `bind.http` 一致），`[authority] links`
 是 descriptor 的 Realm 链接前缀（如 `["/i/"]`），默认不输出。

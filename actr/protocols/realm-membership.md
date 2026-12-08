@@ -6,12 +6,12 @@ Status: initial draft.
 
 This document defines how members of a Realm join with a one-time Realm
 invite, how each client registers a Realm client key, how members are
-managed, and how an Actr Host proves membership when it requests an Actor
+managed, and how an Actr Host proves membership when it requests an Actr
 credential.
 
 ## 1. Scope and model
 
-Realms and Realm Profiles are defined in [Actr Realm Profile](realm-profile.md).
+Realms and App Profiles are defined in [Actr App Profile](app-profile.md).
 This document applies only to Realms under DNS domains; a local Realm has no
 members and no invites.
 
@@ -21,7 +21,7 @@ members and no invites.
   which holds both the right to manage the Realm's members and the owner role
   inside the application. What `editor` and `viewer` mean is up to the
   application; the Actr Facility Provider only records the role and writes it into
-  Actor credentials, it does not enforce application permissions.
+  Actr credentials, it does not enforce application permissions.
 - **Realm client key**: an Ed25519 key that one client of a member generates
   for this Realm. A member may have several (several devices or installs),
   each revocable on its own; it **MUST NOT** be reused across Realms.
@@ -58,7 +58,7 @@ An invite is a JSON object:
   "schema": "actr.realm-invite/v1",
   "realm": "k7m2q9xh@acme.com",
   "secret": "<base64url, 43 characters>",
-  "profile": { "...": "optional embedded Realm Profile" }
+  "profile": { "...": "optional embedded App Profile" }
 }
 ```
 
@@ -68,9 +68,9 @@ JSON's UTF-8 bytes, suitable for a message, an email, a QR code or a file.
 - Invites travel only out of band. An invite **MUST NOT** appear in an
   `actr://` URI, in the https form of a Realm link, or in a query or
   fragment.
-- An embedded `profile` is verified per Realm Profile section 5, exactly like
-  one fetched over HTTPS, and its `realm.name` **MUST** equal `realm`; the Actr
-  Host still **SHOULD** refresh it from the `realms` location.
+- An embedded `profile` is verified per App Profile section 5, exactly like
+  one fetched over HTTPS, and its `app.name` **MUST** equal `realm`; the Actr
+  Host still **SHOULD** refresh it from the `apps` location.
 - Whoever holds an invite can redeem it, so the recipient **SHOULD** redeem it
   promptly; the issuer can revoke it before then.
 
@@ -78,13 +78,14 @@ JSON's UTF-8 bytes, suitable for a message, an email, a QR code or a file.
 
 An Actr Host sends membership requests as HTTPS `POST <issuer.url>/membership`
 (protocol `actr-realm-membership/1`), with `issuer.url` taken from the Realm's
-accepted Realm Profile. The body is the Actr management envelope of
-[Actr Realm Profile](realm-profile.md) section 8: `op`, `realm`,
-`provider_id`, `nonce`, `issued_at`, `expires_at` and the operation's fields,
-signed with a Realm client key whose `key_id` is `signature.key_id`. The
-envelope's canonicalization, validity window (at most five minutes),
-`provider_id` binding and nonce rules are unchanged; membership requests carry
-no `requester`.
+accepted App Profile. The signed JSON contains `op`, `app`, `provider_id`,
+`nonce`, `issued_at`, `expires_at` and the operation's fields. The required
+`app` is the application's full Realm name (`<realm_id>@<domain>`). The
+issuer **MUST** reject a request containing a top-level `realm` field.
+`signature.key_id` identifies the Realm client key that signed the request.
+The canonicalization, maximum five-minute validity window, `provider_id`
+binding and nonce rules follow [Actr App Profile](app-profile.md) section 8.
+Membership requests carry no `requester`.
 
 | `op` | Fields | Who may send it | Effect |
 | --- | --- | --- | --- |
@@ -97,9 +98,9 @@ no `requester`.
 | `set_role` | `member_id`, `role` (`editor`/`viewer`) | The owner (not for itself) | Changes only the role |
 | `transfer_owner` | `member_id`, optional `previous_owner_role` (default `editor`) | The owner | Atomically hands ownership to another active member that has at least one unrevoked client key; the previous owner takes the given role |
 | `leave` | none | A member other than the owner | Removes itself, with the effect of `remove_member` |
-| `update_realm` | optional complete selection (`primary_package`, `front_package` and `packages`), `display_name`, or `status: "retired"` | Owner of a Realm under the AFP domain | The AFP validates and signs a higher-sequence Profile and returns `{realm, sequence}` (Realm Profile Sections 7.2 and 7.4). |
+| `update_realm` | optional complete selection (`primary_package`, `front_package` and `packages`), `display_name`, or `status: "retired"` | Owner of a Realm under the AFP domain | The AFP validates and signs a higher-sequence Profile and returns `{realm, sequence}` (App Profile Sections 7.2 and 7.4). |
 
-After a selection update, the caller verifies the signed Profile and compares both selectors and the complete map with its request. See [Realm Profile Section 7.2](realm-profile.md#72-updates).
+After a selection update, the caller verifies the signed Profile and compares both selectors and the complete map with its request. See [App Profile Section 7.2](app-profile.md#72-updates).
 
 In a `join` request, `signature.key_id` **MUST** equal the `key_id` computed
 from `public_key`; the signature is the proof of possession. For every other
@@ -185,7 +186,7 @@ new owner invite invalidates the Realm's earlier unused owner invites.
 - **Other Realms.** When the Realm signing key holder first activates a Realm
   with `publish_profile`, the response carries an `owner_invite` (text form)
   once; afterwards the holder issues new ones with `reissue_owner_invite`
-  (Realm Profile section 8) to recover when the owner has lost all its
+  (App Profile section 8) to recover when the owner has lost all its
   clients.
 - **Realms under the Actr Facility Provider's domain.** In version 1 only the Actr Facility
   Provider's operator creates them and receives the owner invite at creation,
@@ -193,11 +194,11 @@ new owner invite invalidates the Realm's earlier unused owner invites.
   invites. How it does so is outside this protocol. The owner then updates or
   retires the Realm with `update_realm`.
 
-## 6. Actor credentials and membership
+## 6. Actr credentials and membership
 
-When an Actr Host registers, reissues or renews an Actor credential, or enrolls
+When an Actr Host registers, reissues or renews an Actr credential, or enrolls
 a relay identity, it
-**MUST** prove possession of a Realm client key of the Actor's Realm. The proof
+**MUST** prove possession of a Realm client key of the Actr's Realm. The proof
 goes in an HTTP request header:
 
 ```text
@@ -216,10 +217,10 @@ The Issuer issues only when all of the following hold:
 
 1. the signing key is registered in the Realm, not revoked, and its member is
    `active`;
-2. for renewal, the signing key is the one the Actor is currently bound to;
-   for reissue, the signing key belongs to the Actor's member, and a
-   successful reissue rebinds the Actor to that key (so a member holding the
-   Actor private key can move its Actor to another of its clients). Relay
+2. for renewal, the signing key is the one the Actr is currently bound to;
+   for reissue, the signing key belongs to the Actr's member, and a
+   successful reissue rebinds the Actr to that key (so a member holding the
+   Actr private key can move its Actr to another of its clients). Relay
    identity enrollment also requires the currently bound key and an unexpired
    renewal token;
 3. at registration, resolve `packages[primary_package]` from the verified Profile.
@@ -239,19 +240,19 @@ The Issuer issues only when all of the following hold:
    and reissue keep the registration mode and recheck the current selection and
    membership policy. Multiple instances of an exact Service type can register.
 
-Package selection does not change membership or Actor-admission rules.
+Package selection does not change membership or Actr-admission rules.
 
 A connection ACL carried by ordinary registration applies to the registering
-Actor's type. An `OpenService` registration can set a connection ACL for its
-own Actor instance. A matching type-wide deny rule also denies access to that
-instance. Actors without instance rules use their type's connection ACL.
+Actr's type. An `OpenService` registration can set a connection ACL for its
+own Actr instance. A matching type-wide deny rule also denies access to that
+instance. Actrs without instance rules use their type's connection ACL.
 Before a program becomes the primary Service, existing ACL rules for all its
 versions must have been written by a still-active key of the current owner.
-Actor revocation leaves its type-wide policy in place. Legacy ACL rules do
+Actr revocation leaves its type-wide policy in place. Legacy ACL rules do
 not carry owner authorization. The owner can re-register the Service with
 its ACL to approve the policy.
 
-Actor credential claims include the member id, the Realm client key id and
+Actr credential claims include the member id, the Realm client key id and
 the role at issuance. A Service **MAY** use them to decide a Front's
 application permissions; it **MUST** treat the Front credential's expiry as the
 limit of that decision and read the role again when the Front presents a
@@ -260,24 +261,24 @@ renewed credential.
 When a Realm client key is revoked (including by removing a member, `leave`
 and owner recovery), the Actr Facility Provider **MUST** immediately:
 
-- refuse new requests signed with the key, including Actor credential
+- refuse new requests signed with the key, including Actr credential
   issuance, and revoke the unused invites it issued;
-- disable every Actor currently bound to the key: refuse their renewal, close
+- disable every Actr currently bound to the key: refuse their renewal, close
   their signaling connections and TURN allocations, and refuse their
   reconnection and TURN credentials.
 
-The ActorIds are not voided: the same `active` member can reissue with another
-of its unrevoked keys (item 2 above), which brings the Actor back. A removed
-member, or one that has left, has no usable key, so its Actors stay disabled
-for good. Actor credentials already issued stop working outside the Actr Facility
-Provider (for example, where a peer Actor verifies them) when they expire. Changing a role
-revokes no key; it takes effect in the member's next Actor credential.
+The ActrIds are not voided: the same `active` member can reissue with another
+of its unrevoked keys (item 2 above), which brings the Actr back. A removed
+member, or one that has left, has no usable key, so its Actrs stay disabled
+for good. Actr credentials already issued stop working outside the Actr Facility
+Provider (for example, where a peer Actr verifies them) when they expire. Changing a role
+revokes no key; it takes effect in the member's next Actr credential.
 
-TURN credentials bind the issuing Realm client key as well as the ActorId.
-Their HMAC-covered username contains `:client_key=<key_id>:actor=<actor_id>`.
-The Provider checks that binding against the Actor's currently authorized key
+TURN credentials bind the issuing Realm client key as well as the ActrId.
+Their HMAC-covered username contains `:client_key=<key_id>:actr=<actr_id>`.
+The Provider checks that binding against the Actr's currently authorized key
 before accepting cached or uncached authentication, and closes allocations
-whose binding is no longer current. Reissuing an Actor under another key must
+whose binding is no longer current. Reissuing an Actr under another key must
 never make the old device's TURN credentials usable again. Legacy credentials
 without a key binding are refused; clients obtain bound credentials by renewal.
 
@@ -294,13 +295,13 @@ The same registration material is retained for `/issuer/reissue`.
 
 | Manifest | Identity and signing key | Request `target` |
 | --- | --- | --- |
-| `format = "actr-package/2"` | `actor.publisher/name/version`, `signature.key-id`, Ed25519 | **MUST** be absent; an empty string is also rejected |
+| `format = "actr-package/2"` | `actr.publisher/name/version`, `signature.key-id`, Ed25519 | **MUST** be absent; an empty string is also rejected |
 | Existing unversioned binary manifest | Top-level `publisher/name/version/signing_key_id` | Required, nonempty, and equal to signed `binary.target` |
 
-A format declaration or versioned `actor/workload/host/signature` table selects
+A format declaration or versioned `actr/workload/host/signature` table selects
 the versioned parser exclusively. Unsupported versions, `actr-package/1`, mixed
 schemas and invalid v2 documents **MUST NOT** fall back to the unversioned or
-linked path. The manifest is bounded to 1 MiB. The requested Actor type must
+linked path. The manifest is bounded to 1 MiB. The requested Actr type must
 exactly equal the signed type, and the key id must identify the Ed25519 key that
 verifies the original bytes. Format/target-shape failures are rejected as invalid
 requests (Protobuf error code 400); identity/signature failures are rejected as
@@ -315,8 +316,8 @@ needs its own Realm client key and public package material, not the Publisher
 private key or a package-publication record.
 
 Renewal keeps the existing member/client/Realm/Publisher checks. Reissue verifies
-the original package-mode request and the Actor possession/member/type binding,
-and preserves ActorId. A v2 registration records a null legacy target; a successful
+the original package-mode request and the Actr possession/member/type binding,
+and preserves ActrId. A v2 registration records a null legacy target; a successful
 v2 reissue clears any previous legacy target atomically with its response.
 
 ## 7. Security and privacy considerations
@@ -334,14 +335,14 @@ v2 reissue clears any previous legacy target atomically with its response.
   refuse to load a key file that other local users can read.
 - The holder of the Realm signing key and the operator can recover ownership
   through owner invites, so they sit inside the Realm's trust boundary, which
-  is consistent with their existing power to sign Realm Profiles or suspend the
+  is consistent with their existing power to sign App Profiles or suspend the
   Realm (the Actr Facility Provider also holds the Realm issuer key).
 - Owner recovery revokes all of the owner's previous client keys and the unused
   invites they issued, so a stolen owner key cannot keep fighting the
   recovering party. While it was stolen, the other party may have invited
   members or transferred ownership; after recovery the owner **SHOULD** review
   `list_members` and remove them.
-- An Actor credential's lifetime bounds how long a revocation takes to reach
+- An Actr credential's lifetime bounds how long a revocation takes to reach
   places outside the Actr Facility Provider; Actr Facility Providers **SHOULD** keep it short.
 
 ## 8. Test vectors and schema
@@ -355,7 +356,7 @@ v2 reissue clears any previous legacy target atomically with its response.
 
 ## 9. References
 
-- [Actr Realm Profile](realm-profile.md)
+- [Actr App Profile](app-profile.md)
 - [Actr URI](uri.md)
 - [RFC 3339: Date and Time on the Internet: Timestamps](https://www.rfc-editor.org/rfc/rfc3339.html)
 - [RFC 4648: The Base16, Base32, and Base64 Data Encodings](https://www.rfc-editor.org/rfc/rfc4648.html)

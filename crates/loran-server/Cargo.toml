@@ -41,7 +41,7 @@ serde_json = { workspace = true }
 clap = { workspace = true }
 thiserror = { workspace = true }
 anyhow = { workspace = true }
-axum.workspace = true
+axum = { workspace = true, features = ["multipart"] }
 tower-http = { version = "0.5", features = ["trace", "cors"] }
 tower-service = "0.3"
 # Rustls related dependencies
@@ -56,19 +56,20 @@ axum-server = { version = "0.8.0", default-features = false, features = [
 ] }
 
 # Local dependencies
-loran-sdk = { path = "../loran-sdk", version = "0.10.7" }
+loran-sdk = { path = "../loran-sdk", version = "0.11.0" }
 actr-protocol = { workspace = true }
-loran-packages = { path = "../loran-packages", version = "0.10.7" }
-platform = { path = "../loran-platform", package = "loran-platform", version = "0.10.7" }
-signaling = { path = "../loran-signaling", package = "loran-signaling", version = "0.10.7" }
-stun = { path = "../loran-stun", package = "loran-stun", version = "0.10.7" }
-turn = { path = "../loran-turn", package = "loran-turn", version = "0.10.7" }
-issuer = { path = "../loran-issuer", package = "loran-issuer", version = "0.10.7" }
-loran-publisher-registry = { path = "../loran-publisher-registry", version = "0.10.7" }
-signer = { path = "../loran-signer", package = "loran-signer", version = "0.10.7" }
-actr-relay-security = { path = "../actr-relay-security", version = "0.10.5" }
-loran-relay = { path = "../loran-relay", version = "0.10.7" }
-loran-relay-protocol = { path = "../loran-relay-protocol", version = "0.10.7" }
+actr-pack = { workspace = true, features = ["profile-validation"] }
+loran-packages = { path = "../loran-packages", version = "0.11.0" }
+platform = { path = "../loran-platform", package = "loran-platform", version = "0.11.0" }
+signaling = { path = "../loran-signaling", package = "loran-signaling", version = "0.11.0" }
+stun = { path = "../loran-stun", package = "loran-stun", version = "0.11.0" }
+turn = { path = "../loran-turn", package = "loran-turn", version = "0.11.0" }
+issuer = { path = "../loran-issuer", package = "loran-issuer", version = "0.11.0" }
+loran-publisher-registry = { path = "../loran-publisher-registry", version = "0.11.0" }
+signer = { path = "../loran-signer", package = "loran-signer", version = "0.11.0" }
+actr-relay-security = { path = "../actr-relay-security", version = "0.11.0" }
+loran-relay = { path = "../loran-relay", version = "0.11.0" }
+loran-relay-protocol = { path = "../loran-relay-protocol", version = "0.11.0" }
 turn_crate = { workspace = true }
 rand = "0.9.1"
 futures = "0.3.31"
@@ -79,8 +80,10 @@ url = "2.5.4"
 tokio-tungstenite = { workspace = true }
 hostname = "0.4.0"
 base64 = { workspace = true }
+ed25519-dalek = { workspace = true }
 subtle = "2"
 hex = { workspace = true }
+sha2 = { workspace = true }
 async-trait = "0.1.88"
 strum = { version = "0.26", features = ["derive"] }
 toml = { version = "0.8" }
@@ -98,6 +101,8 @@ argon2 = "0.5"
 mime_guess = { version = "2", optional = true }
 sqlx.workspace = true
 tempfile = { workspace = true }
+fs2 = "0.4.3"
+zip = { version = "9.0.3", default-features = false }
 
 # OpenTelemetry dependencies (optional, enabled by feature)
 opentelemetry = { version = "0.32.0", features = ["trace", "logs"], optional = true }
@@ -112,13 +117,14 @@ tracing-opentelemetry = { version = "0.33.0", optional = true }
 nix = { version = "0.30", features = ["user", "fs"] }
 
 [dev-dependencies]
-turn = { path = "../loran-turn", package = "loran-turn", version = "0.10.7", features = ["test-utils"] }
-loran-sdk = { path = "../loran-sdk", version = "0.10.7", features = ["testing"] }
-platform = { path = "../loran-platform", package = "loran-platform", version = "0.10.7" }
+actr-pack = { workspace = true, features = ["legacy-test-fixtures"] }
+turn = { path = "../loran-turn", package = "loran-turn", version = "0.11.0", features = ["test-utils"] }
+loran-sdk = { path = "../loran-sdk", version = "0.11.0", features = ["testing"] }
+platform = { path = "../loran-platform", package = "loran-platform", version = "0.11.0" }
 rcgen = "0.14.8"
 stun-protocol = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
-reqwest = { workspace = true, features = ["json"] }
+reqwest = { workspace = true, features = ["json", "multipart", "stream"] }
 urlencoding = "2.1"
 base64 = { workspace = true }
 libc = "0.2"
@@ -126,7 +132,6 @@ actr-runtime = { workspace = true }
 actr-runtime-mailbox = { workspace = true }
 prost = { workspace = true }
 serial_test = "3.3"
-ed25519-dalek = { version = "3", features = ["rand_core"] }
 hmac = { workspace = true }
 sha1 = "0.10"
 opentelemetry-proto = { version = "0.32.0", default-features = false, features = ["gen-tonic", "trace"] }

@@ -4,8 +4,8 @@ This scenario validates the local package runtime flow end-to-end:
 
 1. Start the in-tree `loran` test fixture from the scenario config.
 2. Use the Admin API to create a dedicated realm and capture its owner invite;
-   the server host joins as the owner (`actr realm join`), invites the client
-   host as an editor (`actr realm invite --role editor`), and the client host
+   the server host joins as the owner (`actr app join`), invites the client
+   host as an editor (`actr app invite --role editor`), and the client host
    joins with its own Realm client key. Each host signs its Issuer requests
    with its key (`deployment.realm_client_key`).
 3. Seed the service publisher's public package key into the disposable SQLite database. The test-only server supplies a signed Publisher Profile for `e2e.actrium.example` through the Issuer's document-fetch interface, then runs normal signature, pin and Registry acceptance checks. Production binaries have no fixture override and always fetch public HTTPS documents. The client package remains a development identity, verified by its configured public key.
@@ -13,7 +13,7 @@ This scenario validates the local package runtime flow end-to-end:
 5. Build and verify the signed server package.
 6. Build a local client guest package and run the client host.
 7. Assert the client receives the echoed reply.
-8. Remove the client's member (`actr realm remove-member`) and assert the same
+8. Remove the client's member (`actr app remove-member`) and assert the same
    client host is refused a credential (`client_revoked`).
 
 Formal Realm scenarios also repeat the Echo after a Service Host restart, then
@@ -60,7 +60,7 @@ bash tests/e2e/actr/package-runtime-echo/run.sh --backend v2-component
 The runner builds the existing Rust Echo Component against the current Workload
 ABI, packs and verifies its signed v2 archive, and launches it through
 `actr run`. It verifies that the Issuer records package-mode registration
-without a target before sending the Echo RPC from the separate client Actor.
+without a target before sending the Echo RPC from the separate client Actr.
 
 ## Signed Realm creation matrix (PR #305)
 
@@ -73,14 +73,14 @@ REALM_HTTPS=1 REALM_MODE=provider bash tests/e2e/actr/package-runtime-echo/run.s
 REALM_HTTPS=1 REALM_MODE=external bash tests/e2e/actr/package-runtime-echo/run.sh
 ```
 
-To exercise a Front upgrade and rollback against the same live Service Actor:
+To exercise a Front upgrade and rollback against the same live Service Actr:
 
 ```sh
 REALM_HTTPS=1 REALM_MODE=provider REALM_FRONT_RELEASE=1 \
   bash tests/e2e/actr/package-runtime-echo/run.sh --backend v2-component
 ```
 
-The log records the three Profile revisions and checks the Service type, digest, and ActorId at every Echo call.
+The log records the three Profile revisions and checks the Service type, digest, and ActrId at every Echo call.
 
 To switch from a Local Front to a different Echo Service program with a matching
 downloadable Front, then roll back both packages and check the original Service
@@ -93,7 +93,7 @@ REALM_HTTPS=1 REALM_MODE=provider REALM_SERVICE_SWITCH=1 \
 
 The matrix defaults to `MODE=runtime` and enables the Provider's authority. It builds
 the real package before creating the Realm, so the Profile pins its actual
-SHA-256 and Actor type. `REALM_MODE=provider` creates `echo-<run>@localhost`
+SHA-256 and Actr type. `REALM_MODE=provider` creates `echo-<run>@localhost`
 through the Admin API and verifies the Provider-signed Profile.
 `REALM_MODE=external` publishes a separate domain's self-signed Realm keys, uses
 the real CLI `create-request` / `sign-profile` commands, and checks the
@@ -117,7 +117,7 @@ rejection and the tunnel's destination allowlist. CI runs it before the matrix.
 `REALM_STAGE=profile bash tests/e2e/actr/package-runtime-echo/realm-matrix.sh`
 isolates discovery, download/verification, joining and retirement for diagnosis
 on machines without usable RTC networking. Its result explicitly excludes Echo,
-restart and live Actor revocation; CI retains the default full runtime matrix.
+restart and live Actr revocation; CI retains the default full runtime matrix.
 `REALM_HTTPS=0` retains the map-only diagnostic mode. Publisher rotation retains
 its separate dynamic signed-document fixture (`MODE=rotation` defaults to
 `REALM_HTTPS=0`), because it intentionally edits Registry key states directly.

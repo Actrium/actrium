@@ -21,7 +21,7 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
 use super::{
     TestSignalingServer, VNetPair, create_credential_state_for_test, dummy_credential,
-    install_test_crypto_provider, make_actor_id,
+    install_test_crypto_provider, make_actr_id,
 };
 use crate::lifecycle::{
     DefaultNetworkEventProcessor, NetworkEvent, NetworkEventProcessor, NetworkRecoveryAction,
@@ -492,6 +492,23 @@ impl TestRtcControl {
         Self { manager }
     }
 
+    /// Access the production RTC manager of a running native node.
+    pub fn from_actr(actr: &crate::ActrRef) -> Option<Self> {
+        actr.shared.rtc_manager.clone().map(Self::new)
+    }
+
+    /// Return the identity verified on this peer's active physical connection.
+    pub async fn verified_channel(
+        &self,
+        peer: &ActrId,
+    ) -> Option<Arc<crate::transport::VerifiedPeerContext>> {
+        self.manager
+            .get_controller(peer)
+            .await?
+            .secure_cell()
+            .verified_peer()
+    }
+
     /// Initiate the production offerer path.
     pub async fn connect(&self, peer: ActrId) {
         self.manager.connect(peer).await;
@@ -521,6 +538,25 @@ impl TestRtcControl {
             .unwrap_or_else(|diagnostics| {
                 panic!("peer {peer} did not become sendable within {timeout:?}: {diagnostics}")
             })
+    }
+
+    async fn wait_verified_channel(&self, peer: &ActrId, timeout: Duration) {
+        let handle = self
+            .manager
+            .get_controller(peer)
+            .await
+            .expect("peer controller");
+        tokio::time::timeout(timeout, async {
+            loop {
+                let epoch = handle.secure_epoch();
+                if handle.secure_cell().is_io_sendable() {
+                    return;
+                }
+                handle.await_secure_state_change(epoch).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("peer {peer} did not authenticate within {timeout:?}"));
     }
 
     /// Await a snapshot satisfying a test predicate. The latest snapshot is
@@ -1242,7 +1278,7 @@ impl TestPeer {
         target_serial: u64,
         request_id: &str,
         timeout_ms: u32,
-    ) -> tokio::task::JoinHandle<actr_protocol::ActorResult<actr_framework::Bytes>> {
+    ) -> tokio::task::JoinHandle<actr_protocol::ActrResult<actr_framework::Bytes>> {
         self.spawn_request_with_route(target_serial, request_id, "test.method", timeout_ms)
     }
 
@@ -1254,7 +1290,7 @@ impl TestPeer {
         request_id: &str,
         route_key: &str,
         timeout_ms: u32,
-    ) -> tokio::task::JoinHandle<actr_protocol::ActorResult<actr_framework::Bytes>> {
+    ) -> tokio::task::JoinHandle<actr_protocol::ActrResult<actr_framework::Bytes>> {
         let gate = self.gate.clone();
         let target = self
             .peer_identities
@@ -1508,7 +1544,7 @@ impl TestHarness {
     /// observation options. Existing convenience methods remain available.
     pub async fn add_peer_with_options(&mut self, options: TestPeerOptions) {
         let serial = options.serial;
-        let identity = options.identity.unwrap_or_else(|| make_actor_id(serial));
+        let identity = options.identity.unwrap_or_else(|| make_actr_id(serial));
         let rtc_configuration = options
             .rtc_configuration
             .unwrap_or_else(|| webrtc::peer_connection::RTCConfigurationBuilder::default().build());
@@ -1595,7 +1631,12 @@ impl TestHarness {
             }
         })));
         let (signaling_tx, signaling_rx) = mpsc::channel(128);
-        let manager = RtcConnectionManager::with_inbound(factory, signaling_tx, router);
+        let manager = RtcConnectionManager::with_inbound(factory, signaling_tx, router)
+            .with_actr_channel_identity(
+                crate::wire::webrtc::rtc::peer::authentication::ActrChannelCredentials::fixture(
+                    &id,
+                ),
+            );
         let manager = if self.rtc_matrix_instrumentation {
             let local_id = id.clone();
             let handler_evidence = self.evidence.clone();
@@ -1852,12 +1893,16 @@ impl TestHarness {
         self.peer(from).rtc.wait_sendable(&target, timeout).await;
         let source = self.peer(from).id.clone();
         self.peer(to).rtc.wait_sendable(&source, timeout).await;
+        tokio::join!(
+            self.peer(from).rtc.wait_verified_channel(&target, timeout),
+            self.peer(to).rtc.wait_verified_channel(&source, timeout),
+        );
     }
 
     /// Wait until the production signaling handler has completed the
-    /// actor-registration phase for this peer. The WebSocket client reports
+    /// actr-registration phase for this peer. The WebSocket client reports
     /// connected after the handshake, while the server registers the
-    /// `actor_id -> client_id` index inside its upgrade task. A Ping/Pong is
+    /// `actr_id -> client_id` index inside its upgrade task. A Ping/Pong is
     /// processed only after that registration code, so it provides an
     /// event-driven readiness barrier for pair tests.
     pub async fn wait_for_signaling_registration(&self, serial: u64, timeout: Duration) {

@@ -654,6 +654,37 @@ internal open class UniffiForeignFutureStructVoid(
 internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
     fun callback(`callbackData`: Long,`result`: UniffiForeignFutureStructVoid.UniffiByValue,)
 }
+internal interface UniffiCallbackInterfaceGuestLocalStorageDeadlineMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
+}
+@Structure.FieldOrder("expired", "uniffiFree")
+internal open class UniffiVTableCallbackInterfaceGuestLocalStorageDeadline(
+    @JvmField internal var `expired`: UniffiCallbackInterfaceGuestLocalStorageDeadlineMethod0? = null,
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+) : Structure() {
+    class UniffiByValue(
+        `expired`: UniffiCallbackInterfaceGuestLocalStorageDeadlineMethod0? = null,
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    ): UniffiVTableCallbackInterfaceGuestLocalStorageDeadline(`expired`,`uniffiFree`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceGuestLocalStorageDeadline) {
+        `expired` = other.`expired`
+        `uniffiFree` = other.`uniffiFree`
+    }
+
+}
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -1293,19 +1324,19 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 // when the library is loaded.
 internal interface IntegrityCheckingUniffiLib : Library {
     // Integrity check functions only
-    fun uniffi_actrium_core_checksum_func_accept_authority_descriptor(
+    fun uniffi_actrium_core_checksum_func_accept_app_profile(
+): Short
+fun uniffi_actrium_core_checksum_func_accept_app_profile_successor(
+): Short
+fun uniffi_actrium_core_checksum_func_accept_app_profile_update(
+): Short
+fun uniffi_actrium_core_checksum_func_accept_authority_descriptor(
 ): Short
 fun uniffi_actrium_core_checksum_func_accept_publisher_profile(
 ): Short
 fun uniffi_actrium_core_checksum_func_accept_realm_authority(
 ): Short
 fun uniffi_actrium_core_checksum_func_accept_realm_package_publisher(
-): Short
-fun uniffi_actrium_core_checksum_func_accept_realm_profile(
-): Short
-fun uniffi_actrium_core_checksum_func_accept_realm_profile_successor(
-): Short
-fun uniffi_actrium_core_checksum_func_accept_realm_profile_update(
 ): Short
 fun uniffi_actrium_core_checksum_func_active_tab_from_row(
 ): Short
@@ -1671,9 +1702,9 @@ fun uniffi_actrium_core_checksum_func_normalize_runtime_app_status(
 ): Short
 fun uniffi_actrium_core_checksum_func_normalize_sha256_hex(
 ): Short
-fun uniffi_actrium_core_checksum_func_parse_actr_actor_type(
-): Short
 fun uniffi_actrium_core_checksum_func_parse_actr_package_manifest(
+): Short
+fun uniffi_actrium_core_checksum_func_parse_actr_type(
 ): Short
 fun uniffi_actrium_core_checksum_func_parse_actr_uri(
 ): Short
@@ -1691,7 +1722,7 @@ fun uniffi_actrium_core_checksum_func_pin_realm_front_publisher(
 ): Short
 fun uniffi_actrium_core_checksum_func_post_process_zh_asr_segments(
 ): Short
-fun uniffi_actrium_core_checksum_func_recover_realm_profile_baseline(
+fun uniffi_actrium_core_checksum_func_recover_app_profile_baseline(
 ): Short
 fun uniffi_actrium_core_checksum_func_relative_path_from(
 ): Short
@@ -1841,9 +1872,13 @@ fun uniffi_actrium_core_checksum_method_guestlocalstorage_accepted_publisher_pin
 ): Short
 fun uniffi_actrium_core_checksum_method_guestlocalstorage_accepted_publishers(
 ): Short
+fun uniffi_actrium_core_checksum_method_guestlocalstorage_authorized_signed_origin(
+): Short
 fun uniffi_actrium_core_checksum_method_guestlocalstorage_get_item(
 ): Short
 fun uniffi_actrium_core_checksum_method_guestlocalstorage_keep_storage_separate(
+): Short
+fun uniffi_actrium_core_checksum_method_guestlocalstorage_read_authorized(
 ): Short
 fun uniffi_actrium_core_checksum_method_guestlocalstorage_remove_item(
 ): Short
@@ -1855,7 +1890,15 @@ fun uniffi_actrium_core_checksum_method_guestlocalstorage_set_item(
 ): Short
 fun uniffi_actrium_core_checksum_method_guestlocalstorage_storage_migration_token(
 ): Short
+fun uniffi_actrium_core_checksum_method_guestlocalstorage_write_authorized(
+): Short
 fun uniffi_actrium_core_checksum_constructor_guestlocalstorage_new(
+): Short
+fun uniffi_actrium_core_checksum_constructor_guestlocalstorage_new_encrypted_split(
+): Short
+fun uniffi_actrium_core_checksum_constructor_guestlocalstorage_new_split(
+): Short
+fun uniffi_actrium_core_checksum_method_guestlocalstoragedeadline_expired(
 ): Short
 fun ffi_actrium_core_uniffi_contract_version(
 ): Int
@@ -1895,6 +1938,7 @@ internal interface UniffiLib : Library {
             val lib = loadIndirect<UniffiLib>(componentName)
             // No need to check the contract version and checksums, since
             // we already did that with `IntegrityCheckingUniffiLib` above.
+            uniffiCallbackInterfaceGuestLocalStorageDeadline.register(lib)
             // Loading of library with integrity check done.
             lib
         }
@@ -1912,15 +1956,23 @@ fun uniffi_actrium_core_fn_free_guestlocalstorage(`ptr`: Pointer,uniffi_out_err:
 ): Unit
 fun uniffi_actrium_core_fn_constructor_guestlocalstorage_new(`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Pointer
+fun uniffi_actrium_core_fn_constructor_guestlocalstorage_new_encrypted_split(`path`: RustBuffer.ByValue,`publisher`: Pointer,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): Pointer
+fun uniffi_actrium_core_fn_constructor_guestlocalstorage_new_split(`path`: RustBuffer.ByValue,`publisher`: Pointer,uniffi_out_err: UniffiRustCallStatus,
+): Pointer
 fun uniffi_actrium_core_fn_method_guestlocalstorage_accept_publisher_profile(`ptr`: Pointer,`body`: RustBuffer.ByValue,`domain`: RustBuffer.ByValue,`previousPinsJson`: RustBuffer.ByValue,`previousProfileBody`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_method_guestlocalstorage_accepted_publisher_pins(`ptr`: Pointer,`domain`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_method_guestlocalstorage_accepted_publishers(`ptr`: Pointer,`domains`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
+fun uniffi_actrium_core_fn_method_guestlocalstorage_authorized_signed_origin(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`publisherIdentity`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_method_guestlocalstorage_get_item(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_method_guestlocalstorage_keep_storage_separate(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`publisherIdentity`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
+fun uniffi_actrium_core_fn_method_guestlocalstorage_read_authorized(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`principal`: RustBuffer.ByValue,`publisherIdentity`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`deadline`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_method_guestlocalstorage_remove_item(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
@@ -1932,6 +1984,16 @@ fun uniffi_actrium_core_fn_method_guestlocalstorage_set_item(`ptr`: Pointer,`ori
 ): Unit
 fun uniffi_actrium_core_fn_method_guestlocalstorage_storage_migration_token(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`publisherIdentity`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
+fun uniffi_actrium_core_fn_method_guestlocalstorage_write_authorized(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`principal`: RustBuffer.ByValue,`publisherIdentity`: RustBuffer.ByValue,`mutation`: RustBuffer.ByValue,`deadline`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+fun uniffi_actrium_core_fn_init_callback_vtable_guestlocalstoragedeadline(`vtable`: UniffiVTableCallbackInterfaceGuestLocalStorageDeadline,
+): Unit
+fun uniffi_actrium_core_fn_func_accept_app_profile(`body`: RustBuffer.ByValue,`realmName`: RustBuffer.ByValue,`signingKeysJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
+fun uniffi_actrium_core_fn_func_accept_app_profile_successor(`body`: RustBuffer.ByValue,`realmName`: RustBuffer.ByValue,`signingKeysJson`: RustBuffer.ByValue,`previousDocuments`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
+fun uniffi_actrium_core_fn_func_accept_app_profile_update(`body`: RustBuffer.ByValue,`realmName`: RustBuffer.ByValue,`signingKeysJson`: RustBuffer.ByValue,`previousStateJson`: RustBuffer.ByValue,`authorityPinsJson`: RustBuffer.ByValue,`installedProfileJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_func_accept_authority_descriptor(`body`: RustBuffer.ByValue,`domain`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_func_accept_publisher_profile(`body`: RustBuffer.ByValue,`domain`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
@@ -1939,12 +2001,6 @@ fun uniffi_actrium_core_fn_func_accept_publisher_profile(`body`: RustBuffer.ByVa
 fun uniffi_actrium_core_fn_func_accept_realm_authority(`body`: RustBuffer.ByValue,`domain`: RustBuffer.ByValue,`previousPinsJson`: RustBuffer.ByValue,`legacySigningKeysJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_func_accept_realm_package_publisher(`body`: RustBuffer.ByValue,`domain`: RustBuffer.ByValue,`previousPinsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
-): RustBuffer.ByValue
-fun uniffi_actrium_core_fn_func_accept_realm_profile(`body`: RustBuffer.ByValue,`realmName`: RustBuffer.ByValue,`signingKeysJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
-): RustBuffer.ByValue
-fun uniffi_actrium_core_fn_func_accept_realm_profile_successor(`body`: RustBuffer.ByValue,`realmName`: RustBuffer.ByValue,`signingKeysJson`: RustBuffer.ByValue,`previousDocuments`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
-): RustBuffer.ByValue
-fun uniffi_actrium_core_fn_func_accept_realm_profile_update(`body`: RustBuffer.ByValue,`realmName`: RustBuffer.ByValue,`signingKeysJson`: RustBuffer.ByValue,`previousStateJson`: RustBuffer.ByValue,`authorityPinsJson`: RustBuffer.ByValue,`installedProfileJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_func_active_tab_from_row(`row`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
@@ -2310,9 +2366,9 @@ fun uniffi_actrium_core_fn_func_normalize_runtime_app_status(`value`: RustBuffer
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_func_normalize_sha256_hex(`hash`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
-fun uniffi_actrium_core_fn_func_parse_actr_actor_type(`raw`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
-): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_func_parse_actr_package_manifest(`source`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
+fun uniffi_actrium_core_fn_func_parse_actr_type(`raw`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_func_parse_actr_uri(`uri`: RustBuffer.ByValue,`installationId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
@@ -2330,7 +2386,7 @@ fun uniffi_actrium_core_fn_func_pin_realm_front_publisher(`body`: RustBuffer.ByV
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_func_post_process_zh_asr_segments(`text`: RustBuffer.ByValue,`segments`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
-fun uniffi_actrium_core_fn_func_recover_realm_profile_baseline(`realmName`: RustBuffer.ByValue,`signingKeysJson`: RustBuffer.ByValue,`previousDocuments`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+fun uniffi_actrium_core_fn_func_recover_app_profile_baseline(`realmName`: RustBuffer.ByValue,`signingKeysJson`: RustBuffer.ByValue,`previousDocuments`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_func_relative_path_from(`absolutePath`: RustBuffer.ByValue,`baseDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
@@ -2600,6 +2656,15 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
+    if (lib.uniffi_actrium_core_checksum_func_accept_app_profile() != 37022.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_actrium_core_checksum_func_accept_app_profile_successor() != 33720.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_actrium_core_checksum_func_accept_app_profile_update() != 15561.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_actrium_core_checksum_func_accept_authority_descriptor() != 22442.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2610,15 +2675,6 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actrium_core_checksum_func_accept_realm_package_publisher() != 23909.toShort()) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if (lib.uniffi_actrium_core_checksum_func_accept_realm_profile() != 6481.toShort()) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if (lib.uniffi_actrium_core_checksum_func_accept_realm_profile_successor() != 18494.toShort()) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if (lib.uniffi_actrium_core_checksum_func_accept_realm_profile_update() != 40113.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actrium_core_checksum_func_active_tab_from_row() != 51323.toShort()) {
@@ -3167,10 +3223,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actrium_core_checksum_func_normalize_sha256_hex() != 39300.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actrium_core_checksum_func_parse_actr_actor_type() != 29419.toShort()) {
+    if (lib.uniffi_actrium_core_checksum_func_parse_actr_package_manifest() != 53207.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actrium_core_checksum_func_parse_actr_package_manifest() != 53207.toShort()) {
+    if (lib.uniffi_actrium_core_checksum_func_parse_actr_type() != 53938.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actrium_core_checksum_func_parse_actr_uri() != 57552.toShort()) {
@@ -3197,7 +3253,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actrium_core_checksum_func_post_process_zh_asr_segments() != 19640.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actrium_core_checksum_func_recover_realm_profile_baseline() != 29223.toShort()) {
+    if (lib.uniffi_actrium_core_checksum_func_recover_app_profile_baseline() != 13085.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actrium_core_checksum_func_relative_path_from() != 43173.toShort()) {
@@ -3404,10 +3460,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actrium_core_checksum_func_verify_actr_package() != 49733.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actrium_core_checksum_func_verify_local_realm_front_package() != 36653.toShort()) {
+    if (lib.uniffi_actrium_core_checksum_func_verify_local_realm_front_package() != 21073.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actrium_core_checksum_func_verify_realm_front_package() != 30025.toShort()) {
+    if (lib.uniffi_actrium_core_checksum_func_verify_realm_front_package() != 63892.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actrium_core_checksum_func_verify_realm_package_publisher() != 59675.toShort()) {
@@ -3422,10 +3478,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actrium_core_checksum_method_guestlocalstorage_accepted_publishers() != 2251.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_actrium_core_checksum_method_guestlocalstorage_authorized_signed_origin() != 27590.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_actrium_core_checksum_method_guestlocalstorage_get_item() != 63346.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actrium_core_checksum_method_guestlocalstorage_keep_storage_separate() != 53449.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_actrium_core_checksum_method_guestlocalstorage_read_authorized() != 53083.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actrium_core_checksum_method_guestlocalstorage_remove_item() != 23454.toShort()) {
@@ -3443,7 +3505,19 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actrium_core_checksum_method_guestlocalstorage_storage_migration_token() != 44068.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_actrium_core_checksum_method_guestlocalstorage_write_authorized() != 37044.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_actrium_core_checksum_constructor_guestlocalstorage_new() != 18051.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_actrium_core_checksum_constructor_guestlocalstorage_new_encrypted_split() != 31397.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_actrium_core_checksum_constructor_guestlocalstorage_new_split() != 32500.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_actrium_core_checksum_method_guestlocalstoragedeadline_expired() != 2971.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -3523,7 +3597,38 @@ inline fun <T : Disposable?, R> T.use(block: (T) -> R) =
  *
  * @suppress
  * */
-object NoPointer
+object NoPointer// Magic number for the Rust proxy to call using the same mechanism as every other method,
+// to free the callback once it's dropped by Rust.
+internal const val IDX_CALLBACK_FREE = 0
+// Callback return codes
+internal const val UNIFFI_CALLBACK_SUCCESS = 0
+internal const val UNIFFI_CALLBACK_ERROR = 1
+internal const val UNIFFI_CALLBACK_UNEXPECTED_ERROR = 2
+
+/**
+ * @suppress
+ */
+public abstract class FfiConverterCallbackInterface<CallbackInterface: Any>: FfiConverter<CallbackInterface, Long> {
+    internal val handleMap = UniffiHandleMap<CallbackInterface>()
+
+    internal fun drop(handle: Long) {
+        handleMap.remove(handle)
+    }
+
+    override fun lift(value: Long): CallbackInterface {
+        return handleMap.get(value)
+    }
+
+    override fun read(buf: ByteBuffer) = lift(buf.getLong())
+
+    override fun lower(value: CallbackInterface) = handleMap.insert(value)
+
+    override fun allocationSize(value: CallbackInterface) = 8UL
+
+    override fun write(value: CallbackInterface, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
 /**
  * The cleaner interface for Object finalization code to run.
  * This is the entry point to any implementation that we're using.
@@ -3913,9 +4018,13 @@ public interface GuestLocalStorageInterface {
 
     fun `acceptedPublishers`(`domains`: List<kotlin.String>): List<PublisherProfileInfo>
 
+    fun `authorizedSignedOrigin`(`origin`: kotlin.String, `publisherIdentity`: kotlin.String?): kotlin.String
+
     fun `getItem`(`origin`: kotlin.String, `key`: kotlin.String): kotlin.String?
 
     fun `keepStorageSeparate`(`origin`: kotlin.String, `publisherIdentity`: kotlin.String): kotlin.String
+
+    fun `readAuthorized`(`origin`: kotlin.String, `principal`: kotlin.String, `publisherIdentity`: kotlin.String, `key`: kotlin.String, `deadline`: GuestLocalStorageDeadline): kotlin.String?
 
     fun `removeItem`(`origin`: kotlin.String, `key`: kotlin.String)
 
@@ -3926,6 +4035,8 @@ public interface GuestLocalStorageInterface {
     fun `setItem`(`origin`: kotlin.String, `key`: kotlin.String, `value`: kotlin.String)
 
     fun `storageMigrationToken`(`origin`: kotlin.String, `publisherIdentity`: kotlin.String): kotlin.String?
+
+    fun `writeAuthorized`(`origin`: kotlin.String, `principal`: kotlin.String, `publisherIdentity`: kotlin.String, `mutation`: GuestLocalStorageMutation, `deadline`: GuestLocalStorageDeadline)
 
     companion object
 }
@@ -4062,6 +4173,19 @@ open class GuestLocalStorage: Disposable, AutoCloseable, GuestLocalStorageInterf
 
 
 
+    @Throws(GuestLocalStorageException::class)override fun `authorizedSignedOrigin`(`origin`: kotlin.String, `publisherIdentity`: kotlin.String?): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(GuestLocalStorageException) { _status ->
+    UniffiLib.INSTANCE.uniffi_actrium_core_fn_method_guestlocalstorage_authorized_signed_origin(
+        it, FfiConverterString.lower(`origin`),FfiConverterOptionalString.lower(`publisherIdentity`),_status)
+}
+    }
+    )
+    }
+
+
+
     @Throws(GuestLocalStorageException::class)override fun `getItem`(`origin`: kotlin.String, `key`: kotlin.String): kotlin.String? {
             return FfiConverterOptionalString.lift(
     callWithPointer {
@@ -4081,6 +4205,19 @@ open class GuestLocalStorage: Disposable, AutoCloseable, GuestLocalStorageInterf
     uniffiRustCallWithError(GuestLocalStorageException) { _status ->
     UniffiLib.INSTANCE.uniffi_actrium_core_fn_method_guestlocalstorage_keep_storage_separate(
         it, FfiConverterString.lower(`origin`),FfiConverterString.lower(`publisherIdentity`),_status)
+}
+    }
+    )
+    }
+
+
+
+    @Throws(GuestLocalStorageException::class)override fun `readAuthorized`(`origin`: kotlin.String, `principal`: kotlin.String, `publisherIdentity`: kotlin.String, `key`: kotlin.String, `deadline`: GuestLocalStorageDeadline): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(GuestLocalStorageException) { _status ->
+    UniffiLib.INSTANCE.uniffi_actrium_core_fn_method_guestlocalstorage_read_authorized(
+        it, FfiConverterString.lower(`origin`),FfiConverterString.lower(`principal`),FfiConverterString.lower(`publisherIdentity`),FfiConverterString.lower(`key`),FfiConverterTypeGuestLocalStorageDeadline.lower(`deadline`),_status)
 }
     }
     )
@@ -4150,10 +4287,44 @@ open class GuestLocalStorage: Disposable, AutoCloseable, GuestLocalStorageInterf
 
 
 
+    @Throws(GuestLocalStorageException::class)override fun `writeAuthorized`(`origin`: kotlin.String, `principal`: kotlin.String, `publisherIdentity`: kotlin.String, `mutation`: GuestLocalStorageMutation, `deadline`: GuestLocalStorageDeadline)
+        =
+    callWithPointer {
+    uniffiRustCallWithError(GuestLocalStorageException) { _status ->
+    UniffiLib.INSTANCE.uniffi_actrium_core_fn_method_guestlocalstorage_write_authorized(
+        it, FfiConverterString.lower(`origin`),FfiConverterString.lower(`principal`),FfiConverterString.lower(`publisherIdentity`),FfiConverterTypeGuestLocalStorageMutation.lower(`mutation`),FfiConverterTypeGuestLocalStorageDeadline.lower(`deadline`),_status)
+}
+    }
 
 
 
-    companion object
+
+
+
+    companion object {
+
+    @Throws(GuestLocalStorageException::class) fun `newEncryptedSplit`(`path`: kotlin.String, `publisher`: GuestLocalStorage, `key`: kotlin.ByteArray): GuestLocalStorage {
+            return FfiConverterTypeGuestLocalStorage.lift(
+    uniffiRustCallWithError(GuestLocalStorageException) { _status ->
+    UniffiLib.INSTANCE.uniffi_actrium_core_fn_constructor_guestlocalstorage_new_encrypted_split(
+        FfiConverterString.lower(`path`),FfiConverterTypeGuestLocalStorage.lower(`publisher`),FfiConverterByteArray.lower(`key`),_status)
+}
+    )
+    }
+
+
+         fun `newSplit`(`path`: kotlin.String, `publisher`: GuestLocalStorage): GuestLocalStorage {
+            return FfiConverterTypeGuestLocalStorage.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_actrium_core_fn_constructor_guestlocalstorage_new_split(
+        FfiConverterString.lower(`path`),FfiConverterTypeGuestLocalStorage.lower(`publisher`),_status)
+}
+    )
+    }
+
+
+
+    }
 
 }
 
@@ -4307,42 +4478,6 @@ public object FfiConverterTypeActiveTabRowInfo: FfiConverterRustBuffer<ActiveTab
 
 
 
-data class ActrActorTypeInfo (
-    var `publisher`: kotlin.String,
-    var `name`: kotlin.String,
-    var `version`: kotlin.String
-) {
-
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeActrActorTypeInfo: FfiConverterRustBuffer<ActrActorTypeInfo> {
-    override fun read(buf: ByteBuffer): ActrActorTypeInfo {
-        return ActrActorTypeInfo(
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: ActrActorTypeInfo) = (
-            FfiConverterString.allocationSize(value.`publisher`) +
-            FfiConverterString.allocationSize(value.`name`) +
-            FfiConverterString.allocationSize(value.`version`)
-    )
-
-    override fun write(value: ActrActorTypeInfo, buf: ByteBuffer) {
-            FfiConverterString.write(value.`publisher`, buf)
-            FfiConverterString.write(value.`name`, buf)
-            FfiConverterString.write(value.`version`, buf)
-    }
-}
-
-
-
 data class ActrBridgeContractInfo (
     var `moduleName`: kotlin.String,
     var `streamEventName`: kotlin.String,
@@ -4370,7 +4505,7 @@ data class ActrBridgeContractInfo (
     var `errorActr`: kotlin.String,
     var `errorGeneric`: kotlin.String,
     var `keyTabId`: kotlin.String,
-    var `keyActorType`: kotlin.String,
+    var `keyActrType`: kotlin.String,
     var `keyPath`: kotlin.String,
     var `keyStatus`: kotlin.String,
     var `keyMessageId`: kotlin.String,
@@ -4507,7 +4642,7 @@ public object FfiConverterTypeActrBridgeContractInfo: FfiConverterRustBuffer<Act
             FfiConverterString.allocationSize(value.`errorActr`) +
             FfiConverterString.allocationSize(value.`errorGeneric`) +
             FfiConverterString.allocationSize(value.`keyTabId`) +
-            FfiConverterString.allocationSize(value.`keyActorType`) +
+            FfiConverterString.allocationSize(value.`keyActrType`) +
             FfiConverterString.allocationSize(value.`keyPath`) +
             FfiConverterString.allocationSize(value.`keyStatus`) +
             FfiConverterString.allocationSize(value.`keyMessageId`) +
@@ -4571,7 +4706,7 @@ public object FfiConverterTypeActrBridgeContractInfo: FfiConverterRustBuffer<Act
             FfiConverterString.write(value.`errorActr`, buf)
             FfiConverterString.write(value.`errorGeneric`, buf)
             FfiConverterString.write(value.`keyTabId`, buf)
-            FfiConverterString.write(value.`keyActorType`, buf)
+            FfiConverterString.write(value.`keyActrType`, buf)
             FfiConverterString.write(value.`keyPath`, buf)
             FfiConverterString.write(value.`keyStatus`, buf)
             FfiConverterString.write(value.`keyMessageId`, buf)
@@ -4725,8 +4860,44 @@ public object FfiConverterTypeActrPackageManifestInfo: FfiConverterRustBuffer<Ac
 
 
 
+data class ActrTypeInfo (
+    var `publisher`: kotlin.String,
+    var `name`: kotlin.String,
+    var `version`: kotlin.String
+) {
+
+    companion object
+}
+
 /**
- * Parsed `actr://` Realm link or Actor address.
+ * @suppress
+ */
+public object FfiConverterTypeActrTypeInfo: FfiConverterRustBuffer<ActrTypeInfo> {
+    override fun read(buf: ByteBuffer): ActrTypeInfo {
+        return ActrTypeInfo(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ActrTypeInfo) = (
+            FfiConverterString.allocationSize(value.`publisher`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`version`)
+    )
+
+    override fun write(value: ActrTypeInfo, buf: ByteBuffer) {
+            FfiConverterString.write(value.`publisher`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`version`, buf)
+    }
+}
+
+
+
+/**
+ * Parsed `actr://` Realm link or Actr address.
  */
 data class ActrUriInfo (
     /**
@@ -4776,6 +4947,203 @@ public object FfiConverterTypeActrUriInfo: FfiConverterRustBuffer<ActrUriInfo> {
             FfiConverterOptionalString.write(value.`serial`, buf)
             FfiConverterBoolean.write(value.`isLocal`, buf)
             FfiConverterOptionalString.write(value.`discoveryUrl`, buf)
+    }
+}
+
+
+
+data class AppProfileAcceptance (
+    var `profile`: AppProfileInfo?,
+    var `body`: kotlin.String,
+    var `signingKeyId`: kotlin.String,
+    var `baselineDocuments`: List<kotlin.String>
+) {
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAppProfileAcceptance: FfiConverterRustBuffer<AppProfileAcceptance> {
+    override fun read(buf: ByteBuffer): AppProfileAcceptance {
+        return AppProfileAcceptance(
+            FfiConverterOptionalTypeAppProfileInfo.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AppProfileAcceptance) = (
+            FfiConverterOptionalTypeAppProfileInfo.allocationSize(value.`profile`) +
+            FfiConverterString.allocationSize(value.`body`) +
+            FfiConverterString.allocationSize(value.`signingKeyId`) +
+            FfiConverterSequenceString.allocationSize(value.`baselineDocuments`)
+    )
+
+    override fun write(value: AppProfileAcceptance, buf: ByteBuffer) {
+            FfiConverterOptionalTypeAppProfileInfo.write(value.`profile`, buf)
+            FfiConverterString.write(value.`body`, buf)
+            FfiConverterString.write(value.`signingKeyId`, buf)
+            FfiConverterSequenceString.write(value.`baselineDocuments`, buf)
+    }
+}
+
+
+
+data class AppProfileInfo (
+    /**
+     * Canonical Realm name `<realm_id>@<domain>`.
+     */
+    var `realmName`: kotlin.String,
+    var `applicationTemplateId`: kotlin.String,
+    var `displayName`: kotlin.String,
+    /**
+     * Always `active`; retired Realms are rejected.
+     */
+    var `status`: kotlin.String,
+    var `sequence`: kotlin.ULong,
+    var `primaryPackage`: kotlin.String,
+    var `frontPackage`: kotlin.String,
+    var `packages`: List<RealmPackageInfo>,
+    /**
+     * HTTPS download URL of the signed `.actr` package.
+     */
+    var `packageHref`: kotlin.String,
+    /**
+     * Lowercase hex SHA-256 the package must match.
+     */
+    var `packageSha256`: kotlin.String,
+    /**
+     * Actr type `publisher/program@version`.
+     */
+    var `packageType`: kotlin.String,
+    /**
+     * Service package: deployed and verified by the Service Host.
+     */
+    var `serviceHref`: kotlin.String,
+    var `serviceSha256`: kotlin.String,
+    var `serviceType`: kotlin.String,
+    /**
+     * Serial number of the signed Service Actr in realm_name.
+     * Issuer endpoint that serves Actr credentials.
+     */
+    var `issuerUrl`: kotlin.String,
+    /**
+     * Actr Facility Provider ID; a membership client binds to it.
+     */
+    var `providerId`: kotlin.String
+) {
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAppProfileInfo: FfiConverterRustBuffer<AppProfileInfo> {
+    override fun read(buf: ByteBuffer): AppProfileInfo {
+        return AppProfileInfo(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterSequenceTypeRealmPackageInfo.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AppProfileInfo) = (
+            FfiConverterString.allocationSize(value.`realmName`) +
+            FfiConverterString.allocationSize(value.`applicationTemplateId`) +
+            FfiConverterString.allocationSize(value.`displayName`) +
+            FfiConverterString.allocationSize(value.`status`) +
+            FfiConverterULong.allocationSize(value.`sequence`) +
+            FfiConverterString.allocationSize(value.`primaryPackage`) +
+            FfiConverterString.allocationSize(value.`frontPackage`) +
+            FfiConverterSequenceTypeRealmPackageInfo.allocationSize(value.`packages`) +
+            FfiConverterString.allocationSize(value.`packageHref`) +
+            FfiConverterString.allocationSize(value.`packageSha256`) +
+            FfiConverterString.allocationSize(value.`packageType`) +
+            FfiConverterString.allocationSize(value.`serviceHref`) +
+            FfiConverterString.allocationSize(value.`serviceSha256`) +
+            FfiConverterString.allocationSize(value.`serviceType`) +
+            FfiConverterString.allocationSize(value.`issuerUrl`) +
+            FfiConverterString.allocationSize(value.`providerId`)
+    )
+
+    override fun write(value: AppProfileInfo, buf: ByteBuffer) {
+            FfiConverterString.write(value.`realmName`, buf)
+            FfiConverterString.write(value.`applicationTemplateId`, buf)
+            FfiConverterString.write(value.`displayName`, buf)
+            FfiConverterString.write(value.`status`, buf)
+            FfiConverterULong.write(value.`sequence`, buf)
+            FfiConverterString.write(value.`primaryPackage`, buf)
+            FfiConverterString.write(value.`frontPackage`, buf)
+            FfiConverterSequenceTypeRealmPackageInfo.write(value.`packages`, buf)
+            FfiConverterString.write(value.`packageHref`, buf)
+            FfiConverterString.write(value.`packageSha256`, buf)
+            FfiConverterString.write(value.`packageType`, buf)
+            FfiConverterString.write(value.`serviceHref`, buf)
+            FfiConverterString.write(value.`serviceSha256`, buf)
+            FfiConverterString.write(value.`serviceType`, buf)
+            FfiConverterString.write(value.`issuerUrl`, buf)
+            FfiConverterString.write(value.`providerId`, buf)
+    }
+}
+
+
+
+data class AppProfileUpdateInfo (
+    var `profile`: AppProfileInfo?,
+    var `stateJson`: kotlin.String,
+    var `serviceSelectionKey`: kotlin.String,
+    var `frontSelectionKey`: kotlin.String,
+    var `signingKeyId`: kotlin.String
+) {
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAppProfileUpdateInfo: FfiConverterRustBuffer<AppProfileUpdateInfo> {
+    override fun read(buf: ByteBuffer): AppProfileUpdateInfo {
+        return AppProfileUpdateInfo(
+            FfiConverterOptionalTypeAppProfileInfo.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AppProfileUpdateInfo) = (
+            FfiConverterOptionalTypeAppProfileInfo.allocationSize(value.`profile`) +
+            FfiConverterString.allocationSize(value.`stateJson`) +
+            FfiConverterString.allocationSize(value.`serviceSelectionKey`) +
+            FfiConverterString.allocationSize(value.`frontSelectionKey`) +
+            FfiConverterString.allocationSize(value.`signingKeyId`)
+    )
+
+    override fun write(value: AppProfileUpdateInfo, buf: ByteBuffer) {
+            FfiConverterOptionalTypeAppProfileInfo.write(value.`profile`, buf)
+            FfiConverterString.write(value.`stateJson`, buf)
+            FfiConverterString.write(value.`serviceSelectionKey`, buf)
+            FfiConverterString.write(value.`frontSelectionKey`, buf)
+            FfiConverterString.write(value.`signingKeyId`, buf)
     }
 }
 
@@ -4946,16 +5314,16 @@ public object FfiConverterTypeAsrSegmentInfo: FfiConverterRustBuffer<AsrSegmentI
  */
 data class AuthorityDiscoveryInfo (
     /**
-     * Realms service href; Realm Profile GETs append `/<realm_id>`.
+     * Apps service href; App Profile GETs append `/<app_id>`.
      */
-    var `realmsHref`: kotlin.String,
+    var `appsHref`: kotlin.String,
     /**
-     * Sequence of the accepted `realm_signing_keys` member.
+     * Sequence of the accepted `app_signing_keys` member.
      */
     var `keysSequence`: kotlin.ULong,
     var `signingKeys`: List<RealmSigningKeyInfo>,
     /**
-     * The accepted member serialized; pass back to `accept_realm_profile`.
+     * The accepted member serialized; pass back to `accept_app_profile`.
      */
     var `signingKeysJson`: kotlin.String
 ) {
@@ -4977,14 +5345,14 @@ public object FfiConverterTypeAuthorityDiscoveryInfo: FfiConverterRustBuffer<Aut
     }
 
     override fun allocationSize(value: AuthorityDiscoveryInfo) = (
-            FfiConverterString.allocationSize(value.`realmsHref`) +
+            FfiConverterString.allocationSize(value.`appsHref`) +
             FfiConverterULong.allocationSize(value.`keysSequence`) +
             FfiConverterSequenceTypeRealmSigningKeyInfo.allocationSize(value.`signingKeys`) +
             FfiConverterString.allocationSize(value.`signingKeysJson`)
     )
 
     override fun write(value: AuthorityDiscoveryInfo, buf: ByteBuffer) {
-            FfiConverterString.write(value.`realmsHref`, buf)
+            FfiConverterString.write(value.`appsHref`, buf)
             FfiConverterULong.write(value.`keysSequence`, buf)
             FfiConverterSequenceTypeRealmSigningKeyInfo.write(value.`signingKeys`, buf)
             FfiConverterString.write(value.`signingKeysJson`, buf)
@@ -6528,7 +6896,7 @@ public object FfiConverterTypeRealmAuthorityAcceptance: FfiConverterRustBuffer<R
 
 
 /**
- * A verified Realm Profile: the package target and endpoints that feed
+ * A verified App Profile: the package target and endpoints that feed
  * package acquisition.
  */
 data class RealmDependencyInfo (
@@ -6567,7 +6935,7 @@ data class RealmPackageInfo (
     var `reference`: kotlin.String,
     var `href`: kotlin.String,
     var `sha256`: kotlin.String,
-    var `actorType`: kotlin.String,
+    var `actrType`: kotlin.String,
     var `dependencies`: List<RealmDependencyInfo>,
     var `localPath`: LocalRealmFront?
 ) {
@@ -6594,7 +6962,7 @@ public object FfiConverterTypeRealmPackageInfo: FfiConverterRustBuffer<RealmPack
             FfiConverterString.allocationSize(value.`reference`) +
             FfiConverterString.allocationSize(value.`href`) +
             FfiConverterString.allocationSize(value.`sha256`) +
-            FfiConverterString.allocationSize(value.`actorType`) +
+            FfiConverterString.allocationSize(value.`actrType`) +
             FfiConverterSequenceTypeRealmDependencyInfo.allocationSize(value.`dependencies`) +
             FfiConverterOptionalTypeLocalRealmFront.allocationSize(value.`localPath`)
     )
@@ -6603,202 +6971,9 @@ public object FfiConverterTypeRealmPackageInfo: FfiConverterRustBuffer<RealmPack
             FfiConverterString.write(value.`reference`, buf)
             FfiConverterString.write(value.`href`, buf)
             FfiConverterString.write(value.`sha256`, buf)
-            FfiConverterString.write(value.`actorType`, buf)
+            FfiConverterString.write(value.`actrType`, buf)
             FfiConverterSequenceTypeRealmDependencyInfo.write(value.`dependencies`, buf)
             FfiConverterOptionalTypeLocalRealmFront.write(value.`localPath`, buf)
-    }
-}
-
-
-
-data class RealmProfileAcceptance (
-    var `profile`: RealmProfileInfo?,
-    var `body`: kotlin.String,
-    var `signingKeyId`: kotlin.String,
-    var `baselineDocuments`: List<kotlin.String>
-) {
-
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeRealmProfileAcceptance: FfiConverterRustBuffer<RealmProfileAcceptance> {
-    override fun read(buf: ByteBuffer): RealmProfileAcceptance {
-        return RealmProfileAcceptance(
-            FfiConverterOptionalTypeRealmProfileInfo.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterSequenceString.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: RealmProfileAcceptance) = (
-            FfiConverterOptionalTypeRealmProfileInfo.allocationSize(value.`profile`) +
-            FfiConverterString.allocationSize(value.`body`) +
-            FfiConverterString.allocationSize(value.`signingKeyId`) +
-            FfiConverterSequenceString.allocationSize(value.`baselineDocuments`)
-    )
-
-    override fun write(value: RealmProfileAcceptance, buf: ByteBuffer) {
-            FfiConverterOptionalTypeRealmProfileInfo.write(value.`profile`, buf)
-            FfiConverterString.write(value.`body`, buf)
-            FfiConverterString.write(value.`signingKeyId`, buf)
-            FfiConverterSequenceString.write(value.`baselineDocuments`, buf)
-    }
-}
-
-
-
-data class RealmProfileInfo (
-    /**
-     * Canonical Realm name `<realm_id>@<domain>`.
-     */
-    var `realmName`: kotlin.String,
-    var `displayName`: kotlin.String,
-    /**
-     * Always `active`; retired Realms are rejected.
-     */
-    var `status`: kotlin.String,
-    var `sequence`: kotlin.ULong,
-    var `primaryPackage`: kotlin.String,
-    var `frontPackage`: kotlin.String,
-    var `packages`: List<RealmPackageInfo>,
-    /**
-     * HTTPS download URL of the signed `.actr` package.
-     */
-    var `packageHref`: kotlin.String,
-    /**
-     * Lowercase hex SHA-256 the package must match.
-     */
-    var `packageSha256`: kotlin.String,
-    /**
-     * Actor type `publisher/program@version`.
-     */
-    var `packageType`: kotlin.String,
-    /**
-     * Service package: deployed and verified by the Service Host.
-     */
-    var `serviceHref`: kotlin.String,
-    var `serviceSha256`: kotlin.String,
-    var `serviceType`: kotlin.String,
-    /**
-     * Serial number of the signed Service Actor in realm_name.
-     * Issuer endpoint that serves Actor credentials.
-     */
-    var `issuerUrl`: kotlin.String,
-    /**
-     * Actr Facility Provider ID; a membership client binds to it.
-     */
-    var `providerId`: kotlin.String
-) {
-
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeRealmProfileInfo: FfiConverterRustBuffer<RealmProfileInfo> {
-    override fun read(buf: ByteBuffer): RealmProfileInfo {
-        return RealmProfileInfo(
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterULong.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterSequenceTypeRealmPackageInfo.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: RealmProfileInfo) = (
-            FfiConverterString.allocationSize(value.`realmName`) +
-            FfiConverterString.allocationSize(value.`displayName`) +
-            FfiConverterString.allocationSize(value.`status`) +
-            FfiConverterULong.allocationSize(value.`sequence`) +
-            FfiConverterString.allocationSize(value.`primaryPackage`) +
-            FfiConverterString.allocationSize(value.`frontPackage`) +
-            FfiConverterSequenceTypeRealmPackageInfo.allocationSize(value.`packages`) +
-            FfiConverterString.allocationSize(value.`packageHref`) +
-            FfiConverterString.allocationSize(value.`packageSha256`) +
-            FfiConverterString.allocationSize(value.`packageType`) +
-            FfiConverterString.allocationSize(value.`serviceHref`) +
-            FfiConverterString.allocationSize(value.`serviceSha256`) +
-            FfiConverterString.allocationSize(value.`serviceType`) +
-            FfiConverterString.allocationSize(value.`issuerUrl`) +
-            FfiConverterString.allocationSize(value.`providerId`)
-    )
-
-    override fun write(value: RealmProfileInfo, buf: ByteBuffer) {
-            FfiConverterString.write(value.`realmName`, buf)
-            FfiConverterString.write(value.`displayName`, buf)
-            FfiConverterString.write(value.`status`, buf)
-            FfiConverterULong.write(value.`sequence`, buf)
-            FfiConverterString.write(value.`primaryPackage`, buf)
-            FfiConverterString.write(value.`frontPackage`, buf)
-            FfiConverterSequenceTypeRealmPackageInfo.write(value.`packages`, buf)
-            FfiConverterString.write(value.`packageHref`, buf)
-            FfiConverterString.write(value.`packageSha256`, buf)
-            FfiConverterString.write(value.`packageType`, buf)
-            FfiConverterString.write(value.`serviceHref`, buf)
-            FfiConverterString.write(value.`serviceSha256`, buf)
-            FfiConverterString.write(value.`serviceType`, buf)
-            FfiConverterString.write(value.`issuerUrl`, buf)
-            FfiConverterString.write(value.`providerId`, buf)
-    }
-}
-
-
-
-data class RealmProfileUpdateInfo (
-    var `profile`: RealmProfileInfo?,
-    var `stateJson`: kotlin.String,
-    var `serviceSelectionKey`: kotlin.String,
-    var `frontSelectionKey`: kotlin.String,
-    var `signingKeyId`: kotlin.String
-) {
-
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeRealmProfileUpdateInfo: FfiConverterRustBuffer<RealmProfileUpdateInfo> {
-    override fun read(buf: ByteBuffer): RealmProfileUpdateInfo {
-        return RealmProfileUpdateInfo(
-            FfiConverterOptionalTypeRealmProfileInfo.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: RealmProfileUpdateInfo) = (
-            FfiConverterOptionalTypeRealmProfileInfo.allocationSize(value.`profile`) +
-            FfiConverterString.allocationSize(value.`stateJson`) +
-            FfiConverterString.allocationSize(value.`serviceSelectionKey`) +
-            FfiConverterString.allocationSize(value.`frontSelectionKey`) +
-            FfiConverterString.allocationSize(value.`signingKeyId`)
-    )
-
-    override fun write(value: RealmProfileUpdateInfo, buf: ByteBuffer) {
-            FfiConverterOptionalTypeRealmProfileInfo.write(value.`profile`, buf)
-            FfiConverterString.write(value.`stateJson`, buf)
-            FfiConverterString.write(value.`serviceSelectionKey`, buf)
-            FfiConverterString.write(value.`frontSelectionKey`, buf)
-            FfiConverterString.write(value.`signingKeyId`, buf)
     }
 }
 
@@ -7613,7 +7788,7 @@ sealed class CoreException(message: String): kotlin.Exception(message) {
 
         class UnknownAppSourceType(message: String) : CoreException(message)
 
-        class InvalidActrActorType(message: String) : CoreException(message)
+        class InvalidActrType(message: String) : CoreException(message)
 
         class UriSchemeInvalid(message: String) : CoreException(message)
 
@@ -7629,7 +7804,7 @@ sealed class CoreException(message: String): kotlin.Exception(message) {
 
         class AuthorityDescriptorInvalid(message: String) : CoreException(message)
 
-        class RealmProfileInvalid(message: String) : CoreException(message)
+        class AppProfileInvalid(message: String) : CoreException(message)
 
         class RealmRetired(message: String) : CoreException(message)
 
@@ -7652,7 +7827,7 @@ public object FfiConverterTypeCoreError : FfiConverterRustBuffer<CoreException> 
             4 -> CoreException.ContractTooNew(FfiConverterString.read(buf))
             5 -> CoreException.UnknownSystemAppType(FfiConverterString.read(buf))
             6 -> CoreException.UnknownAppSourceType(FfiConverterString.read(buf))
-            7 -> CoreException.InvalidActrActorType(FfiConverterString.read(buf))
+            7 -> CoreException.InvalidActrType(FfiConverterString.read(buf))
             8 -> CoreException.UriSchemeInvalid(FfiConverterString.read(buf))
             9 -> CoreException.UriDomainInvalid(FfiConverterString.read(buf))
             10 -> CoreException.UriLabelInvalid(FfiConverterString.read(buf))
@@ -7660,7 +7835,7 @@ public object FfiConverterTypeCoreError : FfiConverterRustBuffer<CoreException> 
             12 -> CoreException.UriLocalRealmForeign(FfiConverterString.read(buf))
             13 -> CoreException.InvalidInstallationId(FfiConverterString.read(buf))
             14 -> CoreException.AuthorityDescriptorInvalid(FfiConverterString.read(buf))
-            15 -> CoreException.RealmProfileInvalid(FfiConverterString.read(buf))
+            15 -> CoreException.AppProfileInvalid(FfiConverterString.read(buf))
             16 -> CoreException.RealmRetired(FfiConverterString.read(buf))
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
@@ -7697,7 +7872,7 @@ public object FfiConverterTypeCoreError : FfiConverterRustBuffer<CoreException> 
                 buf.putInt(6)
                 Unit
             }
-            is CoreException.InvalidActrActorType -> {
+            is CoreException.InvalidActrType -> {
                 buf.putInt(7)
                 Unit
             }
@@ -7729,7 +7904,7 @@ public object FfiConverterTypeCoreError : FfiConverterRustBuffer<CoreException> 
                 buf.putInt(14)
                 Unit
             }
-            is CoreException.RealmProfileInvalid -> {
+            is CoreException.AppProfileInvalid -> {
                 buf.putInt(15)
                 Unit
             }
@@ -7766,6 +7941,12 @@ sealed class GuestLocalStorageException(message: String): kotlin.Exception(messa
 
         class Conflict(message: String) : GuestLocalStorageException(message)
 
+        class ExpiredBeforeStart(message: String) : GuestLocalStorageException(message)
+
+        class EncryptionUnavailable(message: String) : GuestLocalStorageException(message)
+
+        class DatabaseUnlockFailed(message: String) : GuestLocalStorageException(message)
+
 
     companion object ErrorHandler : UniffiRustCallStatusErrorHandler<GuestLocalStorageException> {
         override fun lift(error_buf: RustBuffer.ByValue): GuestLocalStorageException = FfiConverterTypeGuestLocalStorageError.lift(error_buf)
@@ -7788,6 +7969,9 @@ public object FfiConverterTypeGuestLocalStorageError : FfiConverterRustBuffer<Gu
             7 -> GuestLocalStorageException.MigrationRequired(FfiConverterString.read(buf))
             8 -> GuestLocalStorageException.MigrationConflict(FfiConverterString.read(buf))
             9 -> GuestLocalStorageException.Conflict(FfiConverterString.read(buf))
+            10 -> GuestLocalStorageException.ExpiredBeforeStart(FfiConverterString.read(buf))
+            11 -> GuestLocalStorageException.EncryptionUnavailable(FfiConverterString.read(buf))
+            12 -> GuestLocalStorageException.DatabaseUnlockFailed(FfiConverterString.read(buf))
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
 
@@ -7835,10 +8019,180 @@ public object FfiConverterTypeGuestLocalStorageError : FfiConverterRustBuffer<Gu
                 buf.putInt(9)
                 Unit
             }
+            is GuestLocalStorageException.ExpiredBeforeStart -> {
+                buf.putInt(10)
+                Unit
+            }
+            is GuestLocalStorageException.EncryptionUnavailable -> {
+                buf.putInt(11)
+                Unit
+            }
+            is GuestLocalStorageException.DatabaseUnlockFailed -> {
+                buf.putInt(12)
+                Unit
+            }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
     }
 
 }
+
+
+
+sealed class GuestLocalStorageMutation {
+
+    data class Set(
+        val `key`: kotlin.String,
+        val `value`: kotlin.String) : GuestLocalStorageMutation() {
+        companion object
+    }
+
+    data class Remove(
+        val `key`: kotlin.String) : GuestLocalStorageMutation() {
+        companion object
+    }
+
+    data class Replace(
+        val `key`: kotlin.String,
+        val `expected`: kotlin.String?,
+        val `remove`: List<kotlin.String>,
+        val `set`: List<GuestLocalStorageItem>) : GuestLocalStorageMutation() {
+        companion object
+    }
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeGuestLocalStorageMutation : FfiConverterRustBuffer<GuestLocalStorageMutation>{
+    override fun read(buf: ByteBuffer): GuestLocalStorageMutation {
+        return when(buf.getInt()) {
+            1 -> GuestLocalStorageMutation.Set(
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                )
+            2 -> GuestLocalStorageMutation.Remove(
+                FfiConverterString.read(buf),
+                )
+            3 -> GuestLocalStorageMutation.Replace(
+                FfiConverterString.read(buf),
+                FfiConverterOptionalString.read(buf),
+                FfiConverterSequenceString.read(buf),
+                FfiConverterSequenceTypeGuestLocalStorageItem.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: GuestLocalStorageMutation) = when(value) {
+        is GuestLocalStorageMutation.Set -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`key`)
+                + FfiConverterString.allocationSize(value.`value`)
+            )
+        }
+        is GuestLocalStorageMutation.Remove -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`key`)
+            )
+        }
+        is GuestLocalStorageMutation.Replace -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`key`)
+                + FfiConverterOptionalString.allocationSize(value.`expected`)
+                + FfiConverterSequenceString.allocationSize(value.`remove`)
+                + FfiConverterSequenceTypeGuestLocalStorageItem.allocationSize(value.`set`)
+            )
+        }
+    }
+
+    override fun write(value: GuestLocalStorageMutation, buf: ByteBuffer) {
+        when(value) {
+            is GuestLocalStorageMutation.Set -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.`key`, buf)
+                FfiConverterString.write(value.`value`, buf)
+                Unit
+            }
+            is GuestLocalStorageMutation.Remove -> {
+                buf.putInt(2)
+                FfiConverterString.write(value.`key`, buf)
+                Unit
+            }
+            is GuestLocalStorageMutation.Replace -> {
+                buf.putInt(3)
+                FfiConverterString.write(value.`key`, buf)
+                FfiConverterOptionalString.write(value.`expected`, buf)
+                FfiConverterSequenceString.write(value.`remove`, buf)
+                FfiConverterSequenceTypeGuestLocalStorageItem.write(value.`set`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+
+
+public interface GuestLocalStorageDeadline {
+
+    fun `expired`(): kotlin.Boolean
+
+    companion object
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceGuestLocalStorageDeadline {
+    internal object `expired`: UniffiCallbackInterfaceGuestLocalStorageDeadlineMethod0 {
+        override fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeGuestLocalStorageDeadline.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`expired`(
+                )
+            }
+            val writeReturn = { value: kotlin.Boolean -> uniffiOutReturn.setValue(FfiConverterBoolean.lower(value)) }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeGuestLocalStorageDeadline.handleMap.remove(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceGuestLocalStorageDeadline.UniffiByValue(
+        `expired`,
+        uniffiFree,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_actrium_core_fn_init_callback_vtable_guestlocalstoragedeadline(vtable)
+    }
+}
+
+/**
+ * The ffiConverter which transforms the Callbacks in to handles to pass to Rust.
+ *
+ * @suppress
+ */
+public object FfiConverterTypeGuestLocalStorageDeadline: FfiConverterCallbackInterface<GuestLocalStorageDeadline>()
 
 
 
@@ -8006,6 +8360,70 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeAppProfileAcceptance: FfiConverterRustBuffer<AppProfileAcceptance?> {
+    override fun read(buf: ByteBuffer): AppProfileAcceptance? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeAppProfileAcceptance.read(buf)
+    }
+
+    override fun allocationSize(value: AppProfileAcceptance?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeAppProfileAcceptance.allocationSize(value)
+        }
+    }
+
+    override fun write(value: AppProfileAcceptance?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeAppProfileAcceptance.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeAppProfileInfo: FfiConverterRustBuffer<AppProfileInfo?> {
+    override fun read(buf: ByteBuffer): AppProfileInfo? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeAppProfileInfo.read(buf)
+    }
+
+    override fun allocationSize(value: AppProfileInfo?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeAppProfileInfo.allocationSize(value)
+        }
+    }
+
+    override fun write(value: AppProfileInfo?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeAppProfileInfo.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeCoreInstalledAppInfo: FfiConverterRustBuffer<CoreInstalledAppInfo?> {
     override fun read(buf: ByteBuffer): CoreInstalledAppInfo? {
         if (buf.get().toInt() == 0) {
@@ -8092,70 +8510,6 @@ public object FfiConverterOptionalTypePackageIntegrityPlanInfo: FfiConverterRust
         } else {
             buf.put(1)
             FfiConverterTypePackageIntegrityPlanInfo.write(value, buf)
-        }
-    }
-}
-
-
-
-
-/**
- * @suppress
- */
-public object FfiConverterOptionalTypeRealmProfileAcceptance: FfiConverterRustBuffer<RealmProfileAcceptance?> {
-    override fun read(buf: ByteBuffer): RealmProfileAcceptance? {
-        if (buf.get().toInt() == 0) {
-            return null
-        }
-        return FfiConverterTypeRealmProfileAcceptance.read(buf)
-    }
-
-    override fun allocationSize(value: RealmProfileAcceptance?): ULong {
-        if (value == null) {
-            return 1UL
-        } else {
-            return 1UL + FfiConverterTypeRealmProfileAcceptance.allocationSize(value)
-        }
-    }
-
-    override fun write(value: RealmProfileAcceptance?, buf: ByteBuffer) {
-        if (value == null) {
-            buf.put(0)
-        } else {
-            buf.put(1)
-            FfiConverterTypeRealmProfileAcceptance.write(value, buf)
-        }
-    }
-}
-
-
-
-
-/**
- * @suppress
- */
-public object FfiConverterOptionalTypeRealmProfileInfo: FfiConverterRustBuffer<RealmProfileInfo?> {
-    override fun read(buf: ByteBuffer): RealmProfileInfo? {
-        if (buf.get().toInt() == 0) {
-            return null
-        }
-        return FfiConverterTypeRealmProfileInfo.read(buf)
-    }
-
-    override fun allocationSize(value: RealmProfileInfo?): ULong {
-        if (value == null) {
-            return 1UL
-        } else {
-            return 1UL + FfiConverterTypeRealmProfileInfo.allocationSize(value)
-        }
-    }
-
-    override fun write(value: RealmProfileInfo?, buf: ByteBuffer) {
-        if (value == null) {
-            buf.put(0)
-        } else {
-            buf.put(1)
-            FfiConverterTypeRealmProfileInfo.write(value, buf)
         }
     }
 }
@@ -8704,6 +9058,44 @@ public object FfiConverterSequenceTypeRuntimeTabInfo: FfiConverterRustBuffer<Lis
     }
 }
         /**
+         * Validate an App Profile response for `realm_name` and extract the
+         * package target.
+         *
+         * `body` is the raw JSON text as received; `signing_keys_json` is the
+         * `signingKeysJson` output of `accept_authority_descriptor`. Retired
+         * Realms are rejected.
+         */
+    @Throws(CoreException::class) fun `acceptAppProfile`(`body`: kotlin.String, `realmName`: kotlin.String, `signingKeysJson`: kotlin.String): AppProfileInfo {
+            return FfiConverterTypeAppProfileInfo.lift(
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_accept_app_profile(
+        FfiConverterString.lower(`body`),FfiConverterString.lower(`realmName`),FfiConverterString.lower(`signingKeysJson`),_status)
+}
+    )
+    }
+
+
+    @Throws(CoreException::class) fun `acceptAppProfileSuccessor`(`body`: kotlin.String, `realmName`: kotlin.String, `signingKeysJson`: kotlin.String, `previousDocuments`: List<kotlin.String>): AppProfileAcceptance {
+            return FfiConverterTypeAppProfileAcceptance.lift(
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_accept_app_profile_successor(
+        FfiConverterString.lower(`body`),FfiConverterString.lower(`realmName`),FfiConverterString.lower(`signingKeysJson`),FfiConverterSequenceString.lower(`previousDocuments`),_status)
+}
+    )
+    }
+
+
+    @Throws(CoreException::class) fun `acceptAppProfileUpdate`(`body`: kotlin.String, `realmName`: kotlin.String, `signingKeysJson`: kotlin.String, `previousStateJson`: kotlin.String?, `authorityPinsJson`: kotlin.String?, `installedProfileJson`: kotlin.String?): AppProfileUpdateInfo {
+            return FfiConverterTypeAppProfileUpdateInfo.lift(
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_accept_app_profile_update(
+        FfiConverterString.lower(`body`),FfiConverterString.lower(`realmName`),FfiConverterString.lower(`signingKeysJson`),FfiConverterOptionalString.lower(`previousStateJson`),FfiConverterOptionalString.lower(`authorityPinsJson`),FfiConverterOptionalString.lower(`installedProfileJson`),_status)
+}
+    )
+    }
+
+
+        /**
          * Validate an authority descriptor response for `domain` and extract
          * the trusted realm signing keys plus the realms service href.
          *
@@ -8750,44 +9142,6 @@ public object FfiConverterSequenceTypeRuntimeTabInfo: FfiConverterRustBuffer<Lis
     uniffiRustCallWithError(CoreException) { _status ->
     UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_accept_realm_package_publisher(
         FfiConverterString.lower(`body`),FfiConverterString.lower(`domain`),FfiConverterOptionalString.lower(`previousPinsJson`),_status)
-}
-    )
-    }
-
-
-        /**
-         * Validate a Realm Profile response for `realm_name` and extract the
-         * package target.
-         *
-         * `body` is the raw JSON text as received; `signing_keys_json` is the
-         * `signingKeysJson` output of `accept_authority_descriptor`. Retired
-         * Realms are rejected.
-         */
-    @Throws(CoreException::class) fun `acceptRealmProfile`(`body`: kotlin.String, `realmName`: kotlin.String, `signingKeysJson`: kotlin.String): RealmProfileInfo {
-            return FfiConverterTypeRealmProfileInfo.lift(
-    uniffiRustCallWithError(CoreException) { _status ->
-    UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_accept_realm_profile(
-        FfiConverterString.lower(`body`),FfiConverterString.lower(`realmName`),FfiConverterString.lower(`signingKeysJson`),_status)
-}
-    )
-    }
-
-
-    @Throws(CoreException::class) fun `acceptRealmProfileSuccessor`(`body`: kotlin.String, `realmName`: kotlin.String, `signingKeysJson`: kotlin.String, `previousDocuments`: List<kotlin.String>): RealmProfileAcceptance {
-            return FfiConverterTypeRealmProfileAcceptance.lift(
-    uniffiRustCallWithError(CoreException) { _status ->
-    UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_accept_realm_profile_successor(
-        FfiConverterString.lower(`body`),FfiConverterString.lower(`realmName`),FfiConverterString.lower(`signingKeysJson`),FfiConverterSequenceString.lower(`previousDocuments`),_status)
-}
-    )
-    }
-
-
-    @Throws(CoreException::class) fun `acceptRealmProfileUpdate`(`body`: kotlin.String, `realmName`: kotlin.String, `signingKeysJson`: kotlin.String, `previousStateJson`: kotlin.String?, `authorityPinsJson`: kotlin.String?, `installedProfileJson`: kotlin.String?): RealmProfileUpdateInfo {
-            return FfiConverterTypeRealmProfileUpdateInfo.lift(
-    uniffiRustCallWithError(CoreException) { _status ->
-    UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_accept_realm_profile_update(
-        FfiConverterString.lower(`body`),FfiConverterString.lower(`realmName`),FfiConverterString.lower(`signingKeysJson`),FfiConverterOptionalString.lower(`previousStateJson`),FfiConverterOptionalString.lower(`authorityPinsJson`),FfiConverterOptionalString.lower(`installedProfileJson`),_status)
 }
     )
     }
@@ -10936,19 +11290,6 @@ public object FfiConverterSequenceTypeRuntimeTabInfo: FfiConverterRustBuffer<Lis
 
 
         /**
-         * Parse an Actor type in `publisher/program@version` form.
-         */
-    @Throws(CoreException::class) fun `parseActrActorType`(`raw`: kotlin.String): ActrActorTypeInfo {
-            return FfiConverterTypeActrActorTypeInfo.lift(
-    uniffiRustCallWithError(CoreException) { _status ->
-    UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_parse_actr_actor_type(
-        FfiConverterString.lower(`raw`),_status)
-}
-    )
-    }
-
-
-        /**
          * Parse and validate an actr-package/2 TOML manifest.
          */
     @Throws(CoreException::class) fun `parseActrPackageManifest`(`source`: kotlin.String): ActrPackageManifestInfo {
@@ -10962,7 +11303,20 @@ public object FfiConverterSequenceTypeRuntimeTabInfo: FfiConverterRustBuffer<Lis
 
 
         /**
-         * Parse and validate an `actr://` Realm link or Actor address.
+         * Parse an Actr type in `publisher/program@version` form.
+         */
+    @Throws(CoreException::class) fun `parseActrType`(`raw`: kotlin.String): ActrTypeInfo {
+            return FfiConverterTypeActrTypeInfo.lift(
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_parse_actr_type(
+        FfiConverterString.lower(`raw`),_status)
+}
+    )
+    }
+
+
+        /**
+         * Parse and validate an `actr://` Realm link or Actr address.
          *
          * Layer-0 verification-funnel step: zero network. Delegates to
          * `realm_link::open_realm_link`; `installation_id` is this
@@ -11058,10 +11412,10 @@ public object FfiConverterSequenceTypeRuntimeTabInfo: FfiConverterRustBuffer<Lis
     }
 
 
-    @Throws(CoreException::class) fun `recoverRealmProfileBaseline`(`realmName`: kotlin.String, `signingKeysJson`: kotlin.String, `previousDocuments`: List<kotlin.String>): RealmProfileAcceptance? {
-            return FfiConverterOptionalTypeRealmProfileAcceptance.lift(
+    @Throws(CoreException::class) fun `recoverAppProfileBaseline`(`realmName`: kotlin.String, `signingKeysJson`: kotlin.String, `previousDocuments`: List<kotlin.String>): AppProfileAcceptance? {
+            return FfiConverterOptionalTypeAppProfileAcceptance.lift(
     uniffiRustCallWithError(CoreException) { _status ->
-    UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_recover_realm_profile_baseline(
+    UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_recover_app_profile_baseline(
         FfiConverterString.lower(`realmName`),FfiConverterString.lower(`signingKeysJson`),FfiConverterSequenceString.lower(`previousDocuments`),_status)
 }
     )
@@ -11765,21 +12119,21 @@ public object FfiConverterSequenceTypeRuntimeTabInfo: FfiConverterRustBuffer<Lis
     }
 
 
-    @Throws(ActrPackageVerificationException::class) fun `verifyLocalRealmFrontPackage`(`archive`: kotlin.ByteArray, `trustedPublicKey`: kotlin.ByteArray, `profile`: RealmProfileInfo, `serviceArchive`: kotlin.ByteArray, `servicePublicKeys`: List<kotlin.ByteArray>): VerifiedLocalRealmFrontInfo {
+    @Throws(ActrPackageVerificationException::class) fun `verifyLocalRealmFrontPackage`(`archive`: kotlin.ByteArray, `trustedPublicKey`: kotlin.ByteArray, `profile`: AppProfileInfo, `serviceArchive`: kotlin.ByteArray, `servicePublicKeys`: List<kotlin.ByteArray>): VerifiedLocalRealmFrontInfo {
             return FfiConverterTypeVerifiedLocalRealmFrontInfo.lift(
     uniffiRustCallWithError(ActrPackageVerificationException) { _status ->
     UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_verify_local_realm_front_package(
-        FfiConverterByteArray.lower(`archive`),FfiConverterByteArray.lower(`trustedPublicKey`),FfiConverterTypeRealmProfileInfo.lower(`profile`),FfiConverterByteArray.lower(`serviceArchive`),FfiConverterSequenceByteArray.lower(`servicePublicKeys`),_status)
+        FfiConverterByteArray.lower(`archive`),FfiConverterByteArray.lower(`trustedPublicKey`),FfiConverterTypeAppProfileInfo.lower(`profile`),FfiConverterByteArray.lower(`serviceArchive`),FfiConverterSequenceByteArray.lower(`servicePublicKeys`),_status)
 }
     )
     }
 
 
-    @Throws(ActrPackageVerificationException::class) fun `verifyRealmFrontPackage`(`archive`: kotlin.ByteArray, `trustedPublicKey`: kotlin.ByteArray, `profile`: RealmProfileInfo): VerifiedActrPackageInfo {
+    @Throws(ActrPackageVerificationException::class) fun `verifyRealmFrontPackage`(`archive`: kotlin.ByteArray, `trustedPublicKey`: kotlin.ByteArray, `profile`: AppProfileInfo): VerifiedActrPackageInfo {
             return FfiConverterTypeVerifiedActrPackageInfo.lift(
     uniffiRustCallWithError(ActrPackageVerificationException) { _status ->
     UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_verify_realm_front_package(
-        FfiConverterByteArray.lower(`archive`),FfiConverterByteArray.lower(`trustedPublicKey`),FfiConverterTypeRealmProfileInfo.lower(`profile`),_status)
+        FfiConverterByteArray.lower(`archive`),FfiConverterByteArray.lower(`trustedPublicKey`),FfiConverterTypeAppProfileInfo.lower(`profile`),_status)
 }
     )
     }

@@ -1,7 +1,7 @@
-//! Actor-RTC Service Worker Runtime
+//! Actr Service Worker Runtime
 //!
-//! Actor runtime for the Service Worker side. It is responsible for:
-//! - The State Path: mailbox, scheduler, and actor execution
+//! Actr runtime for the Service Worker side. It is responsible for:
+//! - The State Path: mailbox, scheduler, and actr execution
 //! - The WebSocket lane for server communication
 //! - The PostMessage lane for DOM communication
 //! - Stream control through the OpenStream/CloseStream control plane
@@ -45,10 +45,10 @@ pub use inbound::{InboundPacketDispatcher, MailboxMessageHandler, MailboxProcess
 pub use lifecycle::SwLifecycleManager;
 pub use outbound::{Gate, HostGate, PeerGate};
 pub use runtime::{
-    handle_dom_control, handle_dom_fast_path, handle_dom_webrtc_event, handle_relay_data,
-    handle_relay_record, init_global, prepare_relay_connection, register_client,
-    register_datachannel_port, register_relay_connection, register_workload, relay_channel_closed,
-    relay_connection_info, relay_peer_identity, start_relay_handshake, unregister_client,
+    handle_dom_control, handle_dom_fast_path, handle_dom_webrtc_event, handle_relay_record,
+    init_global, prepare_relay_connection, register_client, register_datachannel_port,
+    register_relay_connection, register_workload, relay_channel_closed, relay_connection_info,
+    relay_peer_identity, start_relay_handshake, unregister_client,
 };
 pub use system::System;
 pub use transport::{

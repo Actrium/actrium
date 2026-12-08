@@ -4,6 +4,7 @@ import { useAuth } from "../../lib/auth";
 import {
   LayoutDashboard,
   Globe,
+  Package,
   FileText,
   LogOut,
   ChevronsLeft,
@@ -38,7 +39,8 @@ const navItems: NavItem[] = [
   { to: "/admin", icon: LayoutDashboard, label: "Dashboard", end: true },
   { to: "/admin/general/architecture", icon: Network, label: "Architecture" },
   { to: "/admin/config", icon: FileText, label: "Config", end: false },
-  { to: "/admin/apps", icon: Globe, label: "Apps", end: false },
+  { to: "/admin/apps", icon: Globe, label: "Application Publisher", end: false },
+  { to: "/admin/packages", icon: Package, label: "Actr Publisher" },
   { to: "/admin/general/recording", icon: Activity, label: "Recording" },
 ];
 

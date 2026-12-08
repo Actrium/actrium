@@ -14,7 +14,7 @@ import { validateServiceCapabilities } from './service-capabilities';
  *   1. Front capability     — callable Host methods (`service.call`, `host:*`)
  *   2. Component whitelist  — Keel components a Guest may render
  *   3. Platform permission  — OS-level grants (camera/mic/location/notifications)
- *   4. Service capability   — workspace/network/actor/shell capabilities
+ *   4. Service capability   — workspace/network/actr/shell capabilities
  *
  * The attribute set follows `capability-tiers.zh.md` §4 (audience, grant,
  * defaults, broker, sandbox). Capability data is intentionally data-only so
@@ -263,6 +263,14 @@ export const FRONT_CAPABILITY_DEFINITIONS: Record<
   },
   'host:file-import.release': {
     name: 'host:file-import.release', audience: 'third_party', requiresGrant: 'none',
+    requiresBroker: false, requiresSandbox: true, implemented: true,
+  },
+  'host:file-import.read': {
+    name: 'host:file-import.read', audience: 'third_party', requiresGrant: 'none',
+    requiresBroker: false, requiresSandbox: true, implemented: true,
+  },
+  'host:file-import.thumbnail': {
+    name: 'host:file-import.thumbnail', audience: 'third_party', requiresGrant: 'none',
     requiresBroker: false, requiresSandbox: true, implemented: true,
   },
   'host:file-export.save': {

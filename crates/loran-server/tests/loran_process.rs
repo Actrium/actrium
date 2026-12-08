@@ -2238,22 +2238,22 @@ async fn loran_exits_on_incompatible_existing_schema() {
     fs::create_dir_all(&data_dir).expect("create data dir");
 
     // Pre-create a deliberately incompatible schema:
-    // `actoracl` exists but misses the required `realm` column, so
-    // `idx_actoracl_realm` index creation will fail on startup.
+    // `actr_acl` exists but misses the required `realm` column, so
+    // `idx_actracl_realm` index creation will fail on startup.
     let db = Database::new(&data_dir)
         .await
         .expect("precreate db with default schema");
-    db.execute("DROP TABLE IF EXISTS actoracl")
+    db.execute("DROP TABLE IF EXISTS actr_acl")
         .await
-        .expect("drop actoracl table");
+        .expect("drop actracl table");
     db.execute(
-        "CREATE TABLE actoracl (
+        "CREATE TABLE actr_acl (
             rowid INTEGER PRIMARY KEY AUTOINCREMENT,
             label TEXT NOT NULL
         )",
     )
     .await
-    .expect("create incompatible actoracl table");
+    .expect("create incompatible actracl table");
 
     let config_path =
         write_config_with_sqlite_path(tmp.path(), port, &data_dir.display().to_string());
@@ -2271,7 +2271,7 @@ async fn loran_exits_on_incompatible_existing_schema() {
             let log_lower = log.to_lowercase();
             assert!(
                 log_lower.contains("realm")
-                    || log_lower.contains("idx_actoracl_realm")
+                    || log_lower.contains("idx_actr_acl_realm")
                     || log_lower.contains("database"),
                 "expected schema/index failure hint in logs, got: {log}"
             );
@@ -2608,10 +2608,10 @@ async fn loran_admin_ui_and_control_grpc_can_run_together_with_ui_realm_writes_d
         .expect("login response should include token");
 
     let create_resp = http_client
-        .post(format!("http://127.0.0.1:{port}/admin/api/realms"))
+        .post(format!("http://127.0.0.1:{port}/admin/api/apps"))
         .bearer_auth(token)
         .json(&serde_json::json!({
-            "realm": "ui-created-while-managed@example.com",
+            "app_id": "ui-created-while-managed@example.com",
             "enabled": true
         }))
         .send()
@@ -2645,7 +2645,7 @@ async fn loran_admin_ui_and_control_grpc_can_run_together_with_ui_realm_writes_d
     assert_eq!(confirm.status(), reqwest::StatusCode::FORBIDDEN);
 
     // Owner invites are a Realm write; the member list is admin-only.
-    let realm_url = format!("http://127.0.0.1:{port}/admin/api/realms/test%40example.com");
+    let realm_url = format!("http://127.0.0.1:{port}/admin/api/apps/test%40example.com");
     let invite = http_client
         .post(format!("{realm_url}/owner-invite"))
         .bearer_auth(token)

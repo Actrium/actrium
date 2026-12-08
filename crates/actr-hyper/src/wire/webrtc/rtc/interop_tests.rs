@@ -19,6 +19,7 @@ use actr_framework::WebRtcPeerStatus;
 use crate::wire::webrtc::rtc::address::DesktopLocalAddressProvider;
 use crate::wire::webrtc::rtc::factory::PeerConnectionFactory;
 use crate::wire::webrtc::rtc::manager::RtcConnectionManager;
+use crate::wire::webrtc::rtc::peer::authentication::ActrChannelCredentials;
 use crate::wire::webrtc::rtc::runtime::RtcRuntimeConfig;
 use crate::wire::webrtc::rtc::signaling::in_memory::{InMemorySignalingHub, InMemoryTransport};
 use crate::wire::webrtc::rtc::signaling::router::SignalingRouter;
@@ -26,7 +27,7 @@ use crate::wire::webrtc::rtc::status::{NetworkPath, RtcPeerSnapshot};
 
 const WAIT: Duration = Duration::from_secs(20);
 
-fn test_actor_id(serial_number: u64) -> ActrId {
+fn test_actr_id(serial_number: u64) -> ActrId {
     ActrId {
         realm: "test@example.com".to_string(),
         serial_number,
@@ -50,7 +51,10 @@ fn spawn_node(hub: &Arc<InMemorySignalingHub>, local_id: ActrId) -> RtcNode {
         ])),
         Vec::new(), // loopback host candidates only; no STUN/TURN
     ));
-    let manager = Arc::new(RtcConnectionManager::new(factory, signaling_tx));
+    let manager = Arc::new(
+        RtcConnectionManager::new(factory, signaling_tx)
+            .with_actr_channel_identity(ActrChannelCredentials::fixture(&local_id)),
+    );
     manager.supervisor().set_signaling_generation(Some(0));
     let router = Arc::new(SignalingRouter::new(
         manager.clone(),
@@ -83,7 +87,9 @@ fn spawn_node_with_media(
         Vec::new(),
     ));
     let manager = Arc::new(
-        RtcConnectionManager::new(factory, signaling_tx).with_media_registry(media_registry),
+        RtcConnectionManager::new(factory, signaling_tx)
+            .with_media_registry(media_registry)
+            .with_actr_channel_identity(ActrChannelCredentials::fixture(&local_id)),
     );
     manager.supervisor().set_signaling_generation(Some(0));
     let router = Arc::new(SignalingRouter::new(
@@ -116,11 +122,10 @@ fn spawn_node_with_inbound(
         ])),
         Vec::new(),
     ));
-    let manager = Arc::new(RtcConnectionManager::with_inbound(
-        factory,
-        signaling_tx,
-        inbound,
-    ));
+    let manager = Arc::new(
+        RtcConnectionManager::with_inbound(factory, signaling_tx, inbound)
+            .with_actr_channel_identity(ActrChannelCredentials::fixture(&local_id)),
+    );
     // Match `spawn_node`/`spawn_node_with_media`: this standalone harness has
     // no lifecycle supervisor, so commit a synthetic signaling generation and
     // open the RTC recovery gate (dea7ff08). Without it the controller drops
@@ -165,11 +170,27 @@ async fn await_sendable(manager: &RtcConnectionManager, peer: &ActrId) -> RtcPee
     .unwrap_or_else(|_| panic!("peer {} did not become sendable", peer.to_string_repr()))
 }
 
+async fn await_verified(manager: &RtcConnectionManager, peer: &ActrId) {
+    await_sendable(manager, peer).await;
+    let handle = manager.get_controller(peer).await.expect("peer controller");
+    timeout(WAIT, async {
+        loop {
+            let epoch = handle.secure_epoch();
+            if handle.secure_cell().is_io_sendable() {
+                return;
+            }
+            handle.await_secure_state_change(epoch).await;
+        }
+    })
+    .await
+    .expect("peer did not complete Actr channel authentication");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn offerer_answerer_interop_reaches_sendable() {
     let hub = InMemorySignalingHub::new();
-    let a = spawn_node(&hub, test_actor_id(1));
-    let b = spawn_node(&hub, test_actor_id(2));
+    let a = spawn_node(&hub, test_actr_id(1));
+    let b = spawn_node(&hub, test_actr_id(2));
 
     // A (serial 1) initiates to B (serial 2); the hub assigns A as offerer.
     a.manager.connect(b.local_id.clone()).await;
@@ -188,8 +209,8 @@ async fn offerer_answerer_interop_reaches_sendable() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn simultaneous_connect_glare_converges_to_single_connection() {
     let hub = InMemorySignalingHub::new();
-    let a = spawn_node(&hub, test_actor_id(1));
-    let b = spawn_node(&hub, test_actor_id(2));
+    let a = spawn_node(&hub, test_actr_id(1));
+    let b = spawn_node(&hub, test_actr_id(2));
 
     // Glare: both ends initiate at the same time.
     let ((), ()) = tokio::join!(
@@ -211,10 +232,10 @@ async fn simultaneous_connect_glare_converges_to_single_connection() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn multi_peer_connect_isolated_and_close_one_keeps_others() {
     let hub = InMemorySignalingHub::new();
-    let a = spawn_node(&hub, test_actor_id(1));
-    let b = spawn_node(&hub, test_actor_id(2));
-    let c = spawn_node(&hub, test_actor_id(3));
-    let d = spawn_node(&hub, test_actor_id(4));
+    let a = spawn_node(&hub, test_actr_id(1));
+    let b = spawn_node(&hub, test_actr_id(2));
+    let c = spawn_node(&hub, test_actr_id(3));
+    let d = spawn_node(&hub, test_actr_id(4));
 
     // A connects to B, C, D concurrently (A is offerer to all, serial 1 < 2,3,4).
     a.manager.connect(b.local_id.clone()).await;
@@ -246,8 +267,8 @@ async fn multi_peer_connect_isolated_and_close_one_keeps_others() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn close_peer_tears_down_controller_and_allows_reconnect() {
     let hub = InMemorySignalingHub::new();
-    let a = spawn_node(&hub, test_actor_id(1));
-    let b = spawn_node(&hub, test_actor_id(2));
+    let a = spawn_node(&hub, test_actr_id(1));
+    let b = spawn_node(&hub, test_actr_id(2));
 
     a.manager.connect(b.local_id.clone()).await;
     let snap_a = await_sendable(&a.manager, &b.local_id).await;
@@ -312,14 +333,13 @@ async fn all_four_lanes_send_business_data_over_real_pcs() {
     let hub = InMemorySignalingHub::new();
     let (inbound_a, log_a) = recording_inbound();
     let (inbound_b, log_b) = recording_inbound();
-    let a = spawn_node_with_inbound(&hub, test_actor_id(1), inbound_a);
-    let b = spawn_node_with_inbound(&hub, test_actor_id(2), inbound_b);
+    let a = spawn_node_with_inbound(&hub, test_actr_id(1), inbound_a);
+    let b = spawn_node_with_inbound(&hub, test_actr_id(2), inbound_b);
 
     // A initiates; the hub assigns A (lower serial) as offerer.
     a.manager.connect(b.local_id.clone()).await;
-    let snap_a = await_sendable(&a.manager, &b.local_id).await;
-    let snap_b = await_sendable(&b.manager, &a.local_id).await;
-    assert!(snap_a.sendable && snap_b.sendable, "both ends sendable");
+    await_verified(&a.manager, &b.local_id).await;
+    await_verified(&b.manager, &a.local_id).await;
 
     // A -> B on all four lanes. The anchor (RpcReliable) is already up; the
     // other lanes are created lazily on first send.
@@ -447,8 +467,8 @@ async fn all_four_lanes_send_business_data_over_real_pcs() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sendable_snapshot_resolves_network_path_via_stats() {
     let hub = InMemorySignalingHub::new();
-    let a = spawn_node(&hub, test_actor_id(1));
-    let b = spawn_node(&hub, test_actor_id(2));
+    let a = spawn_node(&hub, test_actr_id(1));
+    let b = spawn_node(&hub, test_actr_id(2));
 
     a.manager.connect(b.local_id.clone()).await;
     await_sendable(&a.manager, &b.local_id).await;
@@ -501,12 +521,12 @@ async fn outbound_media_sample_reaches_remote_registry() {
         );
     }
 
-    let a = spawn_node(&hub, test_actor_id(1));
-    let b = spawn_node_with_media(&hub, test_actor_id(2), registry);
+    let a = spawn_node(&hub, test_actr_id(1));
+    let b = spawn_node_with_media(&hub, test_actr_id(2), registry);
 
     a.manager.connect(b.local_id.clone()).await;
-    await_sendable(&a.manager, &b.local_id).await;
-    await_sendable(&b.manager, &a.local_id).await;
+    await_verified(&a.manager, &b.local_id).await;
+    await_verified(&b.manager, &a.local_id).await;
 
     let handle_a = a
         .manager

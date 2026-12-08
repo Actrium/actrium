@@ -10,7 +10,7 @@ private enum DispatchRouteCodingKeys: String, CodingKey {
 
 @main
 struct ActrFrameworkGenerator {
-    static let version = "0.10.7"
+    static let version = "0.11.0"
 
     // MARK: - DispatchSpec model
 
@@ -301,7 +301,7 @@ struct ActrFrameworkGenerator {
                 }
             }
 
-            let suffix = hasLocal ? ".actor.swift" : ".client.swift"
+            let suffix = hasLocal ? ".actr.swift" : ".client.swift"
             var generatedFile = Google_Protobuf_Compiler_CodeGeneratorResponse.File()
             generatedFile.name = fileDescriptor.name.replacingOccurrences(of: ".proto", with: suffix)
             generatedFile.content = content

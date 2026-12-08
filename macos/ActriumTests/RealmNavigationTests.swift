@@ -18,6 +18,406 @@ final class RealmNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testMalformedRealmLinkShowsHostErrorInTheTargetTab() throws {
+        let view = BrowserViewModel(saveBrowserSession: { _, _ in })
+        let tabId = try XCTUnwrap(view.currentTabId)
+        let input = "actr://realm.example"
+        view.navigateCurrentTab(to: input, fromAddressBar: true)
+
+        let failed = try XCTUnwrap(view.tabs.first { $0.id == tabId })
+        XCTAssertEqual(view.currentTabId, tabId)
+        XCTAssertEqual(failed.url?.absoluteString, input)
+        XCTAssertEqual(failed.actrOpenFailure, .invalidLink)
+        XCTAssertEqual(failed.contentType, .reactNative(bundleFingerprint: "system.actr-error"))
+        XCTAssertNil(failed.unifiedScript)
+        XCTAssertNil(failed.guestEntry)
+
+        view.navigateCurrentTab(to: "https://example.org/")
+        let replaced = try XCTUnwrap(view.tabs.first { $0.id == tabId })
+        XCTAssertNil(replaced.actrOpenFailure)
+        XCTAssertEqual(replaced.contentType, .web(url: try XCTUnwrap(URL(string: "https://example.org/"))))
+    }
+
+    @MainActor
+    func testRealmDiscoveryFailureStaysInTheOriginatingTab() async throws {
+        let fetch = NavigationGate()
+        defer { fetch.release() }
+        let view = BrowserViewModel(
+            realmPreferences: try makePreferences(),
+            realmTrustDirectory: realmTrustDirectory,
+            fetchRealmDocument: { _, _ in
+                await fetch.wait()
+                throw URLError(.notConnectedToInternet)
+            },
+            saveBrowserSession: { _, _ in }
+        )
+        let origin = try XCTUnwrap(view.currentTabId)
+        view.navigateCurrentTab(to: realmURI)
+        try await waitUntil { fetch.waiting }
+        let other = view.addNewTab(focusAddressBar: false).id
+
+        fetch.release()
+        try await waitUntil { view.tabs.first { $0.id == origin }?.actrOpenFailure == .downloadFailed }
+        XCTAssertEqual(view.currentTabId, other)
+        XCTAssertNil(view.tabs.first { $0.id == other }?.actrOpenFailure)
+    }
+
+    @MainActor
+    func testMissingLocalPackageShowsHostErrorWithoutGuestContent() throws {
+        let view = BrowserViewModel(saveBrowserSession: { _, _ in })
+        let missing = realmTrustDirectory.appendingPathComponent("missing.actr")
+        XCTAssertNil(view.importACTRPackage(from: missing))
+
+        let failed = try XCTUnwrap(view.currentTab)
+        XCTAssertEqual(failed.url, missing.standardizedFileURL)
+        XCTAssertEqual(failed.actrOpenFailure, .packageNotFound)
+        XCTAssertEqual(failed.contentType, .reactNative(bundleFingerprint: "system.actr-error"))
+        XCTAssertNil(failed.unifiedScript)
+    }
+
+    @MainActor
+    func testReopeningRealmAfterLeavingItShowsDiscoveryFailure() async throws {
+        let directory = realmTrustDirectory.appendingPathComponent("reopen", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fixture = try makeFrontArchive(in: directory)
+        let frontDigest = try digest(Data(contentsOf: fixture.archive))
+        var documents = try discoveryDocuments(membership: "open", frontDigest: frontDigest)
+        documents["https://publisher.example/.well-known/actr"] = try publisherDescriptor(
+            keyId: fixture.keyId, publicKey: fixture.publicKey
+        )
+        var offline = false
+        let view = BrowserViewModel(
+            realmPreferences: try makePreferences(), realmTrustDirectory: realmTrustDirectory,
+            appRepository: AppRepository(database: DatabaseManager(path: ":memory:")),
+            guestStorageDatabase: GuestStorageDatabase(database: GuestLocalStorage(path: ":memory:")),
+            fetchRealmDocument: { url, _ in
+                if offline { throw URLError(.notConnectedToInternet) }
+                return try XCTUnwrap(documents[url.absoluteString])
+            },
+            joinOpenRealm: { _ in }, downloadArchive: { _ in fixture.archive },
+            saveBrowserSession: { _, _ in }
+        )
+        let tabId = try XCTUnwrap(view.currentTabId)
+        defer { RealmServiceBindings.shared.remove(tabId) }
+        ActrPackageCache.$rootOverrideForTesting.withValue(directory.appendingPathComponent("cache")) {
+            ActrPackageTrustStore.$supportDirectoryOverrideForTesting.withValue(directory) {
+                view.navigateCurrentTab(to: realmURI)
+            }
+        }
+        try await waitUntil { view.currentTab?.unifiedScript == fixture.script }
+
+        offline = true
+        view.navigateCurrentTab(to: "https://other.example/")
+        XCTAssertEqual(view.currentTab?.url?.host, "other.example")
+        view.navigateCurrentTab(to: realmURI)
+        try await waitUntil { view.currentTab?.actrOpenFailure == .downloadFailed }
+        XCTAssertEqual(view.currentTabId, tabId)
+        XCTAssertEqual(view.currentTab?.url?.absoluteString, realmURI)
+    }
+
+    @MainActor
+    func testBadDirectDownloadIsNotMemoizedAndOldBadMappingCanBeRetried() async throws {
+        let directory = realmTrustDirectory.appendingPathComponent("direct", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fixture = try makeFrontArchive(in: directory)
+        let bad = directory.appendingPathComponent("bad.actr")
+        let badBytes = Data("Not an ACTR archive".utf8)
+        try badBytes.write(to: bad)
+        let goodDigest = try digest(Data(contentsOf: fixture.archive))
+        let link = try XCTUnwrap(URL(string: "https://publisher.example/download.actr"))
+        try JSONSerialization.data(withJSONObject: [["public_key": fixture.publicKey.base64EncodedString()]])
+            .write(to: directory.appendingPathComponent("trusted-keys.json"))
+        var downloads = 0
+        let view = BrowserViewModel(
+            appRepository: AppRepository(database: DatabaseManager(path: ":memory:")),
+            downloadArchive: { _ in
+                downloads += 1
+                return downloads == 1 ? bad : fixture.archive
+            },
+            saveBrowserSession: { _, _ in }
+        )
+
+        try await ActrPackageCache.$rootOverrideForTesting.withValue(directory.appendingPathComponent("cache")) {
+            try await ActrPackageTrustStore.$supportDirectoryOverrideForTesting.withValue(directory) {
+                view.navigateCurrentTab(to: link.absoluteString)
+                view.confirmPendingPackageDownload()
+                try await waitUntil { view.currentTab?.actrOpenFailure != nil }
+                XCTAssertNil(ActrPackageCache.cachedDigest(forDownloadURL: link))
+                let failedId = try XCTUnwrap(view.currentTabId)
+
+                ActrPackageCache.rememberDownloadURL(link, digest: digest(badBytes))
+                view.reloadCurrentTab()
+                XCTAssertEqual(view.pendingPackageDownload?.url, link)
+                XCTAssertNil(ActrPackageCache.cachedDigest(forDownloadURL: link))
+                XCTAssertEqual(downloads, 1)
+
+                view.confirmPendingPackageDownload()
+                try await waitUntil { view.currentTab?.unifiedScript == fixture.script }
+                XCTAssertEqual(view.currentTabId, failedId)
+                XCTAssertEqual(ActrPackageCache.cachedDigest(forDownloadURL: link), goodDigest)
+                XCTAssertEqual(downloads, 2)
+            }
+        }
+    }
+
+    @MainActor
+    func testBackgroundDownloadFailurePreservesTheSourceAndReusesItsErrorTabOnRetry() async throws {
+        let gate = NavigationGate()
+        defer { gate.release() }
+        let source = try XCTUnwrap(URL(string: "https://example.org/source"))
+        let package = try XCTUnwrap(URL(string: "https://example.org/\(UUID().uuidString).actr"))
+        var attempts = 0
+        let view = BrowserViewModel(
+            downloadArchive: { _ in
+                attempts += 1
+                if attempts == 1 { await gate.wait() }
+                throw URLError(.notConnectedToInternet)
+            },
+            saveBrowserSession: { _, _ in }
+        )
+        view.navigateCurrentTab(to: source.absoluteString)
+        let origin = try XCTUnwrap(view.currentTabId)
+        let foreground = view.addNewTab(focusAddressBar: false).id
+        view.switchToTab(id: origin)
+        view.navigateCurrentTab(to: package.absoluteString)
+        view.confirmPendingPackageDownload()
+        try await waitUntil { gate.waiting }
+        view.switchToTab(id: foreground)
+        gate.release()
+
+        try await waitUntil { view.tabs.contains { $0.url == package && $0.actrOpenFailure == .downloadFailed } }
+        let errorTab = try XCTUnwrap(view.tabs.first { $0.url == package })
+        XCTAssertNotEqual(errorTab.id, origin)
+        XCTAssertEqual(view.tabs.first { $0.id == origin }?.url, source)
+        XCTAssertEqual(view.currentTabId, foreground)
+        let tabIds = view.tabs.map(\.id)
+
+        view.switchToTab(id: errorTab.id)
+        view.reloadCurrentTab()
+        view.confirmPendingPackageDownload()
+        XCTAssertNotNil(view.currentTab?.actrOpenRetryId)
+        view.switchToTab(id: foreground)
+        try await waitUntil { view.tabs.first { $0.id == errorTab.id }?.actrOpenRetryId == nil }
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(view.tabs.map(\.id), tabIds)
+        XCTAssertEqual(view.currentTabId, foreground)
+        XCTAssertEqual(view.tabs.first { $0.id == errorTab.id }?.actrOpenFailure, .downloadFailed)
+    }
+
+    @MainActor
+    func testFirstPackageDownloadCanFinishWithoutTakingFocus() async throws {
+        let directory = realmTrustDirectory.appendingPathComponent("background-package", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fixture = try makeFrontArchive(in: directory)
+        let link = try XCTUnwrap(URL(string: "https://publisher.example/background.actr"))
+        try JSONSerialization.data(withJSONObject: [["public_key": fixture.publicKey.base64EncodedString()]])
+            .write(to: directory.appendingPathComponent("trusted-keys.json"))
+        let gate = NavigationGate()
+        defer { gate.release() }
+        let view = BrowserViewModel(
+            appRepository: AppRepository(database: DatabaseManager(path: ":memory:")),
+            downloadArchive: { _ in
+                await gate.wait()
+                return fixture.archive
+            },
+            saveBrowserSession: { _, _ in }
+        )
+        let origin = try XCTUnwrap(view.currentTabId)
+        let foreground = view.addNewTab(focusAddressBar: false).id
+        view.switchToTab(id: origin)
+
+        try await ActrPackageCache.$rootOverrideForTesting.withValue(directory.appendingPathComponent("cache")) {
+            try await ActrPackageTrustStore.$supportDirectoryOverrideForTesting.withValue(directory) {
+                view.navigateCurrentTab(to: link.absoluteString)
+                view.confirmPendingPackageDownload()
+                try await waitUntil { gate.waiting }
+                view.switchToTab(id: foreground)
+                gate.release()
+                try await waitUntil { view.tabs.contains { $0.unifiedScript == fixture.script } }
+                let package = try XCTUnwrap(view.tabs.first { $0.unifiedScript == fixture.script })
+                XCTAssertNotEqual(package.id, origin)
+                XCTAssertEqual(view.currentTabId, foreground)
+                XCTAssertNil(view.pendingInstanceCreation)
+                view.switchToTab(id: package.id)
+                XCTAssertEqual(view.pendingInstanceCreation?.tabId, package.id)
+                view.actriumMode = .overview
+                XCTAssertNil(view.pendingInstanceCreation)
+            }
+        }
+    }
+
+    @MainActor
+    func testRealmRetryClearsOnlyItsOwnProgressWhenSuperseded() async throws {
+        let firstGate = NavigationGate()
+        let secondGate = NavigationGate()
+        defer {
+            firstGate.release()
+            secondGate.release()
+        }
+        let address = try XCTUnwrap(URL(string: realmURI))
+        var requests = 0
+        let view = BrowserViewModel(
+            realmPreferences: try makePreferences(),
+            realmTrustDirectory: realmTrustDirectory,
+            fetchRealmDocument: { _, _ in
+                requests += 1
+                if requests == 2 { await firstGate.wait() }
+                if requests == 3 { await secondGate.wait() }
+                throw URLError(.notConnectedToInternet)
+            },
+            saveBrowserSession: { _, _ in }
+        )
+        view.navigateCurrentTab(to: address.absoluteString)
+        try await waitUntil { view.currentTab?.actrOpenFailure == .downloadFailed }
+
+        view.reloadCurrentTab()
+        try await waitUntil { firstGate.waiting }
+        let firstRetry = try XCTUnwrap(view.currentTab?.actrOpenRetryId)
+        XCTAssertEqual(view.currentTab?.actrOpenFailure, .downloadFailed)
+        view.reloadCurrentTab()
+        let secondRetry = try XCTUnwrap(view.currentTab?.actrOpenRetryId)
+        XCTAssertNotEqual(firstRetry, secondRetry)
+        try await waitUntil { secondGate.waiting }
+        XCTAssertEqual(view.currentTab?.actrOpenRetryId, secondRetry)
+        secondGate.release()
+        try await waitUntil { view.currentTab?.actrOpenRetryId == nil }
+        XCTAssertEqual(view.currentTab?.actrOpenFailure, .downloadFailed)
+    }
+
+    @MainActor
+    func testSubmittingSameLocalInstanceWhileRecoveringKeepsThePendingLoad() async throws {
+        let fixture = try await makeLocalInstanceFixture()
+        let address = fixture.address
+        let gate = NavigationGate()
+        defer { gate.release() }
+        var recoveryCalls = 0
+        var visits: [URL] = []
+        let view = BrowserViewModel(
+            appRepository: AppRepository(database: DatabaseManager(path: ":memory:")),
+            serviceInstanceStore: GatedInstanceStore(store: fixture.store) {
+                recoveryCalls += 1
+                await gate.wait()
+            },
+            historyVisitRecorder: { tab in
+                if let url = tab.url { visits.append(url) }
+            },
+            saveBrowserSession: { _, _ in }
+        )
+
+        try await ActrPackageCache.$rootOverrideForTesting.withValue(fixture.cache) {
+            try await ActrPackageTrustStore.$supportDirectoryOverrideForTesting.withValue(fixture.trust) {
+                view.navigateCurrentTab(to: address.absoluteString, fromAddressBar: true)
+                let tabId = try XCTUnwrap(view.currentTabId)
+                try await waitUntil { gate.waiting }
+                view.navigateCurrentTab(to: address.absoluteString, fromAddressBar: true)
+                XCTAssertTrue(visits.isEmpty)
+                gate.release()
+                try await waitUntil { view.currentTab?.unifiedScript == fixture.script }
+                XCTAssertEqual(view.currentTabId, tabId)
+                XCTAssertEqual(view.currentTab?.url, address)
+                XCTAssertEqual(recoveryCalls, 1)
+                XCTAssertEqual(visits, [address])
+            }
+        }
+    }
+
+    @MainActor
+    func testPreopenedDestinationRecoversNewInstanceAndRecordsTheOpenOnce() async throws {
+        let store = MockActrServiceInstanceStore(storeURL: realmTrustDirectory.appendingPathComponent("transfer-instances.json"))
+        var destinationVisits: [URL] = []
+        let destination = MockActrServiceInstanceStore.$sharedOverrideForTesting.withValue(store) {
+            BrowserViewModel(
+                appRepository: AppRepository(database: DatabaseManager(path: ":memory:")),
+                historyVisitRecorder: { tab in
+                    if let url = tab.url { destinationVisits.append(url) }
+                },
+                saveBrowserSession: { _, _ in }
+            )
+        }
+        let fixture = try await makeLocalInstanceFixture(instanceStore: store)
+        let sourceGate = NavigationGate()
+        defer { sourceGate.release() }
+        var sourceVisits: [Tab] = []
+        let source = BrowserViewModel(
+            serviceInstanceStore: GatedInstanceStore(store: fixture.store) { await sourceGate.wait() },
+            historyVisitRecorder: { sourceVisits.append($0) },
+            saveBrowserSession: { _, _ in }
+        )
+        source.tabs[0].url = fixture.address
+        source.tabs[0].actrOpenFailure = .packageNotFound
+
+        try await ActrPackageCache.$rootOverrideForTesting.withValue(fixture.cache) {
+            try await ActrPackageTrustStore.$supportDirectoryOverrideForTesting.withValue(fixture.trust) {
+                source.navigateCurrentTab(to: fixture.address.absoluteString, fromAddressBar: true)
+                let sourceId = try XCTUnwrap(source.currentTabId)
+                let previousSelection = try XCTUnwrap(destination.currentTabId)
+                try await waitUntil { sourceGate.waiting }
+
+                XCTAssertTrue(TabWindowTransfer.moveTab(
+                    sourceId, from: source, to: destination, at: destination.tabs.count, groupId: nil
+                ))
+                let movedId = try XCTUnwrap(destination.currentTabId)
+                XCTAssertNotNil(destination.currentTab?.actrOpenRetryId)
+                destination.switchToTab(id: previousSelection)
+                XCTAssertTrue(destinationVisits.isEmpty)
+                sourceGate.release()
+
+                try await waitUntil {
+                    destination.tabs.first { $0.id == movedId }?.unifiedScript == fixture.script
+                }
+                XCTAssertEqual(destination.tabs.first { $0.id == movedId }?.url, fixture.address)
+                XCTAssertEqual(destination.currentTabId, previousSelection)
+                XCTAssertTrue(source.tabs.isEmpty)
+                XCTAssertTrue(sourceVisits.isEmpty)
+                XCTAssertEqual(destinationVisits, [fixture.address])
+            }
+        }
+    }
+
+    @MainActor
+    private func makeLocalInstanceFixture(instanceStore: MockActrServiceInstanceStore? = nil) async throws -> (
+        address: URL, script: String, cache: URL, trust: URL, store: MockActrServiceInstanceStore
+    ) {
+        let directory = realmTrustDirectory.appendingPathComponent("recover-local", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fixture = try makeFrontArchive(in: directory)
+        let packageDigest = try digest(Data(contentsOf: fixture.archive))
+        let cache = directory.appendingPathComponent("cache")
+        try JSONSerialization.data(withJSONObject: [["public_key": fixture.publicKey.base64EncodedString()]])
+            .write(to: directory.appendingPathComponent("trusted-keys.json"))
+        let store = instanceStore ?? MockActrServiceInstanceStore(storeURL: directory.appendingPathComponent("instances.json"))
+        let instance = try await store.serviceCreate(
+            packagePath: fixture.archive.path, packageDigest: packageDigest,
+            displayName: "Recovered", idempotencyKey: UUID().uuidString
+        )
+        let address = try XCTUnwrap(ActrInstanceAddress.instanceURL(actrId: instance.actrId))
+        try ActrPackageCache.$rootOverrideForTesting.withValue(cache) {
+            _ = try ActrPackageCache.installArchive(at: fixture.archive, digest: packageDigest)
+        }
+        return (address, fixture.script, cache, directory, store)
+    }
+
+    @MainActor
+    func testOfflineRestoredRealmKeepsItsSavedAddress() async throws {
+        let preferences = try makePreferences()
+        preferences.set([realmName], forKey: "actr.redeemedRealms")
+        let restoredId = UUID()
+        var savedTab: Tab?
+        let view = BrowserViewModel(
+            realmPreferences: preferences, realmTrustDirectory: realmTrustDirectory,
+            fetchRealmDocument: { _, _ in throw URLError(.notConnectedToInternet) },
+            saveBrowserSession: { tabs, _ in savedTab = tabs.first { $0.id == restoredId } }
+        )
+        view.restoreSessionIfNeeded {
+            .init(tabs: [.init(id: restoredId, title: "Echo", address: realmURI)], activeTabIndex: 0)
+        }
+        try await waitUntil { savedTab?.actrOpenFailure == .downloadFailed }
+        let failedTab = try XCTUnwrap(savedTab)
+        XCTAssertEqual(BrowserDataRepository.sessionAddress(for: failedTab)?.absoluteString, realmURI)
+        XCTAssertEqual(view.currentTabId, restoredId)
+    }
+
+    @MainActor
     func testBackgroundInviteSurvivesThePreviousWebPageChangingURL() async throws {
         let documents = try discoveryDocuments(membership: "invite-only")
         let profile = NavigationGate()
@@ -25,7 +425,7 @@ final class RealmNavigationTests: XCTestCase {
             realmPreferences: try makePreferences(),
             realmTrustDirectory: realmTrustDirectory,
             fetchRealmDocument: { url, _ in
-                if url.path == "/realm/echo" { await profile.wait() }
+                if url.path == "/apps/echo" { await profile.wait() }
                 return try XCTUnwrap(documents[url.absoluteString])
             },
             confirmRealmMembership: { _ in false },
@@ -106,7 +506,7 @@ final class RealmNavigationTests: XCTestCase {
             realmPreferences: try makePreferences(),
             realmTrustDirectory: realmTrustDirectory,
             fetchRealmDocument: { url, _ in
-                if url.path == "/realm/echo" { await profile.wait() }
+                if url.path == "/apps/echo" { await profile.wait() }
                 return try XCTUnwrap(documents[url.absoluteString])
             },
             confirmRealmMembership: { _ in false },
@@ -186,7 +586,7 @@ final class RealmNavigationTests: XCTestCase {
             realmPreferences: try makePreferences(),
             realmTrustDirectory: realmTrustDirectory,
             fetchRealmDocument: { url, _ in
-                if url.path == "/realm/echo" { await profile.wait() }
+                if url.path == "/apps/echo" { await profile.wait() }
                 return try XCTUnwrap(documents[url.absoluteString])
             },
             confirmRealmMembership: { _ in false },
@@ -435,7 +835,7 @@ final class RealmNavigationTests: XCTestCase {
             realmPreferences: try makePreferences(),
             realmTrustDirectory: realmTrustDirectory,
             fetchRealmDocument: { url, _ in
-                if url.path == "/realm/echo" { await profile.wait() }
+                if url.path == "/apps/echo" { await profile.wait() }
                 return try XCTUnwrap(documents[url.absoluteString])
             },
             confirmRealmMembership: { _ in false },
@@ -558,7 +958,7 @@ final class RealmNavigationTests: XCTestCase {
             realmPreferences: try makePreferences(),
             realmTrustDirectory: realmTrustDirectory,
             fetchRealmDocument: { url, _ in
-                if url.path == "/realm/echo" { await profile.wait() }
+                if url.path == "/apps/echo" { await profile.wait() }
                 return try XCTUnwrap(documents[url.absoluteString])
             },
             confirmRealmMembership: { _ in false },
@@ -628,7 +1028,7 @@ final class RealmNavigationTests: XCTestCase {
             realmPreferences: try makePreferences(),
             realmTrustDirectory: realmTrustDirectory,
             fetchRealmDocument: { url, _ in
-                if url.path == "/realm/echo" { await profile.wait() }
+                if url.path == "/apps/echo" { await profile.wait() }
                 return try XCTUnwrap(documents[url.absoluteString])
             },
             confirmRealmMembership: { _ in false },
@@ -746,7 +1146,7 @@ final class RealmNavigationTests: XCTestCase {
             realmPreferences: try makePreferences(),
             realmTrustDirectory: realmTrustDirectory,
             fetchRealmDocument: { url, _ in
-                if url.path == "/realm/echo" { await profile.wait() }
+                if url.path == "/apps/echo" { await profile.wait() }
                 return try XCTUnwrap(documents[url.absoluteString])
             },
             confirmRealmMembership: { _ in false },
@@ -820,7 +1220,7 @@ final class RealmNavigationTests: XCTestCase {
             realmPreferences: try makePreferences(),
             realmTrustDirectory: realmTrustDirectory,
             fetchRealmDocument: { url, _ in
-                if url.path == "/realm/echo" { await profile.wait() }
+                if url.path == "/apps/echo" { await profile.wait() }
                 return try XCTUnwrap(documents[url.absoluteString])
             },
             confirmRealmMembership: { _ in false },
@@ -898,7 +1298,7 @@ final class RealmNavigationTests: XCTestCase {
             realmPreferences: try makePreferences(),
             realmTrustDirectory: realmTrustDirectory,
             fetchRealmDocument: { url, _ in
-                if url.path == "/realm/echo" { await profile.wait() }
+                if url.path == "/apps/echo" { await profile.wait() }
                 return try XCTUnwrap(documents[url.absoluteString])
             },
             confirmRealmMembership: { _ in false },
@@ -970,7 +1370,7 @@ final class RealmNavigationTests: XCTestCase {
             realmPreferences: try makePreferences(),
             realmTrustDirectory: realmTrustDirectory,
             fetchRealmDocument: { url, _ in
-                if url.path == "/realm/echo" { await profile.wait() }
+                if url.path == "/apps/echo" { await profile.wait() }
                 return try XCTUnwrap(documents[url.absoluteString])
             },
             confirmRealmMembership: { _ in false },
@@ -1043,7 +1443,7 @@ final class RealmNavigationTests: XCTestCase {
             realmPreferences: try makePreferences(),
             realmTrustDirectory: realmTrustDirectory,
             fetchRealmDocument: { url, _ in
-                if url.path == "/realm/echo" { await profile.wait() }
+                if url.path == "/apps/echo" { await profile.wait() }
                 return try XCTUnwrap(documents[url.absoluteString])
             },
             confirmRealmMembership: { _ in false },
@@ -1118,7 +1518,7 @@ final class RealmNavigationTests: XCTestCase {
             realmPreferences: try makePreferences(),
             realmTrustDirectory: realmTrustDirectory,
             fetchRealmDocument: { url, _ in
-                if url.path == "/realm/echo" { await profile.wait() }
+                if url.path == "/apps/echo" { await profile.wait() }
                 return try XCTUnwrap(documents[url.absoluteString])
             },
             confirmRealmMembership: { _ in false },
@@ -1192,7 +1592,7 @@ final class RealmNavigationTests: XCTestCase {
             realmPreferences: try makePreferences(),
             realmTrustDirectory: realmTrustDirectory,
             fetchRealmDocument: { url, _ in
-                if url.path == "/realm/echo" { await profile.wait() }
+                if url.path == "/apps/echo" { await profile.wait() }
                 return try XCTUnwrap(documents[url.absoluteString])
             },
             confirmRealmMembership: { _ in false },
@@ -1270,7 +1670,7 @@ final class RealmNavigationTests: XCTestCase {
             realmPreferences: try makePreferences(),
             realmTrustDirectory: realmTrustDirectory,
             fetchRealmDocument: { url, _ in
-                if url.path == "/realm/echo" { await profile.wait() }
+                if url.path == "/apps/echo" { await profile.wait() }
                 return try XCTUnwrap(documents[url.absoluteString])
             },
             confirmRealmMembership: { _ in false },
@@ -1342,7 +1742,7 @@ final class RealmNavigationTests: XCTestCase {
             realmPreferences: try makePreferences(),
             realmTrustDirectory: realmTrustDirectory,
             fetchRealmDocument: { url, _ in
-                if url.path == "/realm/echo" { await profile.wait() }
+                if url.path == "/apps/echo" { await profile.wait() }
                 return try XCTUnwrap(documents[url.absoluteString])
             },
             confirmRealmMembership: { _ in false },
@@ -1466,7 +1866,7 @@ final class RealmNavigationTests: XCTestCase {
                 try XCTUnwrap(documents[url.absoluteString])
             },
             joinOpenRealm: { _ in },
-            downloadRealmArchive: { _ in fixture.archive },
+            downloadArchive: { _ in fixture.archive },
             historyVisitRecorder: { visits.append($0) },
             saveBrowserSession: { tabs, _ in savedTitles.append(contentsOf: tabs.map(\.title)) }
         )
@@ -1486,13 +1886,14 @@ final class RealmNavigationTests: XCTestCase {
         XCTAssertEqual(view.currentTab?.id, restoredTabId)
         XCTAssertEqual(view.currentTab?.title, "Saved Runtime Title")
         try await waitUntil {
-            view.tabs.first { $0.id == restoredTabId }?.appId != nil || view.actrUriNotice != nil
-        }
-        if let notice = view.actrUriNotice {
-            XCTFail("Realm activation failed: \(notice.detail ?? "Unknown error")")
-            return
+            guard let tab = view.tabs.first(where: { $0.id == restoredTabId }) else { return false }
+            return tab.appId != nil || tab.actrOpenFailure != nil
         }
         let realmTab = try XCTUnwrap(view.tabs.first { $0.id == restoredTabId })
+        if let failure = realmTab.actrOpenFailure {
+            XCTFail("Realm activation failed: \(failure.rawValue)")
+            return
+        }
         XCTAssertEqual(realmTab.unifiedScript, fixture.script)
         XCTAssertEqual(realmTab.title, "Saved Runtime Title")
         XCTAssertEqual(savedTitles.last, "Saved Runtime Title")
@@ -1540,7 +1941,7 @@ final class RealmNavigationTests: XCTestCase {
             appRepository: apps,
             guestStorageDatabase: GuestStorageDatabase(database: GuestLocalStorage(path: ":memory:")),
             fetchRealmDocument: { url, _ in
-                if url.path == "/realm/echo", !profile.waiting { await profile.wait() }
+                if url.path == "/apps/echo", !profile.waiting { await profile.wait() }
                 if url.host == "publisher.example" { XCTAssertTrue(joined) }
                 return try XCTUnwrap(documents[url.absoluteString])
             },
@@ -1561,7 +1962,7 @@ final class RealmNavigationTests: XCTestCase {
                 return #"{"member_id":"member","role":"editor","key_id":"key"}"#
             },
             confirmRealmMembership: { _ in false },
-            downloadRealmArchive: { url in
+            downloadArchive: { url in
                 XCTAssertEqual(url.absoluteString, "https://publisher.example/echo-front.actr")
                 XCTAssertTrue(joined)
                 downloads += 1
@@ -1613,7 +2014,7 @@ final class RealmNavigationTests: XCTestCase {
         XCTAssertEqual(realmTab.url?.absoluteString, realmURI)
         XCTAssertEqual(realmTab.appId, appId)
         XCTAssertEqual(realmTab.unifiedScript, fixture.script)
-        // The console instance name comes from the signed Realm Profile, not
+        // The console instance name comes from the signed App Profile, not
         // the Front package's application name ("echo-front").
         XCTAssertEqual(realmTab.title, "Echo")
         XCTAssertEqual(visits.map(\.url), [instanceURL])
@@ -1682,7 +2083,7 @@ final class RealmNavigationTests: XCTestCase {
             pendingRealmInvites: PendingRealmInvites(),
             fetchRealmDocument: { url, _ in
                 if url.host == "publisher.example" { throw CancellationError() }
-                if url.path == "/realm/echo" {
+                if url.path == "/apps/echo" {
                     profileFetches += 1
                     if profileFetches > 1 { return updated }
                 }
@@ -1712,7 +2113,7 @@ final class RealmNavigationTests: XCTestCase {
             saveBrowserSession: { _, _ in }
         )
         func acceptedSequence() -> UInt64? {
-            try? RealmProfileStore.currentRealm(realmName, preferences: preferences)?.accepted.info.sequence
+            try? AppProfileStore.currentRealm(realmName, preferences: preferences)?.accepted.info.sequence
         }
 
         view.navigateCurrentTab(to: blockerLink.absoluteString)
@@ -1775,7 +2176,7 @@ final class RealmNavigationTests: XCTestCase {
             pendingRealmInvites: PendingRealmInvites(),
             fetchRealmDocument: { url, _ in
                 if url.host == "publisher.example" { throw CancellationError() }
-                if url.path == "/realm/echo" {
+                if url.path == "/apps/echo" {
                     profileFetches += 1
                     // Fetches 1-2 are the invited tab's and the first plain
                     // tab's discovery (sequence 1). The second plain tab
@@ -1801,7 +2202,7 @@ final class RealmNavigationTests: XCTestCase {
             saveBrowserSession: { _, _ in }
         )
         func acceptedSequence() -> UInt64? {
-            try? RealmProfileStore.currentRealm(realmName, preferences: preferences)?.accepted.info.sequence
+            try? AppProfileStore.currentRealm(realmName, preferences: preferences)?.accepted.info.sequence
         }
 
         view.navigateCurrentTab(to: blockerLink.absoluteString)
@@ -1859,7 +2260,7 @@ final class RealmNavigationTests: XCTestCase {
             realmTrustDirectory: realmTrustDirectory,
             pendingRealmInvites: PendingRealmInvites(),
             fetchRealmDocument: { url, _ in
-                if url.path == "/realm/echo" {
+                if url.path == "/apps/echo" {
                     profileFetches += 1
                     if profileFetches == 1 { await profileGate.wait() }
                 }
@@ -1908,7 +2309,7 @@ final class RealmNavigationTests: XCTestCase {
         earlyOpenJoin.isInverted = true
         let fetch: @MainActor (URL, String) async throws -> Data = { url, _ in
             if url.host == "publisher.example" { throw CancellationError() }
-            if url.path == "/realm/echo" {
+            if url.path == "/apps/echo" {
                 profileRequests += 1
                 if profileRequests == 1 { await inviteProfile.wait() }
             }
@@ -2003,8 +2404,8 @@ final class RealmNavigationTests: XCTestCase {
             pendingRealmInvites: PendingRealmInvites(),
             fetchRealmDocument: { url, _ in
                 if url.host == "publisher.example" { throw CancellationError() }
-                if url.path == "/realm/echo" { await firstProfile.wait() }
-                if url.path == "/realm/other" {
+                if url.path == "/apps/echo" { await firstProfile.wait() }
+                if url.path == "/apps/other" {
                     await secondProfile.wait()
                     secondProfileReturned = true
                 }
@@ -2086,7 +2487,7 @@ final class RealmNavigationTests: XCTestCase {
             realmPreferences: try makePreferences(),
             realmTrustDirectory: realmTrustDirectory,
             fetchRealmDocument: { url, _ in
-                if url.path == "/realm/echo" { await profile.wait() }
+                if url.path == "/apps/echo" { await profile.wait() }
                 return try XCTUnwrap(documents[url.absoluteString])
             },
             joinOpenRealm: { _ in
@@ -2094,7 +2495,7 @@ final class RealmNavigationTests: XCTestCase {
                 throw CancellationError()
             },
             confirmRealmMembership: { _ in false },
-            downloadRealmArchive: { _ in
+            downloadArchive: { _ in
                 unwantedWork.fulfill()
                 throw CancellationError()
             },
@@ -2170,13 +2571,13 @@ final class RealmNavigationTests: XCTestCase {
             "version": 1,
             "authority": "actr://\(domain)",
             "services": [[
-                "rel": "realms", "href": "https://\(domain)/realm", "protocol": "actr-realm-profile/1"
+                "rel": "apps", "href": "https://\(domain)/apps", "protocol": "actr-app-profile/1"
             ]],
-            "realm_signing_keys": try JSONSerialization.jsonObject(with: Data(keys.utf8))
+            "app_signing_keys": try JSONSerialization.jsonObject(with: Data(keys.utf8))
         ])
         return [
             "https://\(domain)/.well-known/actr": descriptor,
-            "https://\(domain)/realm/\(realmId)": body
+            "https://\(domain)/apps/\(realmId)": body
         ]
     }
 
@@ -2218,9 +2619,14 @@ final class RealmNavigationTests: XCTestCase {
         var front = archive("echo-front", digest: "b")
         if let frontDigest { front["sha256"] = frontDigest }
         let body = try sign([
-            "schema": "actr.realm/v1",
+            "schema": "actr.app/v1",
             "sequence": sequence,
-            "realm": ["name": realmName ?? self.realmName, "display_name": "Echo", "status": "active"],
+            "app": [
+                "name": realmName ?? self.realmName,
+                "display_name": "Echo",
+                "status": "active",
+                "application_template_id": "echo"
+            ],
             "primary_package": "service",
             "front_package": "front",
             "packages": [
@@ -2280,7 +2686,7 @@ final class RealmNavigationTests: XCTestCase {
         ]
         var manifest = """
         format = "actr-package/2"
-        [actor]
+        [actr]
         publisher = "publisher.example"
         name = "echo-front"
         version = "1.0.0"
@@ -2296,7 +2702,7 @@ final class RealmNavigationTests: XCTestCase {
         api = "^1"
         required-capabilities = ["ui.render"]
         [dependencies.service]
-        actor = "publisher.example/echo"
+        actr = "publisher.example/echo"
         version = "=1.0.0"
         contract = "proto/echo.proto"
         required = true
@@ -2355,6 +2761,33 @@ final class RealmNavigationTests: XCTestCase {
         var link = try XCTUnwrap(URLComponents(url: instanceURL, resolvingAgainstBaseURL: false))
         link.queryItems = [URLQueryItem(name: "args", value: #"{"invite":"\#(invite)"}"#)]
         return try XCTUnwrap(link.url)
+    }
+}
+
+private struct GatedInstanceStore: ActrServiceInstanceProviding {
+    let store: MockActrServiceInstanceStore
+    let beforeRecovery: @MainActor @Sendable () async -> Void
+
+    func serviceCreate(
+        packagePath: String, packageDigest: String, displayName: String?, idempotencyKey: String
+    ) async throws -> ActrServiceHandle {
+        try await store.serviceCreate(
+            packagePath: packagePath, packageDigest: packageDigest,
+            displayName: displayName, idempotencyKey: idempotencyKey
+        )
+    }
+
+    func serviceRecover(actrId: String, expectedPackageDigest: String) async throws -> ActrServiceHandle {
+        await beforeRecovery()
+        return try await store.serviceRecover(actrId: actrId, expectedPackageDigest: expectedPackageDigest)
+    }
+
+    func resolveActrId(byAddressLabel label: String) -> String? {
+        store.resolveActrId(byAddressLabel: label)
+    }
+
+    func knownDigest(actrId: String) -> String? {
+        store.knownDigest(actrId: actrId)
     }
 }
 

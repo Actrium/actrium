@@ -53,6 +53,7 @@ fn top_level_has_expected_commands() {
         "oci",
         "registry",
         "dlq",
+        "app",
         "realm",
         "publisher",
     ] {
@@ -93,7 +94,7 @@ fn oci_group_exposes_doctor_and_gc() {
 }
 
 #[test]
-fn pkg_group_exposes_pack_sign_verify_keygen() {
+fn pkg_group_exposes_pack_publish_sign_verify_keygen() {
     let mut subs = subcommand_names("pkg");
     subs.sort();
     assert_eq!(
@@ -101,10 +102,11 @@ fn pkg_group_exposes_pack_sign_verify_keygen() {
         vec![
             "keygen".to_string(),
             "pack".to_string(),
+            "publish".to_string(),
             "sign".to_string(),
             "verify".to_string()
         ],
-        "pkg should expose pack/sign/verify/keygen (build stays top-level)"
+        "pkg should expose pack/publish/sign/verify/keygen (build stays top-level)"
     );
 }
 
@@ -123,8 +125,21 @@ fn registry_group_has_discover_fingerprint() {
 }
 
 #[test]
-fn realm_group_exposes_the_signing_and_membership_tools() {
-    let mut subs = subcommand_names("realm");
+fn realm_group_exposes_signing_keys() {
+    assert_eq!(subcommand_names("realm"), ["keygen"]);
+}
+
+#[test]
+fn publisher_group_exposes_profile_registration_and_developer_tools() {
+    assert_eq!(
+        subcommand_names("publisher"),
+        ["profile", "register", "developer"]
+    );
+}
+
+#[test]
+fn app_group_exposes_membership_package_and_profile_tools() {
+    let mut subs = subcommand_names("app");
     subs.sort();
     assert_eq!(
         subs,
@@ -135,13 +150,11 @@ fn realm_group_exposes_the_signing_and_membership_tools() {
             "fetch-packages",
             "invite",
             "join",
-            "keygen",
             "leave",
             "members",
-            "register-publisher",
             "reissue-request",
             "remove-member",
-            "retire",
+            "retire-request",
             "revoke-client",
             "revoke-invite",
             "set-role",
@@ -150,11 +163,40 @@ fn realm_group_exposes_the_signing_and_membership_tools() {
             "update",
         ]
     );
+
+    for (command, extra_args) in [
+        ("join", &["--output", "member.json"][..]),
+        ("fetch-packages", &["--output", "packages"][..]),
+        (
+            "create-request",
+            &[
+                "--key",
+                "realm.json",
+                "--provider",
+                "afp.example",
+                "--selection",
+                "packages.json",
+            ][..],
+        ),
+        (
+            "draft-request",
+            &["--key", "realm.json", "--provider", "afp.example"][..],
+        ),
+        (
+            "reissue-request",
+            &["--key", "realm.json", "--provider", "afp.example"][..],
+        ),
+    ] {
+        let required = ["actr", "app", command, "--app", "example@afp.example"];
+        cli()
+            .try_get_matches_from(required.into_iter().chain(extra_args.iter().copied()))
+            .unwrap();
+    }
 }
 
 #[test]
-fn realm_update_checks_release_arguments() {
-    let normal = ["actr", "realm", "update", "--key", "owner.json"];
+fn app_update_checks_release_arguments() {
+    let normal = ["actr", "app", "update", "--key", "owner.json"];
     for args in [
         vec!["--selection", "selection.json"],
         vec!["--selection", "selection.json", "--output", "cache"],
@@ -187,7 +229,7 @@ fn realm_update_checks_release_arguments() {
     cli()
         .try_get_matches_from([
             "actr",
-            "realm",
+            "app",
             "check-selection",
             "--selection",
             "selection.json",

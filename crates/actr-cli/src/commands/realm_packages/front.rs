@@ -1,5 +1,5 @@
+use actr_protocol::app_profile::{FrontUpdate, PackageSelectionChange};
 use actr_protocol::realm_membership::{MembershipOp, MembershipRequest};
-use actr_protocol::realm_profile::{FrontUpdate, PackageSelectionChange};
 
 use super::*;
 use crate::commands::realm_members::{Member, SendError};
@@ -7,7 +7,7 @@ use crate::commands::realm_members::{Member, SendError};
 #[derive(Serialize, Deserialize)]
 struct Release {
     update: FrontUpdate,
-    selection: RealmPackageSelection,
+    selection: AppPackageSelection,
     rollback: bool,
     #[serde(default)]
     kind: Option<PackageSelectionChange>,
@@ -17,79 +17,80 @@ struct Release {
 struct Receipt {
     operation_id: String,
     sequence: u64,
-    previous_selection: RealmPackageSelection,
+    previous_selection: AppPackageSelection,
 }
 
 #[derive(Default, Serialize, Deserialize)]
 struct Journal {
     pending: Option<Release>,
-    previous: Option<RealmPackageSelection>,
-    current: Option<RealmPackageSelection>,
+    previous: Option<AppPackageSelection>,
+    current: Option<AppPackageSelection>,
 }
 
-fn load_journal(path: &Path, current: &RealmPackageSelection) -> Result<Journal> {
+fn load_journal(path: &Path) -> Result<Journal> {
     match std::fs::read(path) {
-        Ok(bytes) => return Ok(serde_json::from_slice(&bytes)?),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Journal::default()),
+        Err(error) => Err(error.into()),
     }
-    let mut candidates = Vec::new();
-    for (name, kind) in [
-        ("front-release.json", PackageSelectionChange::Front),
-        ("service-release.json", PackageSelectionChange::Service),
-    ] {
-        let legacy = path.with_file_name(name);
-        let bytes = match std::fs::read(&legacy) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
-        };
-        let mut journal: Journal = serde_json::from_slice(&bytes)?;
-        if let Some(pending) = &mut journal.pending {
-            pending.kind = Some(kind);
-            pending.update.rollback = pending.rollback;
-        }
-        if journal.pending.is_some() || journal.current.as_ref() == Some(current) {
-            candidates.push((
-                journal.pending.is_some(),
-                std::fs::metadata(&legacy)?.modified()?,
-                journal,
-            ));
-        }
-    }
-    Ok(candidates
-        .into_iter()
-        .max_by_key(|(pending, modified, _)| (*pending, *modified))
-        .map_or_else(Journal::default, |(_, _, journal)| journal))
 }
 
 pub async fn release(
     member: &Member,
     output: &Path,
-    requested: Option<RealmPackageSelection>,
+    requested: Option<AppPackageSelection>,
 ) -> Result<Value> {
     ensure!(
         member.file.realm.rsplit_once('@').map(|(_, domain)| domain)
             == Some(member.file.provider_id.as_str()),
         "this command requires a Realm under its Provider domain"
     );
-    release_with(
+    release_using(
         &member.file.realm,
         &member.file.provider_id,
         output,
         requested,
         &|url, limit| async move { download(&url, limit).await },
+        &download_archive,
         |request| member.send_with_outcome(request),
     )
     .await
 }
 
+#[cfg(test)]
 pub(super) async fn release_with<F, Fut, S, Reply>(
     realm: &str,
     provider: &str,
     output: &Path,
-    requested: Option<RealmPackageSelection>,
+    requested: Option<AppPackageSelection>,
     get: &F,
+    send: S,
+) -> Result<Value>
+where
+    F: Fn(String, usize) -> Fut,
+    Fut: Future<Output = Result<Vec<u8>>>,
+    S: FnOnce(MembershipRequest) -> Reply,
+    Reply: Future<Output = std::result::Result<Value, SendError>>,
+{
+    release_using(
+        realm,
+        provider,
+        output,
+        requested,
+        get,
+        &buffered_archive_download(get),
+        send,
+    )
+    .await
+}
+
+async fn release_using<F, Fut, S, Reply>(
+    realm: &str,
+    provider: &str,
+    output: &Path,
+    requested: Option<AppPackageSelection>,
+    get: &F,
+    get_archive: &impl AsyncFn(&str, &str, u64, File, &Path) -> Result<()>,
     send: S,
 ) -> Result<Value>
 where
@@ -133,17 +134,14 @@ where
     cache.accept_profile(&profile, &keys, pins, &state_path)?;
     ensure!(
         profile.provider.id == provider,
-        "Realm Profile names a different Provider"
+        "App Profile names a different Provider"
     );
-    ensure!(
-        profile.realm.status == RealmStatus::Active,
-        "Realm is retired"
-    );
+    ensure!(profile.app.status == AppStatus::Active, "Realm is retired");
     let current = profile
         .selection
         .as_ref()
         .context("missing active selection")?;
-    let mut journal = load_journal(&path, current)?;
+    let mut journal = load_journal(&path)?;
 
     if let Some(pending) = &journal.pending
         && profile.sequence > pending.update.expected_sequence
@@ -215,7 +213,7 @@ where
             &state_path,
             selection.packages.keys().cloned().collect(),
             None,
-            get,
+            (get, get_archive),
         )
         .await?;
     }

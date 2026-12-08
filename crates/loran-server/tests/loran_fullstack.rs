@@ -1,5 +1,5 @@
 use actr_protocol::acl_rule::{Permission, SourceRealm};
-use actr_protocol::actor_key_proof::{ActorKeyProofOperation, sign_actor_key_proof};
+use actr_protocol::actr_key_proof::{ActrKeyProofOperation, sign_actr_key_proof};
 use actr_protocol::{
     Acl, AclRule, ActrRelay, ActrType, RegisterAuthMode, RegisterRequest, RegisterResponse,
     RelayDeliveryContext, RelayDeliveryStatus, RoleNegotiation, SIGNALING_ENVELOPE_VERSION,
@@ -66,15 +66,15 @@ impl LoranHarness {
     }
 
     async fn start_with_login_limits(token_ttl: u64, limits: Option<&str>) -> Self {
-        Self::start_with_options(token_ttl, limits, false, false).await
+        Self::start_with_options(token_ttl, limits, false, false, false, None).await
     }
 
     async fn start_with_relay(token_ttl: u64) -> Self {
-        Self::start_with_options(token_ttl, None, true, false).await
+        Self::start_with_options(token_ttl, None, true, false, false, None).await
     }
 
     async fn start_tls(token_ttl: u64) -> Self {
-        Self::start_with_options(token_ttl, None, false, true).await
+        Self::start_with_options(token_ttl, None, false, true, false, None).await
     }
 
     async fn start_with_options(
@@ -82,6 +82,8 @@ impl LoranHarness {
         limits: Option<&str>,
         relay: bool,
         tls: bool,
+        packages: bool,
+        package_publisher: Option<&str>,
     ) -> Self {
         let tmp = tempfile::tempdir().expect("temp dir");
         let port = choose_port();
@@ -121,9 +123,52 @@ impl LoranHarness {
                 .unwrap();
             writeln!(file, "\n[control.admin_ui.login_limits]\n{limits}").unwrap();
         }
+        if packages {
+            let mut file = fs::OpenOptions::new()
+                .append(true)
+                .open(&config_path)
+                .unwrap();
+            writeln!(
+                file,
+                "\n[services.packages]\nstore = {:?}",
+                tmp.path().join("packages")
+            )
+            .unwrap();
+        }
         let log_path = tmp.path().join("loran_fullstack.log");
         let data_dir = tmp.path().join("data");
         ensure_realm(&data_dir, TEST_REALM).await;
+        if let Some(publisher) = package_publisher {
+            let keys = signer::storage::KeyStorage::from_config(
+                &Default::default(),
+                signer::crypto::KeyEncryptor::no_encryption(),
+                &data_dir,
+            )
+            .await
+            .unwrap();
+            let key = keys.ensure_named_key("package-release-test").await.unwrap();
+            let key_id =
+                loran_publisher_registry::crypto::compute_key_id_from_b64(&key.verifying_key)
+                    .unwrap();
+            let db = platform::storage::db::Database::new(&data_dir)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO publisher (name, public_key, key_id, status, created_at, key_expires_at)
+                 VALUES (?, ?, ?, 'active', 1, strftime('%s','now') + 86400)",
+            ).bind(publisher).bind(key.verifying_key).bind(key_id)
+                .execute(db.get_pool()).await.unwrap();
+            let mut file = fs::OpenOptions::new()
+                .append(true)
+                .open(&config_path)
+                .unwrap();
+            writeln!(
+                file,
+                "\n[services.packages.release_signers]\n{publisher:?} = {}",
+                key.key_id
+            )
+            .unwrap();
+        }
         if relay {
             ensure_realm(&data_dir, SECOND_REALM).await;
         }
@@ -165,6 +210,398 @@ impl LoranHarness {
     fn shutdown(self) {
         graceful_shutdown(self.child);
     }
+}
+
+#[tokio::test]
+async fn admin_http_upload_serves_only_verified_packages_and_reuses_segments() {
+    use actr_pack::{
+        ActrPackOptions, ActrPackageManifest,
+        oci::delta::{Index, Store},
+        pack_actr_package,
+    };
+    use ed25519_dalek::SigningKey;
+    use reqwest::StatusCode;
+
+    let harness =
+        LoranHarness::start_with_options(DEFAULT_TOKEN_TTL, None, false, false, true, None).await;
+    let base = harness.base_url();
+    let uploads = format!("{base}/admin/api/packages");
+    let client = test_http_client();
+    let key = SigningKey::from_bytes(&[17; 32]);
+    let public_key = hex::encode(key.verifying_key().to_bytes());
+    let archive = |version: &str| {
+        let mut manifest = ActrPackageManifest::from_toml(include_str!(
+            "../../actr-pack/tests/fixtures/registration-v2.toml"
+        ))
+        .unwrap();
+        manifest.actr.version = version.into();
+        manifest.workload.profile = "actr.native/1".into();
+        manifest.workload.entry = "bin/sample.so".into();
+        manifest.files[0].path = manifest.workload.entry.clone();
+        manifest.files[0].media_type = "application/octet-stream".into();
+        pack_actr_package(&ActrPackOptions {
+            manifest,
+            signing_key: key.clone(),
+            payloads: [("bin/sample.so".to_owned(), b"native payload".to_vec())].into(),
+        })
+        .unwrap()
+    };
+
+    let response = client
+        .post(&uploads)
+        .body(archive("1.0.0"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let login: Value = client
+        .post(format!("{base}/admin/api/auth/login"))
+        .json(&json!({"password": "testpassword123"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = login["token"].as_str().unwrap();
+    let raw = archive("1.0.0");
+    let receipt: Value = client
+        .post(&uploads)
+        .bearer_auth(token)
+        .header("content-type", "application/octet-stream")
+        .header("x-actr-publisher-key", &public_key)
+        .body(raw.clone())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let href = receipt["href"].as_str().unwrap();
+    let downloaded = client
+        .get(href)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(downloaded.as_ref(), raw.as_slice());
+
+    let next = archive("1.0.1");
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(&next).unwrap();
+    let index = Index::from_package(&mut file).unwrap();
+    let prepare = || {
+        client
+            .post(format!("{uploads}/prepare"))
+            .bearer_auth(token)
+            .json(&index)
+            .send()
+    };
+    let needed: Value = prepare()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(needed["segments"], json!([0]));
+    let segment = &index.segments[0];
+    let send_segment = || {
+        client
+            .put(format!("{uploads}/blobs/{}", segment.sha256))
+            .bearer_auth(token)
+            .body(next.clone())
+            .send()
+    };
+    send_segment().await.unwrap().error_for_status().unwrap();
+    let packages = harness.tmp.path().join("packages");
+    let published = Store::new(&packages);
+    let pending = Store::new(packages.join("pending"))
+        .blob_path(&segment.sha256)
+        .unwrap();
+    assert!(pending.is_file());
+    assert!(published.open_blob(segment).is_err());
+    let needed: Value = prepare()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(needed["segments"], json!([]));
+    let artifact = format!(
+        "{base}/actr/packages/artifact?sha256={}",
+        index.archive_sha256
+    );
+    let commit = |key: &str| {
+        client
+            .post(format!("{uploads}/commit"))
+            .bearer_auth(token)
+            .header("x-actr-publisher-key", key)
+            .json(&index)
+            .send()
+    };
+    let unrelated_key = hex::encode(SigningKey::from_bytes(&[18; 32]).verifying_key().to_bytes());
+    assert_eq!(
+        commit(&unrelated_key).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        client.get(&artifact).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    assert!(published.open_blob(segment).is_err());
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&pending)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(3660))
+        .unwrap();
+    assert_eq!(
+        commit(&public_key).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    assert!(!pending.exists());
+    let needed: Value = prepare()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(needed["segments"], json!([0]));
+    send_segment().await.unwrap().error_for_status().unwrap();
+    let receipt: Value = commit(&public_key)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!pending.exists());
+    assert!(published.open_blob(segment).is_ok());
+    let downloaded = client
+        .get(artifact)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(downloaded.as_ref(), next.as_slice());
+    let packages_list = list_published_packages(&client, &base, token).await;
+    let cli_package = json!({
+        "actr_type": "v2-publisher.example/echo@1.0.1",
+        "runtime": "actr.native/1",
+        "href": receipt["href"],
+        "sha256": receipt["sha256"],
+    });
+    assert!(packages_list.contains(&cli_package));
+
+    // Already published Store indexes can predate the catalog.
+    let entry = packages
+        .join("catalog")
+        .join(format!("{}.json", index.archive_sha256));
+    fs::remove_file(&entry).unwrap();
+    assert_eq!(
+        list_published_packages(&client, &base, token).await,
+        packages_list
+    );
+    assert!(entry.is_file());
+    harness.shutdown();
+}
+
+async fn list_published_packages(client: &reqwest::Client, base: &str, token: &str) -> Vec<Value> {
+    client
+        .get(format!("{base}/admin/api/published-packages"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn package_publication_rejects_legacy_manifests_before_promoting_segments() {
+    use actr_pack::{
+        PackOptions, PackageManifest,
+        oci::delta::{Index, Segment, Store},
+    };
+    use ed25519_dalek::SigningKey;
+    use reqwest::StatusCode;
+
+    let harness =
+        LoranHarness::start_with_options(DEFAULT_TOKEN_TTL, None, false, false, true, None).await;
+    let base = harness.base_url();
+    let uploads = format!("{base}/admin/api/packages");
+    let client = test_http_client();
+    let login: Value = client
+        .post(format!("{base}/admin/api/auth/login"))
+        .json(&json!({"password": "testpassword123"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = login["token"].as_str().unwrap();
+
+    let key = SigningKey::from_bytes(&[17; 32]);
+    let public_key = hex::encode(key.verifying_key().to_bytes());
+    let manifest = PackageManifest::from_toml(
+        r#"
+publisher = "v2-publisher.example"
+name = "legacy-echo"
+version = "1.0.0"
+
+[binary]
+path = "bin/legacy.wasm"
+target = "wasm32-wasip1"
+hash = ""
+"#,
+    )
+    .unwrap();
+    let archive = actr_pack::pack(&PackOptions {
+        manifest,
+        binary_bytes: b"legacy workload fixture".to_vec(),
+        resources: vec![],
+        proto_files: vec![],
+        signing_key: key.clone(),
+        lock_file: None,
+    })
+    .unwrap();
+    actr_pack::verify(&archive, &key.verifying_key()).unwrap();
+
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(&archive).unwrap();
+    assert!(Index::from_package(&mut file).is_err());
+    let sha256 = actr_protocol::realm_membership::body_sha256(&archive);
+    let segment = Segment {
+        offset: 0,
+        length: archive.len() as u64,
+        sha256: sha256.clone(),
+    };
+    let index = Index {
+        version: 1,
+        archive_sha256: sha256.clone(),
+        archive_size: segment.length,
+        segments: vec![segment.clone()],
+    };
+    let store = Store::new(harness.tmp.path().join("packages"));
+    let response = client
+        .post(&uploads)
+        .bearer_auth(token)
+        .header("x-actr-publisher-key", &public_key)
+        .body(archive.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(response.text().await.unwrap().contains("actr-package/2"));
+    assert!(store.index(&sha256).is_err());
+    assert!(store.open_blob(&segment).is_err());
+
+    client
+        .put(format!("{uploads}/blobs/{sha256}"))
+        .bearer_auth(token)
+        .body(archive)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let response = client
+        .post(format!("{uploads}/commit"))
+        .bearer_auth(token)
+        .header("x-actr-publisher-key", &public_key)
+        .json(&index)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(response.text().await.unwrap().contains("actr-package/2"));
+    assert!(store.index(&sha256).is_err());
+    assert!(store.open_blob(&segment).is_err());
+    let download = client
+        .get(format!("{base}/actr/packages/artifact?sha256={sha256}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(download.status(), StatusCode::NOT_FOUND);
+    harness.shutdown();
+}
+
+#[tokio::test]
+async fn loran_reclaims_interrupted_package_publication_on_restart() {
+    use actr_pack::oci::delta::{Index, Segment, Store};
+
+    let harness =
+        LoranHarness::start_with_options(DEFAULT_TOKEN_TTL, None, false, false, true, None).await;
+    let base = harness.base_url();
+    let LoranHarness {
+        tmp,
+        child,
+        log_path,
+        ..
+    } = harness;
+    graceful_shutdown(child);
+
+    let store_path = tmp.path().join("packages");
+    let pending = store_path.join("pending");
+    fs::create_dir_all(&pending).unwrap();
+    let bytes = b"promotion interrupted before publishing the index";
+    let sha256 = actr_protocol::realm_membership::body_sha256(bytes);
+    let segment = Segment {
+        offset: 0,
+        length: bytes.len() as u64,
+        sha256: sha256.clone(),
+    };
+    let index = Index {
+        version: 1,
+        archive_sha256: sha256.clone(),
+        archive_size: segment.length,
+        segments: vec![segment.clone()],
+    };
+    let journal = pending.join("publication.json");
+    fs::write(
+        &journal,
+        serde_json::to_vec(&json!({ "index": index, "added": [sha256] })).unwrap(),
+    )
+    .unwrap();
+    let store = Store::new(&store_path);
+    store.cache_segment(&segment, &bytes[..]).unwrap();
+
+    let mut restarted = spawn_loran(&tmp.path().join("config.toml"), &log_path);
+    wait_for_health(&format!("{base}/issuer/health"), &mut restarted, &log_path).await;
+    let reclaimed = tokio::time::timeout(Duration::from_secs(5), async {
+        while journal.exists() {
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+    graceful_shutdown(restarted);
+    reclaimed.expect("Loran did not finish publication recovery after restarting");
+    assert!(store.open_blob(&segment).is_err());
 }
 
 // Disposable test certificates are trusted only by this integration binary.
@@ -552,8 +989,8 @@ fn client_key(label: &str) -> ed25519_dalek::SigningKey {
     ed25519_dalek::SigningKey::from_bytes(&seed)
 }
 
-fn actor_key(label: &str) -> ed25519_dalek::SigningKey {
-    client_key(&format!("actor-key:{label}"))
+fn actr_key(label: &str) -> ed25519_dalek::SigningKey {
+    client_key(&format!("actr-key:{label}"))
 }
 
 /// An `x-actr-client-proof` for `body`, signed by the key `label`.
@@ -731,13 +1168,13 @@ async fn issuer_register_result(
         target: None,
         auth_mode: Some(RegisterAuthMode::Linked as i32),
         signing_public_key: None,
-        actor_public_key: None,
-        actor_key_proof: None,
+        actr_public_key: None,
+        actr_key_proof: None,
     };
-    sign_actor_key_proof(
+    sign_actr_key_proof(
         &mut register_req,
-        ActorKeyProofOperation::Register,
-        &actor_key(&format!("{publisher}/{name}")),
+        ActrKeyProofOperation::Register,
+        &actr_key(&format!("{publisher}/{name}")),
     );
     let client = test_http_client();
     let register_url = format!("{base_url}/issuer/register");
@@ -773,14 +1210,14 @@ fn authenticated_ws_request(
     port: u16,
     ok: &register_response::RegisterOk,
 ) -> tokio_tungstenite::tungstenite::http::Request<()> {
-    let actor_id_str = ok.actr_id.to_string_repr();
+    let actr_id_str = ok.actr_id.to_string_repr();
     let claims_b64 = base64::engine::general_purpose::STANDARD.encode(&ok.credential.claims);
     let signature_b64 = base64::engine::general_purpose::STANDARD.encode(&ok.credential.signature);
     let key_id = ok.credential.key_id;
     let ws_url = format!(
-        "ws://127.0.0.1:{}/signaling/ws?actor_id={}&key_id={}&claims={}&signature={}",
+        "ws://127.0.0.1:{}/signaling/ws?actr_id={}&key_id={}&claims={}&signature={}",
         port,
-        urlencoding::encode(&actor_id_str),
+        urlencoding::encode(&actr_id_str),
         key_id,
         urlencoding::encode(&claims_b64),
         urlencoding::encode(&signature_b64),
@@ -940,7 +1377,7 @@ async fn relay_identity_in_realm(
         renewal_token: registration.renewal_token.expect("renewal token").to_vec(),
         public_key: identity.public,
         admission_commitment: identity.admission_commitment(),
-        actor: None,
+        actr: None,
     };
     let body = serde_json::to_vec(&request).expect("relay identity request");
     let response = reqwest::Client::new()
@@ -1007,7 +1444,7 @@ async fn relay_hello(port: u16, endpoint: &str, token: &str) -> (WsStream, WsMes
 
 async fn relay_login(port: u16, endpoint: &str, token: &str) -> WsStream {
     // Issuer registration and relay authorization use the same database;
-    // allow the relay's Actor-binding watcher to consume the registration.
+    // allow the relay's Actr-binding watcher to consume the registration.
     for _ in 0..100 {
         let (socket, response) = relay_hello(port, endpoint, token).await;
         if let WsMessage::Text(text) = response
@@ -1020,7 +1457,7 @@ async fn relay_login(port: u16, endpoint: &str, token: &str) -> WsStream {
         }
         sleep(Duration::from_millis(50)).await;
     }
-    panic!("registered actor was not admitted by the relay");
+    panic!("registered actr was not admitted by the relay");
 }
 
 async fn relay_control(socket: &mut WsStream) -> loran_relay_protocol::ServerControl {
@@ -1531,7 +1968,7 @@ async fn loran_end_to_end_register_and_health() {
         "signaling health text: {sig_text}"
     );
 
-    // Register an actor via Issuer HTTP (protobuf body)
+    // Register an actr via Issuer HTTP (protobuf body)
     let mut register_req = RegisterRequest {
         actr_type: ActrType {
             publisher: "acme".to_string(),
@@ -1548,13 +1985,13 @@ async fn loran_end_to_end_register_and_health() {
         target: None,
         auth_mode: Some(RegisterAuthMode::Linked as i32),
         signing_public_key: None,
-        actor_public_key: None,
-        actor_key_proof: None,
+        actr_public_key: None,
+        actr_key_proof: None,
     };
-    sign_actor_key_proof(
+    sign_actr_key_proof(
         &mut register_req,
-        ActorKeyProofOperation::Register,
-        &actor_key("acme/device"),
+        ActrKeyProofOperation::Register,
+        &actr_key("acme/device"),
     );
     let body = register_req.encode_to_vec();
     let register_url = format!("{base}/issuer/register");
@@ -1599,8 +2036,8 @@ async fn loran_end_to_end_register_and_health() {
     assert_eq!(claims.provider, "localhost");
     assert_eq!(claims.realm, TEST_REALM);
     assert_eq!(claims.issuer, TEST_REALM);
-    assert_eq!(claims.actor_id, ok.actr_id.to_string_repr());
-    assert_eq!(claims.actor_type, register_req.actr_type);
+    assert_eq!(claims.actr_id, ok.actr_id.to_string_repr());
+    assert_eq!(claims.actr_type, register_req.actr_type);
 
     // WebSocket signaling ping/pong with valid credential
     let (mut write, mut read) = connect_ws_authenticated(harness.port, &ok).await;
@@ -1822,13 +2259,13 @@ async fn issuer_register_rejects_non_preprovisioned_realm() {
         target: None,
         auth_mode: Some(RegisterAuthMode::Linked as i32),
         signing_public_key: None,
-        actor_public_key: None,
-        actor_key_proof: None,
+        actr_public_key: None,
+        actr_key_proof: None,
     };
-    sign_actor_key_proof(
+    sign_actr_key_proof(
         &mut register_req,
-        ActorKeyProofOperation::Register,
-        &actor_key("acme/realm-device"),
+        ActrKeyProofOperation::Register,
+        &actr_key("acme/realm-device"),
     );
 
     let body = register_req.encode_to_vec();
@@ -1896,28 +2333,26 @@ async fn authority_descriptor_publishes_signed_realm_signing_keys() {
         .validate_for(&authority)
         .expect("valid descriptor");
 
-    let realms = descriptor.require_service("realms").expect("realms");
-    assert!(
-        realms.href.ends_with("/actr/realms/localhost"),
-        "{}",
-        realms.href
-    );
+    let apps = descriptor.require_service("apps").expect("apps");
+    assert!(apps.href.ends_with("/actr/apps/localhost"), "{}", apps.href);
+    assert_eq!(apps.protocol.as_deref(), Some("actr-app-profile/1"));
+    assert!(descriptor.service("realms").is_none());
     let management = descriptor
         .require_service("realm-management")
         .expect("realm-management");
     assert!(management.href.ends_with("/actr/realm-management"));
 
     // The member is self-signed over its JCS form without `signature`.
-    let keys = descriptor.realm_signing_keys.expect("realm_signing_keys");
+    let keys = descriptor.app_signing_keys.expect("app_signing_keys");
     assert_eq!(keys.keys.len(), 1);
     assert_eq!(keys.keys[0].id, "realm-signing:localhost");
     assert_eq!(keys.signature.key_id, "realm-signing:localhost");
     let mut payload: Value = serde_json::from_slice(&body).expect("json");
-    let payload = payload["realm_signing_keys"]
+    let payload = payload["app_signing_keys"]
         .as_object_mut()
         .map(|member| {
             member.remove("signature");
-            actr_protocol::realm_profile::jcs(&Value::Object(member.clone()))
+            actr_protocol::app_profile::jcs(&Value::Object(member.clone()))
         })
         .expect("member object");
     let b64 = base64::engine::general_purpose::STANDARD;
@@ -1951,13 +2386,13 @@ async fn authority_descriptor_publishes_signed_realm_signing_keys() {
 #[tokio::test]
 #[serial]
 async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
-    use actr_protocol::realm_profile::{RealmProfile, RealmStatus};
+    use actr_protocol::app_profile::{AppProfile, AppStatus};
 
     let harness = LoranHarness::start_tls(DEFAULT_TOKEN_TTL).await;
     let client = test_http_client();
     let base = harness.base_url();
     let name = "k7m2q9xh@localhost";
-    let public_url = format!("{base}/actr/realms/localhost/k7m2q9xh");
+    let public_url = format!("{base}/actr/apps/localhost/k7m2q9xh");
 
     // The Realm signing key is generated at startup, possibly after health.
     let mut descriptor = client.get(format!("{base}/.well-known/actr")).send().await;
@@ -1976,7 +2411,7 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
         .json()
         .await
         .expect("descriptor json");
-    let keys = descriptor.realm_signing_keys.expect("realm_signing_keys");
+    let keys = descriptor.app_signing_keys.expect("app_signing_keys");
 
     let login: Value = client
         .post(format!("{base}/admin/api/auth/login"))
@@ -1988,9 +2423,35 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
         .await
         .expect("parse admin login response");
     let token = login["token"].as_str().expect("admin login token");
+    let capabilities = || async {
+        client
+            .get(format!("{base}/admin/api/capabilities"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .expect("capabilities")
+            .error_for_status()
+            .expect("capabilities status")
+            .json::<Value>()
+            .await
+            .expect("capabilities json")
+    };
+    let defaults = capabilities().await["connection_defaults"].clone();
+    assert!(
+        defaults["issuer_url"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://")
+    );
+    assert!(
+        defaults["signaling_urls"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("wss://")
+    );
     let create = |body: Value| {
         client
-            .post(format!("{base}/admin/api/realms"))
+            .post(format!("{base}/admin/api/apps"))
             .bearer_auth(token)
             .json(&body)
             .send()
@@ -1998,39 +2459,127 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
 
     // Under the Provider domain the first Profile needs a package; other
     // domains get no Loran-signed Profile.
-    let missing = create(json!({ "realm": name })).await.expect("create");
+    let mut obsolete_body = create_body(name);
+    obsolete_body.as_object_mut().unwrap().remove("app_id");
+    obsolete_body["realm"] = json!(name);
+    let obsolete_body = create(obsolete_body).await.expect("create");
+    assert_eq!(
+        obsolete_body.status(),
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let missing = create(json!({ "app_id": name })).await.expect("create");
     assert_eq!(missing.status(), reqwest::StatusCode::BAD_REQUEST);
+    let mut missing_template = package_selection("acme.com/notes@1.0.0");
+    missing_template["app_id"] = json!(name);
+    for body in [missing_template.clone(), {
+        missing_template["application_template_id"] = Value::Null;
+        missing_template
+    }] {
+        let response = create(body).await.expect("create without template ID");
+        assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    }
     let foreign = create(create_body(SECOND_REALM)).await.expect("create");
     assert_eq!(foreign.status(), reqwest::StatusCode::BAD_REQUEST);
 
+    let mut invalid = create_body(name);
+    invalid["connection_overrides"] = json!({"stun_urls": ["turn:turn.example.com:3478"]});
+    let rejected = create(invalid)
+        .await
+        .expect("create with an invalid STUN address");
+    assert_eq!(rejected.status(), reqwest::StatusCode::BAD_REQUEST);
+    let rejected: Value = rejected.json().await.expect("rejection json");
+    assert!(
+        rejected["error_message"]
+            .as_str()
+            .unwrap()
+            .contains("STUN URL")
+    );
+
+    // An explicitly empty signaling override inherits the provider's advertised
+    // signaling endpoints instead of signing an empty signaling list.
+    let fallback_name = "m9p4x2qv@localhost";
+    let fallback_created = create({
+        let mut body = create_body(fallback_name);
+        body["connection_overrides"] = json!({ "signaling_urls": [] });
+        body
+    })
+    .await
+    .expect("create with empty signaling override");
+    assert_eq!(fallback_created.status(), reqwest::StatusCode::CREATED);
+    let fallback_body = client
+        .get(format!("{base}/actr/apps/localhost/m9p4x2qv"))
+        .send()
+        .await
+        .expect("fallback profile")
+        .bytes()
+        .await
+        .expect("fallback profile body");
+    let fallback_profile =
+        AppProfile::verify(&fallback_body, fallback_name, &keys).expect("verifies fallback");
+    assert_eq!(
+        fallback_profile
+            .provider
+            .signaling
+            .iter()
+            .map(|endpoint| endpoint.url.as_str())
+            .collect::<Vec<_>>(),
+        defaults["signaling_urls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|url| url.as_str().unwrap())
+            .collect::<Vec<_>>()
+    );
+
+    let issuer_url = "https://identity.example.com/issuer";
+    let signaling_urls = ["wss://signal.example.com/ws", "wss://backup.example.com/ws"];
+    let stun_url = "stun:stun.example.com:3478";
+    let turn_url = "turns:turn.example.com:5349";
     let created = create({
         let mut body = create_body(name);
         body["display_name"] = json!("Notes");
+        body["application_template_id"] = json!("console-notes");
+        body["connection_overrides"] = json!({
+            "issuer_url": issuer_url,
+            "signaling_urls": signaling_urls,
+            "stun_urls": [stun_url],
+            "turn_urls": [turn_url],
+        });
         body
     })
     .await
     .expect("create");
     assert_eq!(created.status(), reqwest::StatusCode::CREATED);
     let created: Value = created.json().await.expect("create json");
-    assert_eq!(created["realm"]["status"], "active");
+    assert_eq!(created["app"]["app_id"], name);
+    assert_eq!(created["app"]["status"], "active");
 
     let response = client.get(&public_url).send().await.expect("profile");
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert_eq!(response.headers()["access-control-allow-origin"], "*");
     assert!(response.headers().contains_key("cache-control"));
     let body = response.bytes().await.expect("profile body");
-    let first = RealmProfile::verify(&body, name, &keys).expect("verifies");
+    let first = AppProfile::verify(&body, name, &keys).expect("verifies");
     assert_eq!(first.sequence, 1);
-    assert_eq!(first.realm.display_name, "Notes");
+    assert_eq!(first.app.display_name, "Notes");
+    assert_eq!(first.app.application_template_id, "console-notes");
     assert_eq!(first.provider.id, "localhost");
-    assert!(first.issuer.url.starts_with("https://"));
-    assert!(
-        first
-            .provider
-            .signaling
-            .iter()
-            .all(|endpoint| endpoint.url.starts_with("wss://"))
+    assert_eq!(first.issuer.url, issuer_url);
+    assert_eq!(first.provider.signaling.len(), 2);
+    for (index, endpoint) in first.provider.signaling.iter().enumerate() {
+        assert_eq!(endpoint.url, signaling_urls[index]);
+        assert_eq!(endpoint.priority, index as u32);
+        assert_eq!(endpoint.control_plane_id, "localhost/v1");
+        assert_eq!(endpoint.ticket_audience, "actr.signaling");
+    }
+    assert_eq!(first.provider.ice.len(), 2);
+    assert_eq!(first.provider.ice[0].urls, [stun_url]);
+    assert_eq!(first.provider.ice[1].urls, [turn_url]);
+    assert_eq!(
+        first.provider.ice[1].credential_audience.as_deref(),
+        Some("actr.turn")
     );
+    assert_eq!(capabilities().await["connection_defaults"], defaults);
     assert_eq!(
         first
             .selection
@@ -2045,7 +2594,7 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
 
     let admin: Value = client
         .get(format!(
-            "{base}/admin/api/realms/k7m2q9xh%40localhost/profile"
+            "{base}/admin/api/apps/k7m2q9xh%40localhost/profile"
         ))
         .bearer_auth(token)
         .send()
@@ -2055,17 +2604,38 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
         .await
         .expect("admin profile json");
     assert_eq!(admin["profile"]["sequence"], 1);
+    assert_eq!(admin["profile"]["app"]["name"], name);
+    assert!(admin["profile"].get("realm").is_none());
+    let old_public = client
+        .get(format!("{base}/actr/realms/localhost/k7m2q9xh"))
+        .send()
+        .await
+        .expect("removed public Profile route");
+    assert_eq!(old_public.status(), reqwest::StatusCode::NOT_FOUND);
+    for (method, path) in [
+        (reqwest::Method::GET, "realms"),
+        (reqwest::Method::POST, "realms"),
+        (reqwest::Method::GET, "realms/k7m2q9xh%40localhost/profile"),
+    ] {
+        let response = client
+            .request(method, format!("{base}/admin/api/{path}"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .expect("removed Admin route");
+        assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND, "{path}");
+    }
 
     // Unknown Realms and Realms without a Profile are not found. Loran as
     // Actr Facility Provider creates no Realm outside its domain.
-    let created = create(json!({ "realm": SECOND_REALM }))
+    let created = create(json!({ "app_id": SECOND_REALM }))
         .await
         .expect("create");
     assert_eq!(created.status(), reqwest::StatusCode::BAD_REQUEST);
     ensure_realm(&harness.data_dir, SECOND_REALM).await;
     for path in ["localhost/missing", "acme.com/second"] {
         let response = client
-            .get(format!("{base}/actr/realms/{path}"))
+            .get(format!("{base}/actr/apps/{path}"))
             .send()
             .await
             .expect("profile");
@@ -2074,9 +2644,7 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
 
     // Retiring signs a retired Profile, which stays served.
     let retired = client
-        .post(format!(
-            "{base}/admin/api/realms/k7m2q9xh%40localhost/retire"
-        ))
+        .post(format!("{base}/admin/api/apps/k7m2q9xh%40localhost/retire"))
         .bearer_auth(token)
         .send()
         .await
@@ -2090,9 +2658,15 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
         .bytes()
         .await
         .expect("profile body");
-    let last = RealmProfile::verify(&body, name, &keys).expect("verifies");
+    let last = AppProfile::verify(&body, name, &keys).expect("verifies");
     first.check_successor(&last).expect("successor");
-    assert_eq!(last.realm.status, RealmStatus::Retired);
+    assert_eq!(last.app.status, AppStatus::Retired);
+    assert_eq!(last.issuer.url, first.issuer.url);
+    assert_eq!(last.provider, first.provider);
+    assert_eq!(
+        last.app.application_template_id,
+        first.app.application_template_id
+    );
 
     harness.shutdown();
 }
@@ -2145,7 +2719,7 @@ async fn realm_management_requests_are_checked_before_any_state_changes() {
         .expect("login json");
     let token = login["token"].as_str().expect("token");
     let pool_realms: Value = client
-        .get(format!("{}/admin/api/realms", harness.base_url()))
+        .get(format!("{}/admin/api/apps", harness.base_url()))
         .bearer_auth(token)
         .send()
         .await
@@ -2287,7 +2861,7 @@ async fn issuer_register_requires_a_registered_client_key() {
     harness.shutdown();
 }
 
-/// Removing a member stops its Actors at once: the connection closes with
+/// Removing a member stops its Actrs at once: the connection closes with
 /// 1008, it does not reconnect and gets no new credential.
 #[tokio::test]
 #[serial]
@@ -2347,7 +2921,7 @@ async fn removing_a_member_closes_its_connections_and_refuses_it() {
         connect_async(authenticated_ws_request(harness.port, &editor))
             .await
             .is_err(),
-        "a removed member's Actor does not reconnect"
+        "a removed member's Actr does not reconnect"
     );
     match issuer_register_result(
         &base,
@@ -2527,13 +3101,13 @@ async fn issuer_health_and_endpoints_degrade_when_signer_dependency_is_unreachab
         target: None,
         auth_mode: Some(RegisterAuthMode::Linked as i32),
         signing_public_key: None,
-        actor_public_key: None,
-        actor_key_proof: None,
+        actr_public_key: None,
+        actr_key_proof: None,
     };
-    sign_actor_key_proof(
+    sign_actr_key_proof(
         &mut register_req,
-        ActorKeyProofOperation::Register,
-        &actor_key("acme/svc"),
+        ActrKeyProofOperation::Register,
+        &actr_key("acme/svc"),
     );
     let body = register_req.encode_to_vec();
     let register_resp = client
@@ -2818,7 +3392,7 @@ async fn signaling_connection_rate_limit_rejects_second_concurrent_connection() 
     wait_for_health(&format!("{base}/issuer/health"), &mut child, &log_path).await;
     wait_for_health(&format!("{base}/signaling/health"), &mut child, &log_path).await;
 
-    // Register two different actors for testing connection rate limiting
+    // Register two different actrs for testing connection rate limiting
     let base_url = format!("http://127.0.0.1:{port}");
     let ok1 = issuer_register_http(&base_url, TEST_REALM, "acme", "rate1", None, None).await;
     let ok2 = issuer_register_http(&base_url, TEST_REALM, "acme", "rate2", None, None).await;
@@ -3065,7 +3639,7 @@ async fn signaling_rejects_expired_credential() {
     wait_for_health(&format!("{base}/signaling/health"), &mut child, &log_path).await;
     ensure_realm(&tmp.path().join("data"), TEST_REALM).await;
 
-    // Register actor
+    // Register actr
     let (mut write, mut read, ok) = ws_register(port, "acme", "shortlived", None).await;
 
     // Wait for credential to expire
@@ -3759,7 +4333,7 @@ async fn signaling_subscribe_receives_actr_up_and_unsubscribe_stops() {
         if let Ok(env) = timeout(Duration::from_millis(500), recv_envelope(&mut sub_r)).await {
             if let Some(signaling_envelope::Flow::ServerToActr(server_msg)) = env.flow
                 && let Some(signaling_to_actr::Payload::ActrUpEvent(evt)) = server_msg.payload
-                && evt.actor_id == svc_ok.actr_id
+                && evt.actr_id == svc_ok.actr_id
             {
                 got_up = true;
                 break;
@@ -4173,8 +4747,8 @@ async fn signaling_rejects_register_request_via_ws() {
         target: None,
         auth_mode: None,
         signing_public_key: None,
-        actor_public_key: None,
-        actor_key_proof: None,
+        actr_public_key: None,
+        actr_key_proof: None,
     };
     let env = make_envelope(signaling_envelope::Flow::PeerToServer(
         actr_protocol::PeerToSignaling {
@@ -4207,7 +4781,7 @@ async fn signaling_rejects_register_request_via_ws() {
 
 #[tokio::test]
 #[serial]
-async fn signaling_unregister_removes_actor_from_route_candidates() {
+async fn signaling_unregister_removes_actr_from_route_candidates() {
     let harness = LoranHarness::start(DEFAULT_TOKEN_TTL).await;
     let port = harness.port;
 
@@ -4455,7 +5029,7 @@ async fn signaling_relay_acl_denied_in_same_realm() {
 
 #[tokio::test]
 #[serial]
-async fn signaling_relay_rejects_role_negotiation_to_another_actor() {
+async fn signaling_relay_rejects_role_negotiation_to_another_actr() {
     let harness = LoranHarness::start(DEFAULT_TOKEN_TTL).await;
     let port = harness.port;
 
@@ -4476,7 +5050,7 @@ async fn signaling_relay_rejects_role_negotiation_to_another_actor() {
     let (_other_w, _other_r, other_ok) = ws_register(port, "acme", "relay-other-pair", None).await;
     let (mut src_w, mut src_r, src_ok) = ws_register(port, "acme", "relay-src-pair", None).await;
 
-    // The ACL allows source -> target, but the negotiation names another Actor.
+    // The ACL allows source -> target, but the negotiation names another Actr.
     let relay = ActrRelay {
         source: src_ok.actr_id.clone(),
         credential: src_ok.credential.clone(),
@@ -4676,7 +5250,7 @@ async fn signaling_relay_to_missing_target_reports_failure_and_source_stays_usab
 
 #[tokio::test]
 #[serial]
-async fn signaling_disconnect_removes_actor_from_route_candidates() {
+async fn signaling_disconnect_removes_actr_from_route_candidates() {
     let harness = LoranHarness::start(DEFAULT_TOKEN_TTL).await;
     let port = harness.port;
 
@@ -4729,7 +5303,7 @@ async fn signaling_disconnect_removes_actor_from_route_candidates() {
 
 #[tokio::test]
 #[serial]
-async fn retiring_a_realm_closes_its_connections_and_forgets_its_actors() {
+async fn retiring_a_realm_closes_its_connections_and_forgets_its_actrs() {
     const GONE: &str = "gone@acme.com";
     let harness = LoranHarness::start(DEFAULT_TOKEN_TTL).await;
     let port = harness.port;
@@ -4747,7 +5321,7 @@ async fn retiring_a_realm_closes_its_connections_and_forgets_its_actors() {
             .await
             .expect("open signaling cache");
         let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM actor_registry WHERE actor_realm = ?")
+            sqlx::query_scalar("SELECT COUNT(*) FROM actr_registry WHERE actr_realm = ?")
                 .bind(GONE)
                 .fetch_one(&pool)
                 .await
@@ -4773,7 +5347,7 @@ async fn retiring_a_realm_closes_its_connections_and_forgets_its_actors() {
         .expect("parse admin login response");
     let token = login["token"].as_str().expect("admin login token");
     let retired = client
-        .post(format!("{base}/admin/api/realms/gone%40acme.com/retire"))
+        .post(format!("{base}/admin/api/apps/gone%40acme.com/retire"))
         .bearer_auth(token)
         .send()
         .await
@@ -4815,7 +5389,7 @@ async fn retiring_a_realm_closes_its_connections_and_forgets_its_actors() {
 
 #[tokio::test]
 #[serial]
-async fn signaling_malformed_binary_removes_actor_from_route_candidates() {
+async fn signaling_malformed_binary_removes_actr_from_route_candidates() {
     let harness = LoranHarness::start(DEFAULT_TOKEN_TTL).await;
     let port = harness.port;
 
@@ -4872,7 +5446,7 @@ async fn signaling_malformed_binary_removes_actor_from_route_candidates() {
 #[tokio::test]
 #[serial]
 #[ignore = "Flaky test after loran restart, maybe due to ACL rules persistence"]
-async fn actor_registry_persists_across_restart() {
+async fn actr_registry_persists_across_restart() {
     let tmp = tempfile::tempdir().expect("temp dir");
     let data_dir = tmp.path().join("data");
     let port = choose_port();
@@ -4932,7 +5506,7 @@ async fn actor_registry_persists_across_restart() {
     graceful_shutdown(child);
 
     // Second run: the cache restores identity and ServiceSpec metadata, but a
-    // disconnected Actor must stay out of network discovery and routing.
+    // disconnected Actr must stay out of network discovery and routing.
     let log_path2 = tmp.path().join("loran_persist2.log");
     let mut child2 = spawn_loran(&config_path, &log_path2);
     wait_for_signer_ready(
@@ -4964,7 +5538,7 @@ async fn actor_registry_persists_across_restart() {
     let restored_spec = query_service_spec(&mut cli_w, &mut cli_r, &cli_ok, &spec.name).await;
     assert_eq!(restored_spec.fingerprint, spec.fingerprint);
 
-    // Reconnect with the original Actor identity and credential. A Pong proves
+    // Reconnect with the original Actr identity and credential. A Pong proves
     // the authenticated connection completed registry activation.
     let (mut svc_w2, mut svc_r2) = connect_ws_authenticated(port, &svc_ok).await;
     ping_and_wait_for_pong(&mut svc_w2, &mut svc_r2, &svc_ok).await;
@@ -4983,7 +5557,7 @@ async fn actor_registry_persists_across_restart() {
         routes_after_reconnect
             .iter()
             .any(|candidate| candidate == &svc_ok.actr_id),
-        "the reconnected service should retain and route to its original Actor ID"
+        "the reconnected service should retain and route to its original Actr ID"
     );
 
     let _ = svc_w2.send(WsMessage::Close(None)).await;
@@ -5126,11 +5700,11 @@ async fn admin_realm_admission_controls_real_issuer_joins() {
         .unwrap();
     let token = login["token"].as_str().unwrap();
     let closed = create_provider_realm(&client, &base, token, CLOSED).await;
-    assert_eq!(closed["realm"]["policy"]["membership"], "invite-only");
+    assert_eq!(closed["app"]["policy"]["membership"], "invite-only");
     let mut body = create_body(OPEN);
     body["policy"] = json!({"membership":"open","max_members":3,"open_joins_per_minute":1});
     let open = create_provider_realm_with(&client, &base, token, body).await;
-    assert_eq!(open["realm"]["effective_max_members"], 3);
+    assert_eq!(open["app"]["effective_max_members"], 3);
 
     let free = async |realm: &str, device: &str| {
         let key = client_key(device);
@@ -5199,7 +5773,7 @@ async fn admin_realm_admission_controls_real_issuer_joins() {
     assert_eq!(message["error"], "join_rate_limited");
     assert_eq!(message["retry_after_secs"], wait);
 
-    let admin_url = format!("{base}/admin/api/realms/open%40localhost");
+    let admin_url = format!("{base}/admin/api/apps/open%40localhost");
     let edit = async |mode: &str, limit: u32| {
         client
             .put(format!("{admin_url}/admission"))
@@ -5239,8 +5813,8 @@ async fn admin_realm_admission_controls_real_issuer_joins() {
         .json()
         .await
         .unwrap();
-    assert_eq!(view["realm"]["active_members"], 3);
-    assert_eq!(view["realm"]["effective_max_members"], 3);
+    assert_eq!(view["app"]["active_members"], 3);
+    assert_eq!(view["app"]["effective_max_members"], 3);
 
     let waiting = editor_invite(OPEN, "open-owner").await;
     let (status, full) = join(&base, OPEN, &waiting, "waiting-editor").await;
@@ -5270,12 +5844,66 @@ async fn admin_realm_admission_controls_real_issuer_joins() {
 
 #[tokio::test]
 #[serial]
+async fn admin_api_fallback_authenticates_before_not_found() {
+    use reqwest::{Method, StatusCode};
+
+    let harness = LoranHarness::start_tls(DEFAULT_TOKEN_TTL).await;
+    let client = test_http_client();
+    let base = harness.base_url();
+    let login: Value = client
+        .post(format!("{base}/admin/api/auth/login"))
+        .json(&json!({ "password": "testpassword123" }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = login["token"].as_str().unwrap();
+
+    for (method, path) in [
+        (Method::GET, "/admin/api"),
+        (Method::GET, "/admin/api/"),
+        (Method::GET, "/admin/api/realms"),
+        (Method::POST, "/admin/api/apps/nonexistent/unknown-action"),
+        (
+            Method::GET,
+            "/admin/api/publishers/nonexistent/unknown-action",
+        ),
+    ] {
+        let request = || client.request(method.clone(), format!("{base}{path}"));
+        let anonymous = request().send().await.unwrap();
+        assert_eq!(
+            anonymous.status(),
+            StatusCode::UNAUTHORIZED,
+            "{method} {path}"
+        );
+        let invalid = request().bearer_auth("invalid-jwt").send().await.unwrap();
+        assert_eq!(
+            invalid.status(),
+            StatusCode::UNAUTHORIZED,
+            "{method} {path}"
+        );
+        let authorized = request().bearer_auth(token).send().await.unwrap();
+        assert_eq!(
+            authorized.status(),
+            StatusCode::NOT_FOUND,
+            "{method} {path}"
+        );
+        assert_eq!(authorized.headers()["x-content-type-options"], "nosniff");
+    }
+}
+
+#[tokio::test]
+#[serial]
 async fn admin_api_manages_many_realms_by_name() {
     let harness = LoranHarness::start_tls(DEFAULT_TOKEN_TTL).await;
     let client = test_http_client();
     let base = harness.base_url();
     const MANAGED: &str = "second@localhost";
-    let realm_url = format!("{base}/admin/api/realms/second%40localhost");
+    let realm_url = format!("{base}/admin/api/apps/second%40localhost");
 
     let login: Value = client
         .post(format!("{base}/admin/api/auth/login"))
@@ -5289,7 +5917,7 @@ async fn admin_api_manages_many_realms_by_name() {
     let token = login["token"].as_str().expect("admin login token");
 
     let created = create_provider_realm(&client, &base, token, MANAGED).await;
-    assert_eq!(created["realm"]["status"], "active");
+    assert_eq!(created["app"]["status"], "active");
     let first_invite = created["owner_invite"]
         .as_str()
         .expect("create returns the owner invite")
@@ -5297,19 +5925,19 @@ async fn admin_api_manages_many_realms_by_name() {
     assert!(created.get("realm_secret").is_none());
 
     let listed: Value = client
-        .get(format!("{base}/admin/api/realms"))
+        .get(format!("{base}/admin/api/apps"))
         .bearer_auth(token)
         .send()
         .await
-        .expect("list realms")
+        .expect("list apps")
         .json()
         .await
-        .expect("list realms json");
-    let names: HashSet<&str> = listed["realms"]
+        .expect("list apps json");
+    let names: HashSet<&str> = listed["apps"]
         .as_array()
-        .expect("realms array")
+        .expect("apps array")
         .iter()
-        .filter_map(|realm| realm["realm"].as_str())
+        .filter_map(|app| app["app_id"].as_str())
         .collect();
     assert_eq!(names, HashSet::from([TEST_REALM, MANAGED]));
 
@@ -5340,7 +5968,7 @@ async fn admin_api_manages_many_realms_by_name() {
     assert_eq!(status, reqwest::StatusCode::OK, "{joined}");
     assert_eq!(joined["role"], "owner");
 
-    // The owner updates the Realm Loran signs the Realm Profile of; the
+    // The owner updates the Realm Loran signs the App Profile of; the
     // package stays the same program.
     {
         use actr_protocol::realm_membership::MembershipOp;
@@ -5429,17 +6057,17 @@ async fn admin_api_manages_many_realms_by_name() {
         members["members"][0]["clients"][0]["key_id"],
         joined["key_id"]
     );
-    // A Realm with a Realm Profile its domain's key holder signs is not the
+    // A Realm with an App Profile its domain's key holder signs is not the
     // operator's to recover.
     // (TEST_REALM has none, so the operator issues its owner invites.)
     let test_realm_invite = client
         .post(format!(
-            "{base}/admin/api/realms/test%40example.com/owner-invite"
+            "{base}/admin/api/apps/test%40example.com/owner-invite"
         ))
         .bearer_auth(token)
         .send()
         .await
-        .expect("owner invite without a Realm Profile");
+        .expect("owner invite without an App Profile");
     assert_eq!(test_realm_invite.status(), reqwest::StatusCode::OK);
 
     let register = |name: &'static str| {
@@ -5482,10 +6110,10 @@ async fn admin_api_manages_many_realms_by_name() {
         .json()
         .await
         .expect("suspend json");
-    assert_eq!(suspended["realm"]["enabled"], false);
+    assert_eq!(suspended["app"]["enabled"], false);
     match register("second-suspended").await {
         register_response::Result::Error(err) => assert_eq!(err.code, 403),
-        other => panic!("suspended Realm must not register Actors: {other:?}"),
+        other => panic!("suspended Realm must not register Actrs: {other:?}"),
     }
 
     let resumed = client
@@ -5510,10 +6138,10 @@ async fn admin_api_manages_many_realms_by_name() {
         .json()
         .await
         .expect("retire json");
-    assert_eq!(retired["realm"]["status"], "retired");
+    assert_eq!(retired["app"]["status"], "retired");
     match register("second-retired").await {
         register_response::Result::Error(err) => assert_eq!(err.code, 403),
-        other => panic!("retired Realm must not register Actors: {other:?}"),
+        other => panic!("retired Realm must not register Actrs: {other:?}"),
     }
 
     // A retired Realm is final and its name is never reused.
@@ -5532,7 +6160,7 @@ async fn admin_api_manages_many_realms_by_name() {
             .await
             .expect("owner invite of a retired realm"),
         client
-            .post(format!("{base}/admin/api/realms"))
+            .post(format!("{base}/admin/api/apps"))
             .bearer_auth(token)
             .json(&create_body(MANAGED))
             .send()
@@ -5638,7 +6266,7 @@ async fn signaling_route_candidates_cross_realm_isolated() {
     .await;
     assert!(
         candidates.is_empty(),
-        "route candidates must not include another Realm's Actors: {candidates:?}"
+        "route candidates must not include another Realm's Actrs: {candidates:?}"
     );
 
     let (_own_w, _own_r, own_ok) = ws_register(
@@ -5771,8 +6399,591 @@ fn package_selection(service_type: &str) -> Value {
 
 fn create_body(realm: &str) -> Value {
     let mut body = package_selection("acme.com/notes@1.0.0");
-    body["realm"] = json!(realm);
+    body["app_id"] = json!(realm);
+    body["application_template_id"] = json!("notes");
     body
+}
+
+#[tokio::test]
+#[serial]
+async fn publisher_validates_manifest_files_and_signs_while_another_upload_is_stalled() {
+    use actr_pack::ActrPackageManifest;
+    use ed25519_dalek::{Signature, VerifyingKey};
+    use reqwest::{
+        Body, StatusCode,
+        multipart::{Form, Part},
+    };
+    use sha2::{Digest, Sha256};
+
+    let publisher = "publisher.example";
+    let harness = LoranHarness::start_with_options(
+        DEFAULT_TOKEN_TTL,
+        None,
+        false,
+        true,
+        false,
+        Some(publisher),
+    )
+    .await;
+    let base = harness.base_url();
+    let client = test_http_client();
+    let login: Value = client
+        .post(format!("{base}/admin/api/auth/login"))
+        .json(&json!({ "password": "testpassword123" }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = login["token"].as_str().unwrap();
+    let requests = format!("{base}/admin/api/publisher-signing-requests");
+    let templates = format!("{base}/admin/api/application-templates");
+    let db = platform::storage::db::Database::new(&harness.data_dir)
+        .await
+        .unwrap();
+    let (public, key_id): (String, String) =
+        sqlx::query_as("SELECT public_key, key_id FROM publisher WHERE name = ?")
+            .bind(publisher)
+            .fetch_one(db.get_pool())
+            .await
+            .unwrap();
+    let key_bytes: [u8; 32] = base64::engine::general_purpose::STANDARD
+        .decode(public)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let key = VerifyingKey::from_bytes(&key_bytes).unwrap();
+
+    let mut manifest = ActrPackageManifest::from_toml(
+        r#"
+format = "actr-package/2"
+[actr]
+publisher = "publisher.example"
+name = "echo-front"
+version = "1.0.0"
+[workload]
+profile = "keel.guest/1"
+entry = "workload/guest.js"
+[workload.keel]
+runtime = "js"
+guest-api = "keel.guest/1"
+[host]
+profile = "actr.host/1"
+api = "^1.0.0"
+[signature]
+algorithm = "ed25519"
+key-id = "placeholder"
+[[files]]
+path = "workload/guest.js"
+role = "workload"
+media-type = "text/javascript"
+size = 0
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+"#,
+    )
+    .unwrap();
+    let payload = b"globalThis.echo = true;";
+    manifest.signature.key_id = key_id;
+    manifest.files[0].size = payload.len() as u64;
+    manifest.files[0].sha256 = hex::encode(Sha256::digest(payload));
+    let document = format!(
+        "# Preserve the reviewed manifest bytes.\n{}",
+        manifest.to_toml().unwrap()
+    );
+    let annotated = format!("edition = 1\n{document}");
+    let form = |document: &str, path: &str, payload: &[u8]| {
+        Form::new()
+            .part("manifest.toml", Part::text(document.to_owned()))
+            .part("path", Part::text(path.to_owned()))
+            .part("file", Part::bytes(payload.to_vec()))
+    };
+
+    assert_eq!(
+        client
+            .post(&requests)
+            .multipart(form(&document, &manifest.workload.entry, payload))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        client.get(&templates).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let required_paths: Vec<String> = client
+        .post(format!("{requests}/check-manifest"))
+        .bearer_auth(token)
+        .body(annotated.clone())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(required_paths, [manifest.workload.entry.clone()]);
+
+    let missing_payload = client
+        .post(&requests)
+        .bearer_auth(token)
+        .multipart(
+            Form::new()
+                .part("manifest.toml", Part::text(annotated.clone()))
+                .text("path", "README.md")
+                .text("file", "Build notes"),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_payload.status(), StatusCode::BAD_REQUEST);
+    let reason: Value = missing_payload.json().await.unwrap();
+    assert_eq!(reason["error"], "Missing payload: workload/guest.js.");
+
+    let mut incompatible = manifest.clone();
+    let wasm = b"\0asm\x0d\0\x01\0";
+    incompatible.actr.name = "incompatible-component".into();
+    incompatible.workload.profile = "actr.component/1".into();
+    incompatible.workload.entry = "workload/component.wasm".into();
+    incompatible.workload.keel = None;
+    incompatible.files[0].path = incompatible.workload.entry.clone();
+    incompatible.files[0].media_type = "application/wasm".into();
+    incompatible.files[0].size = wasm.len() as u64;
+    incompatible.files[0].sha256 = hex::encode(Sha256::digest(wasm));
+    let response = client
+        .post(&requests)
+        .bearer_auth(token)
+        .multipart(form(
+            &incompatible.to_toml().unwrap(),
+            &incompatible.workload.entry,
+            wasm,
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let rejection: Value = response.json().await.unwrap();
+    assert!(
+        rejection["error"]
+            .as_str()
+            .unwrap()
+            .contains("must export actr:workload"),
+        "{rejection}"
+    );
+
+    let mut corrupt = payload.to_vec();
+    corrupt[0] ^= 1;
+    let mismatch = client
+        .post(&requests)
+        .bearer_auth(token)
+        .multipart(form(&document, &manifest.workload.entry, &corrupt))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mismatch.status(), StatusCode::BAD_REQUEST);
+    let rejected: Value = mismatch.json().await.unwrap();
+    assert!(rejected["error"].as_str().unwrap().contains("SHA-256"));
+    let empty: Vec<Value> = client
+        .get(&requests)
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        empty.is_empty(),
+        "invalid submissions cannot enter the approval queue"
+    );
+
+    // Keep the file part open on one connection while another submission
+    // completes approval and signing.
+    let boundary = "publisher-stalled-upload";
+    let prefix = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"manifest.toml\"\r\n\r\n{document}\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"path\"\r\n\r\n{}\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\n",
+        manifest.workload.entry,
+    );
+    let mut initial_chunk = prefix.into_bytes();
+    initial_chunk.extend_from_slice(payload);
+    let stalled_body = futures::stream::iter([Ok::<_, std::io::Error>(initial_chunk)])
+        .chain(futures::stream::pending());
+    let pending_upload = client
+        .post(&requests)
+        .bearer_auth(token)
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::wrap_stream(stalled_body));
+    let stalled = tokio::spawn(async move { pending_upload.send().await });
+    let has_staging = || {
+        fs::read_dir(&harness.data_dir).unwrap().any(|item| {
+            item.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".publisher-upload-")
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !has_staging() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the stalled upload reached payload staging");
+
+    let submitted: Value = client
+        .post(&requests)
+        .bearer_auth(token)
+        .multipart(
+            form(&annotated, &manifest.workload.entry, payload)
+                .text("path", "README.md")
+                .text("file", "Build notes"),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(submitted["status"], "pending_review");
+    assert_eq!(submitted["actr_type"], manifest.actr_type());
+    let id = submitted["id"].as_i64().unwrap();
+    let release = format!("{requests}/{id}");
+    let sign = format!("{release}/sign");
+    let signature = format!("{release}/signature");
+    let package_href = format!("/admin/api/publisher-signing-requests/{id}/package.actr");
+    let package = format!("{base}{package_href}");
+    assert_eq!(
+        client
+            .post(&sign)
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        client
+            .get(&signature)
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .get(&package)
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let reviewed = client
+        .get(format!("{release}/manifest"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let package_document = std::str::from_utf8(&reviewed).unwrap();
+    assert_eq!(
+        ActrPackageManifest::from_toml(package_document).unwrap(),
+        manifest
+    );
+    assert!(!package_document.contains("edition"));
+    assert_eq!(
+        submitted["manifest_sha256"],
+        hex::encode(Sha256::digest(&reviewed))
+    );
+    let approved: Value = client
+        .post(format!("{release}/approve"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(approved["status"], "approved");
+    assert!(
+        list_published_packages(&client, &base, token)
+            .await
+            .is_empty()
+    );
+
+    // Each signing request retains its reviewed snapshot if publication fails.
+    let store_path = harness.data_dir.join("package-store");
+    fs::create_dir_all(&store_path).unwrap();
+    let catalog_path = store_path.join("catalog");
+    fs::write(&catalog_path, b"temporarily unavailable").unwrap();
+    assert_eq!(
+        client
+            .post(&sign)
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert!(
+        list_published_packages(&client, &base, token)
+            .await
+            .is_empty()
+    );
+    let requests_after_failure: Vec<Value> = client
+        .get(&requests)
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let request_after_failure = requests_after_failure
+        .iter()
+        .find(|item| item["id"] == id)
+        .unwrap();
+    assert_eq!(request_after_failure["status"], "approved");
+    assert!(request_after_failure["package_href"].is_null());
+    fs::remove_file(&catalog_path).unwrap();
+
+    let (first, second) = tokio::join!(
+        client.post(&sign).bearer_auth(token).send(),
+        client.post(&sign).bearer_auth(token).send(),
+    );
+    for signed in [first, second] {
+        let signed: Value = signed
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(signed["status"], "signed");
+        assert_eq!(signed["package_href"], package_href);
+    }
+
+    assert!(
+        !stalled.is_finished(),
+        "the other upload was still open during signing"
+    );
+    stalled.abort();
+    let _ = stalled.await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while has_staging() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the interrupted upload cleaned up its staged files");
+
+    let response = client
+        .get(&signature)
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        response.headers()["content-disposition"],
+        "attachment; filename=\"manifest.sig\""
+    );
+    let detached = response.bytes().await.unwrap();
+    key.verify_strict(&reviewed, &Signature::from_slice(&detached).unwrap())
+        .unwrap();
+
+    assert_eq!(
+        client.get(&package).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let response = client
+        .get(&package)
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        response.headers()["content-disposition"],
+        "attachment; filename=\"echo-front-1.0.0.actr\""
+    );
+    let signed_archive = response.bytes().await.unwrap();
+    let package_contents = actr_pack::verify_actr_package(&signed_archive, &key).unwrap();
+    assert_eq!(package_contents.manifest_raw, reviewed.as_ref());
+    assert_eq!(package_contents.signature_raw, detached.as_ref());
+    assert_eq!(
+        actr_pack::read_actr_workload(&signed_archive, &package_contents).unwrap(),
+        payload
+    );
+    let digest = hex::encode(Sha256::digest(&signed_archive));
+    let published = list_published_packages(&client, &base, token).await;
+    assert_eq!(published.len(), 1);
+    let selected = &published[0];
+    assert_eq!(selected["actr_type"], manifest.actr_type());
+    assert_eq!(selected["runtime"], manifest.workload.profile);
+    assert_eq!(selected["sha256"], digest);
+    assert_eq!(
+        client
+            .get(selected["href"].as_str().unwrap())
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap(),
+        signed_archive
+    );
+    assert!(
+        !harness
+            .data_dir
+            .join("publisher-downloads")
+            .join(format!("{digest}.actr"))
+            .exists(),
+        "the signed archive is stored only in Package Store"
+    );
+
+    // Older signed requests have a detached signature but no archive record.
+    sqlx::query("DELETE FROM publisher_signing_artifact WHERE request_id = ?")
+        .bind(id)
+        .execute(db.get_pool())
+        .await
+        .unwrap();
+    let restored: Value = client
+        .post(&requests)
+        .bearer_auth(token)
+        .multipart(form(&annotated, &manifest.workload.entry, payload))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(restored["id"], id);
+    assert_eq!(restored["package_href"], package_href);
+    let downloaded_again = client
+        .get(&package)
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(downloaded_again, signed_archive);
+
+    let mut selection = package_selection("acme.com/notes@1.0.0");
+    selection["packages"]["ui"] = json!({
+        "type": selected["actr_type"],
+        "href": selected["href"],
+        "sha256": selected["sha256"],
+    });
+    let template_input = json!({ "name": "Echo Chat", "selection": selection });
+    let template: Value = client
+        .post(&templates)
+        .bearer_auth(token)
+        .json(&template_input)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(template["name"], template_input["name"]);
+    assert_eq!(template["selection"], template_input["selection"]);
+    let template_id = template["id"].as_str().unwrap();
+    assert!(Uuid::parse_str(template_id.strip_prefix("tpl-").unwrap()).is_ok());
+    assert_eq!(
+        client
+            .post(&templates)
+            .bearer_auth(token)
+            .json(&template)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let renamed: Value = client
+        .put(format!("{templates}/{template_id}"))
+        .bearer_auth(token)
+        .json(&json!({
+            "name": "Echo Chat Template",
+            "selection": template["selection"],
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(renamed["id"], template_id);
+    assert_eq!(renamed["name"], "Echo Chat Template");
+    let app =
+        create_provider_realm_with(&client, &base, token, json!({ "template_id": template_id }))
+            .await;
+    assert!(app["owner_invite"].is_string());
+    let app_id = app["app"]["app_id"].as_str().unwrap();
+    let realm = actr_protocol::uri::parse_realm_name(app_id).unwrap();
+    assert_eq!(realm.domain(), "localhost");
+    assert!(Uuid::parse_str(realm.realm_id().unwrap().strip_prefix("app-").unwrap()).is_ok());
+    let profile: Value = client
+        .get(format!("{base}/admin/api/apps/{app_id}/profile"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        profile["profile"]["packages"],
+        template["selection"]["packages"]
+    );
+    assert_eq!(
+        profile["profile"]["app"]["application_template_id"],
+        template_id
+    );
+    harness.shutdown();
 }
 
 async fn create_provider_realm(
@@ -5792,7 +7003,7 @@ async fn create_provider_realm_with(
 ) -> Value {
     for _ in 0..50 {
         let response = client
-            .post(format!("{base}/admin/api/realms"))
+            .post(format!("{base}/admin/api/apps"))
             .bearer_auth(token)
             .json(&body)
             .send()
@@ -5815,12 +7026,12 @@ fn turn_password(key: &[u8], username: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes())
 }
 
-/// REALM_V1_ARCHITECTURE §6: two Realms with the same Actor type and the
-/// same serial number share nothing: Actor credentials, discovery, presence,
+/// REALM_V1_ARCHITECTURE §6: two Realms with the same Actr type and the
+/// same serial number share nothing: Actr credentials, discovery, presence,
 /// TURN credentials, connection ACLs and admin APIs stay within each Realm.
 #[tokio::test]
 #[serial]
-async fn realms_with_the_same_actor_type_and_serial_are_isolated() {
+async fn realms_with_the_same_actr_type_and_serial_are_isolated() {
     const ALPHA: &str = "alpha@localhost";
     const BETA: &str = "beta@localhost";
     let harness = LoranHarness::start_tls(DEFAULT_TOKEN_TTL).await;
@@ -5954,7 +7165,7 @@ async fn realms_with_the_same_actor_type_and_serial_are_isolated() {
                 recv_envelope(&mut alpha_r).await.flow
                 && let Some(signaling_to_actr::Payload::ActrUpEvent(event)) = server_msg.payload
             {
-                return event.actor_id;
+                return event.actr_id;
             }
         }
     })
@@ -6046,7 +7257,7 @@ async fn realms_with_the_same_actor_type_and_serial_are_isolated() {
 
 #[tokio::test]
 #[serial]
-async fn relay_rejects_a_same_realm_peer_denied_by_actor_acl() {
+async fn relay_rejects_a_same_realm_peer_denied_by_actr_acl() {
     use loran_relay_protocol::{ClientControl, ServerControl};
 
     with_fullstack_relay(|base, port| async move {
@@ -6078,11 +7289,11 @@ async fn relay_rejects_a_same_realm_peer_denied_by_actor_acl() {
             response = relay_control(&mut source_socket) => {
                 assert!(
                     matches!(response, ServerControl::Error { request: Some(1), .. }),
-                    "relay should reject the denied actor: {response:?}"
+                    "relay should reject the denied actr: {response:?}"
                 );
             }
             response = relay_control(&mut target_socket) => {
-                panic!("ACL-denied actor reached the target relay socket: {response:?}");
+                panic!("ACL-denied actr reached the target relay socket: {response:?}");
             }
         }
         assert!(
@@ -6096,7 +7307,7 @@ async fn relay_rejects_a_same_realm_peer_denied_by_actor_acl() {
 
 #[tokio::test]
 #[serial]
-async fn relay_rechecks_actor_acl_before_accepting_a_pending_channel() {
+async fn relay_rechecks_actr_acl_before_accepting_a_pending_channel() {
     use loran_relay_protocol::{ClientControl, CloseReason, ServerControl};
 
     with_fullstack_relay(|base, port| async move {
@@ -6235,7 +7446,7 @@ async fn relay_revokes_one_realm_without_disconnecting_another() {
             .expect("admin login response");
         let token = login["token"].as_str().expect("admin token");
         let response = client
-            .put(format!("{base}/admin/api/realms/test%40example.com"))
+            .put(format!("{base}/admin/api/apps/test%40example.com"))
             .bearer_auth(token)
             .json(&json!({ "enabled": false }))
             .send()

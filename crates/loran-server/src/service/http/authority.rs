@@ -1,7 +1,7 @@
 //! Public Actr authority bootstrap for the Loran service composition.
 
+use actr_protocol::app_profile::{APP_PROFILE_PROTOCOL, APP_PROFILE_RELATION, IceEndpoint};
 use actr_protocol::realm_management::REALM_MANAGEMENT_PROTOCOL;
-use actr_protocol::realm_profile::{IceEndpoint, REALM_PROFILE_PROTOCOL, SignalingEndpoint};
 use actr_protocol::{
     AUTHORITY_DESCRIPTOR_VERSION, AuthorityDescriptor, ICE_CONFIG_PROTOCOL, IceConfiguration,
     IceServer, ServiceLink, parse_authority_member,
@@ -13,23 +13,23 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use issuer::realm_profile::{ProviderEndpoints, RealmProfiles};
+use issuer::app_profile::{AppProfiles, ProviderEndpoints, provider_signaling_endpoint};
 use issuer::signer_client_wrapper::create_signer_client;
 use loran_packages::PackageDistributor;
 use platform::config::LoranConfig;
-use platform::realm::{Realm, RealmProfileRecord, RealmStatus};
-use std::{path::PathBuf, sync::Arc};
+use platform::realm::{AppProfileRecord, Realm, RealmStatus};
+use std::sync::Arc;
 use url::Url;
 
 struct AuthorityState {
     descriptor: AuthorityDescriptor,
     ice: IceConfiguration,
     /// Present when this Loran is the Actr Facility Provider for its own domain.
-    profiles: Option<Arc<RealmProfiles>>,
+    profiles: Option<Arc<AppProfiles>>,
 }
 
 /// Advertised HTTP origin and signaling URL of this instance.
-fn advertised(config: &LoranConfig) -> anyhow::Result<(String, String)> {
+pub(super) fn advertised(config: &LoranConfig) -> anyhow::Result<(String, String)> {
     let http = config
         .bind
         .http
@@ -75,11 +75,11 @@ fn ice_servers(config: &LoranConfig) -> Vec<IceServer> {
     ice_servers
 }
 
-/// Realm Profiles of this Loran as Actr Facility Provider for its own domain: the
+/// App Profiles of this Loran as Actr Facility Provider for its own domain: the
 /// authority is enabled and the Issuer has a Signer.
 pub async fn build_realm_profiles(
     config: &LoranConfig,
-) -> anyhow::Result<Option<Arc<RealmProfiles>>> {
+) -> anyhow::Result<Option<Arc<AppProfiles>>> {
     if !config.authority.enabled || !config.is_issuer_enabled() {
         return Ok(None);
     }
@@ -99,12 +99,7 @@ pub async fn build_realm_profiles(
 
     let mut signaling = Vec::new();
     if config.is_signaling_enabled() {
-        signaling.push(SignalingEndpoint {
-            url: signaling_href,
-            priority: 0,
-            control_plane_id: format!("{provider_id}/v1"),
-            ticket_audience: "actr.signaling".to_string(),
-        });
+        signaling.push(provider_signaling_endpoint(&provider_id, signaling_href, 0));
     }
     let ice = ice_servers(config)
         .into_iter()
@@ -120,13 +115,13 @@ pub async fn build_realm_profiles(
     let signer = create_signer_client(&signer_config, &config.loran_shared_key)
         .await
         .map_err(|error| anyhow::anyhow!("Signer client: {error}"))?;
-    Ok(Some(Arc::new(RealmProfiles::new(
+    Ok(Some(Arc::new(AppProfiles::new(
         ProviderEndpoints {
             provider_id,
             issuer_url: format!("{origin}/issuer"),
             signaling,
             ice,
-            realms_base: format!("{origin}/actr/realms/"),
+            apps_base: format!("{origin}/actr/apps/"),
         },
         signer,
         config
@@ -140,7 +135,7 @@ pub async fn build_realm_profiles(
 
 async fn authority_composition(
     config: &LoranConfig,
-    profiles: Option<Arc<RealmProfiles>>,
+    profiles: Option<Arc<AppProfiles>>,
 ) -> anyhow::Result<(Option<AuthorityState>, Option<PackageDistributor>)> {
     let http = config
         .bind
@@ -155,8 +150,18 @@ async fn authority_composition(
         .as_ref()
         .map(|packages| {
             let endpoint = Url::parse(&format!("{origin}/actr/packages"))?;
-            let artifacts = packages.artifacts.iter().map(PathBuf::from);
-            PackageDistributor::new(endpoint, artifacts).map_err(anyhow::Error::from)
+            let artifacts = packages
+                .artifacts
+                .iter()
+                .map(|entry| (entry.path.clone(), entry.publisher_public_key.as_str()));
+            let distributor = PackageDistributor::new(endpoint, artifacts)?;
+            if let Some(path) =
+                super::admin_api::package_upload::PackageUploads::store_directory(config)?
+            {
+                Ok::<_, anyhow::Error>(distributor.with_store(path))
+            } else {
+                Ok(distributor)
+            }
         })
         .transpose()?;
 
@@ -199,8 +204,8 @@ async fn authority_composition(
     if profiles.is_some() {
         let domain = parsed_authority.domain();
         services.push(
-            ServiceLink::new("realms", format!("{origin}/actr/realms/{domain}"))
-                .with_protocol(REALM_PROFILE_PROTOCOL),
+            ServiceLink::new(APP_PROFILE_RELATION, format!("{origin}/actr/apps/{domain}"))
+                .with_protocol(APP_PROFILE_PROTOCOL),
         );
         services.push(
             ServiceLink::new(
@@ -226,7 +231,7 @@ async fn authority_composition(
         authority: parsed_authority.authority_uri(),
         services,
         links: (!links.is_empty()).then(|| links.clone()),
-        realm_signing_keys: None,
+        app_signing_keys: None,
         publisher: None,
     };
     descriptor
@@ -251,7 +256,7 @@ async fn get_descriptor(State(state): State<Arc<AuthorityState>>) -> Response {
     if let Some(profiles) = &state.profiles {
         // Only the background task talks to the Signer; a public request never does.
         match profiles.signing_keys() {
-            Some(member) => descriptor.realm_signing_keys = Some(member.clone()),
+            Some(member) => descriptor.app_signing_keys = Some(member.clone()),
             None => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         }
     }
@@ -272,32 +277,32 @@ async fn get_ice_config(State(state): State<Arc<AuthorityState>>) -> impl IntoRe
     )
 }
 
-/// `GET /actr/realms/{domain}/{realm_id}`: the accepted Realm Profile of an
+/// `GET /actr/apps/{domain}/{app_id}`: the accepted App Profile of an
 /// active or retired Realm, served as signed. Unknown and pending Realms are
 /// `404`.
-async fn get_realm_profile(Path((domain, realm_id)): Path<(String, String)>) -> Response {
-    let name = format!("{realm_id}@{domain}");
+async fn get_app_profile(Path((domain, app_id)): Path<(String, String)>) -> Response {
+    let name = format!("{app_id}@{domain}");
     let found = match Realm::get(&name).await {
         Ok(Some(realm)) if realm.status != RealmStatus::Pending => {
-            RealmProfileRecord::get(&name).await
+            AppProfileRecord::get_document(&name).await
         }
         Ok(_) => Ok(None),
         Err(error) => Err(error),
     };
     let cors = (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
     match found {
-        Ok(Some(record)) => (
+        Ok(Some(document)) => (
             [
                 (header::CONTENT_TYPE, "application/json"),
                 (header::CACHE_CONTROL, "public, max-age=300"),
                 cors,
             ],
-            record.document,
+            document,
         )
             .into_response(),
         Ok(None) => ([cors], StatusCode::NOT_FOUND).into_response(),
         Err(error) => {
-            platform::recording::warn!("Realm Profile {name}: {error}");
+            platform::recording::warn!("App Profile {name}: {error}");
             ([cors], StatusCode::INTERNAL_SERVER_ERROR).into_response()
         }
     }
@@ -305,10 +310,10 @@ async fn get_realm_profile(Path((domain, realm_id)): Path<(String, String)>) -> 
 
 pub async fn build_authority_router(
     config: &LoranConfig,
-    profiles: Option<Arc<RealmProfiles>>,
+    profiles: Option<Arc<AppProfiles>>,
 ) -> anyhow::Result<Router> {
     let (state, packages) = authority_composition(config, profiles).await?;
-    let mut router = Router::new();
+    let mut router = super::admin_api::packages::distribution_router(config);
     if let Some(packages) = packages {
         platform::recording::info!("Adding Actr package hosting routes");
         for href in packages.artifact_hrefs() {
@@ -326,7 +331,7 @@ pub async fn build_authority_router(
             .route("/.well-known/actr", get(get_descriptor))
             .route("/actr/ice-config", get(get_ice_config));
         if profiles.is_some() {
-            routes = routes.route("/actr/realms/{domain}/{realm_id}", get(get_realm_profile));
+            routes = routes.route("/actr/apps/{domain}/{app_id}", get(get_app_profile));
         }
         router = router.merge(routes.with_state(Arc::new(state)));
         if let Some(profiles) = profiles {
@@ -343,10 +348,28 @@ pub async fn build_authority_router(
 mod tests {
     use super::*;
     use axum::{body::Body, body::to_bytes, http::Request, http::StatusCode};
-    use platform::config::{PackagesConfig, authority::AuthorityConfig};
+    use platform::config::{
+        PackagesConfig, authority::AuthorityConfig, packages::PackageArtifactConfig,
+    };
     use tower::ServiceExt;
 
     fn test_config(artifact: &std::path::Path) -> LoranConfig {
+        use base64::Engine as _;
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let manifest = actr_pack::ActrPackageManifest::from_toml(include_str!(
+            "../../../../actr-pack/tests/fixtures/registration-v2.toml"
+        ))
+        .unwrap();
+        let entry = manifest.workload.entry.clone();
+        let publisher_public_key =
+            base64::engine::general_purpose::STANDARD.encode(key.verifying_key().to_bytes());
+        let bytes = actr_pack::pack_actr_package(&actr_pack::ActrPackOptions {
+            manifest,
+            payloads: [(entry, b"test workload".to_vec())].into(),
+            signing_key: key,
+        })
+        .unwrap();
+        std::fs::write(artifact, bytes).unwrap();
         let mut config = LoranConfig::default();
         config.enable = platform::config::ENABLE_SIGNALING
             | platform::config::ENABLE_STUN
@@ -362,7 +385,11 @@ mod tests {
             ..AuthorityConfig::default()
         };
         config.services.packages = Some(PackagesConfig {
-            artifacts: vec![artifact.display().to_string()],
+            artifacts: vec![PackageArtifactConfig {
+                path: artifact.to_owned(),
+                publisher_public_key,
+            }],
+            ..Default::default()
         });
         config
     }
@@ -391,7 +418,6 @@ mod tests {
     async fn descriptor_does_not_advertise_package_hosting() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        std::fs::write(&artifact, b"actor package").unwrap();
         let config = test_config(&artifact);
 
         let (state, packages) = authority_composition(&config, None).await.unwrap();
@@ -417,7 +443,6 @@ mod tests {
     async fn authority_uri_names_a_domain_without_port() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        std::fs::write(&artifact, b"actor package").unwrap();
 
         for (uri, expected) in [
             ("actr://localhost:8081", "not a valid authority URI"),
@@ -439,7 +464,6 @@ mod tests {
     async fn package_hosting_can_run_without_local_authority_discovery() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        std::fs::write(&artifact, b"actor package").unwrap();
         let mut config = test_config(&artifact);
         config.authority.enabled = false;
         config.authority.uri = None;
@@ -486,9 +510,8 @@ mod tests {
     async fn public_http_routes_form_a_complete_bootstrap_chain() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        let artifact_bytes = b"complete actor package";
-        std::fs::write(&artifact, artifact_bytes).unwrap();
         let config = test_config(&artifact);
+        let artifact_bytes = std::fs::read(&artifact).unwrap();
         let app = build_authority_router(&config, None).await.unwrap();
 
         let response = app
@@ -547,10 +570,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn actr_facility_provider_publishes_realm_relations_and_links() {
+    async fn actr_facility_provider_publishes_app_profile_and_realm_management_links() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        std::fs::write(&artifact, b"actor package").unwrap();
         let mut config = provider_config(&artifact);
         config.authority.links = vec!["/i/".to_string()];
 
@@ -560,9 +582,12 @@ mod tests {
             .await
             .unwrap();
         let state = state.unwrap();
-        let realms = state.descriptor.require_service("realms").unwrap();
-        assert_eq!(realms.href, "http://localhost:8081/actr/realms/localhost");
-        assert_eq!(realms.protocol.as_deref(), Some("actr-realm-profile/1"));
+        let apps = state
+            .descriptor
+            .require_service(APP_PROFILE_RELATION)
+            .unwrap();
+        assert_eq!(apps.href, "http://localhost:8081/actr/apps/localhost");
+        assert_eq!(apps.protocol.as_deref(), Some(APP_PROFILE_PROTOCOL));
         let management = state
             .descriptor
             .require_service("realm-management")
@@ -583,7 +608,7 @@ mod tests {
             .await
             .unwrap();
         let state = state.unwrap();
-        assert!(state.descriptor.service("realms").is_none());
+        assert!(state.descriptor.service(APP_PROFILE_RELATION).is_none());
         assert!(state.descriptor.service("realm-management").is_none());
         assert!(state.profiles.is_none());
         assert!(
@@ -603,11 +628,11 @@ mod tests {
 
     #[test]
     fn realm_signing_keys_member_is_self_signed_over_jcs() {
-        use actr_protocol::realm_profile::jcs;
+        use actr_protocol::app_profile::jcs;
         use base64::Engine as _;
         use base64::engine::general_purpose::STANDARD as BASE64;
         use ed25519_dalek::{Signer as _, Verifier as _};
-        use issuer::realm_profile::{realm_signing_key_id, unsigned_realm_signing_keys};
+        use issuer::app_profile::{realm_signing_key_id, unsigned_realm_signing_keys};
 
         let key = ed25519_dalek::SigningKey::from_bytes(&[3u8; 32]);
         let key_id = realm_signing_key_id("provider.example");
@@ -624,14 +649,14 @@ mod tests {
                 "https://provider.example/issuer",
             )],
             links: None,
-            realm_signing_keys: Some(member.clone()),
+            app_signing_keys: Some(member.clone()),
             publisher: None,
         };
         let uri = "actr://provider.example".parse().unwrap();
         descriptor.validate_for(&uri).unwrap();
 
         // The signature covers the member as served, minus `signature`.
-        let mut served = serde_json::to_value(&descriptor).unwrap()["realm_signing_keys"].clone();
+        let mut served = serde_json::to_value(&descriptor).unwrap()["app_signing_keys"].clone();
         served.as_object_mut().unwrap().remove("signature");
         assert_eq!(jcs(&served), payload);
         let signature: [u8; 64] = BASE64
@@ -651,7 +676,6 @@ mod tests {
     async fn descriptor_allows_any_origin_and_head() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        std::fs::write(&artifact, b"actor package").unwrap();
         let app = build_authority_router(&test_config(&artifact), None)
             .await
             .unwrap();
@@ -682,7 +706,6 @@ mod tests {
     async fn descriptor_is_unavailable_until_the_realm_signing_key_is() {
         let directory = tempfile::tempdir().unwrap();
         let artifact = directory.path().join("echo.actr");
-        std::fs::write(&artifact, b"actor package").unwrap();
         let mut config = provider_config(&artifact);
         // Nothing listens here.
         config

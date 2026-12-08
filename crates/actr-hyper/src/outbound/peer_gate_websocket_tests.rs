@@ -153,6 +153,16 @@ struct TestWire {
 
 #[async_trait]
 impl WireHandle for TestWire {
+    fn secure_channel_state(&self) -> crate::transport::SecureChannelState {
+        crate::transport::SecureChannelState::Verified
+    }
+    fn verified_peer_context(
+        &self,
+    ) -> Option<std::sync::Arc<crate::transport::VerifiedPeerContext>> {
+        Some(std::sync::Arc::new(
+            crate::transport::secure_channel::test_context(1),
+        ))
+    }
     fn connection_type(&self) -> ConnType {
         self.kind
     }
@@ -232,13 +242,13 @@ async fn live_websocket_partial_write_is_uncertain_without_replay() {
                         lane: Arc::new(FallbackLane(writes.clone())),
                     }));
                 }
-                let actor = |serial_number| ActrId {
+                let actr = |serial_number| ActrId {
                     realm: "test@example.com".into(),
                     serial_number,
                 };
-                let target = actor(2);
+                let target = actr(2);
                 let transport = Arc::new(PeerTransport::new(
-                    actor(1),
+                    actr(1),
                     Arc::new(TestBuilder {
                         wires,
                         writes: writes.clone(),

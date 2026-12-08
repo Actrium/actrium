@@ -7,9 +7,9 @@
 
 - 地址栏、历史、收藏和分享里出现的都是实例地址，打开它就回到同一个实例；
 - 地址里没有秘密，知道地址不等于有权进入；
-- 程序从哪里下载由 Realm Profile 决定，不写在地址里。
+- 程序从哪里下载由 App Profile 决定，不写在地址里。
 
-包选择无效时以 `REALM_PROFILE_INVALID` 停止打开。见 [Realm Profile §4.2](../../../actr/protocols/realm-profile.zh.md#42-包选择校验)。
+包选择无效时以 `APP_PROFILE_INVALID` 停止打开。见 [App Profile §4.2](../../../actr/protocols/app-profile.zh.md#42-包选择校验)。
 
 ## 2. 链接形式
 
@@ -20,13 +20,13 @@ actr://acme.com/k7m2q9xh/today?view=week#item-3
 
 - `acme.com` 是 Realm 域名，也是用户看到的信任根；`k7m2q9xh` 是 RealmId；
 - RealmId 之后的路径、query 和 fragment 原样交给应用，用于页面内定位，不影响打开哪个实例；
-- 第一段写成 `<serial>.<realm_id>`（如 `actr://acme.com/2af01.k7m2q9xh`）时指向该实例里的某个 Actor：打开流程相同，只是直接连接这个 Actor 而不按类型查找，它的类型必须与包相同；程序升级替换 Actor 后这类链接失效，所以分享时默认用实例链接；
+- 第一段写成 `<serial>.<realm_id>`（如 `actr://acme.com/2af01.k7m2q9xh`）时指向该实例里的某个 Actr：打开流程相同，只是直接连接这个 Actr 而不按类型查找，它的类型必须与包相同；程序升级替换 Actr 后这类链接失效，所以分享时默认用实例链接；
 - Realm 链接的输入与分享只支持 `actr://`。`https://` 地址以 `URI_SCHEME_INVALID` 拒绝，Actrium 不通过 `links` 转换；
 - 本机 Realm 的地址形如 `actr://<installation-id>.actr.alt/h3x8p2wq`，只在本安装有效。
 
 ## 3. 打开
 
-Actrium 验证已签名的 Realm Profile，从 `packages` 解析 `primary_package` 和 `front_package`，只获取并验证 Front 归档。客户端按选定的 Service 类型检查 Front 的必需依赖，在 Attach 时与通过身份验证的 Service 核对 RPC 契约。
+Actrium 验证已签名的 App Profile，从 `packages` 解析 `primary_package` 和 `front_package`，只获取并验证 Front 归档。客户端按选定的 Service 类型检查 Front 的必需依赖，在 Attach 时与通过身份验证的 Service 核对 RPC 契约。
 
 产品层面的要求：
 
@@ -63,8 +63,8 @@ Actrium 验证已签名的 Realm Profile，从 `packages` 解析 `primary_packag
 
 以下格式一律拒绝，只能通过显式迁移工具导入：
 
-- `actr://<publisher>/<program>@<version>[?service=<ActorId>]`（早期产品草案的 Create/Attach URI）；
-- 只含数值 `realm_id` 的旧 ActorId；
+- `actr://<publisher>/<program>@<version>[?service=<ActrId>]`（早期产品草案的 Create/Attach URI）；
+- 只含数值 `realm_id` 的旧 ActrId；
 - `actr://<realm>:<publisher>+<name>@<version>`（早期原型）。
 
 ## 7. 错误码
@@ -78,15 +78,15 @@ Actrium 验证已签名的 Realm Profile，从 `packages` 解析 `primary_packag
 | `URI_LABEL_INVALID` | RealmId 不合法 |
 | `URI_LEGACY_FORM` | 旧格式，需要迁移工具导入 |
 | `URI_LOCAL_REALM_FOREIGN` | 本机 Realm 地址不属于本安装 |
-| `REALM_KEYS_INVALID` | 域名的 `realm_signing_keys` 缺失、签名或轮换链无效，或 `sequence` 回退 |
-| `REALM_PROFILE_UNAVAILABLE` | 取不到有效 Realm Profile |
-| `REALM_PROFILE_INVALID` | Realm Profile 签名无效或 Realm 名不符 |
-| `REALM_PROFILE_ROLLBACK` | Realm Profile 的 `sequence` 回退 |
+| `REALM_KEYS_INVALID` | 域名的 `app_signing_keys` 缺失、签名或轮换链无效，或 `sequence` 回退 |
+| `APP_PROFILE_UNAVAILABLE` | 取不到有效 App Profile |
+| `APP_PROFILE_INVALID` | App Profile 签名无效或 Realm 名不符 |
+| `APP_PROFILE_ROLLBACK` | App Profile 的 `sequence` 回退 |
 | `ACTR_FACILITY_PROVIDER_MISMATCH` | `provider.id` 与已接受的不同 |
 | `REALM_RETIRED` | Realm 已退役 |
 | `PACKAGE_DIGEST_MISMATCH` | 下载的归档与其包角色所固定的摘要不符 |
 | `PACKAGE_SIGNATURE_INVALID` | 包签名验证失败 |
-| `SERVICE_NOT_FOUND` | Realm 内匹配固定 Service 包类型的 Actor 为零个或多个 |
-| `SERVICE_ACTOR_TYPE_MISMATCH` | 链接所指 Actor 的类型与固定的 Service 包类型不符 |
+| `SERVICE_NOT_FOUND` | Realm 内匹配固定 Service 包类型的 Actr 为零个或多个 |
+| `SERVICE_ACTR_TYPE_MISMATCH` | 链接所指 Actr 的类型与固定的 Service 包类型不符 |
 
 错误码供日志、测试和开发者工具使用；给用户的文案必须说明可以怎么做。

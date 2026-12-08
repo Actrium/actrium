@@ -7,10 +7,10 @@
 | 层 | 标识 | 证明什么 |
 |---|---|---|
 | Publisher | 规范化域名 | 当前谁控制发布入口 |
-| Program Release | `publisher/program@version` 与固定的归档摘要 | 发布了哪个 Actor 包版本 |
-| Service | ActorId + Actor credential | 当前在与哪个运行实例通信 |
+| Program Release | `publisher/program@version` 与固定的归档摘要 | 发布了哪个 Actr 包版本 |
+| Service | ActrId + Actr credential | 当前在与哪个运行实例通信 |
 
-HTTPS 不能证明程序无恶意；Marketplace 审核不能证明网络中的 Actor 身份；Actor credential 也不能证明本地加载的 Guest 是正确版本。
+HTTPS 不能证明程序无恶意；Marketplace 审核不能证明网络中的 Actr 身份；Actr credential 也不能证明本地加载的 Guest 是正确版本。
 
 ## 2. Publisher 身份
 
@@ -36,7 +36,7 @@ Publisher Profile 作为 authority descriptor 的可选成员 `publisher` 发布
 GET https://<publisher>/.well-known/actr
 ```
 
-`publisher` 成员已在 Actr Authority Discovery §4.5 定义；按 authority-discovery 的规定，`/.well-known/actr` 之下不定义子路径，因此 Publisher 不另设 well-known 文件。同一份 descriptor 还可以承载 `realm_signing_keys`（若该域名下也有 Realm）与 `services`。
+`publisher` 成员已在 Actr Authority Discovery §4.5 定义；按 authority-discovery 的规定，`/.well-known/actr` 之下不定义子路径，因此 Publisher 不另设 well-known 文件。同一份 descriptor 还可以承载 `app_signing_keys`（若该域名下也有 Realm）与 `services`。
 
 bootstrap URL 由 Publisher 身份域名直接导出，必须使用标准 HTTPS 443。
 
@@ -75,20 +75,20 @@ offline root 是强烈推荐的 Publisher 运维方式，但是否要求硬件/�
 
 ## 3. 包从哪来
 
-Publisher 分别签署并分发各包。创建 Realm 时，从 Program Catalog、Marketplace、Publisher 或本地文件选择 Service 和 Front，将精确类型、下载地址和摘要写入 `packages`，由 Realm 签署 Profile。本机 Realm 在设备上保存选择。打开联网实例时使用其[签名 Realm Profile](../../../actr/protocols/realm-profile.zh.md#6-使用-realm)。
+Publisher 分别签署并分发各包。创建 Realm 时，从 Program Catalog、Marketplace、Publisher 或本地文件选择 Service 和 Front，将精确类型、下载地址和摘要写入 `packages`，由 Realm 签署 Profile。本机 Realm 在设备上保存选择。打开联网实例时使用其[签名 App Profile](../../../actr/protocols/app-profile.zh.md#6-使用-realm)。
 
 ## 4. Service 包与 Front 包
 
 ### 4.1 包的边界
 
-每个 `actr-package/2` 包声明一个 Actor 类型和一个 Workload。Host 核对各包的 Workload Profile 是否符合所选角色和分发策略。见 [Actor Package](../../../actr/protocols/actor-package.zh.md)。
+每个 `actr-package/2` 包声明一个 Actr 类型和一个 Workload。Host 核对各包的 Workload Profile 是否符合所选角色和分发策略。见 [Actr Package](../../../actr/protocols/actr-package.zh.md)。
 
-- **Service 包。** `[workload]` 选择 Service 可执行文件。Realm Profile 解析的主包 `packages[primary_package]` 指向该归档。
+- **Service 包。** `[workload]` 选择 Service 可执行文件。App Profile 解析的主包 `packages[primary_package]` 指向该归档。
   Marketplace Service 使用 `actr.component/1`。
 - **Front 包。** `[workload]` 以 `keel.guest/1` 选择 Keel Guest。
   `[workload.keel]` 声明其运行时、能力清单和 Keel 契约。
   Product v1 的 Front 清单保留 `service` 依赖别名，并必须声明 `required = true`。
-  `actor` 和 `version` 约束必须与 Realm 选定的 Service 匹配。
+  `actr` 和 `version` 约束必须与 Realm 选定的 Service 匹配。
 
 每份 Product v1 清单在 `[[files]]` 中恰好列出一个角色为 `workload` 的入口。Guest 能力清单使用 `profile`，Keel 和 Proto 契约使用 `contract`，
 图标和静态资源使用 `resource`。
@@ -141,7 +141,7 @@ v1 Marketplace 第三方 Service workload 必须是：
 - 目标 ABI 在 Actrium 支持列表内；
 - 通过 import/export allowlist；
 - 带 fuel、wall-clock timeout、memory、table、stream 和 I/O 配额；
-- 所有 Workspace、网络和 Actor 能力经 Service Host broker。
+- 所有 Workspace、网络和 Actr 能力经 Service Host broker。
 
 ### 5.2 Native Service
 
@@ -172,7 +172,7 @@ v1 Marketplace 仍只开放 WASM Service。Native Capsule 是桌面优先的后�
 
 v1 不引入「没有 Service 的页面应用」特例。工具链为 UI-only 程序生成一个平台定义的最小 WASM Service Component：
 
-- 它仍有与 Program Release 相同的 ActrType 和独立 ActorId；
+- 它仍有与 Program Release 相同的 ActrType 和独立 ActrId；
 - 默认没有 Workspace 和外部网络能力；
 - 只实现 session、health 和可选的最小 key-value contract；
 - 同样经过包签名、资源限制和 Service 生命周期；
@@ -184,9 +184,9 @@ v1 不引入「没有 Service 的页面应用」特例。工具链为 UI-only �
 
 Actr 基础清单提供以下表。
 
-- `[actor]` 声明 Publisher、程序名和发布版本。
+- `[actr]` 声明 Publisher、程序名和发布版本。
 - `[workload]` 声明各自的 profile 和入口，`[host]` 声明 Host API 版本范围和能力要求。
-- `[dependencies.<alias>]` 声明 Actor 依赖的类型、版本约束和契约路径。
+- `[dependencies.<alias>]` 声明 Actr 依赖的类型、版本约束和契约路径。
 - `[signature]` 声明签名算法和 `key-id`。
 - `[[files]]` 记录包内文件的角色、大小和 SHA-256，也包含随包分发的依赖锁。
 - Service manifest 的 `[workspace]` 声明静态的 `requirement`、`access` 和 `providers`。
@@ -194,7 +194,7 @@ Actr 基础清单提供以下表。
 Front 按 `dependencies.service.contract` 读取自己包内的 RPC Proto，Service 按自身清单选取导出的 Proto。
 两个文件的角色必须为 `contract`，SHA-256 必须一致，包内路径和文件名可以不同。
 RPC Proto 必须在一个文件内定义所有引用的消息和枚举类型，不得包含 `import`。
-Attach 指纹见[第 06 章 §2.2](06-runtime-and-protocol.zh.md#22-front-actor-类型)。
+Attach 指纹见[第 06 章 §2.2](06-runtime-and-protocol.zh.md#22-front-actr-类型)。
 
 Service 节点使用现有 Actr `actr.toml` 格式配置 Realm、信令和信任等部署参数。字段见
 [节点配置定义](../../../crates/actr-config/src/actr_raw.rs)。Workspace 要求来自签名 Service manifest 的
@@ -246,7 +246,7 @@ Guest 堆、执行时间、render op 上限，以及 Service 内存、fuel、存
 - Guest heap、单次执行时间、render op；
 - Service memory/fuel/storage/network；
 - 平台支持的工具链下的 Host API 与 Workload/Guest 契约兼容性。
-- 数据分类、预期 Actor 出口、terminal egress、required/optional 和最低节点结论。
+- 数据分类、预期 Actr 出口、terminal egress、required/optional 和最低节点结论。
 
 新增高风险权限必须发布新版本，并在升级时重新确认。
 
@@ -256,7 +256,7 @@ Privacy Declaration 是静态 allowlist 和安装说明，不是运行时隐私�
 
 ### 8.1 检查顺序
 
-打开已有 Realm 时，客户端验证 Realm Profile，再获取并验证选定的 Front 归档。
+打开已有 Realm 时，客户端验证 App Profile，再获取并验证选定的 Front 归档。
 按签名的 Service 引用检查 Front 的 `dependencies.service`，在 Attach 时与通过身份验证的
 Service 核对 RPC 契约。部署 Service 或导入本地包时，验证所选归档及其兼容性。
 
@@ -270,7 +270,7 @@ Service 核对 RPC 契约。部署 Service 或导入本地包时，验证所选�
 6. `actr-package/2` 格式和 `signature.key-id`。
 7. 清单声明的 Publisher 对应的 Publisher Profile。
 8. Ed25519 签名。
-9. 签名清单中的 Actor 身份和入口，以及 Workload Profile 是否符合 Realm 选定的包角色和第 4.1 节的分发策略。
+9. 签名清单中的 Actr 身份和入口，以及 Workload Profile 是否符合 Realm 选定的包角色和第 4.1 节的分发策略。
 10. ZIP 文件清单、大小和 SHA-256 与 `[[files]]` 精确匹配。
 11. 对 Front 包，检查 Guest 静态依赖和能力清单。
 12. 对 WASM Service 包，检查 WASM imports。
@@ -326,7 +326,7 @@ Marketplace 可以：
 - 记录 Publisher 验证；
 - 静态/动态审核；
 - 风险评级；
-- 记录每个精确 Actor 包类型已见的摘要。
+- 记录每个精确 Actr 包类型已见的摘要。
 - 发布撤销和恶意软件情报；
 - 提供缓存或镜像。
 
@@ -367,14 +367,14 @@ Program Catalog 可以提示新版本，但 Service 不自动原地升级。
 v1 升级：
 
 1. 安装新 Program Release；
-2. 在同一 Realm 内创建新 Service，获得新 ActorId；
+2. 在同一 Realm 内创建新 Service，获得新 ActrId；
 3. 旧 Service 生成迁移快照；
 4. 显式交接 Workspace lease；
 5. 新 Service 导入并验证；
-6. 用户确认切换，随后以 `publish_profile` 发布主包引用指向新 Service 归档的 Realm Profile；
-7. 旧 Service 保留回滚窗口后归档；回滚即再发布一份指回旧包、`sequence` 更高的 Realm Profile。
+6. 用户确认切换，随后以 `publish_profile` 发布主包引用指向新 Service 归档的 App Profile；
+7. 旧 Service 保留回滚窗口后归档；回滚即再发布一份指回旧包、`sequence` 更高的 App Profile。
 
-这样避免 ActorId 中版本与实际 workload 不一致，也让失败回滚可解释。
+这样避免 ActrId 中版本与实际 workload 不一致，也让失败回滚可解释。
 
 ## 14. 本地开发与自建
 
@@ -410,6 +410,6 @@ cache/extracted/sha256/<digest>/...
 - 原子写入；
 - 未完成下载隔离；
 - 缓存元数据记录 Publisher key 与验证时间；
-- 保存已接受的 Realm Profile 及其固定的归档，供离线重新验证。
+- 保存已接受的 App Profile 及其固定的归档，供离线重新验证。
 - Publisher 离线时，本地实例按离线策略使用固定的 Service 和 Front 包运行。
 - Realm 凭据/撤销过期时按离线安全政策处理，不等同于 package 验证失败。

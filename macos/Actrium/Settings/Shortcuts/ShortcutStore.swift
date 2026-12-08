@@ -103,7 +103,7 @@ final class ShortcutStore: ObservableObject {
     @Published var bindings: [ShortcutAction: ShortcutBinding]
 
     static let defaults: [ShortcutAction: ShortcutBinding] = [
-        .newWindow: ShortcutBinding(key: "n", modifiers: NSEvent.ModifierFlags([.command, .shift]).rawValue),
+        .newWindow: ShortcutBinding(key: "n", modifiers: NSEvent.ModifierFlags.command.rawValue),
         .newTab: ShortcutBinding(key: "t", modifiers: NSEvent.ModifierFlags.command.rawValue),
         .closeTab: ShortcutBinding(key: "w", modifiers: NSEvent.ModifierFlags.command.rawValue),
         .reload: ShortcutBinding(key: "r", modifiers: NSEvent.ModifierFlags.command.rawValue),

@@ -13,7 +13,7 @@ IANA `actr` Well-Known URI registration.
 Each domain publishes one public authority descriptor at
 `https://<domain>/.well-known/actr`. It states which Actr services the domain
 offers and may carry Realm signing keys, a Publisher Profile, and Realm link
-prefixes. It does not define runtime Actor discovery, signaling,
+prefixes. It does not define runtime Actr discovery, signaling,
 authentication, or ICE configuration protocols; `actr:` URIs are defined by the
 [Actr URI specification](uri.md).
 
@@ -35,8 +35,8 @@ Version 1 defines no additional path components below `/.well-known/actr`,
 and no specification may assign meaning to such subpaths. Information that is
 specific to one Realm or to one publisher is not discovered through subpaths.
 Instead, the descriptor MAY carry the signed members defined in Section 4.4
-and Section 4.5, and the `realms` relation (Section 4.3) locates the Realm
-Profiles defined by [Actr Realm Profile](realm-profile.md). One domain can
+and Section 4.5, and the `apps` relation (Section 4.3) locates the App
+Profiles defined by [Actr App Profile](app-profile.md). One domain can
 therefore name many Realms. A deployment that requires
 independently controlled discovery documents should use distinct Actr
 authorities, normally distinct hostnames.
@@ -136,13 +136,13 @@ Version 1 defines these core relations:
 
 | Relation | Purpose |
 | --- | --- |
-| `signaling` | Establish Actor connectivity and exchange session negotiation messages. |
+| `signaling` | Establish Actr connectivity and exchange session negotiation messages. |
 | `identity` | Resolve identities, keys, and authentication metadata. |
-| `discovery` | After an Actor starts, discover available Actor instances by dependency, contract, and capability. |
+| `discovery` | After an Actr starts, discover available Actr instances by dependency, contract, and capability. |
 | `ice-config` | Obtain ICE server configuration and, after authorization, short-lived TURN credentials as defined by [Actr ICE Configuration](ice-configuration.md). |
-| `contracts` | Obtain public Actor contract and interface descriptions. |
-| `realms` | Retrieve signed Realm Profiles for Realms named under this domain from where they are stored, as defined by [Actr Realm Profile](realm-profile.md). The protocol value is `actr-realm-profile/1`. |
-| `realm-management` | Accept Realm management requests (`POST`) for Realms this authority serves as an Actr Facility Provider, as defined by [Actr Realm Profile](realm-profile.md), Section 8. The protocol value is `actr-realm-management/1`. |
+| `contracts` | Obtain public Actr contract and interface descriptions. |
+| `apps` | Retrieve signed App Profiles for Realms named under this domain from where they are stored, as defined by [Actr App Profile](app-profile.md). The protocol value is `actr-app-profile/1`. |
+| `realm-management` | Accept Realm management requests (`POST`) for Realms this authority serves as an Actr Facility Provider, as defined by [Actr App Profile](app-profile.md), Section 8. The protocol value is `actr-realm-management/1`. |
 
 Extension relation values **MUST** be absolute URIs controlled by the extension
 author. This avoids collisions with short core relation names.
@@ -154,20 +154,20 @@ credentials in this public document.
 
 The `signaling` and `ice-config` links of a descriptor serve the authority
 itself; they have nothing to do with the Realms named under the domain. A client **MUST** reach a Realm only through the Actr Facility Provider named
-by that Realm's accepted Realm Profile and **MUST NOT** use any other Actr Facility
-Provider, including these links, when the Realm Profile is unavailable,
+by that Realm's accepted App Profile and **MUST NOT** use any other Actr Facility
+Provider, including these links, when the App Profile is unavailable,
 invalid, or retired.
 
-### 4.4 `realm_signing_keys`
+### 4.4 `app_signing_keys`
 
-`realm_signing_keys` is an optional member. When present, the domain is the
+`app_signing_keys` is an optional member. When present, the domain is the
 domain of Realm names `<realm_id>@<domain>`.
 
 The member publishes the Realm signing keys, which are the long-term trust
 root of every Realm named under the domain:
 
 ```json
-"realm_signing_keys": {
+"app_signing_keys": {
   "sequence": 3,
   "keys": [
     { "id": "rs-2026-1", "algorithm": "Ed25519", "public_key": "<base64>", "status": "active" },
@@ -187,7 +187,7 @@ root of every Realm named under the domain:
   `algorithm` (version 1 defines only `Ed25519`), a base64 `public_key`, and
   `status`. An `id` names one public key for the whole history of the domain
   and **MUST NOT** be reused. An `active` key signs; a `retired` key no longer
-  signs, but signatures it made earlier, such as on existing Realm Profiles,
+  signs, but signatures it made earlier, such as on existing App Profiles,
   stay valid, and it never becomes `active` again. Because signatures carry no
   trusted time, `retired` gives no security guarantee; revoking a key requires
   removing it. Removing a key from `keys` revokes it: nothing it signed is
@@ -247,8 +247,8 @@ A domain owner replaces an old key `old` with a new key `new` in three steps:
    `sequence` to `rotations`, and still sign the member with `old`. Clients
    that pinned `old` accept `new` through it.
 2. **Switch.** At least 24 hours later (the client refresh interval, see
-   [Actr Realm Profile](realm-profile.md), Section 6), publish a member signed
-   by `new` with `old` set to `retired`. From then on Realm Profiles and
+   [Actr App Profile](app-profile.md), Section 6), publish a member signed
+   by `new` with `old` set to `retired`. From then on App Profiles and
    management envelopes are signed only with `new`, and existing Realm
    Profiles are re-signed with it.
 3. **Remove.** Keep `old` listed as `retired` for at least 365 days so that
@@ -275,7 +275,7 @@ for this purpose.
 
 The Publisher Profile uses snake_case member names and
 `"schema": "actr.publisher/v1"`. Its full format, key roles, and rotation
-rules are left to the Actor Package specification (Section 10). At the
+rules are left to the Actr Package specification (Section 10). At the
 descriptor level:
 
 - `domain` **MUST** equal the host of `authority`;
@@ -287,12 +287,12 @@ descriptor level:
   and optional `rotations` follow Section 4.4: the same format, limits,
   acceptance rules, and rotation steps, with the Publisher Profile `sequence`
   as the member `sequence`, independently of the descriptor's HTTP caching;
-  package signing keys follow [Actor Package](actor-package.zh.md) (Chinese
+  package signing keys follow [Actr Package](actr-package.zh.md) (Chinese
   only), Section 6.8.
 
 An Actr Facility Provider that registers publishers does so through a
 `register_publisher` request in the Actr management envelope of
-[Actr Realm Profile](realm-profile.md), Section 8, with a `publisher` member
+[Actr App Profile](app-profile.md), Section 8, with a `publisher` member
 (the normalized Publisher ID) in place of `realm`, signed by an active
 Publisher Profile signing key, not through a challenge placed in the public
 descriptor.
@@ -313,7 +313,7 @@ domain are Realm links: `https://<domain><prefix><realm_id>…` corresponds to
 ### 4.7 Signed and unsigned parts
 
 The descriptor as a whole remains an unsigned public document protected by
-HTTPS. `realm_signing_keys` and `publisher` are verified only by their own
+HTTPS. `app_signing_keys` and `publisher` are verified only by their own
 signatures, and a valid signature on one of them does not authenticate any
 other member. The document size limit in Section 6 applies to the whole
 descriptor, including signed members.
@@ -362,8 +362,8 @@ Credentialed cross-origin discovery is not defined by this specification.
 ## 7. Versioning and compatibility
 
 Compatible revisions may add optional members, new URI-valued extension
-relations, or clarification without changing `version`. The `realms` relation
-and the `realm_signing_keys`, `publisher`, and `links` members are such additions: clients
+relations, or clarification without changing `version`. The `apps` relation
+and the `app_signing_keys`, `publisher`, and `links` members are such additions: clients
 that do not implement them ignore them. A revision that
 changes the meaning of an existing member or makes a previously valid
 descriptor invalid requires a new descriptor version.
@@ -402,7 +402,7 @@ This initial draft deliberately leaves the following work open:
 - stabilize the Actr URI specification and its authority mapping;
 - define the individual service protocols and their allowed URI schemes;
 - decide whether service ordering, priority, or failover metadata is needed;
-- specify the `actr.publisher/v1` Publisher Profile format in the Actor
+- specify the `actr.publisher/v1` Publisher Profile format in the Actr
   Package specification;
 - define delegated Realm-creation keys, which version 1 does not provide;
 - add interoperability fixtures and negative test cases;

@@ -143,8 +143,9 @@ struct URLParsingTests {
     }
 
     private func makeRealmBinding() throws -> RealmServiceBinding {
-        let profile = RealmProfileInfo(
-            realmName: "demo@example.test", displayName: "Demo", status: "active", sequence: 1,
+        let profile = AppProfileInfo(
+            realmName: "demo@example.test", applicationTemplateId: "demo",
+            displayName: "Demo", status: "active", sequence: 1,
             primaryPackage: "service", frontPackage: "front", packages: [],
             packageHref: "https://example.test/front.actr", packageSha256: "",
             packageType: "example.test/front@1.0.0", serviceHref: "https://example.test/service.actr",
@@ -160,7 +161,7 @@ struct URLParsingTests {
                 runtime: ActriumRuntime(actriumVersion: "1.0.0", frontHostApi: "1.0", keelApi: "1.0"),
                 programCapabilities: [], routes: []
             ),
-            trustedFrontKey: Data(), capabilitiesJSON: #"{"hostModules":{}}"#
+            trustedFrontKey: Data(), capabilitiesJSON: #"{"hostModules":{}}"#, permissions: []
         )
     }
 }

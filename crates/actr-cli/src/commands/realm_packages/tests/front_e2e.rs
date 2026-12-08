@@ -1,8 +1,8 @@
 use super::*;
 use crate::commands::realm_members::{KeyArgs, Member};
 use actr_hyper::{ActrRef, Node, WorkloadPackage};
+use actr_protocol::app_profile::{FrontUpdate, LocalRealmFront};
 use actr_protocol::realm_membership::{MembershipOp, MembershipRequest};
-use actr_protocol::realm_profile::{FrontUpdate, LocalRealmFront};
 use actr_protocol::{ActrId, PayloadType, RpcRequest};
 use prost::Message;
 
@@ -50,7 +50,7 @@ struct Request {
     issuer_profile_url: String,
     issuer_ca: PathBuf,
     package_key: String,
-    service_actors: Option<[String; 2]>,
+    service_actrs: Option<[String; 2]>,
 }
 
 #[tokio::test]
@@ -79,7 +79,7 @@ async fn realm_package_verifier_fixture() -> Result<()> {
 }
 
 /// Exercise the release CLI and native Front before publication and after
-/// both release and rollback against the live Service Actors.
+/// both release and rollback against the live Service Actrs.
 #[tokio::test]
 #[ignore = "started by package-runtime-echo/lib/realm-scenarios.sh"]
 async fn realm_front_release_fixture() -> Result<()> {
@@ -126,7 +126,7 @@ async fn realm_front_release_fixture() -> Result<()> {
         output: request.output.clone(),
     };
     // Start the joint Service switch from an already accepted Local Front.
-    let local_archive = if request.service_actors.is_some() {
+    let local_archive = if request.service_actrs.is_some() {
         let pair = fetch_with(&args, &get).await?;
         let archive = std::fs::read(pair["front"].as_str().context("verified Front path")?)?;
         let (profile, _, _) =
@@ -162,13 +162,13 @@ async fn realm_front_release_fixture() -> Result<()> {
     };
     let mut previous = None;
     let mut original = None;
-    let mut original_selection: Option<RealmPackageSelection> = None;
+    let mut original_selection: Option<AppPackageSelection> = None;
     for step in 0..3 {
         if step > 0 {
             let selection = (step == 1)
-                .then(|| crate::commands::realm::read_selection(&request.selection))
+                .then(|| crate::commands::app::read_selection(&request.selection))
                 .transpose()?;
-            if step == 1 && request.service_actors.is_some() {
+            if step == 1 && request.service_actrs.is_some() {
                 let (baseline, _, _) =
                     resolve_profile(realm, None, |url| get(url, DOCUMENT_LIMIT), None).await?;
                 let mut incompatible = selection.clone().context("target selection")?;
@@ -255,7 +255,7 @@ async fn realm_front_release_fixture() -> Result<()> {
         } else {
             std::fs::read(pair["front"].as_str().context("verified Front path")?)?
         };
-        let (candidate, service_actor) = call_echo(
+        let (candidate, service_actr) = call_echo(
             &profile,
             front_archive,
             &request.front_key,
@@ -263,25 +263,25 @@ async fn realm_front_release_fixture() -> Result<()> {
             &request.output.join(format!("runtime-{step}")),
         )
         .await?;
-        if let Some(actors) = &request.service_actors {
+        if let Some(actrs) = &request.service_actrs {
             ensure!(
                 front.local_path.is_some() == (step != 1),
                 "Service release did not switch away from and restore the Local Front"
             );
-            let expected = &actors[usize::from(step == 1)];
+            let expected = &actrs[usize::from(step == 1)];
             ensure!(
-                service_actor.to_string_repr() == *expected,
-                "RPC reached the wrong Service Actor"
+                service_actr.to_string_repr() == *expected,
+                "RPC reached the wrong Service Actr"
             );
             let document: Value = serde_json::from_slice(profile.document())?;
             ensure!(
-                document.get("service_actor_id").is_none(),
-                "signed Profile pinned an ActorId"
+                document.get("service_actr_id").is_none(),
+                "signed Profile pinned an ActrId"
             );
         }
         println!(
-            "{} sequence={} front={} front_sha256={} service={} service_sha256={} service_actor={}",
-            if request.service_actors.is_some() {
+            "{} sequence={} front={} front_sha256={} service={} service_sha256={} service_actr={}",
+            if request.service_actrs.is_some() {
                 "SERVICE_SWITCH"
             } else {
                 "FRONT_RELEASE"
@@ -291,23 +291,23 @@ async fn realm_front_release_fixture() -> Result<()> {
             front.sha256,
             service.r#type,
             service.sha256,
-            service_actor.to_string_repr()
+            service_actr.to_string_repr()
         );
-        if let Some((first_sequence, first_service, first_front, first_actor)) = &original {
+        if let Some((first_sequence, first_service, first_front, first_actr)) = &original {
             ensure!(
                 profile.sequence == first_sequence + step,
                 "unexpected Profile sequence"
             );
-            if request.service_actors.is_none() || step == 2 {
+            if request.service_actrs.is_none() || step == 2 {
                 ensure!(
-                    service == first_service && service_actor == *first_actor,
+                    service == first_service && service_actr == *first_actr,
                     "did not call the original Service"
                 );
             } else {
                 ensure!(
                     service.r#type != first_service.r#type
                         && service.sha256 != first_service.sha256
-                        && service_actor != *first_actor,
+                        && service_actr != *first_actr,
                     "candidate Service was not activated"
                 );
             }
@@ -329,7 +329,7 @@ async fn realm_front_release_fixture() -> Result<()> {
                 profile.sequence,
                 service.clone(),
                 front.clone(),
-                service_actor,
+                service_actr,
             ));
         }
         if let Some(old) = previous.replace(candidate) {
@@ -345,7 +345,7 @@ async fn realm_front_release_fixture() -> Result<()> {
 }
 
 async fn call_echo(
-    profile: &RealmProfile,
+    profile: &AppProfile,
     archive: Vec<u8>,
     front_key: &Path,
     package_key: &str,
@@ -367,11 +367,11 @@ async fn call_echo(
         .await?
         .start()
         .await?;
-    let actor = candidate.discover_service(&target).await?;
+    let actr = candidate.discover_service(&target).await?;
     let message = format!("package-release-{}", profile.sequence);
     let response = candidate
         .call_remote(
-            actor.clone(),
+            actr.clone(),
             EchoRequest {
                 message: message.clone(),
             },
@@ -382,12 +382,12 @@ async fn call_echo(
         response.reply.ends_with(&message),
         "Echo RPC did not return the request"
     );
-    Ok((candidate, actor))
+    Ok((candidate, actr))
 }
 
 fn front_config(
-    profile: &RealmProfile,
-    service: &RealmPackage,
+    profile: &AppProfile,
+    service: &AppProfilePackage,
     front_key: &Path,
     package_key: &str,
     directory: &Path,
@@ -418,7 +418,7 @@ fn front_config(
             "edition = 1\n[signaling]\nurl = {}\n[issuer_endpoint]\nurl = {}\n[deployment]\nrealm = {}\nrealm_client_key = {}\n[hyper]\ndata_dir = {}\n[discovery]\nvisible = false\n[webrtc]\nforce_relay = true\nstun_urls = {}\nturn_urls = {}\n[[acl.rules]]\npermission = \"allow\"\ntype = {}\nrealm = \"self\"\n[[trust]]\nkind = \"static\"\npubkey_b64 = {}\n",
             quote(&signaling.url),
             quote(&profile.issuer.url),
-            quote(&profile.realm.name),
+            quote(&profile.app.name),
             quote(front_key.to_str().context("non-UTF-8 Front key path")?),
             quote(directory.to_str().context("non-UTF-8 runtime directory")?),
             serde_json::to_string(&ice_urls("stun"))?,

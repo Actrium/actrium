@@ -56,7 +56,7 @@ pub struct WebIssuerClient {
 }
 
 /// A browser device key provisioned through Realm membership (for example by
-/// importing the output of `actr realm join`). Never generate an unregistered
+/// importing the output of `actr app join`). Never generate an unregistered
 /// replacement when this key is absent or revoked.
 pub struct WebRealmClientKey {
     realm: String,
@@ -152,9 +152,9 @@ impl WebIssuerClient {
     }
 
     /// Re-authenticate a workload and re-issue credentials for its existing,
-    /// stable ActrId. `/reissue` also establishes the Actor-key binding
+    /// stable ActrId. `/reissue` also establishes the Actr-key binding
     /// Issuer-side when the identity has none (credentials registered before
-    /// Actor keys existed), which is the heal for a relay Actor-channel
+    /// Actr keys existed), which is the heal for a relay Actr-channel
     /// enrollment rejected with 403.
     pub async fn reissue_credential(
         &self,

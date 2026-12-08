@@ -51,7 +51,7 @@ pub struct ManifestRawConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawPackageConfig {
-    /// Package name (also used as the actor type name)
+    /// Package name (also used as the actr type name)
     pub name: String,
 
     /// Publisher identifier (e.g., "acme")
@@ -89,6 +89,9 @@ pub struct RawBinaryConfig {
 
     #[serde(default)]
     pub target: Option<String>,
+
+    #[serde(default)]
+    pub rpc_contract: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -155,7 +158,7 @@ pub enum RawDependency {
         service: Option<String>,
 
         /// Optional cross-Realm override: a Realm name `<realm_id>@<domain>`.
-        /// Defaults to the Actor's own Realm.
+        /// Defaults to the Actr's own Realm.
         #[serde(default)]
         realm: Option<String>,
     },
@@ -216,7 +219,7 @@ pub struct RawDeploymentConfig {
     #[serde(default)]
     pub realm: Option<String>,
 
-    /// Realm client key file from `actr realm join`, which signs the
+    /// Realm client key file from `actr app join`, which signs the
     /// Issuer requests; relative to the config file's directory.
     #[serde(default)]
     pub realm_client_key: Option<PathBuf>,

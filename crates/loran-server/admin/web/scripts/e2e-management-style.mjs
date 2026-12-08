@@ -113,8 +113,8 @@ try {
   token = await page.evaluate(() => localStorage.getItem("loran_admin_token"));
   const appName = "Review style App";
   const realm = "review-style-" + randomUUID().slice(0, 8) + "@localhost";
-  assert.equal((await api("/admin/api/realms", "POST", {
-    realm, enabled: true, display_name: appName, ...selection,
+  assert.equal((await api("/admin/api/apps", "POST", {
+    app_id: realm, enabled: true, display_name: appName, application_template_id: "review-style", ...selection,
   })).status(), 201);
   const unauthorized = await api(registryApi + fixture.id + "/suspend", "POST", undefined, false);
   assert.equal(unauthorized.status(), 401);
@@ -122,12 +122,44 @@ try {
   pass("Registry mutations still require an Admin session");
 
   await page.goto(url(appList));
-  const appRow = table("Apps").getByRole("row").filter({ has: page.getByText(realm, { exact: true }) });
-  const listTitle = heading("Apps");
+  const publisherEntry = page.getByRole("link", { name: "Application Publisher", exact: true });
+  const publisherSections = page.getByRole("navigation", { name: "Application Publisher sections" });
+  const applicationsTab = publisherSections.getByRole("link", { name: "Applications", exact: true });
+  const templatesTab = publisherSections.getByRole("link", { name: "Application Templates", exact: true });
+  await templatesTab.click();
+  await page.waitForURL(url("/admin/apps/templates"));
+  await table("Application Templates").waitFor();
+  assert.equal(await publisherEntry.getAttribute("aria-current"), "page");
+  assert.equal(await templatesTab.getAttribute("aria-current"), "page");
+  await button("Create template").click();
+  const templateDialog = page.getByRole("dialog", { name: "Create template" });
+  assert.equal(await templateDialog.getByLabel("Template ID", { exact: true }).count(), 0);
+  await button("JSON", templateDialog).click();
+  const templateJson = templateDialog.getByLabel("Application template JSON");
+  assert(!Object.hasOwn(JSON.parse(await templateJson.inputValue()), "id"));
+  await templateJson.fill(JSON.stringify({ name: "Review style template", selection }));
+  const templateCreation = page.waitForResponse((response) =>
+    response.url() === url("/admin/api/application-templates") && response.request().method() === "POST",
+  );
+  await button("Save template", templateDialog).click();
+  const savedTemplate = await templateCreation;
+  assert.equal(savedTemplate.status(), 201);
+  const templateId = (await savedTemplate.json()).id;
+  assert.match(templateId, /^tpl-[a-f0-9]{32}$/);
+  await table("Application Templates").getByText(templateId, { exact: true }).waitFor();
+  await page.goto(url("/admin/application-templates"));
+  await page.waitForURL(url("/admin/apps/templates"));
+  await applicationsTab.click();
+  await page.waitForURL(url(appList));
+  assert.equal(await applicationsTab.getAttribute("aria-current"), "page");
+  pass("Application Publisher groups applications and templates");
+
+  const appRow = table("Applications").getByRole("row").filter({ has: page.getByText(realm, { exact: true }) });
+  const listTitle = heading("Application Publisher");
   const appsHeadingStyle = await style(listTitle, headingStyle);
-  const appsHeaderStyle = await style(table("Apps").getByRole("columnheader").first(), thStyle);
+  const appsHeaderStyle = await style(table("Applications").getByRole("columnheader").first(), thStyle);
   const appTitleX = (await listTitle.boundingBox()).x;
-  const appsBadgeStyle = await style(statusText(appRow, "Active"), badgeStyle);
+  const appsBadgeStyle = await style(statusText(appRow, "Enabled"), badgeStyle);
   const appsRowHeight = (await appRow.boundingBox()).height;
   const primary = await style(button("Create app"), buttonStyle);
 
@@ -148,13 +180,13 @@ try {
   await button("Submit signed request").click();
   assert.equal((await invalidSigned).status(), 400);
   await page.getByRole("alert").filter({ hasText: "Invalid signed Realm request" }).waitFor();
-  pass("Apps disclosure supports keyboard and retains the signed request workflow");
+  pass("Applications disclosure supports keyboard and retains the signed request workflow");
 
   await button(appName, appRow).click();
   await heading(appName).waitFor();
   const danger = await style(button("Retire app"), buttonStyle);
-  await page.getByRole("link", { name: "All apps", exact: true }).click();
-  await heading("Apps").waitFor();
+  await page.getByRole("link", { name: "All applications", exact: true }).click();
+  await heading("Application Publisher").waitFor();
   await page.goto(url(registry));
   assert.deepEqual(await style(heading("Publisher Registry"), headingStyle), appsHeadingStyle);
   assert.equal((await heading("Publisher Registry").boundingBox()).x, appTitleX);
@@ -183,7 +215,7 @@ try {
   await button("Collapse sidebar menu").click();
   await page.goto(url(appList));
   await appRow.waitFor();
-  await checkNarrowTable("Apps");
+  await checkNarrowTable("Applications");
   await button("Create app").click();
   await page.getByRole("heading", { name: "Create app", exact: true }).waitFor();
   await button("Cancel").click();
