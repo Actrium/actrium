@@ -52,7 +52,7 @@ export function PublishedServices({
   const attempt = useRef<{ fingerprint: string; id: string } | null>(null);
 
   useEffect(() => {
-    if (!dialog || source === "builtin") return;
+    if (!dialog) return;
     const controller = new AbortController();
     setLoadingReleases(true);
     setError("");
@@ -107,7 +107,7 @@ export function PublishedServices({
         await api.aspManagement("/services", {
           name,
           package: release,
-          publisher_id: source === "builtin" ? null : source,
+          publisher_id: source,
           front: null,
           request_id: requestId,
         });
@@ -142,7 +142,7 @@ export function PublishedServices({
     return publisherId
       ? (dashboard?.publishers.find((item) => item.id === publisherId)?.name ??
           "External Publisher")
-      : "Local Publisher or built-in";
+      : (dashboard?.local_publisher?.name ?? "Local actr publisher");
   };
 
   return (
@@ -305,8 +305,9 @@ export function PublishedServices({
                   setError("");
                 }}
               >
-                <option value="local">Local actr publisher</option>
-                <option value="builtin">Built-in catalog</option>
+                <option value="local">
+                  {dashboard?.local_publisher?.name ?? "Local actr publisher"}
+                </option>
                 {(dashboard?.publishers ?? []).map((publisher) => (
                   <option key={publisher.id} value={publisher.id}>
                     {publisher.name}
@@ -336,14 +337,7 @@ export function PublishedServices({
                         {item.actr_type} · {item.sha256.slice(0, 12)}
                       </option>
                     ))}
-                {source === "builtin" &&
-                  Object.values(dashboard?.packages ?? {}).map((item) => (
-                    <option key={item.name} value={item.name}>
-                      {item.name} · {item.profile}
-                    </option>
-                  ))}
                 {source !== "local" &&
-                  source !== "builtin" &&
                   externalReleases
                     .filter((item) => serviceProfiles.includes(item.profile))
                     .map((item) => (
@@ -353,16 +347,14 @@ export function PublishedServices({
                     ))}
               </select>
             </label>
-            {source !== "builtin" && (
-              <button
-                type="button"
-                className={managementButton.secondary}
-                disabled={busy || loadingReleases}
-                onClick={() => setReleaseRefresh((value) => value + 1)}
-              >
-                <RefreshCw size={14} /> Refresh releases
-              </button>
-            )}
+            <button
+              type="button"
+              className={managementButton.secondary}
+              disabled={busy || loadingReleases}
+              onClick={() => setReleaseRefresh((value) => value + 1)}
+            >
+              <RefreshCw size={14} /> Refresh releases
+            </button>
             {error && (
               <p role="alert" className="text-red-700">
                 {error}

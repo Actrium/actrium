@@ -1,8 +1,10 @@
 import { useRef, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import { Plus } from "lucide-react";
 import { api } from "../../lib/api";
 import { ManagementDialog } from "../../components/ui/ManagementDialog";
 import {
+  ManagementStatus,
   managementButton,
   managementCard,
   managementCell,
@@ -94,7 +96,7 @@ export function AspPublishers({
         <div>
           <h2 className="font-semibold text-gray-900">Publishers</h2>
           <p className="mt-1 text-sm text-gray-500">
-            Connect external actr publishers by name and HTTPS origin.
+            Local and external actr publishers available when preparing Services.
           </p>
         </div>
         <button
@@ -113,6 +115,27 @@ export function AspPublishers({
           label="actr publishers"
           columns={["Name", "Origin", ""]}
         >
+          {dashboard && (
+            <tr className={managementRow}>
+              <td className={managementCell + " font-medium text-gray-900"}>
+                <span className="inline-flex items-center gap-2">
+                  {dashboard.local_publisher?.name ?? "Local actr publisher"}
+                  <ManagementStatus tone="info">Local</ManagementStatus>
+                </span>
+              </td>
+              <td className={managementCell}>
+                {dashboard.local_publisher?.url ?? "This Loran node"}
+              </td>
+              <td className={managementCell}>
+                <Link
+                  to="/admin/packages"
+                  className={managementButton.secondary}
+                >
+                  Packages
+                </Link>
+              </td>
+            </tr>
+          )}
           {(dashboard?.publishers ?? []).map((publisher) => (
             <tr key={publisher.id} className={managementRow}>
               <td className={managementCell + " font-medium text-gray-900"}>
@@ -138,14 +161,6 @@ export function AspPublishers({
               </td>
             </tr>
           ))}
-          {dashboard && !dashboard.publishers.length && (
-            <tr>
-              <td colSpan={3} className={managementCell + " text-gray-500"}>
-                No external Publishers added. The local actr publisher is
-                available when preparing a Service.
-              </td>
-            </tr>
-          )}
           {!dashboard && (
             <tr>
               <td colSpan={3} className={managementCell + " text-gray-500"}>

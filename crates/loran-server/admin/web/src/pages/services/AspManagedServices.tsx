@@ -107,13 +107,13 @@ export function AspManagedServices({
             setQuery(event.target.value);
             setPage(0);
           }}
-          placeholder="Name, type, Application or status"
+          placeholder="Name, type, app_id or status"
         />
       </label>
       <section className={managementCard + " overflow-hidden"}>
         <ManagementTable
           label="Managed Services"
-          columns={["Service", "Status", "Application", "Resource pool", ""]}
+          columns={["Service", "Status", "app_id", "Resource pool", ""]}
         >
           {filtered
             .slice(currentPage * pageSize, (currentPage + 1) * pageSize)
@@ -223,9 +223,7 @@ export function AspManagedServices({
                 <dd className="break-all">{selected.service_type}</dd>
               </div>
               <div>
-                <dt className="font-medium text-gray-500">
-                  Application / Realm
-                </dt>
+                <dt className="font-medium text-gray-500">app_id</dt>
                 <dd className="break-all">{selected.realm}</dd>
               </div>
               <div>

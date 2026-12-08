@@ -356,6 +356,10 @@ async fn reconcile(state: Shared) {
 async fn dashboard(State(state): State<Shared>) -> Api<Json<Value>> {
     Ok(Json(json!({
         "packages": state.catalog.packages, "pools": state.store.pools()?,
+        "local_publisher": {
+            "name": "Local actr publisher",
+            "url": format!("https://{}/", state.domain),
+        },
         "publishers": state.store.publishers()?,
         "services": state.store.services()?, "operations": state.store.operations()?,
     })))
@@ -794,11 +798,26 @@ async fn remove_publisher(
     }
 }
 
+fn is_local_publisher_origin(url: &Url, local_domain: &str) -> bool {
+    url.host_str()
+        .is_some_and(|host| host.eq_ignore_ascii_case(local_domain))
+        && url.port().is_none()
+}
+
 async fn register_publisher(
     State(state): State<Shared>,
     Json(input): Json<RegisterPublisher>,
 ) -> Api<(StatusCode, Json<PublisherSummary>)> {
     let mut publisher = input.validate()?;
+    if is_local_publisher_origin(&publisher.summary.url, &state.domain) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!(
+                "https://{} is already available as the Local actr publisher",
+                state.domain
+            ),
+        ));
+    }
     state.publishers.connect(&mut publisher).await?;
     state.store.add_publisher(&publisher)?;
     Ok((StatusCode::CREATED, Json(publisher.summary)))
@@ -1134,4 +1153,33 @@ async fn package_download(
         Body::from_stream(source),
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_publisher_origin_matches_same_domain_on_default_https_port() {
+        let same = Url::parse("https://actrium-test.askaway.chat/").unwrap();
+        let explicit_443 = Url::parse("https://ACTRIUM-TEST.askaway.chat:443/").unwrap();
+        let different_port = Url::parse("https://actrium-test.askaway.chat:8443/").unwrap();
+        let other = Url::parse("https://publisher.example/").unwrap();
+        assert!(is_local_publisher_origin(
+            &same,
+            "actrium-test.askaway.chat"
+        ));
+        assert!(is_local_publisher_origin(
+            &explicit_443,
+            "actrium-test.askaway.chat"
+        ));
+        assert!(!is_local_publisher_origin(
+            &different_port,
+            "actrium-test.askaway.chat"
+        ));
+        assert!(!is_local_publisher_origin(
+            &other,
+            "actrium-test.askaway.chat"
+        ));
+    }
 }

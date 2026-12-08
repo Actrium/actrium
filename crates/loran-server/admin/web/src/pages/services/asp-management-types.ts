@@ -62,6 +62,7 @@ export interface Operation {
 
 export interface Dashboard {
   pools: Pool[];
+  local_publisher?: { name: string; url: string };
   publishers: Publisher[];
   packages: Record<string, { name: string; profile: string }>;
   services: DashboardService[];
