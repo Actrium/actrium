@@ -178,7 +178,10 @@ function createAndroidHostAdapters(tabId, profile) {
     },
     cleanup: () => {
       serviceStreams.dispose();
-      speechSessions.clear();
+      // This map is shared by every tab in the renderer process.
+      for (const [sessionId, session] of speechSessions) {
+        if (session.tabId === tabId) speechSessions.delete(sessionId);
+      }
       void tts.dispose();
     },
   };
