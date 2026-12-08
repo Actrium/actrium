@@ -13,7 +13,10 @@ use crate::{
         Action, DeploymentReceipt, DispatchApplication, Enroll, Enrollment, ManagedInventory,
         ManagedPool, ManagedService, Poll, PreparePublished, PreparedService, StartPublished, Task,
     },
-    publishers::{ConsolePublishers, PublisherSummary, PublisherTrust, RegisterPublisher, Release},
+    publishers::{
+        ConsolePublishers, PublisherSummary, PublisherTrust, RegisterPublisher, Release,
+        validate_access_token,
+    },
     store::{ApplicationService, Operation, Pool, Service, Store, now},
     tls::{Listener, PeerCertificate, digest, new_client_certificate},
 };
@@ -815,12 +818,8 @@ async fn update_publisher_token(
     RoutePath(id): RoutePath<Uuid>,
     Json(input): Json<PublisherToken>,
 ) -> Api<Json<Value>> {
-    if input.token.len() > 1024 || !input.token.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "Publisher token is invalid".into(),
-        ));
-    }
+    validate_access_token(&input.token)
+        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
     let mut publisher = state.store.publisher(id)?;
     publisher.token = input.token;
     state.publishers.releases(&publisher).await?;

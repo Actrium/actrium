@@ -54,6 +54,15 @@ pub struct RegisterPublisher {
     pub token: String,
 }
 
+pub(crate) fn validate_access_token(token: &str) -> Result<()> {
+    ensure!(!token.is_empty(), "Publisher access token is required");
+    ensure!(
+        token.len() <= 1024 && token.bytes().all(|b| b.is_ascii_graphic()),
+        "Publisher access token must contain at most 1024 non-space ASCII characters"
+    );
+    Ok(())
+}
+
 impl RegisterPublisher {
     pub fn validate(self) -> Result<Publisher> {
         let name = self.name.trim();
@@ -71,10 +80,7 @@ impl RegisterPublisher {
                 && self.url.fragment().is_none(),
             "Publisher URL must be an HTTPS origin without credentials, a path, or a query"
         );
-        ensure!(
-            self.token.len() <= 1024 && self.token.bytes().all(|b| b.is_ascii_graphic()),
-            "Publisher token is invalid"
-        );
+        validate_access_token(&self.token)?;
         Ok(Publisher {
             summary: PublisherSummary {
                 id: Uuid::new_v4(),
@@ -185,11 +191,13 @@ impl ConsolePublishers {
     }
 
     pub async fn releases(&self, publisher: &Publisher) -> Result<Vec<Release>> {
+        validate_access_token(&publisher.token)?;
         let endpoint = publisher.summary.url.join("actr/publisher/v1/packages")?;
-        let mut request = self.client.get(endpoint).timeout(Duration::from_secs(12));
-        if !publisher.token.is_empty() {
-            request = request.bearer_auth(&publisher.token);
-        }
+        let request = self
+            .client
+            .get(endpoint)
+            .timeout(Duration::from_secs(12))
+            .bearer_auth(&publisher.token);
         let response = request.send().await?;
         ensure!(
             response.status().is_success(),
@@ -283,10 +291,7 @@ impl ConsolePublishers {
             .summary
             .url
             .join(&format!("actr/publisher/v1/packages/{}", release.sha256))?;
-        let mut request = self.client.get(href);
-        if !publisher.token.is_empty() {
-            request = request.bearer_auth(&publisher.token);
-        }
+        let request = self.client.get(href).bearer_auth(&publisher.token);
         catalog
             .cache_release(
                 PublishedRelease {
@@ -326,6 +331,20 @@ mod tests {
         assert!(publisher.public_key.is_empty());
         assert!(publisher.summary.key_id.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn publisher_access_token_is_required_and_must_be_valid() {
+        assert!(validate_access_token("").is_err());
+        assert!(validate_access_token("   ").is_err());
+        assert!(validate_access_token("token with spaces").is_err());
+        assert!(validate_access_token(&"a".repeat(1025)).is_err());
+        assert!(validate_access_token("apt_valid-token_123").is_ok());
+        let input = serde_json::json!({
+            "name": "Example Publisher", "url": "https://publisher.example/", "token": ""
+        });
+        let publisher: RegisterPublisher = serde_json::from_value(input).unwrap();
+        assert!(publisher.validate().is_err());
     }
 
     #[test]

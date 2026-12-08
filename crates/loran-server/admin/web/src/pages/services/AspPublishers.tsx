@@ -203,18 +203,21 @@ export function AspPublishers({
               />
             </label>
             <label className="block">
-              Publisher access token (optional)
+              Publisher access token{" "}
+              <span className="text-gray-500">(required)</span>
               <input
                 className={field}
                 name="token"
                 type="password"
                 autoComplete="new-password"
+                maxLength={1024}
+                required
                 disabled={busy}
               />
             </label>
             <p className="text-gray-500">
               ASP verifies the Publisher Profile and package signatures
-              automatically. The token grants read-only access when required.
+              automatically. The token grants read-only access.
             </p>
             <div className="flex justify-end gap-2">
               <button
@@ -266,6 +269,8 @@ export function AspPublishers({
                   type="password"
                   autoComplete="new-password"
                   placeholder="New access token"
+                  maxLength={1024}
+                  required
                   disabled={busy}
                 />
               </label>
