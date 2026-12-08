@@ -314,7 +314,7 @@ internal inline fun<T, reified E: Throwable> uniffiTraitInterfaceCallWithError(
         }
     }
 }
-// Initial value and increment amount for handles. 
+// Initial value and increment amount for handles.
 // These ensure that Kotlin-generated handles always have the lowest bit set
 private const val UNIFFI_HANDLEMAP_INITIAL = 1.toLong()
 private const val UNIFFI_HANDLEMAP_DELTA = 2.toLong()
@@ -324,7 +324,7 @@ private const val UNIFFI_HANDLEMAP_DELTA = 2.toLong()
 // This is used pass an opaque 64-bit handle representing a foreign object to the Rust code.
 internal class UniffiHandleMap<T: Any> {
     private val map = ConcurrentHashMap<Long, T>()
-    // Start 
+    // Start
     private val counter = java.util.concurrent.atomic.AtomicLong(UNIFFI_HANDLEMAP_INITIAL)
 
     val size: Int
@@ -1280,16 +1280,16 @@ external fun uniffi_actr_checksum_method_workloadlifecyclebridge_dispatch(
 external fun ffi_actr_uniffi_contract_version(
 ): Int
 
-    
+
 }
 
 internal object UniffiLib {
-    
+
     // The Cleaner for the whole library
     internal val CLEANER: UniffiCleaner by lazy {
         UniffiCleaner.create()
     }
-    
+
 
     init {
         Native.register(UniffiLib::class.java, findLibraryName(componentName = "actr"))
@@ -1306,23 +1306,23 @@ internal object UniffiLib {
         uniffiCallbackInterfaceWebRtcObserverBridge.register(this)
         uniffiCallbackInterfaceWebSocketObserverBridge.register(this)
         uniffiCallbackInterfaceWorkloadLifecycleBridge.register(this)
-        
+
     }
-    external fun uniffi_actr_fn_clone_contextbridge(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_actr_fn_clone_contextbridge(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
-external fun uniffi_actr_fn_free_contextbridge(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_free_contextbridge(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 external fun uniffi_actr_fn_method_contextbridge_add_media_track(`ptr`: Long,`target`: RustBuffer.ByValue,`trackId`: RustBuffer.ByValue,`codec`: RustBuffer.ByValue,`mediaType`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_actr_fn_method_contextbridge_call_raw(`ptr`: Long,`target`: RustBuffer.ByValue,`routeKey`: RustBuffer.ByValue,`payloadType`: RustBuffer.ByValue,`payload`: RustBuffer.ByValue,`timeoutMs`: Long,
 ): Long
-external fun uniffi_actr_fn_method_contextbridge_caller_id(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_method_contextbridge_caller_id(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 external fun uniffi_actr_fn_method_contextbridge_claim_reply(`ptr`: Long,
 ): Long
 external fun uniffi_actr_fn_method_contextbridge_discover(`ptr`: Long,`targetType`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_method_contextbridge_log(`ptr`: Long,`level`: RustBuffer.ByValue,`msg`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_method_contextbridge_log(`ptr`: Long,`level`: RustBuffer.ByValue,`msg`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 external fun uniffi_actr_fn_method_contextbridge_register_media_track(`ptr`: Long,`trackId`: RustBuffer.ByValue,`callback`: Long,
 ): Long
@@ -1334,11 +1334,11 @@ external fun uniffi_actr_fn_method_contextbridge_reply_error(`ptr`: Long,`error`
 ): Long
 external fun uniffi_actr_fn_method_contextbridge_reply_raw(`ptr`: Long,`payload`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_method_contextbridge_request_id(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_method_contextbridge_request_id(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 external fun uniffi_actr_fn_method_contextbridge_resolve_dependency(`ptr`: Long,`alias`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_method_contextbridge_self_id(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_method_contextbridge_self_id(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 external fun uniffi_actr_fn_method_contextbridge_send_data_chunk(`ptr`: Long,`target`: RustBuffer.ByValue,`chunk`: RustBuffer.ByValue,`payloadType`: RustBuffer.ByValue,
 ): Long
@@ -1350,21 +1350,21 @@ external fun uniffi_actr_fn_method_contextbridge_unregister_media_track(`ptr`: L
 ): Long
 external fun uniffi_actr_fn_method_contextbridge_unregister_stream(`ptr`: Long,`streamId`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_clone_actrlifecycleservice(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_clone_actrlifecycleservice(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
-external fun uniffi_actr_fn_free_actrlifecycleservice(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_free_actrlifecycleservice(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
-external fun uniffi_actr_fn_constructor_actrlifecycleservice_open(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_constructor_actrlifecycleservice_open(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Long
 external fun uniffi_actr_fn_method_actrlifecycleservice_archive(`ptr`: Long,`actrId`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_method_actrlifecycleservice_attach_allowed(`ptr`: Long,`actrId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_method_actrlifecycleservice_attach_allowed(`ptr`: Long,`actrId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Byte
 external fun uniffi_actr_fn_method_actrlifecycleservice_create(`ptr`: Long,`request`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_method_actrlifecycleservice_creation_intent(`ptr`: Long,`idempotencyKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_method_actrlifecycleservice_creation_intent(`ptr`: Long,`idempotencyKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
-external fun uniffi_actr_fn_method_actrlifecycleservice_instance(`ptr`: Long,`actrId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_method_actrlifecycleservice_instance(`ptr`: Long,`actrId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 external fun uniffi_actr_fn_method_actrlifecycleservice_mark_running(`ptr`: Long,`actrId`: RustBuffer.ByValue,`runtimeInstanceId`: RustBuffer.ByValue,
 ): Long
@@ -1380,37 +1380,37 @@ external fun uniffi_actr_fn_method_actrlifecycleservice_restore(`ptr`: Long,`act
 ): Long
 external fun uniffi_actr_fn_method_actrlifecycleservice_resume(`ptr`: Long,`actrId`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_method_actrlifecycleservice_root(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_method_actrlifecycleservice_root(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 external fun uniffi_actr_fn_method_actrlifecycleservice_stop(`ptr`: Long,`actrId`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_actr_fn_method_actrlifecycleservice_suspend(`ptr`: Long,`actrId`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_method_actrlifecycleservice_tombstone(`ptr`: Long,`actrId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_method_actrlifecycleservice_tombstone(`ptr`: Long,`actrId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 external fun uniffi_actr_fn_method_actrlifecycleservice_trash(`ptr`: Long,`actrId`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_clone_opusencoder(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_clone_opusencoder(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
-external fun uniffi_actr_fn_free_opusencoder(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_free_opusencoder(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
-external fun uniffi_actr_fn_constructor_opusencoder_new(`sampleRate`: Int,`channels`: Byte,`frameSize`: Short,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_constructor_opusencoder_new(`sampleRate`: Int,`channels`: Byte,`frameSize`: Short,uniffi_out_err: UniffiRustCallStatus,
 ): Long
-external fun uniffi_actr_fn_method_opusencoder_encode(`ptr`: Long,`pcm`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_method_opusencoder_encode(`ptr`: Long,`pcm`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
-external fun uniffi_actr_fn_method_opusencoder_frame_size(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_method_opusencoder_frame_size(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Short
-external fun uniffi_actr_fn_clone_realmmembership(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_clone_realmmembership(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
-external fun uniffi_actr_fn_free_realmmembership(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_free_realmmembership(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
-external fun uniffi_actr_fn_constructor_realmmembership_new(`realm`: RustBuffer.ByValue,`providerId`: RustBuffer.ByValue,`issuer`: RustBuffer.ByValue,`signer`: Long,`allowInsecureDevelopment`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_constructor_realmmembership_new(`realm`: RustBuffer.ByValue,`providerId`: RustBuffer.ByValue,`issuer`: RustBuffer.ByValue,`signer`: Long,`allowInsecureDevelopment`: Byte,uniffi_out_err: UniffiRustCallStatus,
 ): Long
 external fun uniffi_actr_fn_method_realmmembership_invite_client(`ptr`: Long,`memberId`: RustBuffer.ByValue,`expiresAt`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_actr_fn_method_realmmembership_join(`ptr`: Long,`invite`: RustBuffer.ByValue,`label`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_method_realmmembership_key_id(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_method_realmmembership_key_id(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 external fun uniffi_actr_fn_method_realmmembership_members(`ptr`: Long,
 ): Long
@@ -1418,9 +1418,9 @@ external fun uniffi_actr_fn_method_realmmembership_revoke_client(`ptr`: Long,`ke
 ): Long
 external fun uniffi_actr_fn_method_realmmembership_revoke_invite(`ptr`: Long,`inviteId`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_clone_actrnode(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_clone_actrnode(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
-external fun uniffi_actr_fn_free_actrnode(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_free_actrnode(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 external fun uniffi_actr_fn_constructor_actrnode_new_from_front_with_membership(`configPath`: RustBuffer.ByValue,`frontArchive`: RustBuffer.ByValue,`serviceType`: RustBuffer.ByValue,`membership`: Long,`actrKeyNamespace`: RustBuffer.ByValue,
 ): Long
@@ -1436,17 +1436,17 @@ external fun uniffi_actr_fn_constructor_actrnode_new_from_package_file_with_memb
 ): Long
 external fun uniffi_actr_fn_constructor_actrnode_new_from_package_file_with_observers(`configPath`: RustBuffer.ByValue,`packagePath`: RustBuffer.ByValue,`observers`: Long,`actrKeyNamespace`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_method_actrnode_create_network_event_handle(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_method_actrnode_create_network_event_handle(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
 external fun uniffi_actr_fn_method_actrnode_start(`ptr`: Long,
 ): Long
-external fun uniffi_actr_fn_method_actrnode_with_actrium_service(`ptr`: Long,`config`: RustBuffer.ByValue,`policies`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_method_actrnode_with_actrium_service(`ptr`: Long,`config`: RustBuffer.ByValue,`policies`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
-external fun uniffi_actr_fn_clone_actrrefwrapper(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_clone_actrrefwrapper(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
-external fun uniffi_actr_fn_free_actrrefwrapper(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_free_actrrefwrapper(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
-external fun uniffi_actr_fn_method_actrrefwrapper_actr_id(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_method_actrrefwrapper_actr_id(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 external fun uniffi_actr_fn_method_actrrefwrapper_attach_actrium(`ptr`: Long,`service`: RustBuffer.ByValue,`params`: RustBuffer.ByValue,
 ): Long
@@ -1460,7 +1460,7 @@ external fun uniffi_actr_fn_method_actrrefwrapper_discover_service(`ptr`: Long,`
 ): Long
 external fun uniffi_actr_fn_method_actrrefwrapper_get_rtc_peer_status(`ptr`: Long,`peer`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_method_actrrefwrapper_is_shutting_down(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_method_actrrefwrapper_is_shutting_down(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Byte
 external fun uniffi_actr_fn_method_actrrefwrapper_list_rtc_peer_statuses(`ptr`: Long,
 ): Long
@@ -1474,9 +1474,9 @@ external fun uniffi_actr_fn_method_actrrefwrapper_resolve_dependency(`ptr`: Long
 ): Long
 external fun uniffi_actr_fn_method_actrrefwrapper_send_data_chunk(`ptr`: Long,`target`: RustBuffer.ByValue,`chunk`: RustBuffer.ByValue,`payloadType`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_method_actrrefwrapper_set_service_event_peer(`ptr`: Long,`peer`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_method_actrrefwrapper_set_service_event_peer(`ptr`: Long,`peer`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
-external fun uniffi_actr_fn_method_actrrefwrapper_shutdown(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_method_actrrefwrapper_shutdown(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 external fun uniffi_actr_fn_method_actrrefwrapper_subscribe_rtc_peer_status(`ptr`: Long,`peer`: RustBuffer.ByValue,`listener`: Long,
 ): Long
@@ -1488,9 +1488,9 @@ external fun uniffi_actr_fn_method_actrrefwrapper_unregister_stream(`ptr`: Long,
 ): Long
 external fun uniffi_actr_fn_method_actrrefwrapper_wait_for_shutdown(`ptr`: Long,
 ): Long
-external fun uniffi_actr_fn_clone_networkeventhandlewrapper(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_clone_networkeventhandlewrapper(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
-external fun uniffi_actr_fn_free_networkeventhandlewrapper(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_free_networkeventhandlewrapper(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 external fun uniffi_actr_fn_method_networkeventhandlewrapper_cleanup_connections(`ptr`: Long,`reason`: RustBuffer.ByValue,
 ): Long
@@ -1500,13 +1500,13 @@ external fun uniffi_actr_fn_method_networkeventhandlewrapper_handle_app_lifecycl
 ): Long
 external fun uniffi_actr_fn_method_networkeventhandlewrapper_handle_network_path_changed(`ptr`: Long,`snapshot`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_clone_rtcpeerstatesubscription(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_clone_rtcpeerstatesubscription(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
-external fun uniffi_actr_fn_free_rtcpeerstatesubscription(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_free_rtcpeerstatesubscription(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
-external fun uniffi_actr_fn_clone_actrpeersessionwrapper(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_clone_actrpeersessionwrapper(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
-external fun uniffi_actr_fn_free_actrpeersessionwrapper(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_free_actrpeersessionwrapper(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 external fun uniffi_actr_fn_method_actrpeersessionwrapper_call(`ptr`: Long,`route`: RustBuffer.ByValue,`capability`: RustBuffer.ByValue,`payload`: RustBuffer.ByValue,`timeoutMs`: Long,
 ): Long
@@ -1518,23 +1518,23 @@ external fun uniffi_actr_fn_method_actrpeersessionwrapper_send_data_chunk(`ptr`:
 ): Long
 external fun uniffi_actr_fn_method_actrpeersessionwrapper_tell(`ptr`: Long,`route`: RustBuffer.ByValue,`capability`: RustBuffer.ByValue,`payload`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_actr_fn_clone_actriumservicepolicies(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_clone_actriumservicepolicies(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
-external fun uniffi_actr_fn_free_actriumservicepolicies(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_free_actriumservicepolicies(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
-external fun uniffi_actr_fn_constructor_actriumservicepolicies_allow_all(uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_constructor_actriumservicepolicies_allow_all(uniffi_out_err: UniffiRustCallStatus,
 ): Long
-external fun uniffi_actr_fn_clone_dynamicworkload(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_clone_dynamicworkload(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
-external fun uniffi_actr_fn_free_dynamicworkload(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_free_dynamicworkload(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
-external fun uniffi_actr_fn_constructor_dynamicworkload_new(`lifecycle`: Long,`signaling`: RustBuffer.ByValue,`websocket`: RustBuffer.ByValue,`webrtc`: RustBuffer.ByValue,`credential`: RustBuffer.ByValue,`mailbox`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_constructor_dynamicworkload_new(`lifecycle`: Long,`signaling`: RustBuffer.ByValue,`websocket`: RustBuffer.ByValue,`webrtc`: RustBuffer.ByValue,`credential`: RustBuffer.ByValue,`mailbox`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Long
-external fun uniffi_actr_fn_clone_runtimeobservers(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_clone_runtimeobservers(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
-external fun uniffi_actr_fn_free_runtimeobservers(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_free_runtimeobservers(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
-external fun uniffi_actr_fn_constructor_runtimeobservers_new(`signaling`: RustBuffer.ByValue,`websocket`: RustBuffer.ByValue,`webrtc`: RustBuffer.ByValue,`credential`: RustBuffer.ByValue,`mailbox`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_constructor_runtimeobservers_new(`signaling`: RustBuffer.ByValue,`websocket`: RustBuffer.ByValue,`webrtc`: RustBuffer.ByValue,`credential`: RustBuffer.ByValue,`mailbox`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Long
 external fun uniffi_actr_fn_init_callback_vtable_datachunkcallback(`vtable`: UniffiVTableCallbackInterfaceDataChunkCallback,
 ): Unit
@@ -1562,43 +1562,43 @@ external fun uniffi_actr_fn_init_callback_vtable_websocketobserverbridge(`vtable
 ): Unit
 external fun uniffi_actr_fn_init_callback_vtable_workloadlifecyclebridge(`vtable`: UniffiVTableCallbackInterfaceWorkloadLifecycleBridge,
 ): Unit
-external fun uniffi_actr_fn_func_actr_error_is_retryable(`err`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_func_actr_error_is_retryable(`err`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Byte
-external fun uniffi_actr_fn_func_actr_error_kind(`err`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_func_actr_error_kind(`err`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
-external fun uniffi_actr_fn_func_actr_error_message(`err`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_func_actr_error_message(`err`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
-external fun uniffi_actr_fn_func_actr_error_requires_dlq(`err`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_func_actr_error_requires_dlq(`err`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Byte
-external fun uniffi_actr_fn_func_actr_error_throw_for_test(`err`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_func_actr_error_throw_for_test(`err`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
-external fun uniffi_actr_fn_func_set_log_callback(`callback`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_func_set_log_callback(`callback`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
-external fun uniffi_actr_fn_func_read_realm_runtime_configuration(`configPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_func_read_realm_runtime_configuration(`configPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
-external fun uniffi_actr_fn_func_realm_key_generate_seed(uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_func_realm_key_generate_seed(uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
-external fun uniffi_actr_fn_func_realm_key_public(`seed`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_func_realm_key_public(`seed`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
-external fun uniffi_actr_fn_func_realm_key_sign(`seed`: RustBuffer.ByValue,`payload`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_func_realm_key_sign(`seed`: RustBuffer.ByValue,`payload`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
-external fun uniffi_actr_fn_func_resolve_manifest_dependency(`manifestPath`: RustBuffer.ByValue,`dependencyAlias`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_func_resolve_manifest_dependency(`manifestPath`: RustBuffer.ByValue,`dependencyAlias`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
-external fun uniffi_actr_fn_func_resolve_manifest_dependency_alias_list(`manifestPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_func_resolve_manifest_dependency_alias_list(`manifestPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
-external fun uniffi_actr_fn_func_resolve_manifest_package_actr_type(`manifestPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_func_resolve_manifest_package_actr_type(`manifestPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
-external fun uniffi_actr_fn_func_verify_realm_front(`frontArchive`: RustBuffer.ByValue,`trustedPublicKey`: RustBuffer.ByValue,`frontType`: RustBuffer.ByValue,`serviceType`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_func_verify_realm_front(`frontArchive`: RustBuffer.ByValue,`trustedPublicKey`: RustBuffer.ByValue,`frontType`: RustBuffer.ByValue,`serviceType`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
-external fun uniffi_actr_fn_func_actrium_session_metadata_for_front(`frontArchive`: RustBuffer.ByValue,`trustedFrontKey`: RustBuffer.ByValue,`serviceType`: RustBuffer.ByValue,`servicePackageDigestHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun uniffi_actr_fn_func_actrium_session_metadata_for_front(`frontArchive`: RustBuffer.ByValue,`trustedFrontKey`: RustBuffer.ByValue,`serviceType`: RustBuffer.ByValue,`servicePackageDigestHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
-external fun ffi_actr_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun ffi_actr_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
-external fun ffi_actr_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun ffi_actr_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
-external fun ffi_actr_rustbuffer_free(`buf`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+external fun ffi_actr_rustbuffer_free(`buf`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
-external fun ffi_actr_rustbuffer_reserve(`buf`: RustBuffer.ByValue,`additional`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun ffi_actr_rustbuffer_reserve(`buf`: RustBuffer.ByValue,`additional`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 external fun ffi_actr_rust_future_poll_u8(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -1606,7 +1606,7 @@ external fun ffi_actr_rust_future_cancel_u8(`handle`: Long,
 ): Unit
 external fun ffi_actr_rust_future_free_u8(`handle`: Long,
 ): Unit
-external fun ffi_actr_rust_future_complete_u8(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun ffi_actr_rust_future_complete_u8(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Byte
 external fun ffi_actr_rust_future_poll_i8(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -1614,7 +1614,7 @@ external fun ffi_actr_rust_future_cancel_i8(`handle`: Long,
 ): Unit
 external fun ffi_actr_rust_future_free_i8(`handle`: Long,
 ): Unit
-external fun ffi_actr_rust_future_complete_i8(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun ffi_actr_rust_future_complete_i8(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Byte
 external fun ffi_actr_rust_future_poll_u16(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -1622,7 +1622,7 @@ external fun ffi_actr_rust_future_cancel_u16(`handle`: Long,
 ): Unit
 external fun ffi_actr_rust_future_free_u16(`handle`: Long,
 ): Unit
-external fun ffi_actr_rust_future_complete_u16(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun ffi_actr_rust_future_complete_u16(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Short
 external fun ffi_actr_rust_future_poll_i16(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -1630,7 +1630,7 @@ external fun ffi_actr_rust_future_cancel_i16(`handle`: Long,
 ): Unit
 external fun ffi_actr_rust_future_free_i16(`handle`: Long,
 ): Unit
-external fun ffi_actr_rust_future_complete_i16(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun ffi_actr_rust_future_complete_i16(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Short
 external fun ffi_actr_rust_future_poll_u32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -1638,7 +1638,7 @@ external fun ffi_actr_rust_future_cancel_u32(`handle`: Long,
 ): Unit
 external fun ffi_actr_rust_future_free_u32(`handle`: Long,
 ): Unit
-external fun ffi_actr_rust_future_complete_u32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun ffi_actr_rust_future_complete_u32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Int
 external fun ffi_actr_rust_future_poll_i32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -1646,7 +1646,7 @@ external fun ffi_actr_rust_future_cancel_i32(`handle`: Long,
 ): Unit
 external fun ffi_actr_rust_future_free_i32(`handle`: Long,
 ): Unit
-external fun ffi_actr_rust_future_complete_i32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun ffi_actr_rust_future_complete_i32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Int
 external fun ffi_actr_rust_future_poll_u64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -1654,7 +1654,7 @@ external fun ffi_actr_rust_future_cancel_u64(`handle`: Long,
 ): Unit
 external fun ffi_actr_rust_future_free_u64(`handle`: Long,
 ): Unit
-external fun ffi_actr_rust_future_complete_u64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun ffi_actr_rust_future_complete_u64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
 external fun ffi_actr_rust_future_poll_i64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -1662,7 +1662,7 @@ external fun ffi_actr_rust_future_cancel_i64(`handle`: Long,
 ): Unit
 external fun ffi_actr_rust_future_free_i64(`handle`: Long,
 ): Unit
-external fun ffi_actr_rust_future_complete_i64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun ffi_actr_rust_future_complete_i64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
 external fun ffi_actr_rust_future_poll_f32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -1670,7 +1670,7 @@ external fun ffi_actr_rust_future_cancel_f32(`handle`: Long,
 ): Unit
 external fun ffi_actr_rust_future_free_f32(`handle`: Long,
 ): Unit
-external fun ffi_actr_rust_future_complete_f32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun ffi_actr_rust_future_complete_f32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Float
 external fun ffi_actr_rust_future_poll_f64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -1678,7 +1678,7 @@ external fun ffi_actr_rust_future_cancel_f64(`handle`: Long,
 ): Unit
 external fun ffi_actr_rust_future_free_f64(`handle`: Long,
 ): Unit
-external fun ffi_actr_rust_future_complete_f64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun ffi_actr_rust_future_complete_f64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Double
 external fun ffi_actr_rust_future_poll_rust_buffer(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -1686,7 +1686,7 @@ external fun ffi_actr_rust_future_cancel_rust_buffer(`handle`: Long,
 ): Unit
 external fun ffi_actr_rust_future_free_rust_buffer(`handle`: Long,
 ): Unit
-external fun ffi_actr_rust_future_complete_rust_buffer(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun ffi_actr_rust_future_complete_rust_buffer(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 external fun ffi_actr_rust_future_poll_void(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -1694,10 +1694,10 @@ external fun ffi_actr_rust_future_cancel_void(`handle`: Long,
 ): Unit
 external fun ffi_actr_rust_future_free_void(`handle`: Long,
 ): Unit
-external fun ffi_actr_rust_future_complete_void(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+external fun ffi_actr_rust_future_complete_void(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 
-    
+
 }
 
 private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
@@ -1750,7 +1750,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actr_checksum_func_resolve_manifest_package_actr_type() != 43162.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_func_verify_realm_front() != 50518.toShort()) {
+    if (lib.uniffi_actr_checksum_func_verify_realm_front() != 34969.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actr_checksum_func_actrium_session_metadata_for_front() != 34589.toShort()) {
@@ -1993,7 +1993,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_actr_checksum_constructor_opusencoder_new() != 34824.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_actr_checksum_constructor_realmmembership_new() != 44088.toShort()) {
+    if (lib.uniffi_actr_checksum_constructor_realmmembership_new() != 37012.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actr_checksum_constructor_actrnode_new_from_front_with_membership() != 35052.toShort()) {
@@ -2311,7 +2311,7 @@ inline fun <T : Disposable?, R> T.use(block: (T) -> R) =
         }
     }
 
-/** 
+/**
  * Placeholder object used to signal that we're constructing an interface with a FFI handle.
  *
  * This is the first argument for interface constructors that input a raw handle. It exists is that
@@ -2322,7 +2322,7 @@ inline fun <T : Disposable?, R> T.use(block: (T) -> R) =
  * */
 object UniffiWithHandle
 
-/** 
+/**
  * Used to instantiate an interface without an actual pointer, for fakes in tests, mostly.
  *
  * @suppress
@@ -2761,96 +2761,96 @@ public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
  * FFI wrapper for the durable service lifecycle manager.
  */
 public interface ActrLifecycleServiceInterface {
-    
+
     /**
      * Move a stopped instance to archived storage.
      */
     suspend fun `archive`(`actrId`: kotlin.String): ServiceInstance
-    
+
     /**
      * Whether the instance is in a lifecycle state that allows Attach.
      */
     fun `attachAllowed`(`actrId`: kotlin.String): kotlin.Boolean
-    
+
     /**
      * Create or resume a service instance. Idempotent under the same
      * `idempotency_key`.
      */
     suspend fun `create`(`request`: CreateInstanceRequest): ServiceInstance
-    
+
     /**
      * Read a creation intent by its idempotency key.
      */
     fun `creationIntent`(`idempotencyKey`: kotlin.String): CreationIntent?
-    
+
     /**
      * Read the current persisted instance record, if any.
      */
     fun `instance`(`actrId`: kotlin.String): ServiceInstance
-    
+
     /**
      * Mark a pending start as Running only after the Host has successfully
      * started the workload with this exact runtime instance identity.
      */
     suspend fun `markRunning`(`actrId`: kotlin.String, `runtimeInstanceId`: kotlin.String): ServiceInstance
-    
+
     /**
      * Migrate a stopped/running instance to a new placement.
      */
     suspend fun `migrate`(`actrId`: kotlin.String, `placement`: Placement): ServiceInstance
-    
+
     /**
      * Permanently delete an instance and write a tombstone.
      */
     suspend fun `purge`(`actrId`: kotlin.String): InstanceTombstone
-    
+
     /**
      * Recover transient state after a process crash.
      */
     suspend fun `recover`()
-    
+
     /**
      * Stop an instance and persist a pending restart with a fresh runtime
      * instance identity. This does not start a workload. After the Host has
      * started that exact runtime, call `mark_running` to commit Online state.
      */
     suspend fun `restart`(`actrId`: kotlin.String): ServiceInstance
-    
+
     /**
      * Restore an archived or trashed instance to stopped.
      */
     suspend fun `restore`(`actrId`: kotlin.String): ServiceInstance
-    
+
     /**
      * Resume a suspended instance.
      */
     suspend fun `resume`(`actrId`: kotlin.String): ServiceInstance
-    
+
     /**
      * Absolute root path of this lifecycle manager.
      */
     fun `root`(): kotlin.String
-    
+
     /**
      * Transition a running/suspended instance to stopped.
      */
     suspend fun `stop`(`actrId`: kotlin.String): ServiceInstance
-    
+
     /**
      * Pause a running instance without releasing identity.
      */
     suspend fun `suspend`(`actrId`: kotlin.String): ServiceInstance
-    
+
     /**
      * Read the tombstone record, if the instance was purged.
      */
     fun `tombstone`(`actrId`: kotlin.String): InstanceTombstone?
-    
+
     /**
      * Move a stopped/archived instance to trash.
      */
     suspend fun `trash`(`actrId`: kotlin.String): ServiceInstance
-    
+
     companion object
 }
 
@@ -2953,7 +2953,7 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
         }
     }
 
-    
+
     /**
      * Move a stopped instance to archived storage.
      */
@@ -2977,7 +2977,7 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
     )
     }
 
-    
+
     /**
      * Whether the instance is in a lifecycle state that allows Attach.
      */
@@ -2992,9 +2992,9 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
     }
     )
     }
-    
 
-    
+
+
     /**
      * Create or resume a service instance. Idempotent under the same
      * `idempotency_key`.
@@ -3019,7 +3019,7 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
     )
     }
 
-    
+
     /**
      * Read a creation intent by its idempotency key.
      */
@@ -3034,9 +3034,9 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
     }
     )
     }
-    
 
-    
+
+
     /**
      * Read the current persisted instance record, if any.
      */
@@ -3051,9 +3051,9 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
     }
     )
     }
-    
 
-    
+
+
     /**
      * Mark a pending start as Running only after the Host has successfully
      * started the workload with this exact runtime instance identity.
@@ -3078,7 +3078,7 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
     )
     }
 
-    
+
     /**
      * Migrate a stopped/running instance to a new placement.
      */
@@ -3102,7 +3102,7 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
     )
     }
 
-    
+
     /**
      * Permanently delete an instance and write a tombstone.
      */
@@ -3126,7 +3126,7 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
     )
     }
 
-    
+
     /**
      * Recover transient state after a process crash.
      */
@@ -3137,7 +3137,7 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_actr_fn_method_actrlifecycleservice_recover(
                 uniffiHandle,
-                
+
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_void(future, callback, continuation) },
@@ -3145,13 +3145,13 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
+
     /**
      * Stop an instance and persist a pending restart with a fresh runtime
      * instance identity. This does not start a workload. After the Host has
@@ -3177,7 +3177,7 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
     )
     }
 
-    
+
     /**
      * Restore an archived or trashed instance to stopped.
      */
@@ -3201,7 +3201,7 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
     )
     }
 
-    
+
     /**
      * Resume a suspended instance.
      */
@@ -3225,7 +3225,7 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
     )
     }
 
-    
+
     /**
      * Absolute root path of this lifecycle manager.
      */override fun `root`(): kotlin.String {
@@ -3239,9 +3239,9 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
     }
     )
     }
-    
 
-    
+
+
     /**
      * Transition a running/suspended instance to stopped.
      */
@@ -3265,7 +3265,7 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
     )
     }
 
-    
+
     /**
      * Pause a running instance without releasing identity.
      */
@@ -3289,7 +3289,7 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
     )
     }
 
-    
+
     /**
      * Read the tombstone record, if the instance was purged.
      */
@@ -3304,9 +3304,9 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
     }
     )
     }
-    
 
-    
+
+
     /**
      * Move a stopped/archived instance to trash.
      */
@@ -3330,14 +3330,14 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
     )
     }
 
-    
-
-    
 
 
-    
+
+
+
+
     companion object {
-        
+
     /**
      * Open a lifecycle manager rooted at `root`. Directories are created as
      * needed. Each distinct app container should use its own root.
@@ -3346,16 +3346,16 @@ open class ActrLifecycleService: Disposable, AutoCloseable, ActrLifecycleService
             return FfiConverterTypeActrLifecycleService.lift(
     uniffiRustCallWithError(ActrException) { _status ->
     UniffiLib.uniffi_actr_fn_constructor_actrlifecycleservice_open(
-    
+
         FfiConverterString.lower(`root`),_status)
 }
     )
     }
-    
 
-        
+
+
     }
-    
+
 }
 
 
@@ -3482,7 +3482,7 @@ public object FfiConverterTypeActrLifecycleService: FfiConverter<ActrLifecycleSe
  * Wrapper for a package-backed runtime before startup.
  */
 public interface ActrNodeInterface {
-    
+
     /**
      * Create a lifecycle-gated network event handle for platform callbacks.
      *
@@ -3491,19 +3491,19 @@ public interface ActrNodeInterface {
      * active recovery remains gated.
      */
     fun `createNetworkEventHandle`(): NetworkEventHandleWrapper
-    
+
     /**
      * Start the package-backed node and return a running actr reference.
      */
     suspend fun `start`(): ActrRefWrapper
-    
+
     /**
      * Install an Actrium Service registry on this node. In the P2P model every
      * participating node is a Service; the same configuration also enables
      * outbound `attachActrium` calls to other peers.
      */
     fun `withActriumService`(`config`: ActriumServiceConfig, `policies`: ActriumServicePolicies): ActrNode
-    
+
     companion object
 }
 
@@ -3606,7 +3606,7 @@ open class ActrNode: Disposable, AutoCloseable, ActrNodeInterface
         }
     }
 
-    
+
     /**
      * Create a lifecycle-gated network event handle for platform callbacks.
      *
@@ -3625,9 +3625,9 @@ open class ActrNode: Disposable, AutoCloseable, ActrNodeInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Start the package-backed node and return a running actr reference.
      */
@@ -3638,7 +3638,7 @@ open class ActrNode: Disposable, AutoCloseable, ActrNodeInterface
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_actr_fn_method_actrnode_start(
                 uniffiHandle,
-                
+
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_u64(future, callback, continuation) },
@@ -3651,7 +3651,7 @@ open class ActrNode: Disposable, AutoCloseable, ActrNodeInterface
     )
     }
 
-    
+
     /**
      * Install an Actrium Service registry on this node. In the P2P model every
      * participating node is a Service; the same configuration also enables
@@ -3668,16 +3668,16 @@ open class ActrNode: Disposable, AutoCloseable, ActrNodeInterface
     }
     )
     }
-    
-
-    
-
-    
 
 
-    
+
+
+
+
+
+
     companion object {
-        
+
     /**
      * Create a Realm Front runtime from a verified Front archive and an
      * OS-managed Realm identity.
@@ -3700,7 +3700,7 @@ open class ActrNode: Disposable, AutoCloseable, ActrNodeInterface
     )
     }
 
-        
+
     /**
      * Start a Realm Front and deliver declared Service business events to the
      * host. No Service peer is trusted until `set_service_event_peer` is called
@@ -3721,7 +3721,7 @@ open class ActrNode: Disposable, AutoCloseable, ActrNodeInterface
     )
     }
 
-        
+
     /**
      * Create a linked/static runtime from a foreign-language workload.
      */
@@ -3740,7 +3740,7 @@ open class ActrNode: Disposable, AutoCloseable, ActrNodeInterface
     )
     }
 
-        
+
     /**
      * Linked workloads use the same platform signer for their full credential lifecycle.
      */
@@ -3759,7 +3759,7 @@ open class ActrNode: Disposable, AutoCloseable, ActrNodeInterface
     )
     }
 
-        
+
     /**
      * Create a new runtime wrapper from config and a verified `.actr` package file.
      */
@@ -3778,7 +3778,7 @@ open class ActrNode: Disposable, AutoCloseable, ActrNodeInterface
     )
     }
 
-        
+
     /**
      * Create a package-backed runtime using an OS-managed Realm identity.
      */
@@ -3797,7 +3797,7 @@ open class ActrNode: Disposable, AutoCloseable, ActrNodeInterface
     )
     }
 
-        
+
     /**
      * Create a package-backed runtime and install host-side observers.
      */
@@ -3816,9 +3816,9 @@ open class ActrNode: Disposable, AutoCloseable, ActrNodeInterface
     )
     }
 
-        
+
     }
-    
+
 }
 
 
@@ -3945,33 +3945,33 @@ public object FfiConverterTypeActrNode: FfiConverter<ActrNode, Long> {
  * FFI wrapper for an Actrium peer session.
  */
 public interface ActrPeerSessionWrapperInterface {
-    
+
     /**
      * Make a session-signed request and verify the Service's response proof.
      */
     suspend fun `call`(`route`: kotlin.String, `capability`: kotlin.String, `payload`: kotlin.ByteArray, `timeoutMs`: kotlin.ULong): kotlin.ByteArray
-    
+
     /**
      * Detach the session. Subsequent calls fail.
      */
     suspend fun `detach`()
-    
+
     /**
      * Resume this lease after the verified transport channel is rebuilt.
      * Returns a SessionExpired error when a fresh Attach is required.
      */
     suspend fun `resume`()
-    
+
     /**
      * Send a DataChunk with proof metadata bound to this Attach session.
      */
     suspend fun `sendDataChunk`(`route`: kotlin.String, `capability`: kotlin.String, `chunk`: DataChunk, `payloadType`: PayloadType, `timeoutMs`: kotlin.ULong)
-    
+
     /**
      * Fire-and-forget session-signed tell.
      */
     suspend fun `tell`(`route`: kotlin.String, `capability`: kotlin.String, `payload`: kotlin.ByteArray)
-    
+
     companion object
 }
 
@@ -4074,7 +4074,7 @@ open class ActrPeerSessionWrapper: Disposable, AutoCloseable, ActrPeerSessionWra
         }
     }
 
-    
+
     /**
      * Make a session-signed request and verify the Service's response proof.
      */
@@ -4098,7 +4098,7 @@ open class ActrPeerSessionWrapper: Disposable, AutoCloseable, ActrPeerSessionWra
     )
     }
 
-    
+
     /**
      * Detach the session. Subsequent calls fail.
      */
@@ -4109,7 +4109,7 @@ open class ActrPeerSessionWrapper: Disposable, AutoCloseable, ActrPeerSessionWra
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_actr_fn_method_actrpeersessionwrapper_detach(
                 uniffiHandle,
-                
+
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_void(future, callback, continuation) },
@@ -4117,13 +4117,13 @@ open class ActrPeerSessionWrapper: Disposable, AutoCloseable, ActrPeerSessionWra
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
+
     /**
      * Resume this lease after the verified transport channel is rebuilt.
      * Returns a SessionExpired error when a fresh Attach is required.
@@ -4135,7 +4135,7 @@ open class ActrPeerSessionWrapper: Disposable, AutoCloseable, ActrPeerSessionWra
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_actr_fn_method_actrpeersessionwrapper_resume(
                 uniffiHandle,
-                
+
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_void(future, callback, continuation) },
@@ -4143,13 +4143,13 @@ open class ActrPeerSessionWrapper: Disposable, AutoCloseable, ActrPeerSessionWra
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
+
     /**
      * Send a DataChunk with proof metadata bound to this Attach session.
      */
@@ -4168,13 +4168,13 @@ open class ActrPeerSessionWrapper: Disposable, AutoCloseable, ActrPeerSessionWra
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
+
     /**
      * Fire-and-forget session-signed tell.
      */
@@ -4193,24 +4193,24 @@ open class ActrPeerSessionWrapper: Disposable, AutoCloseable, ActrPeerSessionWra
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
-
-    
 
 
-    
-    
+
+
+
+
+
     /**
      * @suppress
      */
     companion object
-    
+
 }
 
 
@@ -4337,69 +4337,69 @@ public object FfiConverterTypeActrPeerSessionWrapper: FfiConverter<ActrPeerSessi
  * Wrapper for a running actr reference.
  */
 public interface ActrRefWrapperInterface {
-    
+
     /**
      * Get the actr's ID.
      */
     fun `actrId`(): ActrId
-    
+
     /**
      * Attach to a peer Service over the verified Actr channel.
      */
     suspend fun `attachActrium`(`service`: ActrId, `params`: ActriumAttachParams): ActrPeerSessionWrapper
-    
+
     /**
      * Call the local guest workload via RPC.
      */
     suspend fun `call`(`routeKey`: kotlin.String, `payloadType`: PayloadType, `requestPayload`: kotlin.ByteArray, `timeoutMs`: kotlin.Long): kotlin.ByteArray
-    
+
     /**
      * Call a discovered remote actr using this node's authenticated identity.
      */
     suspend fun `callPeer`(`target`: ActrId, `routeKey`: kotlin.String, `requestPayload`: kotlin.ByteArray, `timeoutMs`: kotlin.Long): kotlin.ByteArray
-    
+
     /**
      * Discover actrs of the specified type.
      */
     suspend fun `discover`(`targetType`: ActrType, `count`: kotlin.UInt): List<ActrId>
-    
+
     /**
      * Discover the unique Service of the specified type in this Realm.
      * Unlike `discover`, this rejects both zero and ambiguous candidates.
      */
     suspend fun `discoverService`(`serviceType`: ActrType): ActrId
-    
+
     /**
      * Query one peer's current WebRTC state. Returns `None`
      * when the peer has no controller or RTC has not been initialized.
      */
     suspend fun `getRtcPeerStatus`(`peer`: ActrId): WebRtcPeerStateBridge?
-    
+
     /**
      * Check if shutdown is already in progress.
      */
     fun `isShuttingDown`(): kotlin.Boolean
-    
+
     /**
      * List every current peer's WebRTC state; empty when no peers are registered.
      */
     suspend fun `listRtcPeerStatuses`(): List<WebRtcPeerStateBridge>
-    
+
     /**
      * Prepare a reliable RPC channel without invoking a business operation.
      */
     suspend fun `preparePeerRpc`(`target`: ActrId, `timeoutMs`: kotlin.Long)
-    
+
     /**
      * Register a Host-owned reply stream for one authenticated Realm Service.
      */
     suspend fun `registerServiceStream`(`streamId`: kotlin.String, `service`: ActrId, `callback`: ServiceReplyStreamCallback)
-    
+
     /**
      * Register a DataChunk callback for a stream ID.
      */
     suspend fun `registerStream`(`streamId`: kotlin.String, `callback`: DataChunkCallback)
-    
+
     /**
      * Resolve a dependency alias to its declared `ActrType`.
      *
@@ -4408,23 +4408,23 @@ public interface ActrRefWrapperInterface {
      * dependency alias before route discovery.
      */
     suspend fun `resolveDependency`(`alias`: kotlin.String): ActrType
-    
+
     /**
      * Send a DataChunk to a discovered remote actr.
      */
     suspend fun `sendDataChunk`(`target`: ActrId, `chunk`: DataChunk, `payloadType`: PayloadType)
-    
+
     /**
      * Select the discovered Service allowed to publish business events to a
      * Realm Front. Pass `None` when the last event subscription is removed.
      */
     fun `setServiceEventPeer`(`peer`: ActrId?)
-    
+
     /**
      * Trigger shutdown.
      */
     fun `shutdown`()
-    
+
     /**
      * Subscribe to one peer's WebRTC state changes. The
      * listener immediately receives the current state (initial replay).
@@ -4432,27 +4432,27 @@ public interface ActrRefWrapperInterface {
      * the peer has no controller or RTC has not been initialized.
      */
     suspend fun `subscribeRtcPeerStatus`(`peer`: ActrId, `listener`: RtcPeerStateListener): RtcPeerStateSubscription?
-    
+
     /**
      * Send a one-way message to the local guest workload.
      */
     suspend fun `tell`(`routeKey`: kotlin.String, `payloadType`: PayloadType, `messagePayload`: kotlin.ByteArray)
-    
+
     /**
      * Release a Host-owned Service reply registration.
      */
     suspend fun `unregisterServiceStream`(`streamId`: kotlin.String)
-    
+
     /**
      * Unregister a DataChunk callback for a stream ID.
      */
     suspend fun `unregisterStream`(`streamId`: kotlin.String)
-    
+
     /**
      * Wait for shutdown to complete.
      */
     suspend fun `waitForShutdown`()
-    
+
     companion object
 }
 
@@ -4555,7 +4555,7 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
         }
     }
 
-    
+
     /**
      * Get the actr's ID.
      */override fun `actrId`(): ActrId {
@@ -4569,9 +4569,9 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Attach to a peer Service over the verified Actr channel.
      */
@@ -4595,7 +4595,7 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
     )
     }
 
-    
+
     /**
      * Call the local guest workload via RPC.
      */
@@ -4619,7 +4619,7 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
     )
     }
 
-    
+
     /**
      * Call a discovered remote actr using this node's authenticated identity.
      */
@@ -4643,7 +4643,7 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
     )
     }
 
-    
+
     /**
      * Discover actrs of the specified type.
      */
@@ -4667,7 +4667,7 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
     )
     }
 
-    
+
     /**
      * Discover the unique Service of the specified type in this Realm.
      * Unlike `discover`, this rejects both zero and ambiguous candidates.
@@ -4692,7 +4692,7 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
     )
     }
 
-    
+
     /**
      * Query one peer's current WebRTC state. Returns `None`
      * when the peer has no controller or RTC has not been initialized.
@@ -4716,7 +4716,7 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
     )
     }
 
-    
+
     /**
      * Check if shutdown is already in progress.
      */override fun `isShuttingDown`(): kotlin.Boolean {
@@ -4730,9 +4730,9 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * List every current peer's WebRTC state; empty when no peers are registered.
      */
@@ -4742,7 +4742,7 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_actr_fn_method_actrrefwrapper_list_rtc_peer_statuses(
                 uniffiHandle,
-                
+
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -4755,7 +4755,7 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
     )
     }
 
-    
+
     /**
      * Prepare a reliable RPC channel without invoking a business operation.
      */
@@ -4774,13 +4774,13 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
+
     /**
      * Register a Host-owned reply stream for one authenticated Realm Service.
      */
@@ -4799,13 +4799,13 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
+
     /**
      * Register a DataChunk callback for a stream ID.
      */
@@ -4824,13 +4824,13 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
+
     /**
      * Resolve a dependency alias to its declared `ActrType`.
      *
@@ -4858,7 +4858,7 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
     )
     }
 
-    
+
     /**
      * Send a DataChunk to a discovered remote actr.
      */
@@ -4877,19 +4877,19 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
+
     /**
      * Select the discovered Service allowed to publish business events to a
      * Realm Front. Pass `None` when the last event subscription is removed.
      */
     @Throws(ActrException::class)override fun `setServiceEventPeer`(`peer`: ActrId?)
-        = 
+        =
     callWithHandle {
     uniffiRustCallWithError(ActrException) { _status ->
     UniffiLib.uniffi_actr_fn_method_actrrefwrapper_set_service_event_peer(
@@ -4897,14 +4897,14 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
         FfiConverterOptionalTypeActrId.lower(`peer`),_status)
 }
     }
-    
-    
 
-    
+
+
+
     /**
      * Trigger shutdown.
      */override fun `shutdown`()
-        = 
+        =
     callWithHandle {
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_actr_fn_method_actrrefwrapper_shutdown(
@@ -4912,10 +4912,10 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
         _status)
 }
     }
-    
-    
 
-    
+
+
+
     /**
      * Subscribe to one peer's WebRTC state changes. The
      * listener immediately receives the current state (initial replay).
@@ -4941,7 +4941,7 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
     )
     }
 
-    
+
     /**
      * Send a one-way message to the local guest workload.
      */
@@ -4960,13 +4960,13 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
+
     /**
      * Release a Host-owned Service reply registration.
      */
@@ -4985,13 +4985,13 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
+
     /**
      * Unregister a DataChunk callback for a stream ID.
      */
@@ -5010,13 +5010,13 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
+
     /**
      * Wait for shutdown to complete.
      */
@@ -5026,7 +5026,7 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_actr_fn_method_actrrefwrapper_wait_for_shutdown(
                 uniffiHandle,
-                
+
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_void(future, callback, continuation) },
@@ -5034,24 +5034,24 @@ open class ActrRefWrapper: Disposable, AutoCloseable, ActrRefWrapperInterface
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         UniffiNullRustCallStatusErrorHandler,
     )
     }
 
-    
-
-    
 
 
-    
-    
+
+
+
+
+
     /**
      * @suppress
      */
     companion object
-    
+
 }
 
 
@@ -5182,7 +5182,7 @@ public object FfiConverterTypeActrRefWrapper: FfiConverter<ActrRefWrapper, Long>
  * for each policy dimension.
  */
 public interface ActriumServicePoliciesInterface {
-    
+
     companion object
 }
 
@@ -5289,14 +5289,14 @@ open class ActriumServicePolicies: Disposable, AutoCloseable, ActriumServicePoli
         }
     }
 
-    
-
-    
 
 
-    
+
+
+
+
     companion object {
-        
+
     /**
      * Construct an allow-all policy bundle. Suitable only when the host
      * environment already authorizes callers and workloads. The effective
@@ -5305,16 +5305,16 @@ open class ActriumServicePolicies: Disposable, AutoCloseable, ActriumServicePoli
             return FfiConverterTypeActriumServicePolicies.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_actr_fn_constructor_actriumservicepolicies_allow_all(
-    
+
         _status)
 }
     )
     }
-    
 
-        
+
+
     }
-    
+
 }
 
 
@@ -5441,12 +5441,12 @@ public object FfiConverterTypeActriumServicePolicies: FfiConverter<ActriumServic
  * Context provided to the workload
  */
 public interface ContextBridgeInterface {
-    
+
     /**
      * Add a media track to the WebRTC connection with the target
      */
     suspend fun `addMediaTrack`(`target`: ActrId, `trackId`: kotlin.String, `codec`: kotlin.String, `mediaType`: kotlin.String)
-    
+
     /**
      * Call a remote actr via RPC (simplified for FFI)
      *
@@ -5461,12 +5461,12 @@ public interface ContextBridgeInterface {
      * Response payload bytes (protobuf encoded)
      */
     suspend fun `callRaw`(`target`: ActrId, `routeKey`: kotlin.String, `payloadType`: PayloadType, `payload`: kotlin.ByteArray, `timeoutMs`: kotlin.Long): kotlin.ByteArray
-    
+
     /**
      * Caller actr ID when this context was created from an inbound actr call.
      */
     fun `callerId`(): ActrId?
-    
+
     /**
      * Claim responsibility for delivering this invocation's response later.
      *
@@ -5476,7 +5476,7 @@ public interface ContextBridgeInterface {
      * may legitimately encode to zero bytes.
      */
     suspend fun `claimReply`()
-    
+
     /**
      * Discover an actr of the specified type
      *
@@ -5487,17 +5487,17 @@ public interface ContextBridgeInterface {
      * The ActrId of a discovered actr
      */
     suspend fun `discover`(`targetType`: ActrType): ActrId
-    
+
     /**
      * Emit a workload-scoped log record through the runtime's context logging hook.
      */
     fun `log`(`level`: LogLevel, `msg`: kotlin.String)
-    
+
     /**
      * Register a callback for incoming media track samples
      */
     suspend fun `registerMediaTrack`(`trackId`: kotlin.String, `callback`: MediaTrackCallback)
-    
+
     /**
      * Register a DataChunk callback for a stream ID.
      *
@@ -5507,37 +5507,37 @@ public interface ContextBridgeInterface {
      * constraint and reassembly rules.
      */
     suspend fun `registerStream`(`streamId`: kotlin.String, `callback`: DataChunkCallback)
-    
+
     /**
      * Remove a media track from the WebRTC connection with the target.
      */
     suspend fun `removeMediaTrack`(`target`: ActrId, `trackId`: kotlin.String)
-    
+
     /**
      * Deliver an error response through the current inbound RPC reply boundary.
      */
     suspend fun `replyError`(`error`: ActrException)
-    
+
     /**
      * Deliver a response through the current inbound RPC reply boundary.
      */
     suspend fun `replyRaw`(`payload`: kotlin.ByteArray)
-    
+
     /**
      * Request ID associated with the current dispatch or lifecycle context.
      */
     fun `requestId`(): kotlin.String
-    
+
     /**
      * Resolve a declared dependency alias to its canonical actr type.
      */
     suspend fun `resolveDependency`(`alias`: kotlin.String): ActrType
-    
+
     /**
      * Current actr ID associated with this context.
      */
     fun `selfId`(): ActrId
-    
+
     /**
      * Send a DataChunk to a remote actr (Fast Path)
      *
@@ -5547,12 +5547,12 @@ public interface ContextBridgeInterface {
      * - `payload_type`: Stream lane selection for delivery guarantees.
      */
     suspend fun `sendDataChunk`(`target`: ActrId, `chunk`: DataChunk, `payloadType`: PayloadType)
-    
+
     /**
      * Send a media sample via WebRTC native RTP track
      */
     suspend fun `sendMediaSample`(`target`: ActrId, `trackId`: kotlin.String, `sample`: MediaSample)
-    
+
     /**
      * Send a one-way message to an actr (fire-and-forget)
      *
@@ -5563,17 +5563,17 @@ public interface ContextBridgeInterface {
      * - `payload`: Message payload bytes (protobuf encoded)
      */
     suspend fun `tellRaw`(`target`: ActrId, `routeKey`: kotlin.String, `payloadType`: PayloadType, `payload`: kotlin.ByteArray)
-    
+
     /**
      * Unregister a media track callback
      */
     suspend fun `unregisterMediaTrack`(`trackId`: kotlin.String)
-    
+
     /**
      * Unregister a DataChunk callback for a stream ID.
      */
     suspend fun `unregisterStream`(`streamId`: kotlin.String)
-    
+
     companion object
 }
 
@@ -5676,7 +5676,7 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
         }
     }
 
-    
+
     /**
      * Add a media track to the WebRTC connection with the target
      */
@@ -5695,13 +5695,13 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
+
     /**
      * Call a remote actr via RPC (simplified for FFI)
      *
@@ -5735,7 +5735,7 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
     )
     }
 
-    
+
     /**
      * Caller actr ID when this context was created from an inbound actr call.
      */override fun `callerId`(): ActrId? {
@@ -5749,9 +5749,9 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Claim responsibility for delivering this invocation's response later.
      *
@@ -5767,7 +5767,7 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_actr_fn_method_contextbridge_claim_reply(
                 uniffiHandle,
-                
+
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_void(future, callback, continuation) },
@@ -5775,13 +5775,13 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
+
     /**
      * Discover an actr of the specified type
      *
@@ -5811,11 +5811,11 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
     )
     }
 
-    
+
     /**
      * Emit a workload-scoped log record through the runtime's context logging hook.
      */override fun `log`(`level`: LogLevel, `msg`: kotlin.String)
-        = 
+        =
     callWithHandle {
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_actr_fn_method_contextbridge_log(
@@ -5823,10 +5823,10 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
         FfiConverterTypeLogLevel.lower(`level`),FfiConverterString.lower(`msg`),_status)
 }
     }
-    
-    
 
-    
+
+
+
     /**
      * Register a callback for incoming media track samples
      */
@@ -5845,13 +5845,13 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
+
     /**
      * Register a DataChunk callback for a stream ID.
      *
@@ -5875,13 +5875,13 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
+
     /**
      * Remove a media track from the WebRTC connection with the target.
      */
@@ -5900,13 +5900,13 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
+
     /**
      * Deliver an error response through the current inbound RPC reply boundary.
      */
@@ -5925,13 +5925,13 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
+
     /**
      * Deliver a response through the current inbound RPC reply boundary.
      */
@@ -5950,13 +5950,13 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
+
     /**
      * Request ID associated with the current dispatch or lifecycle context.
      */override fun `requestId`(): kotlin.String {
@@ -5970,9 +5970,9 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Resolve a declared dependency alias to its canonical actr type.
      */
@@ -5996,7 +5996,7 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
     )
     }
 
-    
+
     /**
      * Current actr ID associated with this context.
      */override fun `selfId`(): ActrId {
@@ -6010,9 +6010,9 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
     }
     )
     }
-    
 
-    
+
+
     /**
      * Send a DataChunk to a remote actr (Fast Path)
      *
@@ -6036,13 +6036,13 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
+
     /**
      * Send a media sample via WebRTC native RTP track
      */
@@ -6061,13 +6061,13 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
+
     /**
      * Send a one-way message to an actr (fire-and-forget)
      *
@@ -6092,13 +6092,13 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
+
     /**
      * Unregister a media track callback
      */
@@ -6117,13 +6117,13 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
+
     /**
      * Unregister a DataChunk callback for a stream ID.
      */
@@ -6142,24 +6142,24 @@ open class ContextBridge: Disposable, AutoCloseable, ContextBridgeInterface
         { future -> UniffiLib.ffi_actr_rust_future_free_void(future) },
         // lift function
         { Unit },
-        
+
         // Error FFI converter
         ActrException.ErrorHandler,
     )
     }
 
-    
-
-    
 
 
-    
-    
+
+
+
+
+
     /**
      * @suppress
      */
     companion object
-    
+
 }
 
 
@@ -6290,7 +6290,7 @@ public object FfiConverterTypeContextBridge: FfiConverter<ContextBridge, Long> {
  * defaults when the hook fires.
  */
 public interface DynamicWorkloadInterface {
-    
+
     companion object
 }
 
@@ -6330,10 +6330,10 @@ open class DynamicWorkload: Disposable, AutoCloseable, DynamicWorkloadInterface
      * a variadic set of optional per-category observers.
      */
     constructor(`lifecycle`: WorkloadLifecycleBridge, `signaling`: SignalingObserverBridge?, `websocket`: WebSocketObserverBridge?, `webrtc`: WebRtcObserverBridge?, `credential`: CredentialObserverBridge?, `mailbox`: MailboxObserverBridge?) :
-        this(UniffiWithHandle, 
+        this(UniffiWithHandle,
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_actr_fn_constructor_dynamicworkload_new(
-    
+
         FfiConverterTypeWorkloadLifecycleBridge.lower(`lifecycle`),FfiConverterOptionalTypeSignalingObserverBridge.lower(`signaling`),FfiConverterOptionalTypeWebSocketObserverBridge.lower(`websocket`),FfiConverterOptionalTypeWebRtcObserverBridge.lower(`webrtc`),FfiConverterOptionalTypeCredentialObserverBridge.lower(`credential`),FfiConverterOptionalTypeMailboxObserverBridge.lower(`mailbox`),_status)
 }
     )
@@ -6409,18 +6409,18 @@ open class DynamicWorkload: Disposable, AutoCloseable, DynamicWorkloadInterface
         }
     }
 
-    
-
-    
 
 
-    
-    
+
+
+
+
+
     /**
      * @suppress
      */
     companion object
-    
+
 }
 
 
@@ -6547,27 +6547,27 @@ public object FfiConverterTypeDynamicWorkload: FfiConverter<DynamicWorkload, Lon
  * Wrapper for `NetworkEventHandle` - network lifecycle callbacks.
  */
 public interface NetworkEventHandleWrapperInterface {
-    
+
     /**
      * Cleanup all connections without reconnecting.
      */
     suspend fun `cleanupConnections`(`reason`: CleanupReason): NetworkEventResult
-    
+
     /**
      * Force cleanup and reconnect.
      */
     suspend fun `forceReconnect`(`reason`: ReconnectReason): NetworkEventResult
-    
+
     /**
      * Handle an app lifecycle change.
      */
     suspend fun `handleAppLifecycleChanged`(`state`: AppLifecycleState): NetworkEventResult
-    
+
     /**
      * Handle a full network path change.
      */
     suspend fun `handleNetworkPathChanged`(`snapshot`: NetworkSnapshot): NetworkEventResult
-    
+
     companion object
 }
 
@@ -6670,7 +6670,7 @@ open class NetworkEventHandleWrapper: Disposable, AutoCloseable, NetworkEventHan
         }
     }
 
-    
+
     /**
      * Cleanup all connections without reconnecting.
      */
@@ -6694,7 +6694,7 @@ open class NetworkEventHandleWrapper: Disposable, AutoCloseable, NetworkEventHan
     )
     }
 
-    
+
     /**
      * Force cleanup and reconnect.
      */
@@ -6718,7 +6718,7 @@ open class NetworkEventHandleWrapper: Disposable, AutoCloseable, NetworkEventHan
     )
     }
 
-    
+
     /**
      * Handle an app lifecycle change.
      */
@@ -6742,7 +6742,7 @@ open class NetworkEventHandleWrapper: Disposable, AutoCloseable, NetworkEventHan
     )
     }
 
-    
+
     /**
      * Handle a full network path change.
      */
@@ -6766,18 +6766,18 @@ open class NetworkEventHandleWrapper: Disposable, AutoCloseable, NetworkEventHan
     )
     }
 
-    
-
-    
 
 
-    
-    
+
+
+
+
+
     /**
      * @suppress
      */
     companion object
-    
+
 }
 
 
@@ -6904,14 +6904,14 @@ public object FfiConverterTypeNetworkEventHandleWrapper: FfiConverter<NetworkEve
  * Reusable Opus encoder for Swift audio capture.
  */
 public interface OpusEncoderInterface {
-    
+
     /**
      * Encode one PCM float frame into one Opus packet.
      */
     fun `encode`(`pcm`: List<kotlin.Float>): kotlin.ByteArray
-    
+
     fun `frameSize`(): kotlin.UShort
-    
+
     companion object
 }
 
@@ -6946,10 +6946,10 @@ open class OpusEncoder: Disposable, AutoCloseable, OpusEncoderInterface
      * Create an Opus encoder for fixed-size PCM float frames.
      */
     constructor(`sampleRate`: kotlin.UInt, `channels`: kotlin.UByte, `frameSize`: kotlin.UShort) :
-        this(UniffiWithHandle, 
+        this(UniffiWithHandle,
     uniffiRustCallWithError(ActrException) { _status ->
     UniffiLib.uniffi_actr_fn_constructor_opusencoder_new(
-    
+
         FfiConverterUInt.lower(`sampleRate`),FfiConverterUByte.lower(`channels`),FfiConverterUShort.lower(`frameSize`),_status)
 }
     )
@@ -7025,7 +7025,7 @@ open class OpusEncoder: Disposable, AutoCloseable, OpusEncoderInterface
         }
     }
 
-    
+
     /**
      * Encode one PCM float frame into one Opus packet.
      */
@@ -7040,7 +7040,7 @@ open class OpusEncoder: Disposable, AutoCloseable, OpusEncoderInterface
     }
     )
     }
-    
+
 
     override fun `frameSize`(): kotlin.UShort {
             return FfiConverterUShort.lift(
@@ -7053,20 +7053,20 @@ open class OpusEncoder: Disposable, AutoCloseable, OpusEncoderInterface
     }
     )
     }
-    
-
-    
-
-    
 
 
-    
-    
+
+
+
+
+
+
+
     /**
      * @suppress
      */
     companion object
-    
+
 }
 
 
@@ -7190,23 +7190,23 @@ public object FfiConverterTypeOpusEncoder: FfiConverter<OpusEncoder, Long> {
 
 
 public interface RealmMembershipInterface {
-    
+
     suspend fun `inviteClient`(`memberId`: kotlin.String, `expiresAt`: kotlin.String): kotlin.String
-    
+
     /**
      * JSON uses the existing membership wire format. Errors retain its
      * stable codes without exposing a server/gateway response body.
      */
     suspend fun `join`(`invite`: kotlin.String, `label`: kotlin.String): kotlin.String
-    
+
     fun `keyId`(): kotlin.String
-    
+
     suspend fun `members`(): kotlin.String
-    
+
     suspend fun `revokeClient`(`keyId`: kotlin.String): kotlin.String
-    
+
     suspend fun `revokeInvite`(`inviteId`: kotlin.String): kotlin.String
-    
+
     companion object
 }
 
@@ -7235,14 +7235,14 @@ open class RealmMembership: Disposable, AutoCloseable, RealmMembershipInterface
         this.cleanable = null
     }
     /**
-     * Supply endpoints from an accepted Realm Profile, or explicitly chosen
+     * Supply endpoints from an accepted App Profile, or explicitly chosen
      * development configuration. This constructor does not establish domain trust.
      */
     constructor(`realm`: kotlin.String, `providerId`: kotlin.String, `issuer`: kotlin.String, `signer`: RealmClientSigner, `allowInsecureDevelopment`: kotlin.Boolean) :
-        this(UniffiWithHandle, 
+        this(UniffiWithHandle,
     uniffiRustCallWithError(RealmMembershipException) { _status ->
     UniffiLib.uniffi_actr_fn_constructor_realmmembership_new(
-    
+
         FfiConverterString.lower(`realm`),FfiConverterString.lower(`providerId`),FfiConverterString.lower(`issuer`),FfiConverterTypeRealmClientSigner.lower(`signer`),FfiConverterBoolean.lower(`allowInsecureDevelopment`),_status)
 }
     )
@@ -7318,7 +7318,7 @@ open class RealmMembership: Disposable, AutoCloseable, RealmMembershipInterface
         }
     }
 
-    
+
     @Throws(RealmMembershipException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
     override suspend fun `inviteClient`(`memberId`: kotlin.String, `expiresAt`: kotlin.String) : kotlin.String {
@@ -7339,7 +7339,7 @@ open class RealmMembership: Disposable, AutoCloseable, RealmMembershipInterface
     )
     }
 
-    
+
     /**
      * JSON uses the existing membership wire format. Errors retain its
      * stable codes without exposing a server/gateway response body.
@@ -7375,9 +7375,9 @@ open class RealmMembership: Disposable, AutoCloseable, RealmMembershipInterface
     }
     )
     }
-    
 
-    
+
+
     @Throws(RealmMembershipException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
     override suspend fun `members`() : kotlin.String {
@@ -7385,7 +7385,7 @@ open class RealmMembership: Disposable, AutoCloseable, RealmMembershipInterface
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_actr_fn_method_realmmembership_members(
                 uniffiHandle,
-                
+
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_actr_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -7398,7 +7398,7 @@ open class RealmMembership: Disposable, AutoCloseable, RealmMembershipInterface
     )
     }
 
-    
+
     @Throws(RealmMembershipException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
     override suspend fun `revokeClient`(`keyId`: kotlin.String) : kotlin.String {
@@ -7419,7 +7419,7 @@ open class RealmMembership: Disposable, AutoCloseable, RealmMembershipInterface
     )
     }
 
-    
+
     @Throws(RealmMembershipException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
     override suspend fun `revokeInvite`(`inviteId`: kotlin.String) : kotlin.String {
@@ -7440,18 +7440,18 @@ open class RealmMembership: Disposable, AutoCloseable, RealmMembershipInterface
     )
     }
 
-    
-
-    
 
 
-    
-    
+
+
+
+
+
     /**
      * @suppress
      */
     companion object
-    
+
 }
 
 
@@ -7579,7 +7579,7 @@ public object FfiConverterTypeRealmMembership: FfiConverter<RealmMembership, Lon
  * it aborts the delivery task.
  */
 public interface RtcPeerStateSubscriptionInterface {
-    
+
     companion object
 }
 
@@ -7683,18 +7683,18 @@ open class RtcPeerStateSubscription: Disposable, AutoCloseable, RtcPeerStateSubs
         }
     }
 
-    
-
-    
 
 
-    
-    
+
+
+
+
+
     /**
      * @suppress
      */
     companion object
-    
+
 }
 
 
@@ -7826,7 +7826,7 @@ public object FfiConverterTypeRtcPeerStateSubscription: FfiConverter<RtcPeerStat
  * while the package guest continues to own actr dispatch.
  */
 public interface RuntimeObserversInterface {
-    
+
     companion object
 }
 
@@ -7866,10 +7866,10 @@ open class RuntimeObservers: Disposable, AutoCloseable, RuntimeObserversInterfac
      * Construct host-side observers for a package-backed runtime.
      */
     constructor(`signaling`: SignalingObserverBridge?, `websocket`: WebSocketObserverBridge?, `webrtc`: WebRtcObserverBridge?, `credential`: CredentialObserverBridge?, `mailbox`: MailboxObserverBridge?) :
-        this(UniffiWithHandle, 
+        this(UniffiWithHandle,
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_actr_fn_constructor_runtimeobservers_new(
-    
+
         FfiConverterOptionalTypeSignalingObserverBridge.lower(`signaling`),FfiConverterOptionalTypeWebSocketObserverBridge.lower(`websocket`),FfiConverterOptionalTypeWebRtcObserverBridge.lower(`webrtc`),FfiConverterOptionalTypeCredentialObserverBridge.lower(`credential`),FfiConverterOptionalTypeMailboxObserverBridge.lower(`mailbox`),_status)
 }
     )
@@ -7945,18 +7945,18 @@ open class RuntimeObservers: Disposable, AutoCloseable, RuntimeObserversInterfac
         }
     }
 
-    
-
-    
 
 
-    
-    
+
+
+
+
+
     /**
      * @suppress
      */
     companion object
-    
+
 }
 
 
@@ -7993,15 +7993,15 @@ data class ActrId (
      * Realm name, `<realm_id>@<domain>`
      */
     var `realm`: kotlin.String
-    , 
+    ,
     var `serialNumber`: kotlin.ULong
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -8034,17 +8034,17 @@ public object FfiConverterTypeActrId: FfiConverterRustBuffer<ActrId> {
  */
 data class ActrType (
     var `publisher`: kotlin.String
-    , 
+    ,
     var `name`: kotlin.String
-    , 
+    ,
     var `version`: kotlin.String
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -8080,23 +8080,23 @@ public object FfiConverterTypeActrType: FfiConverterRustBuffer<ActrType> {
  */
 data class ActriumAttachParams (
     var `program`: ProgramRelease
-    , 
+    ,
     var `packageDigest`: kotlin.ByteArray
-    , 
+    ,
     var `guestDigest`: kotlin.ByteArray
-    , 
+    ,
     var `protocolFingerprint`: kotlin.ByteArray
-    , 
+    ,
     var `runtime`: ActriumRuntime
-    , 
+    ,
     var `requestedCapabilities`: List<kotlin.String>
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -8141,15 +8141,15 @@ public object FfiConverterTypeActriumAttachParams: FfiConverterRustBuffer<Actriu
  */
 data class ActriumRoute (
     var `route`: kotlin.String
-    , 
+    ,
     var `capabilities`: List<kotlin.String>
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -8182,17 +8182,17 @@ public object FfiConverterTypeActriumRoute: FfiConverterRustBuffer<ActriumRoute>
  */
 data class ActriumRuntime (
     var `actriumVersion`: kotlin.String
-    , 
+    ,
     var `frontHostApi`: kotlin.String
-    , 
+    ,
     var `keelApi`: kotlin.String
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -8232,40 +8232,40 @@ data class ActriumServiceConfig (
      * route table on this peer-only path denies all inbound business RPCs.
      */
     var `serviceActrId`: kotlin.String
-    , 
+    ,
     var `allowedFrontActrTypes`: List<kotlin.String>
-    , 
+    ,
     var `program`: ProgramRelease
-    , 
+    ,
     var `packageDigest`: kotlin.ByteArray
-    , 
+    ,
     var `guestDigest`: kotlin.ByteArray
-    , 
+    ,
     var `protocolFingerprint`: kotlin.ByteArray
-    , 
+    ,
     var `supportedRuntimes`: List<ActriumRuntime>
-    , 
+    ,
     var `programCapabilities`: List<kotlin.String>
-    , 
+    ,
     /**
      * Routes and their allowed capabilities.
      */
     var `routes`: List<ActriumRoute>
-    , 
+    ,
     var `attachmentPolicy`: AttachmentPolicy
-    , 
+    ,
     var `leaseDurationSecs`: kotlin.ULong
-    , 
+    ,
     var `heartbeatIntervalSecs`: kotlin.ULong
-    , 
+    ,
     var `gracePeriodSecs`: kotlin.ULong
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -8332,25 +8332,25 @@ public object FfiConverterTypeActriumServiceConfig: FfiConverterRustBuffer<Actri
  */
 data class ActriumSessionMetadata (
     var `program`: ProgramRelease
-    , 
+    ,
     var `packageDigest`: kotlin.ByteArray
-    , 
+    ,
     var `guestDigest`: kotlin.ByteArray
-    , 
+    ,
     var `protocolFingerprint`: kotlin.ByteArray
-    , 
+    ,
     var `runtime`: ActriumRuntime
-    , 
+    ,
     var `programCapabilities`: List<kotlin.String>
-    , 
+    ,
     var `routes`: List<ActriumRoute>
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -8398,15 +8398,15 @@ public object FfiConverterTypeActriumSessionMetadata: FfiConverterRustBuffer<Act
  */
 data class BackpressureEventBridge (
     var `queueLen`: kotlin.ULong
-    , 
+    ,
     var `threshold`: kotlin.ULong
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -8439,13 +8439,13 @@ public object FfiConverterTypeBackpressureEventBridge: FfiConverterRustBuffer<Ba
  */
 data class ConnectionNotReadyInfo (
     var `retryAfterMs`: kotlin.ULong?
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -8475,34 +8475,34 @@ public object FfiConverterTypeConnectionNotReadyInfo: FfiConverterRustBuffer<Con
  */
 data class CreateInstanceRequest (
     var `idempotencyKey`: kotlin.String
-    , 
+    ,
     var `packageSources`: List<kotlin.String>
-    , 
+    ,
     var `programRelease`: ProgramRelease
-    , 
+    ,
     var `servicePackageDigest`: kotlin.String
-    , 
+    ,
     var `frontPackageDigest`: kotlin.String?
-    , 
+    ,
     var `privacyContractDigest`: kotlin.String?
-    , 
+    ,
     var `realmName`: kotlin.String
-    , 
+    ,
     var `workspace`: WorkspaceBinding?
-    , 
+    ,
     /**
      * Opaque JSON metadata; `None` is stored as absent.
      */
     var `metadataJson`: kotlin.String?
-    , 
+    ,
     var `requestedPermissions`: List<kotlin.String>
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -8559,46 +8559,46 @@ public object FfiConverterTypeCreateInstanceRequest: FfiConverterRustBuffer<Crea
  */
 data class CreationIntent (
     var `schemaVersion`: kotlin.UInt
-    , 
+    ,
     var `idempotencyKey`: kotlin.String
-    , 
+    ,
     var `packageSources`: List<kotlin.String>
-    , 
+    ,
     var `programRelease`: ProgramRelease
-    , 
+    ,
     var `servicePackageDigest`: kotlin.String
-    , 
+    ,
     var `frontPackageDigest`: kotlin.String?
-    , 
+    ,
     var `privacyContractDigest`: kotlin.String?
-    , 
+    ,
     var `realmName`: kotlin.String
-    , 
+    ,
     var `workspaceSelection`: WorkspaceBinding?
-    , 
+    ,
     /**
      * Opaque workspace metadata JSON.
      */
     var `workspaceMetadataJson`: kotlin.String?
-    , 
+    ,
     var `requestedPermissions`: List<kotlin.String>
-    , 
+    ,
     var `stage`: CreationStage
-    , 
+    ,
     var `resultActrId`: kotlin.String?
-    , 
+    ,
     var `runtimeInstanceId`: kotlin.String?
-    , 
+    ,
     var `createdAtEpochSecs`: kotlin.ULong
-    , 
+    ,
     var `updatedAtEpochSecs`: kotlin.ULong
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -8676,13 +8676,13 @@ data class CredentialEventBridge (
      * New credential expiry as milliseconds since UNIX epoch.
      */
     var `newExpiryMs`: kotlin.Long
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -8720,33 +8720,33 @@ data class DataChunk (
      * Stream identifier (globally unique)
      */
     var `streamId`: kotlin.String
-    , 
+    ,
     /**
      * Sequence number for ordering
      */
     var `sequence`: kotlin.ULong
-    , 
+    ,
     /**
      * Payload data
      */
     var `payload`: kotlin.ByteArray
-    , 
+    ,
     /**
      * Optional metadata
      */
     var `metadata`: List<MetadataEntry>
-    , 
+    ,
     /**
      * Optional timestamp in milliseconds
      */
     var `timestampMs`: kotlin.Long?
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -8795,28 +8795,28 @@ data class ErrorEventBridge (
      * Stringified underlying error (see [`actr_protocol::ActrError`]).
      */
     var `source`: kotlin.String
-    , 
+    ,
     /**
      * Error-domain classification.
      */
     var `category`: ErrorCategoryBridge
-    , 
+    ,
     /**
      * Free-form context (route key, handler name, stage).
      */
     var `context`: kotlin.String
-    , 
+    ,
     /**
      * Wall-clock timestamp (milliseconds since UNIX epoch).
      */
     var `timestampMs`: kotlin.Long
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -8855,21 +8855,21 @@ public object FfiConverterTypeErrorEventBridge: FfiConverterRustBuffer<ErrorEven
  */
 data class InstanceTombstone (
     var `schemaVersion`: kotlin.UInt
-    , 
+    ,
     var `actrId`: kotlin.String
-    , 
+    ,
     var `actrIdHash`: kotlin.String
-    , 
+    ,
     var `reason`: TombstoneReason
-    , 
+    ,
     var `createdAtEpochSecs`: kotlin.ULong
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -8911,19 +8911,19 @@ public object FfiConverterTypeInstanceTombstone: FfiConverterRustBuffer<Instance
  */
 data class MediaSample (
     var `data`: kotlin.ByteArray
-    , 
+    ,
     var `timestamp`: kotlin.UInt
-    , 
+    ,
     var `codec`: kotlin.String
-    , 
+    ,
     var `mediaType`: MediaType
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -8962,15 +8962,15 @@ public object FfiConverterTypeMediaSample: FfiConverterRustBuffer<MediaSample> {
  */
 data class MetadataEntry (
     var `key`: kotlin.String
-    , 
+    ,
     var `value`: kotlin.String
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -9003,19 +9003,19 @@ public object FfiConverterTypeMetadataEntry: FfiConverterRustBuffer<MetadataEntr
  */
 data class NetworkEventResult (
     var `event`: NetworkEvent
-    , 
+    ,
     var `success`: kotlin.Boolean
-    , 
+    ,
     var `error`: kotlin.String?
-    , 
+    ,
     var `durationMs`: kotlin.ULong
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -9051,21 +9051,21 @@ public object FfiConverterTypeNetworkEventResult: FfiConverterRustBuffer<Network
 
 data class NetworkSnapshot (
     var `sequence`: kotlin.ULong
-    , 
+    ,
     var `availability`: NetworkAvailability
-    , 
+    ,
     var `transport`: NetworkTransportFlags
-    , 
+    ,
     var `isExpensive`: kotlin.Boolean
-    , 
+    ,
     var `isConstrained`: kotlin.Boolean
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -9104,21 +9104,21 @@ public object FfiConverterTypeNetworkSnapshot: FfiConverterRustBuffer<NetworkSna
 
 data class NetworkTransportFlags (
     var `wifi`: kotlin.Boolean
-    , 
+    ,
     var `cellular`: kotlin.Boolean
-    , 
+    ,
     var `ethernet`: kotlin.Boolean
-    , 
+    ,
     var `vpn`: kotlin.Boolean
-    , 
+    ,
     var `other`: kotlin.Boolean
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -9163,25 +9163,25 @@ data class PeerEventBridge (
      * Remote peer identity.
      */
     var `peer`: ActrId
-    , 
+    ,
     /**
      * `Some(true)` for WebRTC TURN-relayed, `Some(false)` for direct P2P,
      * `None` for WebSocket (not applicable).
      */
     var `relayed`: kotlin.Boolean?
-    , 
+    ,
     /**
      * Coarse WebRTC send-readiness state. `None` for WebSocket and old
      * compatibility paths where the status is not available.
      */
     var `status`: WebRtcPeerStatusBridge?
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -9217,17 +9217,17 @@ public object FfiConverterTypePeerEventBridge: FfiConverterRustBuffer<PeerEventB
  */
 data class ProgramRelease (
     var `publisher`: kotlin.String
-    , 
+    ,
     var `name`: kotlin.String
-    , 
+    ,
     var `version`: kotlin.String
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -9260,15 +9260,15 @@ public object FfiConverterTypeProgramRelease: FfiConverterRustBuffer<ProgramRele
 
 data class RealmRuntimeConfiguration (
     var `realm`: kotlin.String
-    , 
+    ,
     var `issuer`: kotlin.String
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -9306,28 +9306,28 @@ data class RpcEnvelopeBridge (
      * Route key for the RPC method (e.g., "echo.EchoService.Echo")
      */
     var `routeKey`: kotlin.String
-    , 
+    ,
     /**
      * Request payload bytes (protobuf encoded)
      */
     var `payload`: kotlin.ByteArray
-    , 
+    ,
     /**
      * Request ID for correlation
      */
     var `requestId`: kotlin.String
-    , 
+    ,
     /**
      * Request deadline in milliseconds. Responses and tells carry zero.
      */
     var `timeoutMs`: kotlin.Long
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -9366,15 +9366,15 @@ public object FfiConverterTypeRpcEnvelopeBridge: FfiConverterRustBuffer<RpcEnvel
  */
 data class ServiceEventBridge (
     var `event`: kotlin.String
-    , 
+    ,
     var `payload`: kotlin.ByteArray
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -9407,58 +9407,58 @@ public object FfiConverterTypeServiceEventBridge: FfiConverterRustBuffer<Service
  */
 data class ServiceInstance (
     var `schemaVersion`: kotlin.UInt
-    , 
+    ,
     var `actrId`: kotlin.String
-    , 
+    ,
     var `actrIdHash`: kotlin.String
-    , 
+    ,
     var `programRelease`: ProgramRelease
-    , 
+    ,
     var `servicePackageDigest`: kotlin.String
-    , 
+    ,
     var `realmName`: kotlin.String
-    , 
+    ,
     var `runtimeInstanceId`: kotlin.String
-    , 
+    ,
     var `storePath`: kotlin.String
-    , 
+    ,
     var `workspace`: WorkspaceBinding?
-    , 
+    ,
     /**
      * Opaque JSON metadata; absent when the instance has no metadata.
      */
     var `metadataJson`: kotlin.String?
-    , 
+    ,
     var `permissionGrants`: List<kotlin.String>
-    , 
+    ,
     var `credentialState`: CredentialState
-    , 
+    ,
     var `lifecycleState`: LifecycleState
-    , 
+    ,
     var `desiredState`: DesiredState
-    , 
+    ,
     var `reachability`: Reachability
-    , 
+    ,
     var `health`: Health
-    , 
+    ,
     var `attachment`: AttachmentState
-    , 
+    ,
     var `placement`: Placement
-    , 
+    ,
     var `runtimeLocation`: kotlin.String
-    , 
+    ,
     var `createdAtEpochSecs`: kotlin.ULong
-    , 
+    ,
     var `lastOpenedAtEpochSecs`: kotlin.ULong?
-    , 
+    ,
     var `updatedAtEpochSecs`: kotlin.ULong
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -9556,50 +9556,50 @@ data class WebRtcPeerStateBridge (
      * Remote peer identity.
      */
     var `peer`: ActrId
-    , 
+    ,
     /**
      * Monotonic PeerConnection generation (bumps on Hard Recovery rebuilds).
      */
     var `pcGeneration`: kotlin.ULong
-    , 
+    ,
     /**
      * Monotonic snapshot revision (per-peer dedup key).
      */
     var `revision`: kotlin.ULong
-    , 
+    ,
     /**
      * Coarse lifecycle status.
      */
     var `status`: WebRtcPeerStatusBridge
-    , 
+    ,
     /**
      * Whether business sends are currently admitted.
      */
     var `sendable`: kotlin.Boolean
-    , 
+    ,
     /**
      * The selected ICE path (`Unknown` until stats resolve it).
      */
     var `networkPath`: WebRtcNetworkPathBridge
-    , 
+    ,
     /**
      * `Some(true)` TURN-relayed, `Some(false)` direct, `None` unresolved.
      * Derived from `network_path`; kept for one compatibility cycle — new
      * consumers should read `network_path`.
      */
     var `relayed`: kotlin.Boolean?
-    , 
+    ,
     /**
      * Stable reason the peer is unavailable, when it is.
      */
     var `unavailableReason`: WebRtcUnavailableReasonBridge?
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -9650,27 +9650,27 @@ public object FfiConverterTypeWebRtcPeerStateBridge: FfiConverterRustBuffer<WebR
  */
 data class WorkspaceBinding (
     var `workspaceId`: kotlin.String
-    , 
+    ,
     var `displayName`: kotlin.String
-    , 
+    ,
     var `provider`: kotlin.String
-    , 
+    ,
     var `locator`: kotlin.String
-    , 
+    ,
     var `accessMode`: kotlin.String
-    , 
+    ,
     var `credentialRef`: kotlin.String?
-    , 
+    ,
     var `leasePolicy`: kotlin.String
-    , 
+    ,
     var `createdAtEpochSecs`: kotlin.ULong
-    
+
 ){
-    
 
-    
 
-    
+
+
+
     companion object
 }
 
@@ -9757,95 +9757,95 @@ sealed class ActrException: kotlin.Exception() {
         }
     }
 
-    
+
     class Unavailable(
-        
+
         val `msg`: kotlin.String
         ) : ActrException() {
         override val message
             get() = displayMessage()
     }
-    
+
     class ConnectionNotReady(
-        
+
         val `info`: ConnectionNotReadyInfo
         ) : ActrException() {
         override val message
             get() = displayMessage()
     }
-    
+
     class TimedOut(
         ) : ActrException() {
         override val message
             get() = displayMessage()
     }
-    
+
     class NotFound(
-        
+
         val `msg`: kotlin.String
         ) : ActrException() {
         override val message
             get() = displayMessage()
     }
-    
+
     class PermissionDenied(
-        
+
         val `msg`: kotlin.String
         ) : ActrException() {
         override val message
             get() = displayMessage()
     }
-    
+
     class InvalidArgument(
-        
+
         val `msg`: kotlin.String
         ) : ActrException() {
         override val message
             get() = displayMessage()
     }
-    
+
     class UnknownRoute(
-        
+
         val `msg`: kotlin.String
         ) : ActrException() {
         override val message
             get() = displayMessage()
     }
-    
+
     class DependencyNotFound(
-        
-        val `serviceName`: kotlin.String, 
-        
+
+        val `serviceName`: kotlin.String,
+
         val `detail`: kotlin.String
         ) : ActrException() {
         override val message
             get() = displayMessage()
     }
-    
+
     class DecodeFailure(
-        
+
         val `msg`: kotlin.String
         ) : ActrException() {
         override val message
             get() = displayMessage()
     }
-    
+
     class NotImplemented(
-        
+
         val `msg`: kotlin.String
         ) : ActrException() {
         override val message
             get() = displayMessage()
     }
-    
+
     class Internal(
-        
+
         val `msg`: kotlin.String
         ) : ActrException() {
         override val message
             get() = displayMessage()
     }
-    
+
     /**
      * Config file parsing / trust resolution failed before the runtime could
      * hand the request over to the protocol layer.
@@ -9854,13 +9854,13 @@ sealed class ActrException: kotlin.Exception() {
      * or runtime config.
      */
     class Config(
-        
+
         val `msg`: kotlin.String
         ) : ActrException() {
         override val message
             get() = displayMessage()
     }
-    
+
     /**
      * The operation may have entered the transport, so generic retry is
      * unsafe. Keep the operation ID and cause available to SDK callers.
@@ -9869,24 +9869,24 @@ sealed class ActrException: kotlin.Exception() {
      * of the existing UniFFI ABI.
      */
     class DeliveryUncertain(
-        
-        val `operationId`: kotlin.String, 
-        
+
+        val `operationId`: kotlin.String,
+
         val causeDetail: kotlin.String
         ) : ActrException() {
         override val message
             get() = displayMessage()
     }
-    
 
-    
+
+
 
 
     companion object ErrorHandler : UniffiRustCallStatusErrorHandler<ActrException> {
         override fun lift(error_buf: RustBuffer.ByValue): ActrException = FfiConverterTypeActrError.lift(error_buf)
     }
 
-    
+
 }
 
 /**
@@ -9894,7 +9894,7 @@ sealed class ActrException: kotlin.Exception() {
  */
 public object FfiConverterTypeActrError : FfiConverterRustBuffer<ActrException> {
     override fun read(buf: ByteBuffer): ActrException {
-        
+
 
         return when(buf.getInt()) {
             1 -> ActrException.Unavailable(
@@ -10087,24 +10087,24 @@ public object FfiConverterTypeActrError : FfiConverterRustBuffer<ActrException> 
 
 
 sealed class AppLifecycleState {
-    
+
     object Background : AppLifecycleState()
-    
-    
+
+
     data class Foreground(
         val `backgroundDurationMs`: kotlin.ULong) : AppLifecycleState()
-        
+
     {
-        
+
 
         companion object
     }
-    
 
-    
 
-    
-    
+
+
+
+
 
 
     companion object
@@ -10164,10 +10164,10 @@ public object FfiConverterTypeAppLifecycleState : FfiConverterRustBuffer<AppLife
  */
 
 enum class AttachmentPolicy {
-    
+
     EXCLUSIVE;
 
-    
+
 
 
     companion object
@@ -10200,12 +10200,12 @@ public object FfiConverterTypeAttachmentPolicy: FfiConverterRustBuffer<Attachmen
  */
 
 enum class AttachmentState {
-    
+
     IDLE,
     LEASED,
     OCCUPIED;
 
-    
+
 
 
     companion object
@@ -10235,13 +10235,13 @@ public object FfiConverterTypeAttachmentState: FfiConverterRustBuffer<Attachment
 
 
 enum class CleanupReason {
-    
+
     APP_TERMINATING,
     USER_LOGOUT,
     STALE_CONNECTION_SUSPECTED,
     MANUAL_RESET;
 
-    
+
 
 
     companion object
@@ -10274,7 +10274,7 @@ public object FfiConverterTypeCleanupReason: FfiConverterRustBuffer<CleanupReaso
  */
 
 enum class CreationStage {
-    
+
     PREPARED,
     PACKAGE_VERIFIED,
     USER_APPROVED,
@@ -10284,7 +10284,7 @@ enum class CreationStage {
     FRONT_ATTACHED,
     COMPLETED;
 
-    
+
 
 
     companion object
@@ -10317,11 +10317,11 @@ public object FfiConverterTypeCreationStage: FfiConverterRustBuffer<CreationStag
  */
 
 enum class CredentialState {
-    
+
     ACTIVE,
     REVOKED;
 
-    
+
 
 
     companion object
@@ -10354,12 +10354,12 @@ public object FfiConverterTypeCredentialState: FfiConverterRustBuffer<Credential
  */
 
 enum class DesiredState {
-    
+
     RUNNING,
     STOPPED,
     ARCHIVED;
 
-    
+
 
 
     companion object
@@ -10393,14 +10393,14 @@ public object FfiConverterTypeDesiredState: FfiConverterRustBuffer<DesiredState>
  */
 
 enum class ErrorCategoryBridge {
-    
+
     HANDLER_PANIC,
     HANDLER_ERROR,
     SIGNALING_FAILURE,
     TRANSPORT_FAILURE,
     DATA_CHUNK_DELIVERY_UNCERTAIN;
 
-    
+
 
 
     companion object
@@ -10437,7 +10437,7 @@ public object FfiConverterTypeErrorCategoryBridge: FfiConverterRustBuffer<ErrorC
  */
 
 enum class ErrorKind {
-    
+
     /**
      * Environmental fluctuation — retry with exponential backoff.
      */
@@ -10456,7 +10456,7 @@ enum class ErrorKind {
      */
     CORRUPT;
 
-    
+
 
 
     companion object
@@ -10489,13 +10489,13 @@ public object FfiConverterTypeErrorKind: FfiConverterRustBuffer<ErrorKind> {
  */
 
 enum class Health {
-    
+
     HEALTHY,
     DEGRADED,
     FAILED,
     UNKNOWN;
 
-    
+
 
 
     companion object
@@ -10528,7 +10528,7 @@ public object FfiConverterTypeHealth: FfiConverterRustBuffer<Health> {
  */
 
 enum class LifecycleState {
-    
+
     CREATING,
     STOPPED,
     STARTING,
@@ -10541,7 +10541,7 @@ enum class LifecycleState {
     DELETING,
     DELETED;
 
-    
+
 
 
     companion object
@@ -10574,14 +10574,14 @@ public object FfiConverterTypeLifecycleState: FfiConverterRustBuffer<LifecycleSt
  */
 
 enum class LogLevel {
-    
+
     TRACE,
     DEBUG,
     INFO,
     WARN,
     ERROR;
 
-    
+
 
 
     companion object
@@ -10614,11 +10614,11 @@ public object FfiConverterTypeLogLevel: FfiConverterRustBuffer<LogLevel> {
  */
 
 enum class MediaType {
-    
+
     AUDIO,
     VIDEO;
 
-    
+
 
 
     companion object
@@ -10651,12 +10651,12 @@ public object FfiConverterTypeMediaType: FfiConverterRustBuffer<MediaType> {
  */
 
 enum class NetworkAvailability {
-    
+
     UNKNOWN,
     AVAILABLE,
     UNAVAILABLE;
 
-    
+
 
 
     companion object
@@ -10685,48 +10685,48 @@ public object FfiConverterTypeNetworkAvailability: FfiConverterRustBuffer<Networ
 
 
 sealed class NetworkEvent {
-    
+
     data class NetworkPathChanged(
         val `snapshot`: io.actrium.actr.NetworkSnapshot) : NetworkEvent()
-        
+
     {
-        
+
 
         companion object
     }
-    
+
     data class AppLifecycleChanged(
         val `state`: io.actrium.actr.AppLifecycleState) : NetworkEvent()
-        
+
     {
-        
+
 
         companion object
     }
-    
+
     data class CleanupConnections(
         val `reason`: io.actrium.actr.CleanupReason) : NetworkEvent()
-        
+
     {
-        
+
 
         companion object
     }
-    
+
     data class ForceReconnect(
         val `reason`: io.actrium.actr.ReconnectReason) : NetworkEvent()
-        
+
     {
-        
+
 
         companion object
     }
-    
 
-    
 
-    
-    
+
+
+
+
 
 
     companion object
@@ -10827,14 +10827,14 @@ public object FfiConverterTypeNetworkEvent : FfiConverterRustBuffer<NetworkEvent
  */
 
 enum class PayloadType {
-    
+
     RPC_RELIABLE,
     RPC_SIGNAL,
     STREAM_RELIABLE,
     STREAM_LATENCY_FIRST,
     MEDIA_RTP;
 
-    
+
 
 
     companion object
@@ -10867,11 +10867,11 @@ public object FfiConverterTypePayloadType: FfiConverterRustBuffer<PayloadType> {
  */
 
 enum class Placement {
-    
+
     LOCAL,
     REMOTE;
 
-    
+
 
 
     companion object
@@ -10904,13 +10904,13 @@ public object FfiConverterTypePlacement: FfiConverterRustBuffer<Placement> {
  */
 
 enum class Reachability {
-    
+
     ONLINE,
     OFFLINE,
     UNREACHABLE,
     UNKNOWN;
 
-    
+
 
 
     companion object
@@ -10941,46 +10941,46 @@ public object FfiConverterTypeReachability: FfiConverterRustBuffer<Reachability>
 
 
 sealed class RealmMembershipException: kotlin.Exception() {
-    
+
     class InvalidInput(
-        
+
         val `reason`: kotlin.String
         ) : RealmMembershipException() {
         override val message
             get() = "reason=${ `reason` }"
     }
-    
+
     class Rejected(
-        
-        val `status`: kotlin.UShort, 
-        
+
+        val `status`: kotlin.UShort,
+
         val `code`: kotlin.String
         ) : RealmMembershipException() {
         override val message
             get() = "status=${ `status` }, code=${ `code` }"
     }
-    
+
     class Uncertain(
         ) : RealmMembershipException() {
         override val message
             get() = ""
     }
-    
+
     class KeyUnavailable(
         ) : RealmMembershipException() {
         override val message
             get() = ""
     }
-    
 
-    
+
+
 
 
     companion object ErrorHandler : UniffiRustCallStatusErrorHandler<RealmMembershipException> {
         override fun lift(error_buf: RustBuffer.ByValue): RealmMembershipException = FfiConverterTypeRealmMembershipError.lift(error_buf)
     }
 
-    
+
 }
 
 /**
@@ -10988,7 +10988,7 @@ sealed class RealmMembershipException: kotlin.Exception() {
  */
 public object FfiConverterTypeRealmMembershipError : FfiConverterRustBuffer<RealmMembershipException> {
     override fun read(buf: ByteBuffer): RealmMembershipException {
-        
+
 
         return when(buf.getInt()) {
             1 -> RealmMembershipException.InvalidInput(
@@ -11058,14 +11058,14 @@ public object FfiConverterTypeRealmMembershipError : FfiConverterRustBuffer<Real
 
 
 enum class ReconnectReason {
-    
+
     NETWORK_PATH_CHANGED,
     LONG_BACKGROUND,
     PROBE_FAILED,
     MANUAL_RECONNECT,
     STALE_CONNECTION_SUSPECTED;
 
-    
+
 
 
     companion object
@@ -11098,11 +11098,11 @@ public object FfiConverterTypeReconnectReason: FfiConverterRustBuffer<ReconnectR
  */
 
 enum class TombstoneReason {
-    
+
     CREATION_INCOMPLETE,
     PURGED;
 
-    
+
 
 
     companion object
@@ -11136,7 +11136,7 @@ public object FfiConverterTypeTombstoneReason: FfiConverterRustBuffer<TombstoneR
  */
 
 enum class WebRtcNetworkPathBridge {
-    
+
     /**
      * Stats have not resolved the selected pair yet.
      */
@@ -11150,7 +11150,7 @@ enum class WebRtcNetworkPathBridge {
      */
     RELAYED;
 
-    
+
 
 
     companion object
@@ -11180,13 +11180,13 @@ public object FfiConverterTypeWebRtcNetworkPathBridge: FfiConverterRustBuffer<We
 
 
 enum class WebRtcPeerStatusBridge {
-    
+
     IDLE,
     CONNECTING,
     CONNECTED,
     RECOVERING;
 
-    
+
 
 
     companion object
@@ -11220,7 +11220,7 @@ public object FfiConverterTypeWebRtcPeerStatusBridge: FfiConverterRustBuffer<Web
  */
 
 enum class WebRtcUnavailableReasonBridge {
-    
+
     CONNECTION_NOT_READY,
     PEER_CONNECTION_BUILD_FAILED,
     NEGOTIATION_FAILED,
@@ -11232,7 +11232,7 @@ enum class WebRtcUnavailableReasonBridge {
     CLOSED,
     PEER_UNAVAILABLE;
 
-    
+
 
 
     companion object
@@ -11266,11 +11266,11 @@ public object FfiConverterTypeWebRtcUnavailableReasonBridge: FfiConverterRustBuf
  * Optional observer for credential lifecycle events.
  */
 public interface CredentialObserverBridge {
-    
+
     suspend fun `onRenewed`(`ctx`: ContextBridge, `event`: CredentialEventBridge)
-    
+
     suspend fun `onExpiring`(`ctx`: ContextBridge, `event`: CredentialEventBridge)
-    
+
     companion object
 }
 
@@ -11395,12 +11395,12 @@ public object FfiConverterTypeCredentialObserverBridge: FfiConverterCallbackInte
  * can lose in-flight chunks.
  */
 public interface DataChunkCallback {
-    
+
     /**
      * Handle an incoming DataChunk.
      */
     suspend fun `onStream`(`chunk`: DataChunk, `sender`: ActrId)
-    
+
     companion object
 }
 
@@ -11486,7 +11486,7 @@ public object FfiConverterTypeDataChunkCallback: FfiConverterCallbackInterface<D
  * forwarded through this callback.
  */
 public interface LogCallback {
-    
+
     /**
      * Called for every tracing event emitted by the actr runtime.
      *
@@ -11497,7 +11497,7 @@ public interface LogCallback {
      * - `timestamp_ms`: wall-clock milliseconds since UNIX epoch.
      */
     fun `onLog`(`level`: kotlin.String, `target`: kotlin.String, `message`: kotlin.String, `timestampMs`: kotlin.Long)
-    
+
     companion object
 }
 
@@ -11561,9 +11561,9 @@ public object FfiConverterTypeLogCallback: FfiConverterCallbackInterface<LogCall
  * Optional observer for mailbox-backpressure events.
  */
 public interface MailboxObserverBridge {
-    
+
     suspend fun `onBackpressure`(`ctx`: ContextBridge, `event`: BackpressureEventBridge)
-    
+
     companion object
 }
 
@@ -11644,12 +11644,12 @@ public object FfiConverterTypeMailboxObserverBridge: FfiConverterCallbackInterfa
  * Callback interface for MediaTrack events.
  */
 public interface MediaTrackCallback {
-    
+
     /**
      * Handle an incoming media sample from a WebRTC native track.
      */
     suspend fun `onSample`(`sample`: MediaSample, `sender`: ActrId)
-    
+
     companion object
 }
 
@@ -11732,11 +11732,11 @@ public object FfiConverterTypeMediaTrackCallback: FfiConverterCallbackInterface<
  * signs JCS payloads and returns a raw Ed25519 signature (64 bytes).
  */
 public interface RealmClientSigner {
-    
+
     fun `publicKey`(): kotlin.ByteArray
-    
+
     fun `sign`(`payload`: kotlin.ByteArray): kotlin.ByteArray
-    
+
     companion object
 }
 
@@ -11819,13 +11819,13 @@ public object FfiConverterTypeRealmClientSigner: FfiConverterCallbackInterface<R
  * Listener for per-peer WebRTC state updates.
  */
 public interface RtcPeerStateListener {
-    
+
     /**
      * Called with the peer's current state on subscribe (initial replay) and
      * on every subsequent state revision.
      */
     suspend fun `onState`(`state`: WebRtcPeerStateBridge)
-    
+
     companion object
 }
 
@@ -11907,9 +11907,9 @@ public object FfiConverterTypeRtcPeerStateListener: FfiConverterCallbackInterfac
  * event crosses any executor or main-thread hop.
  */
 public interface ServiceEventListener {
-    
+
     fun `onEvent`(`event`: ServiceEventBridge)
-    
+
     companion object
 }
 
@@ -11970,14 +11970,14 @@ public object FfiConverterTypeServiceEventListener: FfiConverterCallbackInterfac
  * Host callback for an Actr-bound Service reply stream.
  */
 public interface ServiceReplyStreamCallback {
-    
+
     suspend fun `onStream`(`chunk`: DataChunk, `sender`: ActrId)
-    
+
     /**
      * Delivery stopped because the stream exceeded its replay-history budget.
      */
     suspend fun `onHistoryFull`()
-    
+
     companion object
 }
 
@@ -12090,13 +12090,13 @@ public object FfiConverterTypeServiceReplyStreamCallback: FfiConverterCallbackIn
  * Optional observer for signaling-layer events.
  */
 public interface SignalingObserverBridge {
-    
+
     suspend fun `onConnecting`(`ctx`: ContextBridge?)
-    
+
     suspend fun `onConnected`(`ctx`: ContextBridge?)
-    
+
     suspend fun `onDisconnected`(`ctx`: ContextBridge)
-    
+
     companion object
 }
 
@@ -12240,20 +12240,20 @@ public object FfiConverterTypeSignalingObserverBridge: FfiConverterCallbackInter
  * Optional observer for WebRTC P2P peer events.
  */
 public interface WebRtcObserverBridge {
-    
+
     suspend fun `onConnecting`(`ctx`: ContextBridge, `event`: PeerEventBridge)
-    
+
     suspend fun `onConnected`(`ctx`: ContextBridge, `event`: PeerEventBridge)
-    
+
     suspend fun `onDisconnected`(`ctx`: ContextBridge, `event`: PeerEventBridge)
-    
+
     /**
      * Unified per-revision state hook. Fires on
      * every snapshot revision; a late-registered workload receives the
      * current state on the first projection pass.
      */
     suspend fun `onStateChanged`(`ctx`: ContextBridge, `state`: WebRtcPeerStateBridge)
-    
+
     companion object
 }
 
@@ -12433,13 +12433,13 @@ public object FfiConverterTypeWebRtcObserverBridge: FfiConverterCallbackInterfac
  * Optional observer for WebSocket peer events.
  */
 public interface WebSocketObserverBridge {
-    
+
     suspend fun `onConnecting`(`ctx`: ContextBridge, `event`: PeerEventBridge)
-    
+
     suspend fun `onConnected`(`ctx`: ContextBridge, `event`: PeerEventBridge)
-    
+
     suspend fun `onDisconnected`(`ctx`: ContextBridge, `event`: PeerEventBridge)
-    
+
     companion object
 }
 
@@ -12590,32 +12590,32 @@ public object FfiConverterTypeWebSocketObserverBridge: FfiConverterCallbackInter
  * `dispatch` entry point.
  */
 public interface WorkloadLifecycleBridge {
-    
+
     /**
      * Called when the node has started.
      */
     suspend fun `onStart`(`ctx`: ContextBridge)
-    
+
     /**
      * Called when the node is ready to accept requests.
      */
     suspend fun `onReady`(`ctx`: ContextBridge)
-    
+
     /**
      * Called when the node receives a shutdown signal.
      */
     suspend fun `onStop`(`ctx`: ContextBridge)
-    
+
     /**
      * Called when the framework catches a runtime error.
      */
     suspend fun `onError`(`ctx`: ContextBridge, `event`: ErrorEventBridge)
-    
+
     /**
      * Dispatch an incoming RPC message and return the response bytes.
      */
     suspend fun `dispatch`(`ctx`: ContextBridge, `envelope`: RpcEnvelopeBridge): kotlin.ByteArray
-    
+
     companion object
 }
 
@@ -13673,12 +13673,12 @@ public object FfiConverterSequenceTypeWebRtcPeerStateBridge: FfiConverterRustBuf
             return FfiConverterBoolean.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_actr_fn_func_actr_error_is_retryable(
-    
+
         FfiConverterTypeActrError.lower(`err`),_status)
 }
     )
     }
-    
+
 
         /**
          * Fault-domain classification of `err` (see [`ErrorKind`]).
@@ -13686,12 +13686,12 @@ public object FfiConverterSequenceTypeWebRtcPeerStateBridge: FfiConverterRustBuf
             return FfiConverterTypeErrorKind.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_actr_fn_func_actr_error_kind(
-    
+
         FfiConverterTypeActrError.lower(`err`),_status)
 }
     )
     }
-    
+
 
         /**
          * Rust Display text for an error, shared by SDK message properties.
@@ -13699,12 +13699,12 @@ public object FfiConverterSequenceTypeWebRtcPeerStateBridge: FfiConverterRustBuf
             return FfiConverterString.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_actr_fn_func_actr_error_message(
-    
+
         FfiConverterTypeActrError.lower(`err`),_status)
 }
     )
     }
-    
+
 
         /**
          * `true` iff the error is in the Corrupt fault domain — route to DLQ.
@@ -13712,12 +13712,12 @@ public object FfiConverterSequenceTypeWebRtcPeerStateBridge: FfiConverterRustBuf
             return FfiConverterBoolean.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_actr_fn_func_actr_error_requires_dlq(
-    
+
         FfiConverterTypeActrError.lower(`err`),_status)
 }
     )
     }
-    
+
 
         /**
          * Test hook: fail with `err` so foreign-side error-buffer readers are
@@ -13730,14 +13730,14 @@ public object FfiConverterSequenceTypeWebRtcPeerStateBridge: FfiConverterRustBuf
          * same buffer layout instead of calling this hook.
          */
     @Throws(ActrException::class) fun `actrErrorThrowForTest`(`err`: ActrException)
-        = 
+        =
     uniffiRustCallWithError(ActrException) { _status ->
     UniffiLib.uniffi_actr_fn_func_actr_error_throw_for_test(
-    
+
         FfiConverterTypeActrError.lower(`err`),_status)
 }
-    
-    
+
+
 
         /**
          * Set or clear the global log callback.
@@ -13746,14 +13746,14 @@ public object FfiConverterSequenceTypeWebRtcPeerStateBridge: FfiConverterRustBuf
          * is locked during node initialization; calls after that point are ignored.
          * Pass `None` to disable forwarding.
          */ fun `setLogCallback`(`callback`: LogCallback?)
-        = 
+        =
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_actr_fn_func_set_log_callback(
-    
+
         FfiConverterOptionalTypeLogCallback.lower(`callback`),_status)
 }
-    
-    
+
+
 
         /**
          * Read public endpoint settings for an existing Host config. This does not
@@ -13763,12 +13763,12 @@ public object FfiConverterSequenceTypeWebRtcPeerStateBridge: FfiConverterRustBuf
             return FfiConverterTypeRealmRuntimeConfiguration.lift(
     uniffiRustCallWithError(RealmMembershipException) { _status ->
     UniffiLib.uniffi_actr_fn_func_read_realm_runtime_configuration(
-    
+
         FfiConverterString.lower(`configPath`),_status)
 }
     )
     }
-    
+
 
         /**
          * Software Ed25519 fallback for platforms whose secure hardware only
@@ -13777,34 +13777,34 @@ public object FfiConverterSequenceTypeWebRtcPeerStateBridge: FfiConverterRustBuf
             return FfiConverterByteArray.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_actr_fn_func_realm_key_generate_seed(
-    
+
         _status)
 }
     )
     }
-    
+
 
     @Throws(RealmMembershipException::class) fun `realmKeyPublic`(`seed`: kotlin.ByteArray): kotlin.ByteArray {
             return FfiConverterByteArray.lift(
     uniffiRustCallWithError(RealmMembershipException) { _status ->
     UniffiLib.uniffi_actr_fn_func_realm_key_public(
-    
+
         FfiConverterByteArray.lower(`seed`),_status)
 }
     )
     }
-    
+
 
     @Throws(RealmMembershipException::class) fun `realmKeySign`(`seed`: kotlin.ByteArray, `payload`: kotlin.ByteArray): kotlin.ByteArray {
             return FfiConverterByteArray.lift(
     uniffiRustCallWithError(RealmMembershipException) { _status ->
     UniffiLib.uniffi_actr_fn_func_realm_key_sign(
-    
+
         FfiConverterByteArray.lower(`seed`),FfiConverterByteArray.lower(`payload`),_status)
 }
     )
     }
-    
+
 
         /**
          * Resolve a dependency's ActrType from a manifest.toml file.
@@ -13819,12 +13819,12 @@ public object FfiConverterSequenceTypeWebRtcPeerStateBridge: FfiConverterRustBuf
             return FfiConverterTypeActrType.lift(
     uniffiRustCallWithError(ActrException) { _status ->
     UniffiLib.uniffi_actr_fn_func_resolve_manifest_dependency(
-    
+
         FfiConverterString.lower(`manifestPath`),FfiConverterString.lower(`dependencyAlias`),_status)
 }
     )
     }
-    
+
 
         /**
          * List all dependency aliases from a manifest.toml file.
@@ -13837,12 +13837,12 @@ public object FfiConverterSequenceTypeWebRtcPeerStateBridge: FfiConverterRustBuf
             return FfiConverterSequenceString.lift(
     uniffiRustCallWithError(ActrException) { _status ->
     UniffiLib.uniffi_actr_fn_func_resolve_manifest_dependency_alias_list(
-    
+
         FfiConverterString.lower(`manifestPath`),_status)
 }
     )
     }
-    
+
 
         /**
          * Resolve the package's own ActrType from a manifest.toml file.
@@ -13856,26 +13856,26 @@ public object FfiConverterSequenceTypeWebRtcPeerStateBridge: FfiConverterRustBuf
             return FfiConverterTypeActrType.lift(
     uniffiRustCallWithError(ActrException) { _status ->
     UniffiLib.uniffi_actr_fn_func_resolve_manifest_package_actr_type(
-    
+
         FfiConverterString.lower(`manifestPath`),_status)
 }
     )
     }
-    
+
 
         /**
-         * Verify the Front before rendering and return the Service type from the accepted Realm Profile.
+         * Verify the Front before rendering and return the Service type from the accepted App Profile.
          */
     @Throws(ActrException::class) fun `verifyRealmFront`(`frontArchive`: kotlin.ByteArray, `trustedPublicKey`: kotlin.ByteArray, `frontType`: kotlin.String, `serviceType`: kotlin.String): ActrType {
             return FfiConverterTypeActrType.lift(
     uniffiRustCallWithError(ActrException) { _status ->
     UniffiLib.uniffi_actr_fn_func_verify_realm_front(
-    
+
         FfiConverterByteArray.lower(`frontArchive`),FfiConverterByteArray.lower(`trustedPublicKey`),FfiConverterString.lower(`frontType`),FfiConverterString.lower(`serviceType`),_status)
 }
     )
     }
-    
+
 
         /**
          * Verify a Front archive and derive the exact compatibility declarations used
@@ -13887,11 +13887,8 @@ public object FfiConverterSequenceTypeWebRtcPeerStateBridge: FfiConverterRustBuf
             return FfiConverterTypeActriumSessionMetadata.lift(
     uniffiRustCallWithError(ActrException) { _status ->
     UniffiLib.uniffi_actr_fn_func_actrium_session_metadata_for_front(
-    
+
         FfiConverterByteArray.lower(`frontArchive`),FfiConverterByteArray.lower(`trustedFrontKey`),FfiConverterTypeActrType.lower(`serviceType`),FfiConverterString.lower(`servicePackageDigestHex`),_status)
 }
     )
     }
-    
-
-

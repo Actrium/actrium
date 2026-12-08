@@ -8,7 +8,6 @@
 #include <quickjs.h>
 #include <string>
 #include <unordered_map>
-#include <vector>
 
 #ifdef KEEL_QJS_DEBUG
 #include "devtools/CdpDebuggable.h"  // keel::devtools::ICdpDebuggable (capability seam)
@@ -101,7 +100,8 @@ private:
  * - extract(name: string): unknown
  * - dispose(): void
  */
-class QuickJSSandboxContext : public jsi::HostObject
+class QuickJSSandboxContext : public jsi::HostObject,
+                              public std::enable_shared_from_this<QuickJSSandboxContext>
 #ifdef KEEL_QJS_DEBUG
     ,
     public keel::devtools::ICdpDebuggable
@@ -151,15 +151,13 @@ private:
   std::shared_ptr<InterruptState> interruptState_;
   bool disposed_;
   std::recursive_mutex mutex_;
-
-  // Callback storage for functions passed from host
-  // Shared ownership of one guest Promise's resolving functions. The native
-  // side releases both entries as soon as the Promise settles or is disposed.
-  struct PromiseBridge;
-  std::vector<std::weak_ptr<PromiseBridge>> promiseBridges_;
-  // Captured while the realm is pristine so tenant code cannot replace the
-  // Error constructors used to rebuild host rejection reasons.
-  JSValue errorFactory_;
+  unsigned guestEntries_ = 0;
+  uint64_t nextHostPromise_ = 0;
+  struct HostPromise {
+    JSValue resolve;
+    JSValue reject;
+  };
+  std::unordered_map<uint64_t, HostPromise> hostPromises_;
 
   // Callback storage for functions passed from host
   struct HostFunctionData {
@@ -176,38 +174,22 @@ private:
   static void hostFunctionDataFinalizer(JSRuntime *rt, JSValue val);
   void ensureClassRegistered();
 
-  JSValue jsiToQJS(jsi::Runtime &rt, const jsi::Value &value, int depth = 0,
-                   bool unwrapThenables = true);
+  JSValue jsiToQJS(jsi::Runtime &rt, const jsi::Value &value, int depth = 0);
   jsi::Value qjsToJSI(jsi::Runtime &rt, JSValue value, int depth = 0);
   JSValue wrapFunctionForSandbox(jsi::Runtime &rt, jsi::Function &&func);
-  JSValue createPromise(jsi::Runtime &rt,
-                        std::shared_ptr<PromiseBridge> &bridgeOut);
-  JSValue makeHostPromise(jsi::Runtime &rt, jsi::Object &&obj,
-                          jsi::Function &&then);
-  JSValue makeRejectedPromise(jsi::Runtime &rt, const jsi::JSError &error);
-  jsi::Value makeSettlementProxy(jsi::Runtime &rt,
-                                 const std::shared_ptr<PromiseBridge> &bridge,
-                                 bool isReject);
-  bool beginSettlement(const std::shared_ptr<PromiseBridge> &bridge,
-                       JSValue &resolveOut, JSValue &rejectOut);
-  void settlePromise(jsi::Runtime &rt,
-                     const std::shared_ptr<PromiseBridge> &bridge,
-                     bool isReject, const jsi::Value *value,
-                     const jsi::JSError *error);
-  JSValue sandboxRejectionReason(jsi::Runtime &rt,
-                                 const jsi::JSError &error);
-  JSValue makeSandboxError(jsi::Runtime &rt, const jsi::Object &obj);
-  JSValue makeGuestError(const std::string &message);
-  void drainPendingJobs();
+  JSValue wrapHostPromise(jsi::Runtime &rt, const jsi::Object &object, const jsi::Function &then);
+  void settleHostPromise(jsi::Runtime &rt, uint64_t id, bool resolved, const jsi::Value &value);
+  void releaseHostPromise(const HostPromise &promise);
+  void drainJobs(jsi::Runtime &rt, const DeadlineGuard &deadline);
 
-  void checkException();
-  void installConsole();
-
-  // Logs promise rejections that have no rejection handler, which are
-  // otherwise silently dropped (e.g. a discarded async function result).
+  /** Logs unhandled guest promise rejections via the host console (installed
+   *  as the QuickJS host promise rejection tracker). */
   static void rejectionTracker(JSContext *ctx, JSValueConst promise,
                                JSValueConst reason, JS_BOOL isHandled,
                                void *opaque);
+
+  void checkException();
+  void installConsole();
 
   static JSValue hostFunctionCallback(JSContext *ctx, JSValueConst this_val,
                                       int argc, JSValueConst *argv, int magic,

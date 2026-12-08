@@ -1,5 +1,4 @@
 #include "QuickJSSandboxJSI.h"
-#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -21,6 +20,14 @@
 namespace quickjs_sandbox {
 
 namespace {
+class GuestEntry {
+public:
+  explicit GuestEntry(unsigned &depth) : depth_(depth) { ++depth_; }
+  ~GuestEntry() { --depth_; }
+private:
+  unsigned &depth_;
+};
+
 // Byte-owning jsi::MutableBuffer used to rebuild a HOST-realm ArrayBuffer from
 // bytes copied out of the sandbox. A copy is mandatory: the sandbox value's
 // backing store dies with the sandbox GC, and the two realms must never alias
@@ -124,12 +131,6 @@ static int g_sandboxFuncCounter = 0;
 // Static member for HostFunctionData class id
 JSClassID QuickJSSandboxContext::hostFunctionDataClassID_ = 0;
 
-struct QuickJSSandboxContext::PromiseBridge {
-  JSValue resolve = JS_UNDEFINED;
-  JSValue reject = JS_UNDEFINED;
-  bool settled = false;
-};
-
 void QuickJSSandboxContext::hostFunctionDataFinalizer(JSRuntime *rt,
                                                       JSValue val) {
   (void)rt;
@@ -169,7 +170,7 @@ QuickJSSandboxContext::QuickJSSandboxContext(
     std::shared_ptr<InterruptState> interruptState)
     : qjsContext_(nullptr), qjsRuntime_(qjsRuntime), hostRuntime_(&hostRuntime),
       timeoutMs_(timeoutMs), interruptState_(std::move(interruptState)),
-      disposed_(false), errorFactory_(JS_UNDEFINED), callbackCounter_(0) {
+      disposed_(false), callbackCounter_(0) {
   qjsContext_ = JS_NewContext(qjsRuntime_);
   if (!qjsContext_) {
     throw jsi::JSError(hostRuntime, "Failed to create QuickJS context");
@@ -185,34 +186,6 @@ QuickJSSandboxContext::QuickJSSandboxContext(
 
   // Install console
   installConsole();
-
-  // Capture Error constructors before tenant code can replace globals. Promise
-  // rejection reasons keep their realm-local Error type through this factory.
-  const char *errorFactoryScript = R"(
-    (function() {
-      var ctors = {
-        Error: Error, TypeError: TypeError, RangeError: RangeError,
-        SyntaxError: SyntaxError, ReferenceError: ReferenceError,
-        EvalError: EvalError, URIError: URIError
-      };
-      return function(ctorName, name, message, stack) {
-        var Ctor = ctors[ctorName] || ctors.Error;
-        var error = new Ctor(message);
-        if (name) error.name = name;
-        if (stack) error.stack = stack;
-        return error;
-      };
-    })()
-  )";
-  errorFactory_ = JS_Eval(qjsContext_, errorFactoryScript,
-                          strlen(errorFactoryScript), "<error-factory>",
-                          JS_EVAL_TYPE_GLOBAL);
-  if (JS_IsException(errorFactory_)) {
-    JS_FreeValue(qjsContext_, JS_GetException(qjsContext_));
-    JS_FreeContext(qjsContext_);
-    qjsContext_ = nullptr;
-    throw jsi::JSError(hostRuntime, "Failed to capture QuickJS Error constructors");
-  }
 }
 
 QuickJSSandboxContext::~QuickJSSandboxContext() { dispose(); }
@@ -226,21 +199,10 @@ void QuickJSSandboxContext::dispose() {
   // Stop rejection callbacks before this context (the tracker opaque) dies.
   JS_SetHostPromiseRejectionTracker(qjsRuntime_, nullptr, nullptr);
 
-  // Drop outstanding guest resolving functions before their context dies.
-  for (auto &weakBridge : promiseBridges_) {
-    if (auto bridge = weakBridge.lock()) {
-      bridge->settled = true;
-      JS_FreeValue(qjsContext_, bridge->resolve);
-      JS_FreeValue(qjsContext_, bridge->reject);
-      bridge->resolve = JS_UNDEFINED;
-      bridge->reject = JS_UNDEFINED;
-    }
-  }
-  promiseBridges_.clear();
-  JS_FreeValue(qjsContext_, errorFactory_);
-  errorFactory_ = JS_UNDEFINED;
-
   callbacks_.clear();
+  for (const auto &entry : hostPromises_)
+    releaseHostPromise(entry.second);
+  hostPromises_.clear();
   
   // Free cached JSValue wrappers before freeing context
   for (auto &pair : wrapperCache_) {
@@ -520,6 +482,7 @@ jsi::Value QuickJSSandboxContext::eval(jsi::Runtime &rt,
     // timeoutMs_ <= 0 (unlimited) or when an outer deadline is already
     // active (nested re-entry through a host callback).
     DeadlineGuard deadline(interruptState_.get(), timeoutMs_);
+    GuestEntry entry(guestEntries_);
 
     JSValue result = JS_Eval(qjsContext_, code.c_str(), code.size(), "<eval>",
                              JS_EVAL_TYPE_GLOBAL);
@@ -541,41 +504,14 @@ jsi::Value QuickJSSandboxContext::eval(jsi::Runtime &rt,
       throw jsi::JSError(rt, errorMsg);
     }
 
-    JSContext *jobCtx = nullptr;
-    int executedJobs = 0;
-    for (;;) {
-      int ret = JS_ExecutePendingJob(qjsRuntime_, &jobCtx);
-      if (ret == 0) {
-        break;
-      }
-      if (ret < 0) {
-        std::string errorMsg = "QuickJS pending job failed";
-        if (jobCtx) {
-          JSValue exception = JS_GetException(jobCtx);
-          const char *str = JS_ToCString(jobCtx, exception);
-          if (str) {
-            errorMsg = str;
-            JS_FreeCString(jobCtx, str);
-          }
-          JS_FreeValue(jobCtx, exception);
-        }
-        JS_FreeValue(qjsContext_, result);
-        if (deadline.timedOut()) {
-          throw jsi::JSError(
-              rt, "QuickJS eval timed out after " +
-                      std::to_string(static_cast<long long>(timeoutMs_)) +
-                      "ms (pending job interrupted)");
-        }
-        throw jsi::JSError(rt, errorMsg);
-      }
-      executedJobs++;
-      if (executedJobs > 1000) {
-        JS_FreeValue(qjsContext_, result);
-        throw jsi::JSError(rt, "QuickJS pending job drain exceeded safety limit");
-      }
+    jsi::Value jsiResult;
+    try {
+      drainJobs(rt, deadline);
+      jsiResult = qjsToJSI(rt, result);
+    } catch (...) {
+      JS_FreeValue(qjsContext_, result);
+      throw;
     }
-
-    jsi::Value jsiResult = qjsToJSI(rt, result);
     JS_FreeValue(qjsContext_, result);
     return jsiResult;
   } catch (const jsi::JSError &) {
@@ -585,6 +521,109 @@ jsi::Value QuickJSSandboxContext::eval(jsi::Runtime &rt,
   } catch (...) {
     throw jsi::JSError(rt, "eval error: unknown non-std exception");
   }
+}
+
+void QuickJSSandboxContext::drainJobs(jsi::Runtime &rt, const DeadlineGuard &deadline) {
+  if (guestEntries_ > 1) return;
+  for (int executedJobs = 0;; ++executedJobs) {
+    JSContext *jobCtx = nullptr;
+    int result = JS_ExecutePendingJob(qjsRuntime_, &jobCtx);
+    if (result == 0) return;
+    if (result < 0) {
+      std::string message = "QuickJS pending job failed";
+      if (jobCtx) {
+        JSValue exception = JS_GetException(jobCtx);
+        const char *text = JS_ToCString(jobCtx, exception);
+        if (text) {
+          message = text;
+          JS_FreeCString(jobCtx, text);
+        }
+        JS_FreeValue(jobCtx, exception);
+      }
+      if (deadline.timedOut())
+        message = "QuickJS pending job exceeded its execution deadline.";
+      throw jsi::JSError(rt, message);
+    }
+    if (executedJobs >= 1000)
+      throw jsi::JSError(rt, "QuickJS pending job drain exceeded safety limit");
+  }
+}
+
+JSValue QuickJSSandboxContext::wrapHostPromise(jsi::Runtime &rt,
+    const jsi::Object &object, const jsi::Function &then) {
+  JSValue handlers[2];
+  JSValue guestPromise = JS_NewPromiseCapability(qjsContext_, handlers);
+  if (JS_IsException(guestPromise)) return guestPromise;
+  const auto id = ++nextHostPromise_;
+  hostPromises_.emplace(id, HostPromise{handlers[0], handlers[1]});
+  auto makeHandler = [&](bool resolved) {
+    return jsi::Function::createFromHostFunction(rt, jsi::PropNameID::forAscii(rt, "settleHostPromise"), 1,
+      [context = weak_from_this(), id, resolved](jsi::Runtime &host, const jsi::Value &,
+          const jsi::Value *args, size_t count) -> jsi::Value {
+        if (auto self = context.lock()) {
+          if (count) self->settleHostPromise(host, id, resolved, args[0]);
+          else self->settleHostPromise(host, id, resolved, jsi::Value::undefined());
+        }
+        return jsi::Value::undefined();
+      });
+  };
+  try {
+    then.callWithThis(rt, object, makeHandler(true), makeHandler(false));
+  } catch (...) {
+    auto pending = hostPromises_.extract(id);
+    if (!pending.empty()) releaseHostPromise(pending.mapped());
+    JS_FreeValue(qjsContext_, guestPromise);
+    throw;
+  }
+  return guestPromise;
+}
+
+void QuickJSSandboxContext::releaseHostPromise(const HostPromise &promise) {
+  JS_FreeValue(qjsContext_, promise.resolve);
+  JS_FreeValue(qjsContext_, promise.reject);
+}
+
+void QuickJSSandboxContext::settleHostPromise(jsi::Runtime &rt,
+    uint64_t id, bool resolved, const jsi::Value &value) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  auto pending = hostPromises_.extract(id);
+  if (disposed_ || pending.empty()) return;
+  auto promise = pending.mapped();
+  DeadlineGuard deadline(interruptState_.get(), timeoutMs_);
+  GuestEntry entry(guestEntries_);
+  JSValue argument = JS_UNDEFINED;
+  try {
+    argument = jsiToQJS(rt, value);
+    if (!resolved && value.isObject() && JS_IsObject(argument)) {
+      const auto error = value.getObject(rt);
+      if (error.instanceOf(rt, rt.global().getPropertyAsFunction(rt, "Error"))) {
+        auto guestError = JS_NewError(qjsContext_);
+        auto prototype = JS_GetPrototype(qjsContext_, guestError);
+        JS_SetPrototype(qjsContext_, argument, prototype);
+        JS_FreeValue(qjsContext_, prototype);
+        JS_FreeValue(qjsContext_, guestError);
+      }
+      for (const char *property : {"name", "message"}) {
+        const auto field = error.getProperty(rt, property);
+        if (field.isString())
+          JS_SetPropertyStr(qjsContext_, argument, property, jsiToQJS(rt, field));
+      }
+    }
+  } catch (...) {
+    JS_FreeValue(qjsContext_, argument);
+    releaseHostPromise(promise);
+    throw;
+  }
+  const auto callback = resolved ? promise.resolve : promise.reject;
+  const auto result = JS_Call(qjsContext_, callback, JS_UNDEFINED, 1, &argument);
+  releaseHostPromise(promise);
+  JS_FreeValue(qjsContext_, argument);
+  JS_FreeValue(qjsContext_, result);
+  if (JS_IsException(result)) {
+    JS_FreeValue(qjsContext_, JS_GetException(qjsContext_));
+    throw jsi::JSError(rt, "QuickJS could not settle a Host promise.");
+  }
+  drainJobs(rt, deadline);
 }
 
 // Static callback for host functions
@@ -619,6 +658,12 @@ JSValue QuickJSSandboxContext::hostFunctionCallback(
                                 jsiArgs.size());
     }
 
+    if (result.isObject()) {
+      auto object = result.getObject(*hostRt);
+      auto then = object.getProperty(*hostRt, "then");
+      if (then.isObject() && then.getObject(*hostRt).isFunction(*hostRt))
+        return self->wrapHostPromise(*hostRt, object, then.getObject(*hostRt).getFunction(*hostRt));
+    }
     return self->jsiToQJS(*hostRt, result);
   } catch (const std::exception &e) {
     return JS_ThrowInternalError(ctx, "%s", e.what());
@@ -735,305 +780,9 @@ JSValue QuickJSSandboxContext::wrapFunctionForSandbox(jsi::Runtime &rt,
   return funcVal;
 }
 
-JSValue QuickJSSandboxContext::createPromise(
-    jsi::Runtime &rt, std::shared_ptr<PromiseBridge> &bridgeOut) {
-  (void)rt;
-  JSValue resolving[2] = {JS_UNDEFINED, JS_UNDEFINED};
-  JSValue promise = JS_NewPromiseCapability(qjsContext_, resolving);
-  if (JS_IsException(promise)) {
-    return promise;
-  }
-
-  auto bridge = std::make_shared<PromiseBridge>();
-  // Ownership of both resolving functions moves into the bridge.
-  bridge->resolve = resolving[0];
-  bridge->reject = resolving[1];
-  bridgeOut = bridge;
-
-  if (promiseBridges_.size() > 64) {
-    promiseBridges_.erase(
-        std::remove_if(promiseBridges_.begin(), promiseBridges_.end(),
-                       [](const std::weak_ptr<PromiseBridge> &entry) {
-                         return entry.expired();
-                       }),
-        promiseBridges_.end());
-  }
-  promiseBridges_.push_back(bridge);
-  return promise;
-}
-
-JSValue QuickJSSandboxContext::makeHostPromise(jsi::Runtime &rt,
-                                               jsi::Object &&obj,
-                                               jsi::Function &&then) {
-  std::shared_ptr<PromiseBridge> bridge;
-  JSValue promise = createPromise(rt, bridge);
-  if (JS_IsException(promise)) {
-    return promise;
-  }
-
-  jsi::Value callbacks[] = {makeSettlementProxy(rt, bridge, false),
-                            makeSettlementProxy(rt, bridge, true)};
-  try {
-    // Keep the original host object as the receiver. Native Promises reject an
-    // unbound `then`, and custom thenables may read fields through `this`.
-    then.callWithThis(rt, obj,
-                      {std::move(callbacks[0]), std::move(callbacks[1])});
-  } catch (const jsi::JSError &error) {
-    settlePromise(rt, bridge, true, nullptr, &error);
-  } catch (const std::exception &error) {
-    jsi::JSError reason(rt, error.what());
-    settlePromise(rt, bridge, true, nullptr, &reason);
-  } catch (...) {
-    jsi::JSError reason(rt, "Host thenable threw an unknown exception");
-    settlePromise(rt, bridge, true, nullptr, &reason);
-  }
-  return promise;
-}
-
-JSValue QuickJSSandboxContext::makeRejectedPromise(
-    jsi::Runtime &rt, const jsi::JSError &error) {
-  std::shared_ptr<PromiseBridge> bridge;
-  JSValue promise = createPromise(rt, bridge);
-  if (JS_IsException(promise)) {
-    return promise;
-  }
-  settlePromise(rt, bridge, true, nullptr, &error);
-  return promise;
-}
-
-bool QuickJSSandboxContext::beginSettlement(
-    const std::shared_ptr<PromiseBridge> &bridge, JSValue &resolveOut,
-    JSValue &rejectOut) {
-  resolveOut = JS_UNDEFINED;
-  rejectOut = JS_UNDEFINED;
-  if (!bridge || bridge->settled) {
-    return false;
-  }
-
-  // Lock the first settlement before conversion. Host getters can re-enter the
-  // peer callback while the value is being converted; the first call still wins.
-  bridge->settled = true;
-  resolveOut = bridge->resolve;
-  rejectOut = bridge->reject;
-  bridge->resolve = JS_UNDEFINED;
-  bridge->reject = JS_UNDEFINED;
-  return true;
-}
-
-JSValue QuickJSSandboxContext::makeGuestError(const std::string &message) {
-  JSValue error = JS_NewError(qjsContext_);
-  if (JS_IsException(error)) {
-    return error;
-  }
-  JSValue text = JS_NewStringLen(qjsContext_, message.c_str(), message.size());
-  JS_SetPropertyStr(qjsContext_, error, "message", text);
-  return error;
-}
-
-JSValue QuickJSSandboxContext::sandboxRejectionReason(
-    jsi::Runtime &rt, const jsi::JSError &error) {
-  try {
-    // A rejection reason is a value, not a thenable to adopt.
-    return jsiToQJS(rt, error.value(), 0, false);
-  } catch (const std::exception &) {
-    return makeGuestError(error.getMessage());
-  } catch (...) {
-    return makeGuestError("Host Promise rejected with an unknown exception");
-  }
-}
-
-void QuickJSSandboxContext::drainPendingJobs() {
-  int executedJobs = 0;
-  for (;;) {
-    JSContext *jobContext = nullptr;
-    int result = JS_ExecutePendingJob(qjsRuntime_, &jobContext);
-    if (result == 0) {
-      break;
-    }
-    if (result < 0) {
-      if (jobContext) {
-        JS_FreeValue(jobContext, JS_GetException(jobContext));
-      }
-      if (interruptState_->fired.load(std::memory_order_acquire)) {
-        break;
-      }
-    }
-    if (++executedJobs > 1000) {
-      break;
-    }
-  }
-}
-
-void QuickJSSandboxContext::settlePromise(
-    jsi::Runtime &rt, const std::shared_ptr<PromiseBridge> &bridge,
-    bool isReject, const jsi::Value *value, const jsi::JSError *error) {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  if (disposed_) {
-    return;
-  }
-
-  JSValue resolve = JS_UNDEFINED;
-  JSValue reject = JS_UNDEFINED;
-  if (!beginSettlement(bridge, resolve, reject)) {
-    return;
-  }
-
-  JSValue argument = JS_UNDEFINED;
-  bool conversionFailed = false;
-  std::string conversionError;
-  try {
-    if (error) {
-      argument = sandboxRejectionReason(rt, *error);
-    } else {
-      jsi::Value undefined;
-      const jsi::Value &input = value ? *value : undefined;
-      // The guest resolver itself adopts a converted thenable. Rejection
-      // reasons deliberately skip thenable unwrapping.
-      argument = jsiToQJS(rt, input, 0, !isReject);
-    }
-  } catch (const std::exception &exception) {
-    conversionFailed = true;
-    conversionError = exception.what();
-  } catch (...) {
-    conversionFailed = true;
-    conversionError = "Host Promise value conversion failed";
-  }
-
-  if (conversionFailed) {
-    JS_FreeValue(qjsContext_, argument);
-    argument = makeGuestError(conversionError);
-  }
-
-  JSValue callback = (conversionFailed || isReject) ? reject : resolve;
-  if (!JS_IsUndefined(callback) && !JS_IsException(argument)) {
-    // Resolving a Promise drains guest reactions, which are tenant code and
-    // therefore run under the same wall-clock execution budget as eval().
-    DeadlineGuard deadline(interruptState_.get(), timeoutMs_);
-    JSValue result = JS_Call(qjsContext_, callback, JS_UNDEFINED, 1, &argument);
-    if (JS_IsException(result)) {
-      JS_FreeValue(qjsContext_, JS_GetException(qjsContext_));
-    }
-    JS_FreeValue(qjsContext_, result);
-    drainPendingJobs();
-  }
-
-  JS_FreeValue(qjsContext_, argument);
-  JS_FreeValue(qjsContext_, resolve);
-  JS_FreeValue(qjsContext_, reject);
-}
-
-jsi::Value QuickJSSandboxContext::makeSettlementProxy(
-    jsi::Runtime &rt, const std::shared_ptr<PromiseBridge> &bridge,
-    bool isReject) {
-  auto *self = this;
-  return jsi::Function::createFromHostFunction(
-      rt,
-      jsi::PropNameID::forUtf8(
-          rt, isReject ? "sandboxPromiseReject" : "sandboxPromiseResolve"),
-      1,
-      [self, bridge, isReject](jsi::Runtime &runtime, const jsi::Value &,
-                               const jsi::Value *args,
-                               size_t count) -> jsi::Value {
-        const jsi::Value *value = count > 0 ? &args[0] : nullptr;
-        self->settlePromise(runtime, bridge, isReject, value, nullptr);
-        return jsi::Value::undefined();
-      });
-}
-
-JSValue QuickJSSandboxContext::makeSandboxError(jsi::Runtime &rt,
-                                                const jsi::Object &obj) {
-  std::string ctorName = "Error";
-  try {
-    if (!obj.hasProperty(rt, "message")) {
-      return JS_UNINITIALIZED;
-    }
-    jsi::Function errorCtor = rt.global().getPropertyAsFunction(rt, "Error");
-    if (!obj.instanceOf(rt, errorCtor)) {
-      return JS_UNINITIALIZED;
-    }
-    static const char *kErrorSubtypes[] = {
-        "TypeError", "RangeError", "SyntaxError",
-        "ReferenceError", "EvalError", "URIError"};
-    for (const char *subtype : kErrorSubtypes) {
-      jsi::Function ctor = rt.global().getPropertyAsFunction(rt, subtype);
-      if (obj.instanceOf(rt, ctor)) {
-        ctorName = subtype;
-        break;
-      }
-    }
-  } catch (const jsi::JSError &) {
-    return JS_UNINITIALIZED;
-  }
-
-  auto readString = [&](const char *key) -> std::string {
-    try {
-      jsi::Value value = obj.getProperty(rt, key);
-      if (value.isString()) {
-        return value.asString(rt).utf8(rt);
-      }
-    } catch (const jsi::JSError &) {
-      // Keep the Error brand even when one field getter throws.
-    }
-    return std::string();
-  };
-  std::string name = readString("name");
-  std::string message = readString("message");
-  std::string stack = readString("stack");
-
-  JSValue args[] = {
-      JS_NewStringLen(qjsContext_, ctorName.c_str(), ctorName.size()),
-      JS_NewStringLen(qjsContext_, name.c_str(), name.size()),
-      JS_NewStringLen(qjsContext_, message.c_str(), message.size()),
-      JS_NewStringLen(qjsContext_, stack.c_str(), stack.size()),
-  };
-  JSValue guestError =
-      JS_Call(qjsContext_, errorFactory_, JS_UNDEFINED, 4, args);
-  for (auto &arg : args) {
-    JS_FreeValue(qjsContext_, arg);
-  }
-  if (JS_IsException(guestError)) {
-    JS_FreeValue(qjsContext_, JS_GetException(qjsContext_));
-    guestError = makeGuestError(message);
-  }
-
-  // Preserve custom enumerable fields such as a capability error code.
-  try {
-    jsi::Array propertyNames = obj.getPropertyNames(rt);
-    size_t count = propertyNames.size(rt);
-    for (size_t i = 0; i < count; ++i) {
-      jsi::Value keyValue = propertyNames.getValueAtIndex(rt, i);
-      if (!keyValue.isString()) {
-        continue;
-      }
-      std::string key = keyValue.asString(rt).utf8(rt);
-      if (key == "name" || key == "message" || key == "stack" ||
-          key == "__proto__") {
-        continue;
-      }
-      try {
-        jsi::Value field = obj.getProperty(rt, key.c_str());
-        JSValue converted;
-        if (field.isObject() &&
-            jsi::Object::strictEquals(rt, field.asObject(rt), obj)) {
-          converted = JS_DupValue(qjsContext_, guestError);
-        } else {
-          converted = jsiToQJS(rt, field, 1);
-        }
-        JS_SetPropertyStr(qjsContext_, guestError, key.c_str(), converted);
-      } catch (const jsi::JSError &) {
-        // Skip only the unreadable custom field.
-      }
-    }
-  } catch (const jsi::JSError &) {
-    // The rebuilt Error remains usable when custom fields cannot be listed.
-  }
-  return guestError;
-}
-
 // Convert jsi::Value to QuickJS JSValue
 JSValue QuickJSSandboxContext::jsiToQJS(jsi::Runtime &rt,
-                                        const jsi::Value &value, int depth,
-                                        bool unwrapThenables) {
+                                        const jsi::Value &value, int depth) {
   static constexpr int kMaxDepth = 100;
   if (depth > kMaxDepth) {
     return JS_NewStringLen(qjsContext_,
@@ -1106,29 +855,6 @@ JSValue QuickJSSandboxContext::jsiToQJS(jsi::Runtime &rt,
           JS_FreeValue(qjsContext_, ctor);
         }
         return backing;
-      }
-    }
-
-    // Host Errors must remain real guest Errors. The generic own-property copy
-    // would otherwise drop their prototype, message, and stack.
-    JSValue guestError = makeSandboxError(rt, obj);
-    if (!JS_IsUninitialized(guestError)) {
-      return guestError;
-    }
-
-    // Preserve host Promises and thenables as real guest Promises. Treating
-    // them as plain objects drops the prototype's `then` method and yields {}.
-    if (unwrapThenables) {
-      jsi::Value thenValue;
-      try {
-        thenValue = obj.getProperty(rt, "then");
-      } catch (const jsi::JSError &error) {
-        return makeRejectedPromise(rt, error);
-      }
-      if (thenValue.isObject() &&
-          thenValue.asObject(rt).isFunction(rt)) {
-        jsi::Function then = thenValue.asObject(rt).asFunction(rt);
-        return makeHostPromise(rt, std::move(obj), std::move(then));
       }
     }
 
@@ -1229,15 +955,19 @@ jsi::Value QuickJSSandboxContext::qjsToJSI(jsi::Runtime &rt, JSValue value,
                       JS_DupValue(qjsContext_, value));
     JS_FreeValue(qjsContext_, global);
 
-    auto *self = this;
+    auto context = weak_from_this();
     std::string capturedKey = funcKey;
 
     // Create a JSI host function that proxies calls to the sandbox function
     return jsi::Function::createFromHostFunction(
         rt, jsi::PropNameID::forUtf8(rt, "sandboxProxy"), 0,
-        [self, capturedKey](jsi::Runtime &rt, const jsi::Value &,
+        [context, capturedKey](jsi::Runtime &rt, const jsi::Value &,
                             const jsi::Value *args,
                             size_t count) -> jsi::Value {
+          auto self = context.lock();
+          if (!self) {
+            throw jsi::JSError(rt, "Context has been disposed");
+          }
           std::lock_guard<std::recursive_mutex> lock(self->mutex_);
 
           if (self->disposed_) {
@@ -1263,6 +993,7 @@ jsi::Value QuickJSSandboxContext::qjsToJSI(jsi::Runtime &rt, JSValue value,
           // so the same wall-clock deadline applies as for eval().
           DeadlineGuard deadline(self->interruptState_.get(),
                                  self->timeoutMs_);
+          GuestEntry entry(self->guestEntries_);
 
           JSValue result = JS_Call(self->qjsContext_, sandboxFunc, JS_UNDEFINED,
                                    (int)count, qjsArgs.data());
@@ -1291,7 +1022,14 @@ jsi::Value QuickJSSandboxContext::qjsToJSI(jsi::Runtime &rt, JSValue value,
             throw jsi::JSError(rt, errorMsg);
           }
 
-          jsi::Value jsiResult = self->qjsToJSI(rt, result, 0);
+          jsi::Value jsiResult;
+          try {
+            self->drainJobs(rt, deadline);
+            jsiResult = self->qjsToJSI(rt, result, 0);
+          } catch (...) {
+            JS_FreeValue(self->qjsContext_, result);
+            throw;
+          }
           JS_FreeValue(self->qjsContext_, result);
           return jsiResult;
         });
