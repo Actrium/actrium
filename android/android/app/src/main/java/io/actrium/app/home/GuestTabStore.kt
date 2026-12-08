@@ -108,9 +108,9 @@ object GuestTabStore {
 
     fun snapshot(tabId: String): Bitmap? = snapshots[tabId]
 
-    /** Stores the thumbnail only for a known tab; an untracked surface (the
-     *  debug smoke test) never enters the overview. Also written to disk so
-     *  the thumbnail survives a restart. */
+    /** Stores the thumbnail only for a known tab; an untracked surface never
+     *  enters the overview. Also written to disk so the thumbnail survives a
+     *  restart. */
     fun setSnapshot(tabId: String, bitmap: Bitmap) {
         if (openTabs.none { it.tabId == tabId }) return
         snapshots[tabId] = bitmap

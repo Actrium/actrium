@@ -34,9 +34,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 
 /**
  * Native shell home page — a dumb View.
@@ -238,8 +235,6 @@ class HomeActivity : AppCompatActivity() {
             // re-resolved through the normal verified navigation path; the
             // remaining tabs re-resolve lazily when switched to.
             viewModel.submit(restoredActive.address)
-        } else if (BuildConfig.DEBUG) {
-            openBundledGuestSmokeTest()
         }
     }
 
@@ -257,45 +252,6 @@ class HomeActivity : AppCompatActivity() {
                 maxOf(systemBars.bottom, ime.bottom),
             )
             insets
-        }
-    }
-
-    /** Loads the debug-only bundled guest immediately on startup. The normal
-     *  actr:// verification path remains unchanged; submitting an address
-     *  replaces this smoke-test tab with the verified remote guest. */
-    private fun openBundledGuestSmokeTest() {
-        try {
-            val guestSource = assets.open("guest.js").use { it.readBytes() }
-            val capabilities = assets.open("guest-capabilities.json").bufferedReader().use { it.readText() }
-            // Reuse the verified-package transport without making the renderer
-            // accept unverified raw JavaScript in the production path.
-            val output = ByteArrayOutputStream()
-            ZipOutputStream(output).use { zip ->
-                zip.putNextEntry(ZipEntry("guest.bundle.js"))
-                zip.write(guestSource)
-                zip.closeEntry()
-            }
-            AppLog.i(TAG) { "loading bundled guest smoke test (${guestSource.size} bytes)" }
-            // The smoke test is a throwaway dev surface, not a tab: it stays
-            // out of GuestTabStore so the overview only lists real guests.
-            guestSurfaceController.showGuest(
-                tabId = "local-guest-smoke-test",
-                fingerprint = "local.guest.smoke-test",
-                packageBytes = output.toByteArray(),
-                profileJson = org.json.JSONObject()
-                    .put("entry", "guest.bundle.js")
-                    .put("capabilities", capabilities)
-                    .put(
-                        "permissions",
-                        org.json.JSONArray(
-                            listOf("ui.render", "service.call", "host:tab.setTitle", "host:file-export.save"),
-                        ),
-                    )
-                    .toString(),
-            )
-        } catch (e: Exception) {
-            AppLog.e(TAG, e) { "failed to load bundled guest smoke test" }
-            presentError("Local Guest Error", e.message ?: "Failed to load the bundled guest")
         }
     }
 
@@ -377,7 +333,7 @@ class HomeActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         // Only reconcile after a trip to the tab overview: on a plain launch
-        // the store is empty and applying it would blank the smoke test.
+        // the store is empty and applying it would blank the fresh tab.
         if (awaitingOverviewResult) {
             awaitingOverviewResult = false
             applyOverviewChanges()
