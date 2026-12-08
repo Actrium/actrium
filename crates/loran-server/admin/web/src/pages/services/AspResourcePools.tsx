@@ -1,7 +1,8 @@
-import { useState, type FormEvent, type ReactNode } from "react";
-import { Plus } from "lucide-react";
+import { useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Check, Copy, Plus } from "lucide-react";
 import { api } from "../../lib/api";
 import { formatAspResources } from "../../lib/asp-resources";
+import { cn, copyText } from "../../lib/utils";
 import { ManagementDialog } from "../../components/ui/ManagementDialog";
 import {
   ManagementStatus,
@@ -63,8 +64,30 @@ export function AspResourcePools({
 } & FeedbackProps) {
   const [adding, setAdding] = useState(false);
   const [invitation, setInvitation] = useState("");
+  const [copyStatus, setCopyStatus] = useState<
+    "idle" | "copying" | "copied" | "failed"
+  >("idle");
+  const copyAttempt = useRef(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = dashboard?.pools.find((pool) => pool.id === selectedId);
+
+  function closeAddDialog() {
+    copyAttempt.current++;
+    setCopyStatus("idle");
+    setInvitation("");
+    setAdding(false);
+  }
+
+  async function copyInvitation() {
+    const attempt = ++copyAttempt.current;
+    setCopyStatus("copying");
+    try {
+      await copyText(invitation);
+      if (attempt === copyAttempt.current) setCopyStatus("copied");
+    } catch {
+      if (attempt === copyAttempt.current) setCopyStatus("failed");
+    }
+  }
   async function invite(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const name = String(new FormData(event.currentTarget).get("name")).trim();
@@ -92,6 +115,7 @@ export function AspResourcePools({
           className={managementButton.primary}
           onClick={() => {
             clearFeedback();
+            setCopyStatus("idle");
             setInvitation("");
             setAdding(true);
           }}
@@ -164,7 +188,7 @@ export function AspResourcePools({
           busy={busy}
           onClose={() => {
             clearFeedback();
-            setAdding(false);
+            closeAddDialog();
           }}
         >
           {!invitation ? (
@@ -192,7 +216,7 @@ export function AspResourcePools({
                   type="button"
                   className={managementButton.secondary}
                   disabled={busy}
-                  onClick={() => setAdding(false)}
+                  onClick={closeAddDialog}
                 >
                   Cancel
                 </button>
@@ -210,18 +234,44 @@ export function AspResourcePools({
               <code className="block break-all select-all rounded-lg bg-gray-50 p-3">
                 {invitation}
               </code>
+              {copyStatus === "copied" && (
+                <p role="status" className="text-green-700">
+                  Invitation copied to clipboard.
+                </p>
+              )}
+              {copyStatus === "failed" && (
+                <p role="alert" className="text-red-700">
+                  Could not copy. Select the invitation above and copy it
+                  manually.
+                </p>
+              )}
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
-                  className={managementButton.secondary}
-                  onClick={() => void navigator.clipboard.writeText(invitation)}
+                  className={cn(
+                    managementButton.secondary,
+                    copyStatus === "copied" &&
+                      "border-green-300 bg-green-50 text-green-700 hover:bg-green-100",
+                    "active:scale-[0.98]",
+                  )}
+                  disabled={copyStatus === "copying"}
+                  onClick={() => void copyInvitation()}
                 >
-                  Copy invitation
+                  {copyStatus === "copied" ? (
+                    <Check size={16} aria-hidden="true" />
+                  ) : (
+                    <Copy size={16} aria-hidden="true" />
+                  )}
+                  {copyStatus === "copied"
+                    ? "Copied"
+                    : copyStatus === "copying"
+                      ? "Copying…"
+                      : "Copy invitation"}
                 </button>
                 <button
                   type="button"
                   className={managementButton.primary}
-                  onClick={() => setAdding(false)}
+                  onClick={closeAddDialog}
                 >
                   Done
                 </button>
