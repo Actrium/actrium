@@ -18,20 +18,21 @@ import io.actrium.app.databinding.ActivityTabOverviewBinding
 import io.actrium.app.databinding.ItemTabOverviewAddBinding
 import io.actrium.app.databinding.ItemTabOverviewBinding
 
-/** Safari-style tab overview: a grid of the open guest tabs with a trailing
- *  "+" card that starts a fresh tab, plus a bottom bar for creating tabs and
- *  switching between the recent and favorites sections.
+/** Safari-style tab overview. Two sections share the grid:
  *
- *  The grid is driven by [GuestTabStore]; HomeActivity applies the changes
- *  (tab switches, closes, renderer teardown) when it resumes. */
+ *  - Recently visited: the open guest tabs plus a trailing "+" card.
+ *  - Favorites: address-bar-starred addresses (macOS bookmark model — one
+ *    entry per address, toggle by address), same card style, no "+" card.
+ *    Tapping a card has HomeActivity open the address; the close button
+ *    removes the favorite.
+ *
+ *  HomeActivity applies tab changes when it resumes. */
 class TabOverviewActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityTabOverviewBinding
-    private val adapter = TabOverviewAdapter(
-        onSelectTab = ::onSelectTab,
-        onCloseTab = ::onCloseTab,
-        onNewTab = ::onNewTab,
-    )
+    private lateinit var tabAdapter: TabOverviewAdapter
+    private val favoriteAdapter = FavoriteAdapter(::onOpenFavorite, ::onRemoveFavorite)
+    private var showingFavorites = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -39,8 +40,13 @@ class TabOverviewActivity : AppCompatActivity() {
         setContentView(binding.root)
         configureSystemBars()
 
+        tabAdapter = TabOverviewAdapter(
+            onSelectTab = ::onSelectTab,
+            onCloseTab = ::onCloseTab,
+            onNewTab = ::onNewTab,
+        )
         binding.rvTabs.layoutManager = GridLayoutManager(this, SPAN_COUNT)
-        binding.rvTabs.adapter = adapter
+        binding.rvTabs.adapter = tabAdapter
 
         binding.btnDone.setOnClickListener { finish() }
         binding.btnNewTab.setOnClickListener { onNewTab() }
@@ -52,11 +58,12 @@ class TabOverviewActivity : AppCompatActivity() {
         }
         binding.tvRecent.setOnClickListener { selectSection(recent = true) }
         binding.tvFavorites.setOnClickListener { selectSection(recent = false) }
+        selectSection(recent = true)
     }
 
     override fun onResume() {
         super.onResume()
-        adapter.submit(GuestTabStore.tabs())
+        refreshCurrentSection()
     }
 
     /** The page is light; keep system bars readable and pad for them. */
@@ -76,6 +83,7 @@ class TabOverviewActivity : AppCompatActivity() {
     }
 
     private fun selectSection(recent: Boolean) {
+        showingFavorites = !recent
         binding.tvRecent.setBackgroundResource(
             if (recent) R.drawable.bg_tab_overview_segment_selected else 0
         )
@@ -84,7 +92,17 @@ class TabOverviewActivity : AppCompatActivity() {
             if (recent) 0 else R.drawable.bg_tab_overview_segment_selected
         )
         binding.tvFavorites.setTextColor(if (recent) COLOR_UNSELECTED else COLOR_SELECTED)
-        AppLog.i(TAG) { "TODO: show ${if (recent) "recently visited" else "favorites"} section" }
+        binding.btnNewTab.visibility = if (recent) View.VISIBLE else View.GONE
+        binding.rvTabs.adapter = if (recent) tabAdapter else favoriteAdapter
+        refreshCurrentSection()
+    }
+
+    private fun refreshCurrentSection() {
+        if (showingFavorites) {
+            favoriteAdapter.submit(FavoriteStore.all())
+        } else {
+            tabAdapter.submit(GuestTabStore.tabs())
+        }
     }
 
     /** Tapping a card makes it the active tab; HomeActivity shows it on resume. */
@@ -95,7 +113,7 @@ class TabOverviewActivity : AppCompatActivity() {
 
     private fun onCloseTab(tabId: String) {
         GuestTabStore.close(tabId)
-        adapter.submit(GuestTabStore.tabs())
+        refreshCurrentSection()
     }
 
     /** The trailing "+" card and the bottom button both start a fresh tab:
@@ -103,6 +121,17 @@ class TabOverviewActivity : AppCompatActivity() {
     private fun onNewTab() {
         GuestTabStore.setActive(null)
         finish()
+    }
+
+    /** A favorite opens its address in a tab; an open one reuses its tab. */
+    private fun onOpenFavorite(address: String) {
+        GuestTabStore.requestOpen(address)
+        finish()
+    }
+
+    private fun onRemoveFavorite(address: String) {
+        FavoriteStore.remove(address)
+        refreshCurrentSection()
     }
 
     /** Items are the open tabs plus one trailing add card. */
@@ -155,17 +184,7 @@ class TabOverviewActivity : AppCompatActivity() {
 
             fun bind(tab: GuestTabStore.GuestTab) {
                 itemBinding.tvTitle.text = tab.title
-                // Real guest content captured by HomeActivity before opening
-                // the overview; tabs without one (restored from disk, never
-                // shown) keep the dark placeholder card.
-                val snapshot = GuestTabStore.snapshot(tab.tabId)
-                if (snapshot != null) {
-                    itemBinding.ivSnapshot.setImageBitmap(snapshot)
-                    itemBinding.ivSnapshot.visibility = View.VISIBLE
-                } else {
-                    itemBinding.ivSnapshot.setImageDrawable(null)
-                    itemBinding.ivSnapshot.visibility = View.GONE
-                }
+                itemBinding.bindSnapshot(tab.address)
             }
         }
 
@@ -179,6 +198,52 @@ class TabOverviewActivity : AppCompatActivity() {
         }
     }
 
+    /** The favorites grid: same card style as tabs, no trailing add card. */
+    private class FavoriteAdapter(
+        private val onOpen: (String) -> Unit,
+        private val onRemove: (String) -> Unit,
+    ) : RecyclerView.Adapter<FavoriteAdapter.FavoriteViewHolder>() {
+
+        private val items = mutableListOf<FavoriteStore.Favorite>()
+
+        fun submit(newItems: List<FavoriteStore.Favorite>) {
+            items.clear()
+            items.addAll(newItems)
+            notifyDataSetChanged()
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): FavoriteViewHolder {
+            return FavoriteViewHolder(
+                ItemTabOverviewBinding.inflate(LayoutInflater.from(parent.context), parent, false),
+            )
+        }
+
+        override fun onBindViewHolder(holder: FavoriteViewHolder, position: Int) {
+            holder.bind(items[position])
+        }
+
+        override fun getItemCount(): Int = items.size
+
+        inner class FavoriteViewHolder(
+            private val itemBinding: ItemTabOverviewBinding,
+        ) : RecyclerView.ViewHolder(itemBinding.root) {
+
+            init {
+                itemBinding.cardThumbnail.setOnClickListener {
+                    items.getOrNull(adapterPosition)?.let { onOpen(it.address) }
+                }
+                itemBinding.btnClose.setOnClickListener {
+                    items.getOrNull(adapterPosition)?.let { onRemove(it.address) }
+                }
+            }
+
+            fun bind(favorite: FavoriteStore.Favorite) {
+                itemBinding.tvTitle.text = favorite.title
+                itemBinding.bindSnapshot(favorite.address)
+            }
+        }
+    }
+
     private companion object {
         const val TAG = "TabOverviewActivity"
         const val SPAN_COUNT = 2
@@ -186,5 +251,19 @@ class TabOverviewActivity : AppCompatActivity() {
         const val VIEW_TYPE_ADD = 1
         const val COLOR_SELECTED = 0xFF1C1C1E.toInt()
         const val COLOR_UNSELECTED = 0xFF8E8E93.toInt()
+    }
+}
+
+/** Reuses a tab's live thumbnail when the card's address matches an open
+ *  tab that has one; otherwise the dark placeholder card shows. */
+private fun ItemTabOverviewBinding.bindSnapshot(address: String) {
+    val tab = GuestTabStore.tabs().firstOrNull { it.address == address }
+    val snapshot = tab?.let { GuestTabStore.snapshot(it.tabId) }
+    if (snapshot != null) {
+        ivSnapshot.setImageBitmap(snapshot)
+        ivSnapshot.visibility = View.VISIBLE
+    } else {
+        ivSnapshot.setImageDrawable(null)
+        ivSnapshot.visibility = View.GONE
     }
 }

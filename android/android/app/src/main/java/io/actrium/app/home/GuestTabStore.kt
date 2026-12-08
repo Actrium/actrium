@@ -52,6 +52,10 @@ object GuestTabStore {
      *  torn down by HomeActivity (the renderer pool lives there). */
     val pendingRendererClose = mutableSetOf<String>()
 
+    /** An address the overview asked HomeActivity to open as a tab (favorites
+     *  grid). Consumed by [takeOpenRequest]. */
+    private var openRequest: String? = null
+
     var activeTabId: String? = null
         private set
 
@@ -139,6 +143,13 @@ object GuestTabStore {
         activeTabId = tabId?.takeIf { id -> openTabs.any { it.tabId == id } }
         persist()
     }
+
+    /** Tells HomeActivity to open this address in a tab. */
+    fun requestOpen(address: String) {
+        openRequest = address
+    }
+
+    fun takeOpenRequest(): String? = openRequest.also { openRequest = null }
 
     fun updateTitle(tabId: String, title: String) {
         openTabs.firstOrNull { it.tabId == tabId }?.let {
