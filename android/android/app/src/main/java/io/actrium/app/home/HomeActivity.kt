@@ -129,6 +129,10 @@ class HomeActivity : AppCompatActivity() {
                     .put("permissions", org.json.JSONArray(resolved.verified.manifest.permissions))
                     .toString()
                 runOnUiThread {
+                    // A resolved Front is a new loaded revision even when its
+                    // tabId is stable. Invalidate the previous Service runtime,
+                    // routes, and grants before publishing the new metadata.
+                    closeGuestSessions(setOf(resolved.realmName))
                     // tabId is the realm name, so one realm owns exactly one
                     // tab: navigating to the same realm again refreshes that
                     // tab in place (upsert by tabId) rather than opening a
