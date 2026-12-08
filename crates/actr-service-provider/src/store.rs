@@ -340,6 +340,19 @@ impl Store {
         })
     }
 
+    pub fn remove_publisher(&self, id: Uuid) -> Result<bool> {
+        self.tx(|tx| {
+            tx.execute(
+                "DELETE FROM publisher_tokens WHERE publisher_id = ?1",
+                [id.to_string()],
+            )?;
+            Ok(tx.execute(
+                "DELETE FROM package_publishers WHERE id = ?1",
+                [id.to_string()],
+            )? == 1)
+        })
+    }
+
     pub fn publishers(&self) -> Result<Vec<PublisherSummary>> {
         self.tx(|tx| {
             let mut query =
@@ -1632,6 +1645,65 @@ fn realm_has_other_services(tx: &Transaction<'_>, service: &Service) -> Result<b
 mod tests {
     use super::*;
     use crate::protocol::{Artifact, Backend, StartPublished};
+
+    #[test]
+    fn removing_a_publisher_preserves_services_and_allows_readding() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(&directory.path().join("asp.db"))?;
+        let publisher_id = Uuid::new_v4();
+        let publisher = Publisher {
+            summary: PublisherSummary {
+                id: publisher_id,
+                name: "Test Publisher".into(),
+                url: "https://publisher.example/".parse()?,
+                key_id: "test-key".into(),
+            },
+            public_key: "test-public-key".into(),
+            token: "test-token".into(),
+        };
+        store.add_publisher(&publisher)?;
+        let package = Package {
+            name: "Echo".into(),
+            profile: "actr.component/1".into(),
+            service: Artifact {
+                sha256: "a".repeat(64),
+                actor_type: "publisher.example/echo@1.0.0".into(),
+                public_key: publisher.public_key.clone(),
+                key_id: publisher.summary.key_id.clone(),
+            },
+            front: None,
+            publisher_id: Some(publisher_id),
+        };
+        let service = store.prepare(package, "Echo".into(), "request", "fingerprint")?;
+        let before = serde_json::to_value(&service)?;
+
+        assert!(store.remove_publisher(publisher_id)?);
+        assert!(!store.remove_publisher(publisher_id)?);
+        assert!(store.publishers()?.is_empty());
+        assert_eq!(serde_json::to_value(store.service(service.id)?)?, before);
+        store.tx(|tx| {
+            let token_count: u64 = tx.query_row(
+                "SELECT COUNT(*) FROM publisher_tokens WHERE publisher_id = ?1",
+                [publisher_id.to_string()],
+                |row| row.get(0),
+            )?;
+            assert_eq!(token_count, 0);
+            Ok(())
+        })?;
+
+        let replacement = Publisher {
+            summary: PublisherSummary {
+                id: Uuid::new_v4(),
+                ..publisher.summary
+            },
+            public_key: publisher.public_key,
+            token: "replacement-token".into(),
+        };
+        store.add_publisher(&replacement)?;
+        assert_eq!(store.publishers()?.len(), 1);
+        assert_eq!(serde_json::to_value(store.service(service.id)?)?, before);
+        Ok(())
+    }
 
     #[test]
     fn mixed_profiles_share_the_pool_budget() -> Result<()> {

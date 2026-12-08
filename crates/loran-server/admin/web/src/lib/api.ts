@@ -528,6 +528,10 @@ export const api = {
       ? { signal, cache: "no-store" }
       : { method: "POST", body: JSON.stringify(body), signal }),
 
+  removeAspPublisher: async (id: string) => {
+    await apiResponse(`/asp-management/publishers/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+
   getAspInventory: (signal?: AbortSignal) =>
     request<AspInventory>("/services/asp/inventory", { signal, cache: "no-store" }),
 

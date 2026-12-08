@@ -34,6 +34,7 @@ export function AspPublishers({
   const [releases, setReleases] = useState<PublisherRelease[] | null>(null);
   const [releaseError, setReleaseError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [confirmRemoval, setConfirmRemoval] = useState(false);
   const loadRevision = useRef(0);
   const selected = dashboard?.publishers.find(
     (publisher) => publisher.id === selectedId,
@@ -96,6 +97,14 @@ export function AspPublishers({
     setReleases(null);
     setReleaseError("");
     setLoading(false);
+    setConfirmRemoval(false);
+  }
+
+  async function removePublisher(publisher: Publisher) {
+    await run(async () => {
+      await api.removeAspPublisher(publisher.id);
+      closeDetails();
+    }, "Publisher removed.");
   }
   return (
     <div className="space-y-4">
@@ -313,6 +322,48 @@ export function AspPublishers({
                     <p className="text-gray-500">No releases available.</p>
                   )}
                 </div>
+              )}
+            </div>
+            <div className="space-y-3 border-t border-gray-100 pt-4">
+              <h3 className="font-medium text-gray-900">Remove Publisher</h3>
+              <p className="text-gray-600">
+                This removes the connection and its saved token from ASP.
+                Prepared Services and running workloads remain. Add the
+                Publisher again to browse or prepare more packages.
+              </p>
+              {confirmRemoval ? (
+                <div className="space-y-3 rounded-lg border border-red-200 bg-red-50 p-3">
+                  <p className="text-red-800">
+                    Remove {selected.name} from ASP?
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className={managementButton.danger}
+                      disabled={busy}
+                      onClick={() => void removePublisher(selected)}
+                    >
+                      Confirm removal
+                    </button>
+                    <button
+                      type="button"
+                      className={managementButton.secondary}
+                      disabled={busy}
+                      onClick={() => setConfirmRemoval(false)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className={managementButton.danger}
+                  disabled={busy}
+                  onClick={() => setConfirmRemoval(true)}
+                >
+                  Remove Publisher
+                </button>
               )}
             </div>
           </div>

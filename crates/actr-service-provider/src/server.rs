@@ -203,6 +203,7 @@ fn management_routes() -> Router<Shared> {
     Router::new()
         .route("/dashboard", get(dashboard))
         .route("/publishers", get(publishers).post(register_publisher))
+        .route("/publishers/{id}", axum::routing::delete(remove_publisher))
         .route("/publishers/{id}/packages", get(publisher_packages))
         .route("/publishers/{id}/token", post(update_publisher_token))
         .route("/invitations", post(invite))
@@ -778,6 +779,20 @@ fn prepared_service(service: &Service) -> PreparedService {
 
 async fn publishers(State(state): State<Shared>) -> Api<Json<Vec<PublisherSummary>>> {
     Ok(Json(state.store.publishers()?))
+}
+
+async fn remove_publisher(
+    State(state): State<Shared>,
+    RoutePath(id): RoutePath<Uuid>,
+) -> Api<StatusCode> {
+    if state.store.remove_publisher(id)? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "unknown actr publisher".into(),
+        ))
+    }
 }
 
 async fn register_publisher(
