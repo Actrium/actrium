@@ -77,22 +77,22 @@ enum AppColors {
     static func securityBadgeColor(for state: TabSecurityState) -> Color {
         switch state {
         case .trusted:
-            // 深绿 — very safe and clean
+            // Dark green — very safe and clean.
             return usesDarkAppearance
                 ? Color(nsColor: NSColor(srgbRed: 63 / 255, green: 191 / 255, blue: 106 / 255, alpha: 1))
                 : Color(nsColor: NSColor(srgbRed: 23 / 255, green: 138 / 255, blue: 63 / 255, alpha: 1))
         case .fair:
-            // 浅绿 — safe, with caveats
+            // Light green — safe, with caveats.
             return usesDarkAppearance
                 ? Color(nsColor: NSColor(srgbRed: 143 / 255, green: 215 / 255, blue: 155 / 255, alpha: 1))
                 : Color(nsColor: NSColor(srgbRed: 111 / 255, green: 191 / 255, blue: 115 / 255, alpha: 1))
         case .warning:
-            // 黄 — warning
+            // Yellow — warning.
             return usesDarkAppearance
                 ? Color(nsColor: NSColor(srgbRed: 240 / 255, green: 194 / 255, blue: 74 / 255, alpha: 1))
                 : Color(nsColor: NSColor(srgbRed: 201 / 255, green: 138 / 255, blue: 14 / 255, alpha: 1))
         case .unknown:
-            // 灰 — unknown
+            // Grey — unknown.
             return usesDarkAppearance
                 ? Color(nsColor: NSColor(srgbRed: 152 / 255, green: 152 / 255, blue: 157 / 255, alpha: 1))
                 : Color(nsColor: NSColor(srgbRed: 138 / 255, green: 138 / 255, blue: 142 / 255, alpha: 1))

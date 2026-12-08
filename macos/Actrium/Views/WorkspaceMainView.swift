@@ -318,7 +318,7 @@ struct WorkspaceMainView: View {
                                 isWebLoading = loading
                                 viewModel.isCurrentTabLoading = loading
                                 // A fresh load has no verdict yet: https falls
-                                // back to 灰 until WebKit reports the content mix.
+                                // back to grey until WebKit reports the content mix.
                                 viewModel.refreshTabSecurityState(for: focusedTabId)
                             },
                             onOpenNewWindow: { newURL in

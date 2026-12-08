@@ -2621,8 +2621,8 @@ private struct HoverIconButton: View {
 /// around the favicon instead of occupying the Tab's bottom border.
 /// Transport-security badge drawn ahead of the current tab's icon. The artwork
 /// is the design's own vector shield (outlined shield with a check), tinted per
-/// state: 深绿 very safe and clean, 浅绿 safe with caveats, 黄 warning, 灰
-/// unknown. Only the current tab renders it.
+/// state: dark green very safe and clean, light green safe with caveats, yellow
+/// warning, grey unknown. Only the current tab renders it.
 private struct TabSecurityBadge: View {
     let state: TabSecurityState
 
