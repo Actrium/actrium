@@ -183,14 +183,22 @@ final class HostIPCWriterTests: XCTestCase {
             try host.sendHostEvent(name: "required", userInfoJSON: "{}", tabId: "one")
         }
         try host.sendHostEvent(name: RealmServiceCall.responseEvent, userInfoJSON: "{}", tabId: "two")
-        let replyJSON = try response.encodedJSON()
         XCTAssertFalse(try host.sendImmediateFileAccessReply(response, tabId: "one"))
 
         let rpc = expectation(description: "Another tab receives its already queued RPC reply")
         let admitted = expectation(description: "A later file access reply arrives after capacity returns")
         renderer.onHostEvent = { name, json, tab in
             if name == RealmServiceCall.responseEvent, tab == "two" { rpc.fulfill() }
-            if name == GuestFileAccessCall.responseEvent, tab == "one", json == replyJSON { admitted.fulfill() }
+            guard name == GuestFileAccessCall.responseEvent, tab == "one" else { return }
+            defer { admitted.fulfill() }
+            do {
+                let reply = try JSONDecoder().decode(GuestFileAccessReply.self, from: Data(json.utf8))
+                XCTAssertEqual(reply.id, response.id)
+                XCTAssertEqual(reply.error, response.error)
+                XCTAssertEqual(reply.data, response.data)
+            } catch {
+                XCTFail("Could not decode the file access reply: \(error)")
+            }
         }
         gate.signal()
         await fulfillment(of: [rpc], timeout: 5)
