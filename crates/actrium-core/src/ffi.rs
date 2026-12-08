@@ -752,6 +752,12 @@ pub fn validate_actr_package_manifest(source: String) -> Result<(), CoreError> {
         .map_err(CoreError::from)
 }
 
+pub fn actr_package_optional_capabilities(source: String) -> Result<Vec<String>, CoreError> {
+    actr_package::parse_manifest_toml(&source)
+        .map(|manifest| manifest.host.optional_capabilities)
+        .map_err(CoreError::from)
+}
+
 pub fn verify_actr_package(
     archive: Vec<u8>,
     trusted_public_key: Vec<u8>,

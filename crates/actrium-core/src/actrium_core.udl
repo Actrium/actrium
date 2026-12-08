@@ -7,6 +7,10 @@ namespace actrium_core {
     [Throws=CoreError]
     void validate_actr_package_manifest(string source);
 
+    /// Return the optional Host capabilities from a validated TOML manifest.
+    [Throws=CoreError]
+    sequence<string> actr_package_optional_capabilities(string source);
+
     /// Verify one actr-package/2 archive using a trusted public key in raw 32-byte Ed25519 form.
     /// Return the manifest info and workload bytes read from that verified archive.
     [Throws=ActrPackageVerificationError]
