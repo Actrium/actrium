@@ -343,3 +343,41 @@ test('preserves a restored offset through the first layout before resuming layou
     restore();
   }
 });
+
+test('preserves a restored offset across split initial layout frames', async () => {
+  const { flushFrame, restore } = mockAnimationFrames();
+  const calls: { animated: boolean }[] = [];
+  const nativeView = { scrollToEnd: (options: { animated: boolean }) => calls.push(options) };
+  let renderer: ReturnType<typeof create> | undefined;
+  try {
+    await act(async () => {
+      renderer = create(
+        <ScrollView contentOffset={{ x: 0, y: 240 }} scrollToEndOnLayout />,
+        { createNodeMock: () => nativeView }
+      );
+    });
+    const nativeScroll = renderer!.root.findByType(NativeScrollView);
+
+    await act(async () => {
+      nativeScroll.props.onLayout(viewportLayout);
+      flushFrame();
+    });
+    expect(calls).toEqual([]);
+
+    await act(async () => {
+      nativeScroll.props.onContentSizeChange(600, 1000);
+      flushFrame();
+    });
+    expect(calls).toEqual([]);
+    expect(nativeScroll.props.contentOffset).toEqual({ x: 0, y: 240 });
+
+    await act(async () => {
+      nativeScroll.props.onContentSizeChange(600, 1200);
+      flushFrame();
+    });
+    expect(calls).toEqual([{ animated: false }]);
+  } finally {
+    await act(async () => { renderer?.unmount(); });
+    restore();
+  }
+});

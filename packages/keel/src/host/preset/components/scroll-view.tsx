@@ -134,7 +134,7 @@ export const ScrollView = React.forwardRef<NativeScrollView, ScrollViewProps>(
       initial.hidden || onLayout || followLayout
         ? ({ nativeEvent }: LayoutEvent) => {
             if (initial.hidden) initial.setViewport(nativeEvent.layout);
-            scheduleLayoutScroll();
+            scheduleLayoutScroll('viewport');
             onLayout?.({ nativeEvent: { layout: nativeEvent.layout } });
           }
         : undefined;
@@ -142,7 +142,7 @@ export const ScrollView = React.forwardRef<NativeScrollView, ScrollViewProps>(
       initial.hidden || onContentSizeChange || followLayout
         ? (width: number, height: number) => {
             if (initial.hidden) initial.setContent(width, height);
-            scheduleLayoutScroll();
+            scheduleLayoutScroll('content');
             onContentSizeChange?.(width, height);
           }
         : undefined;
@@ -251,6 +251,8 @@ function useScrollRequest(
   }, [horizontal, initializing, nativeRef, request]);
 }
 
+type LayoutScrollSource = 'viewport' | 'content';
+
 function useScrollToEndOnLayout(
   view: React.RefObject<NativeScrollView | null>,
   enabled: boolean,
@@ -258,9 +260,13 @@ function useScrollToEndOnLayout(
 ) {
   const active = React.useRef(enabled);
   const frame = React.useRef<number | undefined>(undefined);
-  // Layout and content-size events share one frame. Skip that first frame for
-  // a restored offset without disabling follow behavior for later content.
-  const skipInitial = React.useRef(preserveInitialOffset);
+  // Viewport and content measurements can arrive in separate frames. Suppress
+  // both initial frames without also skipping a later content update when they
+  // arrive together.
+  const pendingInitial = React.useRef(
+    preserveInitialOffset ? new Set<LayoutScrollSource>(['viewport', 'content']) : undefined
+  );
+  const skipInitial = React.useRef(false);
   React.useLayoutEffect(() => {
     active.current = enabled;
     return () => {
@@ -270,18 +276,23 @@ function useScrollToEndOnLayout(
     };
   }, [enabled]);
 
-  return React.useCallback(() => {
-    if (!active.current || frame.current !== undefined) return;
-    frame.current = requestAnimationFrame(() => {
-      frame.current = undefined;
+  return React.useCallback(
+    (source: LayoutScrollSource) => {
       if (!active.current) return;
-      if (skipInitial.current) {
-        skipInitial.current = false;
-        return;
-      }
-      view.current?.scrollToEnd({ animated: false });
-    });
-  }, [view]);
+      if (pendingInitial.current?.delete(source)) skipInitial.current = true;
+      if (frame.current !== undefined) return;
+      frame.current = requestAnimationFrame(() => {
+        frame.current = undefined;
+        if (!active.current) return;
+        if (skipInitial.current) {
+          skipInitial.current = false;
+          return;
+        }
+        view.current?.scrollToEnd({ animated: false });
+      });
+    },
+    [view]
+  );
 }
 
 ScrollView.displayName = 'ScrollView';
