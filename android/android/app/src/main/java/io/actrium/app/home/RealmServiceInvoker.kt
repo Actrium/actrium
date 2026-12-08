@@ -269,9 +269,12 @@ class RealmServiceInvoker(
                 val upload = activeUpload(request.tabId, uploadId)
                 withTimeout(UPLOAD_SEND_TIMEOUT_MS) {
                     var offset = 0
+                    // macOS RealmServiceUploadChunks numbers DataChunks 1-based;
+                    // the receiving stream protocol expects that convention.
                     var sequence = 0UL
                     while (offset < payload.size) {
                         val end = minOf(offset + chunkSize, payload.size)
+                        sequence += 1UL
                         val chunk = DataChunk(
                             streamId = streamId,
                             sequence = sequence,
@@ -285,7 +288,6 @@ class RealmServiceInvoker(
                             PayloadType.STREAM_RELIABLE,
                         )
                         offset = end
-                        sequence += 1UL
                     }
                 }
                 completion(KeelCapabilityResult.success())
