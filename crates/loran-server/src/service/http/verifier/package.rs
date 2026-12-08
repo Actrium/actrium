@@ -2,12 +2,25 @@
 use super::*;
 use std::collections::BTreeMap;
 
+fn pinned_digest<'a>(context: &'a Context, actr_type: &str) -> Option<&'a str> {
+    context
+        .profile
+        .selection
+        .as_ref()?
+        .packages
+        .values()
+        .filter(|package| package.r#type == actr_type)
+        .find_map(|package| package.fixed_digest())
+}
+
 /// Compare what a Hyper reports with the signed package the Verifier holds.
 ///
-/// - `Ok(true)`: the artifact is a configured, signed package and every
-///   reported package fact agrees with it.
+/// - `Ok(true)`: the artifact is a configured, signed package (matching the
+///   accepted App Profile's `fixed_digest()` when pinned) and every reported
+///   package fact agrees with it.
 /// - `Ok(false)`: the facts cannot be checked (no configured package for the
-///   digest, or no deployed Host catalog to expand the declaration). The
+///   digest, the digest does not match the accepted App Profile pin for this
+///   `ActrType`, or no deployed Host catalog to expand the declaration). The
 ///   conclusion is then never better than `UNKNOWN`.
 /// - `Err(Invalid)`: the evidence contradicts the signed package, for example by
 ///   omitting a declared permission or inventing a component.
@@ -25,14 +38,16 @@ pub(super) fn check(
     if !matches!(workload.profile.as_str(), WASM_PROFILE | KEEL_PROFILE) {
         return Ok(false);
     }
+    let reported_digest = hex::encode(&workload.artifact_digest);
+    let caller_type = caller.claims.actr_type.to_string_repr();
     let Some((manifest, components)) = server
         .packages
         .as_ref()
-        .and_then(|packages| packages.verified_package(&hex::encode(&workload.artifact_digest)))
+        .and_then(|packages| packages.verified_package(&reported_digest))
     else {
         return Ok(false);
     };
-    if manifest.actr_type() != caller.claims.actr_type.to_string_repr()
+    if manifest.actr_type() != caller_type
         || manifest.workload.profile != workload.profile
         || workload.version.as_deref() != Some(manifest.actr.version.as_str())
         || workload.host_api.as_deref() != Some(manifest.host.api.as_str())
@@ -114,6 +129,11 @@ pub(super) fn check(
         }
     } else if expected != reported {
         return Err(Error::Invalid);
+    }
+    if let Some(expected_digest) = pinned_digest(context, &caller_type)
+        && reported_digest != expected_digest
+    {
+        return Ok(false);
     }
     Ok(true)
 }

@@ -1,8 +1,8 @@
 //! Realm-scoped HTTPS endpoints for Actr evidence and signed prechecks.
 use actr_protocol::{
     AIdCredential, ActrId, ActrType, IdentityClaims,
-    prost::Message,
     app_profile::AppProfile,
+    prost::Message,
     verifier::{self as wire, *},
 };
 use axum::{

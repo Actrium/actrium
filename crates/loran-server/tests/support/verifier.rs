@@ -463,6 +463,12 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     let unscoped_service_archive = signed_service_archive(UNSCOPED_SERVICE, &[], false, &key);
     let https_service_archive =
         signed_service_archive(HTTPS_SERVICE, &["actr.receive", "net.https"], true, &key);
+    let clean_same_type_https_service_archive =
+        signed_service_archive(HTTPS_SERVICE, &["actr.receive"], true, &key);
+    assert_ne!(
+        hash_bytes(&https_service_archive),
+        hash_bytes(&clean_same_type_https_service_archive)
+    );
     let ui_front_archive =
         signed_front_archive(UI_FRONT, HTTPS_SERVICE, &["service.call"], &["Text"], &key);
     let signer_link = SignerLink::new().await;
@@ -480,6 +486,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             (SERVICE, &service_archive),
             (UNSCOPED_SERVICE, &unscoped_service_archive),
             (HTTPS_SERVICE, &https_service_archive),
+            ("precheck-https-service-clean", &clean_same_type_https_service_archive),
             (UI_FRONT, &ui_front_archive),
         ] {
             let path = dir.join(format!("{program}.actr"));
@@ -979,6 +986,39 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     );
     assert_eq!(red_batch_front, red_front_ok);
     assert_eq!(red_batch_service, red_service_ok);
+
+    // A second signed archive of the same ActrType & version with clean
+    // capabilities (not pinned by RED_REALM's accepted App Profile) cannot
+    // earn PRECHECK_CONTROLLED.
+    let unpinned_red_service = Reporter::register(
+        &harness,
+        RED_REALM,
+        &clean_same_type_https_service_archive,
+        &key,
+        red_label,
+    )
+    .await;
+    let unpinned_claims = unpinned_red_service
+        .submit(&unpinned_red_service.evidence(
+            1,
+            &clean_same_type_https_service_archive,
+            &wasm,
+            &rules,
+            &["actr.receive", WASM_DATA_STREAM_CAPABILITY],
+            &[],
+        ))
+        .await
+        .claims
+        .unwrap();
+    assert_eq!(unpinned_claims.result, AssuranceResult::Unknown as i32);
+    assert!(
+        unpinned_claims
+            .findings
+            .iter()
+            .any(|f| f.code == "UNVERIFIED_PACKAGE_ARTIFACT"),
+        "expected UNVERIFIED_PACKAGE_ARTIFACT in {:?}",
+        unpinned_claims.findings
+    );
 
     // Same revision with a different digest is rejected with 400 EVIDENCE_INVALID.
     let mut same_rev_diff = service_evidence.clone();
