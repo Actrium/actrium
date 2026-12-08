@@ -183,7 +183,7 @@ the `asp-service` account.
 
 ## Use an actr publisher
 
-In **Publishers**, add a name, HTTPS origin, and a read-only access token.
+In **Publishers**, add a name and HTTPS origin.
 ASP verifies the origin's signed Publisher Profile and accepts its
 identity through the Loran Publisher Registry. On first registration, the
 HTTPS domain and verified profile establish the initial trust pins; later

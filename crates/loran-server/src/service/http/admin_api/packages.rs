@@ -669,10 +669,132 @@ pub(super) async fn download_published(
     Ok(response)
 }
 
+#[derive(Clone)]
+struct PublicDistribution {
+    managed_dir: PathBuf,
+    store_dir: Option<PathBuf>,
+}
+
+#[derive(Serialize)]
+struct PublicRelease {
+    #[serde(rename = "type")]
+    actor_type: String,
+    sha256: String,
+    profile: String,
+    size: u64,
+    signing_key_id: String,
+}
+
+async fn public_inventory(
+    State(state): State<PublicDistribution>,
+) -> Result<Json<Vec<PublicRelease>>, ApiError> {
+    let mut releases = BTreeMap::new();
+    if let Some(store_dir) = &state.store_dir {
+        for (actor_type, sha256, profile, size, signing_key_id) in
+            PackageUploads::list_public_releases(store_dir.clone()).await?
+        {
+            releases.insert(
+                sha256.clone(),
+                PublicRelease {
+                    actor_type,
+                    sha256,
+                    profile,
+                    size,
+                    signing_key_id,
+                },
+            );
+        }
+    }
+    let legacy = sqlx::query_as::<_, (String, String, String, i64)>(
+        "SELECT actr_type, runtime, published_sha256, published_size FROM publisher_release
+         WHERE status = 'published' AND published_sha256 IS NOT NULL AND published_size > 0
+         ORDER BY actr_type",
+    )
+    .fetch_all(get_database().get_pool())
+    .await
+    .map_err(internal)?;
+    for (actor_type, profile, sha256, size) in legacy {
+        if releases.contains_key(&sha256) {
+            continue;
+        }
+        let Ok(size) = u64::try_from(size) else {
+            continue;
+        };
+        let path = state.managed_dir.join(format!("published-{sha256}.actr"));
+        let manifest = tokio::task::spawn_blocking(move || {
+            let file = std::fs::File::open(path)?;
+            actr_pack::read_actr_package_file_manifest(&file).map_err(std::io::Error::other)
+        })
+        .await
+        .map_err(internal)?;
+        let manifest = match manifest {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                tracing::warn!(%sha256, %error, "Skipping unreadable legacy published package");
+                continue;
+            }
+        };
+        if manifest.actr_type() == actor_type && manifest.workload.profile == profile {
+            releases.insert(
+                sha256.clone(),
+                PublicRelease {
+                    actor_type,
+                    sha256,
+                    profile,
+                    size,
+                    signing_key_id: manifest.signature.key_id,
+                },
+            );
+        }
+    }
+    let mut releases: Vec<_> = releases.into_values().collect();
+    releases.sort_by(|a, b| {
+        a.actor_type
+            .cmp(&b.actor_type)
+            .then(a.sha256.cmp(&b.sha256))
+    });
+    Ok(Json(releases))
+}
+
+async fn public_download(
+    State(state): State<PublicDistribution>,
+    RoutePath(digest): RoutePath<String>,
+) -> Result<Response, ApiError> {
+    if !valid_digest(&digest) {
+        return Err(missing());
+    }
+    if let Some(store_dir) = &state.store_dir {
+        if let Some((file, size)) =
+            PackageUploads::open_public_archive(store_dir.clone(), digest.clone()).await?
+        {
+            return Ok((
+                [
+                    (header::CONTENT_TYPE, "application/octet-stream"),
+                    (header::CONTENT_LENGTH, &size.to_string()),
+                ],
+                Body::from_stream(ReaderStream::new(tokio::fs::File::from_std(file))),
+            )
+                .into_response());
+        }
+    }
+    download_published(State(state.managed_dir), RoutePath(digest)).await
+}
+
 pub(in crate::service::http) fn distribution_router(config: &LoranConfig) -> Router {
+    let managed_dir = config.sqlite_path.join(Path::new("managed-packages"));
+    let public = PublicDistribution {
+        managed_dir: managed_dir.clone(),
+        store_dir: PackageUploads::store_directory(config).ok().flatten(),
+    };
     Router::new()
         .route("/actr/packages/releases/{digest}", get(download_published))
-        .with_state(config.sqlite_path.join(Path::new("managed-packages")))
+        .with_state(managed_dir)
+        .merge(
+            Router::new()
+                .route("/actr/publisher/v1/packages", get(public_inventory))
+                .route("/actr/publisher/v1/packages/{digest}", get(public_download))
+                .with_state(public),
+        )
 }
 
 pub(super) fn routes() -> Router<Arc<AdminApiState>> {

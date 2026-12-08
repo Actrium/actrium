@@ -13,10 +13,7 @@ use crate::{
         Action, DeploymentReceipt, DispatchApplication, Enroll, Enrollment, ManagedInventory,
         ManagedPool, ManagedService, Poll, PreparePublished, PreparedService, StartPublished, Task,
     },
-    publishers::{
-        ConsolePublishers, PublisherSummary, PublisherTrust, RegisterPublisher, Release,
-        validate_access_token,
-    },
+    publishers::{ConsolePublishers, PublisherSummary, PublisherTrust, RegisterPublisher, Release},
     store::{ApplicationService, Operation, Pool, Service, Store, now},
     tls::{Listener, PeerCertificate, digest, new_client_certificate},
 };
@@ -208,7 +205,6 @@ fn management_routes() -> Router<Shared> {
         .route("/publishers", get(publishers).post(register_publisher))
         .route("/publishers/{id}", axum::routing::delete(remove_publisher))
         .route("/publishers/{id}/packages", get(publisher_packages))
-        .route("/publishers/{id}/token", post(update_publisher_token))
         .route("/invitations", post(invite))
         .route("/pools/{id}/enable", post(enable))
         .route("/services", post(prepare))
@@ -806,25 +802,6 @@ async fn register_publisher(
     state.publishers.connect(&mut publisher).await?;
     state.store.add_publisher(&publisher)?;
     Ok((StatusCode::CREATED, Json(publisher.summary)))
-}
-
-#[derive(Deserialize)]
-struct PublisherToken {
-    token: String,
-}
-
-async fn update_publisher_token(
-    State(state): State<Shared>,
-    RoutePath(id): RoutePath<Uuid>,
-    Json(input): Json<PublisherToken>,
-) -> Api<Json<Value>> {
-    validate_access_token(&input.token)
-        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
-    let mut publisher = state.store.publisher(id)?;
-    publisher.token = input.token;
-    state.publishers.releases(&publisher).await?;
-    state.store.update_publisher_token(id, &publisher.token)?;
-    Ok(Json(json!({"updated": true})))
 }
 
 async fn publisher_packages(

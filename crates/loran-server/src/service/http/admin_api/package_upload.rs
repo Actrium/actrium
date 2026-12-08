@@ -288,6 +288,91 @@ impl PackageUploads {
         .map_err(internal)
     }
 
+    pub(super) async fn list_public_releases(
+        directory: PathBuf,
+    ) -> Result<Vec<(String, String, String, u64, String)>, ApiError> {
+        spawn_blocking(move || {
+            let store = Store::new(directory.clone());
+            let entries = catalog::list(&directory, &store)?;
+            let mut releases = Vec::new();
+            for (sha256, entry) in entries {
+                let index = match store.index(&sha256) {
+                    Ok(index) => index,
+                    Err(error) => {
+                        tracing::warn!(%sha256, %error, "Skipping unreadable stored release index");
+                        continue;
+                    }
+                };
+                let file = match index.segments.as_slice() {
+                    [segment] if segment.sha256 == sha256 => match store.open_blob(segment) {
+                        Ok(file) => file,
+                        Err(error) => {
+                            tracing::warn!(%sha256, %error, "Skipping unreadable stored release blob");
+                            continue;
+                        }
+                    },
+                    _ => match store.assemble_file(&index) {
+                        Ok(file) => file,
+                        Err(error) => {
+                            tracing::warn!(%sha256, %error, "Skipping unreadable stored release archive");
+                            continue;
+                        }
+                    },
+                };
+                let manifest = match read_actr_package_file_manifest(&file) {
+                    Ok(manifest) => manifest,
+                    Err(error) => {
+                        tracing::warn!(%sha256, %error, "Skipping stored release with invalid manifest");
+                        continue;
+                    }
+                };
+                if index.archive_size > 0
+                    && manifest.actr_type() == entry.actr_type
+                    && manifest.workload.profile == entry.runtime
+                {
+                    releases.push((
+                        entry.actr_type,
+                        sha256,
+                        entry.runtime,
+                        index.archive_size,
+                        manifest.signature.key_id,
+                    ));
+                }
+            }
+            Ok::<_, io::Error>(releases)
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)
+    }
+
+    pub(super) async fn open_public_archive(
+        directory: PathBuf,
+        digest: String,
+    ) -> Result<Option<(File, u64)>, ApiError> {
+        if !valid_digest(&digest) {
+            return Ok(None);
+        }
+        spawn_blocking(move || {
+            let store = Store::new(directory);
+            let index = match store.index(&digest) {
+                Ok(index) => index,
+                Err(PackError::IoError(error)) if error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            };
+            let file = match index.segments.as_slice() {
+                [segment] if segment.sha256 == digest => store.open_blob(segment)?,
+                _ => store.assemble_file(&index)?,
+            };
+            Ok(Some((file, index.archive_size)))
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)
+    }
+
     pub(super) async fn publish_signed(
         self: &Arc<Self>,
         file: File,

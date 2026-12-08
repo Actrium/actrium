@@ -47,26 +47,9 @@ export function AspPublishers({
       await api.aspManagement("/publishers", {
         name: String(fields.get("name")).trim(),
         url: String(fields.get("url")).trim(),
-        token: String(fields.get("token")),
       });
       setAdding(false);
     }, "Publisher added.");
-  }
-  async function updateToken(
-    event: FormEvent<HTMLFormElement>,
-    publisher: Publisher,
-  ) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const token = String(new FormData(form).get("token"));
-    await run(async () => {
-      await api.aspManagement(
-        `/publishers/${encodeURIComponent(publisher.id)}/token`,
-        { token },
-      );
-      form.reset();
-      setReleases(null);
-    }, "Publisher token updated.");
   }
   async function browse(id: string) {
     const revision = ++loadRevision.current;
@@ -111,7 +94,7 @@ export function AspPublishers({
         <div>
           <h2 className="font-semibold text-gray-900">Publishers</h2>
           <p className="mt-1 text-sm text-gray-500">
-            Connect external actr publishers and manage their access tokens.
+            Connect external actr publishers by name and HTTPS origin.
           </p>
         </div>
         <button
@@ -142,6 +125,11 @@ export function AspPublishers({
                   className={managementButton.secondary}
                   onClick={() => {
                     clearFeedback();
+                    loadRevision.current++;
+                    setReleases(null);
+                    setReleaseError("");
+                    setLoading(false);
+                    setConfirmRemoval(false);
                     setSelectedId(publisher.id);
                   }}
                 >
@@ -202,22 +190,9 @@ export function AspPublishers({
                 disabled={busy}
               />
             </label>
-            <label className="block">
-              Publisher access token{" "}
-              <span className="text-gray-500">(required)</span>
-              <input
-                className={field}
-                name="token"
-                type="password"
-                autoComplete="new-password"
-                maxLength={1024}
-                required
-                disabled={busy}
-              />
-            </label>
             <p className="text-gray-500">
               ASP verifies the Publisher Profile and package signatures
-              automatically. The token grants read-only access.
+              automatically.
             </p>
             <div className="flex justify-end gap-2">
               <button
@@ -257,31 +232,6 @@ export function AspPublishers({
                 </dd>
               </div>
             </dl>
-            <form
-              className="space-y-2 border-t border-gray-100 pt-4"
-              onSubmit={(event) => void updateToken(event, selected)}
-            >
-              <label className="block">
-                Update access token
-                <input
-                  className={field}
-                  name="token"
-                  type="password"
-                  autoComplete="new-password"
-                  placeholder="New access token"
-                  maxLength={1024}
-                  required
-                  disabled={busy}
-                />
-              </label>
-              <button
-                type="submit"
-                className={managementButton.secondary}
-                disabled={busy}
-              >
-                Update token
-              </button>
-            </form>
             <div className="border-t border-gray-100 pt-4">
               <button
                 type="button"
@@ -319,7 +269,7 @@ export function AspPublishers({
             <div className="space-y-3 border-t border-gray-100 pt-4">
               <h3 className="font-medium text-gray-900">Remove Publisher</h3>
               <p className="text-gray-600">
-                This removes the connection and its saved token from ASP.
+                This removes the Publisher connection from ASP.
                 Prepared Services and running workloads remain. Add the
                 Publisher again to browse or prepare more packages.
               </p>

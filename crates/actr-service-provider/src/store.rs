@@ -197,9 +197,7 @@ impl Store {
                  id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, origin TEXT NOT NULL UNIQUE,
                  public_key TEXT NOT NULL, key_id TEXT NOT NULL, password TEXT NOT NULL
              );
-             CREATE TABLE IF NOT EXISTS publisher_tokens (
-                 publisher_id TEXT PRIMARY KEY REFERENCES package_publishers(id), token TEXT NOT NULL
-             );
+             DROP TABLE IF EXISTS publisher_tokens;
              UPDATE package_publishers SET password = '' WHERE password != '';
              CREATE TABLE IF NOT EXISTS service_credentials (
                  service_id TEXT PRIMARY KEY REFERENCES services(id), key_seed BLOB,
@@ -324,28 +322,12 @@ impl Store {
                 ],
             )
             .context("could not add Publisher; its name or URL may already be registered")?;
-            tx.execute(
-                "INSERT INTO publisher_tokens (publisher_id, token) VALUES (?1, ?2)",
-                params![entry.id.to_string(), publisher.token],
-            )?;
-            Ok(())
-        })
-    }
-
-    pub fn update_publisher_token(&self, id: Uuid, token: &str) -> Result<()> {
-        self.tx(|tx| {
-            ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM package_publishers WHERE id=?1)", [id.to_string()], |row| row.get::<_, bool>(0))?, "unknown actr publisher");
-            tx.execute("INSERT INTO publisher_tokens (publisher_id, token) VALUES (?1, ?2) ON CONFLICT(publisher_id) DO UPDATE SET token=excluded.token", params![id.to_string(), token])?;
             Ok(())
         })
     }
 
     pub fn remove_publisher(&self, id: Uuid) -> Result<bool> {
         self.tx(|tx| {
-            tx.execute(
-                "DELETE FROM publisher_tokens WHERE publisher_id = ?1",
-                [id.to_string()],
-            )?;
             Ok(tx.execute(
                 "DELETE FROM package_publishers WHERE id = ?1",
                 [id.to_string()],
@@ -380,13 +362,22 @@ impl Store {
 
     pub fn publisher(&self, id: Uuid) -> Result<Publisher> {
         self.tx(|tx| {
-            let (name, url, key_id, public_key, token): (String, String, String, String, String) =
-                tx.query_row("SELECT name,origin,key_id,public_key,COALESCE((SELECT token FROM publisher_tokens WHERE publisher_id=package_publishers.id), '') FROM package_publishers WHERE id=?1",
-                    [id.to_string()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))
-                    .optional()?.context("unknown actr publisher")?;
+            let (name, url, key_id, public_key): (String, String, String, String) = tx
+                .query_row(
+                    "SELECT name,origin,key_id,public_key FROM package_publishers WHERE id=?1",
+                    [id.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .optional()?
+                .context("unknown actr publisher")?;
             Ok(Publisher {
-                summary: PublisherSummary { id, name, url: url.parse()?, key_id },
-                public_key, token,
+                summary: PublisherSummary {
+                    id,
+                    name,
+                    url: url.parse()?,
+                    key_id,
+                },
+                public_key,
             })
         })
     }
@@ -1659,7 +1650,6 @@ mod tests {
                 key_id: "test-key".into(),
             },
             public_key: "test-public-key".into(),
-            token: "test-token".into(),
         };
         store.add_publisher(&publisher)?;
         let package = Package {
@@ -1681,15 +1671,6 @@ mod tests {
         assert!(!store.remove_publisher(publisher_id)?);
         assert!(store.publishers()?.is_empty());
         assert_eq!(serde_json::to_value(store.service(service.id)?)?, before);
-        store.tx(|tx| {
-            let token_count: u64 = tx.query_row(
-                "SELECT COUNT(*) FROM publisher_tokens WHERE publisher_id = ?1",
-                [publisher_id.to_string()],
-                |row| row.get(0),
-            )?;
-            assert_eq!(token_count, 0);
-            Ok(())
-        })?;
 
         let replacement = Publisher {
             summary: PublisherSummary {
@@ -1697,7 +1678,6 @@ mod tests {
                 ..publisher.summary
             },
             public_key: publisher.public_key,
-            token: "replacement-token".into(),
         };
         store.add_publisher(&replacement)?;
         assert_eq!(store.publishers()?.len(), 1);
