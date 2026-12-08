@@ -145,7 +145,7 @@ open class RendererService : Service() {
 
         override fun closeTab(tabId: String) {
             mainHandler.post {
-                tabs.remove(tabId)?.scvh?.release()
+                tabs.remove(tabId)?.let(::releaseTabSurface)
                 RendererGuestHolder.remove(tabId)
                 AppLog.i(TAG) { "closeTab $tabId (pid=${Process.myPid()})" }
             }
@@ -191,10 +191,17 @@ open class RendererService : Service() {
     override fun onDestroy() {
         RendererCapabilityDispatcher.setTransport(null)
         mainHandler.post {
-            tabs.values.forEach { it.scvh.release() }
+            tabs.values.forEach(::releaseTabSurface)
             tabs.clear()
         }
         super.onDestroy()
+    }
+
+    /** Runs on the renderer main thread so React can execute JS cleanup before
+     *  the embedded surface and its native resources are released. */
+    private fun releaseTabSurface(tab: TabSurface) {
+        tab.view.unmountReactApplication()
+        tab.scvh.release()
     }
 
     /** Starts this process's RN instance on the ActriumGuestHost component.
