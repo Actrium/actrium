@@ -142,9 +142,11 @@ impl WireHandle for RtcWireHandle {
         // (bounded) for the snapshot to report sendable.
         let mut rx = handle.subscribe();
         let mut secure_epoch = handle.secure_epoch();
+        // Bounded slightly above the Controller's initial-attempt budget, so a
+        // terminal attempt surfaces here instead of this wait expiring first.
         let waited = crate::timer::timeout(
             crate::timer::ids::WEBRTC_PEER_SENDABLE,
-            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(16),
             async {
                 loop {
                     let snapshot = rx.borrow().clone();
@@ -631,7 +633,7 @@ mod tests {
     async fn caller_sendable_window_fallback_aborts_the_exact_transport_attempt() {
         let (signaling_tx, _signaling_rx) = mpsc::channel(8);
         // The controller runs on a frozen policy clock while the caller's
-        // wait uses the (paused) tokio clock: the 10-second caller boundary is
+        // wait uses the (paused) tokio clock: the 16-second caller boundary is
         // the only deadline that can retire a wedged attempt, so the fallback
         // and its epoch fencing are exercised deterministically.
         let manager = Arc::new(
