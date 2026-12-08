@@ -1,5 +1,5 @@
-use actr_protocol::realm_profile::{
-    IceEndpoint, RealmProfile, SignalingEndpoint, check_ice_uri, check_public_endpoint_url,
+use actr_protocol::app_profile::{
+    AppProfile, IceEndpoint, SignalingEndpoint, check_ice_uri, check_public_endpoint_url,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -106,9 +106,9 @@ impl ConnectionOverrides {
         Ok(())
     }
 
-    pub(super) fn from_profile(profile: &RealmProfile) -> Result<Self, ProfileError> {
+    pub(super) fn from_profile(profile: &AppProfile) -> Result<Self, ProfileError> {
         let signed_document: Value = serde_json::from_slice(profile.document())
-            .map_err(|error| ProfileError::Invalid(format!("stored Realm Profile: {error}")))?;
+            .map_err(|error| ProfileError::Invalid(format!("stored App Profile: {error}")))?;
         let Some(fields) = signed_document.get(OVERRIDES_MEMBER) else {
             return Ok(Self::default());
         };

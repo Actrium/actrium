@@ -143,7 +143,7 @@ struct URLParsingTests {
     }
 
     private func makeRealmBinding() throws -> RealmServiceBinding {
-        let profile = RealmProfileInfo(
+        let profile = AppProfileInfo(
             realmName: "demo@example.test", applicationTemplateId: "demo",
             displayName: "Demo", status: "active", sequence: 1,
             primaryPackage: "service", frontPackage: "front", packages: [],

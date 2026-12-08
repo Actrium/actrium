@@ -25,9 +25,10 @@ export function SignedAppRequest({
       </ManagementDisclosure>
       <div id={panelId} hidden={!expanded}>
         <p className="my-3 text-sm text-gray-600">
-          The domain holder signs requests with actr. Submit the signed create request, save the returned draft, then
-          submit the signed profile to activate the app and receive its first Owner invite. The same workflow
-          supports profile updates, retirement and Owner recovery.
+          The Realm signing key holder runs <code>actr app create-request</code> for the external app.
+          Submit the request, save the draft, and sign it with <code>actr app sign-profile</code>.
+          Submitting the signed App Profile activates the app and returns its first Owner invite.
+          This form also accepts signed App Profile updates, retirement requests, and Owner recovery requests.
         </p>
         <form
           className="space-y-3"

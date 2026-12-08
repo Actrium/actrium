@@ -1,15 +1,15 @@
 import { useState, type FormEvent, useEffect } from "react";
-import { api, type AppConnectionSettings, type ApplicationTemplate, type PackageSelection, type RealmMutationResponse, type RealmPolicy } from "../../lib/api";
+import { api, type AppConnectionSettings, type ApplicationTemplate, type PackageSelection, type AppMutationResponse, type AppJoinPolicy } from "../../lib/api";
 import { X, Copy, Download, CheckCircle, AlertTriangle } from "lucide-react";
 
 import { copyText } from "../../lib/utils";
 import { PackageCheck } from "./PackageCheck";
 import { emptyPackageSelection, PackageSelectionFields, parseSelection, validLocalFrontPath } from "./PackageSelectionFields";
-import { RealmAdmissionFields } from "./RealmAdmission";
+import { RealmAdmissionFields } from "./AppAdmission";
 import { AppConnectionFields, connectionDraft, connectionOverrides } from "./AppConnectionFields";
 
-interface RealmFormProps {
-  onSubmit: (data: Parameters<typeof api.createRealm>[0]) => Promise<RealmMutationResponse>;
+interface AppFormProps {
+  onSubmit: (data: Parameters<typeof api.createApp>[0]) => Promise<AppMutationResponse>;
   onClose: () => void;
   provider?: string | null;
   connectionDefaults?: AppConnectionSettings | null;
@@ -20,12 +20,11 @@ interface RealmFormProps {
 }
 
 /**
- * Creates a Realm. A Realm name is fixed at creation and never reused. A
- * Realm under the Provider domain gets a Loran-signed Realm Profile, which
- * names its Service and Front packages.
+ * Loran assigns the App ID and signs the first App Profile for an app under
+ * the Provider domain. The Profile names its Service and Front packages.
  */
-export function RealmForm({ onSubmit, onClose, onRefresh, provider, connectionDefaults, relayUrl, limit, packageVerifierAvailable }: RealmFormProps) {
-  const [policy, setPolicy] = useState<RealmPolicy>({ membership: "invite-only" });
+export function AppForm({ onSubmit, onClose, onRefresh, provider, connectionDefaults, relayUrl, limit, packageVerifierAvailable }: AppFormProps) {
+  const [policy, setPolicy] = useState<AppJoinPolicy>({ membership: "invite-only" });
   const [displayName, setDisplayName] = useState("");
   const [selection, setSelection] = useState<PackageSelection>(emptyPackageSelection);
   const [templates, setTemplates] = useState<ApplicationTemplate[]>([]);
@@ -48,7 +47,7 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, connectionDe
   const [step, setStep] = useState<"input" | "success">("input");
   const [ownerInvite, setOwnerInvite] = useState<string | null>(null);
   const [inviteExpiresAt, setInviteExpiresAt] = useState<string | null>(null);
-  const [createdRealm, setCreatedRealm] = useState<string | null>(null);
+  const [createdAppId, setCreatedAppId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!provider) return;
@@ -117,8 +116,8 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, connectionDe
         ...(overrides ? { connection_overrides: overrides } : {}),
         ...((advanced || selectingPackages) ? activeSelection : {}),
       });
-      if (!resp.success || !resp.realm?.realm) throw Error(resp.error_message || "App creation failed");
-      setCreatedRealm(resp.realm.realm);
+      if (!resp.success || !resp.app?.app_id) throw Error(resp.error_message || "App creation failed");
+      setCreatedAppId(resp.app.app_id);
       if (resp.owner_invite) {
         setOwnerInvite(resp.owner_invite);
         setInviteExpiresAt(resp.owner_invite_expires_at ?? null);
@@ -131,27 +130,27 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, connectionDe
     }
   }
 
-  async function handleActivate() {
-    if (!createdRealm) return;
+  async function handleEnableAccess() {
+    if (!createdAppId) return;
     setLoading(true);
     try {
-      await api.updateRealm(createdRealm, { enabled: true });
+      await api.updateApp(createdAppId, { enabled: true });
       if (onRefresh) onRefresh();
       onClose();
     } catch {
-      setError("Failed to resume app");
+      setError("Failed to enable app access");
     } finally {
       setLoading(false);
     }
   }
 
   function handleDownload() {
-    if (!ownerInvite || !createdRealm) return;
+    if (!ownerInvite || !createdAppId) return;
     const blob = new Blob([ownerInvite], { type: "text/plain" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `realm-${createdRealm}-owner-invite.txt`;
+    a.download = `realm-${createdAppId}-owner-invite.txt`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -168,7 +167,7 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, connectionDe
         <div className="max-w-md space-y-4 rounded-xl bg-white p-6">
           <h2 className="font-semibold">App created. Owner invite unavailable.</h2>
           <p className="text-sm">
-            {createdRealm} is suspended. Open the app to review its status and use Owner recovery if needed.
+            {createdAppId} has access paused. Open the app to recover its Owner invite.
           </p>
           <button type="button" onClick={onClose} className="rounded border px-3 py-2">
             Close
@@ -178,7 +177,7 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, connectionDe
     );
   }
 
-  if (step === "success" && ownerInvite && createdRealm) {
+  if (step === "success" && ownerInvite && createdAppId) {
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
         <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-6 shadow-xl">
@@ -206,7 +205,7 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, connectionDe
             <div className="space-y-3">
               <div>
                 <label className="text-xs font-medium text-gray-500 uppercase">App ID</label>
-                <p className="text-sm font-mono text-gray-900">{createdRealm}</p>
+                <p className="text-sm font-mono text-gray-900">{createdAppId}</p>
               </div>
               <div>
                 <label className="text-xs font-medium text-gray-500 uppercase">Owner Invite</label>
@@ -239,17 +238,17 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, connectionDe
 
             <div className="pt-4 border-t border-gray-100 flex flex-col gap-3">
               <button
-                onClick={handleActivate}
+                onClick={handleEnableAccess}
                 disabled={loading}
                 className="w-full rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-700 transition-colors disabled:opacity-50"
               >
-                {loading ? "Resuming..." : "I have saved the invite, resume app"}
+                {loading ? "Enabling access…" : "I have saved the invite, enable app access"}
               </button>
               <button
                 onClick={onClose}
                 className="text-xs text-gray-500 hover:text-gray-700 hover:underline text-center"
               >
-                Keep suspended for now
+                Keep access paused
               </button>
             </div>
           </div>
@@ -345,7 +344,7 @@ export function RealmForm({ onSubmit, onClose, onRefresh, provider, connectionDe
               />
             )}
             <p className="text-xs text-gray-500">
-              A signed App needs one main Service and one Front.
+              Choose one main Service package and one Front package for the App Profile.
             </p>
             {provider && !templateId && (
               <label className="grid gap-1 text-sm">

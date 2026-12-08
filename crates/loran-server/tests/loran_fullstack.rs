@@ -2333,28 +2333,26 @@ async fn authority_descriptor_publishes_signed_realm_signing_keys() {
         .validate_for(&authority)
         .expect("valid descriptor");
 
-    let realms = descriptor.require_service("realms").expect("realms");
-    assert!(
-        realms.href.ends_with("/actr/realms/localhost"),
-        "{}",
-        realms.href
-    );
+    let apps = descriptor.require_service("apps").expect("apps");
+    assert!(apps.href.ends_with("/actr/apps/localhost"), "{}", apps.href);
+    assert_eq!(apps.protocol.as_deref(), Some("actr-app-profile/1"));
+    assert!(descriptor.service("realms").is_none());
     let management = descriptor
         .require_service("realm-management")
         .expect("realm-management");
     assert!(management.href.ends_with("/actr/realm-management"));
 
     // The member is self-signed over its JCS form without `signature`.
-    let keys = descriptor.realm_signing_keys.expect("realm_signing_keys");
+    let keys = descriptor.app_signing_keys.expect("app_signing_keys");
     assert_eq!(keys.keys.len(), 1);
     assert_eq!(keys.keys[0].id, "realm-signing:localhost");
     assert_eq!(keys.signature.key_id, "realm-signing:localhost");
     let mut payload: Value = serde_json::from_slice(&body).expect("json");
-    let payload = payload["realm_signing_keys"]
+    let payload = payload["app_signing_keys"]
         .as_object_mut()
         .map(|member| {
             member.remove("signature");
-            actr_protocol::realm_profile::jcs(&Value::Object(member.clone()))
+            actr_protocol::app_profile::jcs(&Value::Object(member.clone()))
         })
         .expect("member object");
     let b64 = base64::engine::general_purpose::STANDARD;
@@ -2388,13 +2386,13 @@ async fn authority_descriptor_publishes_signed_realm_signing_keys() {
 #[tokio::test]
 #[serial]
 async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
-    use actr_protocol::realm_profile::{RealmProfile, RealmStatus};
+    use actr_protocol::app_profile::{AppProfile, AppStatus};
 
     let harness = LoranHarness::start_tls(DEFAULT_TOKEN_TTL).await;
     let client = test_http_client();
     let base = harness.base_url();
     let name = "k7m2q9xh@localhost";
-    let public_url = format!("{base}/actr/realms/localhost/k7m2q9xh");
+    let public_url = format!("{base}/actr/apps/localhost/k7m2q9xh");
 
     // The Realm signing key is generated at startup, possibly after health.
     let mut descriptor = client.get(format!("{base}/.well-known/actr")).send().await;
@@ -2413,7 +2411,7 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
         .json()
         .await
         .expect("descriptor json");
-    let keys = descriptor.realm_signing_keys.expect("realm_signing_keys");
+    let keys = descriptor.app_signing_keys.expect("app_signing_keys");
 
     let login: Value = client
         .post(format!("{base}/admin/api/auth/login"))
@@ -2453,7 +2451,7 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     );
     let create = |body: Value| {
         client
-            .post(format!("{base}/admin/api/realms"))
+            .post(format!("{base}/admin/api/apps"))
             .bearer_auth(token)
             .json(&body)
             .send()
@@ -2461,10 +2459,18 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
 
     // Under the Provider domain the first Profile needs a package; other
     // domains get no Loran-signed Profile.
-    let missing = create(json!({ "realm": name })).await.expect("create");
+    let mut obsolete_body = create_body(name);
+    obsolete_body.as_object_mut().unwrap().remove("app_id");
+    obsolete_body["realm"] = json!(name);
+    let obsolete_body = create(obsolete_body).await.expect("create");
+    assert_eq!(
+        obsolete_body.status(),
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let missing = create(json!({ "app_id": name })).await.expect("create");
     assert_eq!(missing.status(), reqwest::StatusCode::BAD_REQUEST);
     let mut missing_template = package_selection("acme.com/notes@1.0.0");
-    missing_template["realm"] = json!(name);
+    missing_template["app_id"] = json!(name);
     for body in [missing_template.clone(), {
         missing_template["application_template_id"] = Value::Null;
         missing_template
@@ -2509,17 +2515,18 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     .expect("create");
     assert_eq!(created.status(), reqwest::StatusCode::CREATED);
     let created: Value = created.json().await.expect("create json");
-    assert_eq!(created["realm"]["status"], "active");
+    assert_eq!(created["app"]["app_id"], name);
+    assert_eq!(created["app"]["status"], "active");
 
     let response = client.get(&public_url).send().await.expect("profile");
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert_eq!(response.headers()["access-control-allow-origin"], "*");
     assert!(response.headers().contains_key("cache-control"));
     let body = response.bytes().await.expect("profile body");
-    let first = RealmProfile::verify(&body, name, &keys).expect("verifies");
+    let first = AppProfile::verify(&body, name, &keys).expect("verifies");
     assert_eq!(first.sequence, 1);
-    assert_eq!(first.realm.display_name, "Notes");
-    assert_eq!(first.realm.application_template_id, "console-notes");
+    assert_eq!(first.app.display_name, "Notes");
+    assert_eq!(first.app.application_template_id, "console-notes");
     assert_eq!(first.provider.id, "localhost");
     assert_eq!(first.issuer.url, issuer_url);
     assert_eq!(first.provider.signaling.len(), 2);
@@ -2551,7 +2558,7 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
 
     let admin: Value = client
         .get(format!(
-            "{base}/admin/api/realms/k7m2q9xh%40localhost/profile"
+            "{base}/admin/api/apps/k7m2q9xh%40localhost/profile"
         ))
         .bearer_auth(token)
         .send()
@@ -2561,17 +2568,38 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
         .await
         .expect("admin profile json");
     assert_eq!(admin["profile"]["sequence"], 1);
+    assert_eq!(admin["profile"]["app"]["name"], name);
+    assert!(admin["profile"].get("realm").is_none());
+    let old_public = client
+        .get(format!("{base}/actr/realms/localhost/k7m2q9xh"))
+        .send()
+        .await
+        .expect("removed public Profile route");
+    assert_eq!(old_public.status(), reqwest::StatusCode::NOT_FOUND);
+    for (method, path) in [
+        (reqwest::Method::GET, "realms"),
+        (reqwest::Method::POST, "realms"),
+        (reqwest::Method::GET, "realms/k7m2q9xh%40localhost/profile"),
+    ] {
+        let response = client
+            .request(method, format!("{base}/admin/api/{path}"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .expect("removed Admin route");
+        assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND, "{path}");
+    }
 
     // Unknown Realms and Realms without a Profile are not found. Loran as
     // Actr Facility Provider creates no Realm outside its domain.
-    let created = create(json!({ "realm": SECOND_REALM }))
+    let created = create(json!({ "app_id": SECOND_REALM }))
         .await
         .expect("create");
     assert_eq!(created.status(), reqwest::StatusCode::BAD_REQUEST);
     ensure_realm(&harness.data_dir, SECOND_REALM).await;
     for path in ["localhost/missing", "acme.com/second"] {
         let response = client
-            .get(format!("{base}/actr/realms/{path}"))
+            .get(format!("{base}/actr/apps/{path}"))
             .send()
             .await
             .expect("profile");
@@ -2580,9 +2608,7 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
 
     // Retiring signs a retired Profile, which stays served.
     let retired = client
-        .post(format!(
-            "{base}/admin/api/realms/k7m2q9xh%40localhost/retire"
-        ))
+        .post(format!("{base}/admin/api/apps/k7m2q9xh%40localhost/retire"))
         .bearer_auth(token)
         .send()
         .await
@@ -2596,14 +2622,14 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
         .bytes()
         .await
         .expect("profile body");
-    let last = RealmProfile::verify(&body, name, &keys).expect("verifies");
+    let last = AppProfile::verify(&body, name, &keys).expect("verifies");
     first.check_successor(&last).expect("successor");
-    assert_eq!(last.realm.status, RealmStatus::Retired);
+    assert_eq!(last.app.status, AppStatus::Retired);
     assert_eq!(last.issuer.url, first.issuer.url);
     assert_eq!(last.provider, first.provider);
     assert_eq!(
-        last.realm.application_template_id,
-        first.realm.application_template_id
+        last.app.application_template_id,
+        first.app.application_template_id
     );
 
     harness.shutdown();
@@ -2657,7 +2683,7 @@ async fn realm_management_requests_are_checked_before_any_state_changes() {
         .expect("login json");
     let token = login["token"].as_str().expect("token");
     let pool_realms: Value = client
-        .get(format!("{}/admin/api/realms", harness.base_url()))
+        .get(format!("{}/admin/api/apps", harness.base_url()))
         .bearer_auth(token)
         .send()
         .await
@@ -5285,7 +5311,7 @@ async fn retiring_a_realm_closes_its_connections_and_forgets_its_actrs() {
         .expect("parse admin login response");
     let token = login["token"].as_str().expect("admin login token");
     let retired = client
-        .post(format!("{base}/admin/api/realms/gone%40acme.com/retire"))
+        .post(format!("{base}/admin/api/apps/gone%40acme.com/retire"))
         .bearer_auth(token)
         .send()
         .await
@@ -5638,11 +5664,11 @@ async fn admin_realm_admission_controls_real_issuer_joins() {
         .unwrap();
     let token = login["token"].as_str().unwrap();
     let closed = create_provider_realm(&client, &base, token, CLOSED).await;
-    assert_eq!(closed["realm"]["policy"]["membership"], "invite-only");
+    assert_eq!(closed["app"]["policy"]["membership"], "invite-only");
     let mut body = create_body(OPEN);
     body["policy"] = json!({"membership":"open","max_members":3,"open_joins_per_minute":1});
     let open = create_provider_realm_with(&client, &base, token, body).await;
-    assert_eq!(open["realm"]["effective_max_members"], 3);
+    assert_eq!(open["app"]["effective_max_members"], 3);
 
     let free = async |realm: &str, device: &str| {
         let key = client_key(device);
@@ -5711,7 +5737,7 @@ async fn admin_realm_admission_controls_real_issuer_joins() {
     assert_eq!(message["error"], "join_rate_limited");
     assert_eq!(message["retry_after_secs"], wait);
 
-    let admin_url = format!("{base}/admin/api/realms/open%40localhost");
+    let admin_url = format!("{base}/admin/api/apps/open%40localhost");
     let edit = async |mode: &str, limit: u32| {
         client
             .put(format!("{admin_url}/admission"))
@@ -5751,8 +5777,8 @@ async fn admin_realm_admission_controls_real_issuer_joins() {
         .json()
         .await
         .unwrap();
-    assert_eq!(view["realm"]["active_members"], 3);
-    assert_eq!(view["realm"]["effective_max_members"], 3);
+    assert_eq!(view["app"]["active_members"], 3);
+    assert_eq!(view["app"]["effective_max_members"], 3);
 
     let waiting = editor_invite(OPEN, "open-owner").await;
     let (status, full) = join(&base, OPEN, &waiting, "waiting-editor").await;
@@ -5782,12 +5808,66 @@ async fn admin_realm_admission_controls_real_issuer_joins() {
 
 #[tokio::test]
 #[serial]
+async fn admin_api_fallback_authenticates_before_not_found() {
+    use reqwest::{Method, StatusCode};
+
+    let harness = LoranHarness::start_tls(DEFAULT_TOKEN_TTL).await;
+    let client = test_http_client();
+    let base = harness.base_url();
+    let login: Value = client
+        .post(format!("{base}/admin/api/auth/login"))
+        .json(&json!({ "password": "testpassword123" }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = login["token"].as_str().unwrap();
+
+    for (method, path) in [
+        (Method::GET, "/admin/api"),
+        (Method::GET, "/admin/api/"),
+        (Method::GET, "/admin/api/realms"),
+        (Method::POST, "/admin/api/apps/nonexistent/unknown-action"),
+        (
+            Method::GET,
+            "/admin/api/publishers/nonexistent/unknown-action",
+        ),
+    ] {
+        let request = || client.request(method.clone(), format!("{base}{path}"));
+        let anonymous = request().send().await.unwrap();
+        assert_eq!(
+            anonymous.status(),
+            StatusCode::UNAUTHORIZED,
+            "{method} {path}"
+        );
+        let invalid = request().bearer_auth("invalid-jwt").send().await.unwrap();
+        assert_eq!(
+            invalid.status(),
+            StatusCode::UNAUTHORIZED,
+            "{method} {path}"
+        );
+        let authorized = request().bearer_auth(token).send().await.unwrap();
+        assert_eq!(
+            authorized.status(),
+            StatusCode::NOT_FOUND,
+            "{method} {path}"
+        );
+        assert_eq!(authorized.headers()["x-content-type-options"], "nosniff");
+    }
+}
+
+#[tokio::test]
+#[serial]
 async fn admin_api_manages_many_realms_by_name() {
     let harness = LoranHarness::start_tls(DEFAULT_TOKEN_TTL).await;
     let client = test_http_client();
     let base = harness.base_url();
     const MANAGED: &str = "second@localhost";
-    let realm_url = format!("{base}/admin/api/realms/second%40localhost");
+    let realm_url = format!("{base}/admin/api/apps/second%40localhost");
 
     let login: Value = client
         .post(format!("{base}/admin/api/auth/login"))
@@ -5801,7 +5881,7 @@ async fn admin_api_manages_many_realms_by_name() {
     let token = login["token"].as_str().expect("admin login token");
 
     let created = create_provider_realm(&client, &base, token, MANAGED).await;
-    assert_eq!(created["realm"]["status"], "active");
+    assert_eq!(created["app"]["status"], "active");
     let first_invite = created["owner_invite"]
         .as_str()
         .expect("create returns the owner invite")
@@ -5809,19 +5889,19 @@ async fn admin_api_manages_many_realms_by_name() {
     assert!(created.get("realm_secret").is_none());
 
     let listed: Value = client
-        .get(format!("{base}/admin/api/realms"))
+        .get(format!("{base}/admin/api/apps"))
         .bearer_auth(token)
         .send()
         .await
-        .expect("list realms")
+        .expect("list apps")
         .json()
         .await
-        .expect("list realms json");
-    let names: HashSet<&str> = listed["realms"]
+        .expect("list apps json");
+    let names: HashSet<&str> = listed["apps"]
         .as_array()
-        .expect("realms array")
+        .expect("apps array")
         .iter()
-        .filter_map(|realm| realm["realm"].as_str())
+        .filter_map(|app| app["app_id"].as_str())
         .collect();
     assert_eq!(names, HashSet::from([TEST_REALM, MANAGED]));
 
@@ -5852,7 +5932,7 @@ async fn admin_api_manages_many_realms_by_name() {
     assert_eq!(status, reqwest::StatusCode::OK, "{joined}");
     assert_eq!(joined["role"], "owner");
 
-    // The owner updates the Realm Loran signs the Realm Profile of; the
+    // The owner updates the Realm Loran signs the App Profile of; the
     // package stays the same program.
     {
         use actr_protocol::realm_membership::MembershipOp;
@@ -5941,17 +6021,17 @@ async fn admin_api_manages_many_realms_by_name() {
         members["members"][0]["clients"][0]["key_id"],
         joined["key_id"]
     );
-    // A Realm with a Realm Profile its domain's key holder signs is not the
+    // A Realm with an App Profile its domain's key holder signs is not the
     // operator's to recover.
     // (TEST_REALM has none, so the operator issues its owner invites.)
     let test_realm_invite = client
         .post(format!(
-            "{base}/admin/api/realms/test%40example.com/owner-invite"
+            "{base}/admin/api/apps/test%40example.com/owner-invite"
         ))
         .bearer_auth(token)
         .send()
         .await
-        .expect("owner invite without a Realm Profile");
+        .expect("owner invite without an App Profile");
     assert_eq!(test_realm_invite.status(), reqwest::StatusCode::OK);
 
     let register = |name: &'static str| {
@@ -5994,7 +6074,7 @@ async fn admin_api_manages_many_realms_by_name() {
         .json()
         .await
         .expect("suspend json");
-    assert_eq!(suspended["realm"]["enabled"], false);
+    assert_eq!(suspended["app"]["enabled"], false);
     match register("second-suspended").await {
         register_response::Result::Error(err) => assert_eq!(err.code, 403),
         other => panic!("suspended Realm must not register Actrs: {other:?}"),
@@ -6022,7 +6102,7 @@ async fn admin_api_manages_many_realms_by_name() {
         .json()
         .await
         .expect("retire json");
-    assert_eq!(retired["realm"]["status"], "retired");
+    assert_eq!(retired["app"]["status"], "retired");
     match register("second-retired").await {
         register_response::Result::Error(err) => assert_eq!(err.code, 403),
         other => panic!("retired Realm must not register Actrs: {other:?}"),
@@ -6044,7 +6124,7 @@ async fn admin_api_manages_many_realms_by_name() {
             .await
             .expect("owner invite of a retired realm"),
         client
-            .post(format!("{base}/admin/api/realms"))
+            .post(format!("{base}/admin/api/apps"))
             .bearer_auth(token)
             .json(&create_body(MANAGED))
             .send()
@@ -6283,7 +6363,7 @@ fn package_selection(service_type: &str) -> Value {
 
 fn create_body(realm: &str) -> Value {
     let mut body = package_selection("acme.com/notes@1.0.0");
-    body["realm"] = json!(realm);
+    body["app_id"] = json!(realm);
     body["application_template_id"] = json!("notes");
     body
 }
@@ -6840,22 +6920,16 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         .unwrap();
     assert_eq!(renamed["id"], template_id);
     assert_eq!(renamed["name"], "Echo Chat Template");
-    let app = create_provider_realm_with(
-        &client,
-        &base,
-        token,
-        json!({
-            "template_id": template_id,
-        }),
-    )
-    .await;
+    let app =
+        create_provider_realm_with(&client, &base, token, json!({ "template_id": template_id }))
+            .await;
     assert!(app["owner_invite"].is_string());
-    let app_id = app["realm"]["realm"].as_str().unwrap();
+    let app_id = app["app"]["app_id"].as_str().unwrap();
     let realm = actr_protocol::uri::parse_realm_name(app_id).unwrap();
     assert_eq!(realm.domain(), "localhost");
     assert!(Uuid::parse_str(realm.realm_id().unwrap().strip_prefix("app-").unwrap()).is_ok());
     let profile: Value = client
-        .get(format!("{base}/admin/api/realms/{app_id}/profile"))
+        .get(format!("{base}/admin/api/apps/{app_id}/profile"))
         .bearer_auth(token)
         .send()
         .await
@@ -6870,7 +6944,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         template["selection"]["packages"]
     );
     assert_eq!(
-        profile["profile"]["realm"]["application_template_id"],
+        profile["profile"]["app"]["application_template_id"],
         template_id
     );
     harness.shutdown();
@@ -6893,7 +6967,7 @@ async fn create_provider_realm_with(
 ) -> Value {
     for _ in 0..50 {
         let response = client
-            .post(format!("{base}/admin/api/realms"))
+            .post(format!("{base}/admin/api/apps"))
             .bearer_auth(token)
             .json(&body)
             .send()
@@ -7336,7 +7410,7 @@ async fn relay_revokes_one_realm_without_disconnecting_another() {
             .expect("admin login response");
         let token = login["token"].as_str().expect("admin token");
         let response = client
-            .put(format!("{base}/admin/api/realms/test%40example.com"))
+            .put(format!("{base}/admin/api/apps/test%40example.com"))
             .bearer_auth(token)
             .json(&json!({ "enabled": false }))
             .send()

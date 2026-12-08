@@ -1,11 +1,11 @@
-# Actr Realm Profile
+# Actr App Profile
 
-Language: **English** | [简体中文](realm-profile.zh.md)
+Language: **English** | [简体中文](app-profile.zh.md)
 
 Status: initial draft.
 
 This document defines how an Actr Host or Actr Facility Provider (AFP)
-resolves a Realm name to a verified Realm Profile, the `actr.realm/v1` format,
+resolves a Realm name to a verified App Profile, the `actr.app/v1` format,
 and the Realm management requests an Actr Facility Provider accepts.
 
 ## 1. Scope
@@ -15,8 +15,8 @@ application instance creates a new Realm. A Realm is named `<realm_id>@<domain>`
 for example `k7m2q9xh@acme.com`; the syntax is defined in
 [Actr URI](uri.md), Section 5.1.
 
-A Realm Profile is a signed public document naming the instance’s Service, Front, any additional packages, and the Issuer and Actr Facility Provider that serve the Realm. A Realm signing key of the Realm domain signs
-it, so the Realm Profile can be stored anywhere: on the domain's own static
+An App Profile is a signed public document naming the instance’s Service, Front, any additional packages, and the Issuer and Actr Facility Provider that serve the Realm. A Realm signing key of the Realm domain signs
+it, so the App Profile can be stored anywhere: on the domain's own static
 hosting, at an Actr Facility Provider, or embedded in a Realm invitation. Where it was
 fetched from does not affect its validity.
 
@@ -57,7 +57,7 @@ the domain and holds its keys. Whoever holds the keys is the trust root of the
 domain's Realms.
 
 A Realm is **under an Actr Facility Provider's domain** when, compared as normalized
-A-labels, its Realm domain equals the Actr Facility Provider ID of its Realm Profile or
+A-labels, its Realm domain equals the Actr Facility Provider ID of its App Profile or
 ends with `"."` followed by that Actr Facility Provider ID (on a label boundary). Only
 in that case do Actr Hosts show the Actr Facility Provider as the trust root; otherwise
 they show the Realm domain. A domain owner that delegated custody of its keys
@@ -71,28 +71,32 @@ installation, encoded as 26 characters of lowercase RFC 4648 base32 without
 padding.
 
 Actr Hosts **MUST NOT** resolve `.actr.alt` names through DNS or send them to
-any Actr Facility Provider. Local Realms have no Realm Profile, no Actr Facility Provider, and
+any Actr Facility Provider. Local Realms have no App Profile, no Actr Facility Provider, and
 no Realm management requests; the Actr Host stores the selected Service and Front locally with their exact types, sources (download URLs or local files) and archive digests.
 A local Realm name is usable only on that installation. The rest of this
 document applies to DNS Realm domains only.
 
-## 3. Locating a Realm Profile
+## 3. Locating an App Profile
 
-For a Realm name `<realm_id>@<domain>`, an Actr Host:
+For an App ID `<app_id>@<domain>`, which is also its full Realm name, an Actr Host:
 
 1. obtains and verifies the authority descriptor of `actr://<domain>` and its
-   `realm_signing_keys` member, as defined by Actr Authority Discovery;
-2. selects the service links with `rel` `realms` and protocol
-   `actr-realm-profile/1`;
+   `app_signing_keys` member, as defined by Actr Authority Discovery;
+2. selects the service links with `rel` `apps` and protocol
+   `actr-app-profile/1`;
 3. for each link in document order, removes any trailing `/` from `href` and
-   sends `GET <href>/<realm_id>` with `Accept: application/json`, stopping at the
+   sends `GET <href>/<app_id>` with `Accept: application/json`, stopping at the
    first response that yields a valid Profile.
 
-A `realms` href **MUST NOT** contain a query or fragment. It **MAY** point to
+An `apps` href **MUST NOT** contain a query or fragment. It **MAY** point to
 the domain's own hosting or to an Actr Facility Provider, and **MAY** carry an explicit
-port. If no link yields a valid Realm Profile (because of `404 Not Found`,
-another error, a timeout, or an invalid document), the Realm Profile is
+port. If no link yields a valid App Profile (because of `404 Not Found`,
+another error, a timeout, or an invalid document), the App Profile is
 unavailable.
+
+Loran advertises `/actr/apps/<domain>` on its authority origin. Its public
+Profile route is `GET /actr/apps/<domain>/<app_id>`, where `<app_id>` is the
+part before `@`.
 
 The request is public. Actr Hosts **MUST** use HTTPS and **MUST NOT** send
 `Authorization` headers, cookies, or other credentials. Redirects follow the
@@ -101,24 +105,24 @@ privileged process, such as an Actr Facility Provider, **MUST** additionally app
 server-side request forgery checks on every hop: reject non-public addresses,
 pin each hop to the pre-checked address, and limit the response to 64 KiB.
 
-A Realm Profile **MAY** also be delivered out of band, for example embedded in
-a Realm invitation. An Actr Host verifies such a Realm Profile exactly as one
+An App Profile **MAY** also be delivered out of band, for example embedded in
+a Realm invitation. An Actr Host verifies such an App Profile exactly as one
 fetched over HTTPS.
 
 ## 4. Profile format
 
-A Realm Profile is a UTF-8 JSON object. Member names use snake_case.
+An App Profile is a UTF-8 JSON object. Member names use snake_case.
 
-[Complete signed Echo Profile](examples/realm-profile.json). The endpoints and archive digests are illustrative. The test Realm public key is `11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=`.
+[Complete signed Echo Profile](examples/app-profile.json). The endpoints and archive digests are illustrative. The test Realm public key is `11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=`.
 
 | Member | Meaning |
 | --- | --- |
-| `schema` | **MUST** be `actr.realm/v1`. |
-| `sequence` | Realm Profile sequence: a non-negative integer that increases with every Realm Profile published for this Realm. |
-| `realm.name` | The Realm name. It **MUST** equal the name being resolved. |
-| `realm.display_name` | Human-readable title. It is not an identifier. |
-| `realm.application_template_id` | Required template ID from the application catalog used to create this Realm. |
-| `realm.status` | `active` or `retired`. |
+| `schema` | **MUST** be `actr.app/v1`. |
+| `sequence` | App Profile sequence: a non-negative integer that increases with every App Profile published for this Realm. |
+| `app.name` | The full App ID `<app_id>@<domain>`. It **MUST** equal the App ID being resolved. |
+| `app.display_name` | Human-readable title. It is not an identifier. |
+| `app.status` | `active` or `retired`. |
+| `app.application_template_id` | Required template ID from the application catalog used to create this application. |
 | `primary_package` | A key in `packages` selecting the instance's default Service package. |
 | `front_package` | A key in `packages` selecting the Front for this instance. |
 | `packages` | Map of archive references selected for this application instance. |
@@ -133,10 +137,10 @@ A Realm Profile is a UTF-8 JSON object. Member names use snake_case.
 | `provider.signaling` | Signaling endpoints. Entries sharing a `control_plane_id` are replicas or failover entries of one Actr Facility Provider control plane, not a federation. |
 | `provider.ice` | STUN and TURN endpoints. TURN entries name the `credential_audience` for short-lived TURN credentials. |
 | `policy` | `membership` is `invite-only` (default) or `open`. Optional positive integers `open_joins_per_minute` and `max_members` limit admissions. See [Realm Membership](realm-membership.md#41-redemption). |
-| `issued_at` | RFC 3339 time the Realm Profile was signed. It is informational; Realm Profiles do not expire. |
+| `issued_at` | RFC 3339 time the App Profile was signed. It is informational; App Profiles do not expire. |
 | `signature` | Detached signature by a Realm signing key. |
 
-`realm.application_template_id` **MUST** start with an ASCII letter or digit and contain at most 64 ASCII letters, digits, dots, underscores or hyphens. The ID is part of the signed Profile and Profile writers **SHOULD** retain it on later revisions. Hosts use the signed `packages` and selectors to resolve packages.
+`app.application_template_id` **MUST** start with an ASCII letter or digit and contain at most 64 ASCII letters, digits, dots, underscores or hyphens. The ID is part of the signed Profile and Profile writers **SHOULD** retain it on later revisions. Hosts use the signed `packages` and selectors to resolve packages.
 
 Every endpoint **MUST** contain a nonempty host. Each `packages[ref].href` and `issuer.url` **MUST** use HTTPS.
 `provider.signaling[].url` **MUST** use WSS. Each
@@ -148,7 +152,7 @@ ICE addresses **MUST NOT** contain `//`, userinfo, a path or a fragment.
 Consumers **MUST** reject malformed endpoints even when the Profile signature
 is valid.
 
-A Realm Profile **MUST NOT** contain secrets, private keys, access tokens,
+An App Profile **MUST NOT** contain secrets, private keys, access tokens,
 member lists, or user-specific data. Actr Hosts **MUST** ignore unknown
 members.
 
@@ -192,31 +196,31 @@ Existing Profiles can omit this field. Older consumers that ignore unknown membe
 ## 5. Verification
 
 `signature` is a detached Ed25519 signature over the RFC 8785 JCS canonical
-form of the Realm Profile with the `signature` member removed. The Realm
+form of the App Profile with the `signature` member removed. The Realm
 signing key holder **MUST** use an `active` Realm signing key.
 The signed payload covers both selectors, every entry in `packages`, and unknown members.
 Receivers retain the signed document and use its complete JCS payload for verification.
 
-An Actr Host or Actr Facility Provider accepts a Realm Profile only when all of the
+An Actr Host or Actr Facility Provider accepts an App Profile only when all of the
 following hold:
 
-1. `schema` is `actr.realm/v1`, and `realm.name` equals the Realm name being
+1. `schema` is `actr.app/v1`, and `app.name` equals the Realm name being
    resolved;
-2. `signature.key_id` names a key listed in the accepted `realm_signing_keys`
+2. `signature.key_id` names a key listed in the accepted `app_signing_keys`
    member of the Realm's domain (Actr Authority Discovery, Section 4.4), and
    the signature verifies with that key;
 3. the selection passes the field checks in Section 4.2 and the update checks in Section 7.2.
-4. if a Realm Profile for this Realm was accepted before:
-   - its Realm Profile sequence is not lower than the highest accepted one,
+4. if an App Profile for this Realm was accepted before:
+   - its App Profile sequence is not lower than the highest accepted one,
      and if equal, its complete JCS payload matches the accepted one;
-   - `provider.id` equals that of the accepted Realm Profile;
-   - the accepted Realm Profile is not retired.
+   - `provider.id` equals that of the accepted App Profile;
+   - the accepted App Profile is not retired.
 
-Validity depends only on these checks, never on the URL the Realm Profile came
-from. An Actr Facility Provider that stores a Realm Profile is therefore not a trust
+Validity depends only on these checks, never on the URL the App Profile came
+from. An Actr Facility Provider that stores an App Profile is therefore not a trust
 root.
 
-A retired Realm Profile (`status` `retired`) is permanent. After accepting
+A retired App Profile (`status` `retired`) is permanent. After accepting
 it, an Actr Host **MUST** stop using the Realm.
 
 ## 6. Using a Realm
@@ -253,7 +257,7 @@ run, on which Hosts, and with which identities and state. Stopping Actrs, deleti
 credentials require separate operations.
 
 An Actr Host reaches a Realm only through the Issuer and Actr Facility Provider named
-by its accepted Realm Profile. Actr credentials for the Realm name the Realm
+by its accepted App Profile. Actr credentials for the Realm name the Realm
 as their issuer and are verified with the Realm issuer keys in `issuer.keys` (Section 6.1).
 Realm membership means that a client has registered its Realm client key in
 the Realm and has not been revoked; it admits the client to the instance's
@@ -262,29 +266,29 @@ unrevoked Realm client keys ([Actr Realm Membership](realm-membership.md)); appl
 permissions inside the instance are decided by the application, not by this
 document.
 
-An Actr Host **SHOULD** refresh the domain's `realm_signing_keys` member and
-the Realm Profile from its `realms` location when it establishes a session
+An Actr Host **SHOULD** refresh the domain's `app_signing_keys` member and
+the App Profile from its `apps` location when it establishes a session
 with the Realm, and at least every 24 hours while it stays connected. An Actr Facility
 Provider **SHOULD** refresh both for the Realms it serves at the same
-interval, and stops issuing Actr credentials for a Realm whose latest Realm
+interval, and stops issuing Actr credentials for a Realm whose latest App
 Profile is retired or no longer lists the Realm issuer key it signs with.
 
-If the key that signed an accepted Realm Profile has been removed from the
+If the key that signed an accepted App Profile has been removed from the
 domain's `keys` (a revocation; Actr Authority Discovery, Section 4.4), the
-Actr Host or Actr Facility Provider discards that Realm Profile together with its
-Realm Profile sequence and `provider.id` baseline, and falls back to the last
-accepted Realm Profile signed by a still-listed key; if there is none, it
-obtains the Realm Profile again as if none had been accepted. This lets a
-domain owner purge Realm Profiles signed with a compromised key, including
+Actr Host or Actr Facility Provider discards that App Profile together with its
+App Profile sequence and `provider.id` baseline, and falls back to the last
+accepted App Profile signed by a still-listed key; if there is none, it
+obtains the App Profile again as if none had been accepted. This lets a
+domain owner purge App Profiles signed with a compromised key, including
 ones with an inflated sequence, by removing the key and re-signing the
-affected Realm Profiles with an active key.
+affected App Profiles with an active key.
 
-When a refresh finds the Realm Profile unavailable, the Actr Host keeps using
-its accepted Realm Profile. When a fetched Realm Profile fails verification,
+When a refresh finds the App Profile unavailable, the Actr Host keeps using
+its accepted App Profile. When a fetched App Profile fails verification,
 the Actr Host ignores it, keeps the accepted one, and reports the failure.
-When no Realm Profile has ever been accepted and none can be obtained, the
+When no App Profile has ever been accepted and none can be obtained, the
 Actr Host **MUST** report an error. In every case the Actr Host **MUST NOT**
-use any Actr Facility Provider other than the one named by the accepted Realm Profile,
+use any Actr Facility Provider other than the one named by the accepted App Profile,
 including services listed in the authority descriptor.
 
 ### 6.1 Realm issuer keys
@@ -295,11 +299,11 @@ carries an unsigned 32-bit integer `key_id`; `id` **MUST** be that integer in
 decimal without leading zeros, for example `"7"`. An `id` names one public key
 for the whole history of the Realm and **MUST NOT** be reused.
 
-To verify an Actr credential, a verifier takes the accepted Realm Profile of
+To verify an Actr credential, a verifier takes the accepted App Profile of
 the credential's Realm, finds the key in its `issuer.keys` whose `id` matches
 `key_id` (`active` or `retired`), verifies the signature with it, and checks
 the validity period; it **MUST NOT** use keys of another Realm. When no key
-matches, the verifier **SHOULD** refresh that Realm Profile and try again, at
+matches, the verifier **SHOULD** refresh that App Profile and try again, at
 most once every 60 seconds per Realm; if there is still no match, it rejects
 the credential.
 
@@ -308,20 +312,20 @@ The Issuer signs only with an `active` key, and with one key at a time. A
 Removing a key from `issuer.keys` revokes it: the credentials it signed stop
 being valid at once, and Actrs must obtain new ones.
 
-Rotation follows "publish, then use, then remove", each step being a Realm
+Rotation follows "publish, then use, then remove", each step being a App
 Profile with a higher sequence:
 
 1. **Pre-publish.** Add the new key (`active`); the Issuer keeps signing with
    the old key.
-2. **Switch.** At least 24 hours after the Realm Profile that lists the new key
+2. **Switch.** At least 24 hours after the App Profile that lists the new key
    is accepted (the refresh interval of Section 6), the Issuer signs with the
-   new key; later Realm Profiles mark the old key `retired`.
+   new key; later App Profiles mark the old key `retired`.
 3. **Remove.** Five minutes (allowing for clock skew) after the last credential
-   signed by the old key expires, Realm Profiles may stop listing the old key.
+   signed by the old key expires, App Profiles may stop listing the old key.
 
 An Actr Facility Provider **SHOULD** rotate every 90 days. A compromised key is removed
-at once, without waiting, by publishing a Realm Profile without it. For a Realm
-under the Actr Facility Provider's domain, the Actr Facility Provider signs these Realm
+at once, without waiting, by publishing an App Profile without it. For a Realm
+under the Actr Facility Provider's domain, the Actr Facility Provider signs these App
 Profiles itself; for any other Realm, the Actr Facility Provider returns a draft with
 the new key in its `draft_profile` response (Section 8), which the Realm
 signing key holder signs and submits with `publish_profile`. Until the holder
@@ -337,16 +341,16 @@ Provider. Every step is authorized by the Realm signing key holder
 
 1. A `create_realm` request (Section 8) goes to the chosen Actr Facility Provider.
    The Actr Facility Provider creates a pending Realm, prepares its Realm issuer key
-   and endpoints, and returns the unsigned first Realm Profile.
-2. The Realm signing key holder signs that Realm Profile and submits it with
+   and endpoints, and returns the unsigned first App Profile.
+2. The Realm signing key holder signs that App Profile and submits it with
    a `publish_profile` request. The Actr Facility Provider verifies it (Section 5),
    activates the Realm, and returns an owner invite once, in that response
-   (Actr Realm Membership, Section 5). If the Actr Facility Provider serves the `realms`
-   location, it serves the Realm Profile from then on; otherwise the domain
+   (Actr Realm Membership, Section 5). If the Actr Facility Provider serves the `apps`
+   location, it serves the App Profile from then on; otherwise the domain
    owner publishes it there.
 
 For a Realm under the Actr Facility Provider's domain, the Actr Facility Provider signs the
-Realm Profile itself, without Realm management requests (Section 7.3). A
+App Profile itself, without Realm management requests (Section 7.3). A
 pending Realm that is not activated in time expires and is removed.
 
 ### 7.2 Updates
@@ -374,7 +378,7 @@ Deployment applies the selection to the running Service.
 
 For an externally signed Realm, `publish_profile` preserves the current
 Service program. The provider can also accept a valid signed successor from
-the Realm domain's configured `realms` endpoint. When accepting a new
+the Realm domain's configured `apps` endpoint. When accepting a new
 primary program, including during rollback or refresh, the provider checks
 that its unrevoked Actr registrations from active members belong to the
 Realm owner. The provider checks the package selection against the stored
@@ -384,17 +388,17 @@ key.
 Issuer keys, endpoints, `display_name` and `policy` may also change at a higher sequence.
 For metadata-only updates and key rotations, drafts and signed Profiles **MUST** retain the accepted selection.
 
-A new Realm Profile is likewise submitted to the Actr Facility Provider with
+A new App Profile is likewise submitted to the Actr Facility Provider with
 `publish_profile` (the holder may first obtain a draft with the Actr Facility
-Provider's current issuer and endpoints through `draft_profile`); if the `realms` location is not at the Actr Facility Provider, the
+Provider's current issuer and endpoints through `draft_profile`); if the `apps` location is not at the Actr Facility Provider, the
 holder also publishes it there. For a Realm under the Actr Facility Provider's domain,
 the Actr Facility Provider changes selection or `display_name` at the owner's
 `update_realm` request (Actr Realm Membership, Section 4) and signs the new
-Realm Profile.
+App Profile.
 
 ### 7.3 Authorization by the key holder
 
-Creating a Realm, publishing its Realm Profile, and reissuing its owner invite
+Creating a Realm, publishing its App Profile, and reissuing its owner invite
 require the authorization of the Realm signing key holder. Version 1 defines
 no delegated creation keys. The Actr Host tells the cases apart with the rule
 of Section 2.1:
@@ -414,25 +418,25 @@ of Section 2.1:
 
 ### 7.4 Retirement
 
-Retirement has one path: the domain owner publishes a retired Realm Profile.
+Retirement has one path: the domain owner publishes a retired App Profile.
 Actr Facility Providers learn it by refreshing, write an Actr Facility Provider tombstone, and
-stop serving the Realm. The Realm name is never reused. A retired Realm
+stop serving the Realm. The Realm name is never reused. A retired App
 Profile keeps the same `provider.id` and has a higher sequence. If the Realm's
-Actr Facility Provider has shut down, the domain owner points the `realms` link at a
-location it controls and publishes the retired Realm Profile there. A domain
+Actr Facility Provider has shut down, the domain owner points the `apps` link at a
+location it controls and publishes the retired App Profile there. A domain
 owned by an Actr Facility Provider disappears with it: its Realms cannot be retired
 and can only be recreated elsewhere. For a Realm under the Actr Facility Provider's
-domain, the Actr Facility Provider publishes the retired Realm Profile at the owner's
+domain, the Actr Facility Provider publishes the retired App Profile at the owner's
 `update_realm` request.
 
 ### 7.5 Realm signing key loss
 
 If every Realm signing private key of a domain is lost, existing Realms can no
-longer receive new Realm Profiles. The domain owner may publish a new Realm
+longer receive new App Profiles. The domain owner may publish a new Realm
 signing key, which Actr Hosts treat as an identity change (Actr Authority
 Discovery, Section 4.4), and create new Realms under new RealmIds. Keeping
 the lost keys listed as `retired` lets existing Realms keep working with their
-current Realm Profiles.
+current App Profiles.
 
 ## 8. Realm management requests
 
@@ -444,7 +448,7 @@ Discovery, Section 4.3):
 | `op` | Purpose |
 | --- | --- |
 | `create_realm` | The request includes both selectors and the complete `packages` map. The optional `policy` defaults to invite-only. The AFP pins the selection and policy in the pending Realm and its first draft. |
-| `publish_profile` | Submit a signed Realm Profile in `profile`. The first submission activates the pending Realm and the response carries an owner invite (`owner_invite`) once; later submissions with a higher sequence are updates (including retirement). |
+| `publish_profile` | Submit a signed App Profile in `profile`. The first submission activates the pending Realm and the response carries an owner invite (`owner_invite`) once; later submissions with a higher sequence are updates (including retirement). |
 | `reissue_owner_invite` | Issue a new owner invite (response `owner_invite`) and invalidate the Realm's earlier unused owner invites; used to recover when the owner has lost all its clients (Actr Realm Membership, Section 5). |
 | `get_admission` | A domain-signed request for one Realm returns its policy, active-member count, effective member cap and invite-free joins per minute. |
 | `draft_profile` | For Realms outside the AFP domain, return a draft at the accepted sequence plus one. The unsigned draft retains the accepted selection, `display_name`, `application_template_id` and `policy`, and uses the AFP's current `issuer` and `provider` (Section 6.1). Publication is a separate operation. |
@@ -482,7 +486,7 @@ The payload of a `create_realm` request is:
 }
 ```
 
-Before signing the first activation, the caller **MUST** compare both selectors and the complete map in the draft with the requested selection and fill in `realm.application_template_id` from its application catalog. Idempotent retries return the existing state. Apply selection changes through Section 7.2.
+Before signing the first activation, the caller **MUST** compare both selectors and the complete map in the draft with the requested selection and fill in `app.application_template_id` from its application catalog. Idempotent retries return the existing state. Apply selection changes through Section 7.2.
 
 Other operations use the same envelope with their own `op` and fields.
 `requester` is optional: a key holder's signing service sets it to an opaque
@@ -522,13 +526,13 @@ quotas per Realm domain and per Realm.
 - Realm signing keys are high-value keys. Offline or hardware storage is
   strongly recommended. An Actr Facility Provider holds Realm signing keys only for
   domains whose owners delegated custody to it, including its own domains.
-- Realm Profiles do not expire. An Actr Host that has never seen a newer Realm
+- App Profiles do not expire. An Actr Host that has never seen a newer Realm
   Profile may accept an older one delivered out of band, for example in an old
-  Realm invitation. Refreshing from the `realms` location bounds this window,
-  and the Realm Profile sequence prevents rollback for any Actr Host that has
-  seen the newer Realm Profile.
-- Using only the Actr Facility Provider named by the Realm Profile prevents an
-  attacker who blocks Realm Profile retrieval from redirecting Actr Hosts to
+  Realm invitation. Refreshing from the `apps` location bounds this window,
+  and the App Profile sequence prevents rollback for any Actr Host that has
+  seen the newer App Profile.
+- Using only the Actr Facility Provider named by the App Profile prevents an
+  attacker who blocks App Profile retrieval from redirecting Actr Hosts to
   an unauthorized Actr Facility Provider.
 - The authority descriptor does not list Realms, but a Realm name reveals its
   Realm domain and RealmId wherever it is shared. Actr Hosts **SHOULD**
@@ -541,14 +545,14 @@ quotas per Realm domain and per Realm.
   signing keys to an Actr Facility Provider; for such Realms they show the Realm domain
   as the trust root. This is an accepted limitation.
 - A compromised Realm signing key is revoked by removing it from `keys` and
-  re-signing the affected Realm Profiles (Section 6). An Actr Host that has
-  not yet seen the updated `realm_signing_keys` member cannot tell; this is a
+  re-signing the affected App Profiles (Section 6). An Actr Host that has
+  not yet seen the updated `app_signing_keys` member cannot tell; this is a
   residual risk bounded by refreshing.
-- Removing a key also drops the retired Realm Profiles and `provider.id`
-  baselines that rest on Realm Profiles it signed. This is an accepted
+- Removing a key also drops the retired App Profiles and `provider.id`
+  baselines that rest on App Profiles it signed. This is an accepted
   consequence inside the domain owner's trust boundary: "a Realm name is never
   reused" is an obligation on the owner, which Actr Hosts can enforce only for
-  Realm Profiles signed by still-listed keys. Actr Facility Provider tombstones are
+  App Profiles signed by still-listed keys. Actr Facility Provider tombstones are
   unaffected.
 - Actr Hosts use a distinct Realm client key in each Realm, so Realms cannot
   correlate a client by its key. An Actr Facility Provider and a key holder's signing
@@ -557,7 +561,7 @@ quotas per Realm domain and per Realm.
 
 ## 10. Open work
 
-- Add package selection to the Realm Profile schema and interoperability vectors in [`contracts/actr`](../../contracts/actr/README.md#realm-profile), and implement validation in SDKs, AFPs and the CLI.
+- Add package selection to the App Profile schema and interoperability vectors in [`contracts/actr`](../../contracts/actr/README.md#app-profile), and implement validation in SDKs, AFPs and the CLI.
 - Define JSON Schemas and signing test vectors for Realm management requests.
 - Define delegated creation keys with scoped RealmId prefixes and lifetimes.
 - Let users create and manage Realms under an Actr Facility Provider's domain
