@@ -31,9 +31,15 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  - process death is surfaced through the ServiceConnection and reported to
  *    [onRendererCrashed] so the shell can offer a reload.
  */
+data class RendererTabAttachment(
+    val tabId: String,
+    val frontRevision: String,
+    val attachmentId: String,
+)
+
 class RendererProcessPool(
     private val context: Context,
-    private val onRendererCrashed: (fingerprint: String, tabRevisions: Map<String, String>) -> Unit,
+    private val onRendererCrashed: (fingerprint: String, attachments: Set<RendererTabAttachment>) -> Unit,
     private val capabilityHandler: KeelCapabilityHandler,
     private val onTabClosed: (tabId: String) -> Unit = {},
 ) {
@@ -59,6 +65,7 @@ class RendererProcessPool(
         val tabProfiles = mutableMapOf<String, String?>()
         val tabPackages = mutableMapOf<String, ByteArray>()
         val tabRevisions = mutableMapOf<String, String>()
+        val tabAttachments = mutableMapOf<String, String>()
     }
 
     private data class PreviousTabState(
@@ -66,6 +73,7 @@ class RendererProcessPool(
         val profileJson: String?,
         val packageBytes: ByteArray?,
         val frontRevision: String,
+        val attachmentId: String,
     )
 
     private val slots = listOf(
@@ -92,6 +100,7 @@ class RendererProcessPool(
         packageBytes: ByteArray? = null,
         profileJson: String? = null,
         frontRevision: String,
+        attachmentId: String,
         reuseLoaded: Boolean = false,
         shouldEmbed: () -> Boolean = { true },
         onComplete: (success: Boolean, errorMessage: String?) -> Unit = { _, _ -> },
@@ -99,7 +108,15 @@ class RendererProcessPool(
         val accepted = execute {
             val previous = slots.firstOrNull { tabId in it.tabIds }?.let { slot ->
                 slot.tabRevisions[tabId]?.let { revision ->
-                    PreviousTabState(slot, slot.tabProfiles[tabId], slot.tabPackages[tabId], revision)
+                    slot.tabAttachments[tabId]?.let { attachment ->
+                        PreviousTabState(
+                            slot,
+                            slot.tabProfiles[tabId],
+                            slot.tabPackages[tabId],
+                            revision,
+                            attachment,
+                        )
+                    }
                 }
             }
             try {
@@ -113,6 +130,7 @@ class RendererProcessPool(
                 val slot = acquireSlot(tabId, fingerprint)
                 slot.tabProfiles[tabId] = profileJson
                 slot.tabRevisions[tabId] = frontRevision
+                slot.tabAttachments[tabId] = attachmentId
                 if (packageBytes != null) slot.tabPackages[tabId] = packageBytes
                 val service = slot.service ?: error("renderer slot unavailable")
                 val width = surfaceView.width.takeIf { it > 0 } ?: surfaceView.holder.surfaceFrame.width()
@@ -168,6 +186,7 @@ class RendererProcessPool(
         if (previous.slot.tabRevisions[tabId] != failedRevision) return
         previous.slot.tabProfiles[tabId] = previous.profileJson
         previous.slot.tabRevisions[tabId] = previous.frontRevision
+        previous.slot.tabAttachments[tabId] = previous.attachmentId
         if (previous.packageBytes == null) {
             previous.slot.tabPackages.remove(tabId)
         } else {
@@ -238,6 +257,7 @@ class RendererProcessPool(
             slot.tabProfiles.remove(tabId)
             slot.tabPackages.remove(tabId)
             slot.tabRevisions.remove(tabId)
+            slot.tabAttachments.remove(tabId)
         }
     }
 
@@ -249,6 +269,7 @@ class RendererProcessPool(
             slot.tabProfiles.remove(tabId)
             slot.tabPackages.remove(tabId)
             slot.tabRevisions.remove(tabId)
+            slot.tabAttachments.remove(tabId)
             onTabClosed(tabId)
         }
     }
@@ -277,6 +298,7 @@ class RendererProcessPool(
                 slot.tabProfiles.clear()
                 slot.tabPackages.clear()
                 slot.tabRevisions.clear()
+                slot.tabAttachments.clear()
             }
         }
         executor.shutdown()
@@ -322,6 +344,7 @@ class RendererProcessPool(
         idle.tabProfiles.clear()
         idle.tabPackages.clear()
         idle.tabRevisions.clear()
+        idle.tabAttachments.clear()
         return idle
     }
 
@@ -453,9 +476,11 @@ class RendererProcessPool(
             if (slot.connection !== connection) return@execute
             val fingerprint = slot.fingerprint ?: return@execute
             val affectedTabs = slot.tabIds.mapNotNull { tabId ->
-                slot.tabRevisions[tabId]?.let { revision -> tabId to revision }
-            }.toMap()
-            AppLog.e(TAG) { "renderer process died: $fingerprint, tabs=${affectedTabs.keys}" }
+                val revision = slot.tabRevisions[tabId] ?: return@mapNotNull null
+                val attachment = slot.tabAttachments[tabId] ?: return@mapNotNull null
+                RendererTabAttachment(tabId, revision, attachment)
+            }.toSet()
+            AppLog.e(TAG) { "renderer process died: $fingerprint, tabs=${affectedTabs.map { it.tabId }}" }
             slot.connection = null
             slot.service = null
             slot.fingerprint = null

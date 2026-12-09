@@ -29,6 +29,7 @@ import io.actrium.app.core.actr.RealmJoinService
 import io.actrium.app.core.log.AppLog
 import io.actrium.app.databinding.ActivityHomeBinding
 import io.actrium.app.renderer.RendererProcessPool
+import io.actrium.app.renderer.RendererTabAttachment
 import io.actrium.app.renderer.KeelCapabilityRequest
 import io.actrium.app.renderer.KeelCapabilityResult
 import kotlinx.coroutines.Dispatchers
@@ -96,14 +97,12 @@ class HomeActivity : AppCompatActivity() {
     private val rendererPool: RendererProcessPool by lazy {
         RendererProcessPool(
             context = applicationContext,
-            onRendererCrashed = { fingerprint, tabRevisions ->
-                tabRevisions.forEach { (tabId, frontRevision) ->
-                    closeGuestSessionIfCurrent(tabId, frontRevision)
-                }
+            onRendererCrashed = { fingerprint, attachments ->
+                attachments.forEach(::closeCrashedGuestSession)
                 presentError(
                     "Renderer Crashed",
                     "The renderer process for $fingerprint exited unexpectedly " +
-                        "(tabs: ${tabRevisions.keys.joinToString()}). Reload the address to retry.",
+                        "(tabs: ${attachments.joinToString { it.tabId }}). Reload the address to retry.",
                 )
             },
             capabilityHandler = capabilityBroker,
@@ -204,13 +203,19 @@ class HomeActivity : AppCompatActivity() {
                 // The verified package and renderer state survived the Activity.
                 // Reattach them instead of restarting the Guest through a network
                 // navigation; a disk-restored tab has no package and resolves below.
-                frontRevisionRegistry.activate(restoredActive.tabId, restoredActive.frontRevision!!)
+                val attachmentId = UUID.randomUUID().toString()
+                frontRevisionRegistry.activate(
+                    restoredActive.tabId,
+                    restoredActive.frontRevision!!,
+                    attachmentId,
+                )
                 guestSurfaceController.showGuest(
                     tabId = restoredActive.tabId,
                     fingerprint = restoredActive.fingerprint!!,
                     packageBytes = restoredActive.packageBytes!!,
                     profileJson = restoredActive.profileJson!!,
                     frontRevision = restoredActive.frontRevision!!,
+                    attachmentId = attachmentId,
                     reuseLoaded = true,
                 )
                 viewModel.displayAddress(restoredActive.address)
@@ -244,12 +249,14 @@ class HomeActivity : AppCompatActivity() {
             .put("permissions", org.json.JSONArray(resolved.verified.manifest.permissions))
             .toString()
         val previousActive = GuestTabStore.activeTab()
+        val previousRegistration = previousActive?.let { frontRevisionRegistry.registration(it.tabId) }
         val frontRevision = UUID.randomUUID().toString()
+        val attachmentId = UUID.randomUUID().toString()
         // A resolved Front is a new loaded revision even when its tabId is
         // stable. Invalidate the previous Service runtime, routes, and grants
         // before publishing the new metadata.
         closeGuestSessions(setOf(resolved.realmName))
-        frontRevisionRegistry.activate(resolved.realmName, frontRevision)
+        frontRevisionRegistry.activate(resolved.realmName, frontRevision, attachmentId)
         // Commit the tab only after its renderer attaches. A full process pool
         // must leave the previous active tab intact.
         val tab = GuestTabStore.GuestTab(
@@ -268,6 +275,7 @@ class HomeActivity : AppCompatActivity() {
             packageBytes = tab.packageBytes!!,
             profileJson = tab.profileJson!!,
             frontRevision = frontRevision,
+            attachmentId = attachmentId,
         ) { success, errorMessage ->
             if (latestGuestAttachRevision != frontRevision ||
                 !viewModel.isNavigationCurrent(front.navigationGeneration)
@@ -282,9 +290,7 @@ class HomeActivity : AppCompatActivity() {
                 GuestTabStore.upsert(tab)
             } else {
                 closeGuestSessionIfCurrent(tab.tabId, frontRevision)
-                previousActive?.takeIf { it.isLoaded }?.let {
-                    frontRevisionRegistry.activate(it.tabId, it.frontRevision!!)
-                }
+                previousRegistration?.let(frontRevisionRegistry::restoreIfAbsent)
                 viewModel.displayAddress(previousActive?.address.orEmpty())
                 presentError(
                     "Could Not Open Guest",
@@ -431,13 +437,15 @@ class HomeActivity : AppCompatActivity() {
             }
             active.tabId != guestSurfaceController.showingTabId -> {
                 if (active.isLoaded) {
-                    frontRevisionRegistry.activate(active.tabId, active.frontRevision!!)
+                    val attachmentId = UUID.randomUUID().toString()
+                    frontRevisionRegistry.activate(active.tabId, active.frontRevision!!, attachmentId)
                     guestSurfaceController.showGuest(
                         tabId = active.tabId,
                         fingerprint = active.fingerprint!!,
                         packageBytes = active.packageBytes!!,
                         profileJson = active.profileJson!!,
                         frontRevision = active.frontRevision!!,
+                        attachmentId = attachmentId,
                         // The renderer still holds this tab's guest when the slot
                         // survived; reuseLoaded keeps that state instead of
                         // reloading the package.
@@ -470,6 +478,21 @@ class HomeActivity : AppCompatActivity() {
         errorDialog = null
         rendererPool.shutdown()
         super.onDestroy()
+    }
+
+    private fun closeCrashedGuestSession(attachment: RendererTabAttachment) {
+        // The dead process has already been removed from the pool. Only its
+        // exact registration may be cleared; a cached reattach can reuse the
+        // same Front revision with a different renderer attachment ID.
+        if (!frontRevisionRegistry.closeAttachmentIfCurrent(
+                attachment.tabId,
+                attachment.frontRevision,
+                attachment.attachmentId,
+            )
+        ) {
+            return
+        }
+        closeGuestSessions(setOf(attachment.tabId))
     }
 
     private fun closeGuestSessionIfCurrent(tabId: String, frontRevision: String) {

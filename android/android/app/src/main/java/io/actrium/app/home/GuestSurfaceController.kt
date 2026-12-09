@@ -24,6 +24,7 @@ class GuestSurfaceController(
     private var surfaceReady = false
     private var pendingAttach: (() -> Unit)? = null
     private var shownFrontRevision: String? = null
+    private var shownAttachmentId: String? = null
 
     init {
         surfaceView.holder.addCallback(this)
@@ -50,13 +51,16 @@ class GuestSurfaceController(
         packageBytes: ByteArray,
         profileJson: String,
         frontRevision: String,
+        attachmentId: String,
         reuseLoaded: Boolean = false,
         onComplete: (success: Boolean, errorMessage: String?) -> Unit = { _, _ -> },
     ) {
         val previousTabId = showingTabId
         val previousFrontRevision = shownFrontRevision
+        val previousAttachmentId = shownAttachmentId
         showingTabId = tabId
         shownFrontRevision = frontRevision
+        shownAttachmentId = attachmentId
         surfaceView.visibility = View.VISIBLE
         surfaceView.requestFocus()
         val attach = {
@@ -67,12 +71,17 @@ class GuestSurfaceController(
                 packageBytes = packageBytes,
                 profileJson = profileJson,
                 frontRevision = frontRevision,
+                attachmentId = attachmentId,
                 reuseLoaded = reuseLoaded,
-                shouldEmbed = { showingTabId == tabId && shownFrontRevision == frontRevision },
+                shouldEmbed = {
+                    showingTabId == tabId && shownFrontRevision == frontRevision &&
+                        shownAttachmentId == attachmentId
+                },
             ) { success, errorMessage ->
                 if (!success && showingTabId == tabId && shownFrontRevision == frontRevision) {
                     showingTabId = previousTabId
                     shownFrontRevision = previousFrontRevision
+                    shownAttachmentId = previousAttachmentId
                     if (previousTabId == null) showBlank()
                 }
                 onComplete(success, errorMessage)
@@ -90,6 +99,7 @@ class GuestSurfaceController(
     fun showBlank() {
         showingTabId = null
         shownFrontRevision = null
+        shownAttachmentId = null
         pendingAttach = null
         surfaceView.visibility = View.GONE
     }
