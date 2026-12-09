@@ -61,6 +61,13 @@ class RendererProcessPool(
         val tabRevisions = mutableMapOf<String, String>()
     }
 
+    private data class PreviousTabState(
+        val slot: Slot,
+        val profileJson: String?,
+        val packageBytes: ByteArray?,
+        val frontRevision: String,
+    )
+
     private val slots = listOf(
         Slot(RendererService0::class.java),
         Slot(RendererService1::class.java),
@@ -69,10 +76,10 @@ class RendererProcessPool(
     )
 
     /**
-     * Attaches [tabId] to its fingerprint's process, embeds the renderer's
-     * SurfacePackage into [surfaceView], then feeds the verified package to
-     * the renderer. Blocking work happens on the pool executor; SurfaceView
-     * mutation happens on the main thread.
+     * Attaches [tabId] to its fingerprint's process, feeds the verified
+     * package, then embeds the renderer's SurfacePackage into [surfaceView].
+     * Blocking work happens on the pool executor; SurfaceView mutation happens
+     * on the main thread after [shouldEmbed] confirms the selection is current.
      *
      * With [reuseLoaded] the feed is skipped when the slot still holds this
      * tab's package — the renderer keeps the guest's live state, so switching
@@ -86,9 +93,15 @@ class RendererProcessPool(
         profileJson: String? = null,
         frontRevision: String,
         reuseLoaded: Boolean = false,
+        shouldEmbed: () -> Boolean = { true },
         onComplete: (success: Boolean, errorMessage: String?) -> Unit = { _, _ -> },
     ) {
         val accepted = execute {
+            val previous = slots.firstOrNull { tabId in it.tabIds }?.let { slot ->
+                slot.tabRevisions[tabId]?.let { revision ->
+                    PreviousTabState(slot, slot.tabProfiles[tabId], slot.tabPackages[tabId], revision)
+                }
+            }
             try {
                 // The check runs on the pool executor, so the slot maps are
                 // stable while deciding whether a re-feed is needed.
@@ -120,17 +133,23 @@ class RendererProcessPool(
                     RendererService.KEY_SURFACE_PACKAGE,
                     SurfaceControlViewHost.SurfacePackage::class.java,
                 ) ?: error("renderer returned no SurfacePackage")
-                mainHandler.post {
-                    surfaceView.setChildSurfacePackage(surfacePackage)
-                    AppLog.i(TAG) { "embedded tab $tabId ($fingerprint) into host surface" }
-                }
                 if (packageBytes != null && !alreadyLoaded) {
                     feedPackage(service, tabId, packageBytes, profileJson, frontRevision)?.let { message ->
                         error(message)
                     }
                 }
-                mainHandler.post { onComplete(true, null) }
+                mainHandler.post {
+                    // Keep the previous surface visible until its replacement
+                    // is ready, and never let a stale attach replace a newer
+                    // selection while this completion waits on the main queue.
+                    if (shouldEmbed()) {
+                        surfaceView.setChildSurfacePackage(surfacePackage)
+                        AppLog.i(TAG) { "embedded tab $tabId ($fingerprint) into host surface" }
+                    }
+                    onComplete(true, null)
+                }
             } catch (e: Exception) {
+                restorePreviousTab(tabId, frontRevision, previous)
                 AppLog.e(TAG, e) { "failed to attach tab $tabId ($fingerprint)" }
                 val message = e.message ?: "The Guest could not be attached"
                 mainHandler.post { onComplete(false, message) }
@@ -138,6 +157,21 @@ class RendererProcessPool(
         }
         if (!accepted) {
             mainHandler.post { onComplete(false, "The renderer process pool is closed") }
+        }
+    }
+
+    /** Restores the previous revision when replacing an existing tab fails.
+     *  Home can then clean up the failed revision without closing the Guest
+     *  whose surface and renderer state are still visible. */
+    private fun restorePreviousTab(tabId: String, failedRevision: String, previous: PreviousTabState?) {
+        previous ?: return
+        if (previous.slot.tabRevisions[tabId] != failedRevision) return
+        previous.slot.tabProfiles[tabId] = previous.profileJson
+        previous.slot.tabRevisions[tabId] = previous.frontRevision
+        if (previous.packageBytes == null) {
+            previous.slot.tabPackages.remove(tabId)
+        } else {
+            previous.slot.tabPackages[tabId] = previous.packageBytes
         }
     }
 

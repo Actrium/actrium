@@ -60,7 +60,16 @@ class GuestSurfaceController(
         surfaceView.visibility = View.VISIBLE
         surfaceView.requestFocus()
         val attach = {
-            pool.attach(tabId, fingerprint, surfaceView, packageBytes, profileJson, frontRevision, reuseLoaded) { success, errorMessage ->
+            pool.attach(
+                tabId = tabId,
+                fingerprint = fingerprint,
+                surfaceView = surfaceView,
+                packageBytes = packageBytes,
+                profileJson = profileJson,
+                frontRevision = frontRevision,
+                reuseLoaded = reuseLoaded,
+                shouldEmbed = { showingTabId == tabId && shownFrontRevision == frontRevision },
+            ) { success, errorMessage ->
                 if (!success && showingTabId == tabId && shownFrontRevision == frontRevision) {
                     showingTabId = previousTabId
                     shownFrontRevision = previousFrontRevision
