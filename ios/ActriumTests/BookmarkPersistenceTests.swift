@@ -252,6 +252,72 @@ final class BookmarkPersistenceTests: XCTestCase {
         )
     }
 
+    func testStarReflectsBookmarkBeyondTheReadLimit() {
+        let token = UUID().uuidString.lowercased()
+        let targetHost = "bookmark-\(token).example"
+        let target = "https://\(targetHost)/page"
+        let fillerHost = "filler-\(token).example"
+        let repository = BrowserDataRepository.shared
+        let now = Int64(Date().timeIntervalSince1970)
+
+        var fillers: [String] = []
+        defer {
+            removeBookmark(target)
+            for filler in fillers { removeBookmark(filler) }
+        }
+
+        // An existing bookmark older than the newest page of Favorites.
+        XCTAssertTrue(
+            repository.upsertBookmarkRowForTesting(
+                AppleBrowserBookmarkItem(
+                    title: "Old favorite",
+                    address: target,
+                    createdAtUnixSeconds: now - 10_000
+                )
+            )
+        )
+        // 500 newer rows fill the recency window and push it past the page.
+        for index in 0..<500 {
+            let address = "https://\(fillerHost)/\(index)"
+            fillers.append(address)
+            XCTAssertTrue(
+                repository.upsertBookmarkRowForTesting(
+                    AppleBrowserBookmarkItem(
+                        title: "Filler",
+                        address: address,
+                        createdAtUnixSeconds: now + Int64(index)
+                    )
+                )
+            )
+        }
+        XCTAssertEqual(
+            repository.loadBookmarks().filter { sameAddress($0.address, target) }.count,
+            0,
+            "The bookmark must sit outside the newest page before visiting"
+        )
+
+        // Visiting the saved URL must show the filled star even though the row
+        // is not in the rendered Favorites page.
+        let tab = Tab(title: "Old favorite", url: URL(string: target)!)
+        let viewModel = BrowserViewModel()
+        viewModel.tabs = [tab]
+        viewModel.currentTabId = tab.id
+        viewModel.tabSlotPositions[tab.id] = 0
+        viewModel.refreshBookmarks()
+
+        XCTAssertTrue(
+            viewModel.tabs.first?.isBookmarked == true,
+            "A bookmark outside the newest page must still light the tab star"
+        )
+
+        XCTAssertTrue(viewModel.setBookmark(false, for: tab.id))
+        XCTAssertFalse(viewModel.tabs.first?.isBookmarked ?? true)
+        XCTAssertFalse(
+            repository.loadAllBookmarksForTesting().contains { sameAddress($0.address, target) },
+            "The tab must be able to unstar a bookmark outside the rendered page"
+        )
+    }
+
     func testBackfillReusesLegacyRowWhenAddressCasingDiffers() {
         let tabId = UUID()
         let legacyAddress = "https://EXAMPLE.test/Docs"
