@@ -42,11 +42,11 @@ sealed interface AddressEntry {
                     AddressEntry.Unsupported(input)
                 }
             }
-            if (input.endsWith(".actr", ignoreCase = true)) return AddressEntry.LocalPackage(input)
             if (input.startsWith("http://") || input.startsWith("https://")) {
                 return AddressEntry.Web(input)
             }
             if (input.contains("://")) return AddressEntry.Unsupported(input)
+            if (input.endsWith(".actr", ignoreCase = true)) return AddressEntry.LocalPackage(input)
             // Bare host input: a domain becomes https, anything else (plain
             // keywords) has no search provider wired yet.
             if (input.contains('.') && !input.contains(' ')) return AddressEntry.Web("https://$input")
