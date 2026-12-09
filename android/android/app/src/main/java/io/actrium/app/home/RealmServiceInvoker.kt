@@ -530,23 +530,36 @@ class RealmServiceInvoker(
                 deliverEvent(runtimeId, request.tabId, event)
             }
         }
-        val node = ActrNode.newFromFrontWithMembershipAndEvents(
-            configPath = config.path,
-            frontArchive = archive,
-            serviceType = serviceType,
-            membership = membership,
-            events = events.sorted(),
-            listener = listener,
-        )
-        val reference = node.start()
+        var node: ActrNode? = null
+        var reference: ActrRefWrapper? = null
         try {
+            val openedNode = ActrNode.newFromFrontWithMembershipAndEvents(
+                configPath = config.path,
+                frontArchive = archive,
+                serviceType = serviceType,
+                membership = membership,
+                events = events.sorted(),
+                listener = listener,
+            )
+            node = openedNode
+            val openedReference = openedNode.start()
+            reference = openedReference
             var lastError: Exception? = null
             val deadline = System.currentTimeMillis() + DISCOVERY_TIMEOUT_MS
             while (System.currentTimeMillis() < deadline) {
                 try {
-                    val target = reference.discoverService(serviceType)
-                    reference.preparePeerRpc(target, PEER_PREPARATION_TIMEOUT_MS)
-                    return Runtime(runtimeId, generation, node, reference, target, routes, events, directory)
+                    val target = openedReference.discoverService(serviceType)
+                    openedReference.preparePeerRpc(target, PEER_PREPARATION_TIMEOUT_MS)
+                    return Runtime(
+                        runtimeId,
+                        generation,
+                        openedNode,
+                        openedReference,
+                        target,
+                        routes,
+                        events,
+                        directory,
+                    )
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     lastError = e
@@ -555,10 +568,14 @@ class RealmServiceInvoker(
             }
             throw lastError ?: IllegalStateException("The Realm Service is not online")
         } catch (e: Exception) {
-            reference.shutdown()
-            reference.waitForShutdown()
-            node.close()
-            directory.deleteRecursively()
+            runCatching { reference?.shutdown() }
+                .onFailure { AppLog.e(TAG, it) { "Could not shut down a failed Service runtime" } }
+            runCatching { reference?.waitForShutdown() }
+                .onFailure { AppLog.e(TAG, it) { "Could not await a failed Service runtime shutdown" } }
+            runCatching { node?.close() }
+                .onFailure { AppLog.e(TAG, it) { "Could not close a failed Service runtime node" } }
+            runCatching { directory.deleteRecursively() }
+                .onFailure { AppLog.e(TAG, it) { "Could not remove a failed Service runtime directory" } }
             throw e
         }
     }
