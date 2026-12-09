@@ -15,13 +15,13 @@ fn pinned_digest<'a>(context: &'a Context, actr_type: &str) -> Option<&'a str> {
 
 /// Compare what a Hyper reports with the signed package the Verifier holds.
 ///
-/// - `Ok(true)`: the artifact is a configured, signed package (matching the
-///   accepted App Profile's `fixed_digest()` when pinned) and every reported
+/// - `Ok(true)`: the artifact is a configured, signed package whose digest is
+///   pinned for this `ActrType` in the accepted App Profile, and every reported
 ///   package fact agrees with it.
 /// - `Ok(false)`: the facts cannot be checked (no configured package for the
-///   digest, the digest does not match the accepted App Profile pin for this
-///   `ActrType`, or no deployed Host catalog to expand the declaration). The
-///   conclusion is then never better than `UNKNOWN`.
+///   digest, no matching App Profile pin for this `ActrType`, or no deployed
+///   Host catalog to expand the declaration). The conclusion is then never
+///   better than `UNKNOWN`.
 /// - `Err(Invalid)`: the evidence contradicts the signed package, for example by
 ///   omitting a declared permission or inventing a component.
 pub(super) fn check(
@@ -130,10 +130,5 @@ pub(super) fn check(
     } else if expected != reported {
         return Err(Error::Invalid);
     }
-    if let Some(expected_digest) = pinned_digest(context, &caller_type)
-        && reported_digest != expected_digest
-    {
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(pinned_digest(context, &caller_type) == Some(reported_digest.as_str()))
 }

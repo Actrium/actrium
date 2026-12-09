@@ -311,9 +311,10 @@ impl Verifier {
         {
             return Err(Error::Policy);
         }
+        // Package selection and Verifier policy both affect cached conclusions.
         let config_digest = hash_json(
-            "actrium/verifier-configuration/1",
-            serde_json::json!(config),
+            "actrium/verifier-configuration/2",
+            serde_json::json!({ "verifier": config, "package_selection": profile.selection }),
         );
         Ok(Context {
             profile,

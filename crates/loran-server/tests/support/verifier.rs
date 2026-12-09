@@ -345,6 +345,63 @@ async fn rejected(response: reqwest::Response, status: StatusCode, code: &str) {
     assert_eq!(response.json::<Value>().await.unwrap()["code"], code);
 }
 
+fn assert_unverified_package(assurance: &ActrAssurance) {
+    let claims = assurance.claims.as_ref().unwrap();
+    assert_eq!(claims.result, AssuranceResult::Unknown as i32, "{claims:?}");
+    assert!(
+        claims
+            .findings
+            .iter()
+            .any(|finding| finding.code == "UNVERIFIED_PACKAGE_ARTIFACT"),
+        "{claims:?}"
+    );
+}
+
+/// Install a signed successor in the disposable server's accepted Profile store.
+async fn replace_accepted_front(
+    pool: &sqlx::SqlitePool,
+    signer: &mut GrpcClient,
+    keys: &actr_protocol::RealmSigningKeys,
+    document: &mut Value,
+    front: Value,
+) -> AppProfile {
+    let previous = AppProfile::verify(document.to_string().as_bytes(), REALM, keys).unwrap();
+    let mut signature = document
+        .as_object_mut()
+        .unwrap()
+        .remove("signature")
+        .unwrap();
+    let (signer_id, _) = signer
+        .ensure_named_key(signature["key_id"].as_str().unwrap())
+        .await
+        .unwrap();
+    document["sequence"] = json!(previous.sequence + 1);
+    document["packages"]["front"] = front;
+    let payload = actr_protocol::app_profile::jcs(document);
+    let signed = signer.sign(signer_id, payload.as_bytes()).await.unwrap();
+    signature["value"] = json!(base64::engine::general_purpose::STANDARD.encode(signed));
+    document["signature"] = signature;
+
+    let raw = document.to_string();
+    let next = AppProfile::verify(raw.as_bytes(), REALM, keys).unwrap();
+    previous.check_successor(&next).unwrap();
+    let updated = sqlx::query(
+        "UPDATE realm_profile SET sequence = ?, digest = ?, document = ?, accepted_at = ?
+         WHERE realm = ? AND sequence = ?",
+    )
+    .bind(next.sequence as i64)
+    .bind(hex::encode(hash_bytes(raw.as_bytes())))
+    .bind(&raw)
+    .bind(chrono::Utc::now().timestamp())
+    .bind(REALM)
+    .bind(previous.sequence as i64)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(updated.rows_affected(), 1);
+    next
+}
+
 /// Interrupt only the Verifier's Signer connection in this disposable server.
 struct SignerLink {
     address: std::net::SocketAddr,
@@ -459,6 +516,8 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             .collect(),
     };
     let front_archive = signed_front_archive(FRONT, SERVICE, &["service.call"], &[], &key);
+    let replacement_front_archive =
+        signed_front_archive(FRONT, SERVICE, &["service.call"], &["Text"], &key);
     let service_archive = signed_service_archive(SERVICE, &["actr.receive"], true, &key);
     let unscoped_service_archive = signed_service_archive(UNSCOPED_SERVICE, &[], false, &key);
     let https_service_archive =
@@ -483,6 +542,7 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         writeln!(file, "\n[services.issuer.dependencies.signer]\nendpoint = \"http://{}\"\ntimeout_seconds = 1\nenable_tls = false", signer_link.address).unwrap();
         for (program, archive) in [
             (FRONT, &front_archive),
+            ("precheck-front-replacement", &replacement_front_archive),
             (SERVICE, &service_archive),
             (UNSCOPED_SERVICE, &unscoped_service_archive),
             (HTTPS_SERVICE, &https_service_archive),
@@ -675,8 +735,8 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         service_claims.findings[0].capability_id.as_deref(),
         Some(WASM_DATA_STREAM_CAPABILITY)
     );
-    // An unscoped WASM package (no `contracts/privacy.toml`) must report all
-    // three implicit Host capabilities and yields 3 UNCLASSIFIED_CAPABILITY findings.
+    // The unlisted, unscoped WASM package must report all three implicit Host
+    // capabilities, each of which remains unclassified.
     let unscoped_service =
         Reporter::register(&harness, REALM, &unscoped_service_archive, &key, label).await;
     let fake_scoped = unscoped_service.evidence(
@@ -709,14 +769,17 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             &[],
         ))
         .await;
-    let unscoped_claims = unscoped_ok.claims.as_ref().unwrap();
-    assert_eq!(unscoped_claims.result, AssuranceResult::Unknown as i32);
-    assert_eq!(unscoped_claims.findings.len(), 3);
-    assert!(
-        unscoped_claims
+    assert_unverified_package(&unscoped_ok);
+    assert_eq!(
+        unscoped_ok
+            .claims
+            .as_ref()
+            .unwrap()
             .findings
             .iter()
-            .all(|f| f.code == "UNCLASSIFIED_CAPABILITY")
+            .filter(|finding| finding.code == "UNCLASSIFIED_CAPABILITY")
+            .count(),
+        3
     );
     let batch_reply = batch(&front, &request).await;
     // V1 leaves server-side application membership unconfirmed while still returning
@@ -986,6 +1049,13 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     );
     assert_eq!(red_batch_front, red_front_ok);
     assert_eq!(red_batch_service, red_service_ok);
+
+    // The same verified archive that passed in REALM has no pin in RED_REALM.
+    let unlisted_front =
+        Reporter::register(&harness, RED_REALM, &front_archive, &key, red_label).await;
+    let unlisted_evidence =
+        unlisted_front.evidence(1, &front_archive, &keel, &rules, &["service.call"], &[]);
+    assert_unverified_package(&unlisted_front.submit(&unlisted_evidence).await);
 
     // A second signed archive of the same ActrType & version with clean
     // capabilities (not pinned by RED_REALM's accepted App Profile) cannot
@@ -1301,5 +1371,111 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
             claims.findings
         );
     }
+
+    // Keep a live green result while the accepted Front moves through an
+    // unpinned rebuild configuration to a different digest for the same type.
+    let cached_front = Reporter::register(&harness, REALM, &front_archive, &key, label).await;
+    let unchanged = cached_front.evidence(1, &front_archive, &keel, &rules, &["service.call"], &[]);
+    let cached = cached_front.submit(&unchanged).await;
+    let lookup = GetActrAssuranceRequest {
+        actr_id: cached_front.id(),
+        policy_digest: unchanged.policy_digest.clone(),
+        ..Default::default()
+    };
+    let cached_claims =
+        verify_actr_assurance(&config, &cached, &cached_front.id(), now_ms()).unwrap();
+    assert_eq!(
+        cached_claims.result,
+        AssuranceResult::PrecheckControlled as i32
+    );
+    let initial: GetActrAssuranceResponse = decode(
+        cached_front
+            .post(
+                ASSURANCE_PATH,
+                cached_front.wrap(ASSURANCE_PATH, lookup.clone()),
+            )
+            .await,
+    )
+    .await;
+    assert_eq!(initial.assurance.as_ref(), Some(&cached));
+
+    let db = platform::storage::db::Database::new(&harness.data_dir)
+        .await
+        .unwrap();
+    let mut document: Value = serde_json::from_slice(&raw).unwrap();
+    let mut local_front = json!({
+        "href": "front.actr",
+        "type": document["packages"]["front"]["type"],
+        "dependencies": { "service": "service" },
+        "local_path": {
+            "signing_key_id": actr_pack::compute_key_id(key.verifying_key().as_bytes()),
+            "allow_rebuild": true,
+        },
+    });
+    replace_accepted_front(
+        db.get_pool(),
+        &mut signer,
+        &keys,
+        &mut document,
+        local_front.clone(),
+    )
+    .await;
+    let rebuild_evidence = front.evidence(7, &front_archive, &keel, &rules, &["service.call"], &[]);
+    assert_unverified_package(&front.submit(&rebuild_evidence).await);
+
+    let replacement = hex::encode(hash_bytes(&replacement_front_archive));
+    assert_ne!(replacement, hex::encode(hash_bytes(&front_archive)));
+    local_front["sha256"] = json!(replacement);
+    local_front["local_path"]["allow_rebuild"] = json!(false);
+    let updated = replace_accepted_front(
+        db.get_pool(),
+        &mut signer,
+        &keys,
+        &mut document,
+        local_front,
+    )
+    .await;
+    assert_eq!(updated.verifier.as_ref(), Some(&config));
+    assert!(cached_claims.not_after_ms.saturating_sub(now_ms()) > rules.ttl().unwrap() / 3);
+    rejected(
+        cached_front
+            .post(
+                ASSURANCE_PATH,
+                cached_front.wrap(ASSURANCE_PATH, lookup.clone()),
+            )
+            .await,
+        StatusCode::CONFLICT,
+        "ASSURANCE_PENDING",
+    )
+    .await;
+    let after_switch = batch(
+        &cached_front,
+        &GetApplicationAssuranceRequest {
+            policy_digest: unchanged.policy_digest.clone(),
+            profile_sequence: updated.sequence,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(matches!(
+        &after_switch.actrs[..],
+        [ActrAssuranceItem {
+            outcome: Some(actr_assurance_item::Outcome::UnavailableCode(code)), ..
+        }] if code == "ASSURANCE_PENDING"
+    ));
+
+    let reevaluated = cached_front.submit(&unchanged).await;
+    assert_unverified_package(&reevaluated);
+    let new_claims =
+        verify_actr_assurance(&config, &reevaluated, &cached_front.id(), now_ms()).unwrap();
+    assert_eq!(new_claims.subject, cached_claims.subject);
+    assert_ne!(reevaluated.signature, cached.signature);
+    let current: GetActrAssuranceResponse = decode(
+        cached_front
+            .post(ASSURANCE_PATH, cached_front.wrap(ASSURANCE_PATH, lookup))
+            .await,
+    )
+    .await;
+    assert_eq!(current.assurance.as_ref(), Some(&reevaluated));
     harness.shutdown();
 }
