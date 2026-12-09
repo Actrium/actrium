@@ -1634,6 +1634,31 @@ fn finish_service_cancellation(tx: &Transaction<'_>, service: &mut Service) -> R
     Ok(())
 }
 
+// Acknowledge invalid reports only after verifying the pool and claimed task.
+// Otherwise one bad report would prevent the Agent from receiving later tasks.
+fn reject_claimed_report(
+    tx: &Transaction<'_>,
+    service: &mut Service,
+    operation: &mut Operation,
+    reason: &str,
+) -> Result<()> {
+    operation.phase = Phase::Failed;
+    operation.detail = reason.into();
+    service.state = if operation.cancel_deployment {
+        "cancel_failed"
+    } else {
+        "failed"
+    }
+    .into();
+    service.observed = None;
+    tx.execute(
+        "UPDATE operations SET task=NULL WHERE id=?1",
+        [operation.id.to_string()],
+    )?;
+    save_service(tx, service)?;
+    save_operation(tx, operation)
+}
+
 fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()> {
     let mut operation = load_operation(tx, report.operation_id)?;
     let mut service = load_service(tx, report.service_id)?;
@@ -1661,40 +1686,67 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
             && service.deployment.is_some(),
         "Agent reported on an unclaimed or unprovisioned operation"
     );
-    ensure!(
-        matches!(
-            report.phase,
-            Phase::Succeeded | Phase::Failed | Phase::Running
-        ),
-        "invalid operation report phase"
-    );
+    if !matches!(
+        report.phase,
+        Phase::Succeeded | Phase::Failed | Phase::Running
+    ) {
+        return reject_claimed_report(
+            tx,
+            &mut service,
+            &mut operation,
+            "invalid operation report phase",
+        );
+    }
+    if report.detail.len() > 4096 {
+        return reject_claimed_report(
+            tx,
+            &mut service,
+            &mut operation,
+            "Agent report exceeds detail size limit",
+        );
+    }
     if report.phase == Phase::Succeeded
         && matches!(operation.action, Action::Start | Action::Restart)
+        && report.actr_id.is_none()
     {
-        ensure!(
-            report.actr_id.is_some(),
-            "running Service report has no ActrId"
+        return reject_claimed_report(
+            tx,
+            &mut service,
+            &mut operation,
+            "running Service report has no ActrId",
         );
     }
     if let Some(actr_id) = &report.actr_id {
-        let reported = actr_protocol::ActrId::from_string_repr(actr_id)?;
-        ensure!(
-            service.realm.as_deref() == Some(reported.realm.as_str()),
-            "Agent reported an ActrId from another Realm"
-        );
-        ensure!(
-            service
-                .actr_id
-                .as_ref()
-                .is_none_or(|existing| existing == actr_id),
-            "Agent reported a different ActrId"
-        );
+        let Ok(reported) = actr_protocol::ActrId::from_string_repr(actr_id) else {
+            return reject_claimed_report(
+                tx,
+                &mut service,
+                &mut operation,
+                "Agent reported an invalid ActrId",
+            );
+        };
+        if service.realm.as_deref() != Some(reported.realm.as_str()) {
+            return reject_claimed_report(
+                tx,
+                &mut service,
+                &mut operation,
+                "Agent reported an ActrId from another Realm",
+            );
+        }
+        if service
+            .actr_id
+            .as_ref()
+            .is_some_and(|existing| existing != actr_id)
+        {
+            return reject_claimed_report(
+                tx,
+                &mut service,
+                &mut operation,
+                "Agent reported a different ActrId",
+            );
+        }
         service.actr_id = Some(actr_id.clone());
     }
-    ensure!(
-        report.detail.len() <= 4096,
-        "Agent report exceeds detail size limit"
-    );
     operation.detail = report.detail.clone();
     operation.phase = report.phase;
     if matches!(report.phase, Phase::Failed | Phase::Succeeded) {
@@ -2206,6 +2258,168 @@ mod tests {
             actr_id,
             detail: "completed".into(),
         }
+    }
+
+    #[test]
+    fn mismatched_restart_report_does_not_block_unrelated_work() -> Result<()> {
+        let (_dir, store, pool, [first, second]) = application_fixture()?;
+        let mut capacity = store.pools()?.remove(0).capacity;
+        capacity.cpu_millis *= 2;
+        capacity.memory_bytes *= 2;
+        capacity.storage_bytes *= 2;
+        store.tx(|tx| {
+            tx.execute(
+                "UPDATE pools SET capacity=?2 WHERE id=?1",
+                params![pool.to_string(), serde_json::to_string(&capacity)?],
+            )?;
+            Ok(())
+        })?;
+        store.launch_application(
+            &crate::protocol::DispatchApplication {
+                operation_id: Uuid::new_v4(),
+                service_id: first,
+                dependency_services: BTreeMap::from([("other".into(), second)]),
+                pool_id: pool,
+                realm_profile: "signed profile".into(),
+            },
+            vec![placement(&store, first)?, placement(&store, second)?],
+            "dispatch",
+            "test@example.com",
+            true,
+        )?;
+        store.provisioned(
+            pending_job(&store, first)?,
+            deployment_fixture(&store.service(first)?),
+            None,
+        )?;
+        let start = store
+            .poll(pool, "certificate", &capacity, &[], &[], false)?
+            .context("first start task")?;
+        let original = "1.test@example.com".to_owned();
+        store.poll(
+            pool,
+            "certificate",
+            &capacity,
+            &[successful_report(&start, Some(original.clone()))],
+            &[],
+            true,
+        )?;
+        let restart = store.action(first, Action::Restart, "restart-first")?;
+        let restart_task = store
+            .poll(pool, "certificate", &capacity, &[], &[], false)?
+            .context("restart task")?;
+        assert_eq!(restart_task.operation_id, restart.id);
+
+        store.provisioned(
+            pending_job(&store, second)?,
+            deployment_fixture(&store.service(second)?),
+            None,
+        )?;
+        let bad = successful_report(&restart_task, Some("2.test@example.com".into()));
+        let other_pool = Uuid::new_v4();
+        store.tx(|tx| {
+            tx.execute(
+                "INSERT INTO pools VALUES (?1,'Other pool','other-certificate',1,?2,?3)",
+                params![
+                    other_pool.to_string(),
+                    serde_json::to_string(&capacity)?,
+                    now()
+                ],
+            )?;
+            Ok(())
+        })?;
+        assert!(
+            store
+                .poll(
+                    other_pool,
+                    "other-certificate",
+                    &capacity,
+                    std::slice::from_ref(&bad),
+                    &[],
+                    false
+                )
+                .is_err()
+        );
+        assert_eq!(store.operation(restart.id)?.phase, Phase::Running);
+        assert_eq!(
+            store.service(first)?.actr_id.as_deref(),
+            Some(original.as_str())
+        );
+        let next = store
+            .poll(
+                pool,
+                "certificate",
+                &capacity,
+                std::slice::from_ref(&bad),
+                &[],
+                false,
+            )?
+            .context("unrelated task remains dispatchable")?;
+        assert_eq!(next.service_id, second);
+        let failed = store.operation(restart.id)?;
+        assert_eq!(failed.phase, Phase::Failed);
+        assert!(failed.detail.contains("different ActrId"));
+        let first_service = store.service(first)?;
+        assert_eq!(first_service.state, "failed");
+        assert_eq!(first_service.actr_id.as_deref(), Some(original.as_str()));
+        // An Agent retry after the acknowledgement must be harmless.
+        store.poll(pool, "certificate", &capacity, &[bad], &[], true)?;
+        assert_eq!(store.operation(restart.id)?.phase, Phase::Failed);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_claimed_reports_fail_without_poisoning_poll() -> Result<()> {
+        for case in ["missing", "malformed", "realm", "detail", "phase"] {
+            let (_dir, store, pool, [upstream, downstream]) = application_fixture()?;
+            let capacity = dependent_application(&store, pool, upstream, downstream)?;
+            store.provisioned(
+                pending_job(&store, upstream)?,
+                deployment_fixture(&store.service(upstream)?),
+                None,
+            )?;
+            let task = store
+                .poll(pool, "certificate", &capacity, &[], &[], false)?
+                .unwrap();
+            let mut report = successful_report(&task, Some("1.test@example.com".into()));
+            let reason = match case {
+                "missing" => {
+                    report.actr_id = None;
+                    "has no ActrId"
+                }
+                "malformed" => {
+                    report.actr_id = Some("not-an-id".into());
+                    "invalid ActrId"
+                }
+                "realm" => {
+                    report.actr_id = Some("1.other@example.com".into());
+                    "another Realm"
+                }
+                "detail" => {
+                    report.detail = "x".repeat(4097);
+                    "detail size limit"
+                }
+                "phase" => {
+                    report.phase = Phase::Queued;
+                    "invalid operation report phase"
+                }
+                _ => unreachable!(),
+            };
+            store.poll(
+                pool,
+                "certificate",
+                &capacity,
+                std::slice::from_ref(&report),
+                &[],
+                true,
+            )?;
+            let operation = store.operation(task.operation_id)?;
+            assert_eq!(operation.phase, Phase::Failed, "case: {case}");
+            assert!(operation.detail.contains(reason), "case: {case}");
+            assert!(store.service(upstream)?.actr_id.is_none(), "case: {case}");
+            store.poll(pool, "certificate", &capacity, &[report], &[], true)?;
+        }
+        Ok(())
     }
 
     #[test]

@@ -3852,6 +3852,9 @@ dependencies = [
 name = "loran-server"
 version = "0.11.0"
 dependencies = [
+ "actr-config",
+ "actr-framework",
+ "actr-hyper",
  "actr-pack",
  "actr-protocol",
  "actr-relay-security",

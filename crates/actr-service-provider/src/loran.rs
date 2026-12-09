@@ -350,7 +350,7 @@ impl Loran {
                 generate_peer_acl: service
                     .application
                     .as_ref()
-                    .is_some_and(|app| app.generate_peer_acl),
+                    .is_none_or(|app| app.generate_peer_acl),
                 open_join: open,
                 profile_sequence: profile.sequence,
                 realm_profile: Some(signed_profile),
@@ -422,4 +422,179 @@ async fn require_success(response: Response, operation: &str) -> Result<Value> {
         "Loran refused to {operation}"
     );
     Ok(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use actr_protocol::authority::{DetachedSignature, KeyStatus, RealmSigningKey};
+    use axum::{
+        Json, Router,
+        extract::Path as RoutePath,
+        routing::{get, post},
+    };
+    use ed25519_dalek::SigningKey;
+    use std::{
+        collections::{BTreeMap, HashMap},
+        sync::{Arc, Mutex},
+    };
+
+    use crate::protocol::{Backend, Capacity};
+
+    async fn standalone_profile_requests_peer_acl(published: bool) -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(&directory.path().join("asp.db"))?;
+        let capacity = Capacity {
+            backend: Backend::Vm,
+            architecture: "x86_64".into(),
+            cpu_millis: 8_000,
+            memory_bytes: 16 * 1024 * 1024 * 1024,
+            storage_bytes: 8 * 1024 * 1024 * 1024,
+            profiles: vec!["actr.component/1".into()],
+            storage_class: None,
+            kubernetes: None,
+        };
+        store.invite("test pool", "invitation")?;
+        let pool = store
+            .enroll("invitation", "csr", &capacity, None, |_| {
+                Ok(("certificate".into(), "fingerprint".into()))
+            })?
+            .pool_id;
+        store.enable_pool(pool, true)?;
+        store.poll(pool, "fingerprint", &capacity, &[], &[], true)?;
+
+        let package = Package {
+            name: "Echo".into(),
+            profile: "actr.component/1".into(),
+            service: Artifact {
+                sha256: "a".repeat(64),
+                actor_type: "publisher.example/echo@1.0.0".into(),
+                public_key: STANDARD.encode([2u8; 32]),
+                key_id: "test-key".into(),
+            },
+            front: Some(Artifact {
+                sha256: "b".repeat(64),
+                actor_type: "publisher.example/front@1.0.0".into(),
+                public_key: STANDARD.encode([2u8; 32]),
+                key_id: "test-key".into(),
+            }),
+            publisher_id: None,
+        };
+        let service = if published {
+            let input = StartPublished {
+                request_id: uuid::Uuid::new_v4(),
+                name: "published echo".into(),
+                pool_id: pool,
+                service_digest: package.service.sha256.clone(),
+                front_digest: package.front.as_ref().unwrap().sha256.clone(),
+                open: true,
+            };
+            let operation = store.deploy_published(
+                package.clone(),
+                &input,
+                "published",
+                "fp",
+                "afp.example",
+            )?;
+            store.service(operation.service_id)?
+        } else {
+            let prepared =
+                store.prepare(package.clone(), "reserved echo".into(), "prepare", "fp")?;
+            let reserved = store.reserve(prepared.id, pool)?;
+            let operation = store.initialize(
+                prepared.id,
+                reserved.lease_id.unwrap(),
+                "initialize",
+                "afp.example",
+                true,
+            )?;
+            store.service(operation.service_id)?
+        };
+        assert!(service.application.is_none());
+        let realm = service.realm.clone().unwrap();
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let signers = RealmSigningKeys {
+            sequence: 1,
+            keys: vec![RealmSigningKey {
+                id: "rs-1".into(),
+                algorithm: "Ed25519".into(),
+                public_key: STANDARD.encode(key.verifying_key().to_bytes()),
+                status: KeyStatus::Active,
+            }],
+            rotations: None,
+            signature: DetachedSignature {
+                key_id: "rs-1".into(),
+                algorithm: "Ed25519".into(),
+                value: STANDARD.encode([0u8; 64]),
+            },
+        };
+        let mut profile = json!({
+            "schema":"actr.app/v1", "sequence":1,
+            "app":{"name":realm,"display_name":"Echo","status":"active","application_template_id":"test"},
+            "primary_package":"echo", "front_package":"front",
+            "packages":{
+                "echo":{"type":package.service.actor_type,"sha256":package.service.sha256,
+                    "href":format!("https://asp.example/packages/{}.actr", package.service.sha256)},
+                "front":{"type":package.front.as_ref().unwrap().actor_type,
+                    "sha256":package.front.as_ref().unwrap().sha256,
+                    "href":format!("https://asp.example/packages/{}.actr", package.front.as_ref().unwrap().sha256),
+                    "dependencies":{"service":"echo"}}
+            },
+            "issuer":{"url":"https://afp.example/issuer","keys":[{"id":"7","algorithm":"Ed25519","public_key":STANDARD.encode([1u8;32]),"status":"active"}]},
+            "provider":{"id":"afp.example","signaling":[{"url":"wss://afp.example/signaling","priority":1,"control_plane_id":"afp.example/v1","ticket_audience":"signal"}],"ice":[{"urls":["stun:afp.example:3478"]}]},
+            "policy":{"membership":"open"}, "issued_at":"2020-01-01T00:00:00Z"
+        });
+        actr_protocol::app_profile::sign_document(&mut profile, "rs-1", &key);
+        let profiles = Arc::new(Mutex::new(HashMap::from([(realm.clone(), profile)])));
+        let app = Router::new()
+            .route(
+                "/admin/api/auth/login",
+                post(|| async { Json(json!({"token":"test"})) }),
+            )
+            .route(
+                "/admin/api/apps/{realm}/profile",
+                get(move |RoutePath(realm): RoutePath<String>| {
+                    let profiles = profiles.clone();
+                    async move { Json(json!({"profile":profiles.lock().unwrap().get(&realm)})) }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let admin = format!("http://{}/", listener.local_addr()?).parse()?;
+        let task = tokio::spawn(async move { axum::serve(listener, app).await });
+        let loran = Loran {
+            client: Client::new(),
+            admin,
+            password: "test".into(),
+            realm_signers: signers,
+            provider: "afp.example".into(),
+            asp_url: "https://asp.example/".parse()?,
+        };
+        let (deployment, _) = loran
+            .provision(
+                &service,
+                true,
+                &store,
+                &Catalog::default(),
+                BTreeMap::new(),
+                BTreeMap::new(),
+            )
+            .await?;
+        task.abort();
+        assert!(deployment.realm_profile.is_some());
+        assert!(
+            deployment.generate_peer_acl,
+            "standalone Service needs profile-derived peer ACLs"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn standalone_initialize_requests_profile_derived_peer_acl() -> Result<()> {
+        standalone_profile_requests_peer_acl(false).await
+    }
+
+    #[tokio::test]
+    async fn standalone_published_deploy_requests_profile_derived_peer_acl() -> Result<()> {
+        standalone_profile_requests_peer_acl(true).await
+    }
 }
