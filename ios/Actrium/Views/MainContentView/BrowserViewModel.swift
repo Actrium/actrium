@@ -34,10 +34,19 @@ class BrowserViewModel: ObservableObject {
     static weak var active: BrowserViewModel?
     private static let liveInstances = NSHashTable<BrowserViewModel>.weakObjects()
 
+    /// Uniquely identifies this window for native reports from its RN roots.
+    let windowId = UUID()
+
     /// Resolves the window's ViewModel that owns this exact Guest session.
-    static func instance(containingTabId tabId: UUID, reloadNonce: Int? = nil) -> BrowserViewModel? {
+    /// Restored tabs can share a UUID across windows, so window-scoped native
+    /// reports must supply the ID of the window that emitted them.
+    static func instance(
+        windowId: UUID? = nil,
+        containingTabId tabId: UUID,
+        reloadNonce: Int? = nil
+    ) -> BrowserViewModel? {
         liveInstances.allObjects.first { viewModel in
-            viewModel.tabs.contains { tab in
+            (windowId == nil || viewModel.windowId == windowId) && viewModel.tabs.contains { tab in
                 tab.id == tabId && (reloadNonce == nil || tab.reloadNonce == reloadNonce)
             }
         }
@@ -142,11 +151,15 @@ class BrowserViewModel: ObservableObject {
 
         // Route Realm Service events from the in-process bindings to the RN
         // module (the macOS shell routes them over XPC instead).
-        RealmServiceBindings.shared.eventHandler = { tabId, event in
-            RealmService.emit(event, tabId: tabId.uuidString)
+        RealmServiceBindings.shared.eventHandler = { session, event in
+            RealmService.emit(
+                event, tabId: session.tabId.uuidString, windowId: session.windowId?.uuidString
+            )
         }
-        RealmServiceBindings.shared.replyStreamHandler = { tabId, event in
-            RealmService.emitReply(event, tabId: tabId.uuidString)
+        RealmServiceBindings.shared.replyStreamHandler = { session, event in
+            RealmService.emitReply(
+                event, tabId: session.tabId.uuidString, windowId: session.windowId?.uuidString
+            )
         }
 
         // First, try to load persisted tabs
@@ -179,6 +192,28 @@ class BrowserViewModel: ObservableObject {
 
         // Initialize slot positions
         initializeSlotPositions()
+    }
+
+    isolated deinit {
+        let windowId = self.windowId
+        ActriumReactNativeHost.shared.removeViewsForWindow(windowId: windowId)
+        // Releasing the roots alone leaves the window's Guest-side registries
+        // behind: Realm Service bindings, capability decisions, and cached
+        // attachments would then answer a later window that restores the same
+        // tab UUIDs. An isolated deinit runs on the window's main actor, so a
+        // final release from another executor is scheduled back here instead
+        // of trapping in `MainActor.assumeIsolated`.
+        BrowserViewModel.releaseGuestResources(windowId: windowId)
+    }
+
+    /// Drops every Guest-side registry entry owned by one window. Windows can
+    /// restore the same tab UUIDs, so teardown matches on the window ID and
+    /// must not touch another window's resources.
+    @MainActor
+    static func releaseGuestResources(windowId: UUID) {
+        RealmServiceBindings.shared.removeWindow(windowId)
+        CapabilitySessionGrantStore.shared.clearWindow(windowId)
+        GuestFileImportModule.discardCachedFiles(forWindow: windowId)
     }
 
     private func persistBrowserPageData() {
@@ -604,6 +639,7 @@ class BrowserViewModel: ObservableObject {
         else { return false }
         let snapshot = capabilitySessionGrants.recordDecision(
             tabId: tabId,
+            windowId: windowId,
             capability: capability,
             granted: granted
         )
@@ -615,12 +651,12 @@ class BrowserViewModel: ObservableObject {
         // Cancel any in-flight actr:// navigation for this tab and tear down
         // its Realm Service binding (stops the ActrNode).
         realmNavigations.removeValue(forKey: id)?.task.cancel()
-        RealmServiceBindings.shared.remove(id)
-        capabilitySessionGrants.clear(tabId: id)
-        GuestFileImportModule.discardCachedFiles(forTab: id)
+        RealmServiceBindings.shared.remove(id, windowId: windowId)
+        capabilitySessionGrants.clear(tabId: id, windowId: windowId)
+        GuestFileImportModule.discardCachedFiles(forTab: id, windowId: windowId)
 
         // Cleans up caches View
-        ActriumReactNativeHost.shared.removeViewForTab(tabId: id)
+        ActriumReactNativeHost.shared.removeViewForTab(tabId: id, windowId: windowId)
         webViewHolderManager.remove(tabId: id)
         webNavigationState.removeValue(forKey: id)
         tabNavigationURLs.removeValue(forKey: id)
@@ -785,7 +821,7 @@ class BrowserViewModel: ObservableObject {
 
         // 1. Release all inactive Tab It's... RootView
         for tab in tabs where tab.id != activeTabId {
-            ActriumReactNativeHost.shared.removeViewForTab(tabId: tab.id)
+            ActriumReactNativeHost.shared.removeViewForTab(tabId: tab.id, windowId: windowId)
             releasedCount += 1
         }
 
@@ -873,8 +909,8 @@ class BrowserViewModel: ObservableObject {
         let oldGroupId = tab.groupId
 
         tabs.remove(at: index)
-        capabilitySessionGrants.clear(tabId: tabId)
-        GuestFileImportModule.discardCachedFiles(forTab: tabId)
+        capabilitySessionGrants.clear(tabId: tabId, windowId: windowId)
+        GuestFileImportModule.discardCachedFiles(forTab: tabId, windowId: windowId)
         tabSlotPositions.removeValue(forKey: tabId)
 
         // Update current tab if needed
@@ -1802,9 +1838,11 @@ class BrowserViewModel: ObservableObject {
             )
             // A replacement is a new Guest session even though the tab ID is
             // retained. Old grants and view state must not cross that boundary.
-            capabilitySessionGrants.clear(tabId: replacingTabId)
-            tabs[index].capabilityRevision = capabilitySessionGrants.snapshot(for: replacingTabId).revision
-            GuestFileImportModule.discardCachedFiles(forTab: replacingTabId)
+            capabilitySessionGrants.clear(tabId: replacingTabId, windowId: windowId)
+            tabs[index].capabilityRevision = capabilitySessionGrants.snapshot(
+                for: replacingTabId, windowId: windowId
+            ).revision
+            GuestFileImportModule.discardCachedFiles(forTab: replacingTabId, windowId: windowId)
             // A web tab replaced in place by a Realm must release its cached
             // WKWebView: the reused tab id would otherwise leave the stale
             // holder running and its callbacks driving the new Guest tab.
@@ -1835,7 +1873,10 @@ class BrowserViewModel: ObservableObject {
             )
             if previousRuntimeFingerprint != replacementRuntimeFingerprint {
                 // The changed root identity recreates the UIView and rebinds it.
-                ActriumReactNativeHost.shared.removeViewForTab(tabId: replacingTabId)
+                ActriumReactNativeHost.shared.removeViewForTab(
+                    tabId: replacingTabId,
+                    windowId: windowId
+                )
             }
             // Equal fingerprints retain the RootView and its pool binding;
             // reloadNonce still starts the replacement Guest through new props.
@@ -2139,9 +2180,9 @@ extension BrowserViewModel {
 
         // Stop any in-flight Realm navigation and detach its service binding.
         realmNavigations.removeValue(forKey: tabId)?.task.cancel()
-        RealmServiceBindings.shared.remove(tabId)
-        capabilitySessionGrants.clear(tabId: tabId)
-        ActriumReactNativeHost.shared.removeViewForTab(tabId: tabId)
+        RealmServiceBindings.shared.remove(tabId, windowId: windowId)
+        capabilitySessionGrants.clear(tabId: tabId, windowId: windowId)
+        ActriumReactNativeHost.shared.removeViewForTab(tabId: tabId, windowId: windowId)
 
         // Clear every guest marker checked by `Tab.hasGuestRuntime`.
         tabs[index].appId = nil
@@ -2274,7 +2315,10 @@ extension BrowserViewModel {
             return true
         }
 
-        guard let view = ActriumReactNativeHost.shared.cachedViewForTab(tabId: tabId),
+        guard let view = ActriumReactNativeHost.shared.cachedViewForTab(
+            tabId: tabId,
+            windowId: windowId
+        ),
               view.bounds.width > 0,
               view.bounds.height > 0 else {
             return false
@@ -2628,10 +2672,10 @@ extension BrowserViewModel {
                 )
                 try checkCurrent()
                 if let binding = candidateBinding {
-                    RealmServiceBindings.shared.attach(binding, to: replacingTabId)
+                    RealmServiceBindings.shared.attach(binding, to: replacingTabId, windowId: windowId)
                     candidateBinding = nil
                 } else {
-                    RealmServiceBindings.shared.remove(replacingTabId)
+                    RealmServiceBindings.shared.remove(replacingTabId, windowId: windowId)
                 }
                 if let index = tabs.firstIndex(where: { $0.id == replacingTabId }) {
                     tabs[index].title = instanceTitle

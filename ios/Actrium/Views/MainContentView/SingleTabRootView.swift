@@ -7,6 +7,7 @@ private let logger = AppLogger.reactNative
 
 struct SingleTabRootIdentity: Hashable {
     let tabId: UUID
+    let windowId: UUID
     let runtimeFingerprint: String
     let rebuildGeneration: Int
 }
@@ -33,6 +34,7 @@ struct SingleTabRootView: View {
             )
             .id(SingleTabRootIdentity(
                 tabId: tab.id,
+                windowId: viewModel.windowId,
                 runtimeFingerprint: "web.\(tab.id.uuidString)",
                 rebuildGeneration: 0
             ))
@@ -46,6 +48,7 @@ struct SingleTabRootView: View {
             )
             .id(SingleTabRootIdentity(
                 tabId: tab.id,
+                windowId: viewModel.windowId,
                 runtimeFingerprint: fingerprint,
                 rebuildGeneration: runtimePool.rebuildGeneration(for: fingerprint)
             ))
@@ -70,6 +73,7 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
         let properties = makeProperties(includeScrollOffsets: true)
         let rootView = ActriumReactNativeHost.shared.viewForTab(
             tabId: tab.id,
+            windowId: viewModel.windowId,
             fingerprint: tab.runtimeFingerprint,
             initialProperties: properties
         )
@@ -191,6 +195,7 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
         )
 
         var tabDict = runtimeProperties.tab
+        tabDict[RuntimeBridgeContract.windowId] = viewModel.windowId.uuidString
         tabDict[RuntimeBridgeContract.status] = tab.status.rawValue
         if includeScrollOffsets && !tab.scrollOffsets.isEmpty {
             tabDict[RuntimeBridgeContract.scrollOffsets] = tab.scrollOffsets.mapValues { offset in
@@ -271,7 +276,9 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
             // when the front declares host modules.
             if let capabilityManifestJSON = tab.capabilityManifestJSON {
                 tabDict["capabilityManifestJSON"] = capabilityManifestJSON
-                let capabilitySnapshot = viewModel.capabilitySessionGrants.snapshot(for: tab.id)
+                let capabilitySnapshot = viewModel.capabilitySessionGrants.snapshot(
+                    for: tab.id, windowId: viewModel.windowId
+                )
                 if let snapshot = RealmCapabilitySnapshot.makeJSON(
                     appId: tab.appId,
                     version: nil,

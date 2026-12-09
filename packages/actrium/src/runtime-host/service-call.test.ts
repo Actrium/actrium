@@ -86,6 +86,23 @@ test('keeps the native rejection code and upstream details', async () => {
   });
 });
 
+test('routes a windowed call through the window-scoped bridge', async () => {
+  const calls: unknown[] = [];
+  const result = await callNativeService({
+    call: async () => { throw new Error('The unwindowed call must not run.'); },
+    callInWindow: async (tabId, windowId, route, payloadBase64, timeoutMs) => {
+      calls.push({ tabId, windowId, route, payloadBase64, timeoutMs });
+      return { payloadBase64: 'AQID' };
+    },
+  }, 'tab-1', request, 7, 'window-1');
+
+  expect(result).toEqual({ success: true, payloadBase64: 'AQID' });
+  expect(calls).toEqual([{
+    tabId: 'tab-1', windowId: 'window-1', route: request.route,
+    payloadBase64: request.payloadBase64, timeoutMs: request.timeoutMs,
+  }]);
+});
+
 test('opens an upload on the native bridge and returns its Host ID', async () => {
   const uploadId = '12345678-1234-1234-1234-123456789abc';
   const result = await callNativeService({

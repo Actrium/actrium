@@ -59,6 +59,26 @@ final class CapabilitySessionGrantStoreTests: XCTestCase {
         XCTAssertEqual(store.snapshot(for: tabB).grants, [:])
     }
 
+    func testDecisionsStayScopedToTheOwningWindow() {
+        let store = CapabilitySessionGrantStore()
+        let tabId = UUID()
+        let firstWindow = UUID()
+        let secondWindow = UUID()
+
+        store.recordDecision(
+            tabId: tabId, windowId: firstWindow, capability: "host:file-import.pick", granted: true
+        )
+
+        XCTAssertEqual(
+            store.snapshot(for: tabId, windowId: firstWindow).grants,
+            ["host:file-import.pick": "granted"]
+        )
+        XCTAssertEqual(store.snapshot(for: tabId, windowId: secondWindow).grants, [:])
+
+        store.clear(tabId: tabId, windowId: firstWindow)
+        XCTAssertEqual(store.snapshot(for: tabId, windowId: firstWindow).grants, [:])
+    }
+
     @MainActor
     func testPermissionAnswerCannotCrossGuestReplacement() {
         let original = Tab(

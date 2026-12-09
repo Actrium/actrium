@@ -123,7 +123,7 @@ final class RealmServiceBindings {
         let streamId: String
     }
     private struct ReplyRegistration {
-        let tabId: UUID
+        let session: GuestSessionKey
         let key: ReplyStreamKey
         let binding: any RealmServiceReplyStreaming
         let task: Task<Void, Error>
@@ -133,62 +133,70 @@ final class RealmServiceBindings {
         let subscriptionId: UUID
         let task: Task<Void, Never>
     }
-    private var bindings: [UUID: any RealmServiceBindingHandle] = [:]
+    private var bindings: [GuestSessionKey: any RealmServiceBindingHandle] = [:]
     private var replyStreams: [UUID: ReplyRegistration] = [:]
     private var replyTeardowns: [ReplyStreamKey: ReplyTeardown] = [:]
-    private var bindingTabs: [UUID: UUID] = [:]
+    private var bindingSessions: [UUID: GuestSessionKey] = [:]
     private var subscriptions: [UUID: (bindingId: UUID, events: Set<String>)] = [:]
     private let routingSnapshot = RealmServiceEventRoutingSnapshot()
-    private var pendingSubscriptions: [UUID: UUID] = [:]
+    private var pendingSubscriptions: [UUID: GuestSessionKey] = [:]
     private var cancelledSubscriptions: Set<UUID> = []
     private var eventGeneration: UInt64 = 0
     private var bindingEventGenerations: [UUID: UInt64] = [:]
-    var eventHandler: ((UUID, RealmServiceEvent) -> Void)?
-    var replyStreamHandler: ((UUID, RealmServiceEvent) async -> Void)?
-
-    func binding(for tabId: UUID) -> RealmServiceBinding? {
-        bindings[tabId] as? RealmServiceBinding
-    }
+    var eventHandler: ((GuestSessionKey, RealmServiceEvent) -> Void)?
+    var replyStreamHandler: ((GuestSessionKey, RealmServiceEvent) async -> Void)?
 
     private func updateRoutingSnapshot() {
         routingSnapshot.replace(with: subscriptions)
     }
 
-    func attach(_ binding: any RealmServiceBindingHandle, to tabId: UUID) {
-        remove(tabId)
-        bindings[tabId] = binding
-        bindingTabs[binding.id] = tabId
+    func attach(_ binding: any RealmServiceBindingHandle, to tabId: UUID, windowId: UUID? = nil) {
+        remove(tabId, windowId: windowId)
+        let session = GuestSessionKey(tabId: tabId, windowId: windowId)
+        bindings[session] = binding
+        bindingSessions[binding.id] = session
     }
 
-    func remove(_ tabId: UUID) {
-        retireReplyStreams(for: tabId)
-        guard let binding = bindings.removeValue(forKey: tabId) else { return }
-        bindingTabs.removeValue(forKey: binding.id)
+    func remove(_ tabId: UUID, windowId: UUID? = nil) {
+        let session = GuestSessionKey(tabId: tabId, windowId: windowId)
+        retireReplyStreams(for: session)
+        guard let binding = bindings.removeValue(forKey: session) else { return }
+        bindingSessions.removeValue(forKey: binding.id)
         bindingEventGenerations.removeValue(forKey: binding.id)
         subscriptions = subscriptions.filter { $0.value.bindingId != binding.id }
         updateRoutingSnapshot()
         Task { await binding.stop() }
     }
 
-    func call(_ request: RealmServiceCall, tabId: UUID) async throws -> Data {
-        guard let binding = bindings[tabId] else {
+    /// Releases every binding owned by one window when that window closes.
+    /// Guest sessions keyed by a nil window are not owned by any window.
+    func removeWindow(_ windowId: UUID) {
+        let sessions = bindings.keys.filter { $0.windowId == windowId }
+        for session in sessions {
+            remove(session.tabId, windowId: windowId)
+        }
+    }
+
+    func call(_ request: RealmServiceCall, tabId: UUID, windowId: UUID? = nil) async throws -> Data {
+        guard let binding = bindings[GuestSessionKey(tabId: tabId, windowId: windowId)] else {
             throw RealmServiceError(message: "The tab has no Realm Service.")
         }
         return try await binding.call(request)
     }
 
-    func subscribe(_ request: RealmServiceEventSubscription, tabId: UUID) async throws {
+    func subscribe(_ request: RealmServiceEventSubscription, tabId: UUID, windowId: UUID? = nil) async throws {
+        let session = GuestSessionKey(tabId: tabId, windowId: windowId)
         if let streamId = request.streamId {
             guard request.events.isEmpty else {
                 throw RealmServiceError(message: "A DataStream registration must contain only a stream ID.")
             }
-            try await subscribeReplyStream(streamId, subscriptionId: request.id, tabId: tabId)
+            try await subscribeReplyStream(streamId, subscriptionId: request.id, session: session)
             return
         }
-        guard let binding = bindings[tabId] else {
+        guard let binding = bindings[session] else {
             throw RealmServiceError(message: "The tab has no Realm Service.")
         }
-        pendingSubscriptions[request.id] = tabId
+        pendingSubscriptions[request.id] = session
         eventGeneration &+= 1
         let generation = eventGeneration
         bindingEventGenerations[binding.id] = generation
@@ -218,21 +226,22 @@ final class RealmServiceBindings {
             await rollback()
             throw error
         }
-        guard bindings[tabId] === binding, !cancelledSubscriptions.contains(request.id) else {
+        guard bindings[session] === binding, !cancelledSubscriptions.contains(request.id) else {
             await rollback()
             throw CancellationError()
         }
     }
 
-    func unsubscribe(_ subscriptionId: UUID, tabId: UUID) {
-        if failReplyStream(subscriptionId, tabId: tabId) { return }
-        if pendingSubscriptions[subscriptionId] == tabId {
+    func unsubscribe(_ subscriptionId: UUID, tabId: UUID, windowId: UUID? = nil) {
+        let session = GuestSessionKey(tabId: tabId, windowId: windowId)
+        if failReplyStream(subscriptionId, session: session) { return }
+        if pendingSubscriptions[subscriptionId] == session {
             cancelledSubscriptions.insert(subscriptionId)
             return
         }
         guard let existing = subscriptions[subscriptionId],
-              let tab = bindingTabs[existing.bindingId], tab == tabId,
-              let binding = bindings[tabId] else { return }
+              bindingSessions[existing.bindingId] == session,
+              let binding = bindings[session] else { return }
         subscriptions.removeValue(forKey: subscriptionId)
         updateRoutingSnapshot()
         if !subscriptions.values.contains(where: { $0.bindingId == existing.bindingId }),
@@ -247,8 +256,10 @@ final class RealmServiceBindings {
         }
     }
 
-    private func subscribeReplyStream(_ streamId: String, subscriptionId: UUID, tabId: UUID) async throws {
-        guard let binding = bindings[tabId] as? any RealmServiceReplyStreaming,
+    private func subscribeReplyStream(
+        _ streamId: String, subscriptionId: UUID, session: GuestSessionKey
+    ) async throws {
+        guard let binding = bindings[session] as? any RealmServiceReplyStreaming,
               replyStreams[subscriptionId] == nil else {
             throw RealmServiceError(message: "The tab has no available Realm Service DataStream binding.")
         }
@@ -265,12 +276,14 @@ final class RealmServiceBindings {
                 await self?.publishReplyFailure(failure, subscriptionId: subscriptionId)
             }
         }
-        replyStreams[subscriptionId] = ReplyRegistration(tabId: tabId, key: key, binding: binding, task: registration)
+        replyStreams[subscriptionId] = ReplyRegistration(
+            session: session, key: key, binding: binding, task: registration
+        )
         do {
             try await registration.value
             guard replyStreams[subscriptionId]?.binding === binding else { throw CancellationError() }
         } catch {
-            _ = failReplyStream(subscriptionId, tabId: tabId)
+            _ = failReplyStream(subscriptionId, session: session)
             throw error
         }
     }
@@ -289,13 +302,13 @@ final class RealmServiceBindings {
         guard let stream = replyStreams[subscriptionId] else { return }
         replyStreams[subscriptionId]?.lastSequence = max(stream.lastSequence, chunk.sequence)
         // The stream worker awaits delivery, so later frames cannot pass a failed frame.
-        await replyStreamHandler?(stream.tabId, RealmServiceEvent(
+        await replyStreamHandler?(stream.session, RealmServiceEvent(
             subscriptionId: subscriptionId, event: chunk.streamId, payload: chunk.payload, sequence: chunk.sequence
         ))
     }
 
-    func failReplyStream(_ subscriptionId: UUID, tabId: UUID) -> Bool {
-        guard let stream = replyStreams[subscriptionId], stream.tabId == tabId else { return false }
+    func failReplyStream(_ subscriptionId: UUID, session: GuestSessionKey) -> Bool {
+        guard let stream = replyStreams[subscriptionId], stream.session == session else { return false }
         replyStreams.removeValue(forKey: subscriptionId)
         stream.task.cancel()
         if replyTeardowns[stream.key] != nil { return true }
@@ -313,9 +326,9 @@ final class RealmServiceBindings {
     }
 
     private func publishReplyFailure(_ failure: RealmServiceFailure, subscriptionId: UUID) async {
-        guard let tabId = replyStreams[subscriptionId]?.tabId,
+        guard let session = replyStreams[subscriptionId]?.session,
               let event = retireReplyForFailure(failure, subscriptionId: subscriptionId) else { return }
-        await replyStreamHandler?(tabId, event)
+        await replyStreamHandler?(session, event)
     }
 
     func retireReplyForFailure(
@@ -323,8 +336,8 @@ final class RealmServiceBindings {
         replacingSequence: UInt64? = nil
     ) -> RealmServiceEvent? {
         guard let stream = replyStreams[subscriptionId],
-              expectedTab == nil || expectedTab == stream.tabId,
-              failReplyStream(subscriptionId, tabId: stream.tabId) else { return nil }
+              expectedTab == nil || expectedTab == stream.session.tabId,
+              failReplyStream(subscriptionId, session: stream.session) else { return nil }
         let nextSequence = stream.lastSequence < UInt64.max ? stream.lastSequence + 1 : UInt64.max
         return RealmServiceEvent(
             subscriptionId: subscriptionId, event: stream.key.streamId, payload: Data(),
@@ -332,9 +345,9 @@ final class RealmServiceBindings {
         )
     }
 
-    private func retireReplyStreams(for tabId: UUID) {
-        for id in replyStreams.filter({ $0.value.tabId == tabId }).keys {
-            unsubscribe(id, tabId: tabId)
+    private func retireReplyStreams(for session: GuestSessionKey) {
+        for id in replyStreams.filter({ $0.value.session == session }).keys {
+            unsubscribe(id, tabId: session.tabId, windowId: session.windowId)
         }
     }
 
@@ -344,12 +357,12 @@ final class RealmServiceBindings {
         // event that arrived while its predecessor was still registered.
         let eligible = routingSnapshot.matching(bindingId: bindingId, event: event)
         Task { @MainActor in
-            guard let tabId = bindingTabs[bindingId] else { return }
+            guard let session = bindingSessions[bindingId] else { return }
             for subscriptionId in eligible {
                 guard let subscription = subscriptions[subscriptionId],
                       subscription.bindingId == bindingId,
                       subscription.events.contains(event) else { continue }
-                eventHandler?(tabId, RealmServiceEvent(
+                eventHandler?(session, RealmServiceEvent(
                     subscriptionId: subscriptionId, event: event, payload: payload
                 ))
             }
