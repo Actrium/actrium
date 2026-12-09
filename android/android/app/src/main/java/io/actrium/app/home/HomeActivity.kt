@@ -99,7 +99,7 @@ class HomeActivity : AppCompatActivity() {
         RendererProcessPool(
             context = applicationContext,
             onRendererCrashed = { fingerprint, attachments ->
-                attachments.forEach(::closeCrashedGuestSession)
+                attachments.forEach(::closeInvalidatedGuestSession)
                 presentError(
                     "Renderer Crashed",
                     "The renderer process for $fingerprint exited unexpectedly " +
@@ -108,6 +108,7 @@ class HomeActivity : AppCompatActivity() {
             },
             capabilityHandler = capabilityBroker,
             onTabClosed = { tabId -> closeGuestSessions(setOf(tabId)) },
+            onTabInvalidated = ::closeInvalidatedGuestSession,
         )
     }
     private lateinit var guestSurfaceController: GuestSurfaceController
@@ -294,7 +295,9 @@ class HomeActivity : AppCompatActivity() {
                 val isCurrent = latestGuestAttachRevision == frontRevision &&
                     viewModel.isNavigationCurrent(front.navigationGeneration)
                 val retainedPreviousTab = !embedded && previousActive != null &&
-                    previousActive.tabId != tab.tabId
+                    previousActive.tabId != tab.tabId && previousRegistration?.let {
+                        rendererPool.isCommittedOwner(it.tabId, it.frontRevision, it.attachmentId)
+                    } == true
                 if (latestGuestAttachRevision == frontRevision) latestGuestAttachRevision = null
                 // A stale invalidated attempt must not close a newer
                 // navigation's registration or sessions for the same tab.
@@ -321,8 +324,10 @@ class HomeActivity : AppCompatActivity() {
             }
             latestGuestAttachRevision = null
             closeGuestSessionIfCurrent(tab.tabId, frontRevision, attachmentId)
-            restorePreviousRegistration(previousRegistration)
-            viewModel.displayAddress(previousActive?.address.orEmpty())
+            val previousRestored = restorePreviousRegistration(previousRegistration)
+            viewModel.displayAddress(
+                if (previousRestored) previousActive?.address.orEmpty() else "",
+            )
             presentError(
                 "Could Not Open Guest",
                 errorMessage ?: "The Guest could not be attached",
@@ -509,16 +514,31 @@ class HomeActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun restorePreviousRegistration(registration: FrontRevisionRegistry.Registration?) {
-        registration ?: return
-        if (GuestTabStore.tabs().none { it.tabId == registration.tabId }) return
+    private fun restorePreviousRegistration(registration: FrontRevisionRegistry.Registration?): Boolean {
+        registration ?: return false
+        if (GuestTabStore.tabs().none { it.tabId == registration.tabId }) return false
+        if (!rendererPool.isCommittedOwner(
+                registration.tabId,
+                registration.frontRevision,
+                registration.attachmentId,
+            )
+        ) {
+            return false
+        }
         frontRevisionRegistry.restoreIfAbsent(registration)
+        return frontRevisionRegistry.registration(registration.tabId) == registration
     }
 
-    private fun closeCrashedGuestSession(attachment: RendererTabAttachment) {
-        // The dead process has already been removed from the pool. Only its
-        // exact registration may be cleared; a cached reattach can reuse the
-        // same Front revision with a different renderer attachment ID.
+    private fun closeInvalidatedGuestSession(attachment: RendererTabAttachment) {
+        if (::guestSurfaceController.isInitialized) {
+            guestSurfaceController.invalidateOwner(
+                attachment.tabId,
+                attachment.frontRevision,
+                attachment.attachmentId,
+            )
+        }
+        // The renderer owner is gone. Only its exact registration may be
+        // cleared; a newer navigation or cached reattach must stay intact.
         if (!frontRevisionRegistry.closeAttachmentIfCurrent(
                 attachment.tabId,
                 attachment.frontRevision,

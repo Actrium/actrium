@@ -59,4 +59,30 @@ class AdoptionPublicationTrackerInstrumentedTest {
         )
         assertTrue(isCurrentAdoptionAttachment(replacementAttachment, replacementAttachment))
     }
+
+    @Test
+    fun failedReplacementAfterLostAdoptionMustInvalidateUncertainOwner() {
+        val tracker = AdoptionPublicationTracker()
+        tracker.next()
+        tracker.markAdoptionUncertain()
+
+        // The replacement starts while the prior root may already be swapped.
+        tracker.next()
+
+        // A commit/adoption failure does not acknowledge a new root, so the
+        // uncertainty survives and the failed attachment must invalidate.
+        assertTrue(tracker.shouldInvalidateFailedAttachment())
+    }
+
+    @Test
+    fun acknowledgedReplacementResolvesEarlierUncertainAdoption() {
+        val tracker = AdoptionPublicationTracker()
+        tracker.next()
+        tracker.markAdoptionUncertain()
+
+        val replacement = tracker.next()
+        tracker.markPublished(replacement)
+
+        assertFalse(tracker.shouldInvalidateFailedAttachment())
+    }
 }

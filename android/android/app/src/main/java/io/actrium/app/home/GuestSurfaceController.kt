@@ -94,6 +94,7 @@ class GuestSurfaceController(
                 beforeCommit = beforeCommit,
                 afterCommit = {
                     didEmbed = true
+                    surfaceView.visibility = View.VISIBLE
                     val pending = pendingGuest
                     if (pending != null && pending.tabId == tabId &&
                         pending.frontRevision == frontRevision && pending.attachmentId == attachmentId
@@ -137,6 +138,26 @@ class GuestSurfaceController(
             attach()
         } else {
             pendingSurfaceAttach = attach
+        }
+    }
+
+    /** Drops an invalidated renderer owner from both the visible surface and
+     *  every pending fallback without touching a newer tab instance. */
+    fun invalidateOwner(tabId: String, frontRevision: String, attachmentId: String) {
+        fun DisplayedGuest.matches(): Boolean =
+            this.tabId == tabId && this.frontRevision == frontRevision &&
+                this.attachmentId == attachmentId
+
+        displayed?.let {
+            if (it.matches()) {
+                displayed = null
+                surfaceView.visibility = View.GONE
+            }
+        }
+        pendingGuest?.let { pending ->
+            if (pending.previousDisplayed?.matches() == true) {
+                pendingGuest = pending.copy(previousDisplayed = null)
+            }
         }
     }
 
