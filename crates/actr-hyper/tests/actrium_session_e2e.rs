@@ -538,6 +538,104 @@ async fn two_fronts_use_the_same_service_over_ordinary_relay() {
     server.shutdown().await;
 }
 
+/// Ordinary Front traffic needs no Attach lease, but it is admitted on the
+/// verified Actr channel just like session traffic. Cover the direct WebRTC
+/// path with the Relay data plane stopped: the caller's type claim alone must
+/// not be what carries the request, and pinning the reply to the channel that
+/// carried the request must not strand an ordinary call on a dead Relay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ordinary_front_rpc_over_direct_webrtc_without_relay() {
+    let mut server = TestSignalingServer::start_with_relay().await.unwrap();
+    let service_dir = TempDir::new().unwrap();
+    let front_dir = TempDir::new().unwrap();
+    let params = attach_params();
+    let service = register_node_with_webrtc(
+        &server,
+        &service_dir,
+        service_type(),
+        actr_config::WebRtcConfig::default(),
+        EchoWorkload::default(),
+    )
+    .await
+    .with_ordinary_service_authorization(FrontSessionMetadata {
+        service_type: service_type(),
+        front_actr_type: front_type(),
+        package_digest: params.package_digest,
+        guest_digest: params.guest_digest,
+        protocol_fingerprint: params.protocol_fingerprint,
+        runtime: params.runtime,
+        program_capabilities: BTreeSet::from([READ.to_owned()]),
+        routes: BTreeMap::from([("echo".to_owned(), BTreeSet::from([READ.to_owned()]))]),
+    })
+    .start()
+    .await
+    .unwrap();
+    let front = register_node_with_webrtc(
+        &server,
+        &front_dir,
+        front_type(),
+        actr_config::WebRtcConfig::default(),
+        EchoWorkload::default(),
+    )
+    .await
+    .start()
+    .await
+    .unwrap();
+    let service_id = service.actr_id();
+    let front_id = front.actr_id();
+    front.prepare_peer_rpc(&service_id, 20_000).await.unwrap();
+    let front_rtc = TestRtcControl::from_actr(&front).unwrap();
+    let service_rtc = TestRtcControl::from_actr(&service).unwrap();
+    for (rtc, peer) in [(&front_rtc, &service_id), (&service_rtc, &front_id)] {
+        rtc.wait_state(peer, Duration::from_secs(25), |state| {
+            state.sendable && state.network_path == WebRtcNetworkPath::Direct
+        })
+        .await
+        .expect("direct authenticated WebRTC path is ready");
+    }
+
+    // Only the authenticated WebRTC path can carry traffic from here on.
+    server.pause_forwarding();
+    let context = front.app_context().await;
+    let target = Dest::Peer(service_id.clone());
+    for attempt in 0..3 {
+        let payload = Bytes::from(format!("ordinary over webrtc {attempt}"));
+        let reply = context
+            .call_raw(
+                &target,
+                "echo".into(),
+                PayloadType::RpcReliable,
+                payload.clone(),
+                15_000,
+            )
+            .await
+            .expect("ordinary RPC over the verified WebRTC channel");
+        assert_eq!(reply, payload);
+    }
+
+    // An ungranted route is still rejected on the authenticated channel.
+    let denied = context
+        .call_raw(
+            &target,
+            "not.granted.Route".into(),
+            PayloadType::RpcReliable,
+            Bytes::from_static(b"payload"),
+            15_000,
+        )
+        .await;
+    assert!(matches!(
+        denied,
+        Err(actr_protocol::ActrError::PermissionDenied(message))
+            if message.contains("Service policy does not grant this caller the requested route")
+    ));
+
+    for node in [front, service] {
+        node.shutdown();
+        node.wait_for_shutdown().await;
+    }
+    server.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn attach_and_session_signed_business_call_over_verified_relay() {
     let _ = tracing_subscriber::fmt()
