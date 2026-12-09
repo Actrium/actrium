@@ -1280,15 +1280,23 @@ fn authentication_test_message(record: &[u8]) -> webrtc::data_channel::DataChann
     })
 }
 
-#[tokio::test]
-async fn lane_pump_authenticates_when_first_record_precedes_open() {
-    use super::authentication::{ActrChannelCredentials, RtcAuthentication};
-    use super::effects::test_support::NoopSessionOps;
-    use webrtc::data_channel::DataChannelEvent;
+fn initial_authentication_frame(payload: &[u8]) -> Vec<u8> {
+    let mut record = b"ACTRE2E1\x01\0\0\0\0".to_vec();
+    record.extend_from_slice(payload);
+    record
+}
 
-    let peer = test_actr_id(1);
-    let local = test_actr_id(2);
-    let ActrChannelCredentials::Fixture(peer_identity) = ActrChannelCredentials::fixture(&peer)
+fn valid_peer_first_record(
+    peer: &actr_protocol::ActrId,
+    local: &actr_protocol::ActrId,
+) -> (
+    Arc<actr_relay_security::ActrChannelIdentity>,
+    actr_relay_security::ActrChannelSession,
+    Vec<u8>,
+) {
+    use super::authentication::ActrChannelCredentials;
+
+    let ActrChannelCredentials::Fixture(peer_identity) = ActrChannelCredentials::fixture(peer)
     else {
         unreachable!("fixture credentials");
     };
@@ -1304,6 +1312,17 @@ async fn lane_pump_authenticates_when_first_record_precedes_open() {
         .start()
         .expect("start peer authentication")
         .expect("peer initiates authentication");
+    (peer_identity, peer_session, first_record)
+}
+
+async fn run_lane_pump_authentication_exchange(first_record_before_open: bool) {
+    use super::authentication::{ActrChannelCredentials, RtcAuthentication};
+    use super::effects::test_support::NoopSessionOps;
+    use webrtc::data_channel::DataChannelEvent;
+
+    let peer = test_actr_id(1);
+    let local = test_actr_id(2);
+    let (peer_identity, mut peer_session, first_record) = valid_peer_first_record(&peer, &local);
 
     let (events_tx, events_rx) = mpsc::unbounded_channel();
     let (sent_tx, mut sent_rx) = mpsc::unbounded_channel();
@@ -1334,16 +1353,29 @@ async fn lane_pump_authenticates_when_first_record_precedes_open() {
         )),
     ));
 
-    events_tx
-        .send(authentication_test_message(&first_record))
-        .expect("deliver early authentication record");
-    tokio::task::yield_now().await;
-    assert!(
-        lane_rx.try_recv().is_err(),
-        "the unverified lane is not open"
-    );
-    assert!(gate.security(1).verified_peer().is_none());
-    events_tx.send(DataChannelEvent::OnOpen).expect("open lane");
+    if first_record_before_open {
+        events_tx
+            .send(authentication_test_message(&first_record))
+            .expect("deliver early authentication record");
+        tokio::task::yield_now().await;
+        assert!(
+            lane_rx.try_recv().is_err(),
+            "the unverified lane is not open"
+        );
+        assert!(gate.security(1).verified_peer().is_none());
+        events_tx.send(DataChannelEvent::OnOpen).expect("open lane");
+    } else {
+        events_tx.send(DataChannelEvent::OnOpen).expect("open lane");
+        tokio::task::yield_now().await;
+        assert!(
+            lane_rx.try_recv().is_err(),
+            "the unverified lane is not open"
+        );
+        assert!(gate.security(1).verified_peer().is_none());
+        events_tx
+            .send(authentication_test_message(&first_record))
+            .expect("deliver authentication record");
+    }
 
     for _ in 0..8 {
         let frame = timeout(WAIT, sent_rx.recv())
@@ -1386,6 +1418,16 @@ async fn lane_pump_authenticates_when_first_record_precedes_open() {
         .await
         .expect("pump exits")
         .expect("pump");
+}
+
+#[tokio::test]
+async fn lane_pump_authenticates_when_first_record_precedes_open() {
+    run_lane_pump_authentication_exchange(true).await;
+}
+
+#[tokio::test]
+async fn lane_pump_authenticates_when_open_precedes_first_record() {
+    run_lane_pump_authentication_exchange(false).await;
 }
 
 async fn assert_early_authentication_closes(events: Vec<webrtc::data_channel::DataChannelEvent>) {
@@ -1450,12 +1492,15 @@ async fn lane_pump_rejects_invalid_and_repeated_early_authentication() {
 
     let record = corrupted_peer_proof(&test_actr_id(2), &test_actr_id(1));
     assert_early_authentication_closes(vec![authentication_test_message(b"invalid")]).await;
-    assert_early_authentication_closes(vec![authentication_test_message(&vec![
-        0;
-        actr_relay_security::MAX_RECORD_BYTES
-            + 1
-    ])])
-    .await;
+    let mut oversized = initial_authentication_frame(&[]);
+    oversized.resize(actr_relay_security::MAX_RECORD_BYTES + 1, 0xaa);
+    assert_early_authentication_closes(vec![authentication_test_message(&oversized)]).await;
+    let mut transport_frame = b"ACTRE2E1\x02\0\0\0\0".to_vec();
+    transport_frame.extend_from_slice(&[0xaa; 32]);
+    assert_early_authentication_closes(vec![authentication_test_message(&transport_frame)]).await;
+    let mut keyed_handshake = b"ACTRE2E1\x01\0\0\0\x01".to_vec();
+    keyed_handshake.extend_from_slice(&[0xaa; 32]);
+    assert_early_authentication_closes(vec![authentication_test_message(&keyed_handshake)]).await;
     assert_early_authentication_closes(vec![
         authentication_test_message(&record),
         authentication_test_message(&record),
@@ -1466,6 +1511,282 @@ async fn lane_pump_rejects_invalid_and_repeated_early_authentication() {
         DataChannelEvent::OnClose,
     ])
     .await;
+}
+
+#[tokio::test]
+async fn lane_pump_rejects_invalid_early_record_after_open() {
+    use super::authentication::{ActrChannelCredentials, RtcAuthentication};
+    use super::effects::test_support::NoopSessionOps;
+    use webrtc::data_channel::DataChannelEvent;
+
+    // Case A (responder side): passes pre-OnOpen header check, fails Noise read_message on replay.
+    let bad_noise_initial = initial_authentication_frame(&[0xaa; 31]);
+    assert_early_authentication_closes(vec![
+        authentication_test_message(&bad_noise_initial),
+        DataChannelEvent::OnOpen,
+    ])
+    .await;
+
+    // Case B (initiator side): valid-looking early initial record is unexpected once initiator starts.
+    let peer = test_actr_id(2);
+    let local = test_actr_id(1);
+    let (_, _, early_record) = valid_peer_first_record(&test_actr_id(1), &test_actr_id(2));
+    let (events_tx, events_rx) = mpsc::unbounded_channel();
+    let (sent_tx, mut sent_rx) = mpsc::unbounded_channel();
+    let channel = Arc::new(AuthenticationTestChannel {
+        events: tokio::sync::Mutex::new(events_rx),
+        sent: sent_tx,
+    });
+    let gate = Arc::new(super::session::InboundGenerationGate::with_generation(0));
+    gate.register_security(1);
+    let (lane_tx, mut lane_rx) = mpsc::channel(4);
+    let pump = tokio::spawn(super::session::lane_pump(
+        1,
+        LaneKind::RpcReliable,
+        channel,
+        super::session::LanePlumbing {
+            peer_id: peer.clone(),
+            lane_tx,
+            inbound: Arc::new(crate::wire::webrtc::rtc::inbound::InboundRouter::discard()),
+            inbound_generation: gate.clone(),
+            reassembly_limits: crate::transport::ReassemblyLimits::default(),
+        },
+        tokio_util::sync::CancellationToken::new(),
+        Some(RtcAuthentication::new(
+            ActrChannelCredentials::fixture(&local),
+            Arc::new(NoopSessionOps),
+            peer,
+            1,
+        )),
+    ));
+    events_tx
+        .send(authentication_test_message(&early_record))
+        .expect("deliver early authentication record");
+    events_tx.send(DataChannelEvent::OnOpen).expect("open lane");
+    assert!(matches!(
+        timeout(WAIT, lane_rx.recv()).await.expect("lane closes"),
+        Some(LaneEvent::Closed {
+            generation: 1,
+            lane: LaneKind::RpcReliable,
+        })
+    ));
+    assert!(
+        sent_rx.try_recv().is_ok(),
+        "initiator started before replaying the unexpected early record"
+    );
+    assert!(gate.security(1).verified_peer().is_none());
+    assert!(gate.security(0).verified_peer().is_some());
+    timeout(WAIT, pump)
+        .await
+        .expect("pump exits")
+        .expect("pump");
+}
+
+#[tokio::test]
+async fn lane_pump_cancellation_discards_early_authentication() {
+    use super::authentication::{ActrChannelCredentials, RtcAuthentication};
+    use super::effects::test_support::NoopSessionOps;
+    use webrtc::data_channel::DataChannelEvent;
+
+    let peer = test_actr_id(1);
+    let local = test_actr_id(2);
+    let (_, _, first_record) = valid_peer_first_record(&peer, &local);
+
+    let (events_tx, events_rx) = mpsc::unbounded_channel();
+    let (sent_tx, mut sent_rx) = mpsc::unbounded_channel();
+    let channel = Arc::new(AuthenticationTestChannel {
+        events: tokio::sync::Mutex::new(events_rx),
+        sent: sent_tx,
+    });
+    let gate = Arc::new(super::session::InboundGenerationGate::with_generation(0));
+    gate.register_security(1);
+    let cancellation = tokio_util::sync::CancellationToken::new();
+    let (lane_tx, mut lane_rx) = mpsc::channel(4);
+    let pump = tokio::spawn(super::session::lane_pump(
+        1,
+        LaneKind::RpcReliable,
+        channel,
+        super::session::LanePlumbing {
+            peer_id: peer.clone(),
+            lane_tx,
+            inbound: Arc::new(crate::wire::webrtc::rtc::inbound::InboundRouter::discard()),
+            inbound_generation: gate.clone(),
+            reassembly_limits: crate::transport::ReassemblyLimits::default(),
+        },
+        cancellation.clone(),
+        Some(RtcAuthentication::new(
+            ActrChannelCredentials::fixture(&local),
+            Arc::new(NoopSessionOps),
+            peer,
+            1,
+        )),
+    ));
+
+    events_tx
+        .send(authentication_test_message(&first_record))
+        .expect("deliver early authentication record");
+    tokio::task::yield_now().await;
+
+    cancellation.cancel();
+    events_tx.send(DataChannelEvent::OnOpen).expect("open lane");
+
+    timeout(WAIT, pump)
+        .await
+        .expect("pump exits promptly on cancellation")
+        .expect("pump");
+    assert!(sent_rx.try_recv().is_err(), "cancelled pump must not reply");
+    assert!(
+        lane_rx.try_recv().is_err(),
+        "cancelled pump emits no lane event"
+    );
+    assert_eq!(
+        gate.security(1).state(),
+        crate::transport::SecureChannelState::Closed
+    );
+    assert!(gate.security(0).verified_peer().is_some());
+}
+
+#[tokio::test]
+async fn lane_pump_retired_generation_does_not_open_with_early_authentication() {
+    use super::authentication::{ActrChannelCredentials, RtcAuthentication};
+    use super::effects::test_support::NoopSessionOps;
+    use webrtc::data_channel::DataChannelEvent;
+
+    let peer = test_actr_id(1);
+    let local = test_actr_id(2);
+    let (_, _, first_record) = valid_peer_first_record(&peer, &local);
+
+    let (events_tx, events_rx) = mpsc::unbounded_channel();
+    let (sent_tx, mut sent_rx) = mpsc::unbounded_channel();
+    let channel = Arc::new(AuthenticationTestChannel {
+        events: tokio::sync::Mutex::new(events_rx),
+        sent: sent_tx,
+    });
+    let gate = Arc::new(super::session::InboundGenerationGate::with_generation(0));
+    gate.register_security(1);
+    let (lane_tx, mut lane_rx) = mpsc::channel(4);
+    let pump = tokio::spawn(super::session::lane_pump(
+        1,
+        LaneKind::RpcReliable,
+        channel,
+        super::session::LanePlumbing {
+            peer_id: peer.clone(),
+            lane_tx,
+            inbound: Arc::new(crate::wire::webrtc::rtc::inbound::InboundRouter::discard()),
+            inbound_generation: gate.clone(),
+            reassembly_limits: crate::transport::ReassemblyLimits::default(),
+        },
+        tokio_util::sync::CancellationToken::new(),
+        Some(RtcAuthentication::new(
+            ActrChannelCredentials::fixture(&local),
+            Arc::new(NoopSessionOps),
+            peer,
+            1,
+        )),
+    ));
+
+    events_tx
+        .send(authentication_test_message(&first_record))
+        .expect("deliver early authentication record");
+    tokio::task::yield_now().await;
+
+    gate.retire_security(1);
+    events_tx.send(DataChannelEvent::OnOpen).expect("open lane");
+
+    assert!(matches!(
+        timeout(WAIT, lane_rx.recv()).await.expect("lane closes"),
+        Some(LaneEvent::Closed {
+            generation: 1,
+            lane: LaneKind::RpcReliable,
+        })
+    ));
+    assert!(
+        sent_rx.try_recv().is_err(),
+        "retired generation must not send authentication reply"
+    );
+    assert!(gate.security(1).verified_peer().is_none());
+    assert!(gate.security(0).verified_peer().is_some());
+    timeout(WAIT, pump)
+        .await
+        .expect("pump exits")
+        .expect("pump");
+}
+
+#[tokio::test(start_paused = true)]
+async fn lane_pump_early_authentication_preserves_open_timeout_budget() {
+    use super::authentication::{ActrChannelCredentials, RtcAuthentication};
+    use super::effects::test_support::NoopSessionOps;
+    use webrtc::data_channel::DataChannelEvent;
+
+    let peer = test_actr_id(1);
+    let local = test_actr_id(2);
+    let (_, _, first_record) = valid_peer_first_record(&peer, &local);
+
+    let (events_tx, events_rx) = mpsc::unbounded_channel();
+    let (sent_tx, mut sent_rx) = mpsc::unbounded_channel();
+    let channel = Arc::new(AuthenticationTestChannel {
+        events: tokio::sync::Mutex::new(events_rx),
+        sent: sent_tx,
+    });
+    let gate = Arc::new(super::session::InboundGenerationGate::with_generation(0));
+    gate.register_security(1);
+    let (lane_tx, mut lane_rx) = mpsc::channel(4);
+    let pump = tokio::spawn(super::session::lane_pump(
+        1,
+        LaneKind::RpcReliable,
+        channel,
+        super::session::LanePlumbing {
+            peer_id: peer.clone(),
+            lane_tx,
+            inbound: Arc::new(crate::wire::webrtc::rtc::inbound::InboundRouter::discard()),
+            inbound_generation: gate.clone(),
+            reassembly_limits: crate::transport::ReassemblyLimits::default(),
+        },
+        tokio_util::sync::CancellationToken::new(),
+        Some(RtcAuthentication::new(
+            ActrChannelCredentials::fixture(&local),
+            Arc::new(NoopSessionOps),
+            peer,
+            1,
+        )),
+    ));
+
+    events_tx
+        .send(authentication_test_message(&first_record))
+        .expect("deliver early authentication record");
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_secs(30)).await;
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !pump.is_finished(),
+        "early authentication record must not arm the proof deadline before OnOpen"
+    );
+    assert!(lane_rx.try_recv().is_err());
+
+    events_tx.send(DataChannelEvent::OnOpen).expect("open lane");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        sent_rx.try_recv().is_ok(),
+        "responder replayed the early record and answered after OnOpen"
+    );
+    assert!(!pump.is_finished());
+    assert!(lane_rx.try_recv().is_err());
+
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(matches!(
+        lane_rx.try_recv(),
+        Ok(LaneEvent::Closed {
+            generation: 1,
+            lane: LaneKind::RpcReliable,
+        })
+    ));
+    pump.await.expect("pump panicked");
+    assert!(gate.security(1).verified_peer().is_none());
+    assert!(gate.security(0).verified_peer().is_some());
 }
 
 /// A replacement whose proof is rejected must not become ready, and must not
