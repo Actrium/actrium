@@ -61,6 +61,11 @@ object GuestTabStore {
     var activeTabId: String? = null
         private set
 
+    /** Changes only for explicit tab operations in the overview. Home uses a
+     *  snapshot to distinguish an actual selection from dismissing the UI. */
+    var selectionVersion: Long = 0L
+        private set
+
     private var sessionFile: File? = null
     private val persistExecutor = Executors.newSingleThreadExecutor()
 
@@ -152,12 +157,14 @@ object GuestTabStore {
     /** null requests a blank new tab from the home page. */
     fun setActive(tabId: String?) {
         activeTabId = tabId?.takeIf { id -> openTabs.any { it.tabId == id } }
+        selectionVersion++
         persist()
     }
 
     /** Tells HomeActivity to open this address in a tab. */
     fun requestOpen(address: String) {
         openRequest = address
+        selectionVersion++
     }
 
     fun takeOpenRequest(): String? = openRequest.also { openRequest = null }
@@ -175,6 +182,7 @@ object GuestTabStore {
         val index = openTabs.indexOfFirst { it.tabId == tabId }
         if (index < 0) return
         openTabs.removeAt(index)
+        selectionVersion++
         pendingRendererClose += tabId
         snapshots.remove(tabId)
         snapshotDir?.let { dir ->

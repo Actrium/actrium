@@ -122,6 +122,7 @@ class HomeActivity : AppCompatActivity() {
     private var errorDialog: AlertDialog? = null
     private var latestGuestAttachRevision: String? = null
     private var awaitingOverviewResult = false
+    private var overviewSelectionVersion = 0L
     private var pendingExport: PendingExport? = null
     private val exportDocumentLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("*/*"),
@@ -155,6 +156,7 @@ class HomeActivity : AppCompatActivity() {
         binding.ivBack.setOnClickListener { onBackRequested() }
         binding.ivTabs.setOnClickListener {
             awaitingOverviewResult = true
+            overviewSelectionVersion = GuestTabStore.selectionVersion
             captureSnapshotThen {
                 startActivity(android.content.Intent(this, TabOverviewActivity::class.java))
             }
@@ -399,8 +401,10 @@ class HomeActivity : AppCompatActivity() {
      *  grid, then showing whichever tab the store says is active (or a blank
      *  content area for a fresh tab). */
     private fun applyOverviewChanges() {
-        viewModel.invalidateNavigation()
-        latestGuestAttachRevision = null
+        if (GuestTabStore.selectionVersion != overviewSelectionVersion) {
+            viewModel.invalidateNavigation()
+            latestGuestAttachRevision = null
+        }
         GuestTabStore.pendingRendererClose.toList().forEach { tabId ->
             GuestTabStore.pendingRendererClose.remove(tabId)
             rendererPool.closeTab(tabId)
