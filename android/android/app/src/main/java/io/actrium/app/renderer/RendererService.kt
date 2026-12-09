@@ -89,9 +89,9 @@ open class RendererService : Service() {
             packageFd: ParcelFileDescriptor?,
             profileJson: String?,
             frontRevision: String?,
-        ) {
-            packageFd ?: return
-            try {
+        ): String? {
+            packageFd ?: return "The Guest package descriptor is missing"
+            return try {
                 val revision = frontRevision?.takeIf { it.isNotEmpty() }
                     ?: error("The Front revision is missing")
                 val bytes = ParcelFileDescriptor.AutoCloseInputStream(packageFd).use { it.readBytes() }
@@ -109,10 +109,10 @@ open class RendererService : Service() {
                     }
                 }
                 AppLog.i(TAG) { "guest bundle ready for $tabId: ${code.length} chars (pid=${Process.myPid()})" }
+                null
             } catch (e: Exception) {
                 AppLog.e(TAG, e) { "failed to load package for $tabId" }
-                val message = e.message ?: "Failed to load the guest package"
-                mainHandler.post { host?.onGuestError(tabId, message) }
+                e.message ?: "Failed to load the guest package"
             }
         }
 

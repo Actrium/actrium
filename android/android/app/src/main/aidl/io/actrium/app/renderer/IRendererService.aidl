@@ -25,9 +25,10 @@ interface IRendererService {
     /**
      * Feeds a verified .actr package to the tab. The fd is positioned at 0;
      * the renderer receives its own dup and closes it after reading. The
-     * caller closes its descriptor once the call returns.
+     * caller closes its descriptor once the call returns. Returns null after
+     * the package is installed, or an error message before the tab is committed.
      */
-    void loadPackage(String tabId, in ParcelFileDescriptor packageFd, String profileJson, String frontRevision);
+    String loadPackage(String tabId, in ParcelFileDescriptor packageFd, String profileJson, String frontRevision);
 
     void setViewport(String tabId, int width, int height);
 

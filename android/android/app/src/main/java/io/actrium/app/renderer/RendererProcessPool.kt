@@ -125,7 +125,9 @@ class RendererProcessPool(
                     AppLog.i(TAG) { "embedded tab $tabId ($fingerprint) into host surface" }
                 }
                 if (packageBytes != null && !alreadyLoaded) {
-                    feedPackage(service, tabId, packageBytes, profileJson, frontRevision)
+                    feedPackage(service, tabId, packageBytes, profileJson, frontRevision)?.let { message ->
+                        error(message)
+                    }
                 }
                 mainHandler.post { onComplete(true, null) }
             } catch (e: Exception) {
@@ -148,12 +150,12 @@ class RendererProcessPool(
         packageBytes: ByteArray,
         profileJson: String?,
         frontRevision: String,
-    ) {
+    ): String? {
         val temp = File.createTempFile("guest-feed", ".actr", appContext.cacheDir)
         try {
             temp.writeBytes(packageBytes)
             ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-                service.loadPackage(tabId, fd, profileJson, frontRevision)
+                return service.loadPackage(tabId, fd, profileJson, frontRevision)
             }
         } finally {
             temp.delete()
