@@ -9,7 +9,7 @@ import ActrBindings
 
 private let logger = AppLogger.viewModel
 
-private enum BrowserTabNotificationContract {
+enum BrowserTabNotificationContract {
     static let tabId = RuntimeBridgeContract.tabId
     static let title = RuntimeBridgeContract.title
     static let icon = RuntimeBridgeContract.icon
@@ -74,6 +74,10 @@ class BrowserViewModel: ObservableObject {
     // mirrors it here so the Safari-style bottom bar can drive the same model.
     @Published var tabNavigationURLs: [UUID: [URL]] = [:]
     @Published var tabNavigationIndex: [UUID: Int] = [:]
+
+    /// Back/forward and loading state reported by each web tab's WKWebView.
+    /// Web tabs keep their history inside the web view, not in the arrays above.
+    @Published var webNavigationState: [UUID: WebTabNavigationState] = [:]
 
     // MARK: - System Tabs (It's a separate management, not a blend. tabs Array)
     @Published var systemTabs: [SystemTabType: Tab] = [:]
@@ -536,7 +540,7 @@ class BrowserViewModel: ObservableObject {
         return userInfo
     }
 
-    private func tabUpdatedUserInfo(
+    func tabUpdatedUserInfo(
         tabId: UUID,
         title: String?,
         icon: String?,
@@ -613,6 +617,10 @@ class BrowserViewModel: ObservableObject {
 
         // Cleans up caches View
         ActriumReactNativeHost.shared.removeViewForTab(tabId: id)
+        WKWebViewHolderManager.shared.remove(tabId: id)
+        webNavigationState.removeValue(forKey: id)
+        tabNavigationURLs.removeValue(forKey: id)
+        tabNavigationIndex.removeValue(forKey: id)
 
         // Clean up the snapshot.
         tabSnapshots.removeValue(forKey: id)
@@ -776,6 +784,9 @@ class BrowserViewModel: ObservableObject {
             ActriumReactNativeHost.shared.removeViewForTab(tabId: tab.id)
             releasedCount += 1
         }
+
+        // Web tabs hold a full WKWebView each; drop the inactive ones too.
+        WKWebViewHolderManager.shared.releaseInactiveWebViews(keeping: activeTabId)
 
         // 2. Release a copy of the snapshot memory (reduced disk copy, loaded as required)
         let snapshotCount = tabSnapshots.count
@@ -2006,11 +2017,18 @@ extension BrowserViewModel {
 
     func canGoBack(for tabId: UUID?) -> Bool {
         guard let tabId else { return false }
+        if isWebTab(tabId) {
+            return webNavigationState[tabId]?.canGoBack ?? false
+        }
         return (tabNavigationIndex[tabId] ?? 0) > 0
     }
 
     func canGoForward(for tabId: UUID?) -> Bool {
-        guard let tabId, let urls = tabNavigationURLs[tabId] else { return false }
+        guard let tabId else { return false }
+        if isWebTab(tabId) {
+            return webNavigationState[tabId]?.canGoForward ?? false
+        }
+        guard let urls = tabNavigationURLs[tabId] else { return false }
         return (tabNavigationIndex[tabId] ?? 0) < urls.count - 1
     }
 
@@ -2031,13 +2049,23 @@ extension BrowserViewModel {
     }
 
     func goBack() {
-        guard let tabId = currentTabId, canGoBack(for: tabId) else { return }
+        guard let tabId = currentTabId else { return }
+        if isWebTab(tabId) {
+            WKWebViewHolderManager.shared.existingHolder(for: tabId)?.goBack()
+            return
+        }
+        guard canGoBack(for: tabId) else { return }
         let index = (tabNavigationIndex[tabId] ?? 0) - 1
         applyNavigationEntry(at: index, for: tabId)
     }
 
     func goForward() {
-        guard let tabId = currentTabId, canGoForward(for: tabId) else { return }
+        guard let tabId = currentTabId else { return }
+        if isWebTab(tabId) {
+            WKWebViewHolderManager.shared.existingHolder(for: tabId)?.goForward()
+            return
+        }
+        guard canGoForward(for: tabId) else { return }
         let index = (tabNavigationIndex[tabId] ?? 0) + 1
         applyNavigationEntry(at: index, for: tabId)
     }
@@ -2067,8 +2095,64 @@ extension BrowserViewModel {
             return
         }
 
+        // Ordinary http/https addresses render in WKWebView. Other schemes
+        // keep the in-memory navigation stack and existing guest handling.
+        let scheme = url.scheme?.lowercased()
+        if scheme == "http" || scheme == "https" {
+            navigateCurrentTabToWebURL(url, tabId: tabId)
+            return
+        }
+
         recordVisitedURL(url, for: tabId)
         applyNavigationEntry(at: tabNavigationIndex[tabId] ?? 0, for: tabId)
+    }
+
+    /// Converts the tab into an ordinary web tab and loads `url` in WKWebView.
+    ///
+    /// All guest runtime markers are cleared so `Tab.isWebPage` becomes true,
+    /// and the RN root view is removed so the two hosts never coexist.
+    func navigateCurrentTabToWebURL(_ url: URL, tabId: UUID? = nil) {
+        guard let tabId = tabId ?? currentTabId,
+              let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+
+        // Stop any in-flight Realm navigation and detach its service binding.
+        realmNavigations.removeValue(forKey: tabId)?.task.cancel()
+        RealmServiceBindings.shared.remove(tabId)
+        capabilitySessionGrants.clear(tabId: tabId)
+        ActriumReactNativeHost.shared.removeViewForTab(tabId: tabId)
+
+        // Clear every guest marker checked by `Tab.hasGuestRuntime`.
+        tabs[index].appId = nil
+        tabs[index].htmlContent = nil
+        tabs[index].guestScript = nil
+        tabs[index].leftPanelScript = nil
+        tabs[index].rightPanelScript = nil
+        tabs[index].unifiedScript = nil
+        tabs[index].guestExtractedPath = nil
+        tabs[index].capabilityManifestJSON = nil
+        tabs[index].guestEntry = nil
+
+        tabs[index].url = url
+        tabs[index].title = url.host ?? url.absoluteString
+        tabs[index].reloadNonce &+= 1
+        tabs[index].scrollOffsets = [:]
+
+        // The web view owns its own back/forward history.
+        tabNavigationURLs.removeValue(forKey: tabId)
+        tabNavigationIndex.removeValue(forKey: tabId)
+        webNavigationState[tabId] = WebTabNavigationState()
+
+        NotificationCenter.default.post(
+            name: .tabUpdatedFromNative,
+            object: nil,
+            userInfo: tabUpdatedUserInfo(
+                tabId: tabId,
+                title: tabs[index].title,
+                icon: nil,
+                appUrl: url
+            )
+        )
+        scheduleSaveTabs()
     }
 
     /// What the address pill shows: the settled address, else the page title.
@@ -2153,6 +2237,18 @@ extension BrowserViewModel {
     /// view yet, in which case the previous snapshot is left in place.
     @discardableResult
     func captureTabSnapshot(for tabId: UUID) -> Bool {
+        // Web tabs snapshot their WKWebView asynchronously; there is no
+        // synchronous UIKit view to draw here.
+        if isWebTab(tabId) {
+            guard WKWebViewHolderManager.shared.existingHolder(for: tabId) != nil else {
+                return false
+            }
+            WKWebViewHolderManager.shared.takeSnapshot(for: tabId) { [weak self] image in
+                self?.setTabSnapshot(image, for: tabId)
+            }
+            return true
+        }
+
         guard let view = ActriumReactNativeHost.shared.cachedViewForTab(tabId: tabId),
               view.bounds.width > 0,
               view.bounds.height > 0 else {
