@@ -1,8 +1,10 @@
 import React from 'react';
-import { AppRegistry, DeviceEventEmitter, Text, TurboModuleRegistry, View, type TurboModule } from 'react-native';
+import { AppRegistry, DeviceEventEmitter, NativeModules, Text, TurboModuleRegistry, View, type TurboModule } from 'react-native';
 import { ActrErrorPage } from '../../packages/actrium/src/runtime-host/ActrErrorPage';
 import { StandaloneGuestApp } from '../../packages/actrium/src/runtime-host/StandaloneGuestApp';
 import type { TabConfig } from '../../packages/actrium/src/runtime-host/types';
+import { GuestDiagramContext } from './GuestDiagram';
+import { GuestSelectionSurface } from './GuestSelection';
 
 interface RendererModule extends TurboModule {
   installSandbox(): boolean;
@@ -12,6 +14,10 @@ interface RendererModule extends TurboModule {
 type Props = { view: string; tab: TabConfig };
 
 const renderer = TurboModuleRegistry.get<RendererModule>('ActriumRenderer');
+
+function copySelectedText(text: string) {
+  NativeModules.Clipboard.setString(text);
+}
 
 class GuestErrorBoundary extends React.Component<
   React.PropsWithChildren<{ report: (error: string, code: string) => void }>, { crashed: boolean }
@@ -40,6 +46,8 @@ function RuntimeApp({ view, tab }: Props) {
     if (!renderer) throw new Error('The ACTR renderer transport is unavailable.');
     return JSON.parse(await renderer.request(JSON.stringify({ view, method, payload })));
   }, [view]);
+  const renderDiagram = React.useCallback((source: { markdown: string; displayMath?: boolean; dark?: boolean }) =>
+    request('diagram.render', source), [request]);
   const report = React.useCallback((error?: string, errorCode?: string) => {
     void renderer?.request(JSON.stringify({ view, method: 'loaded', error, errorCode })).catch(() => {
       setBridgeError(true);
@@ -127,14 +135,18 @@ function RuntimeApp({ view, tab }: Props) {
       {bridgeError && <Text>The ACTR renderer transport could not complete the request.</Text>}
       {installed && bounds && (
         <GuestErrorBoundary report={report}>
-          <StandaloneGuestApp
-            tab={{ ...tab, capabilitySnapshotJSON }}
-            isOverviewMode={false}
-            containerWidth={bounds.width}
-            containerHeight={bounds.height}
-            onLoadState={report}
-            nativeModules={nativeModules}
-          />
+          <GuestDiagramContext.Provider value={renderDiagram}>
+            <GuestSelectionSurface writeText={copySelectedText}>
+              <StandaloneGuestApp
+                tab={{ ...tab, capabilitySnapshotJSON }}
+                isOverviewMode={false}
+                containerWidth={bounds.width}
+                containerHeight={bounds.height}
+                onLoadState={report}
+                nativeModules={nativeModules}
+              />
+            </GuestSelectionSurface>
+          </GuestDiagramContext.Provider>
         </GuestErrorBoundary>
       )}
     </View>

@@ -17,6 +17,7 @@ $name = 'ActriumRnwHelper'
 $out = Join-Path $work 'windows/x64/Release'
 $helper = Join-Path $out "$name.exe"
 $bundle = Join-Path $out 'Bundle/actrium.windows.bundle'
+$diagramAssets = Join-Path $out 'Bundle/GuestDiagrams'
 $nativeStamp = Join-Path $work 'actrium-native-inputs.txt'
 $bundleStamp = Join-Path $work 'actrium-bundle-inputs.txt'
 
@@ -43,7 +44,7 @@ function Test-CurrentOutput([string] $output, [string] $stamp, [string] $fingerp
 $buildNative = $true
 $buildBundle = $true
 if ($Incremental) {
-    $nativeInputs = @('windows/rnw/Build.ps1', 'windows/rnw/native', 'packages/keel/native',
+    $nativeInputs = @('windows/rnw/Build.ps1', 'windows/rnw/native', 'windows/rnw/patches', 'packages/keel/native',
         'examples/keel/windows-demo/windows/KeelSandboxNative')
     $bundleInputs = @('windows/rnw', 'windows/tests/rnw/metro.config.cjs', 'package.json', 'pnpm-lock.yaml',
         'pnpm-workspace.yaml', 'packages/actrium', 'packages/actrium-app-sdk', 'packages/actrium-runtime-host',
@@ -51,7 +52,8 @@ if ($Incremental) {
     $nativeFingerprint = "${WindowsSdkVersion}:$(Get-SourceFingerprint $nativeInputs)"
     $bundleFingerprint = Get-SourceFingerprint $bundleInputs
     $buildNative = $Force -or -not (Test-CurrentOutput $helper $nativeStamp $nativeFingerprint)
-    $buildBundle = $Force -or -not (Test-CurrentOutput $bundle $bundleStamp $bundleFingerprint)
+    $buildBundle = $Force -or -not (Test-CurrentOutput $bundle $bundleStamp $bundleFingerprint) -or
+        -not (Test-Path -LiteralPath (Join-Path $diagramAssets 'index.html') -PathType Leaf)
 }
 if (-not $buildNative -and -not $buildBundle) {
     Write-Host 'Windows ACTR renderer is up to date.'
@@ -79,6 +81,17 @@ if ($buildNative) {
 function Invoke-Checked([string] $command, [string[]] $arguments) {
     & $command @arguments | ForEach-Object { Write-Host $_ }
     if ($LASTEXITCODE -ne 0) { throw "$command failed with exit code $LASTEXITCODE." }
+}
+
+function Update-TextSelection([string] $workspace) {
+    # The caller can put the Helper workspace outside the repository.
+    $arguments = @('-C', $repo, '-c', 'core.autocrlf=false', 'apply', '--unsafe-paths', '--ignore-space-change',
+        "--directory=$($workspace.Replace('\','/'))")
+    foreach ($file in 'react-native-windows-selection.patch', 'react-native-windows-pointer-events.patch', 'react-native-windows-selection-drag.patch') {
+        $patch = Join-Path $PSScriptRoot "patches/$file"
+        & git @arguments --reverse --check $patch 2>$null
+        if ($LASTEXITCODE -ne 0) { Invoke-Checked git ($arguments + @($patch)) }
+    }
 }
 
 function Update-TextInputCoordinates([string] $sourceRoot) {
@@ -160,6 +173,7 @@ try {
     }
         $rnwSource = (Resolve-Path -LiteralPath 'node_modules/react-native-windows').Path
         Update-TextInputCoordinates $rnwSource
+        Update-TextSelection $work
         $rnw = Join-Path $rnwSource 'Microsoft.ReactNative.Cxx'
         # RNW's source project references must inherit the Helper's x64 platform.
         $solution = "windows/$name.sln"
@@ -226,6 +240,7 @@ try {
             '--entry-file', (Join-Path $PSScriptRoot 'Host.tsx'), '--platform', 'windows', '--dev', 'false',
             '--bundle-output', $bundle, '--assets-dest', $bundles, '--max-workers', '4')
         if (-not (Test-Path -LiteralPath $bundle -PathType Leaf)) { throw "Renderer build did not produce '$bundle'." }
+        Invoke-Checked node @((Join-Path $repo 'packages/actrium/scripts/bundle-windows-diagrams.mjs'), $diagramAssets)
         if ($Incremental) { Set-Content -LiteralPath $bundleStamp -Value $bundleFingerprint -Encoding ascii -NoNewline }
     }
     Write-Output $helper

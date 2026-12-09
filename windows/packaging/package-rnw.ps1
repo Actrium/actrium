@@ -60,7 +60,7 @@ try {
         Copy-Item -LiteralPath $entry.FullName -Destination $helperDestination -Recurse
     }
     foreach ($file in 'Actrium.exe', 'actrium_core.dll', 'actr.dll', 'rnw/ActriumRnwHelper.exe',
-        'rnw/Microsoft.ReactNative.dll', 'rnw/hermes.dll', 'rnw/Bundle/actrium.windows.bundle') {
+        'rnw/Microsoft.ReactNative.dll', 'rnw/hermes.dll', 'rnw/Bundle/actrium.windows.bundle', 'rnw/Bundle/GuestDiagrams/index.html') {
         if (-not (Test-Path -LiteralPath (Join-Path $destination $file))) {
             throw "Missing portable application file: $file"
         }

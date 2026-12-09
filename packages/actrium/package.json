@@ -58,7 +58,9 @@
     "husky": "^9.1.7",
     "patch-package": "^8.0.0",
     "react-test-renderer": "19.0.0",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "vite": "8.4.2",
+    "vite-plugin-wasm": "3.6.0"
   },
   "optionalDependencies": {
     "@react-native-macos/virtualized-lists": "^0.81.1",

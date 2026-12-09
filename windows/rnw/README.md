@@ -102,8 +102,15 @@ Get-Process ActriumRnwHelper | Select-Object Id, Path
 For a signed package with these capabilities, use the Chinese IME in its
 input, open the native menus and check that the clipboard, file picker and
 save dialog prompt for the active tab. Check packaged images and the
-dynamic tab title. Windows uses its Fabric SVG renderer and renders Markdown
-headings, lists, tables, and code. Diagram fences appear as source.
+dynamic tab title. Windows renders Markdown headings, lists, tables, and code,
+inline `$...$` math, math between standalone `$$` lines, and `:::weather` cards
+with supplied YAML or JSON data. The local diagram
+renderer supports `echarts`, `vega`, `vega-lite`, `chart`, `chartjs`, `dot`,
+`graphviz`, `d2`, `mermaid`, and basic `plantuml` declarations and relationships.
+Closed fences render as they arrive. Pass `sourceState="complete"` to render an
+unclosed final fence. Other PlantUML syntax appears as source.
+Drag with the primary mouse button to select text across paragraphs in a
+Markdown document. Press `Ctrl+C` to copy the selected plain text.
 
 Speech playback and recognition are deferred. Signed Guests that declare
 these capabilities can open. A call to unavailable playback or recognition

@@ -5,7 +5,7 @@ namespace Actrium.Windows;
 
 internal sealed class ActrWindowsHost(
     Form owner, Control surface, VerifiedActrLaunch package, string profile, Func<bool> isActive,
-    Action<string> setTitle) : IDisposable
+    Action<string> setTitle, Func<ActrDiagramSource, CancellationToken, Task<object?>> renderDiagram) : IDisposable
 {
     private static readonly Dictionary<string, string> PermissionLabels = new()
     {
@@ -24,7 +24,7 @@ internal sealed class ActrWindowsHost(
     public ActrFileReferences FileReferences => files.References;
 
     public bool Handles(string? method) => method is "permission.request" or "clipboard.write" or "menu.show"
-        or "file.pick" or "file.cached" or "file.access" or "file.save" or "asset.image" or "tab.title";
+        or "file.pick" or "file.cached" or "file.access" or "file.save" or "asset.image" or "tab.title" or "diagram.render";
 
     public Task<object?> ReceiveAsync(string method, JsonElement input, CancellationToken cancellation) => method switch
     {
@@ -36,6 +36,13 @@ internal sealed class ActrWindowsHost(
     private async Task<object?> DispatchAsync(string method, JsonElement input, CancellationToken cancellation)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        if (method == "diagram.render")
+        {
+            var source = new ActrDiagramSource(ReadString(input, "markdown", 64 * 1024),
+                input.TryGetProperty("displayMath", out var displayMath) ? displayMath.GetBoolean() : null,
+                ReadOptionalBool(input, "dark"));
+            return await renderDiagram(source, cancellation);
+        }
         if (method == "tab.title")
         {
             RequireCapability("host:tab.setTitle");

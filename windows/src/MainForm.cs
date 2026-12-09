@@ -336,6 +336,7 @@ internal sealed partial class MainForm : Form
         foreach (var tab in closingTabs)
             tab.Dispose();
 
+        actrDiagrams?.Dispose();
         browserSyncScheduler.Dispose();
     }
 

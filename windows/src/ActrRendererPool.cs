@@ -42,7 +42,7 @@ internal sealed class ActrRendererPool
         }
     }
 
-    private static string HelperPath()
+    internal static string HelperPath()
     {
         var path = Environment.GetEnvironmentVariable("ACTRIUM_WINDOWS_RNW_HELPER");
         if (string.IsNullOrWhiteSpace(path))

@@ -9,40 +9,14 @@ import { Supramark as SupramarkRenderer } from '@goaskaway/supramark-rn';
 import structuredClone from '@ungap/structured-clone';
 import { InitialScrollContent } from 'keel/host/preset';
 import { DocumentSelectionContext } from './DocumentSelectionSurface';
+import { canRenderGuestDiagram } from './guest-diagram-policy.mjs';
 import { renderWeatherCard } from './guest-weather-card';
 
 // Vega-Lite requires structuredClone when its module is first loaded.
 globalThis.structuredClone ??= structuredClone;
 
 const config = { features: [{ id: '@supramark/feature-math', enabled: true }] };
-const diagramEngines = new Set([
-  'echarts', 'vega', 'vega-lite', 'chart', 'chartjs', 'dot', 'graphviz',
-  'd2', 'mermaid',
-]);
 const containerRenderers = { weather: renderWeatherCard };
-
-// The native PlantUML entry point can access host files during preprocessing
-// and image layout. Render plain declarations and relationships and leave the
-// full language as source until the adapter provides an isolated mode.
-const plantumlDeclaration = /^(?:participant|actr|boundary|control|entity|database|collections|queue|class|interface|component|abstract class|enum) (?:[\p{L}\p{N}_]+|"[\p{L}\p{N} _.-]+")(?: as [\p{L}\p{N}_]+)?$/u;
-const plantumlRelation = /^[\p{L}\p{N}_]+\s*(?:<?[-.]+>{0,2}|<\|[-.]+|[-.]+\|>|[o*]--|--[o*])\s*[\p{L}\p{N}_]+$/u;
-const plantumlLabel = /^[\p{L}\p{M}\p{N} .,!?_()-]+$/u;
-
-function isPlainPlantumlRelation(statement) {
-  const colon = statement.indexOf(':');
-  if (colon === -1) return plantumlRelation.test(statement);
-  return plantumlRelation.test(statement.slice(0, colon).trimEnd())
-    && plantumlLabel.test(statement.slice(colon + 1).trimStart());
-}
-
-function canRenderDiagram(node) {
-  if (node.engine !== 'plantuml') return diagramEngines.has(node.engine);
-  return node.code.split(/\r?\n/).every((line) => {
-    const statement = line.trim();
-    return !statement || statement === '@startuml' || statement === '@enduml'
-      || plantumlDeclaration.test(statement) || isPlainPlantumlRelation(statement);
-  });
-}
 
 function displayNodes(node) {
   const children = node.children?.flatMap(displayNodes);
@@ -54,7 +28,7 @@ function displayNodes(node) {
     case 'image':
       return [{ type: 'text', value: node.alt ?? '' }];
     case 'diagram':
-      return canRenderDiagram(node) ? [node] : [{ type: 'code', value: node.code }];
+      return canRenderGuestDiagram(node) ? [node] : [{ type: 'code', value: node.code }];
     default:
       return [children ? { ...node, children } : node];
   }

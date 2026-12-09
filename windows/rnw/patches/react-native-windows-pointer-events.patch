@@ -1,0 +1,28 @@
+diff --git a/node_modules/react-native/ReactCommon/react/renderer/components/view/BaseViewProps.cpp b/node_modules/react-native/ReactCommon/react/renderer/components/view/BaseViewProps.cpp
+index dc9d79534..20710fc95 100644
+--- a/node_modules/react-native/ReactCommon/react/renderer/components/view/BaseViewProps.cpp
++++ b/node_modules/react-native/ReactCommon/react/renderer/components/view/BaseViewProps.cpp
+@@ -402,6 +402,10 @@ void BaseViewProps::setProp(
+     // events field
+     VIEW_EVENT_CASE(PointerEnter);
+     VIEW_EVENT_CASE(PointerEnterCapture);
++    VIEW_EVENT_CASE(PointerDown);
++    VIEW_EVENT_CASE(PointerDownCapture);
++    VIEW_EVENT_CASE(PointerUp);
++    VIEW_EVENT_CASE(PointerUpCapture);
+     VIEW_EVENT_CASE(PointerMove);
+     VIEW_EVENT_CASE(PointerMoveCapture);
+     VIEW_EVENT_CASE(PointerLeave);
+diff --git a/node_modules/react-native-windows/Libraries/NativeComponent/BaseViewConfig.windows.js b/node_modules/react-native-windows/Libraries/NativeComponent/BaseViewConfig.windows.js
+index ccdfdee4b..f82044fcd 100644
+--- a/node_modules/react-native-windows/Libraries/NativeComponent/BaseViewConfig.windows.js
++++ b/node_modules/react-native-windows/Libraries/NativeComponent/BaseViewConfig.windows.js
+@@ -428,6 +428,8 @@ const validAttributesForEventProps = {
+   onClickCapture: true,
+   onPointerUp: true,
+   onPointerDown: true,
++  onPointerDownCapture: true,
++  onPointerUpCapture: true,
+   onPointerCancel: true,
+   onPointerEnter: true,
+   onPointerMove: true,
