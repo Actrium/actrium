@@ -56,9 +56,8 @@ test('keeps requests alive when a tab closes before React unmounts it', async ()
   assert.equal(await secondTab, 'second tab AST');
 });
 
-test('coalesces streaming revisions and parses the final message during a slow chart', async (context) => {
-  context.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
-  const { createMarkdownUpdates, createSupramarkRequests } = await import('../../rnw/supramark-requests.mjs');
+test('parses the final message during a slow chart', async () => {
+  const { createMarkdownParseScheduler, createSupramarkRequests } = await import('../../rnw/supramark-requests.mjs');
   const chart = Promise.withResolvers();
   const sent = [];
   const requests = createSupramarkRequests(async (json) => {
@@ -66,21 +65,49 @@ test('coalesces streaming revisions and parses the final message during a slow c
     sent.push([payload.operation, payload.source]);
     return JSON.stringify(payload.operation === 'parse' ? payload.source : await chart.promise);
   });
-  let reading;
-  const updates = createMarkdownUpdates((source) => { reading = requests.parse(source); });
-
   const rendering = requests.render('mermaid', 'slow chart');
   await Promise.resolve();
-  for (let index = 0; index < 256; index++) updates.update(`Partial ${index}`, 'streaming');
-  context.mock.timers.tick(50);
-  assert.equal(await reading, 'Partial 255');
-  updates.update('Obsolete', 'streaming');
-  updates.update('Final text', 'complete');
-  assert.equal(await reading, 'Final text');
-  context.mock.timers.tick(50);
-  assert.deepEqual(sent, [['render', 'slow chart'], ['parse', 'Partial 255'], ['parse', 'Final text']]);
+  const schedule = createMarkdownParseScheduler()();
+  assert.equal(await schedule(() => requests.parse('Final text'), new AbortController().signal), 'Final text');
+  assert.deepEqual(sent, [['render', 'slow chart'], ['parse', 'Final text']]);
   chart.resolve('<svg/>');
   assert.equal(await rendering, '<svg/>');
+});
+
+test('replaces waiting revisions for one message before starting its final parse deadline', async (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { createMarkdownParseScheduler, createSupramarkRequests } = await import('../../rnw/supramark-requests.mjs');
+  const initial = Promise.withResolvers();
+  const sent = [];
+  const requests = createSupramarkRequests(async (json) => {
+    const { payload } = JSON.parse(json);
+    sent.push([payload.source, payload.timeoutMs]);
+    return JSON.stringify(payload.source === 'Initial' ? await initial.promise : payload.source);
+  });
+  const newMessage = createMarkdownParseScheduler();
+  const signal = new AbortController().signal;
+  const schedule = newMessage();
+  const first = assert.rejects(schedule(() => requests.parse('Initial'), signal), /initial deadline/);
+  const old1 = schedule(() => requests.parse('Old one'), signal);
+  context.mock.timers.tick(50);
+  const other = newMessage()(() => requests.parse('Other message'), signal);
+  const old2 = schedule(() => requests.parse('Old two'), signal);
+  context.mock.timers.tick(50);
+  const final = schedule(() => requests.parse('Final text'), signal);
+  const closed = new AbortController();
+  const cancelled = newMessage()(() => requests.parse('Closed tab'), closed.signal);
+  closed.abort();
+  assert.equal(await old1, undefined);
+  assert.equal(await old2, undefined);
+  assert.equal(await cancelled, undefined);
+
+  context.mock.timers.tick(20_000);
+  assert.deepEqual(sent, [['Initial', 20_000]]);
+  initial.reject(new Error('initial deadline'));
+  await first;
+  assert.equal(await final, 'Final text');
+  assert.equal(await other, 'Other message');
+  assert.deepEqual(sent, [['Initial', 20_000], ['Final text', 20_000], ['Other message', 20_000]]);
 });
 
 test('expires a request that times out in the transport queue', async (context) => {

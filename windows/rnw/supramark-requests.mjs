@@ -1,5 +1,11 @@
 const requestTimeoutMs = 20_000;
-const streamingIntervalMs = 50;
+
+async function sendRequest(transport, request, timeoutMs) {
+  const reply = await transport(JSON.stringify({
+    view: '', method: 'supramark.process', payload: { ...request, timeoutMs },
+  }));
+  return JSON.parse(reply);
+}
 
 function createRequestLane(transport) {
   let tail = Promise.resolve();
@@ -17,10 +23,7 @@ function createRequestLane(transport) {
           expire();
           return;
         }
-        const reply = await transport(JSON.stringify({
-          view: '', method: 'supramark.process', payload: { ...request, timeoutMs },
-        }));
-        resolve(JSON.parse(reply));
+        resolve(await sendRequest(transport, request, timeoutMs));
       } catch (error) {
         reject(error);
       } finally {
@@ -31,37 +34,55 @@ function createRequestLane(transport) {
 }
 
 export function createSupramarkRequests(transport) {
-  const parse = createRequestLane(transport);
   const render = createRequestLane(transport);
   return {
-    parse: (source, options) => parse({ operation: 'parse', source, options }),
+    // The document scheduler owns the parse queue. Only dispatched work gets a deadline.
+    parse: (source, options) => sendRequest(transport, { operation: 'parse', source, options }, requestTimeoutMs),
     render: (engine, source, options) => render({ operation: 'render', engine, source, options }),
   };
 }
 
-export function createMarkdownUpdates(publish) {
-  let latest;
-  let timer;
-  const cancel = () => {
-    clearTimeout(timer);
-    timer = undefined;
-    latest = undefined;
-  };
+export function createMarkdownParseScheduler() {
+  const pending = new Map();
+  let running = false;
 
-  return {
-    update(markdown, sourceState) {
-      if (sourceState === 'complete') {
-        cancel();
-        publish(markdown, sourceState);
+  async function runNext() {
+    if (running || pending.size === 0) return;
+    const [message, job] = pending.entries().next().value;
+    pending.delete(message);
+    job.stopListening();
+    running = true;
+    try {
+      job.resolve(await job.run());
+    } catch (error) {
+      job.reject(error);
+    } finally {
+      running = false;
+      void runNext();
+    }
+  }
+
+  return function createMessageScheduler() {
+    const message = Symbol();
+    return (run, signal) => new Promise((resolve, reject) => {
+      if (signal.aborted) {
+        resolve(undefined);
         return;
       }
-      latest = markdown;
-      timer ??= setTimeout(() => {
-        const source = latest;
-        cancel();
-        publish(source, 'streaming');
-      }, streamingIntervalMs);
-    },
-    cancel,
+
+      const job = { run, resolve, reject, cancel, stopListening };
+      function stopListening() { signal.removeEventListener('abort', cancel); }
+      function cancel() {
+        stopListening();
+        if (pending.get(message) === job) pending.delete(message);
+        resolve(undefined);
+      }
+
+      const previous = pending.get(message);
+      pending.set(message, job);
+      previous?.cancel();
+      signal.addEventListener('abort', cancel, { once: true });
+      void runNext();
+    });
   };
 }

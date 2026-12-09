@@ -4,6 +4,11 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  '@goaskaway/supramark-rn@0.1.0-rc.5':
+    hash: qmdn26j5veyvqxnfvbwi6ciosa
+    path: patches/@goaskaway__supramark-rn@0.1.0-rc.5.patch
+
 importers:
 
   .: {}
@@ -263,7 +268,7 @@ importers:
         version: 0.1.0-rc.5(@goaskaway/supramark-engines@0.1.0-rc.5(react-native-macos@0.81.1(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@react-native/metro-config@0.81.5(@babel/core@7.29.7))(@types/react@19.0.0)(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0))(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0))(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)
       '@goaskaway/supramark-rn':
         specifier: 0.1.0-rc.5
-        version: 0.1.0-rc.5(yu2umxc7dglyfftc4iqvzrgp4a)
+        version: 0.1.0-rc.5(patch_hash=qmdn26j5veyvqxnfvbwi6ciosa)(yu2umxc7dglyfftc4iqvzrgp4a)
       '@goaskaway/supramark-rn-selection':
         specifier: 0.1.0-rc.5
         version: 0.1.0-rc.5(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)
@@ -6731,7 +6736,7 @@ snapshots:
       react: 19.0.0
       react-native: 0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0)
 
-  '@goaskaway/supramark-rn@0.1.0-rc.5(yu2umxc7dglyfftc4iqvzrgp4a)':
+  '@goaskaway/supramark-rn@0.1.0-rc.5(patch_hash=qmdn26j5veyvqxnfvbwi6ciosa)(yu2umxc7dglyfftc4iqvzrgp4a)':
     dependencies:
       '@goaskaway/supramark-core': 0.1.0-rc.5
       '@goaskaway/supramark-engines': 0.1.0-rc.5(react-native-macos@0.81.1(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@react-native/metro-config@0.81.5(@babel/core@7.29.7))(@types/react@19.0.0)(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0))(react-native@0.79.6(@babel/core@7.29.7)(@react-native-community/cli@20.2.0(typescript@5.9.3))(@types/react@19.0.0)(react@19.0.0))(react@19.0.0)

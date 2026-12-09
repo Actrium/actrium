@@ -4,31 +4,17 @@ import { Supramark as SupramarkRenderer } from '@goaskaway/supramark-rn';
 import { InitialScrollContent } from 'keel/host/preset';
 import { renderWeatherCard } from '../../packages/actrium/src/runtime-host/guest-weather-card';
 import { useGuestSelection } from './GuestSelection';
-import { createMarkdownUpdates } from './supramark-requests.mjs';
+import { createMarkdownParseScheduler } from './supramark-requests.mjs';
 
 const config = { features: [{ id: '@supramark/feature-math', enabled: true }] };
 const containerRenderers = { weather: renderWeatherCard };
 // RNW uses an 80% baseline for fixed lines. Leave room for the inline MathJax view.
 const textLineHeight = 26;
-
-function useMarkdownSnapshot(markdown, sourceState) {
-  const [snapshot, setSnapshot] = React.useState({ markdown, sourceState });
-  const updates = React.useMemo(() => createMarkdownUpdates((next, state) => {
-    setSnapshot((current) => current.markdown === next && current.sourceState === state
-      ? current : { markdown: next, sourceState: state });
-  }), []);
-  React.useLayoutEffect(() => updates.cancel, [updates]);
-  React.useLayoutEffect(() => { updates.update(markdown, sourceState); }, [updates, markdown, sourceState]);
-  return sourceState === 'complete' ? { markdown, sourceState } : snapshot;
-}
-
-function StreamingSupramark({ markdown, sourceState, ...props }) {
-  const snapshot = useMarkdownSnapshot(markdown, sourceState);
-  return <SupramarkRenderer {...props} {...snapshot} />;
-}
+const createMessageScheduler = createMarkdownParseScheduler();
 
 export function Supramark({ markdown, sourceState = 'streaming', theme, paddingHorizontal, variant }) {
   const selection = useGuestSelection();
+  const scheduleDocumentParse = React.useMemo(createMessageScheduler, []);
   const styles = React.useMemo(() => ({
     root: { paddingHorizontal },
     paragraph: { lineHeight: textLineHeight },
@@ -49,7 +35,8 @@ export function Supramark({ markdown, sourceState = 'streaming', theme, paddingH
     {variant === 'error' ? (
       <Text selectable style={{ paddingHorizontal, color: dark ? '#f5f5f5' : '#191a1d' }}>{markdown}</Text>
     ) : (
-      <StreamingSupramark markdown={markdown} sourceState={sourceState} theme={dark ? 'dark' : 'light'}
+      <SupramarkRenderer markdown={markdown} sourceState={sourceState}
+        scheduleDocumentParse={scheduleDocumentParse} theme={dark ? 'dark' : 'light'}
         config={config} styles={styles} selection={selection} containerRenderers={containerRenderers} />
     )}
   </InitialScrollContent>;
