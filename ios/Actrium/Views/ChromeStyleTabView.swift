@@ -15,6 +15,7 @@ import ActriumCore
 private enum ChromeTabNotificationContract {
     static let systemAppType = RuntimeBridgeContract.systemAppType
     static let additionalProps = "additionalProps"
+    static let tabId = RuntimeBridgeContract.tabId
 }
 
 // MARK: - Chrome Style Tab View
@@ -50,6 +51,20 @@ struct ChromeStyleTabView: View {
                 }
                 .onChange(of: viewModel.actriumMode) { oldValue, newValue in
                     handleActriumModeChange(newValue)
+                }
+                // macOS timing: a tab whose content settled (address change,
+                // RN update) re-captures 0.5s later, after rendering settles,
+                // so the next overview shows current content.
+                .onReceive(NotificationCenter.default.publisher(for: .tabUpdatedFromNative)) { notification in
+                    guard let info = notification.userInfo,
+                          let tabIdStr = info[ChromeTabNotificationContract.tabId] as? String,
+                          let tabId = UUID(uuidString: tabIdStr),
+                          let focused = focusedTab, focused.id == tabId else { return }
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 500_000_000)
+                        guard focusedTab?.id == tabId else { return }
+                        viewModel.captureTabSnapshot(for: tabId)
+                    }
                 }
                 .onChange(of: viewModel.tabs.count) { oldValue, newValue in
                     handleTabsCountChange()
@@ -137,6 +152,12 @@ struct ChromeStyleTabView: View {
     private func handleActriumModeChange(_ newValue: ActriumMode) {
         switch newValue {
         case .overview:
+            // macOS rule: screen the focused tab before it leaves, so the
+            // overview card carries the page the user just left — no async
+            // window in which the card falls back to the plain plate.
+            if let leaving = focusedTab, leaving.url != nil {
+                viewModel.captureTabSnapshot(for: leaving.id)
+            }
             focusedTab = nil
         case .focus(let tabId):
             // Only from overview Enter focus Time Settings focusedTab(Eject) sheet)
@@ -567,6 +588,8 @@ struct ChromeTabFocusView: View {
 
     @State private var hoveredTabId: UUID?
     @State private var viewWidth: CGFloat = 390
+    /// Coalesces the post-resize re-capture.
+    @State private var snapshotResizeTask: Task<Void, Never>?
     /// Favorites shown on the start page; loaded on the page's appear so the
     /// body itself never reads the database.
     @State private var startPageBookmarks: [AppleBrowserBookmarkItem] = []
@@ -644,6 +667,17 @@ struct ChromeTabFocusView: View {
                             object: nil,
                             userInfo: tab.runtimeFullscreenEnteredUserInfo
                         )
+                        // macOS rule: a tab entering focus with no cached
+                        // snapshot schedules one coalesced capture; tabs that
+                        // already have one never pay for a re-render.
+                        if viewModel.tabSnapshots[tab.id] == nil {
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 300_000_000)
+                                guard currentTab?.id == tab.id,
+                                      viewModel.tabSnapshots[tab.id] == nil else { return }
+                                viewModel.captureTabSnapshot(for: tab.id)
+                            }
+                        }
                     }
                     .onDisappear {
                         // Tab Exit fullscreen view
@@ -655,6 +689,15 @@ struct ChromeTabFocusView: View {
                     }
                     .onChange(of: geometry.size.width) { _, newWidth in
                         viewWidth = newWidth
+                        // macOS rule: after geometry settles (rotation,
+                        // Split View), the visible tab re-captures so the
+                        // snapshot matches the new page geometry.
+                        snapshotResizeTask?.cancel()
+                        snapshotResizeTask = Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 300_000_000)
+                            guard !Task.isCancelled, let focused = currentTab else { return }
+                            viewModel.captureTabSnapshot(for: focused.id)
+                        }
                     }
                     .onChange(of: tab.id) { oldTabId, newTabId in
                         // Focus Mode-down Switch tab , you can quit the old one first. tab♪ And then new ♪ tab
