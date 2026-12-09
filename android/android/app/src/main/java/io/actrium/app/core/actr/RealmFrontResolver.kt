@@ -48,8 +48,14 @@ class RealmFrontResolver(context: Context) {
     private val trust = RealmTrustStore(appContext)
     private val joinService = RealmJoinService(appContext)
 
-    class RealmFlowException(message: String, cause: Throwable? = null) :
+    open class RealmFlowException(message: String, cause: Throwable? = null) :
         Exception(message, cause)
+
+    class InvalidAddressException(message: String, cause: Throwable? = null) :
+        RealmFlowException(message, cause)
+
+    class PackageVerificationException(message: String, cause: Throwable? = null) :
+        RealmFlowException(message, cause)
 
     data class ResolvedRealmFront(
         val address: String,
@@ -84,17 +90,17 @@ class RealmFrontResolver(context: Context) {
         val info = try {
             ActriumCore.parseActrUri(address, InstallationIdProvider.getOrCreate(appContext))
         } catch (e: Exception) {
-            throw RealmFlowException("The Realm address is invalid: ${e.message}", e)
+            throw InvalidAddressException("The Realm address is invalid: ${e.message}", e)
         }
         val realmId = info.realmId
-            ?: throw RealmFlowException("The address is missing a Realm ID")
+            ?: throw InvalidAddressException("The address is missing a Realm ID")
         if (info.isLocal) {
             // macOS: "Local Realms do not accept invitations."
             if (invite != null) throw RealmFlowException("Local Realms do not accept invitations.")
             throw RealmFlowException("Local Realm instance addresses are not supported yet")
         }
         val discoveryUrl = info.discoveryUrl
-            ?: throw RealmFlowException("The address has no discovery URL")
+            ?: throw InvalidAddressException("The address has no discovery URL")
         val realmName = "$realmId@${info.domain}"
 
         // Layer 1: authority descriptor + TOFU pins.
@@ -208,19 +214,19 @@ class RealmFrontResolver(context: Context) {
                 trust.savePublisher(publisherDomain, publisherBody, accepted.pinsJson)
             }.profile
         } catch (e: Exception) {
-            throw RealmFlowException("Publisher verification failed: ${e.message}", e)
+            throw PackageVerificationException("Publisher verification failed: ${e.message}", e)
         }
 
         // Layer 4: package download + digest pin + signature verification.
         val digest = profile.packageSha256.lowercase()
         if (!digest.matches(Regex("[0-9a-f]{64}"))) {
-            throw RealmFlowException("Invalid package digest in the Realm Profile: $digest")
+            throw PackageVerificationException("Invalid package digest in the Realm Profile: $digest")
         }
         onProgress("Downloading the Front package…\n${profile.packageHref}")
         val archive = fetchBytes(profile.packageHref, MAX_PACKAGE_BYTES, "the Front package")
         val actualDigest = sha256Hex(archive)
         if (actualDigest != digest) {
-            throw RealmFlowException(
+            throw PackageVerificationException(
                 "PACKAGE_DIGEST_MISMATCH: the downloaded package does not match the digest " +
                     "pinned by the Realm Profile (expected ${digest.take(12)}…, got ${actualDigest.take(12)}…)"
             )
@@ -228,7 +234,7 @@ class RealmFrontResolver(context: Context) {
 
         val publisherKeys = fixedArchiveVerificationKeys(publisher)
         if (publisherKeys.isEmpty()) {
-            throw RealmFlowException("Publisher ${publisher.domain} has no usable package signing keys")
+            throw PackageVerificationException("Publisher ${publisher.domain} has no usable package signing keys")
         }
         onProgress("Verifying the Front package (${publisherKeys.size} candidate keys)…")
         var verified: VerifiedActrPackageInfo? = null
@@ -246,7 +252,7 @@ class RealmFrontResolver(context: Context) {
             }
         }
         if (verified == null) {
-            throw RealmFlowException("The Front package could not be verified with any publisher key", lastError)
+            throw PackageVerificationException("The Front package could not be verified with any publisher key", lastError)
         }
         AppLog.i(TAG) { "verified Realm Front ${profile.packageType} with key $trustedKeyId" }
 

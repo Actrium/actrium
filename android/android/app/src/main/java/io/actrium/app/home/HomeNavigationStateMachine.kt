@@ -41,6 +41,7 @@ data class ErrorContent(val title: String, val message: String) {
             ErrorReason.INVALID_ACTR_LINK -> ErrorContent("Invalid Actr Link", detail)
             ErrorReason.SIGNATURE_VERIFICATION_FAILED ->
                 ErrorContent("Signature Verification Failed", detail)
+            ErrorReason.REALM_LOAD_FAILED -> ErrorContent("Could Not Load Realm", detail)
             ErrorReason.WEB_NOT_SUPPORTED ->
                 ErrorContent("Not Supported Yet", "Web page loading is not implemented yet.\n\n$detail")
             ErrorReason.UNRECOGNIZED_ADDRESS ->
@@ -52,6 +53,7 @@ data class ErrorContent(val title: String, val message: String) {
 enum class ErrorReason {
     INVALID_ACTR_LINK,
     SIGNATURE_VERIFICATION_FAILED,
+    REALM_LOAD_FAILED,
     WEB_NOT_SUPPORTED,
     UNRECOGNIZED_ADDRESS,
 }
@@ -197,7 +199,13 @@ class HomeNavigationStateMachine(
                     _effects.tryEmit(HomeEffect.ShowInvitePrompt(error.uri, error.domain))
                 } else {
                     logger("Realm loading failed for ${request.address}: $error")
-                    errorDialog(ErrorReason.INVALID_ACTR_LINK, error.message ?: error.toString())
+                    val reason = when (error) {
+                        is RealmFrontResolver.InvalidAddressException -> ErrorReason.INVALID_ACTR_LINK
+                        is RealmFrontResolver.PackageVerificationException ->
+                            ErrorReason.SIGNATURE_VERIFICATION_FAILED
+                        else -> ErrorReason.REALM_LOAD_FAILED
+                    }
+                    errorDialog(reason, error.message ?: error.toString())
                 }
             }
     }
