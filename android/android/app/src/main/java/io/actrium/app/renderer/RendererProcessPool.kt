@@ -18,6 +18,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -58,6 +59,9 @@ class RendererProcessPool(
      *  every attach/close/viewport behind it would stall. A stuck capture
      *  only occupies this sacrificial thread. */
     private val snapshotExecutor = Executors.newSingleThreadExecutor()
+    /** Fails renderer commits that never answer (e.g. the process died) so
+     *  a silent renderer cannot leave an attach hanging forever. */
+    private val commitTimeoutExecutor = ScheduledThreadPoolExecutor(1)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val closed = AtomicBoolean(false)
 
@@ -166,18 +170,41 @@ class RendererProcessPool(
                         error(message)
                     }
                 }
-                mainHandler.post {
-                    // Keep the previous surface visible until its replacement
-                    // is ready, and never let a stale attach replace a newer
-                    // selection while this completion waits on the main queue.
-                    if (shouldEmbed()) {
-                        try {
-                            // Commit and the surface swap share Home's main-
-                            // thread boundary. A dead renderer or missing stage
-                            // must still enter the normal attach failure path.
-                            if (packageReplaced) {
-                                service.commitPackage(tabId, attachmentId)?.let { message -> error(message) }
+
+                // Completes the attachment after the renderer has answered.
+                // Runs on the pool executor so the slot maps are stable while
+                // deciding whether this commit is still current; the surface
+                // swap itself happens on the main thread below.
+                val completeAttachment: (commitError: String?) -> Unit = { commitError ->
+                    // A stale completion must never replace a newer one: the
+                    // attempt may have been released, the tab closed, or the
+                    // slot rebound after a process death.
+                    val stillCurrent = slot.service === service && tabId in slot.tabIds &&
+                        slot.pendingAttachments.containsKey(attachmentId)
+                    mainHandler.post {
+                        // Keep the previous surface visible until its
+                        // replacement is ready, and never let a stale attach
+                        // replace a newer selection while this completion
+                        // waits on the main queue.
+                        if (!stillCurrent || !shouldEmbed()) {
+                            restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+                                onComplete(RendererAttachResult.SUPERSEDED, null)
                             }
+                            return@post
+                        }
+                        if (commitError != null) {
+                            // A renderer rejection must not publish the
+                            // replacement surface.
+                            AppLog.e(TAG) { "failed to commit tab $tabId ($fingerprint): $commitError" }
+                            restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+                                onComplete(RendererAttachResult.FAILED, commitError)
+                            }
+                            return@post
+                        }
+                        try {
+                            // The blocking renderer commit already completed
+                            // off the main thread; only ownership and the
+                            // surface swap share Home's main-thread boundary.
                             slot.tabProfiles[tabId] = profileJson
                             slot.tabRevisions[tabId] = frontRevision
                             slot.tabAttachments[tabId] = attachmentId
@@ -195,9 +222,44 @@ class RendererProcessPool(
                                 onComplete(RendererAttachResult.FAILED, message)
                             }
                         }
-                    } else {
-                        restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
-                            onComplete(RendererAttachResult.SUPERSEDED, null)
+                    }
+                }
+
+                if (!packageReplaced) {
+                    // The slot already runs this tab's package; nothing to
+                    // commit, so embed immediately.
+                    completeAttachment(null)
+                } else {
+                    // The commit is asynchronous: the renderer answers only
+                    // after its main thread has mounted the Guest, which can
+                    // take seconds and must never block the Host main thread
+                    // (five-second input-dispatch ANR threshold). The result
+                    // arrives on a binder thread and is relayed to the pool
+                    // executor; a commit that never answers (dead process) is
+                    // failed by the watchdog below.
+                    val completed = AtomicBoolean(false)
+                    val watchdog = commitTimeoutExecutor.schedule({
+                        if (completed.compareAndSet(false, true)) {
+                            execute {
+                                AppLog.w(TAG) { "renderer commit timed out for $tabId ($attachmentId)" }
+                                completeAttachment("The renderer commit timed out")
+                            }
+                        }
+                    }, COMMIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    val commitCallback = object : IRendererCommitCallback.Stub() {
+                        override fun onCommitComplete(errorMessage: String?) {
+                            watchdog.cancel(false)
+                            if (completed.compareAndSet(false, true)) {
+                                execute { completeAttachment(errorMessage) }
+                            }
+                        }
+                    }
+                    try {
+                        service.commitPackage(tabId, attachmentId, commitCallback)
+                    } catch (e: Exception) {
+                        watchdog.cancel(false)
+                        if (completed.compareAndSet(false, true)) {
+                            completeAttachment(e.message ?: "The renderer commit failed")
                         }
                     }
                 }
@@ -396,6 +458,7 @@ class RendererProcessPool(
         }
         executor.shutdown()
         snapshotExecutor.shutdown()
+        commitTimeoutExecutor.shutdown()
     }
 
     private fun execute(block: () -> Unit): Boolean {
@@ -592,5 +655,8 @@ class RendererProcessPool(
     companion object {
         private const val TAG = "RendererProcessPool"
         private const val BIND_TIMEOUT_SECONDS = 15L
+        // The renderer answers its own attach timeout in 15s; add margin so
+        // the watchdog only fires when the renderer fell silent (dead process).
+        private const val COMMIT_TIMEOUT_SECONDS = 20L
     }
 }

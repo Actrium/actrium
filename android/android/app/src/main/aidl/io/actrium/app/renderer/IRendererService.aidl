@@ -1,6 +1,7 @@
 package io.actrium.app.renderer;
 
 import io.actrium.app.renderer.IRendererHost;
+import io.actrium.app.renderer.IRendererCommitCallback;
 
 /**
  * Host -> renderer channel. One instance per renderer process slot.
@@ -32,8 +33,10 @@ interface IRendererService {
     String loadPackage(String tabId, in ParcelFileDescriptor packageFd, String profileJson, String frontRevision, String attachmentId);
 
     /** Commits only this attachment's staged package on the renderer main
-     *  thread. Returns null on success or an error before the Host commits. */
-    String commitPackage(String tabId, String attachmentId);
+     *  thread. Asynchronous: the result (null on success or an error before
+     *  the Host commits) arrives through [callback], so the Host never blocks
+     *  its own main thread on the renderer's mount work. */
+    oneway void commitPackage(String tabId, String attachmentId, IRendererCommitCallback callback);
 
     /** Discards a staged replacement whose navigation was superseded. */
     oneway void discardPackage(String tabId, String attachmentId);

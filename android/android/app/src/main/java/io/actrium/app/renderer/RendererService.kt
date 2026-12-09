@@ -119,19 +119,30 @@ open class RendererService : Service() {
             }
         }
 
-        override fun commitPackage(tabId: String, attachmentId: String?): String? = runOnMainAndWait {
+        override fun commitPackage(tabId: String, attachmentId: String?, callback: IRendererCommitCallback?) {
+            // Asynchronous: the host must never block on this commit. The
+            // reply goes back through [callback] once the renderer main
+            // thread has published (or rejected) the staged package.
+            mainHandler.post {
+                val error = commitStagedPackage(tabId, attachmentId)
+                callback?.onCommitComplete(error)
+            }
+        }
+
+        /** Returns null when the staged package was committed, or the error. */
+        private fun commitStagedPackage(tabId: String, attachmentId: String?): String? {
             val key = PackageKey(tabId, attachmentId.orEmpty())
             val staged = stagedPackages.remove(key)
-                ?: return@runOnMainAndWait "The staged Guest package is no longer available"
+                ?: return "The staged Guest package is no longer available"
             val tab = tabs[tabId]
-                ?: return@runOnMainAndWait "The Guest renderer tab is no longer available"
+                ?: return "The Guest renderer tab is no longer available"
             RendererGuestHolder.setGuestCode(tabId, staged.code, staged.profileJson)
             // Keep the currently mounted Guest untouched until Home commits
             // this navigation. Only now replace its root and initial props.
             tab.view.unmountReactApplication()
             startGuestApplication(tab.view, tabId, staged.frontRevision)
             AppLog.i(TAG) { "guest bundle committed for $tabId (pid=${Process.myPid()})" }
-            null
+            return null
         }
 
         override fun discardPackage(tabId: String, attachmentId: String?) {
