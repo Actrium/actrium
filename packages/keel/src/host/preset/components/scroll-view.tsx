@@ -268,27 +268,32 @@ function useScrollToEndOnLayout(
     preserveInitialOffset ? new Set<LayoutScrollSource>(['viewport', 'content']) : undefined
   );
   const initialFrames = React.useRef(new Map<LayoutScrollSource, number>());
+  // Toggling following must not discard initial-frame bookkeeping: a source
+  // that measured while paused still owns its first frame, so a repeat
+  // measurement in that frame cannot overwrite the restored offset. Only a
+  // queued follow scroll is cancelled on pause.
   React.useLayoutEffect(() => {
     active.current = enabled;
-    return () => {
+    if (!enabled && frame.current !== undefined) {
+      cancelAnimationFrame(frame.current);
+      frame.current = undefined;
+    }
+  }, [enabled]);
+  // Frame callbacks are cancelled only when the component unmounts.
+  React.useLayoutEffect(
+    () => () => {
       active.current = false;
       if (frame.current !== undefined) cancelAnimationFrame(frame.current);
       frame.current = undefined;
-      for (const [source, id] of initialFrames.current) {
-        cancelAnimationFrame(id);
-        pendingInitial.current?.delete(source);
-      }
+      for (const id of initialFrames.current.values()) cancelAnimationFrame(id);
       initialFrames.current.clear();
-    };
-  }, [enabled]);
+    },
+    []
+  );
 
   return React.useCallback(
     (source: LayoutScrollSource) => {
       const initial = pendingInitial.current?.has(source) ?? false;
-      if (!active.current) {
-        if (initial) pendingInitial.current?.delete(source);
-        return;
-      }
       if (initial) {
         if (initialFrames.current.has(source)) return;
         const id = requestAnimationFrame(() => {
@@ -298,6 +303,7 @@ function useScrollToEndOnLayout(
         initialFrames.current.set(source, id);
         return;
       }
+      if (!active.current) return;
       if (frame.current !== undefined) return;
       frame.current = requestAnimationFrame(() => {
         frame.current = undefined;
