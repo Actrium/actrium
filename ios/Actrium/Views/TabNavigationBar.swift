@@ -234,34 +234,19 @@ struct FocusModeNavigationBar: View {
         }
     }
 
-    /// Menu, new tab and view switch share one glass capsule at the far right
-    /// of the bar. Header-role metrics (16pt glyphs in 34pt controls) match the
-    /// macOS toolbar buttons.
+    /// New tab and view switch share one glass capsule at the far right of the
+    /// bar. Header-role metrics (16pt glyphs in 34pt controls) match the macOS
+    /// toolbar buttons; the two controls sit wider apart for finger targets.
     private var trailingControlCapsule: some View {
-        HStack(spacing: 0) {
-            menuButton
+        HStack(spacing: 12) {
             newTabButton
             viewSwitchButton
         }
-        .padding(.horizontal, 5)
+        .padding(.horizontal, 8)
         .padding(.vertical, 3)
         .background(Capsule().fill(.ultraThinMaterial))
         .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
         .padding(.trailing, 6)
-    }
-
-    private var menuButton: some View {
-        Button(action: {
-            viewModel.toggleLeftPanelForCurrentTab()
-        }) {
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundColor(ShellTheme.label.dynamic)
-                .frame(width: 34, height: 34)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Menu")
     }
 
     private var newTabButton: some View {
@@ -294,7 +279,9 @@ struct FocusModeNavigationBar: View {
     }
 
     /// Width the trailing controls occupy, so the strip knows its budget.
-    private static let trailingControlsWidth: CGFloat = 106 + 12
+    /// Two 34pt controls, 12pt apart, in the capsule's 8pt side padding plus
+    /// the 6pt trailing margin.
+    private static let trailingControlsWidth: CGFloat = 34 * 2 + 12 + 16 + 6
 
     private var scrollFadeGradient: some View {
         LinearGradient(
