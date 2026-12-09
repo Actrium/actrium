@@ -72,6 +72,12 @@ class BrowserViewModel: ObservableObject {
     /// Persistence of shaking: when a high frequency of a change in attributes (title, red dot, collection, etc.) is triggered, combined with delayed saving
     private var saveTabsWorkItem: DispatchWorkItem?
 
+    #if DEBUG
+    /// Counts debounced save requests so tests can assert that a code path
+    /// schedules persistence without waiting for the 2s debounce.
+    private(set) var scheduledSaveCount = 0
+    #endif
+
     /// The last URL WebKit *committed* for each web tab. `tab.url` may hold a
     /// requested address that is still loading (or never loads), so persistence
     /// reads this map instead: only a page that has actually been shown is ever
@@ -248,7 +254,13 @@ class BrowserViewModel: ObservableObject {
     /// `didCommit`/`didFinish` and settled same-document navigation handlers.
     func markWebURLCommitted(_ url: URL?, for tabId: UUID) {
         guard let url else { return }
+        guard committedWebURLs[tabId] != url else { return }
         committedWebURLs[tabId] = url
+        // Persist the newly committed address now. The requested `tab.url` may
+        // already equal it, so assigning `tabs` would not fire its didSet, and an
+        // earlier debounced save could have captured the previous page (or no
+        // URL for a new tab) before this commit.
+        scheduleSaveTabs()
     }
 
     // MARK: - Tab Persistence
@@ -813,6 +825,9 @@ class BrowserViewModel: ObservableObject {
     /// Divelproof saving:2 Multiple calls in seconds are only last time.
     /// Apply to HF properties changes (titles, red dots, collections, etc.) to avoid each change triggering disk I/O.
     func scheduleSaveTabs() {
+        #if DEBUG
+        scheduledSaveCount += 1
+        #endif
         saveTabsWorkItem?.cancel()
         let workItem = DispatchWorkItem { [weak self] in
             self?.saveTabs()
