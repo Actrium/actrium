@@ -320,11 +320,12 @@ function ActriumGuestHost({ tabId, frontRevision }) {
     let attempts = 0;
     const pull = () => {
       if (!mounted || !RendererGuestModule) return;
-      // One process hosts multiple tabs of the same fingerprint, so the pull
-      // is keyed by tabId — each root gets its own package and profile.
+      // One process hosts multiple tabs and concurrent revisions of the same
+      // tab, so the pull is keyed by (tabId, frontRevision) — each root gets
+      // its own package and profile and cannot read a newer commit's code.
       Promise.all([
-        RendererGuestModule.getGuestCode(tabId),
-        RendererGuestModule.getGuestProfile(tabId),
+        RendererGuestModule.getGuestCode(tabId, frontRevision),
+        RendererGuestModule.getGuestProfile(tabId, frontRevision),
       ])
         .then(([code, profileJson]) => {
           if (!mounted) return;

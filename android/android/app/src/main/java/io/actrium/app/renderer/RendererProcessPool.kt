@@ -65,7 +65,12 @@ class RendererProcessPool(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val closed = AtomicBoolean(false)
 
-    private data class PendingAttachment(val tabId: String, val frontRevision: String)
+    private class PendingAttachment(
+        val tabId: String,
+        val frontRevision: String,
+        val profileJson: String?,
+        val packageBytes: ByteArray?,
+    )
 
     private class Slot(val serviceClass: Class<out RendererService>) {
         @Volatile
@@ -144,7 +149,7 @@ class RendererProcessPool(
                             it.tabRevisions[tabId] == frontRevision
                     }
                 val slot = acquireSlot(tabId, fingerprint)
-                slot.pendingAttachments[attachmentId] = PendingAttachment(tabId, frontRevision)
+                slot.pendingAttachments[attachmentId] = PendingAttachment(tabId, frontRevision, profileJson, packageBytes)
                 val service = slot.service ?: error("renderer slot unavailable")
                 val width = surfaceView.width.takeIf { it > 0 } ?: surfaceView.holder.surfaceFrame.width()
                 val height = surfaceView.height.takeIf { it > 0 } ?: surfaceView.holder.surfaceFrame.height()
@@ -275,6 +280,9 @@ class RendererProcessPool(
                     }
                 }
             } catch (e: Exception) {
+                // The attach never reached a completion, so its pending stage
+                // would otherwise linger until Home happened to clean it up.
+                slots.forEach { it.pendingAttachments.remove(attachmentId) }
                 restorePreviousTab(tabId, frontRevision, attachmentId, previous)
                 AppLog.e(TAG, e) { "failed to attach tab $tabId ($fingerprint)" }
                 val message = e.message ?: "The Guest could not be attached"
@@ -603,8 +611,15 @@ class RendererProcessPool(
             }
             val accepted = execute request@{
                 val fingerprint = slot.fingerprint
+                // A committed candidate starts its Guest as soon as the
+                // renderer commits, before the Host adopts it, so the request
+                // may legitimately carry a pending attachment's revision.
+                val pending = slot.pendingAttachments.values.firstOrNull {
+                    it.tabId == tabId && it.frontRevision == requestRevision
+                }
                 if (payloadFd == null || fingerprint == null || tabId !in slot.tabIds ||
-                    requestRevision.isEmpty() || slot.tabRevisions[tabId] != requestRevision
+                    requestRevision.isEmpty() ||
+                    (slot.tabRevisions[tabId] != requestRevision && pending == null)
                 ) {
                     payloadFd?.close()
                     completion(KeelCapabilityResult.failure("The renderer origin is unavailable"))
@@ -615,8 +630,8 @@ class RendererProcessPool(
                         tabId = tabId,
                         frontRevision = requestRevision,
                         fingerprint = fingerprint,
-                        profileJson = slot.tabProfiles[tabId],
-                        packageBytes = slot.tabPackages[tabId],
+                        profileJson = pending?.profileJson ?: slot.tabProfiles[tabId],
+                        packageBytes = pending?.packageBytes ?: slot.tabPackages[tabId],
                         moduleId = moduleId,
                         method = method,
                         payloadJson = CapabilityPayloadIO.read(payloadFd),

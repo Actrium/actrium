@@ -151,7 +151,7 @@ open class RendererService : Service() {
             val tab = tabs[tabId]
                 ?: return "The Guest renderer tab is no longer available"
             return try {
-                RendererGuestHolder.setGuestCode(tabId, staged.code, staged.profileJson)
+                RendererGuestHolder.setGuestCode(tabId, staged.frontRevision, staged.code, staged.profileJson)
                 // Mount the candidate in its own root so a superseded commit
                 // leaves the displayed Guest untouched. The Host adopts the
                 // candidate only after it validates the attachment.
