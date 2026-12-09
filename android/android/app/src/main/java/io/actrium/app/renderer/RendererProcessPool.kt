@@ -347,7 +347,9 @@ class RendererProcessPool(
             }
             val accepted = execute request@{
                 val fingerprint = slot.fingerprint
-                if (payloadFd == null || fingerprint == null || tabId !in slot.tabIds || requestRevision.isEmpty()) {
+                if (payloadFd == null || fingerprint == null || tabId !in slot.tabIds ||
+                    requestRevision.isEmpty() || slot.tabRevisions[tabId] != requestRevision
+                ) {
                     payloadFd?.close()
                     completion(KeelCapabilityResult.failure("The renderer origin is unavailable"))
                     return@request

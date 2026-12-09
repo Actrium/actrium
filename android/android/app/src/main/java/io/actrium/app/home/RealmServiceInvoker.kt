@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Owns authenticated Front actors, event subscriptions, reply streams, and uploads per tab. */
 class RealmServiceInvoker(
     context: Context,
+    private val frontRevisions: FrontRevisionRegistry,
     private val eventSink: (tabId: String, eventName: String, payloadJson: String) -> Unit,
 ) : KeelCapabilityBroker.ServiceInvoker {
     private val appContext = context.applicationContext
@@ -45,7 +46,6 @@ class RealmServiceInvoker(
     private val replyStreams = ConcurrentHashMap<String, ReplyStream>()
     private val uploads = ConcurrentHashMap<String, Upload>()
     private val runtimeGenerations = ConcurrentHashMap<String, Long>()
-    private val frontRevisions = ConcurrentHashMap<String, String>()
     private val closed = AtomicBoolean(false)
 
     override fun invoke(
@@ -337,18 +337,12 @@ class RealmServiceInvoker(
         }
     }
 
-    fun activateFront(tabId: String, frontRevision: String) {
-        require(frontRevision.isNotEmpty()) { "The Front revision is missing" }
-        frontRevisions[tabId] = frontRevision
-    }
-
     fun closeTabs(tabIds: Set<String>) {
         val ids = tabIds.toSet()
         if (ids.isEmpty()) return
         val generations = ids.associateWith { tabId ->
             runtimeGenerations.merge(tabId, 1L) { current, _ -> current + 1L } ?: 1L
         }
-        frontRevisions.entries.removeIf { it.key in ids }
         eventSubscriptions.entries.removeIf { it.value.tabId in ids }
         val retiredStreams = replyStreams.values.filter { it.tabId in ids }
         replyStreams.entries.removeIf { it.value.tabId in ids }
@@ -374,7 +368,6 @@ class RealmServiceInvoker(
     fun close() {
         if (!closed.compareAndSet(false, true)) return
         eventSubscriptions.clear()
-        frontRevisions.clear()
         runtimeGenerations.clear()
         val retiredStreams = replyStreams.values.toList()
         replyStreams.clear()
@@ -507,7 +500,7 @@ class RealmServiceInvoker(
         isRequestGenerationCurrent(request.tabId, requestGeneration) && isRequestRevisionCurrent(request)
 
     private fun isRequestRevisionCurrent(request: KeelCapabilityRequest): Boolean =
-        frontRevisions[request.tabId] == request.frontRevision
+        frontRevisions.isCurrent(request.tabId, request.frontRevision)
 
     private fun isRequestGenerationCurrent(tabId: String, requestGeneration: Long): Boolean =
         (runtimeGenerations[tabId] ?: 0L) == requestGeneration

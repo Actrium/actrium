@@ -61,8 +61,9 @@ class HomeActivity : AppCompatActivity() {
     private val guestTts = GuestTtsController(this)
     private val guestStorage: GuestLocalStorage by lazy { GuestLocalStorage(applicationContext) }
     private val permissionController: GuestPermissionController by lazy { GuestPermissionController(this) }
+    private val frontRevisionRegistry = FrontRevisionRegistry()
     private val realmServiceInvoker: RealmServiceInvoker by lazy {
-        RealmServiceInvoker(applicationContext) { tabId, eventName, payload ->
+        RealmServiceInvoker(applicationContext, frontRevisionRegistry) { tabId, eventName, payload ->
             rendererPool.emitGuestEvent(tabId, eventName, payload)
         }
     }
@@ -87,6 +88,7 @@ class HomeActivity : AppCompatActivity() {
             fileImporter = guestFileImporter,
             speechRecognizer = guestSpeech,
             textToSpeech = guestTts,
+            isFrontRevisionCurrent = frontRevisionRegistry::isCurrent,
         )
     }
     private val rendererPool: RendererProcessPool by lazy {
@@ -135,7 +137,7 @@ class HomeActivity : AppCompatActivity() {
                     // tabId is stable. Invalidate the previous Service runtime,
                     // routes, and grants before publishing the new metadata.
                     closeGuestSessions(setOf(resolved.realmName))
-                    realmServiceInvoker.activateFront(resolved.realmName, frontRevision)
+                    frontRevisionRegistry.activate(resolved.realmName, frontRevision)
                     // tabId is the realm name, so one realm owns exactly one
                     // tab: navigating to the same realm again refreshes that
                     // tab in place (upsert by tabId) rather than opening a
@@ -407,6 +409,7 @@ class HomeActivity : AppCompatActivity() {
         pendingExport = null
         permissionController.dispose()
         realmServiceInvoker.close()
+        frontRevisionRegistry.clear()
         guestFileImporter.close()
         guestSpeech.close()
         guestTts.close()
@@ -421,6 +424,7 @@ class HomeActivity : AppCompatActivity() {
 
     private fun closeGuestSessions(tabIds: Set<String>) {
         realmServiceInvoker.closeTabs(tabIds)
+        frontRevisionRegistry.closeTabs(tabIds)
         tabIds.forEach { tabId ->
             guestFileImporter.closeTab(tabId)
             guestSpeech.closeTab(tabId)

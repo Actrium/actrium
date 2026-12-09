@@ -17,6 +17,7 @@ class KeelCapabilityBroker(
     private val fileImporter: FileImporter,
     private val speechRecognizer: SpeechRecognizer,
     private val textToSpeech: TextToSpeech,
+    private val isFrontRevisionCurrent: (tabId: String, frontRevision: String) -> Boolean,
 ) : KeelCapabilityHandler {
 
     fun interface FileExporter {
@@ -127,6 +128,10 @@ class KeelCapabilityBroker(
         request: KeelCapabilityRequest,
         completion: (KeelCapabilityResult) -> Unit,
     ) {
+        if (!isFrontRevisionCurrent(request.tabId, request.frontRevision)) {
+            completion(KeelCapabilityResult.failure("The Front is no longer active"))
+            return
+        }
         val input = lazy { JSONObject(request.payloadJson) }
         if (request.moduleId == "host:authorization" && request.method == "authorize") {
             try {
@@ -148,6 +153,10 @@ class KeelCapabilityBroker(
         authorizer.authorize(request, capability) { authorization ->
             if (!authorization.success) {
                 completion(authorization)
+                return@authorize
+            }
+            if (!isFrontRevisionCurrent(request.tabId, request.frontRevision)) {
+                completion(KeelCapabilityResult.failure("The Front changed before capability dispatch"))
                 return@authorize
             }
             try {
