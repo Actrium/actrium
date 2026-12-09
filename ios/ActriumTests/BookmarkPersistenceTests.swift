@@ -155,6 +155,48 @@ final class BookmarkPersistenceTests: XCTestCase {
         )
     }
 
+    func testUnstarringRemovesAllLegacyRowsForTheSameCanonicalURL() {
+        let token = UUID().uuidString.lowercased()
+        let host = "bookmark-\(token).example"
+        let canonicalTarget = "https://\(host)/page/Docs"
+        // The old writer kept the original address casing, so the same page can
+        // be stored twice under different ids. One unstar must clear both.
+        let legacyUpperHost = "https://\(host.uppercased())/page/Docs"
+        // A path that only differs by case is a different resource and must
+        // survive.
+        let distinct = "https://\(host)/page/docs"
+        let repository = BrowserDataRepository.shared
+        defer {
+            removeBookmark(canonicalTarget)
+            removeBookmark(distinct)
+        }
+
+        XCTAssertTrue(repository.upsertBookmarkRowForTesting(legacyItem(legacyUpperHost)))
+        XCTAssertTrue(repository.upsertBookmarkRowForTesting(legacyItem(canonicalTarget)))
+        XCTAssertTrue(setBookmark(distinct))
+        XCTAssertEqual(
+            repository.loadBookmarks().filter { sameAddress($0.address, canonicalTarget) }.count,
+            2,
+            "The two legacy rows must coexist before the unstar"
+        )
+
+        XCTAssertTrue(removeBookmark(canonicalTarget))
+
+        let stored = repository.loadBookmarks()
+        XCTAssertFalse(
+            stored.contains { sameAddress($0.address, canonicalTarget) },
+            "A single unstar must remove every row for the canonical URL"
+        )
+        XCTAssertFalse(
+            stored.contains { sameAddress($0.address, legacyUpperHost) },
+            "The differently-cased host row must be removed too"
+        )
+        XCTAssertTrue(
+            stored.contains { sameAddress($0.address, distinct) },
+            "A distinct path case must survive the unstar"
+        )
+    }
+
     func testBackfillReusesLegacyRowWhenAddressCasingDiffers() {
         let tabId = UUID()
         let legacyAddress = "https://EXAMPLE.test/Docs"
@@ -207,6 +249,14 @@ final class BookmarkPersistenceTests: XCTestCase {
 
     private func uniqueBookmarkAddress() -> String {
         "https://bookmark-\(UUID().uuidString.lowercased()).example/page"
+    }
+
+    private func legacyItem(_ address: String) -> AppleBrowserBookmarkItem {
+        AppleBrowserBookmarkItem(
+            title: "Legacy",
+            address: address,
+            createdAtUnixSeconds: Int64(Date().timeIntervalSince1970)
+        )
     }
 
     private func setBookmark(_ address: String) -> Bool {

@@ -140,28 +140,38 @@ final class BrowserDataRepository {
     @discardableResult
     func deleteBookmark(address: String) -> Bool {
         guard let url = URL(string: address), Self.isBrowserPageURL(url) else { return false }
-        let succeeded = deleteBookmarkRow(matching: Self.canonicalAddress(url))
+        let succeeded = deleteBookmarkRows(matching: Self.canonicalAddress(url))
         if succeeded {
             scheduleSyncAfterLocalChange()
         }
         return succeeded
     }
 
-    /// Delete exactly the row whose canonical identity matches `canonical`.
+    /// Delete every row whose canonical identity matches `canonical`.
     ///
     /// The shared storage layer deletes by `LOWER(address) = LOWER(?)`, which
     /// folds the path case as well; deleting `/Docs` would also delete `/docs`.
-    /// Resolve the one row we mean here and delete it by its primary key so the
+    /// Resolve the rows we mean here and delete them by primary key so the
     /// case-sensitive identity is preserved end to end.
+    ///
+    /// A legacy store can hold several rows for the same canonical URL under
+    /// different ids (the old writer keyed by tab UUID and stored the original
+    /// address casing, so `https://EXAMPLE.test/Docs` and
+    /// `https://example.test/Docs` can coexist). Delete all of them; stopping at
+    /// the first would leave another row that the refresh immediately turns
+    /// back into a starred page.
     @discardableResult
-    private func deleteBookmarkRow(matching canonical: String) -> Bool {
+    private func deleteBookmarkRows(matching canonical: String) -> Bool {
         guard let database else { return false }
-        guard let existing = database.loadRecentBookmarks(limit: bookmarkReadLimit).first(where: {
+        let matches = database.loadRecentBookmarks(limit: bookmarkReadLimit).filter {
             Self.canonicalAddress($0.address) == canonical
-        }) else {
-            return false
         }
-        return database.deleteBookmark(id: existing.id)
+        guard !matches.isEmpty else { return false }
+        var deletedAny = false
+        for match in matches where database.deleteBookmark(id: match.id) {
+            deletedAny = true
+        }
+        return deletedAny
     }
 
     /// Add or remove a bookmark by address. This is the only explicit path that
@@ -196,7 +206,7 @@ final class BrowserDataRepository {
             )
             succeeded = database.upsertBookmarkItem(item)
         } else {
-            succeeded = deleteBookmarkRow(matching: normalizedAddress)
+            succeeded = deleteBookmarkRows(matching: normalizedAddress)
         }
         if succeeded {
             scheduleSyncAfterLocalChange()
@@ -212,6 +222,16 @@ final class BrowserDataRepository {
         }
         return succeeded
     }
+
+    #if DEBUG
+    /// Test seam: insert a bookmark verbatim (without canonicalization) so a
+    /// test can reproduce a legacy store holding several rows for one canonical
+    /// URL.
+    @discardableResult
+    func upsertBookmarkRowForTesting(_ item: AppleBrowserBookmarkItem) -> Bool {
+        database?.upsertBookmarkItem(item) ?? false
+    }
+    #endif
 
     /// One-time migration of legacy tab `isBookmarked` flags into the URL-keyed
     /// bookmark store. After this runs, bookmarks are written only through the
