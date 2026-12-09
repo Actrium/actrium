@@ -412,10 +412,9 @@ class HomeActivity : AppCompatActivity() {
      *  grid, then showing whichever tab the store says is active (or a blank
      *  content area for a fresh tab). */
     private fun applyOverviewChanges() {
-        if (GuestTabStore.selectionVersion != overviewSelectionVersion) {
-            viewModel.invalidateNavigation()
-            latestGuestAttachRevision = null
-        }
+        if (GuestTabStore.selectionVersion == overviewSelectionVersion) return
+        viewModel.invalidateNavigation()
+        latestGuestAttachRevision = null
         GuestTabStore.pendingRendererClose.toList().forEach { tabId ->
             GuestTabStore.pendingRendererClose.remove(tabId)
             rendererPool.closeTab(tabId)
