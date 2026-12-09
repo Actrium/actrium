@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import Combine
 import ZIPFoundation
+import ActriumShellUI
 import CryptoKit
 import ActriumCore
 import Actr
@@ -2132,6 +2133,12 @@ extension BrowserViewModel {
         realmNavigations.removeValue(forKey: tabId)?.task.cancel()
         tabNavigationIndex[tabId] = index
         tabs[tabIndex].url = url
+        // The badge's verdict follows the settled address; the web surface
+        // lives in the RN runtime, so the scheme is the signal the host has.
+        tabs[tabIndex].securityState = ShellSecurityState.resolve(
+            url: url,
+            hasOnlySecureContent: url.scheme?.lowercased() == "https" ? true : nil
+        )
 
         // RN consumes the same `onTabUpdated` event it already handles for
         // title/icon, so no new bridge event is required.

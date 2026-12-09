@@ -512,6 +512,9 @@ struct TabItemView: View {
                     .foregroundStyle(ShellTheme.secondaryLabel.dynamic)
                     .frame(width: 15)
             } else {
+                // The shared shield badge rides ahead of the identity glyph,
+                // the same slot the macOS active tab gives it.
+                ShellSecurityBadge(state: tab.securityState)
                 tabIdentityGlyph
             }
 
