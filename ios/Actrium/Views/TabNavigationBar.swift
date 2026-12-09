@@ -304,6 +304,29 @@ struct FocusModeNavigationBar: View {
                 .onHover { hovering in
                     hoveredTabId = hovering ? viewModel.tabs[index].id : nil
                 }
+                // Press-and-hold reordering, the same drag contract the
+                // overview grid uses: drag the tab's id, drop it on another
+                // tab to swap slot positions, then tell the runtime.
+                .draggable(viewModel.tabs[index].id.uuidString)
+                .dropDestination(for: String.self) { items, _ in
+                    guard let sourceIdStr = items.first,
+                          let sourceId = UUID(uuidString: sourceIdStr),
+                          sourceId != viewModel.tabs[index].id else { return false }
+                    withAnimation(.spring(response: 0.35, dampingFraction: 1.0)) {
+                        viewModel.swapSlotPositions(
+                            tabId1: sourceId,
+                            tabId2: viewModel.tabs[index].id
+                        )
+                        let tabIds = viewModel.tabsSortedBySlotPosition()
+                            .map { $0.tab.id.uuidString }
+                        NotificationCenter.default.post(
+                            name: .tabsReorderedFromNative,
+                            object: nil,
+                            userInfo: ["tabIds": tabIds]
+                        )
+                    }
+                    return true
+                }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
