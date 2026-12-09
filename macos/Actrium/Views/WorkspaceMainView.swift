@@ -317,9 +317,15 @@ struct WorkspaceMainView: View {
                             onLoadingStateChanged: { loading in
                                 isWebLoading = loading
                                 viewModel.isCurrentTabLoading = loading
-                                // A fresh load has no verdict yet: https falls
-                                // back to grey until WebKit reports the content mix.
-                                viewModel.refreshTabSecurityState(for: focusedTabId)
+                                // A provisional navigation pairs the new address
+                                // with the previous document's mixed-content
+                                // verdict, so drop the verdict on load start:
+                                // https falls back to grey until the navigation
+                                // that owns the URL finishes and re-reports.
+                                viewModel.refreshTabSecurityState(
+                                    for: focusedTabId,
+                                    trustMixedContentVerdict: !loading
+                                )
                             },
                             onOpenNewWindow: { newURL in
                                 // Open target="_blank" links in a new tab (don't focus address bar)

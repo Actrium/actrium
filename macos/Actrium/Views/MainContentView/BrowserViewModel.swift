@@ -1024,12 +1024,20 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
     /// Re-read a tab's address verdict from its live web view and store it, so
     /// the security badge matches what WebKit currently reports. Called on
     /// navigation events and tab switches; never creates a web view.
-    func refreshTabSecurityState(for tabId: UUID) {
+    ///
+    /// - Parameter trustMixedContentVerdict: pass `false` while a navigation is
+    ///   provisional. `navigateCurrentTab` writes the destination URL before
+    ///   WebKit swaps documents, so `hasOnlySecureContent` still describes the
+    ///   previous page there — reading it would pair the new address with the
+    ///   old verdict and show `.trusted` before the destination is validated.
+    ///   `false` resolves https to `.unknown` (grey) until the navigation that
+    ///   owns the URL finishes and refreshes with the real verdict.
+    func refreshTabSecurityState(for tabId: UUID, trustMixedContentVerdict: Bool = true) {
         guard let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
         let webView = WebViewHolderManager.shared.existingHolder(for: tabId)?.webView
         let state = TabSecurityState.resolve(
             url: tabs[index].url ?? webView?.url,
-            hasOnlySecureContent: webView?.hasOnlySecureContent
+            hasOnlySecureContent: trustMixedContentVerdict ? webView?.hasOnlySecureContent : nil
         )
         guard tabs[index].securityState != state else { return }
         tabs[index].securityState = state
