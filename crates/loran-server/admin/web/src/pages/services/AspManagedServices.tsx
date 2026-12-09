@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type AspInventory, type AspManagedService } from "../../lib/api";
 import { aspServiceStatus } from "../../lib/asp-services";
+import { ConfirmModal } from "../../components/ui/ConfirmModal";
 import { ManagementDialog } from "../../components/ui/ManagementDialog";
 import {
   ManagementStatus,
@@ -44,6 +45,7 @@ export function AspManagedServices({
   dashboard,
   inventory,
   busy,
+  writesEnabled,
   run,
   request,
   error,
@@ -53,6 +55,7 @@ export function AspManagedServices({
   dashboard: Dashboard | null;
   inventory: AspInventory | null;
   busy: boolean;
+  writesEnabled: boolean;
   run: Run;
   request: (path: string, body: Record<string, unknown>) => Promise<unknown>;
 } & FeedbackProps) {
@@ -60,6 +63,9 @@ export function AspManagedServices({
   const [page, setPage] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [ownerInvite, setOwnerInvite] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState<AspManagedService | null>(
+    null,
+  );
   const all = inventory?.services ?? [];
   const filtered = all.filter((service) =>
     `${service.name} ${service.service_type} ${service.realm} ${aspServiceStatus(service)}`
@@ -68,6 +74,9 @@ export function AspManagedServices({
   );
   const count = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, count - 1);
+  useEffect(() => {
+    if (page !== currentPage) setPage(currentPage);
+  }, [page, currentPage]);
   const selected = all.find((service) => service.id === selectedId);
   const detail: DashboardService | undefined = dashboard?.services.find(
     (service) => service.id === selectedId,
@@ -259,15 +268,12 @@ export function AspManagedServices({
                         ? managementButton.danger
                         : managementButton.secondary
                     }
-                    disabled={busy}
+                    disabled={busy || !writesEnabled}
                     onClick={() => {
-                      if (
-                        action === "delete" &&
-                        !window.confirm(
-                          "Delete this Service and its dedicated data?",
-                        )
-                      )
+                      if (action === "delete") {
+                        setConfirmDelete(selected);
                         return;
+                      }
                       void run(
                         () =>
                           request(`/services/${selected.id}/actions`, {
@@ -285,7 +291,7 @@ export function AspManagedServices({
                     <button
                       type="button"
                       className={managementButton.secondary}
-                      disabled={busy}
+                      disabled={busy || !writesEnabled}
                       onClick={() =>
                         void run(async () => {
                           const result = await api.aspManagement<{
@@ -342,6 +348,31 @@ export function AspManagedServices({
           </div>
         </ManagementDialog>
       )}
+      <ConfirmModal
+        isOpen={Boolean(confirmDelete)}
+        title="Delete managed Service"
+        message={
+          confirmDelete
+            ? `Delete ${confirmDelete.name} and its dedicated data?`
+            : ""
+        }
+        confirmLabel="Delete"
+        isDestructive
+        loading={busy}
+        onCancel={() => setConfirmDelete(null)}
+        onConfirm={() => {
+          if (!confirmDelete) return;
+          const target = confirmDelete;
+          setConfirmDelete(null);
+          void run(
+            () =>
+              request(`/services/${target.id}/actions`, {
+                action: "delete",
+              }),
+            "Delete requested.",
+          );
+        }}
+      />
     </div>
   );
 }

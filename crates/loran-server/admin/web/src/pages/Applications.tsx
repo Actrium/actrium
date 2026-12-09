@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, type AdminCapabilities, type AppInfo, type AspManagedService, type AspInventory } from "../lib/api";
 import { AppTable } from "../components/apps/AppTable";
@@ -33,9 +33,20 @@ export function Applications() {
   useEffect(() => {
     refresh().catch((e) => setError(e.message));
   }, [refresh]);
+  const inventoryController = useRef<AbortController | null>(null);
+  const inventoryRevision = useRef(0);
   const refreshInventory = useCallback(async (signal?: AbortSignal) => {
-    const inventory = await api.getAspInventory(signal);
-    if (!signal?.aborted) {
+    if (!signal) {
+      inventoryController.current?.abort();
+    }
+    const controller = signal ? null : new AbortController();
+    if (controller) {
+      inventoryController.current = controller;
+    }
+    const activeSignal = signal ?? controller?.signal;
+    const revision = ++inventoryRevision.current;
+    const inventory = await api.getAspInventory(activeSignal);
+    if (!activeSignal?.aborted && inventoryRevision.current === revision) {
       setAspConfigured(true);
       setServices(inventory.services);
       setPendingApplications(inventory.pending_applications);
@@ -49,16 +60,24 @@ export function Applications() {
     const timer = window.setInterval(load, 10_000);
     return () => {
       controller.abort();
+      inventoryController.current?.abort();
+      inventoryRevision.current += 1;
       window.clearInterval(timer);
     };
   }, [refreshInventory]);
   useEffect(() => {
     if (!pendingService) return;
+    const controller = new AbortController();
     const timer = window.setInterval(() => {
-      void refresh().catch((e) => setError(e.message));
-      void refreshInventory().catch(() => undefined);
+      void refresh().catch((e) => {
+        if (!controller.signal.aborted) setError(e.message);
+      });
+      void refreshInventory(controller.signal).catch(() => undefined);
     }, 3000);
-    return () => window.clearInterval(timer);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
   }, [pendingService, refresh, refreshInventory]);
   useEffect(() => {
     if (!pendingService) return;

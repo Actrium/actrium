@@ -2823,7 +2823,10 @@ fn managed_service_published_at(data_dir: &std::path::Path, initial: i64) -> Hyp
             writeln!(staged, "{initial}")?;
             staged.as_file().sync_all()?;
             match staged.persist_noclobber(&path) {
-                Ok(_) => std::fs::File::open(data_dir)?.sync_all()?,
+                Ok(_) => {
+                    #[cfg(unix)]
+                    std::fs::File::open(data_dir)?.sync_all()?;
+                }
                 Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error.error),
             }

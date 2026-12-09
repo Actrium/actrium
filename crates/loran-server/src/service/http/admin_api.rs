@@ -1368,7 +1368,9 @@ async fn asp_management_writes(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    if request.method() != axum::http::Method::GET && !state.realm_writes_enabled {
+    let writes_required = request.method() != axum::http::Method::GET
+        || request.uri().path().ends_with("/owner-invite");
+    if writes_required && !state.realm_writes_enabled {
         return realm_writes_disabled_response();
     }
     let mut response = next.run(request).await;

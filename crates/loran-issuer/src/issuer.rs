@@ -968,6 +968,7 @@ impl AIdIssuer {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(database_error)?;
+        let mut is_managed_service = false;
         if let Some(expected) = identity.managed_digest {
             let scoped_key: Option<Option<Vec<u8>>> = sqlx::query_scalar(
                 "SELECT actr_public_key FROM managed_service_client WHERE realm=? AND client_key_id=?",
@@ -978,6 +979,7 @@ impl AIdIssuer {
             .await
             .map_err(database_error)?;
             if let Some(bound) = scoped_key {
+                is_managed_service = true;
                 if bound
                     .as_deref()
                     .is_some_and(|key| key != identity.actr_public_key)
@@ -1056,14 +1058,15 @@ impl AIdIssuer {
                 if let Some(digest) = identity.managed_digest {
                     sqlx::query(
                         "INSERT INTO managed_actr_registration
-                         (realm, client_key_id, actr_public_key, request_digest, serial_number)
-                         VALUES (?, ?, ?, ?, ?)",
+                         (realm, client_key_id, actr_public_key, request_digest, serial_number, managed_service)
+                         VALUES (?, ?, ?, ?, ?, ?)",
                     )
                     .bind(realm)
                     .bind(&identity.signer.key_id)
                     .bind(identity.actr_public_key.as_slice())
                     .bind(digest.as_slice())
                     .bind(serial_number as i64)
+                    .bind(i64::from(is_managed_service))
                     .execute(&mut *tx)
                     .await
                     .map_err(database_error)?;
@@ -1302,34 +1305,38 @@ impl AIdIssuer {
         // The Actr type is the one recorded when the identity was issued.
         let issued = Self::issued_actr(&mut *conn, actr_id).await?;
         let (actr_type, auth_mode) = (&issued.actr_type, issued.auth_mode);
-        let managed: Option<(String, i64, String, Option<String>)> = sqlx::query_as(
-            "SELECT c.client_key_id,c.profile_sequence,c.actr_type,p.document
-             FROM managed_actr_registration r
-             JOIN managed_service_client c ON c.realm=r.realm AND c.client_key_id=r.client_key_id
-             LEFT JOIN realm_profile p ON p.realm=c.realm
-             WHERE r.realm=? AND r.serial_number=?",
-        )
-        .bind(&actr_id.realm)
-        .bind(actr_id.serial_number as i64)
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(|error| AidError::GenerationFailed(error.to_string()))?;
+        type ManagedRecheckRow = (Option<String>, Option<i64>, Option<String>, Option<String>);
+        let managed: Option<ManagedRecheckRow> =
+            sqlx::query_as(
+                "SELECT c.client_key_id,c.profile_sequence,c.actr_type,p.document
+                 FROM managed_actr_registration r
+                 LEFT JOIN managed_service_client c ON c.realm=r.realm AND c.client_key_id=r.client_key_id
+                 LEFT JOIN realm_profile p ON p.realm=r.realm
+                 WHERE r.realm=? AND r.serial_number=? AND r.managed_service=1",
+            )
+            .bind(&actr_id.realm)
+            .bind(actr_id.serial_number as i64)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|error| AidError::GenerationFailed(error.to_string()))?;
         if let Some((key_id, sequence, managed_actr_type, document)) = managed {
             let current = document.and_then(|document| {
                 serde_json::from_str::<actr_protocol::app_profile::AppProfile>(&document).ok()
             });
-            let authorized = current.is_some_and(|profile| {
-                profile.sequence >= sequence as u64
-                    && profile.policy.membership
-                        == actr_protocol::app_profile::MembershipMode::InviteOnly
-                    && profile.selection.as_ref().is_some_and(|selection| {
-                        selection
-                            .packages
-                            .get(&selection.primary_package)
-                            .is_some_and(|package| package.r#type == managed_actr_type)
-                    })
-            });
-            if signer.key_id != key_id || !authorized {
+            let authorized = sequence.zip(managed_actr_type).zip(current).is_some_and(
+                |((sequence, managed_actr_type), profile)| {
+                    profile.sequence >= sequence as u64
+                        && profile.policy.membership
+                            == actr_protocol::app_profile::MembershipMode::InviteOnly
+                        && profile.selection.as_ref().is_some_and(|selection| {
+                            selection
+                                .packages
+                                .get(&selection.primary_package)
+                                .is_some_and(|package| package.r#type == managed_actr_type)
+                        })
+                },
+            );
+            if key_id.as_deref() != Some(signer.key_id.as_str()) || !authorized {
                 return Err(AidError::Membership(
                     "managed Service authorization no longer applies".into(),
                 ));

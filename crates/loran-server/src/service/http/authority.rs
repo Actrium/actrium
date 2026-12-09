@@ -260,6 +260,12 @@ async fn authority_composition(
 
 async fn get_descriptor(State(state): State<Arc<AuthorityState>>) -> Response {
     let mut descriptor = state.descriptor.clone();
+    if let Some(profile) = descriptor.publisher.as_ref() {
+        let domain = profile.domain.clone();
+        if profile.verify(&domain, chrono::Utc::now()).is_err() {
+            descriptor.publisher = None;
+        }
+    }
     if let Some(profiles) = &state.profiles {
         // Only the background task talks to the Signer; a public request never does.
         match profiles.signing_keys() {

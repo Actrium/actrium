@@ -409,6 +409,8 @@ async fn admin_http_upload_serves_only_verified_packages_and_reuses_segments() {
         "runtime": "actr.native/1",
         "href": receipt["href"],
         "sha256": receipt["sha256"],
+        "source_id": "local",
+        "source_name": "Local",
     });
     assert!(packages_list.contains(&cli_package));
 

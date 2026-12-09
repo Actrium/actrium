@@ -26,11 +26,17 @@ import {
 export function AspPublishers({
   dashboard,
   busy,
+  writesEnabled,
   run,
   error,
   notice,
   clearFeedback,
-}: { dashboard: Dashboard | null; busy: boolean; run: Run } & FeedbackProps) {
+}: {
+  dashboard: Dashboard | null;
+  busy: boolean;
+  writesEnabled: boolean;
+  run: Run;
+} & FeedbackProps) {
   const [adding, setAdding] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [releases, setReleases] = useState<PublisherRelease[] | null>(null);
@@ -102,6 +108,7 @@ export function AspPublishers({
         <button
           type="button"
           className={managementButton.primary}
+          disabled={busy || !writesEnabled}
           onClick={() => {
             clearFeedback();
             setAdding(true);
@@ -214,7 +221,10 @@ export function AspPublishers({
                 type="button"
                 className={managementButton.secondary}
                 disabled={busy}
-                onClick={() => setAdding(false)}
+                onClick={() => {
+                  clearFeedback();
+                  setAdding(false);
+                }}
               >
                 Cancel
               </button>
@@ -297,7 +307,7 @@ export function AspPublishers({
                     <button
                       type="button"
                       className={managementButton.danger}
-                      disabled={busy}
+                      disabled={busy || !writesEnabled}
                       onClick={() => void removePublisher(selected)}
                     >
                       Confirm removal
@@ -316,7 +326,7 @@ export function AspPublishers({
                 <button
                   type="button"
                   className={managementButton.danger}
-                  disabled={busy}
+                  disabled={busy || !writesEnabled}
                   onClick={() => setConfirmRemoval(true)}
                 >
                   Remove Publisher

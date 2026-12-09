@@ -403,6 +403,9 @@ impl Loran {
             .bearer_auth(&token)
             .send()
             .await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(());
+        }
         require_success(response, "retire Realm").await.map(drop)
     }
 }

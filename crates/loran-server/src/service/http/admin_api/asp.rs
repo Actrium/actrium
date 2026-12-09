@@ -47,12 +47,18 @@ pub(super) enum AspStatus {
 }
 
 pub(super) async fn status(State(state): State<Arc<AdminApiState>>) -> Json<AspStatus> {
-    Json(match &state.asp {
-        Some(server) => AspStatus::Configured {
-            url: server.public_url().to_string(),
+    Json(
+        match state
+            .asp
+            .as_ref()
+            .filter(|server| state.provider.as_deref() == Some(server.provider()))
+        {
+            Some(server) => AspStatus::Configured {
+                url: server.public_url().to_string(),
+            },
+            None => AspStatus::Unconfigured,
         },
-        None => AspStatus::Unconfigured,
-    })
+    )
 }
 
 fn hosted_asp(state: &AdminApiState) -> Result<&actr_service_provider::server::Server, ApiError> {
@@ -69,10 +75,14 @@ fn hosted_asp(state: &AdminApiState) -> Result<&actr_service_provider::server::S
 pub(super) async fn inventory(
     State(state): State<Arc<AdminApiState>>,
 ) -> Result<Json<ManagedInventory>, ApiError> {
-    let mut inventory = hosted_asp(&state)?.inventory().map_err(|cause| {
-        tracing::warn!(%cause, "could not read ASP inventory");
-        unavailable("Could not read ASP inventory.")
-    })?;
+    let asp = hosted_asp(&state)?.clone();
+    let mut inventory = tokio::task::spawn_blocking(move || asp.inventory())
+        .await
+        .map_err(|_| unavailable("Could not read ASP inventory."))?
+        .map_err(|cause| {
+            tracing::warn!(%cause, "could not read ASP inventory");
+            unavailable("Could not read ASP inventory.")
+        })?;
     inventory.pending_applications = sqlx::query_as::<
         _,
         (String, String, bool, bool, bool, bool, Option<String>),
@@ -155,7 +165,41 @@ pub(super) async fn prepare(
 }
 
 static CREATE_APPLICATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-static SEND_DISPATCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static DISPATCH_LOCKS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<Uuid, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn dispatch_lock(operation_id: Uuid) -> Arc<tokio::sync::Mutex<()>> {
+    let mut locks = DISPATCH_LOCKS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(existing) = locks.get(&operation_id).and_then(|weak| weak.upgrade()) {
+        return existing;
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    locks.insert(operation_id, Arc::downgrade(&lock));
+    lock
+}
+
+async fn spawn_asp<T: Send + 'static>(
+    run: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
+    tokio::task::spawn_blocking(run).await?
+}
+
+fn is_transient_store_error(error: &anyhow::Error) -> bool {
+    actr_service_provider::store::is_transient_error(error)
+}
+
+fn is_transient_creation_message(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("app profile not signed")
+        || lower.contains("unavailable")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("connection")
+}
 
 fn storage_error(cause: sqlx::Error) -> ApiError {
     tracing::error!(%cause, "could not persist Application dispatch");
@@ -243,23 +287,50 @@ pub(super) async fn create_application(
                     "The planned application Realm already exists.",
                 ));
             }
-            asp.reserve_application(&input, &template.selection)
-                .map_err(|cause| error(StatusCode::CONFLICT, cause.to_string()))?;
-            let mut tx = db.begin().await.map_err(storage_error)?;
-            sqlx::query("INSERT INTO asp_application_dispatch(operation_id, fingerprint, realm) VALUES (?1,?2,?3)")
-                .bind(&operation).bind(&fingerprint).bind(&realm).execute(&mut *tx).await.map_err(storage_error)?;
-            sqlx::query(
-                "INSERT INTO asp_application_plan(operation_id, selection) VALUES (?1, ?2)",
-            )
-            .bind(&operation)
-            .bind(
-                serde_json::to_string(&template.selection)
-                    .map_err(|_| unavailable("Could not serialize the Application selection."))?,
-            )
-            .execute(&mut *tx)
-            .await
-            .map_err(storage_error)?;
-            tx.commit().await.map_err(storage_error)?;
+            {
+                let asp_owned = asp.clone();
+                let input_owned = input.clone();
+                let selection_owned = template.selection.clone();
+                spawn_asp(move || asp_owned.reserve_application(&input_owned, &selection_owned))
+                    .await
+                    .map_err(|cause| {
+                        if is_transient_store_error(&cause) {
+                            unavailable("ASP storage is temporarily unavailable.")
+                        } else {
+                            error(StatusCode::CONFLICT, cause.to_string())
+                        }
+                    })?;
+            }
+            let persist_result: Result<(), ApiError> = async {
+                let mut tx = db.begin().await.map_err(storage_error)?;
+                sqlx::query("INSERT INTO asp_application_dispatch(operation_id, fingerprint, realm) VALUES (?1,?2,?3)")
+                    .bind(&operation)
+                    .bind(&fingerprint)
+                    .bind(&realm)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage_error)?;
+                sqlx::query(
+                    "INSERT INTO asp_application_plan(operation_id, selection) VALUES (?1, ?2)",
+                )
+                .bind(&operation)
+                .bind(
+                    serde_json::to_string(&template.selection)
+                        .map_err(|_| unavailable("Could not serialize the Application selection."))?,
+                )
+                .execute(&mut *tx)
+                .await
+                .map_err(storage_error)?;
+                tx.commit().await.map_err(storage_error)?;
+                Ok(())
+            }
+            .await;
+            if let Err(err) = persist_result {
+                let asp_owned = asp.clone();
+                let request_id = input.request_id;
+                let _ = spawn_asp(move || asp_owned.cancel_application(request_id)).await;
+                return Err(err);
+            }
             (None, Some(template.selection))
         }
     };
@@ -289,10 +360,7 @@ pub(super) async fn create_application(
                                     && record_unpublished_rejection(db, &operation, detail).await?
                                 {
                                     if let Err(cleanup_error) =
-                                        finish_creation_cleanup(db, input.request_id, |id| {
-                                            asp.cancel_application(id)
-                                        })
-                                        .await
+                                        finish_creation_cleanup_asp(db, input.request_id, asp).await
                                     {
                                         tracing::warn!(?cleanup_error, %operation, "Application binding cleanup is pending");
                                     }
@@ -303,14 +371,32 @@ pub(super) async fn create_application(
                     };
                     // Persist ownership before publishing the Realm. A crash
                     // between publication and dispatch cannot release the slots.
-                    if let Err(cause) = asp.bind_application(&input, &selection) {
+                    let bind_result = {
+                        let asp_owned = asp.clone();
+                        let input_owned = input.clone();
+                        let selection_owned = selection.clone();
+                        spawn_asp(move || {
+                            asp_owned.bind_application(&input_owned, &selection_owned)
+                        })
+                        .await
+                    };
+                    if let Err(cause) = bind_result {
                         let detail = cause.to_string();
+                        if is_transient_store_error(&cause) {
+                            let _ = sqlx::query(
+                                "UPDATE asp_application_plan SET dispatch_error=?2 WHERE operation_id=?1",
+                            )
+                            .bind(&operation)
+                            .bind(&detail)
+                            .execute(db)
+                            .await;
+                            return Err(unavailable(&format!(
+                                "Application operation {operation}: {detail}"
+                            )));
+                        }
                         if record_unpublished_rejection(db, &operation, &detail).await? {
                             if let Err(cleanup_error) =
-                                finish_creation_cleanup(db, input.request_id, |id| {
-                                    asp.cancel_application(id)
-                                })
-                                .await
+                                finish_creation_cleanup_asp(db, input.request_id, asp).await
                             {
                                 tracing::warn!(?cleanup_error, %operation, "Application binding cleanup is pending");
                             }
@@ -342,35 +428,32 @@ pub(super) async fn create_application(
                         .service
                         .create_realm_with_invite_direct(request, profile)
                         .await;
-                    let (detail, rejected) =
-                        match outcome {
-                            Ok((result, _)) if result.success => (None, false),
-                            Ok((result, _)) => (
-                                Some(result.error_message.unwrap_or_else(|| {
-                                    "Loran rejected application creation.".into()
-                                })),
-                                true,
+                    let (detail, rejected) = match outcome {
+                        Ok((result, _)) if result.success => (None, false),
+                        Ok((result, _)) => {
+                            let message = result
+                                .error_message
+                                .unwrap_or_else(|| "Loran rejected application creation.".into());
+                            let rejected = !is_transient_creation_message(&message);
+                            (Some(message), rejected)
+                        }
+                        Err(status) => (
+                            Some(status.message().to_owned()),
+                            matches!(
+                                status.code(),
+                                tonic::Code::InvalidArgument
+                                    | tonic::Code::FailedPrecondition
+                                    | tonic::Code::ResourceExhausted
                             ),
-                            Err(status) => (
-                                Some(status.message().to_owned()),
-                                matches!(
-                                    status.code(),
-                                    tonic::Code::InvalidArgument
-                                        | tonic::Code::FailedPrecondition
-                                        | tonic::Code::ResourceExhausted
-                                ),
-                            ),
-                        };
+                        ),
+                    };
                     if let Some(detail) = detail {
                         if rejected && record_unpublished_rejection(db, &operation, &detail).await?
                         {
                             // The durable failure decision precedes releasing the ASP binding.
                             // If releasing fails, the background loop resumes it.
                             if let Err(error) =
-                                finish_creation_cleanup(db, input.request_id, |id| {
-                                    asp.cancel_application(id)
-                                })
-                                .await
+                                finish_creation_cleanup_asp(db, input.request_id, asp).await
                             {
                                 tracing::warn!(?error, %operation, "Application binding cleanup is pending");
                             }
@@ -442,7 +525,9 @@ async fn record_unpublished_rejection(
     let changed = sqlx::query(
         "UPDATE asp_application_dispatch SET retryable=0
          WHERE operation_id=?1 AND queued=0 AND dispatch IS NULL
-           AND NOT EXISTS (SELECT 1 FROM realm r WHERE r.name=asp_application_dispatch.realm)
+           AND NOT EXISTS (
+               SELECT 1 FROM realm r WHERE r.name=asp_application_dispatch.realm AND r.status='active'
+           )
            AND NOT EXISTS (SELECT 1 FROM realm_profile p WHERE p.realm=asp_application_dispatch.realm)",
     )
     .bind(operation)
@@ -465,6 +550,24 @@ async fn record_unpublished_rejection(
     Ok(true)
 }
 
+async fn finish_creation_cleanup_asp(
+    db: &sqlx::SqlitePool,
+    operation: Uuid,
+    asp: &actr_service_provider::server::Server,
+) -> Result<(), ApiError> {
+    let asp_owned = asp.clone();
+    spawn_asp(move || asp_owned.cancel_application(operation))
+        .await
+        .map_err(|cause| unavailable(&cause.to_string()))?;
+    sqlx::query("UPDATE asp_application_plan SET canceled=1 WHERE operation_id=?1")
+        .bind(operation.to_string())
+        .execute(db)
+        .await
+        .map_err(storage_error)?;
+    Ok(())
+}
+
+#[cfg(test)]
 async fn finish_creation_cleanup(
     db: &sqlx::SqlitePool,
     operation: Uuid,
@@ -489,9 +592,10 @@ pub(super) async fn cancel_application(
             "Application changes are disabled on this node.",
         ));
     }
-    let asp = hosted_asp(&state)?;
+    let asp = hosted_asp(&state)?.clone();
     let _create = CREATE_APPLICATION.lock().await;
-    let _send = SEND_DISPATCH.lock().await;
+    let lock = dispatch_lock(operation_id);
+    let _send = lock.lock().await;
     let db = get_database().get_pool();
     let operation = operation_id.to_string();
     let queued: Option<bool> =
@@ -515,7 +619,8 @@ pub(super) async fn cancel_application(
         }
         Some(false) => {}
     }
-    asp.cancel_application(operation_id)
+    spawn_asp(move || asp.cancel_application(operation_id))
+        .await
         .map_err(|cause| error(StatusCode::CONFLICT, cause.to_string()))?;
     let mut tx = db.begin().await.map_err(storage_error)?;
     sqlx::query("UPDATE asp_application_dispatch SET retryable=0 WHERE operation_id=?1")
@@ -539,7 +644,8 @@ async fn send_dispatch(
     asp: &actr_service_provider::server::Server,
     dispatch: &DispatchApplication,
 ) -> Result<DeploymentReceipt, ApiError> {
-    let _guard = SEND_DISPATCH.lock().await;
+    let lock = dispatch_lock(dispatch.operation_id);
+    let _guard = lock.lock().await;
     let db = get_database().get_pool();
     let operation = dispatch.operation_id.to_string();
     let (queued, active, canceled): (bool, bool, bool) = sqlx::query_as(
@@ -655,10 +761,8 @@ async fn retry_dispatches(state: Weak<AdminApiState>) {
         if let Ok(cleanup) = cleanup {
             for raw_id in cleanup {
                 let Ok(id) = raw_id.parse() else { continue };
-                if let Err(error) = finish_creation_cleanup(get_database().get_pool(), id, |id| {
-                    asp.cancel_application(id)
-                })
-                .await
+                if let Err(error) =
+                    finish_creation_cleanup_asp(get_database().get_pool(), id, asp).await
                 {
                     let _ = sqlx::query("UPDATE asp_application_plan SET last_attempt=unixepoch() WHERE operation_id=?1")
                         .bind(raw_id)
@@ -732,12 +836,15 @@ pub(super) async fn retry_managed_service(
             "Application changes are disabled on this node.",
         ));
     }
-    let receipt = hosted_asp(&state)?
-        .retry_managed_service(id, input.request_id)
-        .map_err(|cause| {
-            let (status, message) = cause.into_parts();
-            error(status, message)
-        })?;
+    let asp = hosted_asp(&state)?.clone();
+    let receipt =
+        tokio::task::spawn_blocking(move || asp.retry_managed_service(id, input.request_id))
+            .await
+            .map_err(|cause| unavailable(&cause.to_string()))?
+            .map_err(|cause| {
+                let (status, message) = cause.into_parts();
+                error(status, message)
+            })?;
     Ok((StatusCode::ACCEPTED, Json(receipt)))
 }
 
@@ -752,12 +859,15 @@ pub(super) async fn restart_managed_service(
             "Application changes are disabled on this node.",
         ));
     }
-    let receipt = hosted_asp(&state)?
-        .restart_managed_service(id, input.request_id)
-        .map_err(|cause| {
-            let (status, message) = cause.into_parts();
-            error(status, message)
-        })?;
+    let asp = hosted_asp(&state)?.clone();
+    let receipt =
+        tokio::task::spawn_blocking(move || asp.restart_managed_service(id, input.request_id))
+            .await
+            .map_err(|cause| unavailable(&cause.to_string()))?
+            .map_err(|cause| {
+                let (status, message) = cause.into_parts();
+                error(status, message)
+            })?;
     Ok((StatusCode::ACCEPTED, Json(receipt)))
 }
 
@@ -772,12 +882,15 @@ pub(super) async fn cancel_managed_service(
             "Application changes are disabled on this node.",
         ));
     }
-    let receipt = hosted_asp(&state)?
-        .cancel_service_deployment(id, input.request_id)
-        .map_err(|cause| {
-            let (status, message) = cause.into_parts();
-            error(status, message)
-        })?;
+    let asp = hosted_asp(&state)?.clone();
+    let receipt =
+        tokio::task::spawn_blocking(move || asp.cancel_service_deployment(id, input.request_id))
+            .await
+            .map_err(|cause| unavailable(&cause.to_string()))?
+            .map_err(|cause| {
+                let (status, message) = cause.into_parts();
+                error(status, message)
+            })?;
     Ok((StatusCode::ACCEPTED, Json(receipt)))
 }
 
@@ -791,8 +904,10 @@ pub(super) async fn owner_invite(
             "Application changes are disabled on this node.",
         ));
     }
-    let invite = hosted_asp(&state)?
-        .owner_invitation(id)
+    let asp = hosted_asp(&state)?.clone();
+    let invite = tokio::task::spawn_blocking(move || asp.owner_invitation(id))
+        .await
+        .map_err(|cause| unavailable(&cause.to_string()))?
         .map_err(|cause| error(StatusCode::CONFLICT, cause.to_string()))?;
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
@@ -837,6 +952,27 @@ pub(super) async fn release(
             "The release Publisher is not registered with this AFP.",
         ));
     };
+    let Some(profile) = key.profile else {
+        return Err(error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "The release Publisher has no accepted Publisher Profile.",
+        ));
+    };
+    let profile: actr_protocol::PublisherProfile =
+        serde_json::from_value(profile).map_err(|_| {
+            error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "The release Publisher Profile is invalid.",
+            )
+        })?;
+    profile
+        .verify(&manifest.actr.publisher, chrono::Utc::now())
+        .map_err(|_| {
+            error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "The release Publisher Profile is no longer valid.",
+            )
+        })?;
     Ok(Json(PublishedRelease {
         artifact: Artifact {
             sha256: digest,

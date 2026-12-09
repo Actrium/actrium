@@ -123,7 +123,7 @@ pub struct PreparePublished {
     pub service_digest: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct CreatePublishedApplication {
     pub request_id: Uuid,
     pub name: String,

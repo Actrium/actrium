@@ -30,12 +30,21 @@ function HighlightText({ text, query }: { text: string; query: string }) {
 
 function CopyableMetaRow({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+  }, []);
 
   async function handleCopy() {
     try {
       await copyText(value);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        setCopied(false);
+      }, 1500);
     } catch {
       // Clipboard may be unavailable in restricted contexts.
     }

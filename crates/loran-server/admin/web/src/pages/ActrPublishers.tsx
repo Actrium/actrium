@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Plus, RefreshCw } from "lucide-react";
 import { ApplicationPublisherLayout } from "../components/layout/ApplicationPublisherLayout";
 import { ConfirmModal } from "../components/ui/ConfirmModal";
@@ -27,8 +27,6 @@ function PublisherEditorDialog({
 }) {
   const [name, setName] = useState(existing?.name ?? "");
   const [url, setUrl] = useState(existing?.url ?? "");
-  const [token, setToken] = useState("");
-  const [clearToken, setClearToken] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -41,12 +39,10 @@ function PublisherEditorDialog({
         ? await api.updateActrPublisher(existing.id, {
             name: name.trim(),
             url: url.trim(),
-            ...(clearToken ? { token: "" } : token.trim() ? { token: token.trim() } : {}),
           })
         : await api.createActrPublisher({
             name: name.trim(),
             url: url.trim(),
-            ...(token.trim() ? { token: token.trim() } : {}),
           });
       onSaved(saved);
     } catch (err) {
@@ -90,38 +86,6 @@ function PublisherEditorDialog({
             HTTPS origin exposing /actr/publisher/v1/packages.
           </span>
         </label>
-        <label className="grid gap-1 font-medium text-gray-700">
-          <span>
-            Publisher access token{" "}
-            <span className="font-normal text-gray-500">
-              {existing?.has_token ? "(leave blank to keep current token)" : "(optional)"}
-            </span>
-          </span>
-          <input
-            className={field + " font-mono"}
-            type="password"
-            autoComplete="new-password"
-            value={token}
-            maxLength={1024}
-            disabled={saving || clearToken}
-            placeholder="apt_..."
-            onChange={(event) => setToken(event.target.value)}
-          />
-        </label>
-        {existing?.has_token && (
-          <label className="flex items-center gap-2 text-xs text-gray-600">
-            <input
-              type="checkbox"
-              checked={clearToken}
-              disabled={saving}
-              onChange={(event) => {
-                setClearToken(event.target.checked);
-                if (event.target.checked) setToken("");
-              }}
-            />
-            Remove saved access token
-          </label>
-        )}
         {error && (
           <p role="alert" className="text-sm text-red-700">
             {error}
@@ -216,7 +180,7 @@ function PublisherPackagesDialog({
           </div>
         )}
         <div className="flex justify-end">
-          <button type="button" className={managementButton.secondary} onClick={onClose}>
+          <button type="button" className={managementButton.secondary} disabled={loading} onClick={onClose}>
             Close
           </button>
         </div>
@@ -238,6 +202,7 @@ export function ActrPublishers() {
   const [browsingLoading, setBrowsingLoading] = useState(false);
   const [browsingError, setBrowsingError] = useState("");
   const [counts, setCounts] = useState<Record<string, number>>({});
+  const browseRevisionRef = useRef(0);
 
   useEffect(() => {
     let active = true;
@@ -251,17 +216,13 @@ export function ActrPublishers() {
         setPublishers(items);
         setCanWrite(caps.realm_writes_enabled);
         if (published) {
-          const nextCounts: Record<string, number> = {};
           let localCount = 0;
           for (const pkg of published) {
             if (!pkg.source_id || pkg.source_id === "local") {
               localCount += 1;
-            } else {
-              nextCounts[pkg.source_id] = (nextCounts[pkg.source_id] ?? 0) + 1;
             }
           }
           setLocalPackageCount(localCount);
-          setCounts(nextCounts);
         }
       })
       .catch((err) => {
@@ -269,6 +230,7 @@ export function ActrPublishers() {
       });
     return () => {
       active = false;
+      browseRevisionRef.current += 1;
     };
   }, []);
 
@@ -303,18 +265,23 @@ export function ActrPublishers() {
   }
 
   async function browsePublisher(publisher: ActrPublisherSource) {
+    const revision = ++browseRevisionRef.current;
     setBrowsing(publisher);
     setBrowsingLoading(true);
     setBrowsingError("");
     setBrowsedPackages(null);
     try {
       const items = await api.listActrPublisherPackages(publisher.id);
+      if (browseRevisionRef.current !== revision) return;
       setBrowsedPackages(items);
       setCounts((prev) => ({ ...prev, [publisher.id]: items.length }));
     } catch (err) {
+      if (browseRevisionRef.current !== revision) return;
       setBrowsingError(err instanceof Error ? err.message : "Could not fetch packages.");
     } finally {
-      setBrowsingLoading(false);
+      if (browseRevisionRef.current === revision) {
+        setBrowsingLoading(false);
+      }
     }
   }
 
@@ -358,18 +325,13 @@ export function ActrPublishers() {
         <div className={managementCard + " overflow-hidden"}>
           <ManagementTable
             label="Actr Publishers"
-            columns={["Name", "Actr Publisher URL", "Access token", "Packages", "Added", "Actions"]}
+            columns={["Name", "Actr Publisher URL", "Packages", "Added", "Actions"]}
           >
             {pagination.pagedItems.map((item) => (
               <tr key={item.id} className={managementRow}>
                 <td className={managementCell + " font-medium text-gray-900"}>{item.name}</td>
                 <td className={managementCell + " font-mono text-xs text-gray-700 break-all"}>
                   {item.url}
-                </td>
-                <td className={managementCell}>
-                  <ManagementStatus tone={item.has_token ? "success" : "neutral"}>
-                    {item.has_token ? "Configured" : "None"}
-                  </ManagementStatus>
                 </td>
                 <td className={managementCell + " tabular-nums text-gray-700"}>
                   {counts[item.id] ?? item.package_count ?? "—"}
@@ -408,7 +370,7 @@ export function ActrPublishers() {
             ))}
             {rows.length === 0 && (
               <tr>
-                <td colSpan={6} className={managementCell + " text-gray-500"}>
+                <td colSpan={5} className={managementCell + " text-gray-500"}>
                   No external Actr Publishers added yet. Add one to select remote .actr packages when creating templates or apps.
                 </td>
               </tr>
@@ -441,7 +403,11 @@ export function ActrPublishers() {
           loading={browsingLoading}
           error={browsingError}
           onRefresh={() => void browsePublisher(browsing)}
-          onClose={() => setBrowsing(null)}
+          onClose={() => {
+            browseRevisionRef.current += 1;
+            setBrowsingLoading(false);
+            setBrowsing(null);
+          }}
         />
       )}
 

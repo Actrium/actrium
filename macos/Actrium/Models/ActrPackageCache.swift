@@ -448,11 +448,23 @@ nonisolated enum ActrPackageCache {
     /// every declared payload before the extraction can enter the cache.
     private static func recoverAppendedSignatureIfNeeded(from archive: URL, to destination: URL) throws {
         let signatureURL = destination.appendingPathComponent("manifest.sig", isDirectory: false)
-        guard !FileManager.default.fileExists(atPath: signatureURL.path) else { return }
+        guard (try? FileManager.default.attributesOfItem(atPath: signatureURL.path)) == nil else {
+            return
+        }
+
+        let tempDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("actr-unzip-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDirectory) }
+        let safeArchive = tempDirectory.appendingPathComponent("archive.actr", isDirectory: false)
+        try FileManager.default.createSymbolicLink(
+            at: safeArchive,
+            withDestinationURL: archive.standardizedFileURL
+        )
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
-        process.arguments = ["-p", archive.path, "manifest.sig"]
+        process.arguments = ["-p", safeArchive.path, "manifest.sig"]
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         let output = Pipe()

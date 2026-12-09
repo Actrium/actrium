@@ -1,7 +1,7 @@
 //! Authenticated Publisher signing requests and downloads of existing releases.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -266,7 +266,9 @@ async fn submit(
     } else {
         release
     };
-    Ok(Json(catalog.view(release, state.package_uploads.as_deref())))
+    Ok(Json(
+        catalog.view(release, state.package_uploads.as_deref()),
+    ))
 }
 
 async fn check_manifest(document: Bytes) -> Result<Json<Vec<String>>, ApiError> {
@@ -333,7 +335,9 @@ async fn sign(
 ) -> Result<Json<ReleaseView>, ApiError> {
     let catalog = catalog(&state)?;
     let release = complete_package(catalog, &state, id).await?;
-    Ok(Json(catalog.view(release, state.package_uploads.as_deref())))
+    Ok(Json(
+        catalog.view(release, state.package_uploads.as_deref()),
+    ))
 }
 
 async fn ready_or_reupload(id: i64) -> Result<Release, ApiError> {
@@ -700,6 +704,25 @@ pub(super) async fn download_published(
 struct PublicDistribution {
     managed_dir: PathBuf,
     store_dir: Option<PathBuf>,
+    inventory_permits: Arc<tokio::sync::Semaphore>,
+    download_permits: Arc<tokio::sync::Semaphore>,
+    legacy_key_cache: Arc<std::sync::Mutex<HashMap<String, String>>>,
+}
+
+struct PermitStream<S> {
+    inner: S,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl<S: futures::Stream + Unpin> futures::Stream for PermitStream<S> {
+    type Item = S::Item;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        std::pin::Pin::new(&mut self.inner).poll_next(cx)
+    }
 }
 
 #[derive(Serialize)]
@@ -715,6 +738,16 @@ struct PublicRelease {
 async fn public_inventory(
     State(state): State<PublicDistribution>,
 ) -> Result<Json<Vec<PublicRelease>>, ApiError> {
+    let _permit = state
+        .inventory_permits
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "Package inventory is busy. Try again." })),
+            )
+        })?;
     let mut releases = BTreeMap::new();
     if let Some(store_dir) = &state.store_dir {
         for (actor_type, sha256, profile, size, signing_key_id) in
@@ -747,6 +780,24 @@ async fn public_inventory(
         let Ok(size) = u64::try_from(size) else {
             continue;
         };
+        if let Some(signing_key_id) = state
+            .legacy_key_cache
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&sha256).cloned())
+        {
+            releases.insert(
+                sha256.clone(),
+                PublicRelease {
+                    actor_type,
+                    sha256,
+                    profile,
+                    size,
+                    signing_key_id,
+                },
+            );
+            continue;
+        }
         let path = state.managed_dir.join(format!("published-{sha256}.actr"));
         let manifest = tokio::task::spawn_blocking(move || {
             let file = std::fs::File::open(path)?;
@@ -762,6 +813,12 @@ async fn public_inventory(
             }
         };
         if manifest.actr_type() == actor_type && manifest.workload.profile == profile {
+            if let Ok(mut cache) = state.legacy_key_cache.lock() {
+                if cache.len() >= 2048 {
+                    cache.clear();
+                }
+                cache.insert(sha256.clone(), manifest.signature.key_id.clone());
+            }
             releases.insert(
                 sha256.clone(),
                 PublicRelease {
@@ -790,6 +847,16 @@ async fn public_download(
     if !valid_digest(&digest) {
         return Err(missing());
     }
+    let permit = state
+        .download_permits
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "Package downloads are busy. Try again." })),
+            )
+        })?;
     if let Some(store_dir) = &state.store_dir {
         if let Some((file, size)) =
             PackageUploads::open_public_archive(store_dir.clone(), digest.clone()).await?
@@ -799,12 +866,38 @@ async fn public_download(
                     (header::CONTENT_TYPE, "application/octet-stream"),
                     (header::CONTENT_LENGTH, &size.to_string()),
                 ],
-                Body::from_stream(ReaderStream::new(tokio::fs::File::from_std(file))),
+                Body::from_stream(PermitStream {
+                    inner: ReaderStream::new(tokio::fs::File::from_std(file)),
+                    _permit: permit,
+                }),
             )
                 .into_response());
         }
     }
-    download_published(State(state.managed_dir), RoutePath(digest)).await
+    let size: i64 = sqlx::query_scalar(
+        "SELECT published_size FROM publisher_release WHERE published_sha256 = ? AND status = 'published'",
+    )
+    .bind(&digest)
+    .fetch_optional(get_database().get_pool())
+    .await
+    .map_err(internal)?
+    .ok_or_else(missing)?;
+    let file = tokio::fs::File::open(state.managed_dir.join(format!("published-{digest}.actr")))
+        .await
+        .map_err(internal)?;
+    let mut response = attachment(
+        "package.actr",
+        "application/octet-stream",
+        Body::from_stream(PermitStream {
+            inner: ReaderStream::new(file),
+            _permit: permit,
+        }),
+    );
+    response.headers_mut().insert(
+        header::CONTENT_LENGTH,
+        header::HeaderValue::from_str(&size.to_string()).map_err(internal)?,
+    );
+    Ok(response)
 }
 
 pub(in crate::service::http) fn distribution_router(config: &LoranConfig) -> Router {
@@ -812,6 +905,9 @@ pub(in crate::service::http) fn distribution_router(config: &LoranConfig) -> Rou
     let public = PublicDistribution {
         managed_dir: managed_dir.clone(),
         store_dir: PackageUploads::store_directory(config).ok().flatten(),
+        inventory_permits: Arc::new(tokio::sync::Semaphore::new(16)),
+        download_permits: Arc::new(tokio::sync::Semaphore::new(16)),
+        legacy_key_cache: Arc::new(std::sync::Mutex::new(HashMap::new())),
     };
     Router::new()
         .route("/actr/packages/releases/{digest}", get(download_published))

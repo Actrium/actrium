@@ -51,6 +51,57 @@ pub struct Config {
     pub realm_domain: String,
 }
 
+#[derive(Debug)]
+struct PinnedLeafVerifier {
+    expected_leaf: rustls::pki_types::CertificateDer<'static>,
+    algorithms: rustls::crypto::WebPkiSupportedAlgorithms,
+}
+
+impl rustls::client::danger::ServerCertVerifier for PinnedLeafVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        if end_entity
+            .as_ref()
+            .ct_eq(self.expected_leaf.as_ref())
+            .into()
+        {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::UnknownIssuer,
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
+}
+
 /// Shared ASP state for the HTTPS listener and the host's authenticated admin routes.
 #[derive(Clone)]
 pub struct Server {
@@ -77,7 +128,18 @@ struct App {
     agent_ca: PathBuf,
     agent_ca_key: PathBuf,
     dispatch_token: String,
+    dispatch_cert_fingerprint: String,
+    enroll_permits: Arc<tokio::sync::Semaphore>,
     public_https: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+async fn store_blocking<T: Send + 'static>(
+    run: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Api<T> {
+    tokio::task::spawn_blocking(run)
+        .await
+        .map_err(anyhow::Error::from)?
+        .map_err(ApiError::from)
 }
 
 type Shared = Arc<App>;
@@ -116,6 +178,8 @@ impl Server {
         );
         actr_protocol::uri::parse_realm_name(&format!("echo@{}", config.realm_domain))
             .map_err(anyhow::Error::msg)?;
+        let (dispatch_identity_pem, dispatch_cert_fingerprint) =
+            crate::tls::new_internal_client_identity(&config.agent_ca, &config.agent_ca_key)?;
         let state = Arc::new(App {
             store: Store::open(&config.database)?,
             catalog: config
@@ -137,6 +201,8 @@ impl Server {
             agent_ca: config.agent_ca.clone(),
             agent_ca_key: config.agent_ca_key,
             dispatch_token: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
+            dispatch_cert_fingerprint,
+            enroll_permits: Arc::new(tokio::sync::Semaphore::new(4)),
             public_https: config.public_https,
         });
         let listener = Listener::bind(
@@ -151,8 +217,31 @@ impl Server {
             IpAddr::V6(ip) if ip.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
             ip => ip,
         };
-        let mut dispatch_builder = reqwest::Client::builder()
-            .use_rustls_tls()
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let expected_leaf = crate::tls::certificates(&config.tls_certificate)?
+            .into_iter()
+            .next()
+            .context("server TLS certificate file is empty")?;
+        let client_certs = {
+            use rustls::pki_types::pem::PemObject;
+            rustls::pki_types::CertificateDer::pem_slice_iter(&dispatch_identity_pem)
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        let client_key = {
+            use rustls::pki_types::pem::PemObject;
+            rustls::pki_types::PrivateKeyDer::from_pem_slice(&dispatch_identity_pem)?
+        };
+        let verifier = Arc::new(PinnedLeafVerifier {
+            expected_leaf,
+            algorithms: provider.signature_verification_algorithms,
+        });
+        let tls_config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_client_auth_cert(client_certs, client_key)?;
+        let dispatch_client = reqwest::Client::builder()
+            .use_preconfigured_tls(tls_config)
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(75))
@@ -162,12 +251,8 @@ impl Server {
                     .host_str()
                     .context("ASP origin has no host")?,
                 SocketAddr::new(internal_ip, config.listen.port()),
-            );
-        for cert in reqwest::Certificate::from_pem_bundle(&std::fs::read(&config.tls_certificate)?)?
-        {
-            dispatch_builder = dispatch_builder.add_root_certificate(cert);
-        }
-        let dispatch_client = dispatch_builder.build()?;
+            )
+            .build()?;
         Ok((
             Self {
                 state,
@@ -263,14 +348,28 @@ async fn reconcile(state: Shared) {
     let mut retirement_backoff: HashMap<Uuid, (u32, tokio::time::Instant)> = HashMap::new();
     loop {
         interval.tick().await;
-        match state.store.provisioning() {
-            Ok(jobs) => {
+        let provisioning = {
+            let state = state.clone();
+            tokio::task::spawn_blocking(move || state.store.provisioning()).await
+        };
+        match provisioning {
+            Ok(Ok(jobs)) => {
                 for (service, operation) in jobs {
-                    let bindings = match state.store.dependency_bindings(&operation) {
-                        Ok(Some(bindings)) => bindings,
-                        Ok(None) => continue,
-                        Err(error) => {
+                    let bindings = {
+                        let state = state.clone();
+                        let op = operation.clone();
+                        tokio::task::spawn_blocking(move || state.store.dependency_bindings(&op))
+                            .await
+                    };
+                    let bindings = match bindings {
+                        Ok(Ok(Some(bindings))) => bindings,
+                        Ok(Ok(None)) => continue,
+                        Ok(Err(error)) => {
                             tracing::warn!(%error, service_id = %service.id, "could not resolve Service dependencies");
+                            continue;
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, service_id = %service.id, "blocking dependency task failed");
                             continue;
                         }
                     };
@@ -289,23 +388,40 @@ async fn reconcile(state: Shared) {
                                 .unwrap_or_default(),
                         )
                         .await;
-                    let saved = match result {
-                        Ok((deployment, key)) => {
-                            state.store.provisioned(operation, deployment, key)
-                        }
-                        Err(error) => state
-                            .store
-                            .provisioning_failed(operation, error.to_string()),
+                    let saved = {
+                        let state = state.clone();
+                        tokio::task::spawn_blocking(move || match result {
+                            Ok((deployment, key)) => {
+                                state.store.provisioned(operation, deployment, key)
+                            }
+                            Err(error) => state
+                                .store
+                                .provisioning_failed(operation, error.to_string()),
+                        })
+                        .await
                     };
-                    if let Err(error) = saved {
-                        tracing::warn!(%error, "could not record Realm provisioning result");
+                    match saved {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            tracing::warn!(%error, "could not record Realm provisioning result");
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "blocking provisioning task failed");
+                        }
                     }
                 }
             }
-            Err(error) => tracing::warn!(%error, "could not load pending provisioning operations"),
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "could not load pending provisioning operations")
+            }
+            Err(error) => tracing::warn!(%error, "blocking provisioning load failed"),
         }
-        match state.store.pending_retirement() {
-            Ok(jobs) => {
+        let retirements = {
+            let state = state.clone();
+            tokio::task::spawn_blocking(move || state.store.pending_retirement()).await
+        };
+        match retirements {
+            Ok(Ok(jobs)) => {
                 let now = tokio::time::Instant::now();
                 let active: std::collections::HashSet<Uuid> =
                     jobs.iter().map(|(_, op)| op.id).collect();
@@ -321,12 +437,17 @@ async fn reconcile(state: Shared) {
                         continue;
                     };
                     let operation_id = operation.id;
-                    match state
-                        .loran
-                        .retire(realm)
-                        .await
-                        .and_then(|()| state.store.retired(operation))
-                    {
+                    let retired = match state.loran.retire(realm).await {
+                        Ok(()) => {
+                            let state = state.clone();
+                            tokio::task::spawn_blocking(move || state.store.retired(operation))
+                                .await
+                                .map_err(anyhow::Error::from)
+                                .and_then(|res| res)
+                        }
+                        Err(error) => Err(error),
+                    };
+                    match retired {
                         Ok(()) => {
                             retirement_backoff.remove(&operation_id);
                         }
@@ -348,21 +469,28 @@ async fn reconcile(state: Shared) {
                     }
                 }
             }
-            Err(error) => tracing::warn!(%error, "could not load pending retirements"),
+            Ok(Err(error)) => tracing::warn!(%error, "could not load pending retirements"),
+            Err(error) => tracing::warn!(%error, "blocking retirement load failed"),
         }
     }
 }
 
 async fn dashboard(State(state): State<Shared>) -> Api<Json<Value>> {
-    Ok(Json(json!({
-        "packages": state.catalog.packages, "pools": state.store.pools()?,
-        "local_publisher": {
-            "name": "Local actr publisher",
-            "url": format!("https://{}/", state.domain),
-        },
-        "publishers": state.store.publishers()?,
-        "services": state.store.services()?, "operations": state.store.operations()?,
-    })))
+    let payload = store_blocking(move || {
+        Ok(json!({
+            "packages": state.catalog.packages,
+            "pools": state.store.pools()?,
+            "local_publisher": {
+                "name": "Local actr publisher",
+                "url": format!("https://{}/", state.domain),
+            },
+            "publishers": state.store.publishers()?,
+            "services": state.store.services()?,
+            "operations": state.store.operations()?,
+        }))
+    })
+    .await?;
+    Ok(Json(payload))
 }
 
 impl Server {
@@ -445,20 +573,26 @@ impl Server {
     }
 
     pub async fn prepare_published(&self, input: PreparePublished) -> Api<PreparedService> {
-        let state = &self.state;
+        let state = self.state.clone();
         check_name(&input.name)?;
         let key = format!("loran-prepare:{}", input.request_id);
         let fingerprint = serde_json::to_string(&input).map_err(anyhow::Error::from)?;
-        let service = match state.store.prepared(&key, &fingerprint)? {
+        let existing = {
+            let state = state.clone();
+            let key = key.clone();
+            let fingerprint = fingerprint.clone();
+            store_blocking(move || state.store.prepared(&key, &fingerprint)).await?
+        };
+        let service = match existing {
             Some(service) => service,
             None => {
                 let package = state
                     .loran
                     .prepare_package(&input.service_digest, None, &state.catalog)
                     .await?;
-                state
-                    .store
-                    .prepare(package, input.name, &key, &fingerprint)?
+                let name = input.name;
+                store_blocking(move || state.store.prepare(package, name, &key, &fingerprint))
+                    .await?
             }
         };
         Ok(prepared_service(&service))
@@ -593,24 +727,33 @@ impl Server {
     }
 
     pub async fn deploy_published(&self, release: StartPublished) -> Api<DeploymentReceipt> {
-        let state = &self.state;
+        let state = self.state.clone();
         check_name(&release.name)?;
         let key = format!("loran-deployment:{}", release.request_id);
         let fingerprint = serde_json::to_string(&release).map_err(anyhow::Error::from)?;
-        let operation = match state.store.published_deployment(&key, &fingerprint)? {
+        let existing = {
+            let state = state.clone();
+            let key = key.clone();
+            let fingerprint = fingerprint.clone();
+            store_blocking(move || state.store.published_deployment(&key, &fingerprint)).await?
+        };
+        let operation = match existing {
             Some(operation) => operation,
             None => {
                 let package = state
                     .loran
                     .prepare_published(&release, &state.catalog)
                     .await?;
-                state.store.deploy_published(
-                    package,
-                    &release,
-                    &key,
-                    &fingerprint,
-                    &state.domain,
-                )?
+                store_blocking(move || {
+                    state.store.deploy_published(
+                        package,
+                        &release,
+                        &key,
+                        &fingerprint,
+                        &state.domain,
+                    )
+                })
+                .await?
             }
         };
         Ok(DeploymentReceipt {
@@ -626,15 +769,22 @@ impl Server {
 
 async fn accept_dispatch(
     State(state): State<Shared>,
+    Extension(peer): Extension<PeerCertificate>,
     headers: HeaderMap,
     Json(input): Json<DispatchApplication>,
 ) -> Api<(StatusCode, Json<DeploymentReceipt>)> {
-    let valid = headers
+    let valid_token = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .is_some_and(|value| bool::from(value.as_bytes().ct_eq(state.dispatch_token.as_bytes())));
-    if !valid {
+    let valid_peer = peer.0.as_deref().is_some_and(|fp| {
+        bool::from(
+            fp.as_bytes()
+                .ct_eq(state.dispatch_cert_fingerprint.as_bytes()),
+        )
+    });
+    if !valid_token || !valid_peer {
         return Err(ApiError(
             StatusCode::UNAUTHORIZED,
             "Invalid ASP dispatch credential.".into(),
@@ -642,18 +792,25 @@ async fn accept_dispatch(
     }
     let fingerprint = serde_json::to_string(&input).map_err(anyhow::Error::from)?;
     let key = format!("application:{}", input.operation_id);
-    let operation = if let Some(operation) = state.store.published_deployment(&key, &fingerprint)? {
+    let existing = {
+        let state = state.clone();
+        let key = key.clone();
+        let fingerprint = fingerprint.clone();
+        store_blocking(move || state.store.published_deployment(&key, &fingerprint)).await?
+    };
+    let operation = if let Some(operation) = existing {
         operation
     } else {
         let value: Value =
             serde_json::from_str(&input.realm_profile).map_err(anyhow::Error::from)?;
         let realm = value["app"]["name"]
             .as_str()
-            .context("missing realm name in dispatched Profile")?;
-        let profile = state.loran.verify_profile(&input.realm_profile, realm)?;
+            .context("missing realm name in dispatched Profile")?
+            .to_owned();
+        let profile = state.loran.verify_profile(&input.realm_profile, &realm)?;
         let selection = profile
             .selection
-            .as_ref()
+            .clone()
             .context("signed Profile has no package selection")?;
         if profile.app.status != actr_protocol::app_profile::AppStatus::Active {
             return Err(ApiError(
@@ -662,23 +819,27 @@ async fn accept_dispatch(
             ));
         }
         let open = profile.policy.membership == actr_protocol::app_profile::MembershipMode::Open;
-        let services = application_services(
-            &state.store,
-            selection,
-            input.service_id,
-            &input.dependency_services,
-            open,
-        )?;
-        state
-            .store
-            .launch_application(&input, services, &fingerprint, realm, open)
-            .map_err(|error| {
-                if let Some(error) = error.downcast_ref::<crate::store::PlacementUnavailable>() {
-                    ApiError(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
-                } else {
-                    error.into()
-                }
-            })?
+        tokio::task::spawn_blocking(move || {
+            let services = application_services(
+                &state.store,
+                &selection,
+                input.service_id,
+                &input.dependency_services,
+                open,
+            )?;
+            state
+                .store
+                .launch_application(&input, services, &fingerprint, &realm, open)
+        })
+        .await
+        .map_err(anyhow::Error::from)?
+        .map_err(|error| {
+            if let Some(error) = error.downcast_ref::<crate::store::PlacementUnavailable>() {
+                ApiError(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
+            } else {
+                error.into()
+            }
+        })?
     };
     Ok((
         StatusCode::ACCEPTED,
@@ -781,14 +942,16 @@ fn prepared_service(service: &Service) -> PreparedService {
 }
 
 async fn publishers(State(state): State<Shared>) -> Api<Json<Vec<PublisherSummary>>> {
-    Ok(Json(state.store.publishers()?))
+    Ok(Json(
+        store_blocking(move || state.store.publishers()).await?,
+    ))
 }
 
 async fn remove_publisher(
     State(state): State<Shared>,
     RoutePath(id): RoutePath<Uuid>,
 ) -> Api<StatusCode> {
-    if state.store.remove_publisher(id)? {
+    if store_blocking(move || state.store.remove_publisher(id)).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError(
@@ -799,9 +962,10 @@ async fn remove_publisher(
 }
 
 fn is_local_publisher_origin(url: &Url, local_domain: &str) -> bool {
-    url.host_str()
-        .is_some_and(|host| host.eq_ignore_ascii_case(local_domain))
-        && url.port().is_none()
+    url.host_str().is_some_and(|host| {
+        host.trim_end_matches('.')
+            .eq_ignore_ascii_case(local_domain.trim_end_matches('.'))
+    })
 }
 
 async fn register_publisher(
@@ -818,16 +982,33 @@ async fn register_publisher(
             ),
         ));
     }
+    let existing = {
+        let state = state.clone();
+        store_blocking(move || state.store.publishers()).await?
+    };
+    if existing
+        .iter()
+        .any(|item| item.url == publisher.summary.url || item.name == publisher.summary.name)
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "could not add Publisher; its name or URL may already be registered".into(),
+        ));
+    }
     state.publishers.connect(&mut publisher).await?;
-    state.store.add_publisher(&publisher)?;
-    Ok((StatusCode::CREATED, Json(publisher.summary)))
+    let summary = publisher.summary.clone();
+    store_blocking(move || state.store.add_publisher(&publisher)).await?;
+    Ok((StatusCode::CREATED, Json(summary)))
 }
 
 async fn publisher_packages(
     State(state): State<Shared>,
     RoutePath(id): RoutePath<Uuid>,
 ) -> Api<Json<Vec<Release>>> {
-    let publisher = state.store.publisher(id)?;
+    let publisher = {
+        let state = state.clone();
+        store_blocking(move || state.store.publisher(id)).await?
+    };
     Ok(Json(state.publishers.releases(&publisher).await?))
 }
 
@@ -847,7 +1028,8 @@ fn check_name(name: &str) -> Result<()> {
 async fn invite(State(state): State<Shared>, Json(input): Json<Named>) -> Api<Json<Value>> {
     check_name(&input.name)?;
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    state.store.invite(&input.name, &digest(token.as_bytes()))?;
+    let token_hash = digest(token.as_bytes());
+    store_blocking(move || state.store.invite(&input.name, &token_hash)).await?;
     Ok(Json(json!({"invitation":token,"expires_in":600})))
 }
 
@@ -861,8 +1043,12 @@ async fn enable(
     RoutePath(id): RoutePath<Uuid>,
     Json(input): Json<Enable>,
 ) -> Api<Json<Vec<Pool>>> {
-    state.store.enable_pool(id, input.enabled)?;
-    Ok(Json(state.store.pools()?))
+    let pools = store_blocking(move || {
+        state.store.enable_pool(id, input.enabled)?;
+        state.store.pools()
+    })
+    .await?;
+    Ok(Json(pools))
 }
 
 #[derive(Deserialize)]
@@ -885,11 +1071,20 @@ async fn prepare(State(state): State<Shared>, Json(input): Json<Prepare>) -> Api
         &input.front,
     ))
     .map_err(anyhow::Error::from)?;
-    if let Some(service) = state.store.prepared(&key, &fingerprint)? {
+    let existing = {
+        let state = state.clone();
+        let key = key.clone();
+        let fingerprint = fingerprint.clone();
+        store_blocking(move || state.store.prepared(&key, &fingerprint)).await?
+    };
+    if let Some(service) = existing {
         return Ok(Json(service));
     }
     let package = if let Some(id) = input.publisher_id {
-        let publisher = state.store.publisher(id)?;
+        let publisher = {
+            let state = state.clone();
+            store_blocking(move || state.store.publisher(id)).await?
+        };
         state
             .publishers
             .prepare(
@@ -919,12 +1114,10 @@ async fn prepare(State(state): State<Shared>, Json(input): Json<Prepare>) -> Api
             .map_err(anyhow::Error::from)??;
         package
     };
-    Ok(Json(state.store.prepare(
-        package,
-        input.name,
-        &key,
-        &fingerprint,
-    )?))
+    let name = input.name;
+    let service =
+        store_blocking(move || state.store.prepare(package, name, &key, &fingerprint)).await?;
+    Ok(Json(service))
 }
 
 #[derive(Deserialize)]
@@ -937,7 +1130,10 @@ async fn attach_front(
     RoutePath(id): RoutePath<Uuid>,
     Json(input): Json<AttachFront>,
 ) -> Api<Json<Service>> {
-    let service = state.store.service(id)?;
+    let service = {
+        let state = state.clone();
+        store_blocking(move || state.store.service(id)).await?
+    };
     if service.state != "available" {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -948,16 +1144,19 @@ async fn attach_front(
         .package
         .publisher_id
         .context("this Service uses a built-in Front")?;
-    let stored = state.store.publisher(publisher)?;
-    let digest = &service.package.service.sha256;
+    let stored = {
+        let state = state.clone();
+        store_blocking(move || state.store.publisher(publisher)).await?
+    };
+    let digest = service.package.service.sha256;
     let package = state
         .publishers
-        .prepare(&stored, digest, Some(&input.sha256), &state.catalog)
+        .prepare(&stored, &digest, Some(&input.sha256), &state.catalog)
         .await?;
     let front = package.front.context("matching Front was not prepared")?;
-    Ok(Json(
-        state.store.attach_front(id, publisher, digest, front)?,
-    ))
+    let updated =
+        store_blocking(move || state.store.attach_front(id, publisher, &digest, front)).await?;
+    Ok(Json(updated))
 }
 
 #[derive(Deserialize)]
@@ -970,7 +1169,9 @@ async fn reserve(
     RoutePath(id): RoutePath<Uuid>,
     Json(input): Json<Reserve>,
 ) -> Api<Json<Service>> {
-    Ok(Json(state.store.reserve(id, input.pool_id)?))
+    Ok(Json(
+        store_blocking(move || state.store.reserve(id, input.pool_id)).await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -984,11 +1185,9 @@ async fn edit_lease(
     RoutePath(id): RoutePath<Uuid>,
     Json(input): Json<Lease>,
 ) -> Api<Json<Service>> {
-    Ok(Json(state.store.alter_lease(
-        id,
-        input.lease_id,
-        input.renew,
-    )?))
+    Ok(Json(
+        store_blocking(move || state.store.alter_lease(id, input.lease_id, input.renew)).await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1003,23 +1202,25 @@ async fn initialize(
     RoutePath(id): RoutePath<Uuid>,
     Json(input): Json<Initialize>,
 ) -> Api<(StatusCode, Json<Operation>)> {
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(state.store.initialize(
+    let operation = store_blocking(move || {
+        state.store.initialize(
             id,
             input.lease_id,
             &input.request_id.to_string(),
             &state.domain,
             input.open,
-        )?),
-    ))
+        )
+    })
+    .await?;
+    Ok((StatusCode::ACCEPTED, Json(operation)))
 }
 
 async fn owner_invite(
     State(state): State<Shared>,
     RoutePath(id): RoutePath<Uuid>,
 ) -> Api<Json<Value>> {
-    Ok(Json(json!({"invite": owner_invitation(&state, id)?})))
+    let invite = store_blocking(move || owner_invitation(&state, id)).await?;
+    Ok(Json(json!({"invite": invite})))
 }
 
 fn owner_invitation(state: &App, id: Uuid) -> Result<String> {
@@ -1040,21 +1241,22 @@ async fn action(
     RoutePath(id): RoutePath<Uuid>,
     Json(input): Json<Change>,
 ) -> Api<(StatusCode, Json<Operation>)> {
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(
-            state
-                .store
-                .action(id, input.action, &input.request_id.to_string())?,
-        ),
-    ))
+    let operation = store_blocking(move || {
+        state
+            .store
+            .action(id, input.action, &input.request_id.to_string())
+    })
+    .await?;
+    Ok((StatusCode::ACCEPTED, Json(operation)))
 }
 
 async fn operation(
     State(state): State<Shared>,
     RoutePath(id): RoutePath<Uuid>,
 ) -> Api<Json<Operation>> {
-    Ok(Json(state.store.operation(id)?))
+    Ok(Json(
+        store_blocking(move || state.store.operation(id)).await?,
+    ))
 }
 
 async fn enroll(State(state): State<Shared>, Json(input): Json<Enroll>) -> Api<Json<Enrollment>> {
@@ -1064,27 +1266,39 @@ async fn enroll(State(state): State<Shared>, Json(input): Json<Enroll>) -> Api<J
             "invalid enrollment request".into(),
         ));
     }
-    let enrollment = state
-        .store
-        .enroll(
+    let _permit = state
+        .enroll_permits
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| {
+            ApiError(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many concurrent enrollment requests".into(),
+            )
+        })?;
+    let enrollment = tokio::task::spawn_blocking(move || {
+        state.store.enroll(
             &digest(input.invitation.as_bytes()),
             &input.csr,
             &input.capacity,
             |id| new_client_certificate(&state.agent_ca, &state.agent_ca_key, &input.csr, id),
         )
-        .map_err(|error| {
-            if error.downcast_ref::<std::io::Error>().is_some()
-                || error.downcast_ref::<rusqlite::Error>().is_some()
-            {
-                tracing::warn!(%error, "agent enrollment failed");
-                ApiError(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "enrollment failed".into(),
-                )
-            } else {
-                ApiError::from(error)
-            }
-        })?;
+    })
+    .await
+    .map_err(anyhow::Error::from)?
+    .map_err(|error| {
+        if error.downcast_ref::<std::io::Error>().is_some()
+            || error.downcast_ref::<rusqlite::Error>().is_some()
+        {
+            tracing::warn!(%error, "agent enrollment failed");
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "enrollment failed".into(),
+            )
+        } else {
+            ApiError::from(error)
+        }
+    })?;
     Ok(Json(enrollment))
 }
 
@@ -1109,26 +1323,36 @@ async fn poll(
         }
     };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    let task = state
-        .store
-        .poll(
-            id,
-            &certificate,
-            &input.capacity,
-            &input.reports,
-            &input.observations,
-            input.busy,
-        )
-        .map_err(map_poll_error)?;
+    let task = {
+        let state = state.clone();
+        let certificate = certificate.clone();
+        tokio::task::spawn_blocking(move || {
+            state.store.poll(
+                id,
+                &certificate,
+                &input.capacity,
+                &input.reports,
+                &input.observations,
+                input.busy,
+            )
+        })
+        .await
+        .map_err(anyhow::Error::from)?
+        .map_err(map_poll_error)?
+    };
     if input.busy || task.is_some() || tokio::time::Instant::now() >= deadline {
         return Ok(Json(task));
     }
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let task = state
-            .store
-            .poll_next_task(id, &certificate)
-            .map_err(map_poll_error)?;
+        let task = {
+            let state = state.clone();
+            let certificate = certificate.clone();
+            tokio::task::spawn_blocking(move || state.store.poll_next_task(id, &certificate))
+                .await
+                .map_err(anyhow::Error::from)?
+                .map_err(map_poll_error)?
+        };
         if task.is_some() || tokio::time::Instant::now() >= deadline {
             return Ok(Json(task));
         }
@@ -1160,7 +1384,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn local_publisher_origin_matches_same_domain_on_default_https_port() {
+    fn local_publisher_origin_matches_same_domain_regardless_of_port() {
         let same = Url::parse("https://actrium-test.askaway.chat/").unwrap();
         let explicit_443 = Url::parse("https://ACTRIUM-TEST.askaway.chat:443/").unwrap();
         let different_port = Url::parse("https://actrium-test.askaway.chat:8443/").unwrap();
@@ -1173,7 +1397,7 @@ mod tests {
             &explicit_443,
             "actrium-test.askaway.chat"
         ));
-        assert!(!is_local_publisher_origin(
+        assert!(is_local_publisher_origin(
             &different_port,
             "actrium-test.askaway.chat"
         ));

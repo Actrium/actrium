@@ -92,18 +92,30 @@ function DetailsPage({ id }: { id: string }) {
   useEffect(() => {
     void refresh().catch((e) => setError(e.message));
   }, [refresh]);
+  const inventoryController = useRef<AbortController | null>(null);
+  const inventoryRevision = useRef(0);
+  useEffect(() => {
+    setManagedServices([]);
+    setPendingDeployment(undefined);
+  }, [id]);
   const refreshInventory = useCallback(async (signal?: AbortSignal) => {
+    if (!signal) {
+      inventoryController.current?.abort();
+    }
+    const controller = signal ? null : new AbortController();
+    if (controller) {
+      inventoryController.current = controller;
+    }
+    const activeSignal = signal ?? controller?.signal;
+    const revision = ++inventoryRevision.current;
     try {
-      const inventory = await api.getAspInventory(signal);
-      if (!signal?.aborted) {
+      const inventory = await api.getAspInventory(activeSignal);
+      if (!activeSignal?.aborted && inventoryRevision.current === revision) {
         setManagedServices(inventory.services.filter((service) => service.realm === id));
         setPendingDeployment(inventory.pending_applications.find((application) => application.realm === id));
       }
     } catch {
-      if (!signal?.aborted) {
-        setManagedServices([]);
-        setPendingDeployment(undefined);
-      }
+      // Retain previously loaded ASP inventory on transient polling errors.
     }
   }, [id]);
   useEffect(() => {
@@ -113,6 +125,8 @@ function DetailsPage({ id }: { id: string }) {
     const timer = window.setInterval(load, 10_000);
     return () => {
       controller.abort();
+      inventoryController.current?.abort();
+      inventoryRevision.current += 1;
       window.clearInterval(timer);
     };
   }, [refreshInventory]);

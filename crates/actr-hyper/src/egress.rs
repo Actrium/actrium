@@ -113,6 +113,17 @@ impl EgressPolicy for actr_protocol::managed_egress::ManagedActrEgress {
                     .get(request.alias)
                     .is_some_and(|allowed| allowed == url) =>
             {
+                let parsed = url::Url::parse(url).map_err(|_| deny("invalid signed HTTPS URL"))?;
+                if parsed.scheme() != "https"
+                    || !parsed.username().is_empty()
+                    || parsed.password().is_some()
+                    || parsed.fragment().is_some()
+                    || parsed.port_or_known_default() != Some(443)
+                {
+                    return Err(deny(
+                        "HTTPS terminal URL must be a credential-free HTTPS origin on port 443",
+                    ));
+                }
                 None
             }
             EgressOperation::Https { .. } => {
@@ -130,11 +141,14 @@ impl EgressPolicy for actr_protocol::managed_egress::ManagedActrEgress {
 
     fn authorize_inbound(
         &self,
-        _: &InvocationContext,
-        _: &str,
+        invocation: &InvocationContext,
+        source_package_sha256: &str,
         _: &str,
         _: &str,
     ) -> ActrResult<()> {
+        if invocation.self_id.realm != self.realm || source_package_sha256 != self.source_sha256 {
+            return Err(deny("managed egress does not match the deployed Service"));
+        }
         Ok(())
     }
 }

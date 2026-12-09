@@ -302,46 +302,17 @@ impl PackageUploads {
             let entries = catalog::list(&directory, &store)?;
             let mut releases = Vec::new();
             for (sha256, entry) in entries {
-                let index = match store.index(&sha256) {
-                    Ok(index) => index,
-                    Err(error) => {
-                        tracing::warn!(%sha256, %error, "Skipping unreadable stored release index");
-                        continue;
-                    }
+                let (Some(size), Some(signing_key_id)) = (entry.size, entry.signing_key_id) else {
+                    tracing::warn!(%sha256, "Skipping stored release missing size or signing key metadata");
+                    continue;
                 };
-                let file = match index.segments.as_slice() {
-                    [segment] if segment.sha256 == sha256 => match store.open_blob(segment) {
-                        Ok(file) => file,
-                        Err(error) => {
-                            tracing::warn!(%sha256, %error, "Skipping unreadable stored release blob");
-                            continue;
-                        }
-                    },
-                    _ => match store.assemble_file(&index) {
-                        Ok(file) => file,
-                        Err(error) => {
-                            tracing::warn!(%sha256, %error, "Skipping unreadable stored release archive");
-                            continue;
-                        }
-                    },
-                };
-                let manifest = match read_actr_package_file_manifest(&file) {
-                    Ok(manifest) => manifest,
-                    Err(error) => {
-                        tracing::warn!(%sha256, %error, "Skipping stored release with invalid manifest");
-                        continue;
-                    }
-                };
-                if index.archive_size > 0
-                    && manifest.actr_type() == entry.actr_type
-                    && manifest.workload.profile == entry.runtime
-                {
+                if size > 0 {
                     releases.push((
                         entry.actr_type,
                         sha256,
                         entry.runtime,
-                        index.archive_size,
-                        manifest.signature.key_id,
+                        size,
+                        signing_key_id,
                     ));
                 }
             }
@@ -609,7 +580,7 @@ async fn publish(
         catalog::register(
             &uploads.directory,
             &index.archive_sha256,
-            &catalog::Entry::from(&manifest),
+            &catalog::Entry::from_manifest(&manifest, index.archive_size),
         )?;
         uploads.pending.publish(&uploads.store, &index, &mut file)?;
         Ok::<_, PackError>(uploads.receipt(&index))

@@ -72,6 +72,11 @@ fn main() -> Result<()> {
     for package in &packages {
         catalog.verify(package)?;
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(staging.path(), fs::Permissions::from_mode(0o755))?;
+    }
     fs::rename(staging.path(), &args.output)?;
     Ok(())
 }

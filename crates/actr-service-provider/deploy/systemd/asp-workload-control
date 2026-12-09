@@ -22,18 +22,34 @@ stage_credentials() {
     /usr/bin/install -d -m 0700 -o root -g root /run/asp-workloads
     /usr/bin/rm -rf -- "$dst"
     /usr/bin/install -d -m 0700 -o root -g root "$dst"
-    for name in deployment.json realm-client.json oci-host.toml; do
+    for name in deployment.json realm-client.json oci-host.toml asp-ca.pem; do
         if [ -L "$src/$name" ] || [ ! -f "$src/$name" ]; then
+            /usr/bin/rm -rf -- "$dst"
+            exit 65
+        fi
+        size=$(/usr/bin/stat -c '%s' "$src/$name")
+        if [ "$size" -gt 4194304 ]; then
             /usr/bin/rm -rf -- "$dst"
             exit 65
         fi
         /usr/bin/install -m 0600 -o root -g root /dev/null "$dst/$name"
         if ! /usr/bin/setpriv --reuid="$uid" --regid="$gid" --clear-groups -- \
-            /usr/bin/dd if="$src/$name" iflag=nofollow status=none > "$dst/$name"; then
+            /usr/bin/dd if="$src/$name" iflag=nofollow bs=65536 count=64 status=none > "$dst/$name"; then
             /usr/bin/rm -rf -- "$dst"
             exit 65
         fi
     done
+    if [ -f "$src/limits.env" ] && [ ! -L "$src/limits.env" ]; then
+        lsize=$(/usr/bin/stat -c '%s' "$src/limits.env")
+        if [ "$lsize" -le 128 ]; then
+            cpu_quota=$(/usr/bin/sed -n 's/^CPU_QUOTA=\([0-9][0-9]*%\)$/\1/p' "$src/limits.env" | /usr/bin/head -n 1)
+            mem_max=$(/usr/bin/sed -n 's/^MEMORY_MAX=\([0-9][0-9]*\)$/\1/p' "$src/limits.env" | /usr/bin/head -n 1)
+            if [ -n "$cpu_quota" ] && [ -n "$mem_max" ]; then
+                /usr/bin/env -i /usr/bin/systemctl --system --runtime --no-ask-password \
+                    set-property "asp-workload@$id.service" "CPUQuota=$cpu_quota" "MemoryMax=$mem_max" || true
+            fi
+        fi
+    fi
 }
 
 case "$1" in
@@ -53,7 +69,11 @@ case "$1" in
         exec /usr/bin/env -i /usr/bin/systemctl --system --no-ask-password start "asp-workload-cleanup@$id.service"
         ;;
     read-ready)
-        exec /usr/sbin/runuser -u asp-service -- /usr/bin/head -c 512 "/var/lib/asp-workloads/$id/ready-actor"
+        ready="/var/lib/asp-workloads/$id/ready-actor"
+        if [ -L "$ready" ] || [ ! -f "$ready" ]; then
+            exit 65
+        fi
+        exec /usr/sbin/runuser -u asp-service -- /usr/local/bin/asp-agent read-id --ready-file "$ready"
         ;;
     *) exit 64 ;;
 esac

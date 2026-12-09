@@ -9,7 +9,7 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
-const LORAN_SCHEMA_VERSION: i64 = 22;
+const LORAN_SCHEMA_VERSION: i64 = 23;
 const LORAN_SCHEMA_VERSION_WITH_REALM_CLIENT_KEYS: i64 = 10;
 
 /// Database manager
@@ -85,6 +85,7 @@ impl Database {
                 | 19
                 | 20
                 | 21
+                | 22
                 | LORAN_SCHEMA_VERSION
         ) {
             // Legacy databases can still report a supported schema version.
@@ -178,7 +179,6 @@ impl Database {
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
                 url TEXT NOT NULL UNIQUE,
-                access_token TEXT,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             )",
@@ -707,10 +707,31 @@ impl Database {
                 actr_public_key BLOB NOT NULL,
                 request_digest BLOB NOT NULL,
                 serial_number INTEGER NOT NULL,
+                managed_service INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(realm, client_key_id, actr_public_key),
                 FOREIGN KEY(realm, serial_number)
                     REFERENCES issued_actr_identity(realm, serial_number) ON DELETE CASCADE
             )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        let has_managed_service_column: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('managed_actr_registration') WHERE name='managed_service')",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if !has_managed_service_column {
+            sqlx::query(
+                "ALTER TABLE managed_actr_registration ADD COLUMN managed_service INTEGER NOT NULL DEFAULT 0",
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_managed_actr_registration_serial
+             ON managed_actr_registration(realm, serial_number)",
         )
         .execute(&mut *tx)
         .await?;

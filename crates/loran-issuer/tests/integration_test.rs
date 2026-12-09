@@ -4758,6 +4758,41 @@ async fn managed_registration_reuses_identity_and_bounds_invite_only_authority()
         )
         .is_some()
     );
+    let mut stale_reissue = ReissueCredentialRequest {
+        actr_id: first.actr_id.clone(),
+        registration: request.clone(),
+        renewal_proof: first.renewal_token.clone(),
+        attempt_id: control_attempt_id(),
+    };
+    sign_test_actr_key(
+        &mut stale_reissue.registration,
+        ActrKeyProofOperation::Reissue,
+    );
+    let (reissue_status, reissue_resp) =
+        post_reissue_raw(app.clone(), stale_reissue, Some(rotated_label)).await;
+    assert!(
+        reissue_status != StatusCode::OK || error_code(&reissue_resp).is_some(),
+        "rotated managed key must not reissue pre-rotation Actr: {reissue_resp:?}"
+    );
+    let stale_renew = RenewCredentialRequest {
+        actr_id: first.actr_id.clone(),
+        renewal_token: first.renewal_token.clone().unwrap(),
+        attempt_id: control_attempt_id(),
+    };
+    let renew_body = stale_renew.encode_to_vec();
+    let (renew_status, _) = post_renew_with(
+        app.clone(),
+        &renew_body,
+        proof(
+            ProofOp::Renew,
+            TEST_REALM,
+            &renew_body,
+            &key_for(rotated_label),
+        ),
+    )
+    .await;
+    assert_eq!(renew_status, StatusCode::FORBIDDEN);
+
     let rotated = post_register_at(app, request, Some(rotated_label), "/register-managed").await;
     assert!(
         matches!(rotated.result, Some(register_response::Result::Success(_))),

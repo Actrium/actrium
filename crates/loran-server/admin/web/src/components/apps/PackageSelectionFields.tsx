@@ -180,7 +180,7 @@ function PackageSlot({
               tabIndex={-1}
               aria-hidden="true"
               required
-              readOnly
+              disabled={disabled}
               value=""
               onChange={() => {}}
               className="sr-only"
@@ -206,14 +206,18 @@ export function PackageSelectionFields({ selection, setSelection, required, disa
   const front = selection.packages[selection.front_package];
   const [published, setPublished] = useState<PublishedPackage[]>([]);
   const [loading, setLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState("");
 
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setCatalogError("");
     api.listPublishedPackages().then((items) => {
       if (active) setPublished(items);
-    }).catch(() => {
-      // Editing via JSON mode remains available if published catalog cannot load.
+    }).catch((err) => {
+      if (active) {
+        setCatalogError(err instanceof Error ? err.message : "Could not load published packages.");
+      }
     }).finally(() => {
       if (active) setLoading(false);
     });
@@ -353,6 +357,7 @@ export function PackageSelectionFields({ selection, setSelection, required, disa
           <select
             aria-label="Front source"
             className="rounded-lg border border-gray-300 bg-white px-3 py-2"
+            disabled={disabled}
             value={front.local_path ? "local" : "https"}
             onChange={(event) => updateLocalFront(
               event.target.value === "local" ? { signing_key_id: "", allow_rebuild: false } : undefined,
@@ -368,6 +373,7 @@ export function PackageSelectionFields({ selection, setSelection, required, disa
               Front signing key ID
               <input
                 required
+                disabled={disabled}
                 className="rounded-lg border border-gray-300 bg-white px-3 py-2 font-mono"
                 pattern={publisherKey}
                 value={front.local_path.signing_key_id}
@@ -381,6 +387,7 @@ export function PackageSelectionFields({ selection, setSelection, required, disa
             <label className="flex items-center gap-2 text-sm">
               <input
                 type="checkbox"
+                disabled={disabled}
                 checked={front.local_path.allow_rebuild}
                 onChange={(event) => updateLocalFront({ ...front.local_path!, allow_rebuild: event.target.checked })}
               />
@@ -392,7 +399,12 @@ export function PackageSelectionFields({ selection, setSelection, required, disa
           </>
         )}
       </PackageSlot>
-      {!loading && published.length === 0 && (
+      {catalogError && (
+        <p role="alert" className="text-xs text-red-700">
+          {catalogError} (JSON mode remains available.)
+        </p>
+      )}
+      {!loading && !catalogError && published.length === 0 && (
         <p className="text-xs text-gray-500">
           No published .actr packages found. Publish packages in Actr Publisher or add an external source under the Actr Publishers tab.
         </p>

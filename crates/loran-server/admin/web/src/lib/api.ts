@@ -217,7 +217,6 @@ export interface ActrPublisherSource {
   id: string;
   name: string;
   url: string;
-  has_token: boolean;
   created_at: number;
   updated_at: number;
   package_count?: number;
@@ -399,7 +398,8 @@ export const api = {
 
   getNodeInfo: () => request<NodeInfo>("/node"),
 
-  getCapabilities: () => request<AdminCapabilities>("/capabilities"),
+  getCapabilities: (signal?: AbortSignal) =>
+    request<AdminCapabilities>("/capabilities", { signal }),
 
   getServices: () =>
     request<{ services: ServiceStatus[] }>("/node/services"),
@@ -416,9 +416,9 @@ export const api = {
     request<{ success: boolean }>(`/application-templates/${encodeURIComponent(id)}`, { method: "DELETE" }),
   listPublishedPackages: () => request<PublishedPackage[]>("/published-packages"),
   listActrPublishers: () => request<ActrPublisherSource[]>("/actr-publishers"),
-  createActrPublisher: (data: { name: string; url: string; token?: string }) =>
+  createActrPublisher: (data: { name: string; url: string }) =>
     request<ActrPublisherSource>("/actr-publishers", { method: "POST", body: JSON.stringify(data) }),
-  updateActrPublisher: (id: string, data: { name: string; url: string; token?: string }) =>
+  updateActrPublisher: (id: string, data: { name: string; url: string }) =>
     request<ActrPublisherSource>(`/actr-publishers/${encodeURIComponent(id)}`, {
       method: "PUT",
       body: JSON.stringify(data),

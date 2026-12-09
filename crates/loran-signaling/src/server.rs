@@ -2071,11 +2071,13 @@ async fn handle_actr_relay(
         relay.payload,
         Some(
             actr_relay::Payload::IceCandidate(_)
-                | actr_relay::Payload::SessionDescription(_)
-                | actr_relay::Payload::IceRestartRequest(_)
                 | actr_relay::Payload::IceRestartRejected(_)
                 | actr_relay::Payload::IceRestartRequestAck(_)
         )
+    ) || matches!(
+        relay.payload,
+        Some(actr_relay::Payload::SessionDescription(ref sd))
+            if sd.r#type == actr_protocol::session_description::Type::Answer as i32
     );
     let can_relay = can_relay
         || reciprocal_control

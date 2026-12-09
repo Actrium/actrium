@@ -9,9 +9,11 @@ export interface Pool {
   name: string;
   enabled: boolean;
   online: boolean;
-  capacity: NodeResources & {
+  capacity: {
     backend: string;
     architecture: string;
+    cpu_millis: number;
+    memory_bytes: number;
     storage_bytes: number;
     storage_class: string | null;
     profiles: string[];

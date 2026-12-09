@@ -312,9 +312,21 @@ impl RunCommand {
                     let mut staged = tempfile::NamedTempFile::new_in(&hyper_dir)?;
                     staged.write_all(id.as_bytes())?;
                     staged.as_file().sync_all()?;
-                    staged
-                        .persist_noclobber(&path)
-                        .map_err(|error| error.error)?;
+                    match staged.persist_noclobber(&path) {
+                        Ok(_) => {
+                            #[cfg(unix)]
+                            std::fs::File::open(&hyper_dir)?.sync_all()?;
+                        }
+                        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                            let previous = tokio::fs::read_to_string(&path).await?;
+                            if previous.trim() != id {
+                                return Err(ActrCliError::command_error(
+                                    "Issuer returned a different managed Actr ID",
+                                ));
+                            }
+                        }
+                        Err(error) => return Err(error.error.into()),
+                    }
                 }
                 Err(error) => return Err(error.into()),
             }
@@ -340,9 +352,14 @@ impl RunCommand {
         info!("✅ ActrNode started");
 
         if let Some(path) = &self.managed_ready_file {
-            let staged = path.with_extension("pending");
-            tokio::fs::write(&staged, actr_ref.actr_id().to_string_repr()).await?;
-            tokio::fs::rename(staged, path).await?;
+            use std::io::Write;
+            let parent = path.parent().unwrap_or_else(|| Path::new("."));
+            let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+            staged.write_all(actr_ref.actr_id().to_string_repr().as_bytes())?;
+            staged.as_file().sync_all()?;
+            staged.persist(path).map_err(|error| error.error)?;
+            #[cfg(unix)]
+            std::fs::File::open(parent)?.sync_all()?;
         }
 
         if let Some(runtime) = detached_runtime.as_ref() {
@@ -444,14 +461,28 @@ impl RunCommand {
             .map_err(|error| {
                 ActrCliError::command_error(format!("Invalid managed egress grants: {error}"))
             })?;
-        #[cfg(not(feature = "wasm-engine"))]
+        #[cfg(not(any(
+            feature = "wasm-engine",
+            all(
+                feature = "oci-engine",
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
+        )))]
         if egress.is_some() {
             return Err(ActrCliError::command_error(
-                "Managed Actr egress requires the WASM engine",
+                "Managed Actr egress requires the WASM or Linux OCI engine",
             ));
         }
         let configure_hyper = |mut cfg: HyperConfig| {
-            #[cfg(feature = "wasm-engine")]
+            #[cfg(any(
+                feature = "wasm-engine",
+                all(
+                    feature = "oci-engine",
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )
+            ))]
             if let Some(policy) = egress {
                 cfg.egress_policy = Some(Arc::new(policy));
             }

@@ -1,4 +1,4 @@
-use std::{fs, io::BufReader, net::SocketAddr, path::Path, sync::Arc, time::Duration};
+use std::{fs, net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use axum::{Router, body::Body, extract::Request};
@@ -6,7 +6,7 @@ use rcgen::{
     CertificateParams, CertificateSigningRequestParams, ExtendedKeyUsagePurpose, Issuer, KeyPair,
     KeyUsagePurpose,
 };
-use rustls::pki_types::CertificateDer;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use sha2::{Digest, Sha256};
 use tokio::{net::TcpListener, task::JoinSet};
 use tokio_util::sync::CancellationToken;
@@ -21,10 +21,30 @@ pub fn digest(bytes: &[u8]) -> String {
 }
 
 pub fn certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>> {
-    let values = rustls_pemfile::certs(&mut BufReader::new(fs::File::open(path)?))
-        .collect::<std::io::Result<Vec<_>>>()?;
+    let values = CertificateDer::pem_file_iter(path)
+        .with_context(|| format!("read certificates from {}", path.display()))?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .with_context(|| format!("parse certificates from {}", path.display()))?;
     ensure!(!values.is_empty(), "no certificates in {}", path.display());
     Ok(values)
+}
+
+pub fn new_internal_client_identity(ca: &Path, ca_key: &Path) -> Result<(Vec<u8>, String)> {
+    let ca_key_pair = KeyPair::from_pem(&fs::read_to_string(ca_key)?)?;
+    let issuer = Issuer::from_ca_cert_pem(&fs::read_to_string(ca)?, ca_key_pair)?;
+    let client_key = KeyPair::generate()?;
+    let mut params = CertificateParams::default();
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "asp-internal-dispatch");
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.not_before = time::OffsetDateTime::now_utc() - time::Duration::minutes(5);
+    params.not_after = params.not_before + time::Duration::days(365);
+    let certificate = params.signed_by(&client_key, &issuer)?;
+    let mut pem = certificate.pem().into_bytes();
+    pem.extend_from_slice(client_key.serialize_pem().as_bytes());
+    Ok((pem, digest(certificate.der().as_ref())))
 }
 
 pub fn new_client_certificate(
@@ -72,8 +92,8 @@ impl Listener {
         )
         .allow_unauthenticated()
         .build()?;
-        let private_key = rustls_pemfile::private_key(&mut BufReader::new(fs::File::open(key)?))?
-            .context("server TLS file has no private key")?;
+        let private_key = PrivateKeyDer::from_pem_file(key)
+            .with_context(|| format!("server TLS file has no private key: {}", key.display()))?;
         let config = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()?
             .with_client_cert_verifier(verifier)
@@ -93,7 +113,7 @@ impl Listener {
         const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
         const H2_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(20);
         const H2_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(10);
-        const UNAUTHENTICATED_LIFETIME: Duration = Duration::from_secs(60);
+        const UNAUTHENTICATED_LIFETIME: Duration = Duration::from_secs(1200);
 
         let total_permits = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
         let handshake_permits = Arc::new(tokio::sync::Semaphore::new(MAX_HANDSHAKES));
@@ -105,7 +125,14 @@ impl Listener {
                 biased;
                 () = cancel.cancelled() => break,
                 _ = connections.join_next(), if !connections.is_empty() => continue,
-                result = self.socket.accept() => result?,
+                result = self.socket.accept() => match result {
+                    Ok(accepted) => accepted,
+                    Err(error) => {
+                        tracing::warn!(%error, "ASP TLS listener accept error");
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        continue;
+                    }
+                },
             };
             let Ok(total_permit) = total_permits.clone().try_acquire_owned() else {
                 continue;
@@ -153,10 +180,13 @@ impl Listener {
                 let mut builder = hyper_util::server::conn::auto::Builder::new(
                     hyper_util::rt::TokioExecutor::new(),
                 );
-                builder
-                    .http1()
+                let mut http1 = builder.http1();
+                http1
                     .timer(timer.clone())
                     .header_read_timeout(HEADER_READ_TIMEOUT);
+                if unauthenticated {
+                    http1.keep_alive(false);
+                }
                 builder
                     .http2()
                     .timer(timer)

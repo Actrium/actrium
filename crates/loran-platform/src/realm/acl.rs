@@ -256,7 +256,19 @@ impl ActrAcl {
         rules: &[Self],
         signer: &Signer,
     ) -> Result<(), RealmError> {
-        let owner_key = (signer.role == Role::Owner).then_some(signer.key_id.as_str());
+        let managed_service: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1 FROM managed_service_client c
+                JOIN realm_client_key k ON k.realm = c.realm AND k.key_id = c.client_key_id
+                WHERE c.realm = ?1 AND c.client_key_id = ?2 AND k.revoked_at IS NULL
+            )",
+        )
+        .bind(&signer.realm)
+        .bind(&signer.key_id)
+        .fetch_one(&mut **transaction)
+        .await?;
+        let owner_key =
+            (signer.role == Role::Owner || managed_service).then_some(signer.key_id.as_str());
         Self::replace_rules(transaction, &signer.realm, to_type, rules, owner_key).await
     }
 
@@ -319,6 +331,12 @@ impl ActrAcl {
                    JOIN realm_member m ON m.realm = k.realm AND m.member_id = k.member_id
                    WHERE k.realm = a.realm AND k.key_id = a.owner_key_id
                      AND k.revoked_at IS NULL AND m.status = 'active' AND m.role = 'owner'
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM managed_service_client c
+                   JOIN realm_client_key k ON k.realm = c.realm AND k.key_id = c.client_key_id
+                   WHERE c.realm = a.realm AND c.client_key_id = a.owner_key_id
+                     AND k.revoked_at IS NULL
                )
              ORDER BY a.to_type LIMIT 1",
         )
@@ -410,7 +428,7 @@ impl ActrAcl {
                 JOIN json_each(caller.value, '$.dependencies') dependency
                 JOIN json_each(p.document, '$.packages') target ON target.key = dependency.value
                 WHERE p.realm = ?1 AND r.enabled = 1 AND r.status = 'active'
-                    AND json_extract(p.document, '$.realm.status') = 'active'
+                    AND json_extract(p.document, '$.app.status') = 'active'
                     AND json_extract(caller.value, '$.type') = ?2
                     AND json_extract(target.value, '$.type') = ?3
             )",
@@ -915,6 +933,118 @@ mod tests {
         let rules = ActrAcl::get_by_realm(&realm).await?;
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].from_type, "acme:old-client");
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn managed_dependency_uses_app_status_for_discovery_and_reciprocal_control()
+    -> anyhow::Result<()> {
+        setup_test_db().await?;
+
+        let realm_record = Realm::create("managed-deps@example.com".to_string()).await?;
+        let realm = realm_record.name;
+        let pool = get_database().get_pool();
+        sqlx::query("UPDATE realm SET status = 'active' WHERE name = ?")
+            .bind(&realm)
+            .execute(pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO asp_application_dispatch(operation_id, fingerprint, realm, queued)
+             VALUES ('op-1', 'fp', ?, 1)",
+        )
+        .bind(&realm)
+        .execute(pool)
+        .await?;
+
+        let mut profile = serde_json::json!({
+            "schema": "actr.app/v1",
+            "app": { "name": realm, "status": "active" },
+            "packages": {
+                "front": {
+                    "type": "acme:front@1.0.0",
+                    "dependencies": { "api": "notebook" }
+                },
+                "notebook": {
+                    "type": "acme:notebook@1.0.0",
+                    "dependencies": { "index": "indexer" }
+                },
+                "indexer": {
+                    "type": "acme:indexer@1.0.0",
+                    "dependencies": {}
+                }
+            }
+        });
+        sqlx::query(
+            "INSERT INTO realm_profile(realm, sequence, digest, document, accepted_at)
+             VALUES (?, 1, 'd1', ?, 1)",
+        )
+        .bind(&realm)
+        .bind(profile.to_string())
+        .execute(pool)
+        .await?;
+
+        let notebook_id = actr_protocol::ActrId {
+            realm: realm.clone(),
+            serial_number: 10,
+        };
+        let indexer_id = actr_protocol::ActrId {
+            realm: realm.clone(),
+            serial_number: 11,
+        };
+        assert!(
+            ActrAcl::can_discover_actr(
+                &realm,
+                "acme:notebook@1.0.0",
+                &indexer_id,
+                "acme:indexer@1.0.0"
+            )
+            .await?
+        );
+        assert!(
+            ActrAcl::can_reply_to_managed_dependency(
+                &indexer_id,
+                "acme:indexer@1.0.0",
+                &notebook_id,
+                "acme:notebook@1.0.0"
+            )
+            .await?
+        );
+        assert!(
+            !ActrAcl::can_discover_actr(
+                &realm,
+                "acme:front@1.0.0",
+                &indexer_id,
+                "acme:indexer@1.0.0"
+            )
+            .await?
+        );
+
+        profile["app"]["status"] = serde_json::json!("retired");
+        sqlx::query("UPDATE realm_profile SET document = ? WHERE realm = ?")
+            .bind(profile.to_string())
+            .bind(&realm)
+            .execute(pool)
+            .await?;
+        assert!(
+            !ActrAcl::can_discover_actr(
+                &realm,
+                "acme:notebook@1.0.0",
+                &indexer_id,
+                "acme:indexer@1.0.0"
+            )
+            .await?
+        );
+        assert!(
+            !ActrAcl::can_reply_to_managed_dependency(
+                &indexer_id,
+                "acme:indexer@1.0.0",
+                &notebook_id,
+                "acme:notebook@1.0.0"
+            )
+            .await?
+        );
 
         Ok(())
     }

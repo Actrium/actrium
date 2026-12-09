@@ -1,8 +1,13 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, ensure};
 use reqwest::{Client, Response, Url};
 use serde::{Deserialize, Serialize};
+use url::Host;
 use uuid::Uuid;
 
 use crate::{
@@ -12,6 +17,8 @@ use crate::{
 
 const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DESCRIPTOR_BYTES: usize = 1024 * 1024;
+const OCI_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const DEFAULT_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The embedding host owns Publisher identity pins and key rotation policy.
 #[async_trait::async_trait]
@@ -43,7 +50,6 @@ pub struct PublisherSummary {
 
 pub struct Publisher {
     pub summary: PublisherSummary,
-    pub public_key: String,
 }
 
 #[derive(Deserialize)]
@@ -59,15 +65,23 @@ impl RegisterPublisher {
             !name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control),
             "Publisher name must contain 1 to 128 bytes"
         );
+        let Some(Host::Domain(domain)) = self.url.host() else {
+            anyhow::bail!("Publisher URL must use a DNS domain name");
+        };
+        let domain_lower = domain.trim_end_matches('.').to_ascii_lowercase();
         ensure!(
             self.url.scheme() == "https"
-                && self.url.host_str().is_some()
+                && self.url.port().is_none_or(|port| port == 443)
                 && self.url.path() == "/"
                 && self.url.username().is_empty()
                 && self.url.password().is_none()
                 && self.url.query().is_none()
-                && self.url.fragment().is_none(),
-            "Publisher URL must be an HTTPS origin without credentials, a path, or a query"
+                && self.url.fragment().is_none()
+                && domain_lower != "localhost"
+                && !domain_lower.ends_with(".localhost")
+                && !domain_lower.ends_with(".local")
+                && !domain_lower.ends_with(".internal"),
+            "Publisher URL must be a public HTTPS origin without credentials, custom port, path, or query"
         );
         Ok(Publisher {
             summary: PublisherSummary {
@@ -76,7 +90,6 @@ impl RegisterPublisher {
                 url: self.url,
                 key_id: String::new(),
             },
-            public_key: String::new(),
         })
     }
 }
@@ -132,21 +145,61 @@ impl Release {
 }
 
 pub struct ConsolePublishers {
-    client: Client,
     trust: Arc<dyn PublisherTrust>,
 }
 
 impl ConsolePublishers {
     pub fn new(trust: Arc<dyn PublisherTrust>) -> Result<Self> {
-        Ok(Self {
-            client: Client::builder()
-                .use_rustls_tls()
-                .connect_timeout(Duration::from_secs(8))
-                .timeout(Duration::from_secs(120))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?,
-            trust,
-        })
+        Ok(Self { trust })
+    }
+
+    async fn pinned_client(&self, url: &Url, timeout: Duration) -> Result<Client> {
+        ensure!(
+            url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
+            "Publisher URL must use credential-free HTTPS"
+        );
+        let port = url.port_or_known_default().unwrap_or(443);
+        let (domain, addresses) = match url.host() {
+            Some(Host::Domain(domain)) => {
+                let mut addresses: Vec<IpAddr> = tokio::net::lookup_host((domain, port))
+                    .await
+                    .with_context(|| format!("DNS lookup of {domain} failed"))?
+                    .map(|addr| addr.ip())
+                    .collect();
+                addresses.sort_unstable();
+                addresses.dedup();
+                (domain, addresses)
+            }
+            _ => anyhow::bail!("Publisher URL must use a DNS domain name"),
+        };
+        ensure!(
+            !addresses.is_empty(),
+            "Publisher host {domain} has no address records"
+        );
+        let allowed = |ip: IpAddr| {
+            #[cfg(test)]
+            if ip.is_loopback() {
+                return true;
+            }
+            !actr_protocol::uri::is_forbidden_address(ip)
+        };
+        ensure!(
+            addresses.iter().all(|ip| allowed(*ip)),
+            "Publisher host {domain} resolves to a non-public address"
+        );
+        let resolved: Vec<SocketAddr> = addresses
+            .into_iter()
+            .map(|ip| SocketAddr::new(ip, port))
+            .collect();
+        Ok(Client::builder()
+            .use_rustls_tls()
+            .https_only(true)
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(8))
+            .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(domain, &resolved)
+            .build()?)
     }
 
     async fn accept_origin(&self, publisher: &Publisher, allow_new: bool) -> Result<TrustedKey> {
@@ -156,13 +209,10 @@ impl ConsolePublishers {
             .host_str()
             .context("Publisher origin has no host")?;
         let endpoint = publisher.summary.url.join(".well-known/actr")?;
-        let response = self
-            .client
-            .get(endpoint)
-            .timeout(Duration::from_secs(12))
-            .send()
-            .await?
-            .error_for_status()?;
+        let client = self
+            .pinned_client(&endpoint, Duration::from_secs(12))
+            .await?;
+        let response = client.get(endpoint).send().await?.error_for_status()?;
         let descriptor = read_bounded(response, MAX_DESCRIPTOR_BYTES).await?;
         self.trust
             .accept_profile(domain, &descriptor, allow_new)
@@ -170,17 +220,18 @@ impl ConsolePublishers {
     }
 
     pub async fn connect(&self, publisher: &mut Publisher) -> Result<()> {
-        let key = self.accept_origin(publisher, true).await?;
         self.releases(publisher).await?;
+        let key = self.accept_origin(publisher, true).await?;
         publisher.summary.key_id = key.key_id;
-        publisher.public_key = key.public_key;
         Ok(())
     }
 
     pub async fn releases(&self, publisher: &Publisher) -> Result<Vec<Release>> {
         let endpoint = publisher.summary.url.join("actr/publisher/v1/packages")?;
-        let request = self.client.get(endpoint).timeout(Duration::from_secs(12));
-        let response = request.send().await?;
+        let client = self
+            .pinned_client(&endpoint, Duration::from_secs(12))
+            .await?;
+        let response = client.get(endpoint).send().await?;
         ensure!(
             response.status().is_success(),
             "Publisher package inventory returned HTTP {}",
@@ -273,7 +324,13 @@ impl ConsolePublishers {
             .summary
             .url
             .join(&format!("actr/publisher/v1/packages/{}", release.sha256))?;
-        let request = self.client.get(href);
+        let timeout = if release.profile == "actr.container/1" {
+            OCI_DOWNLOAD_TIMEOUT
+        } else {
+            DEFAULT_DOWNLOAD_TIMEOUT
+        };
+        let client = self.pinned_client(&href, timeout).await?;
+        let request = client.get(href);
         catalog
             .cache_release(
                 PublishedRelease {
@@ -310,8 +367,21 @@ mod tests {
         }))?;
         let publisher = input.validate()?;
         assert_eq!(publisher.summary.name, "Example Publisher");
-        assert!(publisher.public_key.is_empty());
         assert!(publisher.summary.key_id.is_empty());
+        assert!(
+            serde_json::from_value::<RegisterPublisher>(serde_json::json!({
+                "name": "Local", "url": "https://127.0.0.1/"
+            }))?
+            .validate()
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<RegisterPublisher>(serde_json::json!({
+                "name": "Custom Port", "url": "https://publisher.example:8443/"
+            }))?
+            .validate()
+            .is_err()
+        );
         Ok(())
     }
 

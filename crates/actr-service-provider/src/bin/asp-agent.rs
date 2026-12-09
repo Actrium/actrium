@@ -1,11 +1,11 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    net::IpAddr,
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use actr_service_provider::{
@@ -113,14 +113,17 @@ struct RuntimeDeployment<T> {
     workload_revision: Option<u64>,
     #[serde(default)]
     operation_id: Option<Uuid>,
+    #[serde(default)]
+    asp_url: Option<String>,
     #[serde(flatten)]
     deployment: T,
 }
 
-fn runtime_deployment(task: &Task) -> RuntimeDeployment<&Deployment> {
+fn runtime_deployment<'a>(config: &Config, task: &'a Task) -> RuntimeDeployment<&'a Deployment> {
     RuntimeDeployment {
         workload_revision: Some(task.revision),
         operation_id: Some(task.operation_id),
+        asp_url: Some(config.asp_url.origin().ascii_serialization()),
         deployment: &task.deployment,
     }
 }
@@ -191,11 +194,7 @@ async fn capacity(config: &Config) -> Result<Capacity> {
         let cpu_quantity = resources["cpu"]
             .as_str()
             .context("node has no allocatable CPU")?;
-        let millis = if let Some(value) = cpu_quantity.strip_suffix('m') {
-            value.parse::<u64>()?
-        } else {
-            (cpu_quantity.parse::<f64>()? * 1000.0) as u64
-        };
+        let millis = parse_k8s_cpu_millis(cpu_quantity)?;
         let memory_quantity = resources["memory"]
             .as_str()
             .context("node has no allocatable memory")?;
@@ -231,27 +230,68 @@ fn add_node(total: &mut NodeResources, cpu_millis: u64, memory_bytes: u64) {
     total.memory_bytes = total.memory_bytes.saturating_add(memory_bytes);
 }
 
-fn parse_k8s_memory_bytes(quantity: &str) -> Result<u64> {
-    const SUFFIXES: &[(&str, u64)] = &[
-        ("Ki", 1024),
-        ("Mi", 1024u64.pow(2)),
-        ("Gi", 1024u64.pow(3)),
-        ("Ti", 1024u64.pow(4)),
-        ("Pi", 1024u64.pow(5)),
-        ("Ei", 1024u64.pow(6)),
-        ("k", 1000),
-        ("M", 1000u64.pow(2)),
-        ("G", 1000u64.pow(3)),
-        ("T", 1000u64.pow(4)),
-        ("P", 1000u64.pow(5)),
-        ("E", 1000u64.pow(6)),
+fn parse_k8s_scaled(number: &str, multiplier: f64) -> Result<u64> {
+    let value: f64 = number.trim().parse()?;
+    ensure!(
+        value.is_finite() && value >= 0.0,
+        "invalid Kubernetes resource quantity: {number}"
+    );
+    let scaled = (value * multiplier).floor();
+    ensure!(scaled.is_finite(), "Kubernetes resource quantity overflow");
+    if scaled >= u64::MAX as f64 {
+        Ok(u64::MAX)
+    } else {
+        Ok(scaled as u64)
+    }
+}
+
+fn parse_k8s_cpu_millis(quantity: &str) -> Result<u64> {
+    let trimmed = quantity.trim();
+    const SUFFIXES: &[(&str, f64)] = &[
+        ("n", 1e-6),
+        ("u", 1e-3),
+        ("m", 1.0),
+        ("Ki", 1024.0 * 1000.0),
+        ("Mi", 1024.0 * 1024.0 * 1000.0),
+        ("k", 1e6),
+        ("K", 1e6),
+        ("M", 1e9),
+        ("G", 1e12),
     ];
     for &(suffix, multiplier) in SUFFIXES {
-        if let Some(value) = quantity.strip_suffix(suffix) {
-            return Ok(value.parse::<u64>()?.saturating_mul(multiplier));
+        if let Some(value) = trimmed.strip_suffix(suffix) {
+            return parse_k8s_scaled(value, multiplier);
         }
     }
-    Ok(quantity.parse()?)
+    parse_k8s_scaled(trimmed, 1000.0)
+}
+
+fn parse_k8s_memory_bytes(quantity: &str) -> Result<u64> {
+    let trimmed = quantity.trim();
+    const SUFFIXES: &[(&str, f64)] = &[
+        ("Ki", 1024.0),
+        ("Mi", 1024.0 * 1024.0),
+        ("Gi", 1024.0 * 1024.0 * 1024.0),
+        ("Ti", 1024.0 * 1024.0 * 1024.0 * 1024.0),
+        ("Pi", 1024.0 * 1024.0 * 1024.0 * 1024.0 * 1024.0),
+        ("Ei", 1024.0 * 1024.0 * 1024.0 * 1024.0 * 1024.0 * 1024.0),
+        ("n", 1e-9),
+        ("u", 1e-6),
+        ("m", 1e-3),
+        ("k", 1000.0),
+        ("K", 1000.0),
+        ("M", 1e6),
+        ("G", 1e9),
+        ("T", 1e12),
+        ("P", 1e15),
+        ("E", 1e18),
+    ];
+    for &(suffix, multiplier) in SUFFIXES {
+        if let Some(value) = trimmed.strip_suffix(suffix) {
+            return parse_k8s_scaled(value, multiplier);
+        }
+    }
+    parse_k8s_scaled(trimmed, 1.0)
 }
 
 #[tokio::main]
@@ -355,9 +395,25 @@ fn https(ca: Option<&Path>, identity: Option<&[u8]>) -> Result<Client> {
     Ok(builder.build()?)
 }
 
+#[derive(Serialize, Deserialize)]
+struct EnrollmentMeta {
+    expires_at: u64,
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 async fn join(config: &Config) -> Result<(Uuid, Client)> {
+    const AGENT_CERT_LIFETIME_SECS: u64 = 90 * 24 * 60 * 60;
+    const RENEW_WARNING_SECS: u64 = 14 * 24 * 60 * 60;
+
     let key_path = config.state.join("agent-key.pem");
     let enrollment_path = config.state.join("agent-enrollment.json");
+    let meta_path = config.state.join("agent-enrollment-meta.json");
     let private_key = match fs::read_to_string(&key_path) {
         Ok(key) => key,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -367,9 +423,39 @@ async fn join(config: &Config) -> Result<(Uuid, Client)> {
         }
         Err(error) => return Err(error.into()),
     };
-    let enrollment: Enrollment = match fs::read(&enrollment_path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+    let existing: Option<Enrollment> = match fs::read(&enrollment_path) {
+        Ok(bytes) => {
+            let parsed: Enrollment = serde_json::from_slice(&bytes)?;
+            let now = unix_now();
+            let expired = match fs::read(&meta_path)
+                .ok()
+                .and_then(|raw| serde_json::from_slice::<EnrollmentMeta>(&raw).ok())
+            {
+                Some(meta) if meta.expires_at <= now => {
+                    tracing::warn!("Agent mTLS certificate has expired");
+                    true
+                }
+                Some(meta) if meta.expires_at.saturating_sub(now) <= RENEW_WARNING_SECS => {
+                    tracing::warn!(
+                        remaining_secs = meta.expires_at.saturating_sub(now),
+                        "Agent mTLS certificate is approaching its 90-day expiry"
+                    );
+                    false
+                }
+                _ => false,
+            };
+            if expired && config.invitation_file.is_some() {
+                None
+            } else {
+                Some(parsed)
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let enrollment = match existing {
+        Some(enrollment) => enrollment,
+        None => {
             let path = config
                 .invitation_file
                 .as_ref()
@@ -379,7 +465,7 @@ async fn join(config: &Config) -> Result<(Uuid, Client)> {
             let csr = rcgen::CertificateParams::default()
                 .serialize_request(&key)?
                 .pem()?;
-            let response = https(Some(&config.ca_certificate), None)?
+            let response: Enrollment = https(Some(&config.ca_certificate), None)?
                 .post(config.asp_url.join("v1/agent/enroll")?)
                 .json(&Enroll {
                     invitation,
@@ -392,9 +478,12 @@ async fn join(config: &Config) -> Result<(Uuid, Client)> {
                 .json()
                 .await?;
             private_write(&enrollment_path, &serde_json::to_vec(&response)?)?;
+            let meta = EnrollmentMeta {
+                expires_at: unix_now() + AGENT_CERT_LIFETIME_SECS,
+            };
+            private_write(&meta_path, &serde_json::to_vec(&meta)?)?;
             response
         }
-        Err(error) => return Err(error.into()),
     };
     let identity = format!("{}{}", enrollment.certificate, private_key);
     Ok((
@@ -789,16 +878,29 @@ async fn execute(config: &Config, task: &Task) -> Result<Report> {
     match fs::read(&path) {
         Ok(bytes) => {
             let prior: Journal = serde_json::from_slice(&bytes)?;
-            ensure!(
-                prior.revision <= task.revision,
-                "received an older deployment revision"
-            );
+            if prior.revision > task.revision {
+                return Ok(Report {
+                    operation_id: task.operation_id,
+                    service_id: task.service_id,
+                    revision: task.revision,
+                    phase: Phase::Failed,
+                    actr_id: None,
+                    detail: "received an older deployment revision".into(),
+                });
+            }
             if prior.revision == task.revision {
                 if let Some(report) = prior.report {
-                    ensure!(
-                        report.operation_id == task.operation_id,
-                        "revision has already been applied by a different operation"
-                    );
+                    if report.operation_id != task.operation_id {
+                        return Ok(Report {
+                            operation_id: task.operation_id,
+                            service_id: task.service_id,
+                            revision: task.revision,
+                            phase: Phase::Failed,
+                            actr_id: None,
+                            detail: "revision has already been applied by a different operation"
+                                .into(),
+                        });
+                    }
                     return Ok(report);
                 }
             }
@@ -884,9 +986,27 @@ async fn command_with_timeout(
 }
 
 fn read_actr_id(path: &Path) -> Result<String> {
-    let actor = fs::read_to_string(path)?;
-    actr_protocol::ActrId::from_string_repr(actor.trim())?;
-    Ok(actor.trim().into())
+    use std::io::Read;
+
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    ensure!(
+        file.metadata()?.is_file(),
+        "ready file must be a regular file"
+    );
+    let mut buffer = Vec::new();
+    file.take(513).read_to_end(&mut buffer)?;
+    ensure!(buffer.len() <= 512, "ready file exceeds size limit");
+    let actor = String::from_utf8(buffer)?;
+    let trimmed = actor.trim();
+    actr_protocol::ActrId::from_string_repr(trimmed)?;
+    Ok(trimmed.into())
 }
 
 async fn control_vm_workload(action: &str, service: Uuid, timeout: Duration) -> Result<()> {
@@ -934,7 +1054,7 @@ async fn vm(config: &Config, task: &Task) -> Result<Option<String>> {
             fs::create_dir_all(&directory)?;
             private_write(
                 &directory.join("deployment.json"),
-                &serde_json::to_vec(&runtime_deployment(task))?,
+                &serde_json::to_vec(&runtime_deployment(config, task))?,
             )?;
 
             // The system unit passes only these named files as read-only credentials.
@@ -958,24 +1078,41 @@ async fn vm(config: &Config, task: &Task) -> Result<Option<String>> {
                 Vec::new()
             };
             private_write(&directory.join("oci-host.toml"), &oci)?;
+            private_write(
+                &directory.join("asp-ca.pem"),
+                &fs::read(&config.ca_certificate)?,
+            )?;
+            let cpu_quota = (task.deployment.cpu_millis / 10).max(1);
+            let limits = format!(
+                "CPU_QUOTA={cpu_quota}%\nMEMORY_MAX={}\n",
+                task.deployment.memory_bytes
+            );
+            private_write(&directory.join("limits.env"), limits.as_bytes())?;
 
             let unit = format!("asp-workload@{}.service", task.service_id);
             let status = vm_unit_properties(config, &unit).await?;
-            let revision = status
+            let ready_identity = status
                 .lines()
-                .find_map(|line| line.strip_prefix("StatusText=").and_then(vm_ready_status))
-                .map(|(revision, _)| revision);
+                .find_map(|line| line.strip_prefix("StatusText=").and_then(vm_ready_status));
             let live = status.lines().any(|line| {
                 matches!(
                     line,
                     "ActiveState=active" | "ActiveState=activating" | "ActiveState=reloading"
                 )
             });
-            if live && revision != Some(task.revision) {
+            if live
+                && (task.action == Action::Restart
+                    || ready_identity != Some((task.revision, task.operation_id)))
+            {
                 // An earlier attempt can have timed out while systemd kept starting it.
                 control_vm_workload("stop", task.service_id, COMMAND_TIMEOUT).await?;
             }
-            control_vm_workload("start", task.service_id, VM_START_TIMEOUT).await?;
+            if let Err(error) =
+                control_vm_workload("start", task.service_id, VM_START_TIMEOUT).await
+            {
+                let _ = control_vm_workload("stop", task.service_id, COMMAND_TIMEOUT).await;
+                return Err(error);
+            }
             let status = vm_unit_properties(config, &unit).await?;
             let (revision, operation) = status
                 .lines()
@@ -1122,7 +1259,7 @@ async fn kubernetes(config: &Config, task: &Task) -> Result<Option<String>> {
             )
             .await?;
             if kube_get(config, "pod", &pod).await?.is_some() {
-                kube(
+                if let Err(error) = kube(
                     config,
                     &[
                         "wait",
@@ -1132,7 +1269,12 @@ async fn kubernetes(config: &Config, task: &Task) -> Result<Option<String>> {
                     ],
                     None,
                 )
-                .await?;
+                .await
+                {
+                    if kube_get(config, "pod", &pod).await?.is_some() {
+                        return Err(error);
+                    }
+                }
             }
         }
         if task.action == Action::Delete {
@@ -1163,16 +1305,18 @@ async fn kubernetes(config: &Config, task: &Task) -> Result<Option<String>> {
             for kind in ["statefulset", "secret", "service", "pvc"] {
                 kube(
                     config,
-                    &[
-                        "delete",
-                        kind,
-                        &name,
-                        "--ignore-not-found",
-                        "--timeout=120s",
-                    ],
+                    &["delete", kind, &name, "--ignore-not-found", "--wait=false"],
                     None,
                 )
                 .await?;
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+                while kube_get(config, kind, &name).await?.is_some() {
+                    ensure!(
+                        tokio::time::Instant::now() < deadline,
+                        "timed out waiting for Kubernetes {kind}/{name} deletion"
+                    );
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
             }
             if let Some(volume) = deletion.volume {
                 let verifier = config
@@ -1213,11 +1357,12 @@ async fn kubernetes(config: &Config, task: &Task) -> Result<Option<String>> {
     );
     let labels = json!({"actrium.io/asp-service":task.service_id.to_string()});
     let profile = &task.deployment;
+    let prior_statefulset = kube_get(config, "statefulset", &name).await?;
     let generation = if task.action == Action::Restart {
         task.revision.to_string()
     } else {
-        kube_get(config, "statefulset", &name)
-            .await?
+        prior_statefulset
+            .as_ref()
             .and_then(|value| {
                 value
                     .pointer("/spec/template/metadata/annotations/actrium.io~1restart")
@@ -1237,7 +1382,8 @@ async fn kubernetes(config: &Config, task: &Task) -> Result<Option<String>> {
     };
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     let mut configuration = json!({
-        "deployment.json": STANDARD.encode(serde_json::to_vec(&runtime_deployment(task))?),
+        "deployment.json": STANDARD.encode(serde_json::to_vec(&runtime_deployment(config, task))?),
+        "asp-ca.pem": STANDARD.encode(fs::read(&config.ca_certificate)?),
     });
     if let Some(key) = task.realm_client.as_ref() {
         configuration["realm-client.json"] = STANDARD.encode(serde_json::to_vec(key)?).into();
@@ -1261,21 +1407,33 @@ async fn kubernetes(config: &Config, task: &Task) -> Result<Option<String>> {
             "env": [{"name": "ASP_WORKLOAD_READY_FILE", "value": "/tmp/asp-ready-actor"}],
             "securityContext": {
                 "allowPrivilegeEscalation": false,
+                "readOnlyRootFilesystem": true,
                 "capabilities": {"drop": ["ALL"]},
                 "seccompProfile": {"type": "RuntimeDefault"}
             },
             "resources": {
-                "requests": {"cpu": format!("{}m", profile.cpu_millis), "memory": profile.memory_bytes.to_string()},
-                "limits": {"cpu": format!("{}m", profile.cpu_millis), "memory": profile.memory_bytes.to_string()}
+                "requests": {
+                    "cpu": format!("{}m", profile.cpu_millis),
+                    "memory": profile.memory_bytes.to_string(),
+                    "ephemeral-storage": profile.storage_bytes.to_string()
+                },
+                "limits": {
+                    "cpu": format!("{}m", profile.cpu_millis),
+                    "memory": profile.memory_bytes.to_string(),
+                    "ephemeral-storage": profile.storage_bytes.to_string()
+                }
             },
             "readinessProbe": {"exec": {"command": ["/usr/local/bin/asp-agent", "ready", "--ready-file", "/tmp/asp-ready-actor"]}},
             "volumeMounts": [
-                {"name": "state", "mountPath": "/state"}, {"name": "config", "mountPath": "/config", "readOnly": true}
+                {"name": "state", "mountPath": "/state"},
+                {"name": "config", "mountPath": "/config", "readOnly": true},
+                {"name": "tmp", "mountPath": "/tmp"}
             ]
         }],
         "volumes": [
             {"name": "state", "persistentVolumeClaim": {"claimName": name}},
-            {"name": "config", "secret": {"secretName": name, "defaultMode": 288}}
+            {"name": "config", "secret": {"secretName": name, "defaultMode": 288}},
+            {"name": "tmp", "emptyDir": {}}
         ]
     });
     if is_oci {
@@ -1283,6 +1441,10 @@ async fn kubernetes(config: &Config, task: &Task) -> Result<Option<String>> {
             .kubernetes_oci
             .as_ref()
             .context("missing Kubernetes OCI configuration")?;
+        let staging_size = profile
+            .memory_bytes
+            .min(profile.storage_bytes)
+            .clamp(64 * 1024 * 1024, 2 * 1024 * 1024 * 1024);
         pod_spec["nodeSelector"]["kubernetes.io/hostname"] = json!(oci.node_hostname);
         pod_spec["securityContext"]["runAsNonRoot"] = json!(false);
         pod_spec["securityContext"]["runAsUser"] = json!(0);
@@ -1290,18 +1452,39 @@ async fn kubernetes(config: &Config, task: &Task) -> Result<Option<String>> {
         workload["image"] = json!(oci.image);
         workload["command"] = json!(["/bin/sh", "/oci-bootstrap/bootstrap.sh"]);
         workload["args"] = json!(["/config/deployment.json", "/state"]);
+        workload["env"]
+            .as_array_mut()
+            .context("missing container env")?
+            .push(json!({"name": "ASP_OCI_STAGING_SIZE", "value": staging_size.to_string()}));
         workload["securityContext"] = json!({
             "allowPrivilegeEscalation": false,
             "capabilities": {"drop": ["ALL"], "add": ["SYS_ADMIN", "CHOWN", "SETUID", "SETGID", "SETPCAP", "DAC_OVERRIDE"]},
             "appArmorProfile": {"type": "Localhost", "localhostProfile": oci.apparmor_profile},
             "seccompProfile": {"type": "Unconfined"}
         });
+        workload["readinessProbe"] = json!({
+            "exec": {
+                "command": [
+                    "/usr/bin/setpriv", "--reuid", "10001", "--regid", "10001",
+                    "--clear-groups", "--no-new-privs", "--bounding-set=-all",
+                    "/usr/local/bin/asp-agent", "ready", "--ready-file", "/tmp/asp-ready-actor"
+                ]
+            }
+        });
+        workload["volumeMounts"]
+            .as_array_mut()
+            .context("missing volume mounts")?
+            .retain(|mount| mount["name"] != "tmp");
         workload["volumeMounts"]
             .as_array_mut()
             .context("missing volume mounts")?
             .push(
                 json!({"name": "oci-bootstrap", "mountPath": "/oci-bootstrap", "readOnly": true}),
             );
+        pod_spec["volumes"]
+            .as_array_mut()
+            .context("missing volumes")?
+            .retain(|volume| volume["name"] != "tmp");
         pod_spec["volumes"].as_array_mut().context("missing volumes")?.push(
             json!({"name": "oci-bootstrap", "configMap": {"name": oci.bootstrap_config_map, "items": [{"key": "bootstrap.sh", "path": "bootstrap.sh"}]}}),
         );
@@ -1339,79 +1522,192 @@ async fn kubernetes(config: &Config, task: &Task) -> Result<Option<String>> {
         Some(serde_json::to_vec(&objects)?),
     )
     .await?;
-    let rollout = if is_oci {
-        OCI_ROLLOUT_TIMEOUT
-    } else {
-        ROLLOUT_TIMEOUT
-    };
-    kube_with_timeout(
-        config,
-        &[
-            "rollout",
-            "status",
-            &format!("statefulset/{name}"),
-            &format!("--timeout={}s", rollout.as_secs()),
-        ],
-        None,
-        rollout + Duration::from_secs(30),
-    )
-    .await?;
-    let before = kube_get(config, "pod", &pod)
-        .await?
-        .context("running Pod is missing")?;
-    let identity = ready_pod_identity(&before, task.service_id, task.revision, task.operation_id)?;
-    let bytes = kube(
-        config,
-        &[
-            "exec",
-            &pod,
-            "-c",
-            "workload",
-            "--",
-            "/usr/local/bin/asp-agent",
-            "read-id",
-            "--ready-file",
-            "/tmp/asp-ready-actor",
-        ],
-        None,
-    )
-    .await?;
-    let actor = String::from_utf8(bytes)?.trim().to_owned();
-    actr_protocol::ActrId::from_string_repr(&actor)?;
-    let after = kube_get(config, "pod", &pod)
-        .await?
-        .context("running Pod disappeared")?;
-    ensure!(
-        ready_pod_identity(&after, task.service_id, task.revision, task.operation_id)? == identity,
-        "Pod changed while reading readiness"
-    );
-    let claim = kube_get(config, "pvc", &name)
-        .await?
-        .context("running workload has no PVC")?;
-    let deletion = Deletion {
-        volume: Some(
-            claim["spec"]["volumeName"]
-                .as_str()
-                .context("running PVC is unbound")?
-                .into(),
-        ),
-        claim_uid: Some(
-            claim["metadata"]["uid"]
-                .as_str()
-                .context("running PVC has no UID")?
-                .into(),
-        ),
-    };
     let journal = config
         .state
         .join("journal")
         .join(format!("{}.deletion", task.service_id));
-    private_write(&journal, &serde_json::to_vec(&deletion)?)?;
-    Ok(Some(actor))
+    if let Ok(Some(claim)) = kube_get(config, "pvc", &name).await {
+        if let Some(uid) = claim["metadata"]["uid"].as_str() {
+            let deletion = Deletion {
+                volume: claim["spec"]["volumeName"].as_str().map(str::to_owned),
+                claim_uid: Some(uid.into()),
+            };
+            let _ = private_write(&journal, &serde_json::to_vec(&deletion)?);
+        }
+    }
+    let start_result: Result<Option<String>> = async {
+        let rollout = if is_oci {
+            OCI_ROLLOUT_TIMEOUT
+        } else {
+            ROLLOUT_TIMEOUT
+        };
+        kube_with_timeout(
+            config,
+            &[
+                "rollout",
+                "status",
+                &format!("statefulset/{name}"),
+                &format!("--timeout={}s", rollout.as_secs()),
+            ],
+            None,
+            rollout + Duration::from_secs(30),
+        )
+        .await?;
+        let before = kube_get(config, "pod", &pod)
+            .await?
+            .context("running Pod is missing")?;
+        let identity =
+            ready_pod_identity(&before, task.service_id, task.revision, task.operation_id)?;
+        let exec_args: Vec<&str> = if is_oci {
+            vec![
+                "exec",
+                &pod,
+                "-c",
+                "workload",
+                "--",
+                "/usr/bin/setpriv",
+                "--reuid",
+                "10001",
+                "--regid",
+                "10001",
+                "--clear-groups",
+                "--no-new-privs",
+                "--bounding-set=-all",
+                "/usr/local/bin/asp-agent",
+                "read-id",
+                "--ready-file",
+                "/tmp/asp-ready-actor",
+            ]
+        } else {
+            vec![
+                "exec",
+                &pod,
+                "-c",
+                "workload",
+                "--",
+                "/usr/local/bin/asp-agent",
+                "read-id",
+                "--ready-file",
+                "/tmp/asp-ready-actor",
+            ]
+        };
+        let bytes = kube(config, &exec_args, None).await?;
+        let actor = String::from_utf8(bytes)?.trim().to_owned();
+        actr_protocol::ActrId::from_string_repr(&actor)?;
+        let after = kube_get(config, "pod", &pod)
+            .await?
+            .context("running Pod disappeared")?;
+        ensure!(
+            ready_pod_identity(&after, task.service_id, task.revision, task.operation_id)?
+                == identity,
+            "Pod changed while reading readiness"
+        );
+        let claim = kube_get(config, "pvc", &name)
+            .await?
+            .context("running workload has no PVC")?;
+        let deletion = Deletion {
+            volume: Some(
+                claim["spec"]["volumeName"]
+                    .as_str()
+                    .context("running PVC is unbound")?
+                    .into(),
+            ),
+            claim_uid: Some(
+                claim["metadata"]["uid"]
+                    .as_str()
+                    .context("running PVC has no UID")?
+                    .into(),
+            ),
+        };
+        private_write(&journal, &serde_json::to_vec(&deletion)?)?;
+        Ok(Some(actor))
+    }
+    .await;
+    if start_result.is_err() && prior_statefulset.is_none() {
+        let _ = kube(
+            config,
+            &["scale", "statefulset", &name, "--replicas=0"],
+            None,
+        )
+        .await;
+    }
+    start_result
 }
 
-async fn download(
-    client: &Client,
+async fn download_client_for(
+    url: &Url,
+    asp_origin: Option<&str>,
+    asp_ca: Option<&Path>,
+    timeout: Duration,
+) -> Result<Client> {
+    let matches_asp = asp_origin.is_some_and(|origin| origin == url.origin().ascii_serialization());
+    if matches_asp {
+        let mut builder = Client::builder()
+            .use_rustls_tls()
+            .https_only(true)
+            .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::none());
+        if let Some(ca) = asp_ca {
+            let pem = fs::read(ca)?;
+            if !pem.is_empty() {
+                for cert in reqwest::Certificate::from_pem_bundle(&pem)? {
+                    builder = builder.add_root_certificate(cert);
+                }
+            }
+        }
+        return Ok(builder.build()?);
+    }
+    let port = url.port_or_known_default().unwrap_or(443);
+    let (domain, addresses) = match url.host() {
+        Some(url::Host::Domain(domain)) => {
+            let mut addresses: Vec<IpAddr> = tokio::net::lookup_host((domain, port))
+                .await
+                .with_context(|| format!("DNS lookup of {domain} failed"))?
+                .map(|addr| addr.ip())
+                .collect();
+            addresses.sort_unstable();
+            addresses.dedup();
+            (domain, addresses)
+        }
+        _ => anyhow::bail!("package href must use a DNS domain name"),
+    };
+    ensure!(
+        !addresses.is_empty(),
+        "package host {domain} has no address records"
+    );
+    let allowed = |ip: IpAddr| {
+        #[cfg(test)]
+        if ip.is_loopback() {
+            return true;
+        }
+        !actr_protocol::uri::is_forbidden_address(ip)
+    };
+    ensure!(
+        addresses.iter().all(|ip| allowed(*ip)),
+        "package host {domain} resolves to a non-public address"
+    );
+    let resolved: Vec<SocketAddr> = addresses
+        .into_iter()
+        .map(|ip| SocketAddr::new(ip, port))
+        .collect();
+    Ok(Client::builder()
+        .use_rustls_tls()
+        .https_only(true)
+        .no_proxy()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(domain, &resolved)
+        .build()?)
+}
+
+struct PackageDownloadTrust<'a> {
+    client: Option<&'a Client>,
+    asp_origin: Option<&'a str>,
+    asp_ca: Option<&'a Path>,
+}
+
+async fn download_with_trust(
+    trust: PackageDownloadTrust<'_>,
     href: &str,
     path: &Path,
     limit: u64,
@@ -1424,6 +1720,15 @@ async fn download(
         url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
         "package href must use credential-free HTTPS"
     );
+    let owned_client;
+    let client = match trust.client {
+        Some(client) => client,
+        None => {
+            owned_client =
+                download_client_for(&url, trust.asp_origin, trust.asp_ca, timeout).await?;
+            &owned_client
+        }
+    };
     let mut response = client
         .get(url)
         .timeout(timeout)
@@ -1447,8 +1752,8 @@ async fn download(
     Ok(())
 }
 
-async fn cache_package(
-    client: &Client,
+async fn cache_package_with_trust(
+    trust: PackageDownloadTrust<'_>,
     state: &Path,
     href: &str,
     artifact: &Artifact,
@@ -1468,8 +1773,34 @@ async fn cache_package(
         fs::rename(&legacy, &target).context("migrate the verified Service package")?;
         return Ok(target);
     }
-    download(client, href, &target, limit, timeout, artifact, profile).await?;
+    download_with_trust(trust, href, &target, limit, timeout, artifact, profile).await?;
     Ok(target)
+}
+
+#[cfg(test)]
+async fn cache_package(
+    client: &Client,
+    state: &Path,
+    href: &str,
+    artifact: &Artifact,
+    profile: &str,
+    limit: u64,
+    timeout: Duration,
+) -> Result<PathBuf> {
+    cache_package_with_trust(
+        PackageDownloadTrust {
+            client: Some(client),
+            asp_origin: None,
+            asp_ca: None,
+        },
+        state,
+        href,
+        artifact,
+        profile,
+        limit,
+        timeout,
+    )
+    .await
 }
 
 fn oci_configuration(
@@ -1493,6 +1824,7 @@ async fn workload(
     let RuntimeDeployment {
         workload_revision,
         operation_id,
+        asp_url,
         mut deployment,
     } = runtime_deployment;
     let mut acl = None;
@@ -1515,15 +1847,20 @@ async fn workload(
             .as_ref()
             .context("signed Realm Profile has no packages")?;
         let service = &deployment.package.service;
-        let (reference, package) = selection
+        let matches: Vec<_> = selection
             .packages
             .iter()
             .filter(|(reference, _)| **reference != selection.front_package)
-            .find(|(_, package)| {
+            .filter(|(_, package)| {
                 package.fixed_digest() == Some(service.sha256.as_str())
                     && package.r#type == service.actor_type
             })
-            .context("signed Realm Profile does not select this Service")?;
+            .collect();
+        ensure!(
+            matches.len() == 1,
+            "signed Realm Profile must uniquely select this Service"
+        );
+        let (reference, package) = matches[0];
         if deployment.generate_peer_acl {
             let peers: BTreeSet<_> = selection
                 .packages
@@ -1585,15 +1922,20 @@ async fn workload(
     if ready.exists() {
         fs::remove_file(&ready)?;
     }
-    let client = https(None, None)?;
+    let asp_ca = source.join("asp-ca.pem");
+    let asp_ca = asp_ca.exists().then_some(asp_ca.as_path());
     let limit = actr_pack::DEFAULT_MAX_VERIFIED_ENTRY_BYTES as u64;
     let (service_limit, download_timeout) = if deployment.package.profile == "actr.container/1" {
         (deployment.storage_bytes, OCI_DOWNLOAD_TIMEOUT)
     } else {
         (limit, Duration::from_secs(30))
     };
-    let package_path = cache_package(
-        &client,
+    let package_path = cache_package_with_trust(
+        PackageDownloadTrust {
+            client: None,
+            asp_origin: asp_url.as_deref(),
+            asp_ca,
+        },
         state,
         &deployment.service_href,
         &deployment.package.service,
@@ -1667,7 +2009,10 @@ async fn workload(
         .env_remove("NOTIFY_SOCKET")
         .env_remove("CREDENTIALS_DIRECTORY")
         .kill_on_drop(true);
-    if deployment.package.profile == "actr.component/1" {
+    if matches!(
+        deployment.package.profile.as_str(),
+        "actr.component/1" | "actr.container/1"
+    ) {
         let egress = actr_protocol::managed_egress::ManagedActrEgress {
             realm: deployment.realm,
             source_sha256: deployment.package.service.sha256,
@@ -1677,6 +2022,11 @@ async fn workload(
         let path = state.join("managed-egress.json");
         private_write(&path, &serde_json::to_vec(&egress)?)?;
         runtime.arg("--managed-egress-file").arg(path);
+    } else {
+        ensure!(
+            deployment.public_https.is_empty(),
+            "public HTTPS egress grants are not supported for native Workloads"
+        );
     }
     let hyper = state.join("hyper");
     restore_private_key_permissions(&hyper.join("storage/actr-keys"))?;
@@ -1714,7 +2064,12 @@ async fn workload(
         status = child.wait() => Some(status?),
         _ = terminate.recv() => {
             if let Some(pid) = child.id() {
-                let _ = Command::new("/bin/kill").args(["-TERM", &pid.to_string()]).status().await;
+                if let Ok(pid) = libc::pid_t::try_from(pid) {
+                    // Safety: `pid` is the live child PID owned by this process and not yet reaped.
+                    unsafe {
+                        libc::kill(pid, libc::SIGTERM);
+                    }
+                }
             }
             if tokio::time::timeout(Duration::from_secs(10), child.wait()).await.is_err() {
                 child.kill().await?;
@@ -2058,5 +2413,121 @@ mod tests {
             observe_vm_unit(&ready, state.path()).unwrap().health,
             WorkloadHealth::Ready
         );
+    }
+
+    #[test]
+    fn k8s_resource_quantities_handle_fractional_scientific_and_sub_unit_suffixes() {
+        assert_eq!(parse_k8s_cpu_millis("500m").unwrap(), 500);
+        assert_eq!(parse_k8s_cpu_millis("1.5").unwrap(), 1500);
+        assert_eq!(parse_k8s_cpu_millis("250000u").unwrap(), 250);
+        assert_eq!(parse_k8s_cpu_millis("1000000n").unwrap(), 1);
+        assert_eq!(parse_k8s_memory_bytes("1.5Gi").unwrap(), 1_610_612_736);
+        assert_eq!(parse_k8s_memory_bytes("1e9").unwrap(), 1_000_000_000);
+        assert_eq!(parse_k8s_memory_bytes("256Mi").unwrap(), 268_435_456);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_actr_id_rejects_symlinks_and_oversized_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::write(&real, "1@echo@afp.example/1\n").unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(read_actr_id(&link).is_err());
+
+        let big = dir.path().join("big");
+        fs::write(&big, "a".repeat(600)).unwrap();
+        assert!(read_actr_id(&big).is_err());
+    }
+
+    #[tokio::test]
+    async fn execute_reports_failed_instead_of_crashing_on_journal_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("journal")).unwrap();
+        let service_id = Uuid::new_v4();
+        let op_old = Uuid::new_v4();
+        let op_new = Uuid::new_v4();
+        fs::write(
+            dir.path()
+                .join("journal")
+                .join(format!("{service_id}.json")),
+            serde_json::to_vec(&Journal {
+                revision: 5,
+                report: Some(Report {
+                    operation_id: op_old,
+                    service_id,
+                    revision: 5,
+                    phase: Phase::Succeeded,
+                    actr_id: None,
+                    detail: "done".into(),
+                }),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let config = Config {
+            asp_url: "https://asp.example/".parse().unwrap(),
+            ca_certificate: dir.path().join("ca.pem"),
+            state: dir.path().to_path_buf(),
+            invitation_file: None,
+            capacity: Capacity {
+                backend: Backend::Vm,
+                architecture: "amd64".into(),
+                cpu_millis: 1000,
+                memory_bytes: 1024 * 1024 * 1024,
+                storage_bytes: 1024 * 1024 * 1024,
+                profiles: vec![],
+                storage_class: None,
+                kubernetes: None,
+            },
+            namespace: None,
+            runtime_image: None,
+            reclaim_verifier: None,
+            oci_template: None,
+            kubernetes_oci: None,
+            kubectl: None,
+            workload_host_aliases: vec![],
+            systemctl: "/bin/true".into(),
+        };
+        let stale = Task {
+            operation_id: op_new,
+            service_id,
+            pool_id: Uuid::new_v4(),
+            revision: 4,
+            action: Action::Start,
+            realm_client: None,
+            deployment: Deployment {
+                realm: "r@example.com".into(),
+                issuer: "https://issuer.example".into(),
+                signaling: "wss://sig.example".into(),
+                ice_urls: vec![],
+                service_href: "https://pub.example/s.actr".into(),
+                open_join: true,
+                package: actr_service_provider::protocol::Package {
+                    name: "acme/s@1".into(),
+                    profile: "actr.component/1".into(),
+                    service: Artifact {
+                        sha256: "a".repeat(64),
+                        actor_type: "acme/s@1".into(),
+                        public_key: String::new(),
+                        key_id: String::new(),
+                    },
+                    front: None,
+                    publisher_id: None,
+                },
+                profile_sequence: 1,
+                realm_profile: None,
+                generate_peer_acl: false,
+                dependencies: BTreeMap::new(),
+                public_https: BTreeMap::new(),
+                cpu_millis: 500,
+                memory_bytes: 512 * 1024 * 1024,
+                storage_bytes: 1024 * 1024 * 1024,
+            },
+        };
+        let report = execute(&config, &stale).await.unwrap();
+        assert_eq!(report.phase, Phase::Failed);
+        assert_eq!(report.operation_id, op_new);
     }
 }

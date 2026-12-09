@@ -41,6 +41,11 @@ pub fn now() -> u64 {
         .as_secs()
 }
 
+pub fn is_transient_error(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<rusqlite::Error>().is_some()
+        || error.downcast_ref::<std::io::Error>().is_some()
+}
+
 pub struct Store(Mutex<Connection>);
 
 #[derive(Serialize)]
@@ -176,7 +181,8 @@ impl Store {
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         let connection = Connection::open(path)?;
         connection.execute_batch(
-            "PRAGMA journal_mode=WAL;
+            "PRAGMA busy_timeout=5000;
+             PRAGMA journal_mode=WAL;
              PRAGMA synchronous=FULL;
              PRAGMA foreign_keys=ON;
              CREATE TABLE IF NOT EXISTS invitations (
@@ -231,9 +237,11 @@ impl Store {
 
     pub fn invite(&self, name: &str, hash: &str) -> Result<()> {
         self.tx(|tx| {
+            let timestamp = now();
+            tx.execute("DELETE FROM invitations WHERE expires <= ?1", [timestamp])?;
             tx.execute(
                 "INSERT INTO invitations (token_hash,name,expires) VALUES (?1,?2,?3)",
-                params![hash, name, now() + 600],
+                params![hash, name, timestamp + 600],
             )?;
             Ok(())
         })
@@ -247,11 +255,16 @@ impl Store {
         issue: impl FnOnce(Uuid) -> Result<(String, String)>,
     ) -> Result<crate::protocol::Enrollment> {
         self.tx(|tx| {
+            let timestamp = now();
+            tx.execute(
+                "DELETE FROM invitations WHERE expires <= ?1 AND token_hash != ?2",
+                params![timestamp, token_hash],
+            )?;
             let (name, expires, existing_csr, response): (String, u64, Option<String>, Option<String>) = tx.query_row(
                 "SELECT name,expires,csr,response FROM invitations WHERE token_hash=?1",
                 [token_hash], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             ).optional()?.context("invalid invitation")?;
-            ensure!(expires > now(), "invitation has expired");
+            ensure!(expires > timestamp, "invitation has expired");
             if let Some(response) = response {
                 ensure!(existing_csr.as_deref() == Some(csr), "invitation has already been used");
                 return Ok(serde_json::from_str(&response)?);
@@ -316,7 +329,7 @@ impl Store {
                     entry.id.to_string(),
                     entry.name,
                     entry.url.as_str(),
-                    publisher.public_key,
+                    "",
                     entry.key_id,
                     ""
                 ],
@@ -362,11 +375,11 @@ impl Store {
 
     pub fn publisher(&self, id: Uuid) -> Result<Publisher> {
         self.tx(|tx| {
-            let (name, url, key_id, public_key): (String, String, String, String) = tx
+            let (name, url, key_id): (String, String, String) = tx
                 .query_row(
-                    "SELECT name,origin,key_id,public_key FROM package_publishers WHERE id=?1",
+                    "SELECT name,origin,key_id FROM package_publishers WHERE id=?1",
                     [id.to_string()],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()?
                 .context("unknown actr publisher")?;
@@ -377,7 +390,6 @@ impl Store {
                     url: url.parse()?,
                     key_id,
                 },
-                public_key,
             })
         })
     }
@@ -825,7 +837,12 @@ impl Store {
                 let previous: Operation = serde_json::from_str(&prior)?;
                 let mut operation = begin_operation(tx, &mut service, action)?;
                 operation.needs_realm = true;
-                operation.detail = previous.detail.lines().next().unwrap_or("open").into();
+                operation.detail = previous
+                    .detail
+                    .lines()
+                    .next()
+                    .unwrap_or("invite-only")
+                    .into();
                 save_operation(tx, &operation)?;
                 remember(tx, key, &fingerprint, operation.id)?;
                 return Ok(operation);
@@ -1246,8 +1263,7 @@ fn claim_next_task(tx: &Transaction<'_>, pool: Uuid, enabled: bool) -> Result<Op
         if !enabled && service.actr_id.is_none() && task.action != Action::Delete {
             continue;
         }
-        if operation.phase != Phase::Running
-            && matches!(task.action, Action::Start | Action::Restart)
+        if matches!(task.action, Action::Start | Action::Restart)
             && check_dependencies(tx, &mut service)?.is_none()
         {
             continue;
@@ -1545,6 +1561,13 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
         "Agent report does not match the assigned pool"
     );
     ensure!(
+        operation.claimed
+            && operation.phase == Phase::Running
+            && !operation.needs_realm
+            && service.deployment.is_some(),
+        "Agent reported on an unclaimed or unprovisioned operation"
+    );
+    ensure!(
         matches!(
             report.phase,
             Phase::Succeeded | Phase::Failed | Phase::Running
@@ -1609,6 +1632,9 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
                 "deleted"
             }
             Action::Delete => {
+                service.pool_id = None;
+                service.lease_id = None;
+                service.lease_until = None;
                 operation.phase = Phase::Running;
                 operation.detail = "Service resources cleared; retiring Realm".into();
                 "retiring"
@@ -1625,7 +1651,7 @@ fn realm_has_other_services(tx: &Transaction<'_>, service: &Service) -> Result<b
         "SELECT EXISTS(
             SELECT 1 FROM services WHERE id != ?1
                 AND json_extract(document, '$.realm') = ?2
-                AND json_extract(document, '$.state') != 'deleted'
+                AND json_extract(document, '$.state') NOT IN ('deleted', 'canceled')
         )",
         params![service.id.to_string(), service.realm],
         |row| row.get(0),
@@ -1649,7 +1675,6 @@ mod tests {
                 url: "https://publisher.example/".parse()?,
                 key_id: "test-key".into(),
             },
-            public_key: "test-public-key".into(),
         };
         store.add_publisher(&publisher)?;
         let package = Package {
@@ -1658,7 +1683,7 @@ mod tests {
             service: Artifact {
                 sha256: "a".repeat(64),
                 actor_type: "publisher.example/echo@1.0.0".into(),
-                public_key: publisher.public_key.clone(),
+                public_key: "test-public-key".into(),
                 key_id: publisher.summary.key_id.clone(),
             },
             front: None,
@@ -1677,7 +1702,6 @@ mod tests {
                 id: Uuid::new_v4(),
                 ..publisher.summary
             },
-            public_key: publisher.public_key,
         };
         store.add_publisher(&replacement)?;
         assert_eq!(store.publishers()?.len(), 1);
@@ -2491,6 +2515,213 @@ mod tests {
         store.retired(delete_op)?;
         assert_eq!(store.service(provision_op.service_id)?.state, "deleted");
         assert!(store.pending_retirement()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn canceled_sibling_does_not_block_realm_retirement_and_unclaimed_reports_fail() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().join("asp.db"))?;
+        let pool = Uuid::new_v4();
+        let capacity = Capacity {
+            backend: Backend::Vm,
+            architecture: "amd64".into(),
+            cpu_millis: 4000,
+            memory_bytes: 4 * 1024 * 1024 * 1024,
+            storage_bytes: 10 * 1024 * 1024 * 1024,
+            profiles: vec!["actr.component/1".into()],
+            storage_class: None,
+            kubernetes: None,
+        };
+        store.tx(|tx| {
+            tx.execute(
+                "INSERT INTO pools VALUES (?1,'VM','cert-hash',1,?2,?3)",
+                params![pool.to_string(), serde_json::to_string(&capacity)?, now()],
+            )?;
+            Ok(())
+        })?;
+        let mk_service = |name: &str, state: &str, realm: &str, pool_id: Option<Uuid>| Service {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            package: Package {
+                name: "acme.example/svc@1.0.0".into(),
+                profile: "actr.component/1".into(),
+                service: Artifact {
+                    sha256: "a".repeat(64),
+                    actor_type: "acme.example/svc@1.0.0".into(),
+                    public_key: String::new(),
+                    key_id: String::new(),
+                },
+                front: None,
+                publisher_id: None,
+            },
+            prepared_resources: None,
+            state: state.into(),
+            pool_id,
+            lease_id: None,
+            lease_until: None,
+            realm: Some(realm.into()),
+            application: None,
+            deployment: Some(crate::protocol::Deployment {
+                realm: realm.into(),
+                issuer: "https://issuer.example".into(),
+                signaling: "wss://sig.example".into(),
+                ice_urls: vec![],
+                service_href: "https://pub.example/svc.actr".into(),
+                open_join: true,
+                package: Package {
+                    name: "acme.example/svc@1.0.0".into(),
+                    profile: "actr.component/1".into(),
+                    service: Artifact {
+                        sha256: "a".repeat(64),
+                        actor_type: "acme.example/svc@1.0.0".into(),
+                        public_key: String::new(),
+                        key_id: String::new(),
+                    },
+                    front: None,
+                    publisher_id: None,
+                },
+                profile_sequence: 1,
+                realm_profile: None,
+                generate_peer_acl: false,
+                dependencies: BTreeMap::new(),
+                public_https: BTreeMap::new(),
+                cpu_millis: 500,
+                memory_bytes: 512 * 1024 * 1024,
+                storage_bytes: 1024 * 1024 * 1024,
+            }),
+            actr_id: Some(format!("1@{realm}/1")),
+            revision: 1,
+            dependency_detail: None,
+            observed: None,
+        };
+        let primary = mk_service("Primary", "running", "app@afp.example", Some(pool));
+        let canceled = mk_service("Canceled", "canceled", "app@afp.example", None);
+        store.tx(|tx| {
+            tx.execute(
+                "INSERT INTO services(id, document) VALUES (?1, ?2)",
+                params![primary.id.to_string(), serde_json::to_string(&primary)?],
+            )?;
+            tx.execute(
+                "INSERT INTO service_credentials(service_id, key_seed, realm_client, owner_invite) VALUES (?1, NULL, NULL, NULL)",
+                [primary.id.to_string()],
+            )?;
+            tx.execute(
+                "INSERT INTO services(id, document) VALUES (?1, ?2)",
+                params![canceled.id.to_string(), serde_json::to_string(&canceled)?],
+            )?;
+            Ok(())
+        })?;
+
+        let delete_op = store.action(primary.id, Action::Delete, "del-primary")?;
+        // Unclaimed report must be rejected.
+        let report = Report {
+            operation_id: delete_op.id,
+            service_id: primary.id,
+            revision: delete_op.revision,
+            phase: Phase::Succeeded,
+            actr_id: None,
+            detail: "premature".into(),
+        };
+        assert!(
+            store
+                .poll(
+                    pool,
+                    "cert-hash",
+                    &capacity,
+                    std::slice::from_ref(&report),
+                    &[],
+                    false
+                )
+                .is_err()
+        );
+
+        // Claim the task, then report success; primary must enter "retiring" (ignoring canceled sibling)
+        // and release pool_id immediately.
+        let claimed = store.poll(pool, "cert-hash", &capacity, &[], &[], false)?;
+        assert_eq!(claimed.as_ref().map(|t| t.operation_id), Some(delete_op.id));
+        store.poll(pool, "cert-hash", &capacity, &[report], &[], false)?;
+        let updated = store.service(primary.id)?;
+        assert_eq!(updated.state, "retiring");
+        assert_eq!(updated.pool_id, None);
+        Ok(())
+    }
+
+    #[test]
+    fn retrying_unprovisioned_service_with_empty_detail_fails_closed() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().join("asp.db"))?;
+        let pool = Uuid::new_v4();
+        let svc = Service {
+            id: Uuid::new_v4(),
+            name: "Unprovisioned".into(),
+            package: Package {
+                name: "acme.example/svc@1.0.0".into(),
+                profile: "actr.component/1".into(),
+                service: Artifact {
+                    sha256: "a".repeat(64),
+                    actor_type: "acme.example/svc@1.0.0".into(),
+                    public_key: String::new(),
+                    key_id: String::new(),
+                },
+                front: None,
+                publisher_id: None,
+            },
+            prepared_resources: None,
+            state: "failed".into(),
+            pool_id: Some(pool),
+            lease_id: None,
+            lease_until: None,
+            realm: Some("svc@afp.example".into()),
+            application: None,
+            deployment: None,
+            actr_id: None,
+            revision: 1,
+            dependency_detail: None,
+            observed: None,
+        };
+        let capacity = Capacity {
+            backend: Backend::Vm,
+            architecture: "amd64".into(),
+            cpu_millis: 4000,
+            memory_bytes: 4 * 1024 * 1024 * 1024,
+            storage_bytes: 10 * 1024 * 1024 * 1024,
+            profiles: vec!["actr.component/1".into()],
+            storage_class: None,
+            kubernetes: None,
+        };
+        let prior_op = Operation {
+            id: Uuid::new_v4(),
+            service_id: svc.id,
+            revision: 1,
+            action: Action::Start,
+            phase: Phase::Failed,
+            detail: String::new(),
+            needs_realm: true,
+            claimed: false,
+            cancel_deployment: false,
+        };
+        store.tx(|tx| {
+            tx.execute(
+                "INSERT INTO pools VALUES (?1,'VM','cert-hash',1,?2,?3)",
+                params![pool.to_string(), serde_json::to_string(&capacity)?, now()],
+            )?;
+            tx.execute(
+                "INSERT INTO services(id, document) VALUES (?1, ?2)",
+                params![svc.id.to_string(), serde_json::to_string(&svc)?],
+            )?;
+            tx.execute(
+                "INSERT INTO operations(id, service_id, document, task) VALUES (?1, ?2, ?3, NULL)",
+                params![
+                    prior_op.id.to_string(),
+                    svc.id.to_string(),
+                    serde_json::to_string(&prior_op)?
+                ],
+            )?;
+            Ok(())
+        })?;
+        let retry_op = store.action(svc.id, Action::Start, "retry-empty-detail")?;
+        assert_eq!(retry_op.detail, "invite-only");
         Ok(())
     }
 }

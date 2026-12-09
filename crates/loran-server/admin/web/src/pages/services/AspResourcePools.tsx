@@ -51,6 +51,7 @@ function poolStatus(pool: Pool) {
 export function AspResourcePools({
   dashboard,
   busy,
+  writesEnabled,
   run,
   guide,
   error,
@@ -59,6 +60,7 @@ export function AspResourcePools({
 }: {
   dashboard: Dashboard | null;
   busy: boolean;
+  writesEnabled: boolean;
   run: Run;
   guide: ReactNode;
 } & FeedbackProps) {
@@ -72,6 +74,7 @@ export function AspResourcePools({
   const selected = dashboard?.pools.find((pool) => pool.id === selectedId);
 
   function closeAddDialog() {
+    clearFeedback();
     copyAttempt.current++;
     setCopyStatus("idle");
     setInvitation("");
@@ -113,6 +116,7 @@ export function AspResourcePools({
         <button
           type="button"
           className={managementButton.primary}
+          disabled={busy || !writesEnabled}
           onClick={() => {
             clearFeedback();
             setCopyStatus("idle");
@@ -355,7 +359,7 @@ export function AspResourcePools({
               <button
                 type="button"
                 className={managementButton.secondary}
-                disabled={busy}
+                disabled={busy || !writesEnabled}
                 onClick={() =>
                   void run(
                     () =>

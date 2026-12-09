@@ -80,14 +80,15 @@ impl PublisherTrust for LoranPublisherTrust {
     }
 
     async fn refresh_registered_domain(&self, domain: &str) -> Result<()> {
+        let canonical = loran_publisher_registry::reserved::canonical_publisher_domain(domain)?;
         // Check registration before making an outbound request for a release's publisher.
         self.registry()
-            .resolve_by_name(domain)
+            .resolve_by_name(&canonical)
             .await
             .context("Package Publisher is not registered in Publisher Registry")?;
-        let url = format!("https://{domain}/.well-known/actr");
+        let url = format!("https://{canonical}/.well-known/actr");
         let descriptor = platform::net::fetch_public_json(&url, 0).await?;
-        self.accept_profile(domain, &descriptor, false).await?;
+        self.accept_profile(&canonical, &descriptor, false).await?;
         Ok(())
     }
 }

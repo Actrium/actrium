@@ -13,6 +13,7 @@ import {
   ManagementTable,
 } from "../../components/ui/ManagementControls";
 import type { Dashboard, PublisherRelease } from "./asp-management-types";
+import { PageNav } from "./asp-ui-common";
 
 const field =
   "mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm";
@@ -28,10 +29,12 @@ type PreparedService = AspInventory["prepared_services"][number];
 export function PublishedServices({
   inventory,
   dashboard,
+  writesEnabled,
   onRefresh,
 }: {
   inventory: AspInventory | null;
   dashboard: Dashboard | null;
+  writesEnabled: boolean;
   onRefresh: () => Promise<void>;
 }) {
   const [dialog, setDialog] = useState(false);
@@ -134,6 +137,9 @@ export function PublishedServices({
   );
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(page, pageCount - 1);
+  useEffect(() => {
+    if (page !== safePage) setPage(safePage);
+  }, [page, safePage]);
   const selected = all.find((service) => service.id === selectedId);
   const sourceName = (service: PreparedService) => {
     const publisherId = dashboard?.services.find(
@@ -157,6 +163,7 @@ export function PublishedServices({
         <button
           type="button"
           className={managementButton.primary}
+          disabled={!writesEnabled}
           onClick={() => {
             setError("");
             setSource("local");
@@ -239,31 +246,7 @@ export function PublishedServices({
                 </tr>
               )}
             </ManagementTable>
-            {pageCount > 1 && (
-              <div className="flex items-center justify-between border-t border-gray-100 px-4 py-3 text-sm text-gray-500">
-                <span>
-                  Page {safePage + 1} of {pageCount}
-                </span>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    className={managementButton.secondary}
-                    disabled={safePage === 0}
-                    onClick={() => setPage(safePage - 1)}
-                  >
-                    Previous
-                  </button>
-                  <button
-                    type="button"
-                    className={managementButton.secondary}
-                    disabled={safePage + 1 >= pageCount}
-                    onClick={() => setPage(safePage + 1)}
-                  >
-                    Next
-                  </button>
-                </div>
-              </div>
-            )}
+            <PageNav page={safePage} count={pageCount} onChange={setPage} />
           </section>
         </>
       )}

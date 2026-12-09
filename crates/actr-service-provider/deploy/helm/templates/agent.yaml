@@ -172,6 +172,10 @@ spec:
           env:
             - name: KUBECONFIG
               value: /config/kubeconfig
+            - name: KUBECACHEDIR
+              value: /tmp/.kube-cache
+            - name: HOME
+              value: /tmp
             - name: RUST_LOG
               value: info
           securityContext:
@@ -202,7 +206,7 @@ spec:
         - name: connection
           secret:
             secretName: {{ .Values.connectionSecret | quote }}
-            defaultMode: 256
+            defaultMode: 288
         - name: state
           persistentVolumeClaim:
             claimName: {{ .Release.Name }}-state

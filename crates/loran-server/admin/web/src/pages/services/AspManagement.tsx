@@ -56,13 +56,22 @@ export function AspManagement({
   const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [writesEnabled, setWritesEnabled] = useState(false);
   const attempts = useRef(new Map<string, string>());
-  const refresh = useCallback(async (signal?: AbortSignal) => {
-    const [management, managed] = await Promise.allSettled([
+  const refreshController = useRef<AbortController | null>(null);
+  const refreshRevision = useRef(0);
+  const refresh = useCallback(async () => {
+    refreshController.current?.abort();
+    const controller = new AbortController();
+    refreshController.current = controller;
+    const revision = ++refreshRevision.current;
+    const { signal } = controller;
+    const [management, managed, caps] = await Promise.allSettled([
       api.aspManagement<Dashboard>("/dashboard", undefined, signal),
       api.getAspInventory(signal),
+      api.getCapabilities(signal),
     ]);
-    if (signal?.aborted) return;
+    if (signal.aborted || refreshRevision.current !== revision) return;
     if (management.status === "fulfilled") {
       setDashboard(management.value);
       setDashboardError("");
@@ -81,16 +90,16 @@ export function AspManagement({
           ? managed.reason.message
           : "Could not load Service inventory.",
       );
+    if (caps.status === "fulfilled") {
+      setWritesEnabled(caps.value.realm_writes_enabled);
+    }
   }, []);
   useEffect(() => {
-    const controller = new AbortController();
-    void refresh(controller.signal);
-    const timer = window.setInterval(
-      () => void refresh(controller.signal),
-      10_000,
-    );
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 10_000);
     return () => {
-      controller.abort();
+      refreshController.current?.abort();
+      refreshRevision.current += 1;
       window.clearInterval(timer);
     };
   }, [refresh]);
@@ -235,6 +244,7 @@ export function AspManagement({
           <AspResourcePools
             dashboard={dashboard}
             busy={busy}
+            writesEnabled={writesEnabled}
             run={run}
             guide={guide}
             error={actionError}
@@ -246,6 +256,7 @@ export function AspManagement({
           <AspPublishers
             dashboard={dashboard}
             busy={busy}
+            writesEnabled={writesEnabled}
             run={run}
             error={actionError}
             notice={notice}
@@ -256,6 +267,7 @@ export function AspManagement({
           <PublishedServices
             inventory={inventory}
             dashboard={dashboard}
+            writesEnabled={writesEnabled}
             onRefresh={() => refresh()}
           />
         )}
@@ -264,6 +276,7 @@ export function AspManagement({
             dashboard={dashboard}
             inventory={inventory}
             busy={busy}
+            writesEnabled={writesEnabled}
             run={run}
             request={request}
             error={actionError}

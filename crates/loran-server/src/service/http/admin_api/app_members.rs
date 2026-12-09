@@ -29,6 +29,19 @@ use issuer::{
 pub(super) use owner_device::{
     ack_owner_device, issue_owner_device, join_owner_device, owner_device_status,
 };
+use platform::{
+    config::{LoranConfig, realm::DevJoinMode},
+    realm::membership,
+    storage::db::get_database,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use signer::crypto::KeyEncryptor;
+use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
+use std::{net::SocketAddr, sync::Arc};
+use tokio::sync::{Mutex, OnceCell};
+use tower_service::Service;
+use uuid::Uuid;
 
 #[derive(Deserialize)]
 pub(super) struct ManagedServiceClient {
@@ -72,19 +85,6 @@ pub(super) async fn enroll_managed_service(
     .await?;
     Ok(reply(json!({"success": true, "key_id": key_id})))
 }
-use platform::{
-    config::{LoranConfig, realm::DevJoinMode},
-    realm::membership,
-    storage::db::get_database,
-};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use signer::crypto::KeyEncryptor;
-use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
-use std::{net::SocketAddr, sync::Arc};
-use tokio::sync::{Mutex, OnceCell};
-use tower_service::Service;
-use uuid::Uuid;
 
 pub(crate) struct AppManagement {
     provider: String,
