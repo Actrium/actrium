@@ -6772,6 +6772,18 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     assert_eq!(request_after_failure["status"], "approved");
     assert!(request_after_failure["package_href"].is_null());
     fs::remove_file(&catalog_path).unwrap();
+    let staged_digest: String = sqlx::query_scalar(
+        "SELECT staged_sha256 FROM publisher_signing_artifact WHERE request_id = ?",
+    )
+    .bind(id)
+    .fetch_one(db.get_pool())
+    .await
+    .unwrap();
+    let staged_path = harness
+        .data_dir
+        .join("publisher-downloads")
+        .join(format!("staged-{staged_digest}.zip"));
+    let staged_bytes = fs::read(&staged_path).unwrap();
 
     let (first, second) = tokio::join!(
         client.post(&sign).bearer_auth(token).send(),
@@ -6983,6 +6995,68 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         profile["profile"]["app"]["application_template_id"],
         template_id
     );
+
+    // Recreate the state of an old server interrupted after committing the
+    // appended archive to the Store and before recording it on the request.
+    let mut legacy =
+        zip::ZipWriter::new_append(std::io::Cursor::new(staged_bytes.clone())).unwrap();
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored)
+        .last_modified_time(zip::DateTime::default());
+    legacy.start_file("manifest.sig", options).unwrap();
+    legacy.write_all(&detached).unwrap();
+    let legacy = legacy.finish().unwrap().into_inner();
+    let legacy_digest = hex::encode(Sha256::digest(&legacy));
+    assert_ne!(legacy_digest, digest);
+    let store = actr_pack::oci::delta::Store::new(store_path);
+    fs::remove_file(store.indexes_dir().join(format!("{digest}.json"))).unwrap();
+    fs::write(staged_path, staged_bytes).unwrap();
+    sqlx::query(
+        "UPDATE publisher_signing_artifact
+         SET staged_sha256 = ?, package_sha256 = NULL, package_size = NULL
+         WHERE request_id = ?",
+    )
+    .bind(staged_digest)
+    .bind(id)
+    .execute(db.get_pool())
+    .await
+    .unwrap();
+    client
+        .post(format!("{base}/admin/api/packages"))
+        .bearer_auth(token)
+        .body(legacy)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let recovered: Value = client
+        .post(&sign)
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(recovered["package_href"], package_href);
+    let published = list_published_packages(&client, &base, token).await;
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0]["sha256"], legacy_digest);
+    let downloaded = client
+        .get(&package)
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(hex::encode(Sha256::digest(&downloaded)), legacy_digest);
     harness.shutdown();
 }
 

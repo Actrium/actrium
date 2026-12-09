@@ -96,27 +96,46 @@ pub(super) async fn stage(
     .map_err(internal)
 }
 
-/// Copy the whole approved snapshot before calling Signer. The open file
-/// remains readable if another request finishes signing and removes its name.
+/// Validate the sealed snapshot and keep the same read-only file open through
+/// signing. Staging replaces files by rename, and a concurrent completion can
+/// remove the path without invalidating this handle.
 pub(super) async fn prepare(
     directory: PathBuf,
     staged_sha256: String,
-) -> Result<Option<NamedTempFile>, ApiError> {
+) -> Result<Option<File>, ApiError> {
     spawn_blocking(move || {
-        let source = match File::open(staged_path(&directory, &staged_sha256)) {
+        let mut source = match File::open(staged_path(&directory, &staged_sha256)) {
             Ok(source) => source,
             Err(cause) if cause.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(cause) => return Err(cause),
         };
-        let mut package = NamedTempFile::new_in(&directory)?;
-        io::copy(
-            &mut source.take(MAX_ARCHIVE_BYTES + 1),
-            package.as_file_mut(),
-        )?;
-        if hash_archive(package.as_file_mut())? != staged_sha256 {
+        if hash_archive(&mut source)? != staged_sha256 {
             return Err(invalid_data("The reviewed package files have changed."));
         }
-        Ok(Some(package))
+        Ok(Some(source))
+    })
+    .await
+    .map_err(internal)?
+    .map_err(internal)
+}
+
+/// Recreate the old byte layout solely to locate a previously published archive.
+/// Drop this temporary copy before rebuilding the package in the new format.
+pub(super) async fn legacy_index(
+    directory: PathBuf,
+    mut staged: File,
+    signature: [u8; 64],
+) -> Result<(File, Index), ApiError> {
+    spawn_blocking(move || {
+        staged.rewind()?;
+        let mut output = tempfile::tempfile_in(directory)?;
+        io::copy(&mut staged, &mut output)?;
+        let mut archive = ZipWriter::new_append(&mut output)?;
+        archive.start_file("manifest.sig", stored())?;
+        archive.write_all(&signature)?;
+        archive.finish()?;
+        let index = Index::from_package(&mut output)?;
+        Ok::<_, PackError>((staged, index))
     })
     .await
     .map_err(internal)?
@@ -125,14 +144,14 @@ pub(super) async fn prepare(
 
 pub(super) async fn finish(
     directory: PathBuf,
-    mut staged: NamedTempFile,
+    mut staged: File,
     signature: [u8; 64],
 ) -> Result<(File, Index), ApiError> {
     spawn_blocking(move || {
-        staged.as_file_mut().rewind()?;
-        let mut input = ZipArchive::new(staged.as_file_mut())?;
-        let mut output = NamedTempFile::new_in(&directory)?;
-        let mut archive = ZipWriter::new(output.as_file_mut());
+        staged.rewind()?;
+        let mut input = ZipArchive::new(staged)?;
+        let mut output = tempfile::tempfile_in(directory)?;
+        let mut archive = ZipWriter::new(&mut output);
         let mut wrote_signature = false;
         for index in 0..input.len() {
             let entry = input.by_index_raw(index)?;
@@ -158,8 +177,8 @@ pub(super) async fn finish(
             )));
         }
         archive.finish()?.sync_all()?;
-        let index = Index::from_package(output.as_file_mut())?;
-        Ok::<_, PackError>((output.into_file(), index))
+        let index = Index::from_package(&mut output)?;
+        Ok::<_, PackError>((output, index))
     })
     .await
     .map_err(internal)?
@@ -234,14 +253,20 @@ mod tests {
         let (_, snapshot) = stage(dir.path().to_path_buf(), candidate, upload)
             .await
             .unwrap();
-        let staged = prepare(dir.path().to_path_buf(), snapshot)
+        let staged = prepare(dir.path().to_path_buf(), snapshot.clone())
             .await
             .unwrap()
             .expect("staged archive must exist");
+        // A concurrent completion may already have unlinked the snapshot.
+        std::fs::remove_file(staged_path(dir.path(), &snapshot)).unwrap();
         let signature = [0x5au8; 64];
+        let (staged, legacy) = legacy_index(dir.path().to_path_buf(), staged, signature)
+            .await
+            .unwrap();
         let (mut finished, index) = finish(dir.path().to_path_buf(), staged, signature)
             .await
             .unwrap();
+        assert_ne!(legacy.archive_sha256, index.archive_sha256);
 
         finished.rewind().unwrap();
         let mut bytes = Vec::new();

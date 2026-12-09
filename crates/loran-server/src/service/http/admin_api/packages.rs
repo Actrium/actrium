@@ -392,6 +392,25 @@ async fn complete_package(
         Some(bytes) => <[u8; 64]>::try_from(bytes.as_slice()).map_err(internal)?,
         None => sign_manifest(catalog, &request).await?,
     };
+    let package = if request.signature.is_some() {
+        // An older Loran may already have committed the appended ZIP to the
+        // Store before recording it on this request. Recover that exact digest.
+        let (package, legacy) =
+            archive::legacy_index(directory.clone(), package, signature).await?;
+        if store.is_archive_published(&legacy).await? {
+            return record_publication(
+                id,
+                &directory,
+                staged_sha256,
+                &legacy.archive_sha256,
+                legacy.archive_size,
+            )
+            .await;
+        }
+        package
+    } else {
+        package
+    };
     let (file, index) = archive::finish(directory.clone(), package, signature).await?;
 
     // Reserve the signed version before publishing it. Keep the snapshot
@@ -429,7 +448,16 @@ async fn complete_package(
     let package_digest = index.archive_sha256.clone();
     let package_size = index.archive_size;
     store.publish_signed(file, index).await?;
+    record_publication(id, &directory, staged_sha256, &package_digest, package_size).await
+}
 
+async fn record_publication(
+    id: i64,
+    directory: &Path,
+    staged_sha256: &str,
+    package_digest: &str,
+    package_size: u64,
+) -> Result<Release, ApiError> {
     let stored = sqlx::query(
         "UPDATE publisher_signing_artifact
          SET staged_sha256 = NULL, package_sha256 = ?, package_size = ?
@@ -439,13 +467,13 @@ async fn complete_package(
     .bind(package_size as i64)
     .bind(id)
     .bind(staged_sha256)
-    .execute(pool)
+    .execute(get_database().get_pool())
     .await
     .map_err(internal)?;
     if stored.rows_affected() == 0 {
         return ready_or_reupload(id).await;
     }
-    remove_staged(&directory, staged_sha256).await;
+    remove_staged(directory, staged_sha256).await;
     find(id).await
 }
 
