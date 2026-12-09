@@ -49,13 +49,69 @@ final class RealmServiceBindingsTests: XCTestCase {
 
         registry.remove(tabId, windowId: firstWindow)
 
-        XCTAssertNil(registry.binding(for: tabId, windowId: firstWindow))
-        XCTAssertNotNil(registry.binding(for: tabId, windowId: secondWindow))
+        // Verify through behavior: the surviving window still answers and the
+        // closed window can no longer resolve a binding.
         let remaining = try await registry.call(call(), tabId: tabId, windowId: secondWindow)
         XCTAssertEqual(String(data: remaining, encoding: .utf8), "second")
         do {
             _ = try await registry.call(call(), tabId: tabId, windowId: firstWindow)
             XCTFail("The closed window must not resolve a binding")
         } catch {}
+    }
+
+    /// Closing a whole window must release the Guest-side registries it owned
+    /// while a second window that restored the same tab UUID stays intact.
+    @MainActor
+    func testClosingAWindowReleasesItsGuestResourcesAndKeepsTheOtherWindow() async throws {
+        let tabId = UUID()
+
+        var closedWindow: BrowserViewModel? = BrowserViewModel()
+        closedWindow?.tabs = [Tab(id: tabId, title: "Closed window")]
+        let closedWindowId = try XCTUnwrap(closedWindow?.windowId)
+
+        let survivingWindow = BrowserViewModel()
+        survivingWindow.tabs = [Tab(id: tabId, title: "Surviving window")]
+        let survivingWindowId = survivingWindow.windowId
+
+        RealmServiceBindings.shared.attach(
+            StubRealmServiceBinding(response: "closed"), to: tabId, windowId: closedWindowId
+        )
+        RealmServiceBindings.shared.attach(
+            StubRealmServiceBinding(response: "surviving"), to: tabId, windowId: survivingWindowId
+        )
+        CapabilitySessionGrantStore.shared.recordDecision(
+            tabId: tabId, windowId: closedWindowId, capability: "host:file-import.pick", granted: true
+        )
+        CapabilitySessionGrantStore.shared.recordDecision(
+            tabId: tabId, windowId: survivingWindowId, capability: "host:file-import.pick", granted: true
+        )
+
+        // Releasing the last reference runs the window's deinit, which must
+        // tear down this window's Guest resources without touching the other.
+        closedWindow = nil
+
+        let surviving = try await RealmServiceBindings.shared.call(
+            call(), tabId: tabId, windowId: survivingWindowId
+        )
+        XCTAssertEqual(String(data: surviving, encoding: .utf8), "surviving")
+        do {
+            _ = try await RealmServiceBindings.shared.call(
+                call(), tabId: tabId, windowId: closedWindowId
+            )
+            XCTFail("The closed window must not keep a Realm Service binding")
+        } catch {}
+
+        XCTAssertEqual(
+            CapabilitySessionGrantStore.shared.snapshot(for: tabId, windowId: closedWindowId).grants,
+            [:]
+        )
+        XCTAssertEqual(
+            CapabilitySessionGrantStore.shared.snapshot(
+                for: tabId, windowId: survivingWindowId
+            ).grants,
+            ["host:file-import.pick": "granted"]
+        )
+
+        withExtendedLifetime(survivingWindow) {}
     }
 }

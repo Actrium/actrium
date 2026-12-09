@@ -146,10 +146,6 @@ final class RealmServiceBindings {
     var eventHandler: ((GuestSessionKey, RealmServiceEvent) -> Void)?
     var replyStreamHandler: ((GuestSessionKey, RealmServiceEvent) async -> Void)?
 
-    func binding(for tabId: UUID, windowId: UUID? = nil) -> RealmServiceBinding? {
-        bindings[GuestSessionKey(tabId: tabId, windowId: windowId)] as? RealmServiceBinding
-    }
-
     private func updateRoutingSnapshot() {
         routingSnapshot.replace(with: subscriptions)
     }
@@ -170,6 +166,15 @@ final class RealmServiceBindings {
         subscriptions = subscriptions.filter { $0.value.bindingId != binding.id }
         updateRoutingSnapshot()
         Task { await binding.stop() }
+    }
+
+    /// Releases every binding owned by one window when that window closes.
+    /// Guest sessions keyed by a nil window are not owned by any window.
+    func removeWindow(_ windowId: UUID) {
+        let sessions = bindings.keys.filter { $0.windowId == windowId }
+        for session in sessions {
+            remove(session.tabId, windowId: windowId)
+        }
     }
 
     func call(_ request: RealmServiceCall, tabId: UUID, windowId: UUID? = nil) async throws -> Data {

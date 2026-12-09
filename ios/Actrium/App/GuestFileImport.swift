@@ -245,6 +245,17 @@ final class GuestFileImportModule: NSObject {
         ids.forEach(discard)
     }
 
+    /// Drops every cached attachment owned by one window when that window
+    /// closes. Windowless attachments are not owned by any window.
+    @MainActor
+    static func discardCachedFiles(forWindow windowId: UUID) {
+        let windowKey = windowId.uuidString
+        let ids = cachedFiles.compactMap { id, file in
+            file.windowId == windowKey ? id : nil
+        }
+        ids.forEach(discard)
+    }
+
     @MainActor
     private static func cache(
         _ files: [GuestImportedFile], tabId: String, reloadKey: Int, windowId: String?

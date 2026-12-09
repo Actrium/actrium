@@ -43,4 +43,15 @@ final class CapabilitySessionGrantStore {
         guard decisions.removeValue(forKey: key) != nil else { return }
         revision += 1
     }
+
+    /// Drops every decision owned by one window when that window closes.
+    /// Windowless decisions are not owned by any window.
+    func clearWindow(_ windowId: UUID) {
+        let keys = decisions.keys.filter { $0.windowId == windowId }
+        guard !keys.isEmpty else { return }
+        for key in keys {
+            decisions.removeValue(forKey: key)
+        }
+        revision += 1
+    }
 }
