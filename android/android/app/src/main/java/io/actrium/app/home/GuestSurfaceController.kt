@@ -85,16 +85,19 @@ class GuestSurfaceController(
                 reuseLoaded = reuseLoaded,
                 shouldEmbed = {
                     val pending = pendingGuest
-                    val ownsPending = pending != null && pending.tabId == tabId &&
-                        pending.frontRevision == frontRevision && pending.attachmentId == attachmentId
-                    if (ownsPending && shouldEmbed()) {
-                        displayed = DisplayedGuest(tabId, frontRevision, attachmentId)
-                        true
-                    } else {
-                        false
-                    }
+                    pending != null && pending.tabId == tabId &&
+                        pending.frontRevision == frontRevision && pending.attachmentId == attachmentId &&
+                        shouldEmbed()
                 },
                 beforeCommit = beforeCommit,
+                afterCommit = {
+                    val pending = pendingGuest
+                    if (pending != null && pending.tabId == tabId &&
+                        pending.frontRevision == frontRevision && pending.attachmentId == attachmentId
+                    ) {
+                        displayed = DisplayedGuest(tabId, frontRevision, attachmentId)
+                    }
+                },
             ) { result, errorMessage ->
                 val pending = pendingGuest
                 val ownsPending = pending != null && pending.tabId == tabId &&
