@@ -212,16 +212,23 @@ const setTabTitle = (tabId: string, reloadKey: number, title: string,
 
 type CapabilityPermissionBridge = {
   requestGrant?: (tabId: string, capability: string) => void | Promise<void>;
+  requestGrantInWindow?: (tabId: string, windowId: string, capability: string) => void | Promise<void>;
 };
 
 type NativePick = (
   tabId: string, reloadKey: number, source: NonNullable<FileImportPickInput['source']>,
   accept: string[], multiple: boolean
 ) => Promise<FileImportPickOutput>;
+type WindowedNativePick = (
+  tabId: string, reloadKey: number, windowId: string,
+  source: NonNullable<FileImportPickInput['source']>, accept: string[], multiple: boolean
+) => Promise<FileImportPickOutput>;
 type CachedFileResult = { read: { filename: string; base64: string }; preview: string; release: void };
 type FileImportBridge = {
   pick?: NativePick;
   pickCached?: NativePick;
+  pickInWindow?: WindowedNativePick;
+  pickCachedInWindow?: WindowedNativePick;
   pickReferenced?: NativePick;
   accessFile?(
     tabId: string, reloadKey: number, operation: 'read' | 'release' | 'image' | 'thumbnail',
@@ -230,6 +237,9 @@ type FileImportBridge = {
   cachedAttachment?<Action extends keyof CachedFileResult>(
     tabId: string, reloadKey: number, action: Action, fileId: string
   ): Promise<CachedFileResult[Action]>;
+  cachedAttachmentInWindow?<Action extends keyof CachedFileResult>(
+    tabId: string, reloadKey: number, windowId: string, action: Action, fileId: string
+  ): Promise<CachedFileResult[Action]>;
 };
 type FileExportBridge = {
   save?(tabId: string, reloadKey: number, name: string, base64: string): Promise<FileExportSaveOutput>;
@@ -237,9 +247,13 @@ type FileExportBridge = {
 
 const requestNativeCapabilityGrant = (
   tabId: string,
+  windowId: string | undefined,
   capability: string,
   bridge: CapabilityPermissionBridge | undefined
 ): void | Promise<void> => {
+  if (windowId && bridge?.requestGrantInWindow) {
+    return bridge.requestGrantInWindow(tabId, windowId, capability);
+  }
   if (!bridge?.requestGrant) {
     throw new Error('The native capability permission bridge is not available.');
   }
@@ -303,7 +317,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   if (!authorizerRef.current && capabilitySnapshot) {
     authorizerRef.current = new CapabilityAuthorizer(
       capabilitySnapshot,
-      (capability) => requestNativeCapabilityGrant(tab.id, capability,
+      (capability) => requestNativeCapabilityGrant(tab.id, tab.windowId, capability,
         nativeModules?.CapabilityPermission ?? NativeModules.CapabilityPermission)
     );
   }
@@ -393,7 +407,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       // The global echo gateway is legacy-bridge only. New service calls must
       // target the tab's attached Service actr.
       if (!tab.serviceCallUrl) {
-        return callNativeService(serviceBridge, tab.id, request, tab.reloadKey ?? 0);
+        return callNativeService(serviceBridge, tab.id, request, tab.reloadKey ?? 0, tab.windowId);
       }
       logToNative(`[StandaloneGuestApp] service call ${request.route}`);
       return callHttpService(tab.serviceCallUrl, request);
@@ -417,7 +431,9 @@ export const StandaloneGuestApp: React.FC<Props> = ({
             : createNativeServiceEventSource(
                 serviceBridge,
                 tab.id,
-                events
+                events,
+                undefined,
+                { windowId: tab.windowId }
               );
         }
       } catch {
@@ -443,10 +459,17 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     const fileImport = (nativeModules?.GuestFileImport ?? NativeModules.GuestFileImport) as FileImportBridge | undefined;
     const fileExport = (nativeModules?.GuestFileExport ?? NativeModules.GuestFileExport) as FileExportBridge | undefined;
     const nativeSave = fileExport?.save?.bind(fileExport, tab.id, tab.reloadKey ?? 0);
-    const nativePick = fileImport?.pick?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
-    const nativePickCached = fileImport?.pickCached?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
+    const nativePick = tab.windowId && fileImport?.pickInWindow
+      ? fileImport.pickInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
+      : fileImport?.pick?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
+    const nativePickCached = tab.windowId && fileImport?.pickCachedInWindow
+      ? fileImport.pickCachedInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
+      : fileImport?.pickCached?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
     const nativePickReferenced = fileImport?.pickReferenced?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
     const accessReferencedFile = fileImport?.accessFile?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
+    const cachedAttachment = tab.windowId && fileImport?.cachedAttachmentInWindow
+      ? fileImport.cachedAttachmentInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
+      : fileImport?.cachedAttachment?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
     if (requiresModule('host:file-import') && !nativePick) {
       failMissingFeature('File import is unavailable.');
       return;
@@ -475,7 +498,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       ? new NativeServiceStreams(tab.id, streamBridge, (handler) => {
           const listener = new NativeEventEmitter(streamBridge).addListener('realmServiceEvent', handler);
           return () => listener.remove();
-        })
+        }, tab.windowId)
       : undefined;
     let stopEngine: (() => void) | undefined;
     const dispose = () => {
@@ -537,8 +560,8 @@ export const StandaloneGuestApp: React.FC<Props> = ({
             if (!base64) throw new Error('The selected file cannot be displayed as an image.');
             return selectedFileImageURI(base64);
           }
-          if (!fileImport?.cachedAttachment) throw new Error('The attachment preview is unavailable.');
-          const uri = await fileImport.cachedAttachment(tab.id, tab.reloadKey ?? 0, 'preview', fileId);
+          if (!cachedAttachment) throw new Error('The attachment preview is unavailable.');
+          const uri = await cachedAttachment('preview', fileId);
           if (typeof uri !== 'string' || !uri.startsWith('file:///')) throw new Error('Invalid native attachment preview.');
           return uri;
         }, (uri) => setPreview({ fileId, uri }));
@@ -548,8 +571,8 @@ export const StandaloneGuestApp: React.FC<Props> = ({
           if (disposed || !accessReferencedFile) throw new Error('The selected file session has ended.');
           await accessReferencedFile('release', fileId, 0);
         } else {
-          if (disposed || !fileImport?.cachedAttachment) throw new Error('The attachment cache is unavailable.');
-          await fileImport.cachedAttachment(tab.id, tab.reloadKey ?? 0, 'release', fileId);
+          if (disposed || !cachedAttachment) throw new Error('The attachment cache is unavailable.');
+          await cachedAttachment('release', fileId);
         }
         if (disposed) return;
         previewRequests.invalidate(fileId);
@@ -705,6 +728,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     hasServiceCapability,
     hasServiceOnCapability,
     tab.id,
+    tab.windowId,
     tab.legacyActrBridge,
     tab.serviceCallUrl,
     tab.serviceEventsUrl,
@@ -728,6 +752,8 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   const body = (
     <ScrollRecoveryProvider
       tabId={tab.id}
+      windowId={tab.windowId}
+      reloadKey={tab.reloadKey ?? 0}
       scrollOffsets={tab.scrollOffsets}
       scrollViewComponent={NativeScrollView}
       reportViewState={reportTabViewState}
