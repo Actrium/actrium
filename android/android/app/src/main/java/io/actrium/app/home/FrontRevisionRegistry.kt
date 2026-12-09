@@ -14,6 +14,9 @@ class FrontRevisionRegistry {
     fun isCurrent(tabId: String, frontRevision: String): Boolean =
         revisions[tabId] == frontRevision
 
+    fun closeIfCurrent(tabId: String, frontRevision: String): Boolean =
+        revisions.remove(tabId, frontRevision)
+
     fun closeTabs(tabIds: Set<String>) {
         revisions.entries.removeIf { it.key in tabIds }
     }

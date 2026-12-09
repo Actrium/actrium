@@ -150,6 +150,7 @@ class HomeActivity : AppCompatActivity() {
                         profileJson = profileJson,
                         frontRevision = frontRevision,
                     )
+                    latestGuestAttachRevision = frontRevision
                     guestSurfaceController.showGuest(
                         tabId = tab.tabId,
                         fingerprint = tab.fingerprint!!,
@@ -157,12 +158,17 @@ class HomeActivity : AppCompatActivity() {
                         profileJson = tab.profileJson!!,
                         frontRevision = frontRevision,
                     ) { success, errorMessage ->
+                        if (latestGuestAttachRevision != frontRevision) {
+                            closeGuestSessionIfCurrent(tab.tabId, frontRevision)
+                            return@showGuest
+                        }
+                        latestGuestAttachRevision = null
                         if (success) {
                             // tabId is the realm name, so navigating to the same
                             // realm refreshes that tab instead of duplicating it.
                             GuestTabStore.upsert(tab)
                         } else {
-                            closeGuestSessions(setOf(tab.tabId))
+                            closeGuestSessionIfCurrent(tab.tabId, frontRevision)
                             previousActive?.takeIf { it.isLoaded }?.let {
                                 frontRevisionRegistry.activate(it.tabId, it.frontRevision!!)
                             }
@@ -179,6 +185,7 @@ class HomeActivity : AppCompatActivity() {
     }
     private var inviteDialog: AlertDialog? = null
     private var errorDialog: AlertDialog? = null
+    private var latestGuestAttachRevision: String? = null
     private var awaitingOverviewResult = false
     private var pendingExport: PendingExport? = null
     private val exportDocumentLauncher = registerForActivityResult(
@@ -369,6 +376,7 @@ class HomeActivity : AppCompatActivity() {
      *  grid, then showing whichever tab the store says is active (or a blank
      *  content area for a fresh tab). */
     private fun applyOverviewChanges() {
+        latestGuestAttachRevision = null
         GuestTabStore.pendingRendererClose.toList().forEach { tabId ->
             GuestTabStore.pendingRendererClose.remove(tabId)
             rendererPool.closeTab(tabId)
@@ -418,6 +426,7 @@ class HomeActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        latestGuestAttachRevision = null
         pendingExport?.completion?.invoke(KeelCapabilityResult.failure("The browser closed"))
         pendingExport = null
         permissionController.dispose()
@@ -433,6 +442,13 @@ class HomeActivity : AppCompatActivity() {
         errorDialog = null
         rendererPool.shutdown()
         super.onDestroy()
+    }
+
+    private fun closeGuestSessionIfCurrent(tabId: String, frontRevision: String) {
+        // Activation and attach completion both run on the main thread. If a
+        // newer revision owns this tab, the stale completion must not close it.
+        if (!frontRevisionRegistry.closeIfCurrent(tabId, frontRevision)) return
+        closeGuestSessions(setOf(tabId))
     }
 
     private fun closeGuestSessions(tabIds: Set<String>) {

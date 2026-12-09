@@ -23,6 +23,7 @@ class GuestSurfaceController(
 
     private var surfaceReady = false
     private var pendingAttach: (() -> Unit)? = null
+    private var shownFrontRevision: String? = null
 
     init {
         surfaceView.holder.addCallback(this)
@@ -53,13 +54,16 @@ class GuestSurfaceController(
         onComplete: (success: Boolean, errorMessage: String?) -> Unit = { _, _ -> },
     ) {
         val previousTabId = showingTabId
+        val previousFrontRevision = shownFrontRevision
         showingTabId = tabId
+        shownFrontRevision = frontRevision
         surfaceView.visibility = View.VISIBLE
         surfaceView.requestFocus()
         val attach = {
             pool.attach(tabId, fingerprint, surfaceView, packageBytes, profileJson, frontRevision, reuseLoaded) { success, errorMessage ->
-                if (!success && showingTabId == tabId) {
+                if (!success && showingTabId == tabId && shownFrontRevision == frontRevision) {
                     showingTabId = previousTabId
+                    shownFrontRevision = previousFrontRevision
                     if (previousTabId == null) showBlank()
                 }
                 onComplete(success, errorMessage)
@@ -76,6 +80,7 @@ class GuestSurfaceController(
      *  of other tabs keep running; the next showGuest replaces the surface. */
     fun showBlank() {
         showingTabId = null
+        shownFrontRevision = null
         pendingAttach = null
         surfaceView.visibility = View.GONE
     }
