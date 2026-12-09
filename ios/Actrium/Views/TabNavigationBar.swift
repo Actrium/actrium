@@ -80,6 +80,13 @@ struct FocusModeNavigationBar: View {
     let availableWidth: CGFloat
     let onBackToOverview: () -> Void
 
+    /// Address editing state for the active Tab, mirroring the macOS
+    /// interaction: one editing tab at a time, prefilled with the address, and
+    /// submitting through the shared address-resolution path.
+    @State private var addressEditingTabId: UUID?
+    @State private var addressDraft: String = ""
+    @FocusState private var isAddressFieldFocused: Bool
+
     /// Background colour of the navigation bar — the shared chrome plate.
     private let barColor: Color = ShellTheme.chromePlate.dynamic
 
@@ -123,6 +130,36 @@ struct FocusModeNavigationBar: View {
     /// chrome centres its 38pt strip in the 45pt toolbar — the tab bottom
     /// never touches the content area below.
     private var stripHeight: CGFloat { ShellTheme.tabStripHeight }
+
+    // MARK: Address editing (macOS interaction)
+
+    /// Prefill follows the macOS rule: the address, else the title — a tab
+    /// with no address yet begins empty so the placeholder shows.
+    private func editingText(for tab: Tab) -> String {
+        if let url = tab.url { return url.absoluteString }
+        if tab.appId == nil && tab.systemTabType == nil { return "" }
+        return tab.title.isEmpty ? "" : tab.title
+    }
+
+    private func enterAddressEditing(tab: Tab) {
+        guard tab.id == viewModel.currentTabId else { return }
+        addressDraft = editingText(for: tab)
+        addressEditingTabId = tab.id
+        isAddressFieldFocused = true
+    }
+
+    private func submitAddressDraft() {
+        let input = addressDraft
+        exitAddressEditing()
+        guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        viewModel.submitAddress(input)
+    }
+
+    private func exitAddressEditing() {
+        isAddressFieldFocused = false
+        addressEditingTabId = nil
+        addressDraft = ""
+    }
 
     /// Secure Access tabWidth
     private var calculateTabWidthSafe: CGFloat? {
@@ -275,45 +312,56 @@ struct FocusModeNavigationBar: View {
     // Tab Contents
     @ViewBuilder
     private var tabsContent: some View {
-        ForEach(Array(viewModel.tabs.enumerated()), id: \.element.id) { index, tab in
-            TabItemView(
-                tab: viewModel.tabs[index],
-                isActive: viewModel.tabs[index].id == viewModel.currentTabId,
-                isHovered: viewModel.tabs[index].id == hoveredTabId,
-                width: calculateTabWidth(),
-                tabHeight: stripHeight,
-                isLeadingEdge: index == 0,
-                isTrailingEdge: index == viewModel.tabs.count - 1,
-                tabsCount: viewModel.tabs.count,
-                onSelect: {
-                    viewModel.switchToTab(id: viewModel.tabs[index].id)
-                },
-                onClose: {
-                    viewModel.closeTab(id: viewModel.tabs[index].id)
-                },
-                onToggleBookmark: {
-                    let newBookmarkStatus = !viewModel.tabs[index].isBookmarked
-                    viewModel.tabs[index].isBookmarked = newBookmarkStatus
-                    viewModel.scheduleSaveTabs()
-                    NotificationCenter.default.post(
-                        name: .tabBookmarkChangedFromNative,
-                        object: nil,
-                        userInfo: viewModel.tabs[index].runtimeBookmarkChangedUserInfo(
-                            isBookmarked: newBookmarkStatus
-                        )
-                    )
-                },
-                onCloseOtherTabs: {
-                    viewModel.closeOtherTabs(keepTabId: viewModel.tabs[index].id)
+        ForEach(Array(viewModel.tabs.enumerated()), id: \.element.id) { index, _ in
+            tabItemView(at: index)
+                .onHover { hovering in
+                    hoveredTabId = hovering ? viewModel.tabs[index].id : nil
                 }
-            )
-            .onHover { hovering in
-                hoveredTabId = hovering ? viewModel.tabs[index].id : nil
-            }
-            .transition(.move(edge: .bottom).combined(with: .opacity))
-            
-
+                .transition(.move(edge: .bottom).combined(with: .opacity))
         }
+    }
+
+    /// Built as a separate function: the full argument list plus the closures
+    /// is more than the type checker digests in one expression.
+    private func tabItemView(at index: Int) -> some View {
+        let tab = viewModel.tabs[index]
+        let isActive = tab.id == viewModel.currentTabId
+        let isEditing = isActive && addressEditingTabId == tab.id
+        return TabItemView(
+            tab: tab,
+            isActive: isActive,
+            isHovered: tab.id == hoveredTabId,
+            width: calculateTabWidth(),
+            tabHeight: stripHeight,
+            isLeadingEdge: index == 0,
+            isTrailingEdge: index == viewModel.tabs.count - 1,
+            tabsCount: viewModel.tabs.count,
+            onSelect: { viewModel.switchToTab(id: tab.id) },
+            onClose: { viewModel.closeTab(id: tab.id) },
+            onToggleBookmark: { toggleBookmark(tab: tab) },
+            onCloseOtherTabs: { viewModel.closeOtherTabs(keepTabId: tab.id) },
+            isAddressEditing: isEditing,
+            addressText: $addressDraft,
+            isAddressFocused: $isAddressFieldFocused,
+            onEnterAddressEditing: { enterAddressEditing(tab: tab) },
+            onSubmitAddress: submitAddressDraft,
+            onExitAddressEditing: exitAddressEditing
+        )
+    }
+
+    private func toggleBookmark(tab: Tab) {
+        let newBookmarkStatus = !tab.isBookmarked
+        if let index = viewModel.tabs.firstIndex(where: { $0.id == tab.id }) {
+            viewModel.tabs[index].isBookmarked = newBookmarkStatus
+            viewModel.scheduleSaveTabs()
+        }
+        NotificationCenter.default.post(
+            name: .tabBookmarkChangedFromNative,
+            object: nil,
+            userInfo: tab.runtimeBookmarkChangedUserInfo(
+                isBookmarked: newBookmarkStatus
+            )
+        )
     }
 }
 
@@ -333,6 +381,17 @@ struct TabItemView: View {
     let onClose: () -> Void
     let onToggleBookmark: () -> Void
     let onCloseOtherTabs: () -> Void
+
+    /// Address editing, the macOS interaction: tapping the active Tab turns it
+    /// into an editor over the same plate — magnifier glyph, the shared
+    /// placeholder, the focus ring hugging the tab's own shape — while a tap
+    /// on an inactive Tab still selects it.
+    var isAddressEditing = false
+    var addressText: Binding<String>?
+    var isAddressFocused: FocusState<Bool>.Binding?
+    var onEnterAddressEditing: (() -> Void)?
+    var onSubmitAddress: (() -> Void)?
+    var onExitAddressEditing: (() -> Void)?
 
     var body: some View {
         tabContent
@@ -354,7 +413,44 @@ struct TabItemView: View {
             )
             .contentShape(Rectangle())
             .onTapGesture {
-                onSelect()
+                if isActive && !isAddressEditing {
+                    onEnterAddressEditing?()
+                } else if !isActive {
+                    onSelect()
+                }
+            }
+            // macOS address focus ring: the tab's own shape, expanded 2.5pt,
+            // with a 4pt softened-accent stroke plus a 0.5pt inner highlight.
+            .overlay {
+                if isAddressEditing {
+                    let ringShape = UnevenRoundedRectangle(
+                        cornerRadii: .init(
+                            topLeading: isLeadingEdge ? ShellTheme.edgeTabCornerRadius : ShellTheme.tabCornerRadius,
+                            bottomLeading: isLeadingEdge ? ShellTheme.edgeTabCornerRadius : ShellTheme.tabCornerRadius,
+                            bottomTrailing: isTrailingEdge ? ShellTheme.edgeTabCornerRadius : ShellTheme.tabCornerRadius,
+                            topTrailing: isTrailingEdge ? ShellTheme.edgeTabCornerRadius : ShellTheme.tabCornerRadius
+                        ),
+                        style: .continuous
+                    )
+                    ZStack {
+                        ringShape
+                            .inset(by: -2.5)
+                            .strokeBorder(
+                                ShellTheme.addressFocusAccent.dynamic.opacity(0.88),
+                                lineWidth: 4
+                            )
+                            .shadow(
+                                color: ShellTheme.addressFocusAccent.dynamic.opacity(0.12),
+                                radius: 2
+                            )
+                        ringShape
+                            .inset(by: 1.5)
+                            .strokeBorder(.white.opacity(0.48), lineWidth: 0.5)
+                    }
+                    .padding(.horizontal, ShellTheme.tabSeparation)
+                    .animation(.easeOut(duration: 0.12), value: isAddressEditing)
+                    .allowsHitTesting(false)
+                }
             }
             .contextMenu {
                 if tab.title != TM.active.blackTab() {
@@ -386,10 +482,76 @@ struct TabItemView: View {
     }
 
     private var tabContent: some View {
+        Group {
+            if isActive {
+                activeContent
+            } else {
+                inactiveContent
+            }
+        }
+    }
+
+    /// The active Tab carries the address surface, like the macOS strip: the
+    /// settled address (or title) when resting, the editor with the shared
+    /// placeholder once tapped.
+    private var activeContent: some View {
+        HStack(spacing: 7) {
+            if isAddressEditing {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(ShellTheme.secondaryLabel.dynamic)
+                    .frame(width: 15)
+            } else {
+                tabIdentityGlyph
+            }
+
+            if isAddressEditing, let addressText, let isAddressFocused {
+                ZStack(alignment: .leading) {
+                    if addressText.wrappedValue.isEmpty {
+                        Text(ShellTheme.addressPlaceholder)
+                            .font(.system(size: 13))
+                            .foregroundStyle(ShellTheme.secondaryLabel.dynamic)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .allowsHitTesting(false)
+                    }
+                    TextField("", text: addressText)
+                        .font(.system(size: 13))
+                        .foregroundStyle(ShellTheme.label.dynamic)
+                        .focused(isAddressFocused)
+                        .onSubmit { onSubmitAddress?() }
+                        .onChange(of: isAddressFocused.wrappedValue) { _, focused in
+                            if !focused { onExitAddressEditing?() }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                // Resting: the address when there is one, else the page title —
+                // the macOS addressDisplayText rule.
+                Text(displayText)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(ShellTheme.label.dynamic)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if !isAddressEditing {
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12))
+                        .foregroundColor(ShellTheme.label.dynamic)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var inactiveContent: some View {
         HStack(spacing: 8) {
             Text(tab.title.isEmpty ? TM.active.blackTab() : (tab.status == .dead ? "\(tab.title)(\(TM.tabStatus.serverClosed()))" : tab.title))
                 .font(.system(size: 13))
-                .foregroundColor(isActive ? ShellTheme.label.dynamic : ShellTheme.secondaryLabel.dynamic)
+                .foregroundColor(ShellTheme.secondaryLabel.dynamic)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -397,10 +559,33 @@ struct TabItemView: View {
             Button(action: onClose) {
                 Image(systemName: "xmark")
                     .font(.system(size: 12))
-                    .foregroundColor(isActive ? ShellTheme.label.dynamic : ShellTheme.secondaryLabel.dynamic)
+                    .foregroundColor(ShellTheme.secondaryLabel.dynamic)
             }
             .buttonStyle(.plain)
         }
+    }
+
+    /// The settled text the active Tab shows: the address when there is one,
+    /// else the title (macOS `addressDisplayText`).
+    private var displayText: String {
+        if let url = tab.url, !url.absoluteString.isEmpty {
+            return url.absoluteString
+        }
+        return tab.title.isEmpty ? TM.active.blackTab() : tab.title
+    }
+
+    private var tabIdentityGlyph: some View {
+        Image(systemName: tabFallbackSymbol)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(ShellTheme.secondaryLabel.dynamic)
+            .frame(width: 15)
+    }
+
+    private var tabFallbackSymbol: String {
+        if let icon = tab.icon, !icon.isEmpty { return icon }
+        if let systemType = tab.systemTabType { return systemType.icon }
+        if tab.url != nil { return "globe" }
+        return "doc.text"
     }
 }
 
