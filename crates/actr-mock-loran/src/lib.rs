@@ -360,6 +360,32 @@ impl MockLoranServer {
         });
     }
 
+    /// Hold trickled ICE candidates until [`Self::release_ice_candidates`].
+    ///
+    /// SDP and every other signaling payload keep flowing, so the direct WebRTC
+    /// route stays unestablished without the attempt failing terminally. Unlike
+    /// [`Self::delay_ice_candidates_for`] the hold is not time based: a slow
+    /// runner cannot expire it before the scenario under test is set up.
+    pub fn hold_ice_candidates(&self) {
+        tracing::warn!("🧪 Holding ICE candidate relay messages until released");
+        let mut hold = self
+            .state
+            .ice_candidate_hold
+            .lock()
+            .expect("ICE candidate hold mutex poisoned");
+        if hold.is_none() {
+            *hold = Some(Vec::new());
+        }
+    }
+
+    /// Forward the held ICE candidates in arrival order and resume normal
+    /// forwarding. Returns how many candidates were held.
+    pub async fn release_ice_candidates(&self) -> usize {
+        let count = crate::signaling::release_held_ice_candidates(&self.state).await;
+        tracing::warn!("🧪 Released {count} held ICE candidate relay message(s)");
+        count
+    }
+
     /// Delay ICE candidate forwarding for a bounded duration.
     pub fn delay_ice_candidates_for(&self, duration: std::time::Duration) {
         tracing::warn!(

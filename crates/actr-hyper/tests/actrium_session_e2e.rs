@@ -669,10 +669,12 @@ async fn attach_and_session_signed_business_call_over_verified_relay() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn session_traffic_stays_on_verified_relay_with_sendable_direct_rtc() {
     let mut server = TestSignalingServer::start_with_relay().await.unwrap();
-    // Delay trickled candidates rather than pausing signaling: SDP still
+    // Hold trickled candidates rather than pausing signaling: SDP still
     // completes, so Attach can only use the Relay while the WebRTC attempt is
-    // still in progress instead of failing terminally.
-    server.delay_ice_candidates_for(Duration::from_secs(5));
+    // still in progress instead of failing terminally. The hold is released
+    // explicitly once the lease exists, so no timer can expire before Attach on
+    // a slow runner.
+    server.hold_ice_candidates();
     let service_dir = TempDir::new().unwrap();
     let front_dir = TempDir::new().unwrap();
     let (service, service_id, registry) = start_service_node(
@@ -699,6 +701,10 @@ async fn session_traffic_stays_on_verified_relay_with_sendable_direct_rtc() {
         .expect("Attach over the verified Relay channel");
     let session_id = session.session_id().await;
     let attached = registry.session(&session_id).await.unwrap();
+
+    // Only now may direct WebRTC connect: the lease already exists, so the newer
+    // route cannot have been the one the Attach proof was built for.
+    server.release_ice_candidates().await;
 
     let front_rtc = TestRtcControl::from_actr(&front).unwrap();
     let service_rtc = TestRtcControl::from_actr(&service).unwrap();
