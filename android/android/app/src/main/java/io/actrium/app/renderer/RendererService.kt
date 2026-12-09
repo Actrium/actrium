@@ -14,6 +14,7 @@ import android.os.Process
 import android.os.SystemClock
 import android.view.Display
 import android.view.SurfaceControlViewHost
+import android.widget.FrameLayout
 import com.facebook.react.ReactApplication
 import com.facebook.react.ReactRootView
 import io.actrium.app.BuildConfig
@@ -68,6 +69,7 @@ open class RendererService : Service() {
 
     private data class TabSurface(
         val scvh: SurfaceControlViewHost,
+        val container: FrameLayout,
         var view: ReactRootView,
         val hostToken: IBinder?,
         var width: Int,
@@ -95,16 +97,28 @@ open class RendererService : Service() {
                 }
             }
             // A recreated host Activity supplies a new input token. Release
-            // only the old surface host; ViewRootImpl detaches the React root
-            // so the same running Guest can be embedded in the new host.
+            // only the old surface host; detach the displayed Guest from its
+            // old container so the same running root moves to the new host.
             val display = getSystemService(DisplayManager::class.java)
                 .getDisplay(Display.DEFAULT_DISPLAY)
             val displayContext = createDisplayContext(display)
             val view = existing?.view ?: buildGuestView(displayContext, tabId, frontRevision)
+            existing?.container?.removeView(view)
             existing?.scvh?.release()
+            val container = GuestSurfaceContainer.create(displayContext, view)
             val scvh = SurfaceControlViewHost(displayContext, display, hostToken)
-            scvh.setView(view, width, height)
-            tabs[tabId] = TabSurface(scvh, view, hostToken, width, height, frontRevision)
+            // ViewRootImpl installs a SurfaceControlViewHost root only once.
+            // Keep this container stable and swap its child on adoption.
+            scvh.setView(container, width, height)
+            tabs[tabId] = TabSurface(
+                scvh,
+                container,
+                view,
+                hostToken,
+                width,
+                height,
+                existing?.displayedRevision ?: frontRevision,
+            )
             AppLog.i(TAG) { "attachTab $tabId in pid=${Process.myPid()} (${config?.getString("fingerprint")})" }
             Bundle().apply { putParcelable(KEY_SURFACE_PACKAGE, scvh.surfacePackage) }
         }
@@ -193,30 +207,44 @@ open class RendererService : Service() {
             }
         }
 
-        override fun adoptCommittedPackage(tabId: String, attachmentId: String?) {
-            // The Host validated the attachment; swap the candidate into the
-            // displayed surface and release the previous view.
+        override fun adoptCommittedPackage(
+            tabId: String,
+            attachmentId: String?,
+            callback: IRendererAdoptionCallback?,
+        ) {
+            // The Host keeps the previous owner until this attachment-scoped
+            // reply confirms that the candidate is actually displayed.
             mainHandler.post {
-                sweepStaleCommittedCandidates(tabId)
-                val key = PackageKey(tabId, attachmentId.orEmpty())
-                val candidate = committedCandidates.remove(key) ?: return@post
-                val tab = tabs[tabId]
-                if (tab == null) {
-                    releaseCommittedCandidate(candidate)
-                    return@post
-                }
-                try {
-                    tab.scvh.setView(candidate.view, tab.width, tab.height)
-                    runCatching { tab.view.unmountReactApplication() }
-                        .onFailure { AppLog.w(TAG, it) { "failed to unmount replaced view for $tabId" } }
-                    tab.view = candidate.view
-                    tab.displayedRevision = candidate.frontRevision
-                    AppLog.i(TAG) { "adopted committed guest for $tabId (pid=${Process.myPid()})" }
+                val error = try {
+                    sweepStaleCommittedCandidates(tabId)
+                    val key = PackageKey(tabId, attachmentId.orEmpty())
+                    val candidate = committedCandidates.remove(key)
+                        ?: error("The committed Guest candidate is no longer available")
+                    val tab = tabs[tabId]
+                    if (tab == null) {
+                        releaseCommittedCandidate(candidate)
+                        "The Guest renderer tab is no longer available"
+                    } else {
+                        try {
+                            val previous = tab.view
+                            GuestSurfaceContainer.swap(tab.container, previous, candidate.view)
+                            tab.view = candidate.view
+                            tab.displayedRevision = candidate.frontRevision
+                            runCatching { previous.unmountReactApplication() }
+                                .onFailure { AppLog.w(TAG, it) { "failed to unmount replaced view for $tabId" } }
+                            AppLog.i(TAG) { "adopted committed guest for $tabId (pid=${Process.myPid()})" }
+                            null
+                        } catch (e: Exception) {
+                            releaseCommittedCandidate(candidate)
+                            throw e
+                        }
+                    }
                 } catch (e: Exception) {
-                    releaseCommittedCandidate(candidate)
                     AppLog.e(TAG, e) { "failed to adopt committed guest for $tabId" }
-                    runCatching { host?.onGuestError(tabId, e.message ?: "Failed to adopt the committed guest") }
+                    e.message ?: "Failed to adopt the committed guest"
                 }
+                runCatching { callback?.onAdoptionComplete(error) }
+                    .onFailure { AppLog.w(TAG, it) { "failed to deliver adoption reply for $tabId" } }
             }
         }
 
@@ -381,7 +409,7 @@ open class RendererService : Service() {
     private fun sweepStaleCommittedCandidates(tabId: String) {
         val now = SystemClock.elapsedRealtime()
         committedCandidates.entries.removeIf { (key, candidate) ->
-            if (key.tabId == tabId && now - candidate.mountedAtMs > STALE_CANDIDATE_TTL_MS) {
+            if (key.tabId == tabId && now - candidate.mountedAtMs >= STALE_CANDIDATE_TTL_MS) {
                 AppLog.w(TAG) { "releasing stale committed candidate for $tabId (${candidate.frontRevision})" }
                 releaseCommittedCandidate(candidate)
                 true

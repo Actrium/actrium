@@ -2,6 +2,7 @@ package io.actrium.app.renderer;
 
 import io.actrium.app.renderer.IRendererHost;
 import io.actrium.app.renderer.IRendererCommitCallback;
+import io.actrium.app.renderer.IRendererAdoptionCallback;
 
 /**
  * Host -> renderer channel. One instance per renderer process slot.
@@ -40,10 +41,12 @@ interface IRendererService {
      *  main thread on the renderer's mount work. */
     oneway void commitPackage(String tabId, String attachmentId, IRendererCommitCallback callback);
 
-    /** Swaps the committed candidate into the tab's displayed surface and
-     *  releases the previous view. The Host calls this only after the
-     *  attachment has been validated as current; asynchronous. */
-    oneway void adoptCommittedPackage(String tabId, String attachmentId);
+    /** Swaps the committed candidate into the tab's stable surface container
+     *  and releases the previous view. The Host calls this only after the
+     *  attachment has been validated as current. Asynchronous: [callback]
+     *  confirms that this attachment's candidate is displayed, or reports the
+     *  adoption error; the Host must keep the old owner until that reply. */
+    oneway void adoptCommittedPackage(String tabId, String attachmentId, IRendererAdoptionCallback callback);
 
     /** Discards a staged replacement whose navigation was superseded. */
     oneway void discardPackage(String tabId, String attachmentId);

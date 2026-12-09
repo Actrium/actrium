@@ -283,6 +283,16 @@ class HomeActivity : AppCompatActivity() {
                 frontRevisionRegistry.activate(resolved.realmName, frontRevision, attachmentId)
             },
         ) { result, errorMessage ->
+            if (result == RendererAttachResult.ATTACHED) {
+                // A confirmed adoption has already replaced the renderer root.
+                // Even if a newer navigation started while its acknowledgment
+                // was in flight, this revision must stay registered; cleaning
+                // it up here would desynchronize the visible Guest. A newer
+                // attach will subsequently activate its own revision.
+                if (latestGuestAttachRevision == frontRevision) latestGuestAttachRevision = null
+                GuestTabStore.upsert(tab)
+                return@showGuest
+            }
             if (result == RendererAttachResult.SUPERSEDED || latestGuestAttachRevision != frontRevision ||
                 !viewModel.isNavigationCurrent(front.navigationGeneration)
             ) {
@@ -292,19 +302,13 @@ class HomeActivity : AppCompatActivity() {
                 return@showGuest
             }
             latestGuestAttachRevision = null
-            if (result == RendererAttachResult.ATTACHED) {
-                // tabId is the realm name, so navigating to the same realm
-                // refreshes that tab instead of duplicating it.
-                GuestTabStore.upsert(tab)
-            } else {
-                closeGuestSessionIfCurrent(tab.tabId, frontRevision, attachmentId)
-                restorePreviousRegistration(previousRegistration)
-                viewModel.displayAddress(previousActive?.address.orEmpty())
-                presentError(
-                    "Could Not Open Guest",
-                    errorMessage ?: "The Guest could not be attached",
-                )
-            }
+            closeGuestSessionIfCurrent(tab.tabId, frontRevision, attachmentId)
+            restorePreviousRegistration(previousRegistration)
+            viewModel.displayAddress(previousActive?.address.orEmpty())
+            presentError(
+                "Could Not Open Guest",
+                errorMessage ?: "The Guest could not be attached",
+            )
         }
     }
 

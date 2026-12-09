@@ -176,11 +176,10 @@ class RendererProcessPool(
                     }
                 }
 
-                // Completes the attachment after the renderer has answered.
-                // Runs on the pool executor so the slot maps are stable while
-                // deciding whether this commit is still current; the surface
-                // swap itself happens on the main thread below.
-                val completeAttachment: (commitError: String?) -> Unit = { commitError ->
+                // Final publication happens only after a required adoption has
+                // been acknowledged. Until then the previous revision remains
+                // the slot owner and its sessions stay active.
+                val publishAttachment: (adoptionError: String?) -> Unit = { adoptionError ->
                     // A stale completion must never replace a newer one: the
                     // attempt may have been released, the tab closed, or the
                     // slot rebound after a process death. This is only a fast
@@ -189,43 +188,40 @@ class RendererProcessPool(
                     val stillCurrent = slot.service === service && tabId in slot.tabIds &&
                         slot.pendingAttachments.containsKey(attachmentId)
                     mainHandler.post {
-                        // Keep the previous surface visible until its
-                        // replacement is ready, and never let a stale attach
-                        // replace a newer selection while this completion
-                        // waits on the main queue.
                         synchronized(slot) {
                             val publishable = stillCurrent &&
                                 slot.service === service && tabId in slot.tabIds &&
                                 slot.pendingAttachments.containsKey(attachmentId)
-                            if (!publishable || !shouldEmbed()) {
+                            val candidateAdopted = packageReplaced && adoptionError == null
+                            if (!publishable || (!candidateAdopted && !shouldEmbed())) {
                                 restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
                                     onComplete(RendererAttachResult.SUPERSEDED, null)
                                 }
                                 return@post
                             }
-                            if (commitError != null) {
+                            if (adoptionError != null) {
                                 // A renderer rejection must not publish the
-                                // replacement surface.
-                                AppLog.e(TAG) { "failed to commit tab $tabId ($fingerprint): $commitError" }
+                                // replacement surface or close the old owner.
+                                AppLog.e(TAG) { "failed to commit tab $tabId ($fingerprint): $adoptionError" }
                                 restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
-                                    onComplete(RendererAttachResult.FAILED, commitError)
+                                    onComplete(RendererAttachResult.FAILED, adoptionError)
                                 }
                                 return@post
                             }
                             try {
-                                // The blocking renderer commit already completed
-                                // off the main thread; only ownership and the
-                                // surface swap share Home's main-thread
-                                // boundary. The renderer mounts replacements
-                                // in a separate candidate view and swaps it in
-                                // only now, after the attachment validated.
                                 slot.tabProfiles[tabId] = profileJson
                                 slot.tabRevisions[tabId] = frontRevision
                                 slot.tabAttachments[tabId] = attachmentId
                                 if (packageBytes != null) slot.tabPackages[tabId] = packageBytes
                                 beforeCommit()
-                                service.adoptCommittedPackage(tabId, attachmentId)
-                                surfaceView.setChildSurfacePackage(surfacePackage)
+                                // Adoption is the point of no return: the old
+                                // root is already unmounted. If a newer
+                                // navigation arrived while the reply was in
+                                // flight, keep this revision as the owner but
+                                // let that newer navigation own the embedding.
+                                if (shouldEmbed()) {
+                                    surfaceView.setChildSurfacePackage(surfacePackage)
+                                }
                                 afterCommit()
                                 slot.pendingAttachments.remove(attachmentId)
                                 AppLog.i(TAG) { "embedded tab $tabId ($fingerprint) into host surface" }
@@ -241,10 +237,65 @@ class RendererProcessPool(
                     }
                 }
 
+                // The commit has mounted a separate candidate. Validate the
+                // attachment again, then ask the renderer to display it. A
+                // oneway binder return only proves that adoption was queued;
+                // publishAttachment runs after the attachment-scoped reply.
+                val requestAdoption: (commitError: String?) -> Unit = { commitError ->
+                    if (commitError != null) {
+                        publishAttachment(commitError)
+                    } else {
+                        val stillCurrent = slot.service === service && tabId in slot.tabIds &&
+                            slot.pendingAttachments.containsKey(attachmentId)
+                        mainHandler.post {
+                            synchronized(slot) {
+                                val publishable = stillCurrent &&
+                                    slot.service === service && tabId in slot.tabIds &&
+                                    slot.pendingAttachments.containsKey(attachmentId)
+                                if (!publishable || !shouldEmbed()) {
+                                    restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+                                        onComplete(RendererAttachResult.SUPERSEDED, null)
+                                    }
+                                    return@post
+                                }
+                                val adoptionCompleted = AtomicBoolean(false)
+                                var adoptionWatchdog: java.util.concurrent.ScheduledFuture<*>? = null
+                                try {
+                                    adoptionWatchdog = commitTimeoutExecutor.schedule({
+                                        if (adoptionCompleted.compareAndSet(false, true)) {
+                                            execute {
+                                                publishAttachment("The renderer adoption timed out")
+                                            }
+                                        }
+                                    }, COMMIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                                    service.adoptCommittedPackage(
+                                        tabId,
+                                        attachmentId,
+                                        object : IRendererAdoptionCallback.Stub() {
+                                            override fun onAdoptionComplete(errorMessage: String?) {
+                                                adoptionWatchdog?.cancel(false)
+                                                if (adoptionCompleted.compareAndSet(false, true)) {
+                                                    execute { publishAttachment(errorMessage) }
+                                                }
+                                            }
+                                        },
+                                    )
+                                } catch (e: Exception) {
+                                    adoptionWatchdog?.cancel(false)
+                                    if (adoptionCompleted.compareAndSet(false, true)) {
+                                        AppLog.e(TAG, e) { "failed to adopt tab $tabId ($fingerprint)" }
+                                        publishAttachment(e.message ?: "The renderer adoption failed")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (!packageReplaced) {
                     // The slot already runs this tab's package; nothing to
-                    // commit, so embed immediately.
-                    completeAttachment(null)
+                    // commit or adopt, so embed immediately.
+                    publishAttachment(null)
                 } else {
                     // The commit is asynchronous: the renderer answers only
                     // after its main thread has mounted the Guest, which can
@@ -258,7 +309,7 @@ class RendererProcessPool(
                         if (completed.compareAndSet(false, true)) {
                             execute {
                                 AppLog.w(TAG) { "renderer commit timed out for $tabId ($attachmentId)" }
-                                completeAttachment("The renderer commit timed out")
+                                requestAdoption("The renderer commit timed out")
                             }
                         }
                     }, COMMIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -266,7 +317,7 @@ class RendererProcessPool(
                         override fun onCommitComplete(errorMessage: String?) {
                             watchdog.cancel(false)
                             if (completed.compareAndSet(false, true)) {
-                                execute { completeAttachment(errorMessage) }
+                                execute { requestAdoption(errorMessage) }
                             }
                         }
                     }
@@ -275,7 +326,7 @@ class RendererProcessPool(
                     } catch (e: Exception) {
                         watchdog.cancel(false)
                         if (completed.compareAndSet(false, true)) {
-                            completeAttachment(e.message ?: "The renderer commit failed")
+                            requestAdoption(e.message ?: "The renderer commit failed")
                         }
                     }
                 }
