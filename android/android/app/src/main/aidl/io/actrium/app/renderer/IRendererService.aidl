@@ -31,9 +31,9 @@ interface IRendererService {
      */
     String loadPackage(String tabId, in ParcelFileDescriptor packageFd, String profileJson, String frontRevision, String attachmentId);
 
-    /** Atomically requested at the host's surface-commit boundary. The renderer
-     *  installs only this attachment's staged package on its main thread. */
-    oneway void commitPackage(String tabId, String attachmentId);
+    /** Commits only this attachment's staged package on the renderer main
+     *  thread. Returns null on success or an error before the Host commits. */
+    String commitPackage(String tabId, String attachmentId);
 
     /** Discards a staged replacement whose navigation was superseded. */
     oneway void discardPackage(String tabId, String attachmentId);
