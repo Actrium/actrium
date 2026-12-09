@@ -746,7 +746,9 @@ export class Receiver {
   }
 
   private getLiveTextInputCallbacks(node: NodeInstance) {
-    const callbacks: TextInputSyncProps & { onSubmitEditing?: () => unknown } = {};
+    const callbacks: TextInputSyncProps & {
+      onSubmitEditing?: (...args: ReviewedUnknown[]) => ReviewedUnknown;
+    } = {};
     const isMounted = () => this.nodeMap.get(node.id) === node;
     const sync = getTextInputSync((node.props as TextInputSyncProps).__keelTextInput);
     // An edit can replace these Guest callbacks before React commits the new props.
@@ -754,15 +756,17 @@ export class Receiver {
       callbacks.__keelTextInput = {
         eventCount: sync.eventCount,
         onEdit: (edit) => {
-          if (isMounted()) getTextInputSync((node.props as TextInputSyncProps).__keelTextInput)?.onEdit(edit);
+          if (isMounted()) {
+            getTextInputSync((node.props as TextInputSyncProps).__keelTextInput)?.onEdit(edit);
+          }
         },
       };
     }
     if (typeof node.props.onSubmitEditing === 'function') {
-      callbacks.onSubmitEditing = () => {
+      callbacks.onSubmitEditing = (...args) => {
         if (!isMounted() || node.props.editable === false) return;
         const submit = node.props.onSubmitEditing;
-        if (typeof submit === 'function') return submit();
+        if (typeof submit === 'function') return submit(...args);
       };
     }
     return callbacks;

@@ -161,6 +161,8 @@ function Update-TextInputSubmit([string] $sourceRoot) {
 '@
     $changes = [ordered]@{
         $keyDown = $keyDown + $newline + ($routeSubmit -replace '\r?\n', $newline)
+        'bool altDown = (keyboard.GetKeyState(winrt::Windows::System::VirtualKey::Control)' =
+            'bool altDown = (keyboard.GetKeyState(winrt::Windows::System::VirtualKey::Menu)'
         '  if (ShouldSubmit(args)) {' = '  if (ShouldSubmit(args.KeyCode(), args.KeyboardSource())) {' + $newline +
             '    args.Handled(true);'
         '      onSubmitEditingArgs.eventCount = ++m_nativeEventCount;' =
