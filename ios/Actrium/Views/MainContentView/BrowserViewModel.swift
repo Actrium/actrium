@@ -241,9 +241,10 @@ class BrowserViewModel: ObservableObject {
         // migrates before the first reconcile.
         browserDataRepository.backfillBookmarksIfNeeded(tabs)
 
-        let loaded = browserDataRepository.loadBookmarks()
-        bookmarks = loaded
-        let addresses = Set(loaded.compactMap { BrowserDataRepository.canonicalAddress($0.address) })
+        // The list stays capped for rendering, but star membership must see
+        // every bookmark, including rows outside the newest page.
+        bookmarks = browserDataRepository.loadBookmarks()
+        let addresses = browserDataRepository.bookmarkedCanonicalAddresses()
         for index in tabs.indices {
             let marked = tabs[index].url
                 .map(BrowserDataRepository.canonicalAddress)
@@ -262,9 +263,7 @@ class BrowserViewModel: ObservableObject {
         let marked: Bool
         if let url = tabs[index].url {
             let key = BrowserDataRepository.canonicalAddress(url)
-            marked = bookmarks.contains {
-                BrowserDataRepository.canonicalAddress($0.address) == key
-            }
+            marked = browserDataRepository.bookmarkedCanonicalAddresses().contains(key)
         } else {
             marked = false
         }

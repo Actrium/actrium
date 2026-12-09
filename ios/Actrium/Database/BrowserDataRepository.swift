@@ -107,6 +107,17 @@ final class BrowserDataRepository {
         database?.loadRecentBookmarks(limit: min(max(limit, 0), bookmarkReadLimit)) ?? []
     }
 
+    /// Canonical addresses of every saved bookmark, used to decide a tab's star.
+    ///
+    /// Deliberately unbounded while `loadBookmarks()` stays capped for the
+    /// Favorites list: a bookmark outside the newest page must still light the
+    /// star, otherwise the tab cannot unstar it.
+    func bookmarkedCanonicalAddresses() -> Set<String> {
+        Set((database?.loadAllBookmarks() ?? []).compactMap {
+            Self.canonicalAddress($0.address)
+        })
+    }
+
     func loadBookmarkPayloads(limit: Int = 500) -> [[String: Any]] {
         loadBookmarks(limit: limit).map { item in
             [
