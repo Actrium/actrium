@@ -86,6 +86,12 @@ async fn handle(
         .ok_or_else(unknown)?;
     request.verify(&key.public_key).map_err(|_| unknown())?;
     let signer = membership::authenticate(key).await?;
+    if membership::is_managed_service_client(&signer.realm, &signer.key_id).await? {
+        return Err(MembershipError::new(
+            Code::Forbidden,
+            "managed Service keys cannot manage Realm membership",
+        ));
+    }
     use_nonce(&request.nonce, expires_at).await?;
 
     match request.op {

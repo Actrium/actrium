@@ -556,9 +556,18 @@ async fn post_register_raw(
     request: RegisterRequest,
     key_label: Option<&str>,
 ) -> RegisterResponse {
+    post_register_at(app, request, key_label, "/register").await
+}
+
+async fn post_register_at(
+    app: Router,
+    request: RegisterRequest,
+    key_label: Option<&str>,
+    path: &str,
+) -> RegisterResponse {
     let mut builder = Request::builder()
         .method("POST")
-        .uri("/register")
+        .uri(path)
         .header("content-type", "application/protobuf")
         .header("x-real-ip", "127.0.0.1");
     if let Some(label) = key_label {
@@ -4615,6 +4624,179 @@ async fn test_only_the_owner_registers_the_service() {
             Some(register_response::Result::Success(_))
         ),
         "{registered:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn managed_registration_reuses_identity_and_bounds_invite_only_authority() {
+    use sha2::Digest as _;
+
+    let fx = package_fixture("managed.example.com", "echo", "wasm32-wasip1").await;
+    let app = create_test_router(&fx._env).await;
+    let request = base_package_request(&fx, TEST_REALM);
+    let actr_type = request.actr_type.to_string_repr();
+    let mut profile = package_selection(&actr_type);
+    profile["schema"] = serde_json::json!("actr.app/v1");
+    profile["sequence"] = serde_json::json!(1);
+    profile["app"] = serde_json::json!({
+        "name": TEST_REALM,
+        "display_name": "Echo",
+        "application_template_id": "echo",
+        "status": "active",
+    });
+    profile["policy"] = serde_json::json!({"membership":"invite-only"});
+    profile["issuer"] = serde_json::json!({"url":"https://provider.example/issuer","keys":[]});
+    profile["provider"] = serde_json::json!({"id":PROVIDER_ID,"signaling":[],"ice":[]});
+    profile["issued_at"] = serde_json::json!("2026-12-03T00:00:00Z");
+    profile["signature"] = serde_json::json!({"key_id":"fixture","algorithm":"Ed25519","value":""});
+    let pool = platform::storage::db::get_database().get_pool();
+    sqlx::query("INSERT INTO realm_profile (realm, sequence, digest, document, accepted_at) VALUES (?,1,'profile',?,1)")
+        .bind(TEST_REALM).bind(profile.to_string()).execute(pool).await.unwrap();
+
+    let label = "managed-workload";
+    let public_key = key_for(label).verifying_key().to_bytes();
+    let manifest_digest: [u8; 32] =
+        sha2::Sha256::digest(request.manifest_raw.as_ref().unwrap()).into();
+    membership::provision_managed_service_client(
+        TEST_REALM,
+        1,
+        &actr_type,
+        &"ab".repeat(32),
+        &manifest_digest,
+        &public_key,
+        limits(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        error_code(&post_register(app.clone(), request.clone(), Some(label)).await),
+        Some(403)
+    );
+
+    let first = post_register_at(
+        app.clone(),
+        request.clone(),
+        Some(label),
+        "/register-managed",
+    )
+    .await;
+    let second = post_register_at(
+        app.clone(),
+        request.clone(),
+        Some(label),
+        "/register-managed",
+    )
+    .await;
+    let (
+        Some(register_response::Result::Success(first)),
+        Some(register_response::Result::Success(second)),
+    ) = (first.result, second.result)
+    else {
+        panic!("managed registration should succeed on both attempts");
+    };
+    assert_eq!(first.actr_id, second.actr_id);
+
+    let mut changed = request.clone();
+    changed.ws_address = Some("ws://127.0.0.1:9999".into());
+    sign_test_actr_key(&mut changed, ActrKeyProofOperation::Register);
+    assert!(
+        error_code(&post_register_at(app.clone(), changed, Some(label), "/register-managed").await)
+            .is_some()
+    );
+    let allocated: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM issued_actr_identity WHERE realm=?")
+            .bind(TEST_REALM)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(allocated, 1);
+
+    // Routine Profile sequence bumps (e.g., key rotation or Front update) keep working.
+    profile["sequence"] = serde_json::json!(2);
+    sqlx::query("UPDATE realm_profile SET sequence = 2, document = ? WHERE realm = ?")
+        .bind(profile.to_string())
+        .bind(TEST_REALM)
+        .execute(pool)
+        .await
+        .unwrap();
+    let after_bump = post_register_at(
+        app.clone(),
+        request.clone(),
+        Some(label),
+        "/register-managed",
+    )
+    .await;
+    let Some(register_response::Result::Success(after_bump)) = after_bump.result else {
+        panic!("managed registration should remain valid after a Profile sequence bump");
+    };
+    assert_eq!(after_bump.actr_id, first.actr_id);
+
+    // Rotating the managed Service client key revokes the old key and allows the new key.
+    let rotated_label = "managed-workload-rotated";
+    let rotated_key = key_for(rotated_label).verifying_key().to_bytes();
+    membership::provision_managed_service_client(
+        TEST_REALM,
+        2,
+        &actr_type,
+        &"ab".repeat(32),
+        &manifest_digest,
+        &rotated_key,
+        limits(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        error_code(
+            &post_register_at(
+                app.clone(),
+                request.clone(),
+                Some(label),
+                "/register-managed"
+            )
+            .await
+        )
+        .is_some()
+    );
+    let mut stale_reissue = ReissueCredentialRequest {
+        actr_id: first.actr_id.clone(),
+        registration: request.clone(),
+        renewal_proof: first.renewal_token.clone(),
+        attempt_id: control_attempt_id(),
+    };
+    sign_test_actr_key(
+        &mut stale_reissue.registration,
+        ActrKeyProofOperation::Reissue,
+    );
+    let (reissue_status, reissue_resp) =
+        post_reissue_raw(app.clone(), stale_reissue, Some(rotated_label)).await;
+    assert!(
+        reissue_status != StatusCode::OK || error_code(&reissue_resp).is_some(),
+        "rotated managed key must not reissue pre-rotation Actr: {reissue_resp:?}"
+    );
+    let stale_renew = RenewCredentialRequest {
+        actr_id: first.actr_id.clone(),
+        renewal_token: first.renewal_token.clone().unwrap(),
+        attempt_id: control_attempt_id(),
+    };
+    let renew_body = stale_renew.encode_to_vec();
+    let (renew_status, _) = post_renew_with(
+        app.clone(),
+        &renew_body,
+        proof(
+            ProofOp::Renew,
+            TEST_REALM,
+            &renew_body,
+            &key_for(rotated_label),
+        ),
+    )
+    .await;
+    assert_eq!(renew_status, StatusCode::FORBIDDEN);
+
+    let rotated = post_register_at(app, request, Some(rotated_label), "/register-managed").await;
+    assert!(
+        matches!(rotated.result, Some(register_response::Result::Success(_))),
+        "rotated managed Service key should register: {rotated:?}"
     );
 }
 

@@ -475,6 +475,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "actr-service-provider"
+version = "0.11.0"
+dependencies = [
+ "actr-config",
+ "actr-hyper",
+ "actr-pack",
+ "actr-protocol",
+ "anyhow",
+ "argon2",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "clap",
+ "ed25519-dalek",
+ "hex",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "rcgen",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "toml 1.2.1+spec-1.1.0",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "x509-parser 0.18.1",
+]
+
+[[package]]
 name = "actr-web-abi"
 version = "0.11.0"
 dependencies = [
@@ -3810,11 +3852,15 @@ dependencies = [
 name = "loran-server"
 version = "0.11.0"
 dependencies = [
+ "actr-config",
+ "actr-framework",
+ "actr-hyper",
  "actr-pack",
  "actr-protocol",
  "actr-relay-security",
  "actr-runtime",
  "actr-runtime-mailbox",
+ "actr-service-provider",
  "anyhow",
  "argon2",
  "async-trait",

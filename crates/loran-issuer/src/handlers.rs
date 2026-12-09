@@ -100,6 +100,7 @@ impl IssuerState {
 pub fn create_router(state: IssuerState) -> Router {
     Router::new()
         .route("/register", post(register_actr))
+        .route("/register-managed", post(register_managed_actr))
         .route("/renew", post(renew_credential))
         .route(
             "/relay-identity",
@@ -133,6 +134,25 @@ pub fn create_router(state: IssuerState) -> Router {
 /// ActrId registration handler - returns RegisterResponse strictly per the proto definition
 /// RegisterRequest -> RegisterResponse
 async fn register_actr(State(state): State<IssuerState>, headers: HeaderMap, body: Bytes) -> Bytes {
+    register_actr_request(state, headers, body, None).await
+}
+
+async fn register_managed_actr(
+    State(state): State<IssuerState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Bytes {
+    use sha2::Digest;
+    let digest: [u8; 32] = sha2::Sha256::digest(&body).into();
+    register_actr_request(state, headers, body, Some(digest)).await
+}
+
+async fn register_actr_request(
+    state: IssuerState,
+    headers: HeaderMap,
+    body: Bytes,
+    managed_digest: Option<[u8; 32]>,
+) -> Bytes {
     let start = std::time::Instant::now();
 
     // Decode the protobuf request
@@ -150,12 +170,6 @@ async fn register_actr(State(state): State<IssuerState>, headers: HeaderMap, bod
         }
     };
 
-    platform::recording::debug!(
-        "Received register request for realm {}, type {}",
-        request.realm,
-        request.actr_type.to_string_repr()
-    );
-
     // Validate the identity fields before minting an ActrId or deriving ACL keys.
     // ActrType is a protobuf type with public fields, so a caller can construct
     // values (e.g. publisher "x:y") that collide when formatted into the same
@@ -170,6 +184,12 @@ async fn register_actr(State(state): State<IssuerState>, headers: HeaderMap, bod
         };
         return encode_result(error_result);
     }
+
+    platform::recording::debug!(
+        "Received register request for realm {}, type {}",
+        request.realm,
+        request.actr_type.to_string_repr()
+    );
 
     if let Err(message) = check_acl_source_realms(&request) {
         return encode_result(RegisterResponse {
@@ -205,14 +225,36 @@ async fn register_actr(State(state): State<IssuerState>, headers: HeaderMap, bod
     }
 
     let pool = platform::storage::db::get_database().get_pool();
-    if let Err(error) = check_realm_registration(pool, &request, &signer).await {
+    if managed_digest.is_none() {
+        let managed = membership::is_managed_service_client(&signer.realm, &signer.key_id).await;
+        if !matches!(managed, Ok(false)) {
+            return encode_result(RegisterResponse {
+                result: Some(register_response::Result::Error(membership_error(
+                    "service_enrollment_required",
+                    "use managed registration for this Realm client key",
+                ))),
+            });
+        }
+    }
+    let authorization = async {
+        if !check_managed_registration(pool, &request, &signer).await? {
+            check_realm_registration(pool, &request, &signer).await?;
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(error) = authorization {
         return encode_result(RegisterResponse {
             result: Some(register_response::Result::Error(error)),
         });
     }
 
     // Invoke the issuer to issue a credential
-    let result = match state.issuer.issue_credential(&request, &signer).await {
+    let result = match state
+        .issuer
+        .issue_credential_with_receipt(&request, &signer, managed_digest)
+        .await
+    {
         Ok(response) => {
             if let Some(register_response::Result::Success(ref register_ok)) = response.result {
                 platform::recording::debug!(
@@ -339,6 +381,66 @@ async fn authenticate_client(
         Ok(false) => Err(invalid(&"nonce was already used")),
         Err(error) => Err(membership_error("unavailable", error)),
     }
+}
+
+async fn check_managed_registration<'e>(
+    db: impl sqlx::SqliteExecutor<'e>,
+    request: &RegisterRequest,
+    signer: &Signer,
+) -> Result<bool, ErrorResponse> {
+    use sha2::Digest;
+    let managed: Option<(i64, String, Vec<u8>, Option<String>)> = sqlx::query_as(
+        "SELECT c.profile_sequence,c.actr_type,c.manifest_digest,p.document
+         FROM managed_service_client c LEFT JOIN realm_profile p ON p.realm = c.realm
+         WHERE c.realm = ? AND c.client_key_id = ?",
+    )
+    .bind(&signer.realm)
+    .bind(&signer.key_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|error| membership_error("unavailable", error))?;
+    if let Some((sequence, actr_type, digest, document)) = managed {
+        let error = |message: &str| membership_error("service_enrollment_mismatch", message);
+        let document = document.ok_or_else(|| error("managed Realm has no Profile"))?;
+        let profile = actr_protocol::signed_json::parse(document.as_bytes())
+            .map_err(|_| error("invalid managed Realm Profile"))?;
+        let selection = realm_package_selection(profile.clone())?;
+        let (primary, front) = selection
+            .selected()
+            .map_err(|_| error("invalid managed selection"))?;
+        let manifest = request
+            .manifest_raw
+            .as_deref()
+            .ok_or_else(|| error("managed Service requires a signed package"))?;
+        if profile["sequence"]
+            .as_i64()
+            .is_none_or(|current| current < sequence)
+            || profile["policy"]["membership"] != "invite-only"
+            || primary.r#type != actr_type
+            || request.actr_type.to_string_repr() != actr_type
+            || sha2::Sha256::digest(manifest).as_slice() != digest
+            || request
+                .auth_mode
+                .is_some_and(|mode| mode != RegisterAuthMode::Package as i32)
+        {
+            return Err(error(
+                "managed registration does not match the authorized primary package",
+            ));
+        }
+        let front_type = front.actr_type().map_err(|_| error("invalid Front type"))?;
+        if request
+            .acl
+            .iter()
+            .flat_map(|acl| &acl.rules)
+            .any(|rule| rule.from_type != front_type)
+        {
+            return Err(error(
+                "managed Service ACL may only refer to the selected Front",
+            ));
+        }
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// Ordinary registration of a current or previous primary Service program
@@ -565,9 +667,14 @@ async fn persist_registration_state(
         Ok(signer) => signer,
         Err(error) => return Err((error.code.status().into(), error.to_string())),
     };
-    check_realm_registration(&mut *tx, request, &signer)
+    let managed = check_managed_registration(&mut *tx, request, &signer)
         .await
         .map_err(|error| (error.code, error.message))?;
+    if !managed {
+        check_realm_registration(&mut *tx, request, &signer)
+            .await
+            .map_err(|error| (error.code, error.message))?;
+    }
 
     if request.auth_mode == Some(RegisterAuthMode::OpenService as i32) {
         if let Some(acl) = &request.acl {
