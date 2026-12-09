@@ -107,6 +107,46 @@ final class BookmarkPersistenceTests: XCTestCase {
         )
     }
 
+    func testCommittedURLChangeReconcilesStar() {
+        let addressA = uniqueBookmarkAddress()
+        let addressB = uniqueBookmarkAddress()
+        defer {
+            removeBookmark(addressA)
+            removeBookmark(addressB)
+        }
+
+        let tab = Tab(title: "Page A", url: URL(string: addressA)!)
+        let viewModel = BrowserViewModel()
+        viewModel.tabs = [tab]
+        viewModel.currentTabId = tab.id
+        viewModel.tabSlotPositions[tab.id] = 0
+
+        XCTAssertTrue(viewModel.setBookmark(true, for: tab.id))
+        XCTAssertTrue(viewModel.tabs.first?.isBookmarked ?? false)
+
+        // A redirect or clicked link commits a different address through the
+        // WKWebView URL callback; the star must clear without a full reload.
+        viewModel.handleWebURLChanged(tabId: tab.id, url: URL(string: addressB)!)
+        XCTAssertEqual(viewModel.tabs.first?.url?.absoluteString, addressB)
+        XCTAssertFalse(
+            viewModel.tabs.first?.isBookmarked ?? true,
+            "Committing an unbookmarked URL must clear the star"
+        )
+
+        // Committing the bookmarked page again (back/forward) must relight it.
+        let finished = viewModel.handleWebNavigationFinished(
+            tabId: tab.id,
+            url: URL(string: addressA)!,
+            title: "Page A"
+        )
+        XCTAssertNotNil(finished)
+        XCTAssertEqual(viewModel.tabs.first?.url?.absoluteString, addressA)
+        XCTAssertTrue(
+            viewModel.tabs.first?.isBookmarked ?? false,
+            "Committing a bookmarked URL must fill the star"
+        )
+    }
+
     func testBookmarkIdentityPreservesPathCase() {
         let base = uniqueBookmarkAddress()
         let lower = base + "/docs"

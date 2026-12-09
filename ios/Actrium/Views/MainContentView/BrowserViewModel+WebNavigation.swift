@@ -23,6 +23,9 @@ extension BrowserViewModel {
         if let url {
             tabs[index].url = url
             markWebURLCommitted(url, for: tabId)
+            // A clicked link or redirect can land on a different page; the star
+            // must follow the address the web view actually committed.
+            reconcileBookmarkFlag(forTabAt: index)
         }
         let normalizedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let usableTitle = (normalizedTitle?.isEmpty == false) ? normalizedTitle : nil
@@ -56,6 +59,9 @@ extension BrowserViewModel {
 
         tabs[index].url = url
         markWebURLCommitted(url, for: tabId)
+        // Redirects and SPA history navigation also change the address; keep
+        // the star in sync with whatever the web view committed.
+        reconcileBookmarkFlag(forTabAt: index)
         NotificationCenter.default.post(
             name: .tabUpdatedFromNative,
             object: nil,
