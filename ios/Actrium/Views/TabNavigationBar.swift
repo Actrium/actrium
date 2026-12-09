@@ -101,7 +101,7 @@ struct FocusModeNavigationBar: View {
     // Whether the strip is out of room at the preferred width.
     private var needsFolding: Bool {
         let tabWidth = calculateTabWidth()
-        let totalTabsWidth = CGFloat(viewModel.tabs.count) * (tabWidth + 2)
+        let totalTabsWidth = CGFloat(viewModel.tabs.count) * (tabWidth + ShellTheme.tabSeparation)
         return totalTabsWidth > tabAreaWidth
     }
 
@@ -117,7 +117,7 @@ struct FocusModeNavigationBar: View {
         let middle = count - 2
         let remaining = tabAreaWidth - peeks
         guard middle > 0 else { return nil }
-        let middleEven = (remaining - CGFloat(middle) * 2) / CGFloat(middle)
+        let middleEven = (remaining - CGFloat(middle) * ShellTheme.tabSeparation) / CGFloat(middle)
         let preferred = calculateTabWidth()
         let middleWidth: CGFloat
         if middleEven >= preferred {
@@ -140,23 +140,9 @@ struct FocusModeNavigationBar: View {
         let count = viewModel.tabs.count
         guard count > 2, foldedTabWidths() != nil else { return (0, 0) }
         let middle = count - 2
-        let room = Int((tabAreaWidth - 2 * ShellTheme.foldPeekWidth) / (ShellTheme.foldMiddleCompressedFloor + 2))
+        let room = Int((tabAreaWidth - 2 * ShellTheme.foldPeekWidth) / (ShellTheme.foldMiddleCompressedFloor + ShellTheme.tabSeparation))
         let surplus = max(0, middle - room)
         return (surplus / 2, surplus - surplus / 2)
-    }
-
-    /// Select tab Yes. tabs Index in List
-    private var selectedTabIndex: Int? {
-        guard let currentId = viewModel.currentTabId else { return nil }
-        return viewModel.tabs.firstIndex(where: { $0.id == currentId })
-    }
-
-    /// Select tab Left Edge relative to Navigator Start x Coordinates
-    private var selectedTabLeftX: CGFloat? {
-        guard let index = selectedTabIndex else { return nil }
-        let tabWidth = calculateTabWidth()
-        // index * (tabWidth + 2) + 1(padding) + 19(leading)
-        return CGFloat(index) * (tabWidth + 2) + 1 + 19
     }
 
     var body: some View {
@@ -276,7 +262,7 @@ struct FocusModeNavigationBar: View {
     private var foldedTabs: some View {
         let widths = foldedTabWidths() ?? []
         let depths = foldStackDepths()
-        return HStack(spacing: 0) {
+        return HStack(spacing: ShellTheme.tabSeparation) {
             ForEach(Array(viewModel.tabs.enumerated()), id: \.element.id) { index, tab in
                 let width = index < widths.count ? widths[index] : calculateTabWidth()
                 let isLeadingPeek = index == 0
@@ -396,6 +382,9 @@ struct FocusModeNavigationBar: View {
     // Tab Contents
     @ViewBuilder
     private var tabsContent: some View {
+        // One constant gap between Tabs, rest or fold: the strip never
+        // re-spaces its Tabs when the fold engages or releases.
+        HStack(spacing: ShellTheme.tabSeparation) {
         ForEach(Array(viewModel.tabs.enumerated()), id: \.element.id) { index, _ in
             tabItemView(at: index)
                 .onHover { hovering in
@@ -425,6 +414,7 @@ struct FocusModeNavigationBar: View {
                     return true
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
         }
     }
 
@@ -584,8 +574,6 @@ struct TabItemView: View {
                     }
                 }
             }
-            .padding(.horizontal, 1)
-            .padding(.bottom, 0)
     }
 
     private var tabContent: some View {

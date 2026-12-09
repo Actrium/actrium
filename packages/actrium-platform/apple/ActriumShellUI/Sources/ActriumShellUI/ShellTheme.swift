@@ -80,8 +80,9 @@ public enum ShellTheme {
     /// Edge Tabs carry the larger outer corners; inner corners stay small.
     public static let edgeTabCornerRadius: CGFloat = 8
     public static let tabCornerRadius: CGFloat = 6
-    /// Visible gap between neighbouring Tabs: each contributes half.
-    public static let tabSeparation: CGFloat = 3
+    /// Visible gap between neighbouring Tabs, held constant whether the
+    /// strip is resting, folding or unfolding.
+    public static let tabSeparation: CGFloat = 4
 
     /// Overview card metrics (macOS `CardStyle`).
     public static let cardCornerRadius: CGFloat = 10
