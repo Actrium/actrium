@@ -3,7 +3,6 @@ package io.actrium.app.home
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.actrium.app.core.log.AppLog
-import io.actrium.app.core.actr.RealmFrontResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -22,7 +21,7 @@ import kotlinx.coroutines.withContext
  */
 class HomeViewModel(
     private val stateMachine: HomeNavigationStateMachine,
-    verifiedFronts: Channel<RealmFrontResolver.ResolvedRealmFront>,
+    verifiedFronts: Channel<VerifiedRealmFront>,
 ) : ViewModel() {
 
     val state: StateFlow<HomeUiState> = stateMachine.state
@@ -68,6 +67,10 @@ class HomeViewModel(
     fun setGuestTitle(tabId: String, title: String) = stateMachine.setGuestTitle(tabId, title)
 
     fun displayAddress(text: String) = stateMachine.displayAddress(text)
+
+    fun isNavigationCurrent(generation: Int): Boolean = stateMachine.isNavigationCurrent(generation)
+
+    fun invalidateNavigation() = stateMachine.invalidateNavigation()
 
     fun redeemInvite(address: String, code: String) = stateMachine.redeemInvite(address, code)
 

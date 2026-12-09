@@ -12,8 +12,14 @@ import java.io.File
  * The implementation attaches a renderer surface, forwards that package and
  * metadata to the Guest host, and keeps UI/runtime objects out of the ViewModel.
  */
+/** A verified Front together with the navigation that produced it. */
+data class VerifiedRealmFront(
+    val resolved: RealmFrontResolver.ResolvedRealmFront,
+    val navigationGeneration: Int,
+)
+
 fun interface GuestLoader {
-    fun load(result: RealmFrontResolver.ResolvedRealmFront)
+    fun load(result: VerifiedRealmFront)
 }
 
 /** Local-package counterpart of [GuestLoader]. */

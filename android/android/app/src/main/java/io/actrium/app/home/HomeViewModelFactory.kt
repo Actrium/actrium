@@ -17,7 +17,7 @@ class HomeViewModelFactory(
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         require(modelClass.isAssignableFrom(HomeViewModel::class.java))
-        val verifiedFronts = Channel<RealmFrontResolver.ResolvedRealmFront>(Channel.UNLIMITED)
+        val verifiedFronts = Channel<VerifiedRealmFront>(Channel.UNLIMITED)
         return HomeViewModel(
             stateMachine = HomeNavigationStateMachine(
                 realmResolver = realmResolver,

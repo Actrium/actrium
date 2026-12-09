@@ -219,7 +219,9 @@ class HomeActivity : AppCompatActivity() {
         }
     }
 
-    private fun loadVerifiedFront(resolved: RealmFrontResolver.ResolvedRealmFront) {
+    private fun loadVerifiedFront(front: VerifiedRealmFront) {
+        if (!viewModel.isNavigationCurrent(front.navigationGeneration)) return
+        val resolved = front.resolved
         val profileJson = JSONObject()
             .put("entry", resolved.verified.manifest.entry)
             .put("address", resolved.address)
@@ -263,7 +265,9 @@ class HomeActivity : AppCompatActivity() {
             profileJson = tab.profileJson!!,
             frontRevision = frontRevision,
         ) { success, errorMessage ->
-            if (latestGuestAttachRevision != frontRevision) {
+            if (latestGuestAttachRevision != frontRevision ||
+                !viewModel.isNavigationCurrent(front.navigationGeneration)
+            ) {
                 closeGuestSessionIfCurrent(tab.tabId, frontRevision)
                 return@showGuest
             }
@@ -393,6 +397,7 @@ class HomeActivity : AppCompatActivity() {
      *  grid, then showing whichever tab the store says is active (or a blank
      *  content area for a fresh tab). */
     private fun applyOverviewChanges() {
+        viewModel.invalidateNavigation()
         latestGuestAttachRevision = null
         GuestTabStore.pendingRendererClose.toList().forEach { tabId ->
             GuestTabStore.pendingRendererClose.remove(tabId)

@@ -89,6 +89,7 @@ class HomeNavigationStateMachine(
     private val localGuestLoader: LocalGuestLoader = LocalGuestLoader { _, _ -> },
 ) {
 
+    @Volatile
     private var generation = 0
 
     private val _state = MutableStateFlow(HomeUiState())
@@ -108,6 +109,15 @@ class HomeNavigationStateMachine(
      *  tabs or clears it for a fresh tab. */
     fun displayAddress(text: String) {
         _state.update { it.copy(addressBarText = text) }
+    }
+
+    fun isNavigationCurrent(navigationGeneration: Int): Boolean = generation == navigationGeneration
+
+    /** Prevents an in-flight verification or attach from replacing a tab that
+     *  the user explicitly selected outside the address-bar navigation flow. */
+    fun invalidateNavigation() {
+        generation++
+        _state.update { it.copy(loading = false) }
     }
 
     /** Address-bar GO. Routable input is normalized into the bar. */
@@ -192,7 +202,7 @@ class HomeNavigationStateMachine(
                         "key=${resolved.trustedKeyId}, sha256=${resolved.sha256Hex}, " +
                         "joined=${resolved.joinResult != null}, fallback=${resolved.usedProfileFallback}",
                 )
-                guestLoader.load(resolved)
+                guestLoader.load(VerifiedRealmFront(resolved, request.generation))
             }
             .onFailure { error ->
                 if (error is RealmJoinService.InviteRequiredException) {
