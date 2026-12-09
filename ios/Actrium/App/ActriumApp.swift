@@ -67,6 +67,15 @@ struct BrowserWindowView: View {
                 guard let userInfo = notification.userInfo,
                       let url = userInfo["url"] as? URL else { return }
 
+                // When the bridge carried the originating window, only that
+                // window handles the tap; otherwise every mounted window would
+                // open its own copy of the page.
+                if let windowIdString = userInfo[RuntimeBridgeContract.windowId] as? String,
+                   let originatingWindowId = UUID(uuidString: windowIdString),
+                   originatingWindowId != viewModel.windowId {
+                    return
+                }
+
                 // Ordinary http(s) pages reopen in a web tab; app links and
                 // package paths keep the ACTR import path below.
                 if isOrdinaryWebHistoryEntry(url) {

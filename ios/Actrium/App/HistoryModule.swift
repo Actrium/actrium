@@ -10,8 +10,21 @@ class HistoryModule: NSObject {
     /// React Native passes `(tabId, itemId)`; the tab id is only context, so the
     /// item's real URL is resolved from the history stores by id. Reading the
     /// second argument as a URL (the old behaviour) never matched the item.
+    /// Legacy entry point without window context. Kept for callers that do not
+    /// supply one; the receiving window falls back to its own handling.
     @objc
     func openHistoryItem(_ tabId: String, _ itemId: String?) {
+        openHistoryItem(tabId, windowId: nil, itemId: itemId)
+    }
+
+    /// Window-scoped entry point. The originating window's id is carried through
+    /// so only that window opens the item instead of every mounted window.
+    @objc(openHistoryItemInWindow:windowId:itemId:)
+    func openHistoryItemInWindow(_ tabId: String, windowId: String, itemId: String?) {
+        openHistoryItem(tabId, windowId: windowId, itemId: itemId)
+    }
+
+    private func openHistoryItem(_ tabId: String, windowId: String?, itemId: String?) {
         guard let itemId, let id = UUID(uuidString: itemId) else {
             logger.warning("[HistoryModule] Invalid history item id: \(itemId ?? "nil")")
             return
@@ -29,10 +42,14 @@ class HistoryModule: NSObject {
 
             logger.info("[HistoryModule] Opening history item: \(itemId), url: \(url.absoluteString)")
 
+            var userInfo: [String: Any] = ["itemId": itemId, "url": url]
+            if let windowId {
+                userInfo[RuntimeBridgeContract.windowId] = windowId
+            }
             NotificationCenter.default.post(
                 name: .openHistoryItemFromRN,
                 object: nil,
-                userInfo: ["itemId": itemId, "url": url]
+                userInfo: userInfo
             )
         }
     }
