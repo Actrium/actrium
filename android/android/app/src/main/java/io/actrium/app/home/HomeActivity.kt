@@ -132,35 +132,47 @@ class HomeActivity : AppCompatActivity() {
                     .put("permissions", org.json.JSONArray(resolved.verified.manifest.permissions))
                     .toString()
                 runOnUiThread {
+                    val previousActive = GuestTabStore.activeTab()
                     val frontRevision = UUID.randomUUID().toString()
                     // A resolved Front is a new loaded revision even when its
                     // tabId is stable. Invalidate the previous Service runtime,
                     // routes, and grants before publishing the new metadata.
                     closeGuestSessions(setOf(resolved.realmName))
                     frontRevisionRegistry.activate(resolved.realmName, frontRevision)
-                    // tabId is the realm name, so one realm owns exactly one
-                    // tab: navigating to the same realm again refreshes that
-                    // tab in place (upsert by tabId) rather than opening a
-                    // second one. This fixes the product model assumption
-                    // that realm:address is 1:1.
-                    GuestTabStore.upsert(
-                        GuestTabStore.GuestTab(
-                            tabId = resolved.realmName,
-                            title = resolved.displayName,
-                            address = resolved.address,
-                            fingerprint = resolved.publisherDomain,
-                            packageBytes = resolved.archiveBytes,
-                            profileJson = profileJson,
-                            frontRevision = frontRevision,
-                        ),
-                    )
-                    guestSurfaceController.showGuest(
+                    // Commit the tab only after its renderer attaches. A full
+                    // process pool must leave the previous active tab intact.
+                    val tab = GuestTabStore.GuestTab(
                         tabId = resolved.realmName,
+                        title = resolved.displayName,
+                        address = resolved.address,
                         fingerprint = resolved.publisherDomain,
                         packageBytes = resolved.archiveBytes,
                         profileJson = profileJson,
                         frontRevision = frontRevision,
                     )
+                    guestSurfaceController.showGuest(
+                        tabId = tab.tabId,
+                        fingerprint = tab.fingerprint!!,
+                        packageBytes = tab.packageBytes!!,
+                        profileJson = tab.profileJson!!,
+                        frontRevision = frontRevision,
+                    ) { success, errorMessage ->
+                        if (success) {
+                            // tabId is the realm name, so navigating to the same
+                            // realm refreshes that tab instead of duplicating it.
+                            GuestTabStore.upsert(tab)
+                        } else {
+                            closeGuestSessions(setOf(tab.tabId))
+                            previousActive?.takeIf { it.isLoaded }?.let {
+                                frontRevisionRegistry.activate(it.tabId, it.frontRevision!!)
+                            }
+                            viewModel.displayAddress(previousActive?.address.orEmpty())
+                            presentError(
+                                "Could Not Open Guest",
+                                errorMessage ?: "The Guest could not be attached",
+                            )
+                        }
+                    }
                 }
             },
         )

@@ -86,8 +86,9 @@ class RendererProcessPool(
         profileJson: String? = null,
         frontRevision: String,
         reuseLoaded: Boolean = false,
+        onComplete: (success: Boolean, errorMessage: String?) -> Unit = { _, _ -> },
     ) {
-        execute {
+        val accepted = execute {
             try {
                 // The check runs on the pool executor, so the slot maps are
                 // stable while deciding whether a re-feed is needed.
@@ -126,9 +127,15 @@ class RendererProcessPool(
                 if (packageBytes != null && !alreadyLoaded) {
                     feedPackage(service, tabId, packageBytes, profileJson, frontRevision)
                 }
+                mainHandler.post { onComplete(true, null) }
             } catch (e: Exception) {
                 AppLog.e(TAG, e) { "failed to attach tab $tabId ($fingerprint)" }
+                val message = e.message ?: "The Guest could not be attached"
+                mainHandler.post { onComplete(false, message) }
             }
+        }
+        if (!accepted) {
+            mainHandler.post { onComplete(false, "The renderer process pool is closed") }
         }
     }
 

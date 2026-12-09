@@ -50,12 +50,20 @@ class GuestSurfaceController(
         profileJson: String,
         frontRevision: String,
         reuseLoaded: Boolean = false,
+        onComplete: (success: Boolean, errorMessage: String?) -> Unit = { _, _ -> },
     ) {
+        val previousTabId = showingTabId
         showingTabId = tabId
         surfaceView.visibility = View.VISIBLE
         surfaceView.requestFocus()
         val attach = {
-            pool.attach(tabId, fingerprint, surfaceView, packageBytes, profileJson, frontRevision, reuseLoaded)
+            pool.attach(tabId, fingerprint, surfaceView, packageBytes, profileJson, frontRevision, reuseLoaded) { success, errorMessage ->
+                if (!success && showingTabId == tabId) {
+                    showingTabId = previousTabId
+                    if (previousTabId == null) showBlank()
+                }
+                onComplete(success, errorMessage)
+            }
         }
         if (surfaceReady) {
             attach()
