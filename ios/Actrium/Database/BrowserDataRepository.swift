@@ -227,18 +227,41 @@ final class BrowserDataRepository {
         // the primary key; only brand-new bookmarks get a fresh id and the
         // canonical address.
         let existing = database.loadRecentBookmarks(limit: bookmarkReadLimit)
+        let items = bookmarkBackfillPlan(for: tabs, existing: existing, now: now)
         var succeeded = true
-        var migrated = false
-        for (index, tab) in tabs.enumerated() {
+        for item in items {
+            succeeded = database.upsertBookmarkItem(item) && succeeded
+        }
+        if succeeded {
+            _ = database.setMetaFlag(iOSBookmarkBackfillKey)
+            if !items.isEmpty {
+                scheduleSyncAfterLocalChange()
+            }
+        }
+    }
+
+    /// Builds the rows the legacy migration will upsert. Split from the write
+    /// so the collision-avoidance rule is testable without a database: when an
+    /// existing row already matches the tab's canonical address, reuse both its
+    /// id and its stored address. Passing the original address keeps the
+    /// address-keyed upsert pointing at that row; rewriting it to the canonical
+    /// form would insert a second value under the same primary key and fail with
+    /// `UNIQUE constraint failed: browser_bookmarks.id`. Unmatched rows get a
+    /// fresh id so they can never collide with a legacy row keyed by `tab.id`.
+    func bookmarkBackfillPlan(
+        for tabs: [Tab],
+        existing: [AppleBrowserBookmarkItem],
+        now: Int64
+    ) -> [AppleBrowserBookmarkItem] {
+        tabs.enumerated().compactMap { index, tab in
             guard tab.isBookmarked,
                   let url = tab.url,
-                  Self.isBrowserPageURL(url) else { continue }
-            migrated = true
+                  Self.isBrowserPageURL(url) else { return nil }
             let normalizedAddress = Self.canonicalAddress(url)
             let match = existing.first {
                 Self.canonicalAddress($0.address) == normalizedAddress
             }
-            let item = AppleBrowserBookmarkItem(
+            return AppleBrowserBookmarkItem(
                 id: match?.id ?? UUID().uuidString,
                 title: normalizedTitle(tab.title, url: url),
                 address: match?.address ?? normalizedAddress,
@@ -249,13 +272,6 @@ final class BrowserDataRepository {
                 ownerKind: match?.ownerKind ?? "tab",
                 ownerId: match?.ownerId ?? tab.id.uuidString
             )
-            succeeded = database.upsertBookmarkItem(item) && succeeded
-        }
-        if succeeded {
-            _ = database.setMetaFlag(iOSBookmarkBackfillKey)
-            if migrated {
-                scheduleSyncAfterLocalChange()
-            }
         }
     }
 

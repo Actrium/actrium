@@ -1,4 +1,5 @@
 import XCTest
+import ActriumCore
 @testable import Actrium
 
 @MainActor
@@ -151,6 +152,40 @@ final class BookmarkPersistenceTests: XCTestCase {
         XCTAssertFalse(
             stored.contains { sameAddress($0.address, upper) },
             "The unstarred /Docs entry must be gone"
+        )
+    }
+
+    func testBackfillReusesLegacyRowWhenAddressCasingDiffers() {
+        let tabId = UUID()
+        let legacyAddress = "https://EXAMPLE.test/Docs"
+        let tab = Tab(
+            id: tabId,
+            title: "Docs",
+            url: URL(string: "https://example.test/Docs"),
+            isBookmarked: true
+        )
+        // Legacy rows were keyed by the tab UUID and kept their original
+        // address casing. The plan must reuse both so the address-keyed upsert
+        // updates the existing row instead of conflicting on the primary key.
+        let legacy = AppleBrowserBookmarkItem(
+            id: tabId.uuidString,
+            title: "Docs",
+            address: legacyAddress,
+            createdAtUnixSeconds: 1
+        )
+
+        let plan = BrowserDataRepository.shared.bookmarkBackfillPlan(
+            for: [tab],
+            existing: [legacy],
+            now: 2
+        )
+
+        XCTAssertEqual(plan.count, 1)
+        XCTAssertEqual(plan.first?.id, tabId.uuidString)
+        XCTAssertEqual(
+            plan.first?.address,
+            legacyAddress,
+            "The legacy address must be preserved so the upsert matches by address, not primary key"
         )
     }
 
