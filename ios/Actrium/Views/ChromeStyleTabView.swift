@@ -9,6 +9,7 @@
 
 import SwiftUI
 import Kingfisher
+import ActriumShellUI
 
 private enum ChromeTabNotificationContract {
     static let systemAppType = RuntimeBridgeContract.systemAppType
@@ -36,6 +37,13 @@ struct ChromeStyleTabView: View {
                         .asNavigationTransition(id: viewModel.currentTabId ?? tab.id, in: animation)
                 }
                 .onAppear {
+                    // Launching with no tab at all lands on a fresh tab in
+                    // focus mode — the same entry the macOS shell and the
+                    // phone shell use — instead of an empty switcher.
+                    if viewModel.currentTab == nil {
+                        let newTab = viewModel.addNewTab()
+                        viewModel.switchToTab(id: newTab.id)
+                    }
                     syncFocusedTabWithActriumMode()
                     updateWindowState(size: geometry.size)
                 }
@@ -579,7 +587,8 @@ struct ChromeTabFocusView: View {
 
     @State private var hoveredTabId: UUID?
     @State private var viewWidth: CGFloat = 390
-    private let tabHeight: CGFloat = 44
+    /// Whole chrome bar height, matching the macOS toolbar (45).
+    private let tabHeight: CGFloat = ShellTheme.toolbarHeight
     private let maxTabWidth: CGFloat = 240
     private let minTabWidth: CGFloat = 120
 

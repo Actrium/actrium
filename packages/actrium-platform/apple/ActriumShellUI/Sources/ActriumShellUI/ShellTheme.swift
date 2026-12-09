@@ -64,9 +64,12 @@ public enum ShellTheme {
 
     // MARK: Geometry
 
-    /// Toolbar height shared by the chrome and the tab strip it hosts.
-    public static let toolbarHeight: CGFloat = 52
+    /// Whole toolbar (chrome bar) height, the macOS value. The strip is
+    /// centred in it, so the tab bottom keeps air above the content area.
+    public static let toolbarHeight: CGFloat = 45
     public static let tabStripHeight: CGFloat = 38
+    /// Edge Tabs carry the larger outer corners; inner corners stay small.
+    public static let edgeTabCornerRadius: CGFloat = 8
     public static let tabCornerRadius: CGFloat = 6
 
     /// Overview card metrics (macOS `CardStyle`).

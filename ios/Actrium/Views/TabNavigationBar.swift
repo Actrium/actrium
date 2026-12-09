@@ -88,7 +88,7 @@ struct FocusModeNavigationBar: View {
 
     // Calculate whether scrolling is required
     private var needsScrolling: Bool {
-        let tabAreaWidth = availableWidth - Self.trailingControlsWidth // panel toggle + control capsule
+        let tabAreaWidth = availableWidth - Self.trailingControlsWidth // menu capsule + control capsule
         let tabWidth = calculateTabWidth()
         let totalTabsWidth = CGFloat(viewModel.tabs.count) * (tabWidth + 2) // Every one. tab Add Spacing
         return totalTabsWidth > tabAreaWidth
@@ -111,10 +111,18 @@ struct FocusModeNavigationBar: View {
     var body: some View {
         ZStack(alignment: .trailing) {
             tabListArea
+                .frame(maxHeight: .infinity, alignment: .center)
             trailingButtonsArea
         }
-        .frame(height: tabHeight)
+        .frame(height: toolbarHeight)
     }
+
+    /// Whole bar height, matching the macOS toolbar (45).
+    private var toolbarHeight: CGFloat { tabHeight }
+    /// The strip itself, vertically centred in the bar the way the macOS
+    /// chrome centres its 38pt strip in the 45pt toolbar — the tab bottom
+    /// never touches the content area below.
+    private var stripHeight: CGFloat { ShellTheme.tabStripHeight }
 
     /// Secure Access tabWidth
     private var calculateTabWidthSafe: CGFloat? {
@@ -147,30 +155,6 @@ struct FocusModeNavigationBar: View {
                         Color.clear.frame(width: 120)
                             .id("trailingSpacer")
                     }
-                    // Select tab Two counter-arranged shades at the bottom. tab Upper)
-                    if let leftX = selectedTabLeftX, let tabWidth = calculateTabWidthSafe, let currentTabId = viewModel.currentTabId {
-                        let cornerSize: CGFloat = 19
-                        let cornerColor: Color = ShellTheme.chromePlate.dynamic
-                        // Bottom Left Reverse: Right Side Alignment Selected tab Left edge, bottom alignment to bottom of the navigation bar
-                        BottomLeftInverseCorner(radius: cornerSize, color: cornerColor)
-                            .frame(width: cornerSize, height: cornerSize)
-                            .offset(x: leftX - cornerSize, y: tabHeight + TabItemView.straddleDepth - cornerSize)
-                            .id("leftCorner_\(currentTabId)")
-                            .transition(.asymmetric(
-                                insertion: .move(edge: .bottom).combined(with: .opacity),
-                                removal: .identity
-                            ))
-
-                        // Bottom-Right Reverse Angle: Left-Light Alignment Selection tab Right edge, bottom alignment to the bottom of the navigation bar.
-                        BottomRightInverseCorner(radius: cornerSize, color: cornerColor)
-                            .frame(width: cornerSize, height: cornerSize)
-                            .offset(x: leftX + tabWidth, y: tabHeight + TabItemView.straddleDepth - cornerSize)
-                            .id("rightCorner_\(currentTabId)")
-                            .transition(.asymmetric(
-                                insertion: .move(edge: .bottom).combined(with: .opacity),
-                                removal: .identity
-                            ))
-                    }
                 }
             }
             .frame(maxWidth: .infinity)
@@ -199,30 +183,6 @@ struct FocusModeNavigationBar: View {
                 Spacer()
             }
 
-            // Select tab Two counter-arranged shades at the bottom. tab Upper)
-            if let leftX = selectedTabLeftX, let tabWidth = calculateTabWidthSafe, let currentTabId = viewModel.currentTabId {
-                let cornerSize: CGFloat = 19
-                let cornerColor: Color = ShellTheme.chromePlate.dynamic
-                // Bottom Left Reverse
-                BottomLeftInverseCorner(radius: cornerSize, color: cornerColor)
-                    .frame(width: cornerSize, height: cornerSize)
-                    .offset(x: leftX - cornerSize, y: tabHeight + TabItemView.straddleDepth - cornerSize)
-                    .id("leftCorner_\(currentTabId)")
-                    .transition(.asymmetric(
-                        insertion: .move(edge: .bottom).combined(with: .opacity),
-                        removal: .identity
-                    ))
-
-                // Bottom-Right Reverse
-                BottomRightInverseCorner(radius: cornerSize, color: cornerColor)
-                    .frame(width: cornerSize, height: cornerSize)
-                    .offset(x: leftX + tabWidth, y: tabHeight + TabItemView.straddleDepth - cornerSize)
-                    .id("rightCorner_\(currentTabId)")
-                    .transition(.asymmetric(
-                        insertion: .move(edge: .bottom).combined(with: .opacity),
-                        removal: .identity
-                    ))
-            }
         }
         .frame(maxWidth: .infinity)
     }
@@ -233,23 +193,38 @@ struct FocusModeNavigationBar: View {
             if needsScrolling {
                 scrollFadeGradient
             }
-            leftPanelToggleButton
             trailingControlCapsule
         }
     }
 
-    /// New tab and view switch share one glass capsule at the far right of the
-    /// bar, matching the macOS strip's grouped affordances.
+    /// Menu, new tab and view switch share one glass capsule at the far right
+    /// of the bar. Header-role metrics (16pt glyphs in 34pt controls) match the
+    /// macOS toolbar buttons.
     private var trailingControlCapsule: some View {
         HStack(spacing: 0) {
+            menuButton
             newTabButton
             viewSwitchButton
         }
-        .padding(.horizontal, 4)
+        .padding(.horizontal, 5)
         .padding(.vertical, 3)
         .background(Capsule().fill(.ultraThinMaterial))
         .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
         .padding(.trailing, 6)
+    }
+
+    private var menuButton: some View {
+        Button(action: {
+            viewModel.toggleLeftPanelForCurrentTab()
+        }) {
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundColor(ShellTheme.label.dynamic)
+                .frame(width: 34, height: 34)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Menu")
     }
 
     private var newTabButton: some View {
@@ -260,9 +235,9 @@ struct FocusModeNavigationBar: View {
             }
         }) {
             Image(systemName: "plus")
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: 16, weight: .medium))
                 .foregroundColor(ShellTheme.label.dynamic)
-                .frame(width: 32, height: 32)
+                .frame(width: 34, height: 34)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -272,9 +247,9 @@ struct FocusModeNavigationBar: View {
     private var viewSwitchButton: some View {
         Button(action: onBackToOverview) {
             Image(systemName: "rectangle.grid.2x2.fill")
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: 16, weight: .medium))
                 .foregroundColor(ShellTheme.label.dynamic)
-                .frame(width: 32, height: 32)
+                .frame(width: 34, height: 34)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -282,7 +257,7 @@ struct FocusModeNavigationBar: View {
     }
 
     /// Width the trailing controls occupy, so the strip knows its budget.
-    private static let trailingControlsWidth: CGFloat = 44 + 76
+    private static let trailingControlsWidth: CGFloat = 106 + 12
 
     private var scrollFadeGradient: some View {
         LinearGradient(
@@ -297,19 +272,6 @@ struct FocusModeNavigationBar: View {
         .allowsHitTesting(false)
     }
 
-    private var leftPanelToggleButton: some View {
-        Button(action: {
-            viewModel.toggleLeftPanelForCurrentTab()
-        }) {
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: 16))
-                .foregroundColor(.black)
-                .frame(width: 44, height: tabHeight)
-        }
-        .buttonStyle(.plain)
-        .background(barColor)
-    }
-
     // Tab Contents
     @ViewBuilder
     private var tabsContent: some View {
@@ -319,7 +281,9 @@ struct FocusModeNavigationBar: View {
                 isActive: viewModel.tabs[index].id == viewModel.currentTabId,
                 isHovered: viewModel.tabs[index].id == hoveredTabId,
                 width: calculateTabWidth(),
-                tabHeight: tabHeight,
+                tabHeight: stripHeight,
+                isLeadingEdge: index == 0,
+                isTrailingEdge: index == viewModel.tabs.count - 1,
                 tabsCount: viewModel.tabs.count,
                 onSelect: {
                     viewModel.switchToTab(id: viewModel.tabs[index].id)
@@ -355,13 +319,15 @@ struct FocusModeNavigationBar: View {
 
 /// Single Tab Item View
 struct TabItemView: View {
-    /// How far the active plate descends past the bar's bottom edge.
-    static let straddleDepth: CGFloat = 4
     let tab: Tab
     let isActive: Bool
     let isHovered: Bool
     let width: CGFloat
     let tabHeight: CGFloat
+    /// Whether this Tab is the strip's leading/trailing edge: macOS gives edge
+    /// Tabs the larger outer corners (8) and keeps inner corners at 6.
+    var isLeadingEdge = false
+    var isTrailingEdge = false
     let tabsCount: Int
     let onSelect: () -> Void
     let onClose: () -> Void
@@ -371,13 +337,20 @@ struct TabItemView: View {
     var body: some View {
         tabContent
             .padding(.horizontal, 12)
-            // The active plate runs past the bar's bottom edge so the tab
-            // reads as straddling the chrome; both states are fully rounded,
-            // the way the macOS strip draws them.
-            .frame(width: width, height: tabHeight + (isActive ? Self.straddleDepth : 0))
+            // Fully rounded plate, 38pt strip centred in the 45pt bar — the
+            // macOS geometry. Edge Tabs carry the larger outer corners.
+            .frame(width: width, height: tabHeight)
             .background(
-                RoundedRectangle(cornerRadius: ShellTheme.tabCornerRadius, style: .continuous)
-                    .fill(isActive ? ShellTheme.activeTabPlate.dynamic : ShellTheme.inactiveTabPlate.dynamic)
+                UnevenRoundedRectangle(
+                    cornerRadii: .init(
+                        topLeading: isLeadingEdge ? ShellTheme.edgeTabCornerRadius : ShellTheme.tabCornerRadius,
+                        bottomLeading: isLeadingEdge ? ShellTheme.edgeTabCornerRadius : ShellTheme.tabCornerRadius,
+                        bottomTrailing: isTrailingEdge ? ShellTheme.edgeTabCornerRadius : ShellTheme.tabCornerRadius,
+                        topTrailing: isTrailingEdge ? ShellTheme.edgeTabCornerRadius : ShellTheme.tabCornerRadius
+                    ),
+                    style: .continuous
+                )
+                .fill(isActive ? ShellTheme.activeTabPlate.dynamic : ShellTheme.inactiveTabPlate.dynamic)
             )
             .contentShape(Rectangle())
             .onTapGesture {
@@ -427,56 +400,6 @@ struct TabItemView: View {
                     .foregroundColor(isActive ? ShellTheme.label.dynamic : ShellTheme.secondaryLabel.dynamic)
             }
             .buttonStyle(.plain)
-        }
-    }
-}
-
-/// Bottom Left Reverse Angle Mask: Fill the background colour of the navigation bar and cover the selection tab Bottom Left
-/// Path Match SVG: M0 19 C9.46 16.85 16.85 9.46 19 0 V19 H0
-struct BottomLeftInverseCorner: View {
-    let radius: CGFloat
-    let color: Color
-
-    var body: some View {
-        Canvas { context, size in
-            let w = size.width
-            let h = size.height
-            let path = Path { p in
-                p.move(to: CGPoint(x: 0, y: h))
-                p.addCurve(
-                    to: CGPoint(x: w, y: 0),
-                    control1: CGPoint(x: w * 0.498, y: h * 0.887),
-                    control2: CGPoint(x: w * 0.887, y: h * 0.498)
-                )
-                p.addLine(to: CGPoint(x: w, y: h))
-                p.closeSubpath()
-            }
-            context.fill(path, with: .color(color))
-        }
-    }
-}
-
-/// Bottom right back-angle mask: fill the background colour of the navigation bar and cover the selection tab Bottom Right
-/// Path Match SVG: M19 19 C9.54 16.85 2.15 9.46 0 0 V19 H19
-struct BottomRightInverseCorner: View {
-    let radius: CGFloat
-    let color: Color
-
-    var body: some View {
-        Canvas { context, size in
-            let w = size.width
-            let h = size.height
-            let path = Path { p in
-                p.move(to: CGPoint(x: w, y: h))
-                p.addCurve(
-                    to: CGPoint(x: 0, y: 0),
-                    control1: CGPoint(x: w * 0.502, y: h * 0.887),
-                    control2: CGPoint(x: w * 0.113, y: h * 0.498)
-                )
-                p.addLine(to: CGPoint(x: 0, y: h))
-                p.closeSubpath()
-            }
-            context.fill(path, with: .color(color))
         }
     }
 }
