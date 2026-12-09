@@ -60,7 +60,9 @@ class HomeActivity : AppCompatActivity() {
     }
     private val guestTts = GuestTtsController(this)
     private val guestStorage: GuestLocalStorage by lazy { GuestLocalStorage(applicationContext) }
-    private val permissionController: GuestPermissionController by lazy { GuestPermissionController(this) }
+    private val permissionController: GuestPermissionController by lazy {
+        GuestPermissionController(this, frontRevisionRegistry::isCurrent)
+    }
     private val frontRevisionRegistry = FrontRevisionRegistry()
     private val realmServiceInvoker: RealmServiceInvoker by lazy {
         RealmServiceInvoker(applicationContext, frontRevisionRegistry) { tabId, eventName, payload ->

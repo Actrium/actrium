@@ -11,6 +11,7 @@ import org.json.JSONObject
 /** Native, per-call capability authorization scoped to the verified app and tab. */
 class GuestPermissionController(
     private val activity: Activity,
+    private val isFrontRevisionCurrent: (tabId: String, frontRevision: String) -> Boolean,
 ) {
     private data class PendingAuthorization(
         val request: KeelCapabilityRequest,
@@ -35,6 +36,10 @@ class GuestPermissionController(
         mainHandler.post {
             if (disposed) {
                 completion(KeelCapabilityResult.failure("The browser closed"))
+                return@post
+            }
+            if (!isFrontRevisionCurrent(request.tabId, request.frontRevision)) {
+                completion(KeelCapabilityResult.failure(INACTIVE_FRONT_ERROR))
                 return@post
             }
             val profile = request.profileJson?.let { runCatching { JSONObject(it) }.getOrNull() }
@@ -106,6 +111,11 @@ class GuestPermissionController(
     private fun presentNext() {
         if (activeDialog != null || queue.isEmpty() || disposed) return
         val pending = queue.removeFirst()
+        if (!isFrontRevisionCurrent(pending.request.tabId, pending.request.frontRevision)) {
+            pending.completion(KeelCapabilityResult.failure(INACTIVE_FRONT_ERROR))
+            presentNext()
+            return
+        }
         activeAuthorization = pending
         val profile = pending.request.profileJson?.let { runCatching { JSONObject(it) }.getOrNull() }
         val appName = profile?.optString("displayName")?.takeIf { it.isNotBlank() }
@@ -114,6 +124,11 @@ class GuestPermissionController(
             if (activeAuthorization !== pending) return
             activeAuthorization = null
             activeDialog = null
+            if (!isFrontRevisionCurrent(pending.request.tabId, pending.request.frontRevision)) {
+                pending.completion(KeelCapabilityResult.failure(INACTIVE_FRONT_ERROR))
+                presentNext()
+                return
+            }
             when (grant) {
                 Grant.SESSION -> {
                     sessionGrants += sessionKey(pending.request, pending.capability)
@@ -180,6 +195,7 @@ class GuestPermissionController(
     companion object {
         private const val PREFS_NAME = "keel-capability-grants"
         private const val GRANTED = "granted"
+        private const val INACTIVE_FRONT_ERROR = "The Front is no longer active"
 
         private val USER_GRANT_CAPABILITIES = setOf(
             "host:clipboard.write",
