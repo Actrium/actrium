@@ -76,12 +76,12 @@ test('leaves escaped, unfinished and code math as literal text', () => {
 });
 
 test('indexes formatted paragraphs as one selectable document', () => {
-  const { blocks, units } = prepareGuestMarkdown(parser.parse('# Start **here**\n\nNext 中文 line.\n\nThird.', {}));
-  assert.equal(units.map((unit) => unit.text ?? '').join(''), 'Start here\nNext 中文 line.\nThird.');
+  const { blocks, units } = prepareGuestMarkdown(parser.parse('# Start **here**\n\nNext \u4e2d\u6587 line.\n\nThird.', {}));
+  assert.equal(units.map((unit) => unit.text ?? '').join(''), 'Start here\nNext \u4e2d\u6587 line.\nThird.');
   const first = blocks[0].children[0];
   const second = blocks[1].children[0];
   assert.deepEqual(first.unitIds.map((id) => units.find((unit) => unit.unitId === id).text), ['Start ', 'here']);
-  assert.equal(units.find((unit) => unit.unitId === second.unitIds[0]).text, 'Next 中文 line.');
+  assert.equal(units.find((unit) => unit.unitId === second.unitIds[0]).text, 'Next \u4e2d\u6587 line.');
   assert.equal(new Set(units.map(({ unitId }) => unitId)).size, units.length);
 });
 
