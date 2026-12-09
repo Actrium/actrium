@@ -78,12 +78,12 @@ struct PhoneMainView: View {
             )
         }
         .onAppear {
-            // With no tabs yet the shell has nothing to show; open the switcher
-            // so the list (and its new-tab affordance) is reachable.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                if viewModel.currentTab == nil {
-                    isTabSwitcherPresented = true
-                }
+            // Launching with no tab at all — nothing restored to an address —
+            // lands on the start page rather than an empty shell: open a fresh
+            // tab, which renders the start page until an address is entered.
+            if viewModel.currentTab == nil {
+                let newTab = viewModel.addNewTab()
+                viewModel.switchToTab(id: newTab.id)
             }
         }
         .onChange(of: viewModel.currentTabId) { _, newValue in
