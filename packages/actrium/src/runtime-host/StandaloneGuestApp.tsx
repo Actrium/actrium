@@ -157,6 +157,7 @@ const hostComponents: ComponentMap = {
 type Props = {
   onLoadState?: (error?: string, code?: string) => void;
   nativeModules?: typeof NativeModules;
+  nativeServiceCallReplyGraceMs?: number;
   tab: TabConfig;
   isOverviewMode?: boolean;
   containerWidth?: number;
@@ -267,6 +268,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   containerHeight,
   onLoadState,
   nativeModules,
+  nativeServiceCallReplyGraceMs,
 }) => {
   const [content, setContent] = React.useState<React.ReactElement | null>(null);
   const [error, setError] = React.useState<{ code: string; detail?: string } | null>(null);
@@ -525,6 +527,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
       hasServiceCapability,
       hasServiceOnCapability,
       callActr: callServiceActr,
+      serviceCallReplyGraceMs: tab.serviceCallUrl ? undefined : nativeServiceCallReplyGraceMs,
       serviceEventSource,
       serviceStreams,
       sendServiceUpload: (input) => sendNativeServiceUpload(streamBridge, tab.id, tab.reloadKey ?? 0, input),
@@ -742,6 +745,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     stopSpeech,
     cancelSpeech,
     nativeModules,
+    nativeServiceCallReplyGraceMs,
     onLoadState,
   ]);
 
