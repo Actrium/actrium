@@ -1097,3 +1097,66 @@ async fn data_prefers_relay_until_ice_is_direct_and_falls_back_without_replaying
     assert_eq!(relay.send_count.load(Ordering::Relaxed), 2);
     assert_eq!(rtc.send_count.load(Ordering::Relaxed), 1);
 }
+
+#[derive(Debug)]
+struct AlwaysFailConnectWire {
+    conn_type: ConnType,
+    error_message: String,
+}
+
+#[async_trait]
+impl WireHandle for AlwaysFailConnectWire {
+    fn connection_type(&self) -> ConnType {
+        self.conn_type
+    }
+
+    fn priority(&self) -> u8 {
+        1
+    }
+
+    async fn connect(&self) -> NetworkResult<()> {
+        Err(NetworkError::PeerConnectionClosed(
+            self.error_message.clone(),
+        ))
+    }
+
+    fn is_connected(&self) -> bool {
+        false
+    }
+
+    async fn close(&self) -> NetworkResult<()> {
+        Ok(())
+    }
+
+    async fn get_lane(&self, _payload_type: PayloadType) -> NetworkResult<Arc<dyn DataLane>> {
+        Err(NetworkError::ConnectionClosed("never connected".into()))
+    }
+
+    async fn invalidate_lane(&self, _payload_type: PayloadType) {}
+}
+
+#[tokio::test]
+async fn wait_for_rpc_lane_surfaces_underlying_transport_setup_failure() {
+    let transport = test_transport(vec![Arc::new(AlwaysFailConnectWire {
+        conn_type: ConnType::WebRTC,
+        error_message:
+            "RTC peer test connection attempt became terminal (Some(PeerConnectionBuildFailed))"
+                .into(),
+    })])
+    .await;
+
+    let err = timeout(Duration::from_secs(2), transport.wait_for_rpc_lane())
+        .await
+        .expect("wait_for_rpc_lane must not hang when all candidates fail")
+        .expect_err("wait_for_rpc_lane must fail when no transport can connect");
+
+    let detail = err.to_string();
+    assert!(
+        detail.contains("Peer has no usable RPC channel"),
+        "expected no-usable-channel prefix, got: {detail}"
+    );
+    assert!(
+        detail.contains("WebRTC:") && detail.contains("PeerConnectionBuildFailed"),
+        "expected underlying WebRTC setup failure detail, got: {detail}"
+    );
+}
