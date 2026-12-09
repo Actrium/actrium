@@ -260,12 +260,28 @@ class HomeActivity : AppCompatActivity() {
         }
 
         val restoredActive = GuestTabStore.activeTab()
-        if (restoredActive != null) {
-            // Restart restore (macOS restoreSessionIfNeeded): the persisted
-            // session only carries addresses, so the active tab is
-            // re-resolved through the normal verified navigation path; the
-            // remaining tabs re-resolve lazily when switched to.
-            viewModel.submit(restoredActive.address)
+        when {
+            restoredActive == null -> guestSurfaceController.showBlank()
+            restoredActive.isLoaded -> {
+                // The verified package and renderer state survived the Activity.
+                // Reattach them instead of restarting the Guest through a network
+                // navigation; a disk-restored tab has no package and resolves below.
+                frontRevisionRegistry.activate(restoredActive.tabId, restoredActive.frontRevision!!)
+                guestSurfaceController.showGuest(
+                    tabId = restoredActive.tabId,
+                    fingerprint = restoredActive.fingerprint!!,
+                    packageBytes = restoredActive.packageBytes!!,
+                    profileJson = restoredActive.profileJson!!,
+                    frontRevision = restoredActive.frontRevision!!,
+                    reuseLoaded = true,
+                )
+                viewModel.displayAddress(restoredActive.address)
+            }
+            else -> {
+                // Persisted sessions only carry addresses. Resolve the active
+                // address through verification; other tabs resolve lazily.
+                viewModel.submit(restoredActive.address)
+            }
         }
     }
 
