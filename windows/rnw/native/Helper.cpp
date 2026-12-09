@@ -107,6 +107,11 @@ class View {
       SetFocus(winrt::Microsoft::UI::GetWindowFromWindowId(bridge.WindowId()));
   }
 
+  void RestoreFocus() const {
+    if (!island.NavigateFocus(rn::FocusNavigationRequest(rn::FocusNavigationReason::Restore)).WasFocusMoved())
+      Focus();
+  }
+
   HWND Handle() const { return window; }
 
  private:
@@ -222,7 +227,7 @@ class Renderer {
         auto data = packet.GetNamedObject(L"data");
         view->second.surface->Resize(static_cast<int>(data.GetNamedNumber(L"width")), static_cast<int>(data.GetNamedNumber(L"height")));
       } else if (type == L"focus")
-        view->second.surface->Focus();
+        view->second.surface->RestoreFocus();
     }
     Reply(packet, result);
   }

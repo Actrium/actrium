@@ -168,6 +168,9 @@ function Update-TextInputSubmit([string] $sourceRoot) {
         '      onSubmitEditingArgs.eventCount = ++m_nativeEventCount;' =
             '      // Submitting does not change the text revision used for controlled updates.' + $newline +
             '      onSubmitEditingArgs.eventCount = m_nativeEventCount;'
+        '    onEndEditingArgs.eventCount = ++m_nativeEventCount;' =
+            '    // Losing focus does not change the text revision used for controlled updates.' + $newline +
+            '    onEndEditingArgs.eventCount = m_nativeEventCount;'
     }
     foreach ($before in $changes.Keys) {
         $after = $changes[$before]
@@ -186,41 +189,106 @@ function Update-TextInputSubmit([string] $sourceRoot) {
 }
 
 function Update-IslandFocus([string] $sourceRoot) {
-    $rootPath = Join-Path $sourceRoot 'Microsoft.ReactNative/Fabric/Composition/RootComponentView.cpp'
-    $root = [IO.File]::ReadAllText($rootPath)
-    $newline = if ($root.Contains("`r`n")) { "`r`n" } else { "`n" }
-    $suffix = $newline + '  }'
-    $before = '    winrt::get_self<winrt::Microsoft::ReactNative::implementation::ComponentView>(value)->onGotFocus(args);' + $suffix
-    $after = $before + ' else {' + $newline + '    m_focusedComponent = nullptr;' + $suffix
-    if (!$root.Contains($after)) {
-        $position = $root.IndexOf($before, [StringComparison]::Ordinal)
-        if ($position -lt 0 -or $position -ne $root.LastIndexOf($before, [StringComparison]::Ordinal)) {
-            throw "The focused component reset does not match RNW $rnwVersion."
-        }
-        [IO.File]::WriteAllText($rootPath, $root.Replace($before, $after))
-    }
+    $composition = Join-Path $sourceRoot 'Microsoft.ReactNative/Fabric/Composition'
+    $resume = @'
+void RootComponentView::SuspendFocus() noexcept {
+  if (!m_focusedComponent) return;
+  m_suspendedFocus = ::Microsoft::ReactNative::ReactTaggedView(m_focusedComponent);
+  SetFocusedComponent(nullptr, winrt::Microsoft::ReactNative::FocusNavigationDirection::None);
+}
 
-    $path = Join-Path $sourceRoot 'Microsoft.ReactNative/Fabric/Composition/ReactNativeIsland.cpp'
-    $source = [IO.File]::ReadAllText($path)
+bool RootComponentView::RestoreFocus() noexcept {
+  if (m_focusedComponent) return true;
+  const auto previous = m_suspendedFocus.view();
+  const auto previousTag = m_suspendedFocus.Tag();
+  m_suspendedFocus = ::Microsoft::ReactNative::ReactTaggedView(nullptr);
+  if (!previous || previous.Tag() != previousTag) return false;
+  const auto component = winrt::get_self<winrt::Microsoft::ReactNative::implementation::ComponentView>(previous);
+  if (!component->isMounted() || !component->focusable() || component->rootComponentView() != this) return false;
+  TrySetFocusedComponent(previous, winrt::Microsoft::ReactNative::FocusNavigationDirection::None);
+  return m_focusedComponent != nullptr;
+}
+
+'@
+    $gotFocus = '    winrt::get_self<winrt::Microsoft::ReactNative::implementation::ComponentView>(value)->onGotFocus(args);'
+    $navigate = 'bool RootComponentView::NavigateFocus(const winrt::Microsoft::ReactNative::FocusNavigationRequest &request) noexcept {'
+    $reason = '    if (m_focusedComponent)'
+    $viewReason = '  auto view = (request.Reason() == winrt::Microsoft::ReactNative::FocusNavigationReason::Last)'
+    $declaration = '  winrt::Microsoft::ReactNative::ComponentView GetFocusedComponent() noexcept;'
+    $member = '  winrt::Microsoft::ReactNative::ComponentView m_focusedComponent{nullptr};'
+    $request = @'
+              args.Result(
+                  rootView->NavigateFocus(winrt::Microsoft::ReactNative::FocusNavigationRequest(
+                      winrt::Microsoft::ReactNative::FocusNavigationReason::First))
+'@
+    $routeRequest = @'
+              using NativeReason = winrt::Microsoft::UI::Input::FocusNavigationReason;
+              using ReactReason = winrt::Microsoft::ReactNative::FocusNavigationReason;
+              const auto nativeReason = args.Request().Reason();
+              auto reason = ReactReason::First;
+              if (nativeReason == NativeReason::Restore || nativeReason == NativeReason::Programmatic) {
+                reason = ReactReason::Restore;
+              } else if (nativeReason == NativeReason::Last) {
+                reason = ReactReason::Last;
+              }
+              args.Result(
+                  rootView->NavigateFocus(winrt::Microsoft::ReactNative::FocusNavigationRequest(reason))
+'@
+    $changes = [ordered]@{
+        'RootComponentView.h' = [ordered]@{
+            $declaration = "$declaration`n  void SuspendFocus() noexcept;"
+            $member = "  bool RestoreFocus() noexcept;`n`n$member`n  ::Microsoft::ReactNative::ReactTaggedView m_suspendedFocus{nullptr};"
+        }
+        'RootComponentView.cpp' = [ordered]@{
+            "$gotFocus`n  }" = "$gotFocus`n  } else {`n    m_focusedComponent = nullptr;`n  }"
+            '    m_focusedComponent = value;' = "    m_suspendedFocus = ::Microsoft::ReactNative::ReactTaggedView(nullptr);`n    m_focusedComponent = value;"
+            $navigate = "$resume`n$navigate"
+            "  if (request.Reason() == winrt::Microsoft::ReactNative::FocusNavigationReason::Restore) {`n$reason`n      return true;`n  }" =
+                "  if (request.Reason() == winrt::Microsoft::ReactNative::FocusNavigationReason::Restore && RestoreFocus()) {`n    return true;`n  }"
+            $viewReason = "  const bool last = request.Reason() == winrt::Microsoft::ReactNative::FocusNavigationReason::Last;`n  auto view = last"
+            "        request.Reason() == winrt::Microsoft::ReactNative::FocusNavigationReason::First`n            ? winrt::Microsoft::ReactNative::FocusNavigationDirection::First`n            : winrt::Microsoft::ReactNative::FocusNavigationDirection::Last);" =
+                "        last ? winrt::Microsoft::ReactNative::FocusNavigationDirection::Last`n             : winrt::Microsoft::ReactNative::FocusNavigationDirection::First);"
+            "void RootComponentView::stop() noexcept {`n  SetFocusedComponent" =
+                "void RootComponentView::stop() noexcept {`n  m_suspendedFocus = ::Microsoft::ReactNative::ReactTaggedView(nullptr);`n  SetFocusedComponent"
+        }
+        'ReactNativeIsland.cpp' = [ordered]@{ $request = $routeRequest }
+    }
     $anchor = '    // ContentIsland does not support weak_ref, so we cannot use auto_revoke for these events'
     $handler = @'
     focusController.LostFocus([weakThis = get_weak()](auto const &, auto const &) {
       if (auto island = weakThis.get()) {
         if (auto rootView = island->GetComponentView()) {
-          rootView->SetFocusedComponent(nullptr, winrt::Microsoft::ReactNative::FocusNavigationDirection::None);
+          rootView->SuspendFocus();
         }
       }
     });
 
 '@
-    $newline = if ($source.Contains("`r`n")) { "`r`n" } else { "`n" }
-    $handler = ($handler -replace '\r?\n', $newline) + $newline
-    if ($source.Contains($handler + $anchor)) { return }
-    $position = $source.IndexOf($anchor, [StringComparison]::Ordinal)
-    if ($position -lt 0 -or $position -ne $source.LastIndexOf($anchor, [StringComparison]::Ordinal)) {
-        throw "The island focus patch does not match RNW $rnwVersion."
+    foreach ($file in $changes.Keys) {
+        $path = Join-Path $composition $file
+        $source = [IO.File]::ReadAllText($path)
+        $updated = $source
+        $newline = if ($source.Contains("`r`n")) { "`r`n" } else { "`n" }
+        $replacements = $changes[$file]
+        if ($file -eq 'ReactNativeIsland.cpp') {
+            $lostFocus = ($handler -replace '\r?\n', $newline) + $newline + $anchor
+            $legacy = $lostFocus.Replace('rootView->SuspendFocus();',
+                'rootView->SetFocusedComponent(nullptr, winrt::Microsoft::ReactNative::FocusNavigationDirection::None);')
+            $before = if ($source.Contains($legacy)) { $legacy } else { $anchor }
+            $replacements[$before] = $lostFocus
+        }
+        foreach ($before in $replacements.Keys) {
+            $after = $replacements[$before] -replace '\r?\n', $newline
+            if ($updated.Contains($after)) { continue }
+            $before = $before -replace '\r?\n', $newline
+            $position = $updated.IndexOf($before, [StringComparison]::Ordinal)
+            if ($position -lt 0 -or $position -ne $updated.LastIndexOf($before, [StringComparison]::Ordinal)) {
+                throw "The focus patch for $file does not match RNW $rnwVersion."
+            }
+            $updated = $updated.Replace($before, $after)
+        }
+        if ($updated -cne $source) { [IO.File]::WriteAllText($path, $updated) }
     }
-    [IO.File]::WriteAllText($path, $source.Insert($position, $handler))
 }
 
 Push-Location -LiteralPath $work
