@@ -37,6 +37,12 @@ data class RendererTabAttachment(
     val attachmentId: String,
 )
 
+enum class RendererAttachResult {
+    ATTACHED,
+    SUPERSEDED,
+    FAILED,
+}
+
 class RendererProcessPool(
     private val context: Context,
     private val onRendererCrashed: (fingerprint: String, attachments: Set<RendererTabAttachment>) -> Unit,
@@ -103,7 +109,7 @@ class RendererProcessPool(
         attachmentId: String,
         reuseLoaded: Boolean = false,
         shouldEmbed: () -> Boolean = { true },
-        onComplete: (success: Boolean, errorMessage: String?) -> Unit = { _, _ -> },
+        onComplete: (result: RendererAttachResult, errorMessage: String?) -> Unit = { _, _ -> },
     ) {
         val accepted = execute {
             val previous = slots.firstOrNull { tabId in it.tabIds }?.let { slot ->
@@ -153,7 +159,7 @@ class RendererProcessPool(
                 ) ?: error("renderer returned no SurfacePackage")
                 val packageReplaced = packageBytes != null && !alreadyLoaded
                 if (packageReplaced) {
-                    feedPackage(service, tabId, packageBytes!!, profileJson, frontRevision)?.let { message ->
+                    feedPackage(service, tabId, packageBytes!!, profileJson, frontRevision, attachmentId)?.let { message ->
                         error(message)
                     }
                 }
@@ -162,12 +168,16 @@ class RendererProcessPool(
                     // is ready, and never let a stale attach replace a newer
                     // selection while this completion waits on the main queue.
                     if (shouldEmbed()) {
+                        // This oneway call and the surface swap share Home's
+                        // main-thread commit point. The renderer keeps the old
+                        // root mounted until it processes this exact attachment.
+                        if (packageReplaced) service.commitPackage(tabId, attachmentId)
                         surfaceView.setChildSurfacePackage(surfacePackage)
                         AppLog.i(TAG) { "embedded tab $tabId ($fingerprint) into host surface" }
-                        onComplete(true, null)
+                        onComplete(RendererAttachResult.ATTACHED, null)
                     } else {
-                        restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous, packageReplaced) {
-                            onComplete(true, null)
+                        restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+                            onComplete(RendererAttachResult.SUPERSEDED, null)
                         }
                     }
                 }
@@ -175,52 +185,32 @@ class RendererProcessPool(
                 restorePreviousTab(tabId, frontRevision, attachmentId, previous)
                 AppLog.e(TAG, e) { "failed to attach tab $tabId ($fingerprint)" }
                 val message = e.message ?: "The Guest could not be attached"
-                mainHandler.post { onComplete(false, message) }
+                mainHandler.post { onComplete(RendererAttachResult.FAILED, message) }
             }
         }
         if (!accepted) {
-            mainHandler.post { onComplete(false, "The renderer process pool is closed") }
+            mainHandler.post {
+                onComplete(RendererAttachResult.FAILED, "The renderer process pool is closed")
+            }
         }
     }
 
-    /** A replacement can become stale after its package was installed but
-     *  before its surface commits. Reinstall the previous verified package so
-     *  the still-visible surface keeps a matching renderer and Host revision. */
+    /** A superseded replacement was only staged, so the mounted Guest and its
+     *  in-memory state are untouched. Discard that attachment's stage and put
+     *  the previous slot metadata back before Home cleans up its registration. */
     private fun restoreSupersededAttachment(
         tabId: String,
         frontRevision: String,
         attachmentId: String,
         previous: PreviousTabState?,
-        packageReplaced: Boolean,
         completion: () -> Unit,
     ) {
         val accepted = execute {
             try {
-                if (previous != null &&
-                    previous.slot.tabRevisions[tabId] == frontRevision &&
-                    previous.slot.tabAttachments[tabId] == attachmentId
-                ) {
-                    val packageBytes = previous.packageBytes.takeIf { packageReplaced }
-                    val service = previous.slot.service
-                    if (packageBytes == null) {
-                        restorePreviousTab(tabId, frontRevision, attachmentId, previous)
-                    } else if (service != null) {
-                        val error = feedPackage(
-                            service,
-                            tabId,
-                            packageBytes,
-                            previous.profileJson,
-                            previous.frontRevision,
-                        )
-                        if (error == null) {
-                            restorePreviousTab(tabId, frontRevision, attachmentId, previous)
-                        } else {
-                            AppLog.e(TAG) { "failed to restore superseded tab $tabId: $error" }
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                AppLog.e(TAG, e) { "failed to restore superseded tab $tabId" }
+                val slot = previous?.slot ?: slots.firstOrNull { tabId in it.tabIds }
+                runCatching { slot?.service?.discardPackage(tabId, attachmentId) }
+                    .onFailure { AppLog.w(TAG, it) { "failed to discard superseded package $tabId" } }
+                restorePreviousTab(tabId, frontRevision, attachmentId, previous)
             } finally {
                 mainHandler.post { completion() }
             }
@@ -262,12 +252,13 @@ class RendererProcessPool(
         packageBytes: ByteArray,
         profileJson: String?,
         frontRevision: String,
+        attachmentId: String,
     ): String? {
         val temp = File.createTempFile("guest-feed", ".actr", appContext.cacheDir)
         try {
             temp.writeBytes(packageBytes)
             ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-                return service.loadPackage(tabId, fd, profileJson, frontRevision)
+                return service.loadPackage(tabId, fd, profileJson, frontRevision, attachmentId)
             }
         } finally {
             temp.delete()

@@ -3,6 +3,7 @@ package io.actrium.app.home
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import io.actrium.app.renderer.RendererAttachResult
 import io.actrium.app.renderer.RendererProcessPool
 
 /**
@@ -54,7 +55,7 @@ class GuestSurfaceController(
         attachmentId: String,
         reuseLoaded: Boolean = false,
         shouldEmbed: () -> Boolean = { true },
-        onComplete: (success: Boolean, errorMessage: String?) -> Unit = { _, _ -> },
+        onComplete: (result: RendererAttachResult, errorMessage: String?) -> Unit = { _, _ -> },
     ) {
         val previousTabId = showingTabId
         val previousFrontRevision = shownFrontRevision
@@ -78,16 +79,16 @@ class GuestSurfaceController(
                     showingTabId == tabId && shownFrontRevision == frontRevision &&
                         shownAttachmentId == attachmentId && shouldEmbed()
                 },
-            ) { success, errorMessage ->
-                if (!success && showingTabId == tabId && shownFrontRevision == frontRevision &&
-                    shownAttachmentId == attachmentId
+            ) { result, errorMessage ->
+                if (result == RendererAttachResult.FAILED && showingTabId == tabId &&
+                    shownFrontRevision == frontRevision && shownAttachmentId == attachmentId
                 ) {
                     showingTabId = previousTabId
                     shownFrontRevision = previousFrontRevision
                     shownAttachmentId = previousAttachmentId
                     if (previousTabId == null) showBlank()
                 }
-                onComplete(success, errorMessage)
+                onComplete(result, errorMessage)
             }
         }
         if (surfaceReady) {

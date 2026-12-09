@@ -28,6 +28,7 @@ import io.actrium.app.core.actr.RealmFrontResolver
 import io.actrium.app.core.actr.RealmJoinService
 import io.actrium.app.core.log.AppLog
 import io.actrium.app.databinding.ActivityHomeBinding
+import io.actrium.app.renderer.RendererAttachResult
 import io.actrium.app.renderer.RendererProcessPool
 import io.actrium.app.renderer.RendererTabAttachment
 import io.actrium.app.renderer.KeelCapabilityRequest
@@ -280,16 +281,17 @@ class HomeActivity : AppCompatActivity() {
                 latestGuestAttachRevision == frontRevision &&
                     viewModel.isNavigationCurrent(front.navigationGeneration)
             },
-        ) { success, errorMessage ->
-            if (latestGuestAttachRevision != frontRevision ||
+        ) { result, errorMessage ->
+            if (result == RendererAttachResult.SUPERSEDED || latestGuestAttachRevision != frontRevision ||
                 !viewModel.isNavigationCurrent(front.navigationGeneration)
             ) {
+                if (latestGuestAttachRevision == frontRevision) latestGuestAttachRevision = null
                 closeGuestSessionIfCurrent(tab.tabId, frontRevision)
                 restorePreviousRegistration(previousRegistration)
                 return@showGuest
             }
             latestGuestAttachRevision = null
-            if (success) {
+            if (result == RendererAttachResult.ATTACHED) {
                 // tabId is the realm name, so navigating to the same realm
                 // refreshes that tab instead of duplicating it.
                 GuestTabStore.upsert(tab)

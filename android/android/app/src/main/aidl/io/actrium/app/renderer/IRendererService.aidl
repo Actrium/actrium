@@ -26,9 +26,17 @@ interface IRendererService {
      * Feeds a verified .actr package to the tab. The fd is positioned at 0;
      * the renderer receives its own dup and closes it after reading. The
      * caller closes its descriptor once the call returns. Returns null after
-     * the package is installed, or an error message before the tab is committed.
+     * the package is staged, or an error message before the tab is committed.
+     * Staging does not replace the currently mounted Guest.
      */
-    String loadPackage(String tabId, in ParcelFileDescriptor packageFd, String profileJson, String frontRevision);
+    String loadPackage(String tabId, in ParcelFileDescriptor packageFd, String profileJson, String frontRevision, String attachmentId);
+
+    /** Atomically requested at the host's surface-commit boundary. The renderer
+     *  installs only this attachment's staged package on its main thread. */
+    oneway void commitPackage(String tabId, String attachmentId);
+
+    /** Discards a staged replacement whose navigation was superseded. */
+    oneway void discardPackage(String tabId, String attachmentId);
 
     void setViewport(String tabId, int width, int height);
 

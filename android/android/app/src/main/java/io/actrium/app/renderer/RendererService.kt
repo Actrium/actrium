@@ -20,6 +20,7 @@ import io.actrium.app.core.log.AppLog
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipFile
@@ -42,9 +43,18 @@ open class RendererService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val tabs = mutableMapOf<String, TabSurface>()
+    private val stagedPackages = ConcurrentHashMap<PackageKey, StagedPackage>()
 
     @Volatile
     private var host: IRendererHost? = null
+
+    private data class PackageKey(val tabId: String, val attachmentId: String)
+
+    private data class StagedPackage(
+        val frontRevision: String,
+        val code: String,
+        val profileJson: String,
+    )
 
     private data class TabSurface(
         val scvh: SurfaceControlViewHost,
@@ -89,31 +99,42 @@ open class RendererService : Service() {
             packageFd: ParcelFileDescriptor?,
             profileJson: String?,
             frontRevision: String?,
+            attachmentId: String?,
         ): String? {
             packageFd ?: return "The Guest package descriptor is missing"
+            val key = PackageKey(tabId, attachmentId.orEmpty())
             return try {
                 val revision = frontRevision?.takeIf { it.isNotEmpty() }
                     ?: error("The Front revision is missing")
+                require(!attachmentId.isNullOrEmpty()) { "The renderer attachment ID is missing" }
                 val bytes = ParcelFileDescriptor.AutoCloseInputStream(packageFd).use { it.readBytes() }
                 val code = extractGuestBundle(bytes, profileJson)
-                val replaceRunningGuest = RendererGuestHolder.guestPackage(tabId) != null
-                RendererGuestHolder.setGuestCode(tabId, code, profileJson ?: "{}")
-                if (replaceRunningGuest) {
-                    mainHandler.post {
-                        val root = tabs[tabId]?.view ?: return@post
-                        // The guest host pulls its package only on mount. Restart
-                        // the root after both new package and profile are visible
-                        // so the old Front cannot run with new host authorization.
-                        root.unmountReactApplication()
-                        startGuestApplication(root, tabId, revision)
-                    }
-                }
-                AppLog.i(TAG) { "guest bundle ready for $tabId: ${code.length} chars (pid=${Process.myPid()})" }
+                stagedPackages[key] = StagedPackage(revision, code, profileJson ?: "{}")
+                AppLog.i(TAG) { "guest bundle staged for $tabId: ${code.length} chars (pid=${Process.myPid()})" }
                 null
             } catch (e: Exception) {
+                stagedPackages.remove(key)
                 AppLog.e(TAG, e) { "failed to load package for $tabId" }
                 e.message ?: "Failed to load the guest package"
             }
+        }
+
+        override fun commitPackage(tabId: String, attachmentId: String?) {
+            mainHandler.post {
+                val key = PackageKey(tabId, attachmentId.orEmpty())
+                val staged = stagedPackages.remove(key) ?: return@post
+                val tab = tabs[tabId] ?: return@post
+                RendererGuestHolder.setGuestCode(tabId, staged.code, staged.profileJson)
+                // Keep the currently mounted Guest untouched until Home commits
+                // this navigation. Only now replace its root and initial props.
+                tab.view.unmountReactApplication()
+                startGuestApplication(tab.view, tabId, staged.frontRevision)
+                AppLog.i(TAG) { "guest bundle committed for $tabId (pid=${Process.myPid()})" }
+            }
+        }
+
+        override fun discardPackage(tabId: String, attachmentId: String?) {
+            stagedPackages.remove(PackageKey(tabId, attachmentId.orEmpty()))
         }
 
         override fun setViewport(tabId: String, width: Int, height: Int) {
@@ -160,6 +181,7 @@ open class RendererService : Service() {
         override fun closeTab(tabId: String) {
             mainHandler.post {
                 tabs.remove(tabId)?.let(::releaseTabSurface)
+                stagedPackages.keys.removeIf { it.tabId == tabId }
                 RendererGuestHolder.remove(tabId)
                 AppLog.i(TAG) { "closeTab $tabId (pid=${Process.myPid()})" }
             }
@@ -207,6 +229,7 @@ open class RendererService : Service() {
         mainHandler.post {
             tabs.values.forEach(::releaseTabSurface)
             tabs.clear()
+            stagedPackages.clear()
         }
         super.onDestroy()
     }
@@ -219,8 +242,8 @@ open class RendererService : Service() {
     }
 
     /** Starts this process's RN instance on the ActriumGuestHost component.
-     *  The verified guest code is pulled by JS via RendererGuestModule once
-     *  the bundle is up (loadPackage may land before or after RN is ready). */
+     *  loadPackage only stages verified code; commitPackage publishes it and
+     *  restarts this root at Home's navigation commit boundary. */
     private fun buildGuestView(context: Context, tabId: String, frontRevision: String): ReactRootView {
         val reactRootView = ReactRootView(context)
         // ReactDelegate does this for Activity-hosted roots. A manually created
