@@ -10,6 +10,7 @@
 import SwiftUI
 import Kingfisher
 import ActriumShellUI
+import ActriumCore
 
 private enum ChromeTabNotificationContract {
     static let systemAppType = RuntimeBridgeContract.systemAppType
@@ -566,6 +567,9 @@ struct ChromeTabFocusView: View {
 
     @State private var hoveredTabId: UUID?
     @State private var viewWidth: CGFloat = 390
+    /// Favorites shown on the start page; loaded on the page's appear so the
+    /// body itself never reads the database.
+    @State private var startPageBookmarks: [AppleBrowserBookmarkItem] = []
     /// Whole chrome bar height, matching the macOS toolbar (45).
     private let tabHeight: CGFloat = ShellTheme.toolbarHeight
     private let maxTabWidth: CGFloat = 240
@@ -601,6 +605,26 @@ struct ChromeTabFocusView: View {
             // Content Area
             GeometryReader { geometry in
                 if let tab = currentTab {
+                    // A fresh tab with no address yet renders the start page
+                    // (Favorites / History switcher over the tile grid) instead
+                    // of the blank RN shell, mirroring the macOS and phone
+                    // shells.
+                    if tab.isPhoneStartPage {
+                        PhoneStartPageView(
+                            bookmarks: startPageBookmarks,
+                            historyItems: historyVM.recentItems,
+                            onOpen: { url in
+                                viewModel.submitAddress(url.absoluteString)
+                            }
+                        )
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .id(tab.id)
+                        .onAppear {
+                            viewWidth = geometry.size.width
+                            startPageBookmarks = BrowserDataRepository.shared.loadBookmarks(limit: 24)
+                            historyVM.loadRecent(limit: 24)
+                        }
+                    } else {
                     SingleTabRootView(
                         tab: tab,
                         viewModel: viewModel,
@@ -647,6 +671,7 @@ struct ChromeTabFocusView: View {
                                 title: tab.title
                             )
                         )
+                    }
                     }
                 }
             }
