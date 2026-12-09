@@ -416,7 +416,7 @@ nonisolated enum ActrPackageCache {
 
     // MARK: - Unzip
 
-    /// Unzips an .actr archive with /usr/bin/ditto (reliable macOS unzipping).
+    /// Unzips an .actr archive with /usr/bin/ditto.
     static func unzipArchive(_ archive: URL, to destination: URL) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
@@ -438,5 +438,65 @@ nonisolated enum ActrPackageCache {
                 userInfo: [NSLocalizedDescriptionKey: "Unzip failed: \(output)"]
             )
         }
+
+        try recoverAppendedSignatureIfNeeded(from: archive, to: destination)
+    }
+
+    /// Some valid ZIPs have an earlier central directory before an appended
+    /// manifest.sig. ditto can stop at that directory and still exit with zero.
+    /// Read only the fixed signature entry; the caller still verifies it and
+    /// every declared payload before the extraction can enter the cache.
+    private static func recoverAppendedSignatureIfNeeded(from archive: URL, to destination: URL) throws {
+        let signatureURL = destination.appendingPathComponent("manifest.sig", isDirectory: false)
+        guard (try? FileManager.default.attributesOfItem(atPath: signatureURL.path)) == nil else {
+            return
+        }
+
+        let tempDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("actr-unzip-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDirectory) }
+        let safeArchive = tempDirectory.appendingPathComponent("archive.actr", isDirectory: false)
+        try FileManager.default.createSymbolicLink(
+            at: safeArchive,
+            withDestinationURL: archive.standardizedFileURL
+        )
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        process.arguments = ["-p", safeArchive.path, "manifest.sig"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        let output = Pipe()
+        process.standardOutput = output
+        do {
+            try process.run()
+        } catch {
+            // The caller handles a missing signature according to its policy.
+            return
+        }
+
+        var waited = false
+        defer {
+            try? output.fileHandleForReading.close()
+            if !waited {
+                if process.isRunning { process.terminate() }
+                process.waitUntilExit()
+            }
+        }
+        var signature = Data()
+        while signature.count <= 64 {
+            guard let chunk = try output.fileHandleForReading.read(upToCount: 65 - signature.count),
+                  !chunk.isEmpty else { break }
+            signature.append(chunk)
+        }
+        // A signature is exactly 64 bytes. Do not buffer unbounded ZIP output.
+        guard signature.count <= 64 else { return }
+        process.waitUntilExit()
+        waited = true
+        guard process.terminationReason == .exit,
+              process.terminationStatus == 0,
+              signature.count == 64 else { return }
+        try signature.write(to: signatureURL, options: .withoutOverwriting)
     }
 }
