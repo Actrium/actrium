@@ -93,12 +93,56 @@ struct FocusModeNavigationBar: View {
     /// Record the last label number to judge whether the label is new
     @State private var previousTabCount: Int = 0
 
-    // Calculate whether scrolling is required
-    private var needsScrolling: Bool {
-        let tabAreaWidth = availableWidth - Self.trailingControlsWidth // menu capsule + control capsule
+    /// Width the strip has for Tabs, after the trailing control capsule.
+    private var tabAreaWidth: CGFloat {
+        availableWidth - Self.trailingControlsWidth
+    }
+
+    // Whether the strip is out of room at the preferred width.
+    private var needsFolding: Bool {
         let tabWidth = calculateTabWidth()
-        let totalTabsWidth = CGFloat(viewModel.tabs.count) * (tabWidth + 2) // Every one. tab Add Spacing
+        let totalTabsWidth = CGFloat(viewModel.tabs.count) * (tabWidth + 2)
         return totalTabsWidth > tabAreaWidth
+    }
+
+    /// The macOS fold: outer Tabs narrow to a peek at the strip's ends while
+    /// the middle Tabs keep their preferred width, shrinking toward the
+    /// compressed floor before the strip falls back to scrolling.
+    /// Returns per-Tab widths, or nil when folding cannot fit.
+    private func foldedTabWidths() -> [CGFloat]? {
+        let count = viewModel.tabs.count
+        guard count > 2, needsFolding else { return nil }
+
+        let peeks = 2 * ShellTheme.foldPeekWidth
+        let middle = count - 2
+        let remaining = tabAreaWidth - peeks
+        guard middle > 0 else { return nil }
+        let middleEven = (remaining - CGFloat(middle) * 2) / CGFloat(middle)
+        let preferred = calculateTabWidth()
+        let middleWidth: CGFloat
+        if middleEven >= preferred {
+            middleWidth = preferred
+        } else if middleEven >= ShellTheme.foldMiddleFloor {
+            middleWidth = ShellTheme.foldMiddleFloor
+        } else if middleEven >= ShellTheme.foldMiddleCompressedFloor {
+            middleWidth = ShellTheme.foldMiddleCompressedFloor
+        } else {
+            return nil // Even compressed does not fit: fall back to scrolling.
+        }
+        return [ShellTheme.foldPeekWidth]
+            + Array(repeating: middleWidth, count: middle)
+            + [ShellTheme.foldPeekWidth]
+    }
+
+    /// How many Tabs stack behind each end peek: the surplus over what the
+    /// middle row could show at the compressed floor, split to both ends.
+    private func foldStackDepths() -> (leading: Int, trailing: Int) {
+        let count = viewModel.tabs.count
+        guard count > 2, foldedTabWidths() != nil else { return (0, 0) }
+        let middle = count - 2
+        let room = Int((tabAreaWidth - 2 * ShellTheme.foldPeekWidth) / (ShellTheme.foldMiddleCompressedFloor + 2))
+        let surplus = max(0, middle - room)
+        return (surplus / 2, surplus - surplus / 2)
     }
 
     /// Select tab Yes. tabs Index in List
@@ -172,7 +216,9 @@ struct FocusModeNavigationBar: View {
         HStack(spacing: 0) {
             // Middle: Tab List. The new-tab and view-switch controls live in
             // the trailing capsule instead of flanking the strip.
-            if needsScrolling {
+            if foldedTabWidths() != nil {
+                foldedTabs
+            } else if needsFolding {
                 scrollingTabs
             } else {
                 staticTabsWithAddButton
@@ -224,10 +270,61 @@ struct FocusModeNavigationBar: View {
         .frame(maxWidth: .infinity)
     }
 
+    /// Folded strip: outer peeks with the macOS stacked contour, middle Tabs
+    /// at the folded width. Tapping a peek selects that Tab, which re-lays the
+    /// strip with it fully rendered.
+    private var foldedTabs: some View {
+        let widths = foldedTabWidths() ?? []
+        let depths = foldStackDepths()
+        return HStack(spacing: 0) {
+            ForEach(Array(viewModel.tabs.enumerated()), id: \.element.id) { index, tab in
+                let width = index < widths.count ? widths[index] : calculateTabWidth()
+                let isLeadingPeek = index == 0
+                let isTrailingPeek = index == viewModel.tabs.count - 1
+                let isPeek = (isLeadingPeek || isTrailingPeek) && viewModel.tabs.count > 2
+
+                tabItemView(at: index, width: width)
+                    .overlay {
+                        if isPeek {
+                            // The macOS edge-stack contour: the Tab's own
+                            // shape stroked once per accumulated layer, offset
+                            // toward the strip's end, one point per layer up to
+                            // five and compressed beyond — the C-shaped rim the
+                            // fold shows on its outer edge.
+                            let stackDepth = isLeadingPeek ? depths.leading : depths.trailing
+                            let shape = UnevenRoundedRectangle(
+                                cornerRadii: .init(
+                                    topLeading: isLeadingPeek ? ShellTheme.edgeTabCornerRadius : ShellTheme.tabCornerRadius,
+                                    bottomLeading: isLeadingPeek ? ShellTheme.edgeTabCornerRadius : ShellTheme.tabCornerRadius,
+                                    bottomTrailing: isTrailingPeek ? ShellTheme.edgeTabCornerRadius : ShellTheme.tabCornerRadius,
+                                    topTrailing: isTrailingPeek ? ShellTheme.edgeTabCornerRadius : ShellTheme.tabCornerRadius
+                                ),
+                                style: .continuous
+                            )
+                            Canvas { context, size in
+                                for offset in shellAccordionStackOffsets(stackDepth: stackDepth) {
+                                    var rect = CGRect(origin: .zero, size: size)
+                                    rect.origin.x += isLeadingPeek ? -offset : offset
+                                    context.stroke(
+                                        shape.path(in: rect),
+                                        with: .color(ShellTheme.chromePlate.dynamic),
+                                        lineWidth: 1
+                                    )
+                                }
+                            }
+                            .allowsHitTesting(false)
+                        }
+                    }
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
     /// Panel toggle plus the grouped controls, which sit flush right.
     private var trailingButtonsArea: some View {
         HStack(spacing: 0) {
-            if needsScrolling {
+            if needsFolding {
                 scrollFadeGradient
             }
             trailingControlCapsule
@@ -333,7 +430,7 @@ struct FocusModeNavigationBar: View {
 
     /// Built as a separate function: the full argument list plus the closures
     /// is more than the type checker digests in one expression.
-    private func tabItemView(at index: Int) -> some View {
+    private func tabItemView(at index: Int, width: CGFloat? = nil) -> some View {
         let tab = viewModel.tabs[index]
         let isActive = tab.id == viewModel.currentTabId
         let isEditing = isActive && addressEditingTabId == tab.id
@@ -341,7 +438,7 @@ struct FocusModeNavigationBar: View {
             tab: tab,
             isActive: isActive,
             isHovered: tab.id == hoveredTabId,
-            width: calculateTabWidth(),
+            width: width ?? calculateTabWidth(),
             tabHeight: stripHeight,
             isLeadingEdge: index == 0,
             isTrailingEdge: index == viewModel.tabs.count - 1,

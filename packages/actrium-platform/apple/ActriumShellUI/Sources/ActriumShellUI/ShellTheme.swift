@@ -48,6 +48,15 @@ public enum ShellTheme {
 
     /// Placeholder the address field shows with no address — the macOS wording.
     public static let addressPlaceholder = "Search or enter website name"
+    /// Fold peek width for a Tab pinned at the strip's end.
+    public static let foldPeekWidth: CGFloat = 44
+    /// Folding floors for the strip's middle Tabs (macOS `inactiveTabMinWidth`).
+    public static let foldMiddleFloor: CGFloat = 88
+    public static let foldMiddleCompressedFloor: CGFloat = 68
+    /// Outer corner a folded peek keeps while narrowed.
+    public static let foldPeekStrokeLayers = 32
+
+
 
     // MARK: Security badge
 
@@ -128,4 +137,23 @@ public enum ShellSecurityState: String, CaseIterable, Sendable {
         case .unknown: "Connection security not determined yet"
         }
     }
+}
+
+/// Preserves a one-point offset per accumulated Tab until the stack reaches
+/// five points. Deeper stacks distribute their contour samples evenly inside
+/// that fixed span, so subpixel overlap makes the edge progressively denser
+/// without consuming more strip space — the macOS accordion's own rule.
+public func shellAccordionStackOffsets(
+    stackDepth: Int,
+    maximumSpread: CGFloat = 5,
+    maximumRenderedContours: Int = 32
+) -> [CGFloat] {
+    let depth = max(0, stackDepth)
+    let spreadLimit = max(0, maximumSpread)
+    let renderedDepth = min(depth, max(0, maximumRenderedContours))
+    guard renderedDepth > 0, spreadLimit > 0 else { return [] }
+
+    let spread = min(CGFloat(depth), spreadLimit)
+    let step = spread / CGFloat(renderedDepth)
+    return (1...renderedDepth).map { CGFloat($0) * step }
 }
