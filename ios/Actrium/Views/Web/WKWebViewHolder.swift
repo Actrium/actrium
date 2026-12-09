@@ -26,6 +26,12 @@ final class WKWebViewHolder: NSObject {
     private var lastKnownURL: URL?
     private(set) var isLoading = false
 
+    /// KVO is the public way to observe same-document navigations
+    /// (`history.pushState`/`replaceState`) and back/forward availability.
+    private var urlObservation: NSKeyValueObservation?
+    private var canGoBackObservation: NSKeyValueObservation?
+    private var canGoForwardObservation: NSKeyValueObservation?
+
     init(processPool: WKProcessPool?) {
         let configuration = WKWebViewConfiguration()
         if let processPool {
@@ -42,6 +48,8 @@ final class WKWebViewHolder: NSObject {
         webView.isOpaque = true
         webView.backgroundColor = .white
         webView.scrollView.backgroundColor = .white
+
+        observeWebViewState()
     }
 
     // MARK: - Loading
@@ -81,6 +89,11 @@ final class WKWebViewHolder: NSObject {
         webView.reload()
     }
 
+    /// Publishes the current back/forward availability to the bound callbacks.
+    func publishNavigationState() {
+        notifyNavigationState()
+    }
+
     // MARK: - Snapshot
 
     func takeSnapshot(completion: @escaping @MainActor (UIImage) -> Void) {
@@ -106,6 +119,12 @@ final class WKWebViewHolder: NSObject {
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
+        urlObservation?.invalidate()
+        urlObservation = nil
+        canGoBackObservation?.invalidate()
+        canGoBackObservation = nil
+        canGoForwardObservation?.invalidate()
+        canGoForwardObservation = nil
         onNavigationFinished = nil
         onURLChanged = nil
         onLoadingStateChanged = nil
@@ -114,6 +133,29 @@ final class WKWebViewHolder: NSObject {
     }
 
     // MARK: - Helpers
+
+    private func observeWebViewState() {
+        urlObservation = webView.observe(\.url, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in
+                self?.handleObservedURLChange()
+            }
+        }
+        canGoBackObservation = webView.observe(\.canGoBack, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in
+                self?.notifyNavigationState()
+            }
+        }
+        canGoForwardObservation = webView.observe(\.canGoForward, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in
+                self?.notifyNavigationState()
+            }
+        }
+    }
+
+    private func handleObservedURLChange() {
+        adoptCurrentURL(notify: true)
+        notifyNavigationState()
+    }
 
     private func adoptCurrentURL(notify: Bool) {
         guard let url = webView.url, !Self.isBlank(url) else { return }
@@ -176,11 +218,6 @@ extension WKWebViewHolder: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         updateLoading(false)
-        notifyNavigationState()
-    }
-
-    func webView(_ webView: WKWebView, didSameDocumentNavigation navigation: WKNavigation!) {
-        adoptCurrentURL(notify: true)
         notifyNavigationState()
     }
 

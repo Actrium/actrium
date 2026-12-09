@@ -18,7 +18,7 @@ struct WebTabRepresentable: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> WKWebView {
-        let holder = WKWebViewHolderManager.shared.holder(for: tab.id)
+        let holder = viewModel.webViewHolderManager.holder(for: tab.id)
         context.coordinator.bind(holder)
 
         let webView = holder.webView
@@ -70,40 +70,48 @@ struct WebTabRepresentable: UIViewRepresentable {
         func bind(_ holder: WKWebViewHolder) {
             self.holder = holder
 
-            holder.onNavigationFinished = { [weak self] url, title in
-                guard let self else { return }
-                let updated = self.viewModel.handleWebNavigationFinished(
-                    tabId: self.tab.id,
+            // Capture the window's model (weakly) and the tab id by value, not
+            // this coordinator. The holder outlives the SwiftUI representable
+            // while another tab is visible, so in-flight redirects must still
+            // update the model after the coordinator is released.
+            let tabId = tab.id
+            let viewModel = self.viewModel
+            let historyVM = self.historyVM
+
+            holder.onNavigationFinished = { [weak viewModel, weak historyVM] url, title in
+                guard let viewModel else { return }
+                let updated = viewModel.handleWebNavigationFinished(
+                    tabId: tabId,
                     url: url,
                     title: title
                 )
-                if let historyVM = self.historyVM, let updated, let url {
+                if let historyVM, let updated, let url {
                     historyVM.recordVisit(tab: updated)
                 }
             }
 
-            holder.onURLChanged = { [weak self] url in
-                guard let self, let url else { return }
-                self.viewModel.handleWebURLChanged(tabId: self.tab.id, url: url)
+            holder.onURLChanged = { [weak viewModel] url in
+                guard let viewModel, let url else { return }
+                viewModel.handleWebURLChanged(tabId: tabId, url: url)
             }
 
-            holder.onLoadingStateChanged = { [weak self] isLoading in
-                guard let self else { return }
-                self.viewModel.handleWebLoadingChanged(tabId: self.tab.id, isLoading: isLoading)
+            holder.onLoadingStateChanged = { [weak viewModel] isLoading in
+                guard let viewModel else { return }
+                viewModel.handleWebLoadingChanged(tabId: tabId, isLoading: isLoading)
             }
 
-            holder.onNavigationStateChanged = { [weak self] canGoBack, canGoForward in
-                guard let self else { return }
-                self.viewModel.handleWebNavigationStateChanged(
-                    tabId: self.tab.id,
+            holder.onNavigationStateChanged = { [weak viewModel] canGoBack, canGoForward in
+                guard let viewModel else { return }
+                viewModel.handleWebNavigationStateChanged(
+                    tabId: tabId,
                     canGoBack: canGoBack,
                     canGoForward: canGoForward
                 )
             }
 
-            holder.onOpenNewWindow = { [weak self] url in
-                guard let self else { return }
-                self.viewModel.handleWebOpenNewWindow(tabId: self.tab.id, url: url)
+            holder.onOpenNewWindow = { [weak viewModel] url in
+                guard let viewModel else { return }
+                viewModel.handleWebOpenNewWindow(tabId: tabId, url: url)
             }
         }
     }

@@ -53,4 +53,31 @@ final class SubmitAddressWebNavigationTests: XCTestCase {
         XCTAssertFalse(viewModel.canGoBack(for: guest.id))
         XCTAssertFalse(viewModel.canGoForward(for: guest.id))
     }
+
+    func testResubmittingCurrentAddressKeepsWebHistoryState() {
+        let url = URL(string: "https://example.com/page")!
+        let web = Tab(title: "Example page", url: url)
+        let viewModel = BrowserViewModel()
+        viewModel.tabs = [web]
+        viewModel.currentTabId = web.id
+        viewModel.webNavigationState[web.id] = WebTabNavigationState(
+            isLoading: false,
+            canGoBack: true,
+            canGoForward: false
+        )
+
+        viewModel.navigateCurrentTabToWebURL(url)
+
+        XCTAssertEqual(viewModel.webNavigationState[web.id]?.canGoBack, true)
+        XCTAssertEqual(viewModel.tabs.first?.url, url)
+        XCTAssertTrue(viewModel.tabs.first?.isWebPage == true)
+    }
+
+    func testWebViewHolderManagersAreWindowScoped() {
+        let first = BrowserViewModel()
+        let second = BrowserViewModel()
+
+        XCTAssertFalse(first.webViewHolderManager === second.webViewHolderManager)
+        withExtendedLifetime((first, second)) {}
+    }
 }

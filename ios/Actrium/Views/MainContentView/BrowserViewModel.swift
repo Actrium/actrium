@@ -79,6 +79,10 @@ class BrowserViewModel: ObservableObject {
     /// Web tabs keep their history inside the web view, not in the arrays above.
     @Published var webNavigationState: [UUID: WebTabNavigationState] = [:]
 
+    /// Owns this window's WKWebViews. Window-scoped because restored tab UUIDs
+    /// can repeat across iPad windows, and a web view belongs to one window.
+    let webViewHolderManager = WKWebViewHolderManager()
+
     // MARK: - System Tabs (It's a separate management, not a blend. tabs Array)
     @Published var systemTabs: [SystemTabType: Tab] = [:]
 
@@ -617,7 +621,7 @@ class BrowserViewModel: ObservableObject {
 
         // Cleans up caches View
         ActriumReactNativeHost.shared.removeViewForTab(tabId: id)
-        WKWebViewHolderManager.shared.remove(tabId: id)
+        webViewHolderManager.remove(tabId: id)
         webNavigationState.removeValue(forKey: id)
         tabNavigationURLs.removeValue(forKey: id)
         tabNavigationIndex.removeValue(forKey: id)
@@ -786,7 +790,7 @@ class BrowserViewModel: ObservableObject {
         }
 
         // Web tabs hold a full WKWebView each; drop the inactive ones too.
-        WKWebViewHolderManager.shared.releaseInactiveWebViews(keeping: activeTabId)
+        webViewHolderManager.releaseInactiveWebViews(keeping: activeTabId)
 
         // 2. Release a copy of the snapshot memory (reduced disk copy, loaded as required)
         let snapshotCount = tabSnapshots.count
@@ -2051,7 +2055,7 @@ extension BrowserViewModel {
     func goBack() {
         guard let tabId = currentTabId else { return }
         if isWebTab(tabId) {
-            WKWebViewHolderManager.shared.existingHolder(for: tabId)?.goBack()
+            webViewHolderManager.existingHolder(for: tabId)?.goBack()
             return
         }
         guard canGoBack(for: tabId) else { return }
@@ -2062,7 +2066,7 @@ extension BrowserViewModel {
     func goForward() {
         guard let tabId = currentTabId else { return }
         if isWebTab(tabId) {
-            WKWebViewHolderManager.shared.existingHolder(for: tabId)?.goForward()
+            webViewHolderManager.existingHolder(for: tabId)?.goForward()
             return
         }
         guard canGoForward(for: tabId) else { return }
@@ -2115,6 +2119,19 @@ extension BrowserViewModel {
         guard let tabId = tabId ?? currentTabId,
               let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
 
+        // Re-submitting the address a web tab already shows reloads in place.
+        // Keep WebKit's back/forward history and publish the unchanged state so
+        // the toolbar's Back button is not disabled.
+        if tabs[index].isWebPage, tabs[index].url == url {
+            if let holder = webViewHolderManager.existingHolder(for: tabId) {
+                holder.reload()
+                holder.publishNavigationState()
+            }
+            return
+        }
+
+        let wasWebPage = tabs[index].isWebPage
+
         // Stop any in-flight Realm navigation and detach its service binding.
         realmNavigations.removeValue(forKey: tabId)?.task.cancel()
         RealmServiceBindings.shared.remove(tabId)
@@ -2137,10 +2154,13 @@ extension BrowserViewModel {
         tabs[index].reloadNonce &+= 1
         tabs[index].scrollOffsets = [:]
 
-        // The web view owns its own back/forward history.
-        tabNavigationURLs.removeValue(forKey: tabId)
-        tabNavigationIndex.removeValue(forKey: tabId)
-        webNavigationState[tabId] = WebTabNavigationState()
+        // A newly converted tab has no web history yet. An existing web tab
+        // keeps its WebKit history, so its state must not be wiped here.
+        if !wasWebPage {
+            tabNavigationURLs.removeValue(forKey: tabId)
+            tabNavigationIndex.removeValue(forKey: tabId)
+            webNavigationState[tabId] = WebTabNavigationState()
+        }
 
         NotificationCenter.default.post(
             name: .tabUpdatedFromNative,
@@ -2240,10 +2260,10 @@ extension BrowserViewModel {
         // Web tabs snapshot their WKWebView asynchronously; there is no
         // synchronous UIKit view to draw here.
         if isWebTab(tabId) {
-            guard WKWebViewHolderManager.shared.existingHolder(for: tabId) != nil else {
+            guard webViewHolderManager.existingHolder(for: tabId) != nil else {
                 return false
             }
-            WKWebViewHolderManager.shared.takeSnapshot(for: tabId) { [weak self] image in
+            webViewHolderManager.takeSnapshot(for: tabId) { [weak self] image in
                 self?.setTabSnapshot(image, for: tabId)
             }
             return true

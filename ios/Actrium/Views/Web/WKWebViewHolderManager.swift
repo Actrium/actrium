@@ -3,14 +3,15 @@ import WebKit
 
 /// Keeps one `WKWebViewHolder` per tab id so switching tabs preserves the page
 /// and its scroll position instead of reloading.
+///
+/// Each browser window owns its own manager: restored tab UUIDs can repeat
+/// across iPad windows, and a WKWebView must belong to exactly one window.
 @MainActor
 final class WKWebViewHolderManager {
-    static let shared = WKWebViewHolderManager()
-
     private var holders: [UUID: WKWebViewHolder] = [:]
     private let processPool = WKProcessPool()
 
-    private init() {}
+    init() {}
 
     /// Returns the tab's holder, creating one on first use.
     func holder(for tabId: UUID) -> WKWebViewHolder {

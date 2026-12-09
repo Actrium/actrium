@@ -67,6 +67,14 @@ struct BrowserWindowView: View {
                 guard let userInfo = notification.userInfo,
                       let url = userInfo["url"] as? URL else { return }
 
+                // Ordinary http(s) pages reopen in a web tab; app links and
+                // package paths keep the ACTR import path below.
+                if isOrdinaryWebHistoryEntry(url, appId: nil) {
+                    let tab = viewModel.addNewTab()
+                    viewModel.navigateCurrentTabToWebURL(url, tabId: tab.id)
+                    return
+                }
+
                 // Check if it's a directory or .actr file
                 var isDirectory: ObjCBool = false
                 if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) {
@@ -365,11 +373,25 @@ struct ActriumApp: App {
 
     private func openHistoryItem(_ item: HistoryItem) {
         guard let vm = focusedViewModel else { return }
-        if let url = item.appURL {
+        guard let url = item.appURL else { return }
+
+        if isOrdinaryWebHistoryEntry(url, appId: item.appId) {
+            let tab = vm.addNewTab()
+            vm.navigateCurrentTabToWebURL(url, tabId: tab.id)
+        } else {
             vm.importACTRPackage(from: url)
-            historyVM.recordVisit(item: item)
         }
+        historyVM.recordVisit(item: item)
     }
+}
+
+/// A history entry is an ordinary web page when it is http(s) and does not
+/// resolve to an ACTR app (`/with/<appId>` links and explicit app ids stay on
+/// the ACTR import path).
+private func isOrdinaryWebHistoryEntry(_ url: URL, appId: String?) -> Bool {
+    guard BrowserDataRepository.isBrowserPageURL(url) else { return false }
+    if let appId, !appId.isEmpty { return false }
+    return ActriumAppIdentity.appId(explicit: nil, url: url) == nil
 }
 
 extension Notification.Name {

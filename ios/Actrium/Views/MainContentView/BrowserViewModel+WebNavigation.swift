@@ -73,7 +73,7 @@ extension BrowserViewModel {
     /// the current tab, matching the macOS shell.
     func handleWebOpenNewWindow(tabId: UUID, url: URL) {
         guard isWebTab(tabId),
-              let holder = WKWebViewHolderManager.shared.existingHolder(for: tabId) else { return }
+              let holder = webViewHolderManager.existingHolder(for: tabId) else { return }
         holder.load(url)
     }
 
