@@ -112,10 +112,11 @@ export const ScrollView = React.forwardRef<NativeScrollView, ScrollViewProps>(
     );
     useScrollRequest(nativeRef, scrollRequest, initial.hidden, horizontal);
     const followLayout = scrollToEndOnLayout === true && !initial.hidden;
+    const preserveInitialOffset = initialContentOffset !== undefined;
     const scheduleLayoutScroll = useScrollToEndOnLayout(
       nativeRef,
       followLayout,
-      initialContentOffset !== undefined
+      preserveInitialOffset
     );
     // Convert event format
     const handleScroll = onScroll
@@ -130,8 +131,9 @@ export const ScrollView = React.forwardRef<NativeScrollView, ScrollViewProps>(
         }
       : undefined;
 
+    // Restored offsets still need their first measurements while following is paused.
     const handleLayout =
-      initial.hidden || onLayout || followLayout
+      initial.hidden || onLayout || followLayout || preserveInitialOffset
         ? ({ nativeEvent }: LayoutEvent) => {
             if (initial.hidden) initial.setViewport(nativeEvent.layout);
             scheduleLayoutScroll('viewport');
@@ -139,7 +141,7 @@ export const ScrollView = React.forwardRef<NativeScrollView, ScrollViewProps>(
           }
         : undefined;
     const handleContentSizeChange =
-      initial.hidden || onContentSizeChange || followLayout
+      initial.hidden || onContentSizeChange || followLayout || preserveInitialOffset
         ? (width: number, height: number) => {
             if (initial.hidden) initial.setContent(width, height);
             scheduleLayoutScroll('content');
