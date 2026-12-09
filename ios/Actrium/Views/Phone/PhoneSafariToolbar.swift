@@ -206,15 +206,7 @@ struct PhoneSafariToolbar: View {
     }
 
     private func toggleBookmark() {
-        guard let tab,
-              let index = viewModel.tabs.firstIndex(where: { $0.id == tab.id }) else { return }
-        let newStatus = !tab.isBookmarked
-        viewModel.tabs[index].isBookmarked = newStatus
-        viewModel.scheduleSaveTabs()
-        NotificationCenter.default.post(
-            name: .tabBookmarkChangedFromNative,
-            object: nil,
-            userInfo: tab.runtimeBookmarkChangedUserInfo(isBookmarked: newStatus)
-        )
+        guard let tab else { return }
+        viewModel.toggleBookmark(for: tab.id)
     }
 }

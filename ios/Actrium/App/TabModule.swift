@@ -272,10 +272,9 @@ class TabModule: NSObject {
                 return
             }
             
-            // Find and update tab
-            if let index = viewModel.tabs.firstIndex(where: { $0.id == uuid }) {
-                viewModel.tabs[index].isBookmarked = payloadMarked
-                viewModel.scheduleSaveTabs()
+            // Persist by URL so the bookmark survives the tab closing.
+            if viewModel.tabs.contains(where: { $0.id == uuid }) {
+                _ = viewModel.setBookmark(payloadMarked, for: uuid)
                 resolve(true)
             } else {
                 reject("TAB_NOT_FOUND", "Tab with ID \(payloadTabId) not found", nil)

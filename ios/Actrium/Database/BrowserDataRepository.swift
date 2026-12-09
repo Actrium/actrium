@@ -128,6 +128,41 @@ final class BrowserDataRepository {
         return succeeded
     }
 
+    /// Add or remove a bookmark by address. This is the only explicit path that
+    /// deletes a bookmark; closing a tab must not call it.
+    @discardableResult
+    func setBookmark(title: String, address: String, favicon: String?, bookmarked: Bool) -> Bool {
+        guard let url = URL(string: address), Self.isBrowserPageURL(url), let database else {
+            return false
+        }
+        let normalizedAddress = url.absoluteString
+        let succeeded: Bool
+        if bookmarked {
+            let now = Int64(Date().timeIntervalSince1970)
+            let existing = database.loadRecentBookmarks(limit: bookmarkReadLimit).first {
+                $0.address.caseInsensitiveCompare(normalizedAddress) == .orderedSame
+            }
+            let item = AppleBrowserBookmarkItem(
+                id: existing?.id ?? UUID().uuidString,
+                title: normalizedTitle(title, url: url),
+                address: normalizedAddress,
+                createdAtUnixSeconds: existing?.createdAtUnixSeconds ?? now,
+                updatedAtUnixSeconds: now,
+                sortOrder: existing?.sortOrder ?? 0,
+                favicon: favicon ?? existing?.favicon,
+                ownerKind: "user",
+                ownerId: existing?.ownerId ?? ""
+            )
+            succeeded = database.upsertBookmarkItem(item)
+        } else {
+            succeeded = database.deleteBookmark(address: normalizedAddress)
+        }
+        if succeeded {
+            scheduleSyncAfterLocalChange()
+        }
+        return succeeded
+    }
+
     @discardableResult
     func clearBookmarks() -> Bool {
         let succeeded = database?.clearBookmarks() == true
@@ -137,14 +172,19 @@ final class BrowserDataRepository {
         return succeeded
     }
 
+    /// Mirror bookmarked tabs into storage. This is intentionally additive: a
+    /// bookmark is keyed by URL and must survive its tab closing, so this never
+    /// deletes stale entries. Removal happens only through `setBookmark(...)`
+    /// when the user unbookmarks.
     func saveBookmarkedTabs(_ tabs: [Tab]) {
         guard let database else { return }
         let now = Int64(Date().timeIntervalSince1970)
-        let items = tabs.enumerated().compactMap { index, tab -> AppleBrowserBookmarkItem? in
+        var changed = false
+        for (index, tab) in tabs.enumerated() {
             guard tab.isBookmarked,
                   let url = tab.url,
-                  Self.isBrowserPageURL(url) else { return nil }
-            return AppleBrowserBookmarkItem(
+                  Self.isBrowserPageURL(url) else { continue }
+            let item = AppleBrowserBookmarkItem(
                 id: tab.id.uuidString,
                 title: normalizedTitle(tab.title, url: url),
                 address: url.absoluteString,
@@ -155,20 +195,7 @@ final class BrowserDataRepository {
                 ownerKind: "tab",
                 ownerId: tab.id.uuidString
             )
-        }
-        let bookmarkedIds = Set(items.map(\.id))
-        let browserPageTabIds = Set(tabs.compactMap { tab -> String? in
-            guard let url = tab.url, Self.isBrowserPageURL(url) else { return nil }
-            return tab.id.uuidString
-        })
-        let staleTabBookmarkIds = browserPageTabIds.subtracting(bookmarkedIds)
-
-        var changed = false
-        for item in items {
             changed = database.upsertBookmarkItem(item) || changed
-        }
-        for bookmarkId in staleTabBookmarkIds {
-            changed = database.deleteBookmark(id: bookmarkId) || changed
         }
         if changed {
             scheduleSyncAfterLocalChange()

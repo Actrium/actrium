@@ -58,6 +58,9 @@ class BrowserViewModel: ObservableObject {
         }
     }
     @Published var currentTabId: UUID?
+    /// URL-keyed bookmarks. Kept separate from `tabs` so closing a tab does not
+    /// drop its bookmark; the Favorites list reads this, not the open tabs.
+    @Published private(set) var bookmarks: [AppleBrowserBookmarkItem] = []
     // Default that all tabs are left-side panel visible; overrides are recorded only when user switching
     @Published private var leftPanelVisibility: [UUID: Bool] = [:]
 
@@ -159,11 +162,13 @@ class BrowserViewModel: ObservableObject {
             initializeSlotPositions()
             logger.notice("📦 [BrowserViewModel] Loaded \(self.tabs.count) A Protracted Tab")
             persistBrowserPageData()
+            refreshBookmarks()
             return
         }
 
         if restoreSharedBrowserSessionIfNeeded() {
             initializeSlotPositions()
+            refreshBookmarks()
             return
         }
 
@@ -184,6 +189,7 @@ class BrowserViewModel: ObservableObject {
 
         // Initialize slot positions
         initializeSlotPositions()
+        refreshBookmarks()
     }
 
     isolated deinit {
@@ -211,6 +217,75 @@ class BrowserViewModel: ObservableObject {
     private func persistBrowserPageData() {
         browserDataRepository.saveSession(tabs: tabs, currentTabId: currentTabId)
         browserDataRepository.saveBookmarkedTabs(tabs)
+    }
+
+    // MARK: - Bookmarks
+
+    /// Reload the URL-keyed bookmark list and reconcile each open tab's star.
+    func refreshBookmarks() {
+        let loaded = browserDataRepository.loadBookmarks()
+        bookmarks = loaded
+        let addresses = Set(loaded.map { $0.address.lowercased() })
+        for index in tabs.indices {
+            guard let url = tabs[index].url else { continue }
+            let marked = addresses.contains(url.absoluteString.lowercased())
+            if tabs[index].isBookmarked != marked {
+                tabs[index].isBookmarked = marked
+            }
+        }
+    }
+
+    /// Set a tab's bookmark state, persisting it as a URL-keyed bookmark so it
+    /// survives the tab closing.
+    @discardableResult
+    func setBookmark(_ bookmarked: Bool, for tabId: UUID) -> Bool {
+        guard let index = tabs.firstIndex(where: { $0.id == tabId }) else { return false }
+        return setBookmark(bookmarked, forTabAt: index)
+    }
+
+    @discardableResult
+    func toggleBookmark(for tabId: UUID) -> Bool {
+        guard let tab = tabs.first(where: { $0.id == tabId }) else { return false }
+        return setBookmark(!tab.isBookmarked, for: tabId)
+    }
+
+    @discardableResult
+    private func setBookmark(_ bookmarked: Bool, forTabAt index: Int) -> Bool {
+        let tab = tabs[index]
+        guard let url = tab.url else { return false }
+        let succeeded = browserDataRepository.setBookmark(
+            title: tab.title,
+            address: url.absoluteString,
+            favicon: tab.icon,
+            bookmarked: bookmarked
+        )
+        tabs[index].isBookmarked = bookmarked
+        NotificationCenter.default.post(
+            name: .tabBookmarkChangedFromNative,
+            object: nil,
+            userInfo: tab.runtimeBookmarkChangedUserInfo(isBookmarked: bookmarked)
+        )
+        refreshBookmarks()
+        scheduleSaveTabs()
+        return succeeded
+    }
+
+    /// Open a URL-keyed bookmark, reusing an existing tab when one already
+    /// shows the address, otherwise creating a fresh web tab.
+    @discardableResult
+    func openBookmark(_ bookmark: AppleBrowserBookmarkItem) -> Tab? {
+        guard let url = URL(string: bookmark.address) else { return nil }
+        if let existing = tabs.first(where: {
+            $0.url?.absoluteString.caseInsensitiveCompare(url.absoluteString) == .orderedSame
+        }) {
+            switchToTab(id: existing.id)
+            return existing
+        }
+        let tab = addNewTab()
+        // Go through the address bar funnel so this does not depend on the
+        // web-renderer path being present.
+        submitAddress(url.absoluteString)
+        return tabs.first(where: { $0.id == tab.id }) ?? tab
     }
 
     // MARK: - Tab Persistence
