@@ -1,14 +1,12 @@
-use std::collections::{BTreeSet, HashMap};
-use std::sync::{Mutex, MutexGuard};
+use std::collections::BTreeSet;
 
-use actr_protocol::{ActrType, Direction, MetadataEntry, RpcEnvelope};
+use actr_protocol::{ActrType, Direction, RpcEnvelope};
 
 use super::manifest::SERVICE_STREAM_SEND_CAPABILITY;
-use super::metadata;
 use crate::actrium::FrontSessionMetadata;
 use crate::lifecycle::{
     IncomingCaller, IncomingDispatchRequest, IncomingGuard, IncomingGuardError,
-    IncomingGuardErrorCode, IncomingMetadata, IncomingStreamChunk,
+    IncomingGuardErrorCode, IncomingStreamChunk,
 };
 use crate::transport::VerifiedPeerContext;
 
@@ -16,19 +14,18 @@ use crate::transport::VerifiedPeerContext;
 ///
 /// Callers are authorized by the verified Actr channel they arrived on, never by
 /// the peer type Signaling claims: `PeerTypes` is filled from `source_type`
-/// before any local authentication, so it cannot decide admission. Ordinary
-/// traffic carries no session secret, so responses are authenticated by pinning
-/// them to the channel generation that carried the admitted request instead of
-/// by an HMAC proof.
+/// before any local authentication, so it cannot decide admission.
+///
+/// Ordinary traffic carries no session secret, so replies are authenticated by
+/// leaving on the verified channel generation that carried their request. The
+/// guard only declares that requirement through
+/// [`IncomingGuard::binds_replies_to_ingress`]; the reply path applies it to the
+/// request's own ingress context, which keeps the guard free of per-request
+/// state and keeps concurrent requests with equal request ids independent.
 pub(crate) struct OrdinaryServiceGuard {
     front_type: ActrType,
     routes: BTreeSet<String>,
     streams_allowed: bool,
-    /// Channel generation of each admitted inbound request, keyed by request id.
-    ///
-    /// A synchronous mutex lets the response path consult and `finish` reclaim
-    /// entries without awaiting, including when the reply future is dropped.
-    admitted: Mutex<HashMap<String, String>>,
 }
 
 impl OrdinaryServiceGuard {
@@ -41,14 +38,7 @@ impl OrdinaryServiceGuard {
             front_type: metadata.front_actr_type,
             routes,
             streams_allowed,
-            admitted: Mutex::new(HashMap::new()),
         }
-    }
-
-    fn admitted(&self) -> MutexGuard<'_, HashMap<String, String>> {
-        self.admitted
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Resolve the caller from its verified channel rather than from the
@@ -87,52 +77,24 @@ impl IncomingGuard for OrdinaryServiceGuard {
         if request.envelope.direction == Some(Direction::Response as i32) {
             return Ok(());
         }
-        let context = self.verified_front(request.caller, request.peer_context.as_deref())?;
+        self.verified_front(request.caller, request.peer_context.as_deref())?;
         if !self.routes.contains(&request.envelope.route_key) {
             return Err(denied(
                 "Service policy does not grant this caller the requested route",
             ));
-        }
-        // Only requests that expect a reply need response state; a tell never
-        // produces one, and `finish` reclaims the entry once the reply is sent.
-        if request.envelope.direction != Some(Direction::Tell as i32) {
-            self.admitted().insert(
-                request.envelope.request_id.clone(),
-                context.channel_id.clone(),
-            );
         }
         Ok(())
     }
 
     async fn authenticate_response(
         &self,
-        response: &mut RpcEnvelope,
+        _response: &mut RpcEnvelope,
     ) -> Result<(), IncomingGuardError> {
-        // Bind the reply to the channel generation that carried the request.
-        // `DestTransport` refuses to send a channel-bound envelope on any other
-        // wire, so a reply cannot be promoted onto a direct or replacement
-        // connection the request was never authenticated on.
-        let channel_id = self.admitted().get(&response.request_id).cloned();
-        let Some(channel_id) = channel_id else {
-            // Not a reply to an admitted ordinary request: nothing to bind.
-            return Ok(());
-        };
-        response
-            .metadata
-            .retain(|entry| entry.key != metadata::CHANNEL_ID);
-        response.metadata.push(MetadataEntry {
-            key: metadata::CHANNEL_ID.to_string(),
-            value: channel_id,
-        });
-        Ok(())
-    }
-
-    async fn finish(
-        &self,
-        request_id: &str,
-        _metadata: IncomingMetadata<'_>,
-    ) -> Result<(), IncomingGuardError> {
-        self.admitted().remove(request_id);
+        // Ordinary exchanges have no session secret to sign a proof with, and
+        // the peer-facing reply path does not consult response metadata.
+        // Response authenticity therefore comes from
+        // `binds_replies_to_ingress`: the reply leaves on the verified channel
+        // generation that carried the request.
         Ok(())
     }
 
@@ -153,6 +115,10 @@ impl IncomingGuard for OrdinaryServiceGuard {
     }
 
     fn binds_streams_to_caller(&self) -> bool {
+        true
+    }
+
+    fn binds_replies_to_ingress(&self) -> bool {
         true
     }
 }

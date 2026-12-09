@@ -338,6 +338,18 @@ pub trait IncomingGuard: Send + Sync + 'static {
         false
     }
 
+    /// Whether every reply to an admitted request must leave on the verified
+    /// channel generation that carried that request, even when the request
+    /// itself carries no Actrium session metadata.
+    ///
+    /// The reply path reads this per inbound request, so the binding travels
+    /// with the request's own ingress context rather than with any guard state
+    /// keyed by request id. Requests sharing a request id cannot affect each
+    /// other's reply channel.
+    fn binds_replies_to_ingress(&self) -> bool {
+        false
+    }
+
     /// Authenticate an outbound stream chunk when it belongs to a Host-owned
     /// session exchange. Ordinary chunks remain unchanged by default.
     async fn authenticate_stream(

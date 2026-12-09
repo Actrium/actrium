@@ -1,5 +1,6 @@
 use super::*;
-use actr_protocol::{ActrId, DataChunk, PayloadType};
+use crate::lifecycle::IncomingMetadata;
+use actr_protocol::{ActrId, DataChunk, PayloadType, RpcEnvelope};
 use std::{collections::BTreeMap, sync::Arc};
 
 fn front_type() -> ActrType {
@@ -149,8 +150,12 @@ async fn ordinary_policy_requires_a_verified_channel_not_a_type_claim() {
 }
 
 #[tokio::test]
-async fn ordinary_policy_binds_responses_to_the_admitted_channel() {
+async fn ordinary_guard_requires_replies_on_the_request_channel() {
     let guard = OrdinaryServiceGuard::new(metadata_with(&["echo"], false));
+    // `ingress_reply_channel` applies this to each request's own ingress
+    // context; the dual-route e2e asserts which wire actually carried a reply.
+    assert!(guard.binds_replies_to_ingress());
+
     let front = front_id(1);
     let channel = verified_channel(&front, "channel-1");
     let mut request = envelope("req-1", "echo");
@@ -158,67 +163,25 @@ async fn ordinary_policy_binds_responses_to_the_admitted_channel() {
     guard
         .check(
             IncomingDispatchRequest::new(&request, Some((&front, None)))
-                .with_peer_context(Some(channel.clone())),
-        )
-        .await
-        .unwrap();
-
-    let mut response = RpcEnvelope {
-        request_id: "req-1".into(),
-        direction: Some(Direction::Response as i32),
-        metadata: vec![MetadataEntry {
-            key: metadata::CHANNEL_ID.into(),
-            value: "stale".into(),
-        }],
-        ..Default::default()
-    };
-    guard.authenticate_response(&mut response).await.unwrap();
-    let bound: Vec<_> = response
-        .metadata
-        .iter()
-        .filter(|entry| entry.key == metadata::CHANNEL_ID)
-        .map(|entry| entry.value.as_str())
-        .collect();
-    assert_eq!(bound, vec!["channel-1"]);
-
-    // Reclaiming the request stops binding later responses with its id.
-    guard
-        .finish("req-1", IncomingMetadata::new(&response.metadata))
-        .await
-        .unwrap();
-    let mut after_finish = RpcEnvelope {
-        request_id: "req-1".into(),
-        ..Default::default()
-    };
-    guard
-        .authenticate_response(&mut after_finish)
-        .await
-        .unwrap();
-    assert!(after_finish.metadata.is_empty());
-
-    // Responses that never went through ordinary admission stay untouched.
-    let mut unrelated = RpcEnvelope {
-        request_id: "req-unknown".into(),
-        ..Default::default()
-    };
-    guard.authenticate_response(&mut unrelated).await.unwrap();
-    assert!(unrelated.metadata.is_empty());
-
-    // Tells expect no reply, so admitting one keeps no per-request state.
-    let tell = envelope("req-tell", "echo");
-    guard
-        .check(
-            IncomingDispatchRequest::new(&tell, Some((&front, None)))
                 .with_peer_context(Some(channel)),
         )
         .await
         .unwrap();
-    let mut tell_reply = RpcEnvelope {
-        request_id: "req-tell".into(),
+
+    // Admission keeps no per-request state: a response is never stamped with
+    // channel metadata, which the peer-facing reply path would not enforce
+    // anyway, and requests sharing a request id have nothing to share.
+    let mut response = RpcEnvelope {
+        request_id: "req-1".into(),
+        direction: Some(Direction::Response as i32),
         ..Default::default()
     };
-    guard.authenticate_response(&mut tell_reply).await.unwrap();
-    assert!(tell_reply.metadata.is_empty());
+    guard.authenticate_response(&mut response).await.unwrap();
+    assert!(response.metadata.is_empty());
+    guard
+        .finish("req-1", IncomingMetadata::new(&response.metadata))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

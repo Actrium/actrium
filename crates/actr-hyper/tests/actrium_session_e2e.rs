@@ -47,6 +47,9 @@ impl RpcRequest for EchoRequest {
 #[derive(Default)]
 struct EchoWorkload {
     reply_ready: Arc<tokio::sync::Notify>,
+    /// Holds an `echo` reply until the test releases it, so a request can be
+    /// received on one route while another route becomes sendable.
+    echo_gate: Option<Arc<tokio::sync::Notify>>,
 }
 
 #[async_trait]
@@ -74,7 +77,12 @@ impl MessageDispatcher for EchoDispatcher {
         ctx: &C,
     ) -> actr_protocol::ActrResult<Bytes> {
         match envelope.route_key.as_str() {
-            "echo" => Ok(envelope.payload.unwrap_or_default()),
+            "echo" => {
+                if let Some(gate) = &workload.echo_gate {
+                    gate.notified().await;
+                }
+                Ok(envelope.payload.unwrap_or_default())
+            }
             EXPLICIT_ECHO => {
                 let request = EchoRequest::decode(envelope.payload.unwrap_or_default())
                     .map_err(|error| actr_protocol::ActrError::DecodeFailure(error.to_string()))?;
@@ -374,7 +382,10 @@ async fn start_service_node(
         dir,
         service_type(),
         webrtc,
-        EchoWorkload { reply_ready },
+        EchoWorkload {
+            reply_ready,
+            ..EchoWorkload::default()
+        },
     )
     .await;
     let service_actr_id = registered.actr_id();
@@ -538,13 +549,131 @@ async fn two_fronts_use_the_same_service_over_ordinary_relay() {
     server.shutdown().await;
 }
 
-/// Ordinary Front traffic needs no Attach lease, but it is admitted on the
-/// verified Actr channel just like session traffic. Cover the direct WebRTC
-/// path with the Relay data plane stopped: the caller's type claim alone must
-/// not be what carries the request, and pinning the reply to the channel that
-/// carried the request must not strand an ordinary call on a dead Relay.
+/// A request that arrives over the authenticated Relay must get its reply on
+/// that same channel even when a direct WebRTC route is sendable by the time
+/// the Service answers. Ordinary requests carry no channel metadata, so this
+/// binding comes from the guard's ingress policy, not from the envelope.
+///
+/// `relay_frame_count` observes the Relay data plane only, so it distinguishes
+/// the two reply routes directly.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn ordinary_front_rpc_over_direct_webrtc_without_relay() {
+async fn ordinary_front_replies_follow_the_request_channel_with_both_routes_sendable() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_test_writer()
+        .try_init();
+    let mut server = TestSignalingServer::start_with_relay().await.unwrap();
+    // Delay trickled candidates instead of pausing signaling: SDP still
+    // completes, so the first request can only arrive over the Relay while the
+    // WebRTC attempt stays in progress rather than failing terminally.
+    server.delay_ice_candidates_for(Duration::from_secs(3));
+    let service_dir = TempDir::new().unwrap();
+    let front_dir = TempDir::new().unwrap();
+    let params = attach_params();
+    let echo_gate = Arc::new(tokio::sync::Notify::new());
+    let service = register_node_with_webrtc(
+        &server,
+        &service_dir,
+        service_type(),
+        actr_config::WebRtcConfig::default(),
+        EchoWorkload {
+            echo_gate: Some(echo_gate.clone()),
+            ..EchoWorkload::default()
+        },
+    )
+    .await
+    .with_ordinary_service_authorization(FrontSessionMetadata {
+        service_type: service_type(),
+        front_actr_type: front_type(),
+        package_digest: params.package_digest,
+        guest_digest: params.guest_digest,
+        protocol_fingerprint: params.protocol_fingerprint,
+        runtime: params.runtime,
+        program_capabilities: BTreeSet::from([READ.to_owned()]),
+        routes: BTreeMap::from([("echo".to_owned(), BTreeSet::from([READ.to_owned()]))]),
+    })
+    .start()
+    .await
+    .unwrap();
+    let front = register_node_with_webrtc(
+        &server,
+        &front_dir,
+        front_type(),
+        actr_config::WebRtcConfig::default(),
+        EchoWorkload::default(),
+    )
+    .await
+    .start()
+    .await
+    .unwrap();
+    let service_id = service.actr_id();
+    let front_id = front.actr_id();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while server.relay_connection_count() != 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("both nodes accept the Relay");
+    front.prepare_peer_rpc(&service_id, 20_000).await.unwrap();
+
+    let context = front.app_context().await;
+    let target = Dest::Peer(service_id.clone());
+    let payload = Bytes::from_static(b"received over the relay");
+    let request_frames = server.relay_frame_count();
+    let call = context.call_raw(
+        &target,
+        "echo".into(),
+        PayloadType::RpcReliable,
+        payload.clone(),
+        40_000,
+    );
+    let control = async {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while server.relay_frame_count() == request_frames {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the request arrived over the Relay");
+
+        // Wait for the delayed candidates to make direct WebRTC sendable while
+        // the reply is still held back.
+        let front_rtc = TestRtcControl::from_actr(&front).unwrap();
+        let service_rtc = TestRtcControl::from_actr(&service).unwrap();
+        for (rtc, peer) in [(&front_rtc, &service_id), (&service_rtc, &front_id)] {
+            rtc.wait_state(peer, Duration::from_secs(30), |state| {
+                state.sendable && state.network_path == WebRtcNetworkPath::Direct
+            })
+            .await
+            .expect("direct route is sendable alongside the Relay");
+        }
+
+        let reply_baseline = server.relay_frame_count();
+        echo_gate.notify_one();
+        reply_baseline
+    };
+    let (reply, reply_baseline) = tokio::join!(call, control);
+    assert_eq!(reply.expect("ordinary reply"), payload);
+    assert!(
+        server.relay_frame_count() > reply_baseline,
+        "the reply must leave on the Relay channel that carried the request, \
+         not be promoted to the ready direct WebRTC route"
+    );
+
+    for node in [front, service] {
+        node.shutdown();
+        node.wait_for_shutdown().await;
+    }
+    server.shutdown().await;
+}
+
+/// Ordinary Front traffic needs no Attach lease, but it is admitted on the
+/// verified Actr channel just like session traffic, including when that channel
+/// is direct WebRTC rather than the Relay. The Relay data plane stays up here,
+/// so an unchanged Relay frame count proves both request and reply used WebRTC.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ordinary_front_rpc_over_direct_webrtc() {
     let mut server = TestSignalingServer::start_with_relay().await.unwrap();
     let service_dir = TempDir::new().unwrap();
     let front_dir = TempDir::new().unwrap();
@@ -594,11 +723,10 @@ async fn ordinary_front_rpc_over_direct_webrtc_without_relay() {
         .expect("direct authenticated WebRTC path is ready");
     }
 
-    // Only the authenticated WebRTC path can carry traffic from here on.
-    server.pause_forwarding();
     let context = front.app_context().await;
     let target = Dest::Peer(service_id.clone());
     for attempt in 0..3 {
+        let relay_frames = server.relay_frame_count();
         let payload = Bytes::from(format!("ordinary over webrtc {attempt}"));
         let reply = context
             .call_raw(
@@ -611,6 +739,11 @@ async fn ordinary_front_rpc_over_direct_webrtc_without_relay() {
             .await
             .expect("ordinary RPC over the verified WebRTC channel");
         assert_eq!(reply, payload);
+        assert_eq!(
+            server.relay_frame_count(),
+            relay_frames,
+            "request and reply both used the authenticated WebRTC channel"
+        );
     }
 
     // An ungranted route is still rejected on the authenticated channel.

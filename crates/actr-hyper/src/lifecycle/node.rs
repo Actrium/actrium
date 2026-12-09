@@ -512,8 +512,10 @@ async fn send_on_ingress_channel(
     ))
 }
 
-/// Reply on the authenticated ingress generation for session RPCs.
-/// Ordinary RPCs use ready direct RTC, then the accepted relay, then other ready RTC.
+/// Reply on the authenticated ingress generation when the request requires it:
+/// session RPCs, and any request admitted by a guard that binds replies to
+/// ingress. Other ordinary RPCs use ready direct RTC, then the accepted relay,
+/// then other ready RTC.
 async fn send_envelope_to_caller(
     ws_gate: &Option<Arc<crate::wire::websocket::WebSocketGate>>,
     rtc_route: &RtcResponseRoute,
@@ -803,13 +805,21 @@ where
     false
 }
 
-/// Preserve the authenticated ingress generation for session system and business replies.
-fn session_reply_channel(
+/// Preserve the authenticated ingress generation for replies that must not
+/// change channel: session system and business traffic, any request already
+/// carrying an Actrium channel binding, and every request admitted by a guard
+/// that binds replies to ingress (ordinary Service authorization).
+///
+/// The decision uses only this request's own envelope and ingress context, so
+/// concurrent requests sharing a request id keep independent reply channels.
+fn ingress_reply_channel(
     envelope: &RpcEnvelope,
     ingress: Option<Arc<VerifiedPeerContext>>,
+    guard: Option<&Arc<dyn IncomingGuard>>,
 ) -> Option<Arc<VerifiedPeerContext>> {
     ingress.filter(|_| {
-        actrium_session_v1_method(&envelope.route_key).is_some()
+        guard.is_some_and(|guard| guard.binds_replies_to_ingress())
+            || actrium_session_v1_method(&envelope.route_key).is_some()
             || envelope
                 .metadata
                 .iter()
@@ -2780,7 +2790,11 @@ impl Inner {
                             envelope.tracestate.clone(),
                             self.incoming_guard.clone(),
                             envelope.metadata.clone(),
-                            session_reply_channel(&envelope, peer_context.clone()),
+                            ingress_reply_channel(
+                                &envelope,
+                                peer_context.clone(),
+                                self.incoming_guard.as_ref(),
+                            ),
                             sink,
                             expects_response,
                             scope.clone(),
@@ -5307,7 +5321,11 @@ impl Inner {
                                                 let traceparent = envelope.traceparent.clone();
                                                 let tracestate = envelope.tracestate.clone();
                                                 let metadata = envelope.metadata.clone();
-                                                let reply_channel = session_reply_channel(&envelope, peer_context.clone());
+                                                let reply_channel = ingress_reply_channel(
+                                                    &envelope,
+                                                    peer_context.clone(),
+                                                    node.incoming_guard.as_ref(),
+                                                );
                                                 let msg_id = msg_record.id;
                                                 let ws_gate = ws_gate.clone();
                                                 let rtc_route = rtc_route.clone();
