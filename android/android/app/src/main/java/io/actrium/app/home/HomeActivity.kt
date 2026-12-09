@@ -96,12 +96,14 @@ class HomeActivity : AppCompatActivity() {
     private val rendererPool: RendererProcessPool by lazy {
         RendererProcessPool(
             context = applicationContext,
-            onRendererCrashed = { fingerprint, tabIds ->
-                closeGuestSessions(tabIds)
+            onRendererCrashed = { fingerprint, tabRevisions ->
+                tabRevisions.forEach { (tabId, frontRevision) ->
+                    closeGuestSessionIfCurrent(tabId, frontRevision)
+                }
                 presentError(
                     "Renderer Crashed",
                     "The renderer process for $fingerprint exited unexpectedly " +
-                        "(tabs: ${tabIds.joinToString()}). Reload the address to retry.",
+                        "(tabs: ${tabRevisions.keys.joinToString()}). Reload the address to retry.",
                 )
             },
             capabilityHandler = capabilityBroker,

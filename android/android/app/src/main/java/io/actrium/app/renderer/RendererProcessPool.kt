@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class RendererProcessPool(
     private val context: Context,
-    private val onRendererCrashed: (fingerprint: String, tabIds: Set<String>) -> Unit,
+    private val onRendererCrashed: (fingerprint: String, tabRevisions: Map<String, String>) -> Unit,
     private val capabilityHandler: KeelCapabilityHandler,
     private val onTabClosed: (tabId: String) -> Unit = {},
 ) {
@@ -452,8 +452,10 @@ class RendererProcessPool(
         execute {
             if (slot.connection !== connection) return@execute
             val fingerprint = slot.fingerprint ?: return@execute
-            val affectedTabs = slot.tabIds.toSet()
-            AppLog.e(TAG) { "renderer process died: $fingerprint, tabs=$affectedTabs" }
+            val affectedTabs = slot.tabIds.mapNotNull { tabId ->
+                slot.tabRevisions[tabId]?.let { revision -> tabId to revision }
+            }.toMap()
+            AppLog.e(TAG) { "renderer process died: $fingerprint, tabs=${affectedTabs.keys}" }
             slot.connection = null
             slot.service = null
             slot.fingerprint = null
