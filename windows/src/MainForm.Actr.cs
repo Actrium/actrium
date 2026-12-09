@@ -5,10 +5,10 @@ namespace Actrium.Windows;
 internal sealed partial class MainForm
 {
     private readonly HashSet<ActrTabSession> startingActrSessions = [];
-    private ActrDiagramRenderer? actrDiagrams;
+    private ActrSupramarkRuntime? actrSupramark;
 
-    private Task<object?> RenderActrDiagramAsync(ActrDiagramSource source, CancellationToken cancellation) =>
-        (actrDiagrams ??= new ActrDiagramRenderer(this, GetWebViewEnvironmentAsync)).RenderAsync(source, cancellation);
+    private Task<object?> ProcessActrSupramarkAsync(ActrSupramarkRequest request, CancellationToken cancellation) =>
+        (actrSupramark ??= new ActrSupramarkRuntime(this, GetWebViewEnvironmentAsync)).ProcessAsync(request, cancellation);
 
     private void FocusActiveContent()
     {
@@ -68,7 +68,7 @@ internal sealed partial class MainForm
             if (!isCurrent())
                 return;
             var windowsHost = new ActrWindowsHost(this, presentation.Content, package, profile,
-                () => activeTab == tab && session is not null && tab.ActrContent == session, UpdateTitle, RenderActrDiagramAsync);
+                () => activeTab == tab && session is not null && tab.ActrContent == session, UpdateTitle, ProcessActrSupramarkAsync);
             session = new ActrTabSession(presentation, package, address,
                 (request, token) => DispatchActrHostAsync(windowsHost, receive, request, token),
                 async () =>

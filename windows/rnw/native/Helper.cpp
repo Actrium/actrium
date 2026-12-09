@@ -2,6 +2,7 @@
 #include "GuestSvgProvider.h"
 #include "Transport.h"
 
+#include <activation.h>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -162,6 +163,20 @@ struct PackageProvider : winrt::implements<PackageProvider, rn::IReactPackagePro
   }
 };
 
+rn::IReactPackageProvider LoadSvgPackage() {
+  static const auto module = LoadLibraryExW(L"RNSVG.dll", nullptr, LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
+  if (!module) winrt::throw_last_error();
+  using GetActivationFactory = HRESULT(WINAPI *)(HSTRING, IActivationFactory **);
+  const auto getFactory = reinterpret_cast<GetActivationFactory>(GetProcAddress(module, "DllGetActivationFactory"));
+  if (!getFactory) winrt::throw_last_error();
+  const winrt::hstring name{L"RNSVG.ReactPackageProvider"};
+  winrt::com_ptr<IActivationFactory> factory;
+  winrt::check_hresult(getFactory(static_cast<HSTRING>(winrt::get_abi(name)), factory.put()));
+  winrt::com_ptr<IInspectable> provider;
+  winrt::check_hresult(factory->ActivateInstance(provider.put()));
+  return provider.as<rn::IReactPackageProvider>();
+}
+
 class Renderer {
  public:
   Renderer(composition::Compositor const& rootCompositor, HWND bootstrap)
@@ -179,6 +194,7 @@ class Renderer {
     settings.UseFastRefresh(false);
     settings.UseDeveloperSupport(false);
     settings.PackageProviders().Append(winrt::make<PackageProvider>());
+    settings.PackageProviders().Append(LoadSvgPackage());
     settings.Properties().Set(rn::ReactDispatcherHelper::UIDispatcherProperty(), rn::ReactDispatcherHelper::UIThreadDispatcher());
     rn::ReactCoreInjection::SetTopLevelWindowId(settings.Properties(), reinterpret_cast<uint64_t>(bootstrap));
     rn::Composition::CompositionUIService::SetCompositor(settings, compositor);

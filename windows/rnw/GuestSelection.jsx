@@ -1,6 +1,5 @@
-import React, { useCallback, useContext, useLayoutEffect, useMemo, useRef } from 'react';
+import React, { useContext, useLayoutEffect, useMemo, useRef } from 'react';
 import { UIManager, View, findNodeHandle } from 'react-native';
-import { SelectionRoot } from '@goaskaway/supramark-rn-selection';
 import { DocumentSelectionContext } from '../../packages/actrium/src/runtime-host/DocumentSelectionSurface';
 import { createDocumentSelection } from '../../packages/actrium/src/runtime-host/document-selection';
 
@@ -36,28 +35,24 @@ export function GuestSelectionSurface({ children, writeText }) {
   </DocumentSelectionContext.Provider>;
 }
 
-export function GuestSelectionDocument({ markdown, units, children }) {
+export function useGuestSelection() {
   const surface = useContext(DocumentSelectionContext);
-  const handle = useRef(null);
-  const previousMarkdown = useRef(markdown);
-
-  const handleRef = useCallback((next) => {
-    if (handle.current) surface?.update(handle.current, false);
-    handle.current = next;
+  const selection = useMemo(() => {
+    let handle = null;
+    return {
+      enabled: true,
+      toolbar: false,
+      onHandleReady(next) {
+        if (handle) surface?.update(handle, false);
+        handle = next;
+      },
+      onSelectionChange(range) {
+        if (handle) surface?.update(handle, range != null && (
+          range.anchor.unitId !== range.focus.unitId || range.anchor.offset !== range.focus.offset
+        ));
+      },
+    };
   }, [surface]);
-
-  const onSelectionChange = useCallback((range) => {
-    if (!handle.current) return;
-    const selected = range != null && (range.anchor.unitId !== range.focus.unitId || range.anchor.offset !== range.focus.offset);
-    surface?.update(handle.current, selected);
-  }, [surface]);
-
-  useLayoutEffect(() => {
-    if (!markdown.startsWith(previousMarkdown.current)) handle.current?.clearSelection();
-    previousMarkdown.current = markdown;
-  }, [markdown]);
-
-  return <SelectionRoot units={units} handleRef={handleRef} onSelectionChange={onSelectionChange} toolbar={false}>
-    {children}
-  </SelectionRoot>;
+  useLayoutEffect(() => () => selection.onHandleReady(null), [selection]);
+  return selection;
 }

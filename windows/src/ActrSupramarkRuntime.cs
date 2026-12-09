@@ -4,20 +4,21 @@ using Microsoft.Web.WebView2.Core;
 
 namespace Actrium.Windows;
 
-internal sealed record ActrDiagramSource(string Markdown, bool? DisplayMath = null, bool Dark = false);
+internal sealed record ActrSupramarkRequest(string Operation, string Source, string? Engine, JsonElement? Options);
 
-// Owns a local WebView for the SupraMark diagram and math engines.
-internal sealed class ActrDiagramRenderer(Form owner, Func<Task<CoreWebView2Environment>> environment) : IDisposable
+// Hosts the offline WASM runtime for the renderer's SupraMark adapters.
+internal sealed class ActrSupramarkRuntime(Form owner, Func<Task<CoreWebView2Environment>> environment) : IDisposable
 {
-    private const string Origin = "https://actrium-diagrams.invalid";
+    private const string Origin = "https://actrium-supramark.invalid";
     private const string Page = Origin + "/index.html";
+    private static readonly JsonSerializerOptions RequestJson = new(JsonSerializerDefaults.Web);
     private readonly SemaphoreSlim gate = new(1);
     private readonly CancellationTokenSource lifetime = new();
     private CoreWebView2Controller? controller;
     private long nextId;
     private bool disposed;
 
-    public async Task<object?> RenderAsync(ActrDiagramSource source, CancellationToken cancellation)
+    public async Task<object?> ProcessAsync(ActrSupramarkRequest request, CancellationToken cancellation)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, cancellation);
@@ -26,13 +27,13 @@ internal sealed class ActrDiagramRenderer(Form owner, Func<Task<CoreWebView2Envi
         try
         {
             var web = controller?.CoreWebView2 ?? await OpenAsync(deadline.Token);
-            return await RequestAsync(web, source, deadline.Token);
+            return await RequestAsync(web, request, deadline.Token);
         }
         catch (OperationCanceledException error)
         {
             CloseController();
             if (cancellation.IsCancellationRequested || disposed) throw;
-            throw new TimeoutException("The Windows diagram renderer timed out.", error);
+            throw new TimeoutException("The Windows SupraMark runtime timed out.", error);
         }
         finally
         {
@@ -44,7 +45,7 @@ internal sealed class ActrDiagramRenderer(Form owner, Func<Task<CoreWebView2Envi
     {
         var folder = Path.Combine(Path.GetDirectoryName(ActrRendererPool.HelperPath())!, "Bundle", "GuestDiagrams");
         if (!File.Exists(Path.Combine(folder, "index.html")))
-            throw new FileNotFoundException("The Windows diagram renderer assets are missing.", folder);
+            throw new FileNotFoundException("The Windows SupraMark runtime assets are missing.", folder);
 
         var webEnvironment = await environment().WaitAsync(cancellation);
         var created = await webEnvironment.CreateCoreWebView2ControllerAsync(owner.Handle);
@@ -70,7 +71,7 @@ internal sealed class ActrDiagramRenderer(Form owner, Func<Task<CoreWebView2Envi
         web.Settings.AreHostObjectsAllowed = false;
         web.Settings.AreDefaultScriptDialogsEnabled = false;
         web.Settings.AreDevToolsEnabled = false;
-        web.SetVirtualHostNameToFolderMapping("actrium-diagrams.invalid", folder, CoreWebView2HostResourceAccessKind.Deny);
+        web.SetVirtualHostNameToFolderMapping(new Uri(Origin).Host, folder, CoreWebView2HostResourceAccessKind.Deny);
         web.NavigationStarting += (_, args) => args.Cancel = args.Uri != Page;
         web.NewWindowRequested += (_, args) => args.Handled = true;
         web.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
@@ -86,10 +87,15 @@ internal sealed class ActrDiagramRenderer(Form owner, Func<Task<CoreWebView2Envi
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void Complete(object? sender, CoreWebView2NavigationCompletedEventArgs args)
         {
-            if (args.IsSuccess) ready.TrySetResult();
-            else ready.TrySetException(new IOException($"Could not load the Windows diagram renderer ({args.WebErrorStatus})."));
+            if (!args.IsSuccess)
+                ready.TrySetException(new IOException($"Could not load the Windows SupraMark runtime ({args.WebErrorStatus})."));
+        }
+        void ReceiveReady(object? sender, CoreWebView2WebMessageReceivedEventArgs args)
+        {
+            if (args.Source == Page && args.WebMessageAsJson == "\"ready\"") ready.TrySetResult();
         }
         web.NavigationCompleted += Complete;
+        web.WebMessageReceived += ReceiveReady;
         try
         {
             web.Navigate(Page);
@@ -98,10 +104,11 @@ internal sealed class ActrDiagramRenderer(Form owner, Func<Task<CoreWebView2Envi
         finally
         {
             web.NavigationCompleted -= Complete;
+            web.WebMessageReceived -= ReceiveReady;
         }
     }
 
-    private async Task<JsonElement> RequestAsync(CoreWebView2 web, ActrDiagramSource source, CancellationToken cancellation)
+    private async Task<string> RequestAsync(CoreWebView2 web, ActrSupramarkRequest request, CancellationToken cancellation)
     {
         var id = (++nextId).ToString(CultureInfo.InvariantCulture);
         var reply = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -117,18 +124,14 @@ internal sealed class ActrDiagramRenderer(Form owner, Func<Task<CoreWebView2Envi
         web.WebMessageReceived += Receive;
         try
         {
-            web.PostWebMessageAsJson(JsonSerializer.Serialize(new
-            {
-                id, markdown = source.Markdown, displayMath = source.DisplayMath, dark = source.Dark,
-            }));
+            web.PostWebMessageAsJson(JsonSerializer.Serialize(new { id, request }, RequestJson));
             var message = await reply.Task.WaitAsync(cancellation);
             if (message.TryGetProperty("error", out var error))
                 throw new InvalidDataException(error.GetString());
-            var image = message.GetProperty("image");
-            if (image.GetProperty("uri").GetString() is not { Length: <= 12 * 1024 * 1024 } uri ||
-                !uri.StartsWith("data:image/png;base64,", StringComparison.Ordinal))
-                throw new InvalidDataException("The Windows diagram renderer returned an invalid image.");
-            return image;
+            if (!message.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.String ||
+                result.GetString() is not { Length: <= 12 * 1024 * 1024 } text)
+                throw new InvalidDataException("The Windows SupraMark runtime returned an invalid result.");
+            return text;
         }
         finally
         {

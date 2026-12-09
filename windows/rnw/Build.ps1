@@ -16,8 +16,9 @@ $work = (New-Item -Path $Workspace -ItemType Directory -Force).FullName
 $name = 'ActriumRnwHelper'
 $out = Join-Path $work 'windows/x64/Release'
 $helper = Join-Path $out "$name.exe"
+$svgLibrary = Join-Path $out 'RNSVG.dll'
 $bundle = Join-Path $out 'Bundle/actrium.windows.bundle'
-$diagramAssets = Join-Path $out 'Bundle/GuestDiagrams'
+$supramarkAssets = Join-Path $out 'Bundle/GuestDiagrams'
 $nativeStamp = Join-Path $work 'actrium-native-inputs.txt'
 $bundleStamp = Join-Path $work 'actrium-bundle-inputs.txt'
 
@@ -44,16 +45,17 @@ function Test-CurrentOutput([string] $output, [string] $stamp, [string] $fingerp
 $buildNative = $true
 $buildBundle = $true
 if ($Incremental) {
-    $nativeInputs = @('windows/rnw/Build.ps1', 'windows/rnw/native', 'windows/rnw/patches', 'packages/keel/native',
+    $nativeInputs = @('windows/rnw/Build.ps1', 'windows/rnw/native', 'windows/rnw/patches', 'packages/actrium/package.json', 'packages/keel/native',
         'examples/keel/windows-demo/windows/KeelSandboxNative')
     $bundleInputs = @('windows/rnw', 'windows/tests/rnw/metro.config.cjs', 'package.json', 'pnpm-lock.yaml',
         'pnpm-workspace.yaml', 'packages/actrium', 'packages/actrium-app-sdk', 'packages/actrium-runtime-host',
         'packages/actrium-browser-model', 'packages/actrium-platform', 'packages/keel')
     $nativeFingerprint = "${WindowsSdkVersion}:$(Get-SourceFingerprint $nativeInputs)"
     $bundleFingerprint = Get-SourceFingerprint $bundleInputs
-    $buildNative = $Force -or -not (Test-CurrentOutput $helper $nativeStamp $nativeFingerprint)
+    $buildNative = $Force -or -not (Test-CurrentOutput $helper $nativeStamp $nativeFingerprint) -or
+        -not (Test-Path -LiteralPath $svgLibrary -PathType Leaf)
     $buildBundle = $Force -or -not (Test-CurrentOutput $bundle $bundleStamp $bundleFingerprint) -or
-        -not (Test-Path -LiteralPath (Join-Path $diagramAssets 'index.html') -PathType Leaf)
+        -not (Test-Path -LiteralPath (Join-Path $supramarkAssets 'index.html') -PathType Leaf)
 }
 if (-not $buildNative -and -not $buildBundle) {
     Write-Host 'Windows ACTR renderer is up to date.'
@@ -308,7 +310,7 @@ Push-Location -LiteralPath $work
 $previousCl = $env:CL
 $previousLink = $env:LINK
 try {
-    if (-not (Test-Path 'node_modules/react-native-windows') -or -not (Test-Path 'node_modules/markdown-it')) {
+    if (-not (Test-Path 'node_modules/react-native-windows')) {
         if (-not (Test-Path 'package.json')) {
             @{ name = 'actrium-rnw-helper'; private = $true; version = '1.0.0' } |
                 ConvertTo-Json | Set-Content -LiteralPath 'package.json'
@@ -316,7 +318,7 @@ try {
         Invoke-Checked npm @('--prefix', $work, 'install', '--ignore-scripts', '--no-audit', '--no-fund', '--save-exact',
             'react@19.1.0', "react-native@$reactNativeVersion", "react-native-windows@$rnwVersion",
             "@react-native/metro-config@$reactNativeVersion", "@react-native/babel-preset@$reactNativeVersion",
-            '@babel/core', '@react-native-community/cli@20.0.0', 'markdown-it@14.1.0')
+            '@babel/core', '@react-native-community/cli@20.0.0')
     }
     $installedRnw = Get-Content -LiteralPath 'node_modules/react-native-windows/package.json' -Raw | ConvertFrom-Json
     if ($installedRnw.version -ne $rnwVersion) {
@@ -398,6 +400,27 @@ try {
 '@ | Set-Content -LiteralPath "windows/$name/Actrium.Native.props"
         Invoke-Checked $msbuild ($buildArgs + @("-p:ActriumRepo=$repo", "-p:ActriumQuickJs=$quick"))
         if (-not (Test-Path -LiteralPath $helper -PathType Leaf)) { throw "Renderer build did not produce '$helper'." }
+
+        $svgSource = Join-Path $repo 'packages/actrium/node_modules/react-native-svg/windows/RNSVG'
+        if (-not (Test-Path -LiteralPath (Join-Path $svgSource 'RNSVG.vcxproj') -PathType Leaf)) {
+            throw 'The pinned react-native-svg Fabric project is missing. Install the Actrium runtime dependencies.'
+        }
+        $svgProject = (New-Item -Path (Join-Path $work 'rnsvg') -ItemType Directory -Force).FullName
+        foreach ($entry in Get-ChildItem -LiteralPath $svgSource -Force) {
+            Copy-Item -LiteralPath $entry.FullName -Destination $svgProject -Recurse -Force
+        }
+        $svgArgs = $buildArgs | Select-Object -Skip 1 | Where-Object { $_ -ne "-t:$name" }
+        $svgProps = Join-Path $native 'RNSVG.props'
+        Invoke-Checked $msbuild (@((Join-Path $svgProject 'RNSVG.vcxproj')) + $svgArgs + @(
+            '-p:UseFabric=true', '-p:BuildProjectReferences=false', '-p:RunCodegenWindows=false',
+            "-p:ReactNativeWindowsDir=$($rnwSource.Replace('\','/'))/",
+            "-p:SolutionDir=$($work.Replace('\','/'))/windows/",
+            "-p:SolutionFileName=$name.sln",
+            "-p:SolutionPath=$($work.Replace('\','/'))/windows/$name.sln",
+            "-p:ForceImportAfterCppProps=$($svgProps.Replace('\','/'))"))
+        $builtSvg = Join-Path $svgProject 'x64/Release/RNSVG.dll'
+        if (-not (Test-Path -LiteralPath $builtSvg -PathType Leaf)) { throw "Renderer build did not produce '$builtSvg'." }
+        Copy-Item -LiteralPath $builtSvg -Destination $svgLibrary -Force
         if ($Incremental) { Set-Content -LiteralPath $nativeStamp -Value $nativeFingerprint -Encoding ascii -NoNewline }
     }
 
@@ -408,7 +431,7 @@ try {
             '--entry-file', (Join-Path $PSScriptRoot 'Host.tsx'), '--platform', 'windows', '--dev', 'false',
             '--bundle-output', $bundle, '--assets-dest', $bundles, '--max-workers', '4')
         if (-not (Test-Path -LiteralPath $bundle -PathType Leaf)) { throw "Renderer build did not produce '$bundle'." }
-        Invoke-Checked node @((Join-Path $repo 'packages/actrium/scripts/bundle-windows-diagrams.mjs'), $diagramAssets)
+        Invoke-Checked node @((Join-Path $repo 'packages/actrium/scripts/bundle-windows-supramark.mjs'), $supramarkAssets)
         if ($Incremental) { Set-Content -LiteralPath $bundleStamp -Value $bundleFingerprint -Encoding ascii -NoNewline }
     }
     Write-Output $helper
