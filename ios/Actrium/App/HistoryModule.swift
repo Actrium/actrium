@@ -7,25 +7,28 @@ private let logger = AppLogger.reactNative
 @objc(HistoryModule)
 class HistoryModule: NSObject {
 
+    /// React Native passes `(tabId, itemId)`; the tab id is only context, so the
+    /// item's real URL is resolved from the history stores by id. Reading the
+    /// second argument as a URL (the old behaviour) never matched the item.
     @objc
-    func openHistoryItem(_ itemId: String, _ appURL: String?) {
-        guard let urlString = appURL else {
-            logger.warning("[HistoryModule] URL is nil")
+    func openHistoryItem(_ tabId: String, _ itemId: String?) {
+        guard let itemId, let id = UUID(uuidString: itemId) else {
+            logger.warning("[HistoryModule] Invalid history item id: \(itemId ?? "nil")")
             return
         }
 
-        // Try parsing as URL first, then as file path
-        let url: URL
-        if let parsed = URL(string: urlString) {
-            url = parsed
-        } else {
-            // Assume it's a file path without file:// prefix
-            url = URL(fileURLWithPath: urlString)
-        }
-
-        logger.info("[HistoryModule] Opening history item: \(itemId), url: \(url.absoluteString)")
-
         DispatchQueue.main.async {
+            // Match the merge order HistoryViewModel uses: legacy SQLite rows
+            // first, then the shared browser history keyed by address.
+            let item = HistoryRepository().getAll().first(where: { $0.id == id })
+                ?? BrowserDataRepository.shared.loadRecentHistory().first(where: { $0.id == id })
+            guard let item, let url = item.appURL else {
+                logger.warning("[HistoryModule] History item not found: \(itemId)")
+                return
+            }
+
+            logger.info("[HistoryModule] Opening history item: \(itemId), url: \(url.absoluteString)")
+
             NotificationCenter.default.post(
                 name: .openHistoryItemFromRN,
                 object: nil,

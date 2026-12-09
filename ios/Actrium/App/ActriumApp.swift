@@ -69,7 +69,7 @@ struct BrowserWindowView: View {
 
                 // Ordinary http(s) pages reopen in a web tab; app links and
                 // package paths keep the ACTR import path below.
-                if isOrdinaryWebHistoryEntry(url, appId: nil) {
+                if isOrdinaryWebHistoryEntry(url) {
                     let tab = viewModel.addNewTab()
                     viewModel.navigateCurrentTabToWebURL(url, tabId: tab.id)
                     return
@@ -375,7 +375,7 @@ struct ActriumApp: App {
         guard let vm = focusedViewModel else { return }
         guard let url = item.appURL else { return }
 
-        if isOrdinaryWebHistoryEntry(url, appId: item.appId) {
+        if isOrdinaryWebHistoryEntry(url) {
             let tab = vm.addNewTab()
             vm.navigateCurrentTabToWebURL(url, tabId: tab.id)
         } else {
@@ -385,13 +385,14 @@ struct ActriumApp: App {
     }
 }
 
-/// A history entry is an ordinary web page when it is http(s) and does not
-/// resolve to an ACTR app (`/with/<appId>` links and explicit app ids stay on
-/// the ACTR import path).
-private func isOrdinaryWebHistoryEntry(_ url: URL, appId: String?) -> Bool {
-    guard BrowserDataRepository.isBrowserPageURL(url) else { return false }
-    if let appId, !appId.isEmpty { return false }
-    return ActriumAppIdentity.appId(explicit: nil, url: url) == nil
+/// A history entry is an ordinary web page when it is an http(s) address.
+///
+/// iOS opens ACTR apps from `actr://` addresses or local package paths, which
+/// fail the browser-page check below. A `/with/<id>` path on an ordinary host
+/// is a normal web path, not an ACTR link, so it must render in the web view
+/// instead of being fed to the package importer.
+private func isOrdinaryWebHistoryEntry(_ url: URL) -> Bool {
+    BrowserDataRepository.isBrowserPageURL(url)
 }
 
 extension Notification.Name {

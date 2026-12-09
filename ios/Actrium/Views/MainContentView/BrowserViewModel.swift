@@ -1805,6 +1805,11 @@ class BrowserViewModel: ObservableObject {
             capabilitySessionGrants.clear(tabId: replacingTabId)
             tabs[index].capabilityRevision = capabilitySessionGrants.snapshot(for: replacingTabId).revision
             GuestFileImportModule.discardCachedFiles(forTab: replacingTabId)
+            // A web tab replaced in place by a Realm must release its cached
+            // WKWebView: the reused tab id would otherwise leave the stale
+            // holder running and its callbacks driving the new Guest tab.
+            webViewHolderManager.remove(tabId: replacingTabId)
+            webNavigationState.removeValue(forKey: replacingTabId)
             tabs[index].scrollOffsets = [:]
             tabs[index].title = title
             tabs[index].url = realmAddress ?? sourceURL
