@@ -405,23 +405,28 @@ class RendererProcessPool(
     fun closeTabIfAttachment(tabId: String, frontRevision: String, attachmentId: String) {
         execute {
             val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
-            slot.pendingAttachments.remove(attachmentId)
-            runCatching { slot.service?.discardPackage(tabId, attachmentId) }
-                .onFailure { AppLog.w(TAG, it) { "failed to discard attachment $attachmentId" } }
+            // The slot lock serializes membership clearing with the
+            // main-thread publication block, so a close cannot interleave
+            // between the publication check and the surface swap.
+            synchronized(slot) {
+                slot.pendingAttachments.remove(attachmentId)
+                runCatching { slot.service?.discardPackage(tabId, attachmentId) }
+                    .onFailure { AppLog.w(TAG, it) { "failed to discard attachment $attachmentId" } }
 
-            val hasPendingReplacement = slot.pendingAttachments.values.any { it.tabId == tabId }
-            val activeMatches = slot.tabRevisions[tabId] == frontRevision &&
-                slot.tabAttachments[tabId] == attachmentId
-            val hasCommittedOwner = slot.tabAttachments.containsKey(tabId)
-            if (hasPendingReplacement) {
-                if (activeMatches) clearCommittedTab(slot, tabId, keepMembership = true)
-                return@execute
+                val hasPendingReplacement = slot.pendingAttachments.values.any { it.tabId == tabId }
+                val activeMatches = slot.tabRevisions[tabId] == frontRevision &&
+                    slot.tabAttachments[tabId] == attachmentId
+                val hasCommittedOwner = slot.tabAttachments.containsKey(tabId)
+                if (hasPendingReplacement) {
+                    if (activeMatches) clearCommittedTab(slot, tabId, keepMembership = true)
+                    return@execute
+                }
+                if (!activeMatches && hasCommittedOwner) return@execute
+
+                runCatching { slot.service?.closeTab(tabId) }
+                    .onFailure { AppLog.w(TAG, it) { "failed to release superseded tab $tabId" } }
+                clearCommittedTab(slot, tabId, keepMembership = false)
             }
-            if (!activeMatches && hasCommittedOwner) return@execute
-
-            runCatching { slot.service?.closeTab(tabId) }
-                .onFailure { AppLog.w(TAG, it) { "failed to release superseded tab $tabId" } }
-            clearCommittedTab(slot, tabId, keepMembership = false)
         }
     }
 
@@ -436,13 +441,17 @@ class RendererProcessPool(
     fun closeTab(tabId: String) {
         execute {
             val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
+            // Same lock as the publication block: the membership clear must
+            // not interleave between the publication check and the swap.
+            synchronized(slot) {
+                slot.tabIds.remove(tabId)
+                slot.tabProfiles.remove(tabId)
+                slot.tabPackages.remove(tabId)
+                slot.tabRevisions.remove(tabId)
+                slot.tabAttachments.remove(tabId)
+                slot.pendingAttachments.entries.removeIf { it.value.tabId == tabId }
+            }
             runCatching { slot.service?.closeTab(tabId) }
-            slot.tabIds.remove(tabId)
-            slot.tabProfiles.remove(tabId)
-            slot.tabPackages.remove(tabId)
-            slot.tabRevisions.remove(tabId)
-            slot.tabAttachments.remove(tabId)
-            slot.pendingAttachments.entries.removeIf { it.value.tabId == tabId }
             onTabClosed(tabId)
         }
     }

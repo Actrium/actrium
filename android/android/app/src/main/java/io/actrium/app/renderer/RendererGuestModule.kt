@@ -42,6 +42,14 @@ object RendererGuestHolder {
     fun remove(tabId: String) {
         packages.keys.removeIf { it.tabId == tabId }
     }
+
+    /** Drops the tab's revisions outside [keepFrontRevisions] — entries that
+     *  are neither on display nor mounted in a live candidate only accumulate
+     *  bundle strings until the tab closes. */
+    @Synchronized
+    fun removeRevisionsExcept(tabId: String, keepFrontRevisions: Collection<String>) {
+        packages.keys.removeIf { it.tabId == tabId && it.frontRevision !in keepFrontRevisions }
+    }
 }
 
 /** Process-local native event source consumed through NativeEventEmitter. */

@@ -11,6 +11,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.SystemClock
 import android.view.Display
 import android.view.SurfaceControlViewHost
 import com.facebook.react.ReactApplication
@@ -61,6 +62,8 @@ open class RendererService : Service() {
      *  Host to validate the attachment before it becomes visible. */
     private data class CommittedCandidate(
         val view: ReactRootView,
+        val frontRevision: String,
+        val mountedAtMs: Long,
     )
 
     private data class TabSurface(
@@ -69,6 +72,7 @@ open class RendererService : Service() {
         val hostToken: IBinder?,
         var width: Int,
         var height: Int,
+        var displayedRevision: String,
     )
 
     private val binder = object : IRendererService.Stub() {
@@ -100,7 +104,7 @@ open class RendererService : Service() {
             existing?.scvh?.release()
             val scvh = SurfaceControlViewHost(displayContext, display, hostToken)
             scvh.setView(view, width, height)
-            tabs[tabId] = TabSurface(scvh, view, hostToken, width, height)
+            tabs[tabId] = TabSurface(scvh, view, hostToken, width, height, frontRevision)
             AppLog.i(TAG) { "attachTab $tabId in pid=${Process.myPid()} (${config?.getString("fingerprint")})" }
             Bundle().apply { putParcelable(KEY_SURFACE_PACKAGE, scvh.surfacePackage) }
         }
@@ -152,11 +156,26 @@ open class RendererService : Service() {
                 ?: return "The Guest renderer tab is no longer available"
             return try {
                 RendererGuestHolder.setGuestCode(tabId, staged.frontRevision, staged.code, staged.profileJson)
+                sweepStaleCommittedCandidates(tabId)
                 // Mount the candidate in its own root so a superseded commit
                 // leaves the displayed Guest untouched. The Host adopts the
                 // candidate only after it validates the attachment.
                 val candidate = buildGuestView(displayContext(), tabId, staged.frontRevision)
-                committedCandidates[key] = CommittedCandidate(candidate)
+                committedCandidates[key] = CommittedCandidate(
+                    candidate,
+                    staged.frontRevision,
+                    SystemClock.elapsedRealtime(),
+                )
+                // Keyed by revision, the holder would otherwise accumulate one
+                // bundle string per navigation until the tab closes. Revisions
+                // neither on display nor mounted in a live candidate are dead.
+                val liveRevisions = committedCandidates
+                    .filter { it.key.tabId == tabId }
+                    .map { it.value.frontRevision }
+                RendererGuestHolder.removeRevisionsExcept(
+                    tabId,
+                    liveRevisions + listOfNotNull(tabs[tabId]?.displayedRevision),
+                )
                 AppLog.i(TAG) { "guest bundle committed for $tabId (pid=${Process.myPid()})" }
                 null
             } catch (e: Exception) {
@@ -170,6 +189,7 @@ open class RendererService : Service() {
             // The Host validated the attachment; swap the candidate into the
             // displayed surface and release the previous view.
             mainHandler.post {
+                sweepStaleCommittedCandidates(tabId)
                 val key = PackageKey(tabId, attachmentId.orEmpty())
                 val candidate = committedCandidates.remove(key) ?: return@post
                 val tab = tabs[tabId]
@@ -182,6 +202,7 @@ open class RendererService : Service() {
                     runCatching { tab.view.unmountReactApplication() }
                         .onFailure { AppLog.w(TAG, it) { "failed to unmount replaced view for $tabId" } }
                     tab.view = candidate.view
+                    tab.displayedRevision = candidate.frontRevision
                     AppLog.i(TAG) { "adopted committed guest for $tabId (pid=${Process.myPid()})" }
                 } catch (e: Exception) {
                     releaseCommittedCandidate(candidate)
@@ -197,7 +218,10 @@ open class RendererService : Service() {
             // A discarded candidate mounted its own root; release it off the
             // binder thread so the unmount runs on the renderer main thread.
             committedCandidates.remove(key)?.let { candidate ->
-                mainHandler.post { releaseCommittedCandidate(candidate) }
+                mainHandler.post {
+                    sweepStaleCommittedCandidates(tabId)
+                    releaseCommittedCandidate(candidate)
+                }
             }
         }
 
@@ -250,6 +274,7 @@ open class RendererService : Service() {
 
         override fun closeTab(tabId: String) {
             mainHandler.post {
+                sweepStaleCommittedCandidates(tabId)
                 tabs.remove(tabId)?.let(::releaseTabSurface)
                 stagedPackages.keys.removeIf { it.tabId == tabId }
                 committedCandidates.entries.removeIf { (key, candidate) ->
@@ -334,6 +359,25 @@ open class RendererService : Service() {
             .onFailure { AppLog.w(TAG, it) { "failed to release committed candidate" } }
     }
 
+    /** Reclaims candidates the Host can never adopt anymore. The Host
+     *  abandons a commit after its own watchdog ([HOST_COMMIT_TIMEOUT_SECONDS]
+     *  plus scheduling margin); a candidate still unadopted past that is
+     *  orphaned (e.g. the Host's failure raced this process's slow mount and
+     *  its discard found nothing to remove), so its root is leaked unless the
+     *  tab sees further activity. Runs on the renderer main thread. */
+    private fun sweepStaleCommittedCandidates(tabId: String) {
+        val now = SystemClock.elapsedRealtime()
+        committedCandidates.entries.removeIf { (key, candidate) ->
+            if (key.tabId == tabId && now - candidate.mountedAtMs > STALE_CANDIDATE_TTL_MS) {
+                AppLog.w(TAG) { "releasing stale committed candidate for $tabId (${candidate.frontRevision})" }
+                releaseCommittedCandidate(candidate)
+                true
+            } else {
+                false
+            }
+        }
+    }
+
     /** Starts this process's RN instance on the ActriumGuestHost component.
      *  loadPackage only stages verified code; commitPackage publishes it and
      *  restarts this root at Home's navigation commit boundary. */
@@ -415,6 +459,11 @@ open class RendererService : Service() {
         private const val ATTACH_TIMEOUT_SECONDS = 15L
         private const val GUEST_COMPONENT_NAME = "ActriumGuestHost"
         private const val DEFAULT_GUEST_ENTRY = "guest.bundle.js"
+
+        /** Host-side commit watchdog (RendererProcessPool) plus generous
+         *  margin for a stalled Host main thread; see [sweepStaleCommittedCandidates]. */
+        private const val HOST_COMMIT_TIMEOUT_SECONDS = 20L
+        private const val STALE_CANDIDATE_TTL_MS = (HOST_COMMIT_TIMEOUT_SECONDS + 40L) * 1000L
         const val KEY_SURFACE_PACKAGE = "surfacePackage"
     }
 }
