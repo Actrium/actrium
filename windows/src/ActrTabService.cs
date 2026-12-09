@@ -1,6 +1,7 @@
 #if ACTRIUM_CORE_BINDINGS && ACTRIUM_RUNTIME_BINDINGS
 using System.Collections.Concurrent;
 using System.Text.Json;
+using uniffi.actr;
 
 namespace Actrium.Windows;
 
@@ -10,7 +11,7 @@ internal sealed partial class ActrTabService(string root, DiscoveredRealm realm,
     private readonly object gate = new();
     private readonly CancellationTokenSource lifetime = new();
     private readonly ConcurrentDictionary<string, IActrRealmUpload> uploads = new();
-    private Task<ActrRealmService>? session;
+    private ServiceStartup? session;
     private bool closed;
 
     public async Task<object?> ReceiveAsync(JsonElement request, CancellationToken cancellation, ActrFileReferences? references = null)
@@ -24,8 +25,18 @@ internal sealed partial class ActrTabService(string root, DiscoveredRealm realm,
             return await HandleUploadAsync(payload, references, linked.Token).ConfigureAwait(false);
         if (method != "service.call")
             throw new InvalidOperationException("This ACTR Service capability is unavailable.");
-        var service = await ConnectAsync(linked.Token).ConfigureAwait(false);
-        var response = await service.CallAsync(Route(payload), Bytes(payload), Timeout(payload), linked.Token).ConfigureAwait(false);
+        return await CallServiceAsync(payload, linked.Token).ConfigureAwait(false);
+    }
+
+    private async Task<object> CallServiceAsync(JsonElement payload, CancellationToken cancellation)
+    {
+        using var deadline = new ActrServiceCallDeadline(Timeout(payload), cancellation);
+        var route = Route(payload);
+        var bytes = Bytes(payload);
+        var startup = GetOrStartService();
+        var service = await deadline.WaitForConnectionAsync(startup.Task, () => startup.LastFailure).ConfigureAwait(false);
+        var response = await deadline.CallAsync((remainingMs, token) => service.CallAsync(route, bytes, remainingMs, token))
+            .ConfigureAwait(false);
         return new { payloadBase64 = Convert.ToBase64String(response) };
     }
 
@@ -96,23 +107,38 @@ internal sealed partial class ActrTabService(string root, DiscoveredRealm realm,
         return await service.OpenUploadAsync(route, bytes, timeout, cancellation).ConfigureAwait(false);
     }
 
-    private Task<ActrRealmService> ConnectAsync(CancellationToken cancellation)
+    private Task<ActrRealmService> ConnectAsync(CancellationToken cancellation) =>
+        GetOrStartService().Task.WaitAsync(cancellation);
+
+    private ServiceStartup GetOrStartService()
     {
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(closed, this);
-            if (session is null || session.IsFaulted)
-                session = StartAsync(lifetime.Token);
-            return session.WaitAsync(cancellation);
+            if (session is null || session.Task.IsFaulted)
+                session = new ServiceStartup(observe => StartAsync(lifetime.Token, observe));
+            return session;
         }
     }
 
-    private async Task<ActrRealmService> StartAsync(CancellationToken cancellation)
+    private sealed class ServiceStartup
+    {
+        private ActrException? lastFailure;
+        public Task<ActrRealmService> Task { get; }
+        public ActrException? LastFailure => Volatile.Read(ref lastFailure);
+
+        public ServiceStartup(Func<Action<ActrException?>, Task<ActrRealmService>> start)
+        {
+            Task = start(error => Volatile.Write(ref lastFailure, error));
+        }
+    }
+
+    private async Task<ActrRealmService> StartAsync(CancellationToken cancellation, Action<ActrException?> observe)
     {
         var plan = await ActrRealmService.ReadPlanAsync(realm, front, cancellation).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The signed Front does not declare a Service.");
         declaredEvents = plan.Events.ToHashSet(StringComparer.Ordinal);
-        return await ActrRealmService.StartAsync(root, plan, cancellation).ConfigureAwait(false);
+        return await ActrRealmService.StartAsync(root, plan, cancellation, observe).ConfigureAwait(false);
     }
 
     private static string Route(JsonElement payload) =>
@@ -131,7 +157,7 @@ internal sealed partial class ActrTabService(string root, DiscoveredRealm realm,
             if (closed)
                 return;
             closed = true;
-            startup = session;
+            startup = session?.Task;
         }
         lifetime.Cancel();
         foreach (var item in uploads)
