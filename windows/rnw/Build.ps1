@@ -166,7 +166,7 @@ try {
         $buildArgs = @($solution, '-restore', '-p:RestorePackagesConfig=true', '-p:UseExperimentalNuget=false',
             "-t:$name", '-p:Configuration=Release', '-p:Platform=x64',
             '-p:ShouldUnsetParentConfigurationAndPlatform=false',
-            '-p:PlatformToolset=v143', "-p:WindowsTargetPlatformVersion=$WindowsSdkVersion",
+            '-p:PlatformToolset=v145', "-p:WindowsTargetPlatformVersion=$WindowsSdkVersion",
             "-p:TargetPlatformVersion=$WindowsSdkVersion", '-p:UseBundle=false',
             '-p:WindowsPackageType=None', '-p:AppxPackage=false', '-p:AppxGeneratePriEnabled=false',
             '-p:SkipAppxManifestValidation=true', '-p:AppxGeneratePackageRecipeEnabled=false',
@@ -175,7 +175,7 @@ try {
             '-p:WindowsAppSDKSelfContained=true', '-m:3', '-nologo', '-verbosity:minimal')
         $quick = Join-Path $work 'quickjs'
         Invoke-Checked $Cmake @('-S', (Join-Path $repo 'examples/keel/windows-demo/windows/KeelSandboxNative'),
-            '-B', $quick, '-G', 'Visual Studio 17 2022', '-A', 'x64', "-DRNW_CXX_DIR=$($rnw.Replace('\','/'))")
+            '-B', $quick, '-G', 'Visual Studio 18 2026', '-A', 'x64', "-DRNW_CXX_DIR=$($rnw.Replace('\','/'))")
         Invoke-Checked $Cmake @('--build', $quick, '--config', 'Release', '--parallel', '4')
 
         $native = Join-Path $PSScriptRoot 'native'

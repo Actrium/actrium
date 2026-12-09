@@ -5,24 +5,32 @@ using System.Windows.Forms;
 namespace Actrium.Windows;
 
 /// <summary>
-/// Tab overview surface (macOS Overview canvas): an owner-drawn card grid
-/// overlaying the content host, one card per tab — the snapshot cached on
-/// tab deactivation, the title and a hover close button — plus a trailing
-/// "+" card. A tab that never produced a snapshot renders a themed
-/// letter-avatar placeholder instead. Left click focuses the tab, the close
-/// button or a middle click closes it, and the "+" card opens a new tab.
-/// Grid geometry comes from BrowserTabOverviewPolicy; MainForm owns
+/// Tab overview surface, replicating the macOS Overview canvas: a grid of
+/// white, rounded, shadowed page cards — each keeping the browsing viewport's
+/// aspect ratio with a floating title bar (circular close icon + title) above
+/// it — plus a trailing "+" card with a large plus glyph. A tab without a
+/// cached snapshot renders as a plain card body. Left click focuses the tab,
+/// the close icon or a middle click closes it, and the "+" card opens a new
+/// tab. Grid geometry comes from BrowserTabOverviewPolicy; MainForm owns
 /// visibility, the z-order above the WebView2 child HWND and the
 /// Ctrl+Shift+A / Escape wiring.
 /// </summary>
 internal sealed class BrowserTabOverviewPanel : UserControl
 {
+    private const int CardCornerRadiusBase = 10;
+
+    // Card plates are white in both appearances (macOS design decision), so
+    // title/close/plus use fixed dark inks that read on white either way.
+    private static readonly Color CardFill = Color.White;
+    private static readonly Color TitleInk = Color.FromArgb(235, 36, 36, 36);
+    private static readonly Color CloseInk = Color.FromArgb(160, 110, 114, 120);
+    private static readonly Color PlusInk = Color.FromArgb(36, 36, 36);
+
     private readonly List<BrowserTabOverviewCard> cards = [];
     private IReadOnlyList<Rectangle> cardRects = [];
     private BrowserTheme theme = BrowserTheme.Light;
+    private Font titleFont;
     private int scrollOffset;
-    private int hoverCellIndex = -1;
-    private bool hoverOnCloseButton;
 
     public event EventHandler? NewTabRequested;
     public event EventHandler<BrowserTabRequestedEventArgs>? TabSelected;
@@ -39,6 +47,7 @@ internal sealed class BrowserTabOverviewPanel : UserControl
             | ControlStyles.ResizeRedraw
             | ControlStyles.UserPaint,
             true);
+        titleFont = BrowserThemeManager.Instance.GetFont(BrowserTheme.UiFontFamily, 12f, DeviceDpi);
         BackColor = theme.WindowBackground;
     }
 
@@ -47,7 +56,7 @@ internal sealed class BrowserTabOverviewPanel : UserControl
     {
         this.theme = theme;
         BackColor = theme.WindowBackground;
-        Font = BrowserThemeManager.Instance.GetUiFont(DeviceDpi);
+        titleFont = BrowserThemeManager.Instance.GetFont(BrowserTheme.UiFontFamily, 12f, DeviceDpi);
         RecomputeLayout();
         Invalidate();
     }
@@ -62,118 +71,102 @@ internal sealed class BrowserTabOverviewPanel : UserControl
         this.cards.Clear();
         this.cards.AddRange(cards);
         RecomputeLayout();
-        UpdateHoverState(PointToClient(MousePosition));
         Invalidate();
     }
 
     /// <summary>Total cell count: one card per tab plus the trailing "+" card.</summary>
     private int CellCount => cards.Count + 1;
 
+    private int Dpi => DeviceDpi;
+
     private int ContentHeight =>
-        BrowserTabOverviewPolicy.ContentHeight(ClientSize.Width, CellCount, DeviceDpi);
+        BrowserTabOverviewPolicy.ContentHeight(ClientSize.Width, ClientSize.Height, CellCount, Dpi);
 
     protected override void OnPaint(PaintEventArgs args)
     {
         base.OnPaint(args);
         args.Graphics.Clear(theme.WindowBackground);
+        args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+
+        var titleBarSpan = BrowserTabOverviewPolicy.TitleBarHeight(Dpi)
+            + BrowserTabOverviewPolicy.TitleBarGap(Dpi);
 
         for (var cellIndex = 0; cellIndex < cardRects.Count; cellIndex++)
         {
             var cellBounds = GetCellBounds(cellIndex);
-            if (cellBounds.Bottom < args.ClipRectangle.Top || cellBounds.Top > args.ClipRectangle.Bottom)
+            // The floating title bar lives above the card body, so cull on the
+            // union of both rather than the body alone.
+            var union = Rectangle.FromLTRB(
+                cellBounds.Left,
+                cellBounds.Top - titleBarSpan,
+                cellBounds.Right,
+                cellBounds.Bottom);
+            if (union.Bottom < args.ClipRectangle.Top || union.Top > args.ClipRectangle.Bottom)
             {
                 continue;
             }
 
             if (cellIndex < cards.Count)
             {
-                DrawTabCard(args.Graphics, cards[cellIndex], cellBounds, cellIndex);
+                DrawTabCard(args.Graphics, cards[cellIndex], cellBounds);
             }
             else
             {
-                DrawNewTabCard(args.Graphics, cellBounds, cellIndex);
+                DrawNewTabCard(args.Graphics, cellBounds);
             }
         }
     }
 
-    private void DrawTabCard(Graphics graphics, BrowserTabOverviewCard card, Rectangle cellBounds, int cellIndex)
+    private void DrawTabCard(Graphics graphics, BrowserTabOverviewCard card, Rectangle cellBounds)
     {
-        var titleHeight = BrowserTabOverviewPolicy.CardTitleHeight(DeviceDpi);
-        var thumbnailBounds = new Rectangle(
-            cellBounds.Left,
-            cellBounds.Top,
-            cellBounds.Width,
-            Math.Max(0, cellBounds.Height - titleHeight));
-        var titleBounds = new Rectangle(
-            cellBounds.Left,
-            thumbnailBounds.Bottom,
-            cellBounds.Width,
-            titleHeight);
+        var radius = BrowserTheme.Metrics.Scale(CardCornerRadiusBase, Dpi);
+        var body = (RectangleF)cellBounds;
 
-        using (var cardBrush = new SolidBrush(theme.CardBackground))
+        using (var bodyPath = RoundedPath(body, radius))
         {
-            graphics.FillRectangle(cardBrush, cellBounds);
+            using (var fill = new SolidBrush(CardFill))
+            {
+                graphics.FillPath(fill, bodyPath);
+            }
+
+            var clipState = graphics.Save();
+            graphics.SetClip(bodyPath);
+            DrawSnapshot(graphics, card, cellBounds);
+            graphics.Restore(clipState);
+
+            var strokeWidth = BrowserTheme.Metrics.Scale(BrowserTheme.Metrics.BorderThickness, Dpi);
+            using var border = new Pen(theme.Border, strokeWidth);
+            graphics.DrawPath(border, bodyPath);
         }
 
-        DrawSnapshot(graphics, card, thumbnailBounds);
-        DrawCardBorder(graphics, cellBounds, card.IsActive, cellIndex);
-
-        var edgePadding = BrowserTheme.Metrics.Scale(8, DeviceDpi);
-        var closeBounds = GetCloseButtonBounds(cellBounds);
-        var isHovered = cellIndex == hoverCellIndex;
-        var titleRight = isHovered ? closeBounds.Left : titleBounds.Right - edgePadding;
-        TextRenderer.DrawText(
-            graphics,
-            card.Title,
-            Font,
-            Rectangle.FromLTRB(
-                titleBounds.Left + edgePadding,
-                titleBounds.Top,
-                Math.Max(titleBounds.Left + edgePadding, titleRight),
-                titleBounds.Bottom),
-            theme.BarForeground,
-            TextFormatFlags.Left
-            | TextFormatFlags.VerticalCenter
-            | TextFormatFlags.EndEllipsis
-            | TextFormatFlags.NoPrefix);
-
-        if (isHovered)
-        {
-            DrawCloseButton(graphics, closeBounds);
-        }
+        DrawTitleBar(graphics, card, cellBounds);
     }
 
     /// <summary>
-    /// Paints the cached snapshot cover-cropped into the thumbnail area; a
-    /// tab without one (never activated away from, capture failed from the
-    /// start, or disposed mid-sync) gets the themed letter avatar.
+    /// Paints the cached snapshot cover-cropped into the card body. A tab that
+    /// never produced one (never deactivated, capture failed, or disposed
+    /// mid-sync) leaves the white card body as the page-less placeholder.
     /// </summary>
-    private void DrawSnapshot(Graphics graphics, BrowserTabOverviewCard card, Rectangle thumbnailBounds)
+    private void DrawSnapshot(Graphics graphics, BrowserTabOverviewCard card, Rectangle bodyBounds)
     {
-        if (thumbnailBounds.Width <= 0 || thumbnailBounds.Height <= 0)
+        if (card.Snapshot is not { } snapshot || bodyBounds.Width <= 0 || bodyBounds.Height <= 0)
         {
             return;
         }
 
-        if (card.Snapshot is Image snapshot)
+        try
         {
-            try
-            {
-                graphics.DrawImage(
-                    snapshot,
-                    thumbnailBounds,
-                    GetCoverSourceBounds(snapshot.Size, thumbnailBounds.Size),
-                    GraphicsUnit.Pixel);
-                return;
-            }
-            catch (ArgumentException)
-            {
-                // The bitmap was disposed with its closing tab between sync
-                // passes: fall through to the placeholder.
-            }
+            graphics.DrawImage(
+                snapshot,
+                bodyBounds,
+                GetCoverSourceBounds(snapshot.Size, bodyBounds.Size),
+                GraphicsUnit.Pixel);
         }
-
-        DrawPlaceholder(graphics, card.Title, thumbnailBounds);
+        catch (ArgumentException)
+        {
+            // The bitmap was disposed with its closing tab between sync
+            // passes: leave the white body.
+        }
     }
 
     /// <summary>
@@ -202,136 +195,105 @@ internal sealed class BrowserTabOverviewPanel : UserControl
         return new Rectangle(0, (sourceSize.Height - cropHeight) / 2, sourceSize.Width, cropHeight);
     }
 
-    private void DrawPlaceholder(Graphics graphics, string title, Rectangle thumbnailBounds)
+    private void DrawTitleBar(Graphics graphics, BrowserTabOverviewCard card, Rectangle bodyBounds)
     {
-        using (var placeholderBrush = new SolidBrush(theme.SidebarBackground))
-        {
-            graphics.FillRectangle(placeholderBrush, thumbnailBounds);
-        }
+        var titleHeight = BrowserTabOverviewPolicy.TitleBarHeight(Dpi);
+        var gap = BrowserTabOverviewPolicy.TitleBarGap(Dpi);
+        var barTop = bodyBounds.Top - titleHeight - gap;
+        var padding = BrowserTheme.Metrics.Scale(8, Dpi);
 
-        var avatarSize = BrowserTheme.Metrics.Scale(40, DeviceDpi);
-        if (thumbnailBounds.Width < avatarSize || thumbnailBounds.Height < avatarSize)
-        {
-            return;
-        }
+        var closeBounds = GetCloseButtonBounds(bodyBounds);
+        DrawCloseIcon(graphics, closeBounds);
 
-        var avatarBounds = new Rectangle(
-            thumbnailBounds.Left + ((thumbnailBounds.Width - avatarSize) / 2),
-            thumbnailBounds.Top + ((thumbnailBounds.Height - avatarSize) / 2),
-            avatarSize,
-            avatarSize);
-        var previousSmoothing = graphics.SmoothingMode;
-        graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using (var avatarBrush = new SolidBrush(theme.Accent))
-        {
-            graphics.FillEllipse(avatarBrush, avatarBounds);
-        }
-
-        graphics.SmoothingMode = previousSmoothing;
-
-        var trimmedTitle = title.TrimStart();
-        if (trimmedTitle.Length == 0)
-        {
-            return;
-        }
-
-        // The accent (#165dff) is shared by both palettes and dark enough
-        // for a white glyph in light and dark mode alike.
+        var titleLeft = closeBounds.Right + BrowserTheme.Metrics.Scale(8, Dpi);
+        var titleRight = bodyBounds.Right - padding;
+        var titleBounds = Rectangle.FromLTRB(
+            titleLeft,
+            barTop,
+            Math.Max(titleLeft, titleRight),
+            barTop + titleHeight);
         TextRenderer.DrawText(
             graphics,
-            char.ToUpperInvariant(trimmedTitle[0]).ToString(),
-            BrowserThemeManager.Instance.GetFont(
-                BrowserTheme.UiFontFamily,
-                BrowserTheme.UiFontPointSize + 2f,
-                DeviceDpi),
-            avatarBounds,
-            Color.White,
-            TextFormatFlags.HorizontalCenter
-            | TextFormatFlags.VerticalCenter
-            | TextFormatFlags.NoPrefix
-            | TextFormatFlags.NoPadding);
-    }
-
-    private void DrawNewTabCard(Graphics graphics, Rectangle cellBounds, int cellIndex)
-    {
-        var background = cellIndex == hoverCellIndex ? theme.ControlHover : theme.CardBackground;
-        using (var cardBrush = new SolidBrush(background))
-        {
-            graphics.FillRectangle(cardBrush, cellBounds);
-        }
-
-        DrawCardBorder(graphics, cellBounds, isActive: false, cellIndex);
-
-        var plusSize = BrowserTheme.Metrics.Scale(20, DeviceDpi);
-        var labelHeight = BrowserTabOverviewPolicy.CardTitleHeight(DeviceDpi);
-        var centerX = cellBounds.Left + (cellBounds.Width / 2);
-        var centerY = cellBounds.Top + ((cellBounds.Height - labelHeight) / 2);
-        var strokeWidth = BrowserTheme.Metrics.Scale(BrowserTheme.Metrics.BorderThickness, DeviceDpi);
-        using (var plusPen = new Pen(theme.BarForegroundMuted, strokeWidth))
-        {
-            var armLength = plusSize / 2;
-            graphics.DrawLine(plusPen, centerX - armLength, centerY, centerX + armLength, centerY);
-            graphics.DrawLine(plusPen, centerX, centerY - armLength, centerX, centerY + armLength);
-        }
-
-        TextRenderer.DrawText(
-            graphics,
-            BrowserStrings.Get("overview.newTab"),
-            Font,
-            new Rectangle(
-                cellBounds.Left,
-                cellBounds.Bottom - labelHeight,
-                cellBounds.Width,
-                labelHeight),
-            theme.BarForegroundMuted,
-            TextFormatFlags.HorizontalCenter
+            card.Title,
+            titleFont,
+            titleBounds,
+            TitleInk,
+            TextFormatFlags.Left
             | TextFormatFlags.VerticalCenter
             | TextFormatFlags.EndEllipsis
-            | TextFormatFlags.NoPrefix);
+            | TextFormatFlags.NoPrefix
+            | TextFormatFlags.SingleLine);
     }
 
-    private void DrawCardBorder(Graphics graphics, Rectangle cellBounds, bool isActive, int cellIndex)
+    /// <summary>Circular "xmark.circle.fill" close affordance, centered in its slot.</summary>
+    private void DrawCloseIcon(Graphics graphics, Rectangle slotBounds)
     {
-        var baseThickness = BrowserTheme.Metrics.Scale(BrowserTheme.Metrics.BorderThickness, DeviceDpi);
-        // The active card carries a doubled accent edge (the sidebar's
-        // active-row accent translated to a card outline).
-        var thickness = isActive ? baseThickness * 2 : baseThickness;
-        var borderColor = isActive
-            ? theme.Accent
-            : cellIndex == hoverCellIndex
-                ? theme.BarForegroundMuted
-                : theme.Border;
-        using var borderPen = new Pen(borderColor, thickness);
-        var inset = thickness / 2f;
-        graphics.DrawRectangle(
-            borderPen,
-            cellBounds.Left + inset,
-            cellBounds.Top + inset,
-            cellBounds.Width - thickness,
-            cellBounds.Height - thickness);
+        var diameter = BrowserTheme.Metrics.Scale(14, Dpi);
+        var circle = new Rectangle(
+            slotBounds.Left + ((slotBounds.Width - diameter) / 2),
+            slotBounds.Top + ((slotBounds.Height - diameter) / 2),
+            diameter,
+            diameter);
+
+        using (var fill = new SolidBrush(CloseInk))
+        {
+            graphics.FillEllipse(fill, circle);
+        }
+
+        var inset = Math.Max(2, (int)Math.Round(diameter * 0.3));
+        var cross = Rectangle.Inflate(circle, -inset, -inset);
+        var strokeWidth = Math.Max(1f, BrowserTheme.Metrics.Scale(1, Dpi) * 1.4f);
+        using var pen = new Pen(CardFill, strokeWidth);
+        graphics.DrawLine(pen, cross.Left, cross.Top, cross.Right, cross.Bottom);
+        graphics.DrawLine(pen, cross.Left, cross.Bottom, cross.Right, cross.Top);
     }
 
-    private void DrawCloseButton(Graphics graphics, Rectangle closeBounds)
+    private void DrawNewTabCard(Graphics graphics, Rectangle cellBounds)
     {
-        if (hoverOnCloseButton)
+        var radius = BrowserTheme.Metrics.Scale(CardCornerRadiusBase, Dpi);
+        var body = (RectangleF)cellBounds;
+
+        using var bodyPath = RoundedPath(body, radius);
+        using (var fill = new SolidBrush(CardFill))
         {
-            using var hoverBrush = new SolidBrush(theme.ControlPressed);
-            graphics.FillRectangle(hoverBrush, closeBounds);
+            graphics.FillPath(fill, bodyPath);
         }
 
-        var crossInset = BrowserTheme.Metrics.Scale(7, DeviceDpi);
-        var crossBounds = Rectangle.Inflate(closeBounds, -crossInset, -crossInset);
-        var strokeWidth = BrowserTheme.Metrics.Scale(BrowserTheme.Metrics.BorderThickness, DeviceDpi);
-        var crossColor = hoverOnCloseButton ? theme.BarForeground : theme.BarForegroundMuted;
-        var previousSmoothing = graphics.SmoothingMode;
-        graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using (var crossPen = new Pen(crossColor, strokeWidth))
+        var strokeWidth = BrowserTheme.Metrics.Scale(BrowserTheme.Metrics.BorderThickness, Dpi);
+        using (var border = new Pen(theme.Border, strokeWidth))
         {
-            graphics.DrawLine(crossPen, crossBounds.Left, crossBounds.Top, crossBounds.Right, crossBounds.Bottom);
-            graphics.DrawLine(crossPen, crossBounds.Left, crossBounds.Bottom, crossBounds.Right, crossBounds.Top);
+            graphics.DrawPath(border, bodyPath);
         }
 
-        graphics.SmoothingMode = previousSmoothing;
+        var centerX = cellBounds.Left + (cellBounds.Width / 2f);
+        var centerY = cellBounds.Top + (cellBounds.Height / 2f);
+        var armLength = BrowserTheme.Metrics.Scale(14, Dpi);
+        var plusStroke = Math.Max(1f, BrowserTheme.Metrics.Scale(3, Dpi));
+        using var plusPen = new Pen(PlusInk, plusStroke)
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round,
+        };
+        graphics.DrawLine(plusPen, centerX - armLength, centerY, centerX + armLength, centerY);
+        graphics.DrawLine(plusPen, centerX, centerY - armLength, centerX, centerY + armLength);
+    }
+
+    private static GraphicsPath RoundedPath(RectangleF bounds, int radius)
+    {
+        var path = new GraphicsPath();
+        var diameter = Math.Min(radius * 2f, Math.Min(bounds.Width, bounds.Height));
+        if (diameter <= 0)
+        {
+            path.AddRectangle(bounds);
+            return path;
+        }
+
+        path.AddArc(bounds.Left, bounds.Top, diameter, diameter, 180, 90);
+        path.AddArc(bounds.Right - diameter, bounds.Top, diameter, diameter, 270, 90);
+        path.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0, 90);
+        path.AddArc(bounds.Left, bounds.Bottom - diameter, diameter, diameter, 90, 90);
+        path.CloseFigure();
+        return path;
     }
 
     /// <summary>Cell rectangle in client coordinates (grid rect minus scroll).</summary>
@@ -341,15 +303,17 @@ internal sealed class BrowserTabOverviewPanel : UserControl
         return gridBounds with { Y = gridBounds.Y - scrollOffset };
     }
 
-    /// <summary>Close button square in the card's title strip, right-aligned.</summary>
-    private Rectangle GetCloseButtonBounds(Rectangle cellBounds)
+    /// <summary>Close button square in the floating title bar, left-aligned.</summary>
+    private Rectangle GetCloseButtonBounds(Rectangle bodyBounds)
     {
-        var buttonSize = BrowserTheme.Metrics.Scale(24, DeviceDpi);
-        var titleHeight = BrowserTabOverviewPolicy.CardTitleHeight(DeviceDpi);
-        var edgePadding = BrowserTheme.Metrics.Scale(8, DeviceDpi);
+        var buttonSize = BrowserTheme.Metrics.Scale(20, Dpi);
+        var titleHeight = BrowserTabOverviewPolicy.TitleBarHeight(Dpi);
+        var gap = BrowserTabOverviewPolicy.TitleBarGap(Dpi);
+        var padding = BrowserTheme.Metrics.Scale(8, Dpi);
+        var barTop = bodyBounds.Top - titleHeight - gap;
         return new Rectangle(
-            cellBounds.Right - edgePadding - buttonSize,
-            cellBounds.Bottom - titleHeight + ((titleHeight - buttonSize) / 2),
+            bodyBounds.Left + padding,
+            barTop + ((titleHeight - buttonSize) / 2),
             buttonSize,
             buttonSize);
     }
@@ -367,33 +331,29 @@ internal sealed class BrowserTabOverviewPanel : UserControl
         return -1;
     }
 
-    protected override void OnMouseMove(MouseEventArgs args)
-    {
-        base.OnMouseMove(args);
-        UpdateHoverState(args.Location);
-    }
-
-    protected override void OnMouseLeave(EventArgs args)
-    {
-        base.OnMouseLeave(args);
-        if (hoverCellIndex != -1 || hoverOnCloseButton)
-        {
-            hoverCellIndex = -1;
-            hoverOnCloseButton = false;
-            Invalidate();
-        }
-    }
-
     protected override void OnMouseClick(MouseEventArgs args)
     {
         base.OnMouseClick(args);
-        var cellIndex = GetCellIndexAt(args.Location);
-        if (cellIndex < 0)
+
+        if (args.Button == MouseButtons.Left)
+        {
+            for (var cellIndex = 0; cellIndex < cards.Count; cellIndex++)
+            {
+                if (GetCloseButtonBounds(GetCellBounds(cellIndex)).Contains(args.Location))
+                {
+                    TabCloseRequested?.Invoke(this, new BrowserTabRequestedEventArgs(cards[cellIndex].Id));
+                    return;
+                }
+            }
+        }
+
+        var hitIndex = GetCellIndexAt(args.Location);
+        if (hitIndex < 0)
         {
             return;
         }
 
-        if (cellIndex == cards.Count)
+        if (hitIndex == cards.Count)
         {
             if (args.Button == MouseButtons.Left)
             {
@@ -403,23 +363,12 @@ internal sealed class BrowserTabOverviewPanel : UserControl
             return;
         }
 
-        var tabId = cards[cellIndex].Id;
+        var tabId = cards[hitIndex].Id;
         if (args.Button == MouseButtons.Middle)
         {
             TabCloseRequested?.Invoke(this, new BrowserTabRequestedEventArgs(tabId));
-            return;
         }
-
-        if (args.Button != MouseButtons.Left)
-        {
-            return;
-        }
-
-        if (GetCloseButtonBounds(GetCellBounds(cellIndex)).Contains(args.Location))
-        {
-            TabCloseRequested?.Invoke(this, new BrowserTabRequestedEventArgs(tabId));
-        }
-        else
+        else if (args.Button == MouseButtons.Left)
         {
             TabSelected?.Invoke(this, new BrowserTabRequestedEventArgs(tabId));
         }
@@ -428,7 +377,7 @@ internal sealed class BrowserTabOverviewPanel : UserControl
     protected override void OnMouseWheel(MouseEventArgs args)
     {
         base.OnMouseWheel(args);
-        var scrollStep = BrowserTheme.Metrics.Scale(48, DeviceDpi);
+        var scrollStep = BrowserTheme.Metrics.Scale(48, Dpi);
         var nextOffset = Math.Clamp(
             scrollOffset - (Math.Sign(args.Delta) * scrollStep),
             0,
@@ -436,7 +385,6 @@ internal sealed class BrowserTabOverviewPanel : UserControl
         if (nextOffset != scrollOffset)
         {
             scrollOffset = nextOffset;
-            UpdateHoverState(args.Location);
             Invalidate();
         }
     }
@@ -449,22 +397,8 @@ internal sealed class BrowserTabOverviewPanel : UserControl
 
     private void RecomputeLayout()
     {
-        cardRects = BrowserTabOverviewPolicy.CardRects(ClientSize.Width, CellCount, DeviceDpi);
+        cardRects = BrowserTabOverviewPolicy.CardRects(ClientSize.Width, ClientSize.Height, CellCount, Dpi);
         scrollOffset = Math.Clamp(scrollOffset, 0, Math.Max(0, ContentHeight - ClientSize.Height));
-    }
-
-    private void UpdateHoverState(Point location)
-    {
-        var cellIndex = ClientRectangle.Contains(location) ? GetCellIndexAt(location) : -1;
-        var onCloseButton = cellIndex >= 0
-            && cellIndex < cards.Count
-            && GetCloseButtonBounds(GetCellBounds(cellIndex)).Contains(location);
-        if (cellIndex != hoverCellIndex || onCloseButton != hoverOnCloseButton)
-        {
-            hoverCellIndex = cellIndex;
-            hoverOnCloseButton = onCloseButton;
-            Invalidate();
-        }
     }
 }
 

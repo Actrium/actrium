@@ -62,6 +62,9 @@ internal sealed partial class MainForm : Form
     private bool contentBlockingEnabled;
     private string lastFindQuery = string.Empty;
     private string? lastCompletedDownloadPath;
+    private readonly Dictionary<Guid, CancellationTokenSource> snapshotCaptureSchedules = [];
+    private CancellationTokenSource? startPageSnapshotSchedule;
+    private CancellationTokenSource? resizeSnapshotSchedule;
 
     public MainForm(WindowsStartupOptions startupOptions)
         : this(
@@ -810,6 +813,9 @@ internal sealed partial class MainForm : Form
             SyncTabStrip();
             if (!tab.IsShowingErrorPage)
                 RecordHistoryVisit(tab);
+            // macOS refreshes the tab's single latest snapshot on navigation
+            // completion after a short render delay.
+            ScheduleSnapshotCapture(tab, 500);
         };
 
         coreWebView.HistoryChanged += (_, _) =>
@@ -851,6 +857,9 @@ internal sealed partial class MainForm : Form
             }
 
             SyncActiveTabUi();
+            // Same-document (SPA) URL changes refresh the snapshot on a
+            // shorter debounce; a following NavigationCompleted supersedes it.
+            ScheduleSnapshotCapture(tab, 300);
         };
 
         coreWebView.StatusBarTextChanged += (_, _) =>
@@ -988,6 +997,168 @@ internal sealed partial class MainForm : Form
         {
             SyncOverview();
         }
+    }
+
+    /// <summary>
+    /// Schedules a debounced overview snapshot refresh for a tab, matching the
+    /// macOS capture cadence: navigation completion and same-document URL
+    /// changes each coalesce into one delayed capture per tab.
+    /// </summary>
+    private void ScheduleSnapshotCapture(BrowserTab tab, int delayMilliseconds)
+    {
+        if (snapshotCaptureSchedules.Remove(tab.Id, out var previous))
+        {
+            previous.Cancel();
+            previous.Dispose();
+        }
+
+        var cts = new CancellationTokenSource();
+        snapshotCaptureSchedules[tab.Id] = cts;
+        _ = CaptureSnapshotAfterDelayAsync(tab, delayMilliseconds, cts.Token);
+    }
+
+    private async Task CaptureSnapshotAfterDelayAsync(BrowserTab tab, int delayMilliseconds, CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(delayMilliseconds, token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (token.IsCancellationRequested || !tabs.Contains(tab) || tab.ActrContent is not null)
+        {
+            return;
+        }
+
+        if (tab.IsShowingStartPage)
+        {
+            CaptureStartPageSnapshot();
+            return;
+        }
+
+        await CaptureTabSnapshotAsync(tab);
+    }
+
+    private void CancelSnapshotCapture(BrowserTab tab)
+    {
+        if (snapshotCaptureSchedules.Remove(tab.Id, out var cts))
+        {
+            cts.Cancel();
+            cts.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Captures the Start Page (one shared image for every start-page tab), so
+    /// its cards match macOS's single shared native snapshot instead of
+    /// per-tab captures of an identical surface.
+    /// </summary>
+    private void CaptureStartPageSnapshot()
+    {
+        if (!startPage.IsHandleCreated || startPage.Width <= 0 || startPage.Height <= 0)
+        {
+            return;
+        }
+
+        try
+        {
+            using var bitmap = new Bitmap(startPage.Width, startPage.Height);
+            startPage.DrawToBitmap(bitmap, new Rectangle(0, 0, bitmap.Width, bitmap.Height));
+            foreach (var startTab in tabs)
+            {
+                if (startTab.IsShowingStartPage)
+                {
+                    startTab.Snapshot = new Bitmap(bitmap);
+                }
+            }
+        }
+        catch (ArgumentException)
+        {
+            return;
+        }
+        catch (InvalidOperationException)
+        {
+            return;
+        }
+        catch (ExternalException)
+        {
+            return;
+        }
+
+        if (overviewPanel.Visible)
+        {
+            SyncOverview();
+        }
+    }
+
+    private void ScheduleStartPageSnapshot()
+    {
+        startPageSnapshotSchedule?.Cancel();
+        startPageSnapshotSchedule?.Dispose();
+        var cts = new CancellationTokenSource();
+        startPageSnapshotSchedule = cts;
+        _ = CaptureStartPageAfterDelayAsync(cts.Token);
+    }
+
+    private async Task CaptureStartPageAfterDelayAsync(CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(500, token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (!token.IsCancellationRequested)
+        {
+            CaptureStartPageSnapshot();
+        }
+    }
+
+    private void ScheduleResizeSnapshotCapture()
+    {
+        resizeSnapshotSchedule?.Cancel();
+        resizeSnapshotSchedule?.Dispose();
+        var cts = new CancellationTokenSource();
+        resizeSnapshotSchedule = cts;
+        _ = CaptureAfterResizeAsync(cts.Token);
+    }
+
+    private async Task CaptureAfterResizeAsync(CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(350, token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (token.IsCancellationRequested || activeTab is not BrowserTab tab)
+        {
+            return;
+        }
+
+        if (tab.IsShowingStartPage)
+        {
+            CaptureStartPageSnapshot();
+        }
+        else if (tab.ActrContent is null)
+        {
+            await CaptureTabSnapshotAsync(tab);
+        }
+    }
+
+    protected override void OnResize(EventArgs args)
+    {
+        base.OnResize(args);
+        ScheduleResizeSnapshotCapture();
     }
 
     private void HandleWebResourceRequested(CoreWebView2 coreWebView, CoreWebView2WebResourceRequestedEventArgs args)
@@ -1479,6 +1650,7 @@ internal sealed partial class MainForm : Form
         }
 
         tabs.RemoveAt(tabIndex);
+        CancelSnapshotCapture(tab);
 
         if (wasActive)
         {
@@ -1525,27 +1697,27 @@ internal sealed partial class MainForm : Form
             return;
         }
 
-        // Faithful macOS snapshot-on-blur: the outgoing tab's preview
-        // capture starts here, while its webview is still parented under
-        // the host, so the browser still holds the rendered frame. The
-        // capture is skipped when CoreWebView2 is uninitialized and a
-        // failure keeps the prior bitmap — background overview cards show
-        // real last-seen content, not placeholders.
+        // Tab switches do not recapture (macOS refreshes snapshots on
+        // navigation, resize and overview-entry instead); the outgoing web
+        // view is simply hidden.
         if (activeTab is BrowserTab outgoingTab)
         {
             if (outgoingTab.ActrContent is { } actr)
                 actr.SetActive(false);
             else if (!outgoingTab.IsShowingStartPage)
-            {
-                _ = CaptureTabSnapshotAsync(outgoingTab);
                 outgoingTab.WebView.Hide();
-            }
         }
 
         startPage.Hide();
         if (tab.IsShowingStartPage)
         {
             ShowStartPage();
+            // macOS captures the Start Page once when a native tab first gains
+            // focus, then shares that image across every start-page tab.
+            if (tabs.Any(candidate => candidate.IsShowingStartPage && candidate.Snapshot is null))
+            {
+                ScheduleStartPageSnapshot();
+            }
         }
         else if (tab.ActrContent is { } incomingActr)
         {
@@ -3128,12 +3300,19 @@ internal sealed partial class MainForm : Form
 
     private void ShowTabOverview()
     {
-        // Background cards render the snapshots captured when their tabs
-        // lost focus; the active tab gets a fresh capture at open so its
-        // card is current (the async refresh re-syncs the visible grid).
+        // macOS captures the focused tab as it transitions into the overview;
+        // background cards keep their last load/resize capture. Start-page
+        // tabs share one native capture.
         if (activeTab is BrowserTab tab)
         {
-            _ = CaptureTabSnapshotAsync(tab);
+            if (tab.IsShowingStartPage)
+            {
+                CaptureStartPageSnapshot();
+            }
+            else if (tab.ActrContent is null)
+            {
+                _ = CaptureTabSnapshotAsync(tab);
+            }
         }
 
         SyncOverview();

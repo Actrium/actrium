@@ -29,7 +29,7 @@ internal static class BrowserStrings
             ["tab.loadingTitleFormat"] = "{0} ...",
 
             // Toolbar (glyph buttons carry tooltips, not captions; the
-            // reload/stop pair flips with the loading state and the
+            // reload button's tooltip flips with the loading state and the
             // bookmark star with the bookmarked state)
             ["toolbar.tooltip.newTab"] = "New tab (Ctrl+T)",
             ["toolbar.tooltip.closeTab"] = "Close tab (Ctrl+W)",
