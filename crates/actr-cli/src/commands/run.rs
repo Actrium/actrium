@@ -8,6 +8,7 @@ use crate::error::{ActrCliError, Result};
 use async_trait::async_trait;
 use chrono::Utc;
 use clap::Args;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as StdCommand, Stdio};
 use std::sync::Arc;
@@ -50,6 +51,10 @@ pub struct RunCommand {
     /// Use stable managed registration and publish the ready Actr ID to FILE.
     #[arg(long, value_name = "FILE", conflicts_with_all = ["web", "detach"])]
     pub managed_ready_file: Option<PathBuf>,
+
+    /// Maximum WASM fuel for each managed workload invocation.
+    #[arg(long, requires = "managed_ready_file")]
+    pub wasm_fuel_per_invocation: Option<NonZeroU64>,
 
     /// Load operator-provided egress bindings for the managed Service.
     #[arg(long, requires = "managed_ready_file")]
@@ -475,6 +480,7 @@ impl RunCommand {
             ));
         }
         let configure_hyper = |mut cfg: HyperConfig| {
+            cfg = configure_wasm_fuel(cfg, self.wasm_fuel_per_invocation);
             #[cfg(any(
                 feature = "wasm-engine",
                 all(
@@ -661,6 +667,18 @@ impl RunCommand {
         })?;
         parse_pubkey_json(path).await
     }
+}
+
+fn configure_wasm_fuel(
+    cfg: actr_hyper::HyperConfig,
+    fuel: Option<NonZeroU64>,
+) -> actr_hyper::HyperConfig {
+    let Some(fuel) = fuel else {
+        return cfg;
+    };
+    let mut limits = cfg.resolved_wasm_limits();
+    limits.fuel_per_invocation = fuel.get();
+    cfg.with_wasm_limits(Some(limits))
 }
 
 async fn parse_pubkey_json(path: &Path) -> Result<Vec<u8>> {

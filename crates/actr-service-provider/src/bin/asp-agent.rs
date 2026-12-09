@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     net::{IpAddr, SocketAddr},
+    num::NonZeroU64,
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
@@ -56,6 +57,8 @@ enum Mode {
         state: PathBuf,
         #[arg(long, default_value = "/usr/local/bin/actr")]
         actr: PathBuf,
+        #[arg(long)]
+        wasm_fuel_per_invocation: Option<NonZeroU64>,
         #[arg(long)]
         systemd_notify: bool,
     },
@@ -306,6 +309,7 @@ async fn main() -> Result<()> {
             deployment,
             state,
             actr,
+            wasm_fuel_per_invocation,
             systemd_notify,
         } => {
             let source = deployment
@@ -320,6 +324,7 @@ async fn main() -> Result<()> {
                 std::env::var_os("ASP_WORKLOAD_READY_FILE")
                     .map(PathBuf::from)
                     .unwrap_or_else(|| state.join("ready-actor")),
+                wasm_fuel_per_invocation,
             )
             .await
         }
@@ -1866,6 +1871,7 @@ async fn workload(
     source: &Path,
     systemd_notify: bool,
     ready: PathBuf,
+    wasm_fuel_per_invocation: Option<NonZeroU64>,
 ) -> Result<()> {
     let RuntimeDeployment {
         workload_revision,
@@ -2055,6 +2061,11 @@ async fn workload(
         .env_remove("NOTIFY_SOCKET")
         .env_remove("CREDENTIALS_DIRECTORY")
         .kill_on_drop(true);
+    if let Some(fuel) = wasm_fuel_per_invocation {
+        runtime
+            .arg("--wasm-fuel-per-invocation")
+            .arg(fuel.to_string());
+    }
     if matches!(
         deployment.package.profile.as_str(),
         "actr.component/1" | "actr.container/1"
@@ -2136,6 +2147,39 @@ async fn workload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workload_accepts_only_nonzero_wasm_fuel() {
+        let cli = Cli::try_parse_from([
+            "asp-agent",
+            "workload",
+            "--deployment",
+            "deployment.json",
+            "--state",
+            "state",
+            "--wasm-fuel-per-invocation",
+            "100000000",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Mode::Workload { wasm_fuel_per_invocation: Some(fuel), .. }
+                if fuel.get() == 100_000_000
+        ));
+        assert!(
+            Cli::try_parse_from([
+                "asp-agent",
+                "workload",
+                "--deployment",
+                "deployment.json",
+                "--state",
+                "state",
+                "--wasm-fuel-per-invocation",
+                "0",
+            ])
+            .is_err()
+        );
+    }
 
     fn native_package(version: &str) -> (Vec<u8>, Artifact) {
         use base64::{Engine as _, engine::general_purpose::STANDARD};
