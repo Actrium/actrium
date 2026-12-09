@@ -182,6 +182,12 @@ private:
   void releaseHostPromise(const HostPromise &promise);
   void drainJobs(jsi::Runtime &rt, const DeadlineGuard &deadline);
 
+  /** Logs unhandled guest promise rejections via the host console (installed
+   *  as the QuickJS host promise rejection tracker). */
+  static void rejectionTracker(JSContext *ctx, JSValueConst promise,
+                               JSValueConst reason, JS_BOOL isHandled,
+                               void *opaque);
+
   void checkException();
   void installConsole();
 

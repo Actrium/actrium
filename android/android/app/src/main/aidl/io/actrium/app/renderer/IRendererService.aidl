@@ -1,0 +1,62 @@
+package io.actrium.app.renderer;
+
+import io.actrium.app.renderer.IRendererHost;
+
+/**
+ * Host -> renderer channel. One instance per renderer process slot.
+ *
+ * The host owns verification and trust; the renderer only ever receives
+ * already-verified package bytes. UI is embedded through
+ * SurfaceControlViewHost: attachTab returns the renderer's SurfacePackage,
+ * which the host attaches to its SurfaceView via setChildSurfacePackage.
+ */
+interface IRendererService {
+    /**
+     * Creates (or reuses) the tab's view in this renderer.
+     *
+     * @param hostToken SurfaceView.getHostToken() from the host's content area.
+     * @param config carries "fingerprint" (publisher domain) and future
+     *               per-origin settings.
+     * @return Bundle with "surfacePackage": SurfaceControlViewHost.SurfacePackage.
+     *         Blocking: the host must call this off its main thread.
+     */
+    Bundle attachTab(String tabId, IBinder hostToken, int width, int height, in Bundle config);
+
+    /**
+     * Feeds a verified .actr package to the tab. The fd is positioned at 0;
+     * the renderer receives its own dup and closes it after reading. The
+     * caller closes its descriptor once the call returns. Returns null after
+     * the package is staged, or an error message before the tab is committed.
+     * Staging does not replace the currently mounted Guest.
+     */
+    String loadPackage(String tabId, in ParcelFileDescriptor packageFd, String profileJson, String frontRevision, String attachmentId);
+
+    /** Commits only this attachment's staged package on the renderer main
+     *  thread. Returns null on success or an error before the Host commits. */
+    String commitPackage(String tabId, String attachmentId);
+
+    /** Discards a staged replacement whose navigation was superseded. */
+    oneway void discardPackage(String tabId, String attachmentId);
+
+    void setViewport(String tabId, int width, int height);
+
+    /**
+     * Renders the tab's view hierarchy into a PNG thumbnail, downscaled to
+     * at most maxWidth pixels wide. The host cannot screenshot the embedded
+     * surface (PixelCopy misses cross-process child surfaces), so the
+     * renderer draws its own view. Returns an fd with the PNG bytes (closed
+     * by the host), or null when the tab is unknown or has no size yet.
+     */
+    ParcelFileDescriptor captureTab(String tabId, int maxWidth);
+
+    void closeTab(String tabId);
+
+    void registerHost(IRendererHost host);
+
+    /** Resolves a pending renderer Promise. The fd contains UTF-8 JSON on
+     *  success or a UTF-8 error message on failure and is closed by renderer. */
+    void resolveCapability(String requestId, boolean success, in ParcelFileDescriptor payloadFd);
+
+    /** Emits an origin-scoped asynchronous event to renderer JS. */
+    void emitGuestEvent(String tabId, String eventName, in ParcelFileDescriptor payloadFd);
+}

@@ -2,8 +2,8 @@ package io.actrium.app
 
 import android.app.Application
 import io.actrium.app.core.ActriumPackage
+import io.actrium.app.renderer.RendererGuestPackage
 import com.th3rdwave.safeareacontext.SafeAreaContextPackage
-import com.keel.sandbox.KeelSandboxNativePackage
 import com.facebook.react.PackageList
 import com.facebook.react.ReactApplication
 import com.facebook.react.ReactHost
@@ -25,7 +25,11 @@ class MainApplication : Application(), ReactApplication {
                     // add(MyReactNativePackage())
                     add(ActriumPackage())
                     add(SafeAreaContextPackage())
-                    add(KeelSandboxNativePackage())
+                    // KeelSandboxNativePackage is autolinked; do not add it manually.
+                    if (isRendererProcess()) {
+                        // Only renderer processes serve the verified guest bundle to JS.
+                        add(RendererGuestPackage())
+                    }
                 }
 
             override fun getJSMainModuleName(): String = "index"
@@ -46,5 +50,11 @@ class MainApplication : Application(), ReactApplication {
             // If you opted-in for the New Architecture, we load the native entry point for this app.
             load()
         }
+    }
+
+    companion object {
+        /** True inside `:rendererN` processes (site-isolated guest rendering). */
+        fun isRendererProcess(): Boolean =
+            Application.getProcessName().contains(":renderer")
     }
 }

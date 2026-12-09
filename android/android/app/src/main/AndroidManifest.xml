@@ -3,6 +3,7 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
     <uses-feature
@@ -49,6 +50,26 @@
             android:value="YOUR_GOOGLE_MAPS_API_KEY" />
 
         <activity
+            android:name="io.actrium.app.home.HomeActivity"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:launchMode="singleTask"
+            android:theme="@style/AppTheme"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="io.actrium.app.home.TabOverviewActivity"
+            android:exported="false"
+            android:label="@string/home_tabs"
+            android:theme="@style/AppTheme" />
+
+        <activity
             android:name="io.actrium.app.splash.SplashActivity"
             android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             android:exported="true"
@@ -56,10 +77,6 @@
             android:launchMode="singleTask"
             android:theme="@style/AppTheme"
             tools:ignore="SelectedPhotoAccess">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
 
@@ -164,5 +181,24 @@
             android:name="${applicationId}.wxapi.WXEntryActivity"
             android:exported="true"
             android:targetActivity="io.actrium.app.wxapi.WXEntryActivity" />
+
+        <!-- Renderer process slots: one process per fingerprint (publisher
+             domain) for site isolation; the pool binds them by class. -->
+        <service
+            android:name="io.actrium.app.renderer.RendererService0"
+            android:exported="false"
+            android:process=":renderer0" />
+        <service
+            android:name="io.actrium.app.renderer.RendererService1"
+            android:exported="false"
+            android:process=":renderer1" />
+        <service
+            android:name="io.actrium.app.renderer.RendererService2"
+            android:exported="false"
+            android:process=":renderer2" />
+        <service
+            android:name="io.actrium.app.renderer.RendererService3"
+            android:exported="false"
+            android:process=":renderer3" />
     </application>
 </manifest>

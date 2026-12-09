@@ -22,19 +22,37 @@ struct SingleTabRootView: View {
     let containerSize: CGSize
 
     var body: some View {
-        let fingerprint = RuntimeInstancePool.canonicalFingerprint(tab.runtimeFingerprint)
-        SingleTabRootRepresentable(
-            tab: tab,
-            viewModel: viewModel,
-            historyVM: historyVM,
-            containerSize: containerSize
-        )
-        .id(SingleTabRootIdentity(
-            tabId: tab.id,
-            windowId: viewModel.windowId,
-            runtimeFingerprint: fingerprint,
-            rebuildGeneration: runtimePool.rebuildGeneration(for: fingerprint)
-        ))
+        if tab.isWebPage {
+            // Ordinary http/https pages render in WKWebView. The identity is
+            // fixed per tab id so URL/title updates never recreate the view;
+            // it also stays clear of the RN pool's fingerprint space.
+            WebTabRepresentable(
+                tab: tab,
+                viewModel: viewModel,
+                historyVM: historyVM,
+                containerSize: containerSize
+            )
+            .id(SingleTabRootIdentity(
+                tabId: tab.id,
+                windowId: viewModel.windowId,
+                runtimeFingerprint: "web.\(tab.id.uuidString)",
+                rebuildGeneration: 0
+            ))
+        } else {
+            let fingerprint = RuntimeInstancePool.canonicalFingerprint(tab.runtimeFingerprint)
+            SingleTabRootRepresentable(
+                tab: tab,
+                viewModel: viewModel,
+                historyVM: historyVM,
+                containerSize: containerSize
+            )
+            .id(SingleTabRootIdentity(
+                tabId: tab.id,
+                windowId: viewModel.windowId,
+                runtimeFingerprint: fingerprint,
+                rebuildGeneration: runtimePool.rebuildGeneration(for: fingerprint)
+            ))
+        }
     }
 }
 

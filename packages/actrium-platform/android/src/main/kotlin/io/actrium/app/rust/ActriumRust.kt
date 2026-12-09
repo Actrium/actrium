@@ -5,6 +5,19 @@ typealias ActiveTabRowInfo = uniffi.actrium_core.ActiveTabRowInfo
 typealias ActrTypeInfo = uniffi.actrium_core.ActrTypeInfo
 typealias ActrBridgeContractInfo = uniffi.actrium_core.ActrBridgeContractInfo
 typealias ActrPackageManifestInfo = uniffi.actrium_core.ActrPackageManifestInfo
+typealias ActrPackageVerificationException = uniffi.actrium_core.ActrPackageVerificationException
+typealias ActrInviteInfo = uniffi.actrium_core.ActrInviteInfo
+typealias VerifiedActrPackageInfo = uniffi.actrium_core.VerifiedActrPackageInfo
+typealias ActrUriInfo = uniffi.actrium_core.ActrUriInfo
+typealias AuthorityDiscoveryInfo = uniffi.actrium_core.AuthorityDiscoveryInfo
+typealias PublisherPackageKeyInfo = uniffi.actrium_core.PublisherPackageKeyInfo
+typealias PublisherProfileAcceptance = uniffi.actrium_core.PublisherProfileAcceptance
+typealias PublisherProfileInfo = uniffi.actrium_core.PublisherProfileInfo
+typealias AppProfileAcceptance = uniffi.actrium_core.AppProfileAcceptance
+typealias AppProfileInfo = uniffi.actrium_core.AppProfileInfo
+typealias RealmAuthorityAcceptance = uniffi.actrium_core.RealmAuthorityAcceptance
+typealias RealmPackageInfo = uniffi.actrium_core.RealmPackageInfo
+typealias RealmSigningKeyInfo = uniffi.actrium_core.RealmSigningKeyInfo
 typealias PackageIntegrityFilePlanInfo = uniffi.actrium_core.PackageIntegrityFilePlanInfo
 typealias PackageIntegrityPlanInfo = uniffi.actrium_core.PackageIntegrityPlanInfo
 typealias AppSourceTypeInfo = uniffi.actrium_core.AppSourceTypeInfo
@@ -1049,6 +1062,82 @@ object ActriumCore {
 
     @Throws(CoreException::class)
     fun parseActrPackageManifest(json: String): ActrPackageManifestInfo = uniffi.actrium_core.parseActrPackageManifest(json)
+
+    /**
+     * Verify one actr-package/2 archive against a trusted raw 32-byte Ed25519
+     * public key. On success returns the manifest and workload bytes read from
+     * the verified archive; on failure throws [ActrPackageVerificationException].
+     */
+    @Throws(ActrPackageVerificationException::class)
+    fun verifyActrPackage(archive: ByteArray, trustedPublicKey: ByteArray): VerifiedActrPackageInfo =
+        uniffi.actrium_core.verifyActrPackage(archive, trustedPublicKey)
+
+    // ---- actr:// Realm discovery funnel (mirrors macOS BrowserViewModel) ----
+
+    fun generateInstallationId(): String = uniffi.actrium_core.generateInstallationId()
+
+    @Throws(CoreException::class)
+    fun validateInstallationId(id: String) = uniffi.actrium_core.validateInstallationId(id)
+
+    /** Parse an actr:// link locally (no network). */
+    @Throws(CoreException::class)
+    fun parseActrUri(uri: String, installationId: String): ActrUriInfo =
+        uniffi.actrium_core.parseActrUri(uri, installationId)
+
+    /** Layer 1: verify the authority descriptor from https://<domain>/.well-known/actr. */
+    @Throws(CoreException::class)
+    fun acceptRealmAuthority(
+        body: String,
+        domain: String,
+        previousPinsJson: String?,
+        legacySigningKeysJson: String?,
+    ): RealmAuthorityAcceptance =
+        uniffi.actrium_core.acceptRealmAuthority(body, domain, previousPinsJson, legacySigningKeysJson)
+
+    /** Layer 2: verify an App Profile document against realm signing keys, with rollback protection. */
+    @Throws(CoreException::class)
+    fun acceptAppProfileSuccessor(
+        body: String,
+        realmName: String,
+        signingKeysJson: String,
+        previousDocuments: List<String>,
+    ): AppProfileAcceptance =
+        uniffi.actrium_core.acceptAppProfileSuccessor(body, realmName, signingKeysJson, previousDocuments)
+
+    /** Layer 3: verify a Publisher Profile and pin its package signing keys. */
+    @Throws(CoreException::class)
+    fun acceptRealmPackagePublisher(
+        body: String,
+        domain: String,
+        previousPinsJson: String?,
+    ): PublisherProfileAcceptance =
+        uniffi.actrium_core.acceptRealmPackagePublisher(body, domain, previousPinsJson)
+
+    /** Layer 4: verify the Front package bytes against the profile and a publisher key. */
+    @Throws(ActrPackageVerificationException::class)
+    fun verifyRealmFrontPackage(
+        archive: ByteArray,
+        trustedPublicKey: ByteArray,
+        profile: AppProfileInfo,
+    ): VerifiedActrPackageInfo =
+        uniffi.actrium_core.verifyRealmFrontPackage(archive, trustedPublicKey, profile)
+
+    /** Decode an `ri_…` invite locally to learn its Realm name (no network). */
+    @Throws(CoreException::class)
+    fun decodeActrInvite(inviteText: String): ActrInviteInfo =
+        uniffi.actrium_core.decodeActrInvite(inviteText)
+
+    /**
+     * Re-verify the cached App Profile baseline against the current authority
+     * signing keys (profile fallback after signer revocation).
+     */
+    @Throws(CoreException::class)
+    fun recoverAppProfileBaseline(
+        realmName: String,
+        signingKeysJson: String,
+        previousDocuments: List<String>,
+    ): AppProfileAcceptance? =
+        uniffi.actrium_core.recoverAppProfileBaseline(realmName, signingKeysJson, previousDocuments)
 
     fun parseAppSourceType(raw: String): String? = uniffi.actrium_core.parseAppSourceType(raw)
 
