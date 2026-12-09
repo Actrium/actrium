@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Testing
 @testable import Actrium
 
@@ -229,6 +230,35 @@ struct ActrPackageCacheEvictionTests {
     }
 
     // MARK: - Archive and extraction repair
+
+    @Test func extractsAppendedManifestSignature() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("actr-appended-signature-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/appended-signature.actr")
+
+        try ActrPackageCache.unzipArchive(fixture, to: root)
+        let manifest = try Data(contentsOf: root.appendingPathComponent("manifest.toml"))
+        let signature = try Data(contentsOf: root.appendingPathComponent("manifest.sig"))
+        let publicKey = try #require(Data(base64Encoded: "4/4KUmKLqw+FsbRXjR7sXeadIjYV00+wilQQusK8Izg="))
+        let key = try Curve25519.Signing.PublicKey(rawRepresentation: publicKey)
+        #expect(key.isValidSignature(signature, for: manifest))
+        #expect(try String(contentsOf: root.appendingPathComponent("workload/guest.js"), encoding: .utf8) == "test payload")
+    }
+
+    @Test func doesNotRecoverOversizedSignature() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("actr-oversized-signature-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/appended-oversized-signature.actr")
+
+        try ActrPackageCache.unzipArchive(fixture, to: root)
+        #expect(!fileExists(root.appendingPathComponent("manifest.sig")))
+    }
 
     @Test func installDownload_replacesCorruptArchiveAtTheSameDigest() throws {
         try withTemporaryCacheRoot { _ in
