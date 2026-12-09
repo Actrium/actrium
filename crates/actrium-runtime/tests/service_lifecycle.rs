@@ -4,8 +4,8 @@ use actrium_runtime::*;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-fn program(version: &str) -> ProgramRelease {
-    ProgramRelease {
+fn program(version: &str) -> ActrType {
+    ActrType {
         publisher: "actrium".into(),
         name: "documents".into(),
         version: version.into(),
@@ -29,7 +29,7 @@ fn request(key: &str) -> CreateInstanceRequest {
     CreateInstanceRequest {
         idempotency_key: key.into(),
         package_sources: vec!["signed-catalog://actrium/documents/1.0.0".into()],
-        program_release: program("1.0.0"),
+        actr_type: program("1.0.0"),
         service_package_digest: "sha256:service-v1".into(),
         front_package_digest: Some("sha256:front-v1".into()),
         privacy_contract_digest: Some("sha256:privacy-v1".into()),
@@ -940,7 +940,7 @@ async fn lifecycle_upgrade_archives_old_identity_and_creates_new_actr() {
     .unwrap();
 
     let mut replacement = request("upgrade-new");
-    replacement.program_release = program("2.0.0");
+    replacement.actr_type = program("2.0.0");
     replacement.service_package_digest = "sha256:service-v2".into();
     replacement.workspace = None;
     replacement.metadata = None;
@@ -950,14 +950,14 @@ async fn lifecycle_upgrade_archives_old_identity_and_creates_new_actr() {
     assert_eq!(outcome.previous.lifecycle_state, LifecycleState::Archived);
     assert_ne!(outcome.upgraded.actr_id, old.actr_id);
     assert_eq!(outcome.upgraded.realm_name, old.realm_name);
-    assert_eq!(outcome.upgraded.program_release.version, "2.0.0");
+    assert_eq!(outcome.upgraded.actr_type.version, "2.0.0");
     assert_eq!(outcome.upgraded.workspace, old.workspace);
     assert_eq!(outcome.upgraded.metadata, old.metadata);
     assert_eq!(outcome.upgraded.lifecycle_state, LifecycleState::Stopped);
     assert!(service.store_dir(&old.actr_id).join("v1-state").exists());
 
     let mut wrong_realm = request("wrong-realm");
-    wrong_realm.program_release = program("3.0.0");
+    wrong_realm.actr_type = program("3.0.0");
     wrong_realm.realm_name = "notes@other.example".into();
     assert!(matches!(
         service

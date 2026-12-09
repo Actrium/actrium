@@ -10,10 +10,10 @@ use actrium_runtime::{
     AttachAuthorization, AttachQuotaContext, AttachRequest, AttachResponse, AttachmentPolicy,
     AuthorizeAttachDecision, BusinessRequest, DetachRequest, GetStatusRequest, HeartbeatRequest,
     InMemorySessionService, MemberRole, MessageKind, Principal, PrivacyContext, PrivacyDecision,
-    PrivacyState, ProgramRelease, QuotaDecision, RequestAuthorizationDecision, RequestContext,
-    RequestQuotaContext, ServiceConfig, ServicePolicies, SessionError, SessionSecret,
-    SessionStatus, TakeoverContext, attach_request_digest, request_proof, sign_attach_request,
-    verify_attach_response, verify_request_proof,
+    PrivacyState, QuotaDecision, RequestAuthorizationDecision, RequestContext, RequestQuotaContext,
+    ServiceConfig, ServicePolicies, SessionError, SessionSecret, SessionStatus, TakeoverContext,
+    attach_request_digest, request_proof, sign_attach_request, verify_attach_response,
+    verify_request_proof,
 };
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -192,7 +192,7 @@ fn service() -> InMemorySessionService {
         runtime_instance_id: "runtime-1".into(),
         service_signing_key: service_key(),
         allowed_front_actr_types: BTreeSet::from([front_type().to_string_repr()]),
-        program: ProgramRelease {
+        program: actrium_runtime::ActrType {
             publisher: "example.com".into(),
             name: "documents".into(),
             version: "1.0.0".into(),
@@ -233,7 +233,7 @@ fn attach_request(channel: &VerifiedPeerContext) -> AttachRequest {
         service_actr_id: service_id().to_string_repr(),
         channel_id: channel.channel_id.clone(),
         channel_transcript_digest: channel.transcript_digest.clone(),
-        program: ProgramRelease {
+        program: actrium_runtime::ActrType {
             publisher: "example.com".into(),
             name: "documents".into(),
             version: "1.0.0".into(),

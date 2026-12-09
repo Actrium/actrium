@@ -105,12 +105,12 @@ pub enum LeaseMode {
 }
 
 // ---------------------------------------------------------------------------
-// Program identity
+// Actr type identity
 // ---------------------------------------------------------------------------
 
-/// Logical program version. Does not encode a specific package digest.
+/// Actr type (publisher, name, version). Does not encode a specific package digest.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProgramRelease {
+pub struct ActrType {
     pub publisher: String,
     pub name: String,
     pub version: String,
@@ -142,7 +142,7 @@ pub struct FrontServiceSession {
     pub role: MemberRole,
 
     // --- Compatibility ---
-    pub program: ProgramRelease,
+    pub program: ActrType,
     pub package_digest: Vec<u8>,
     pub protocol_fingerprint: Vec<u8>,
 
@@ -185,7 +185,7 @@ pub struct AttachRequest {
     pub channel_id: String,
     pub channel_transcript_digest: Vec<u8>,
 
-    pub program: ProgramRelease,
+    pub program: ActrType,
     pub package_digest: Vec<u8>,
     pub guest_digest: Vec<u8>,
     pub runtime: Runtime,
@@ -300,7 +300,7 @@ pub struct AuthorizeAttach {
     pub member: String,
     pub client_key: String,
     pub role: MemberRole,
-    pub program: ProgramRelease,
+    pub program: ActrType,
     pub requested_capabilities: Vec<String>,
 }
 
@@ -327,7 +327,7 @@ pub enum AttachErrorCode {
     ChannelTranscriptMismatch,
     ChannelExpired,
     ServiceActrTypeMismatch,
-    ProgramReleaseMismatch,
+    ActrTypeMismatch,
     PackageDigestMismatch,
     ProtocolMismatch,
     PermissionDenied,

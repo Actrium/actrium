@@ -9,7 +9,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::error::{ActrError, ActrResult};
-use crate::lifecycle::ProgramRelease;
 use crate::types::{ActrId, ActrType};
 
 /// Service runtime compatibility tuple.
@@ -56,7 +55,7 @@ pub struct ActriumServiceConfig {
     /// route table on this peer-only path denies all inbound business RPCs.
     pub service_actr_id: String,
     pub allowed_front_actr_types: Vec<String>,
-    pub program: ProgramRelease,
+    pub program: ActrType,
     pub package_digest: Vec<u8>,
     pub guest_digest: Vec<u8>,
     pub protocol_fingerprint: Vec<u8>,
@@ -138,7 +137,7 @@ impl ActriumServicePolicies {
 /// Parameters for a peer to Attach to another peer's Service.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ActriumAttachParams {
-    pub program: ProgramRelease,
+    pub program: ActrType,
     pub package_digest: Vec<u8>,
     pub guest_digest: Vec<u8>,
     pub protocol_fingerprint: Vec<u8>,
@@ -163,7 +162,7 @@ impl ActriumAttachParams {
 /// Realm's selected Service release.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ActriumSessionMetadata {
-    pub program: ProgramRelease,
+    pub program: ActrType,
     pub package_digest: Vec<u8>,
     pub guest_digest: Vec<u8>,
     pub protocol_fingerprint: Vec<u8>,
@@ -213,7 +212,7 @@ pub fn actrium_session_metadata_for_front(
     .map_err(|error| invalid_session_metadata(error.to_string()))?;
 
     Ok(ActriumSessionMetadata {
-        program: ProgramRelease {
+        program: ActrType {
             publisher: metadata.service_type.publisher,
             name: metadata.service_type.name,
             version: metadata.service_type.version,
@@ -360,7 +359,7 @@ pub(crate) mod tests {
         ActriumServiceConfig {
             service_actr_id: "service@example.com/1".into(),
             allowed_front_actr_types: vec!["example.com/Front@1.0.0".into()],
-            program: ProgramRelease {
+            program: ActrType {
                 publisher: "example.com".into(),
                 name: "documents".into(),
                 version: "1.0.0".into(),

@@ -502,7 +502,7 @@ impl RunCommand {
             allowed_front_actr_types: std::collections::BTreeSet::from([metadata
                 .front_actr_type
                 .to_string_repr()]),
-            program: actrium_runtime::ProgramRelease {
+            program: actrium_runtime::ActrType {
                 publisher: metadata.service_type.publisher.clone(),
                 name: metadata.service_type.name.clone(),
                 version: metadata.service_type.version.clone(),

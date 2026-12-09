@@ -11,9 +11,7 @@ use actr_hyper::test_support::{TestRtcControl, TestSignalingServer};
 use actr_hyper::{ActrRef, Hyper, HyperConfig, Node, StaticTrust};
 use actr_protocol::prost::Message as _;
 use actr_protocol::{ActrId, ActrType, PayloadType, RpcEnvelope, RpcRequest};
-use actrium_runtime::{
-    AttachmentPolicy, InMemorySessionService, ProgramRelease, ServiceConfig, ServicePolicies,
-};
+use actrium_runtime::{AttachmentPolicy, InMemorySessionService, ServiceConfig, ServicePolicies};
 use async_trait::async_trait;
 use tempfile::TempDir;
 
@@ -258,7 +256,7 @@ fn front_type() -> ActrType {
 
 fn attach_params() -> ActriumAttachParams {
     ActriumAttachParams {
-        program: ProgramRelease {
+        program: actrium_runtime::ActrType {
             publisher: "example.com".into(),
             name: "documents".into(),
             version: "1.0.0".into(),
@@ -287,7 +285,7 @@ fn make_service_config(
             front_type().to_string_repr(),
             service_type().to_string_repr(),
         ]),
-        program: ProgramRelease {
+        program: actrium_runtime::ActrType {
             publisher: "example.com".into(),
             name: "documents".into(),
             version: "1.0.0".into(),
