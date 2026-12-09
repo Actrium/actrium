@@ -198,7 +198,7 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
           </div>
           {available && <p>Available · {formatAspResources(available)}</p>}
           {hasShortfall && <p role="status">Budget shortfall · {formatAspResources(shortfall)}</p>}
-          <label className="block">Realm membership
+          <label className="block">Join policy
             <select className={field} name="membership" key={String(multiService)} defaultValue={multiService ? "open" : "invite-only"}>
               {!multiService && <option value="invite-only">Invitation required</option>}
               <option value="open">Open</option>

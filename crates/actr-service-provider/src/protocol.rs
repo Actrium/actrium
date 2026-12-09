@@ -201,7 +201,7 @@ pub struct ManagedService {
     pub id: Uuid,
     pub name: String,
     pub state: String,
-    pub realm: String,
+    pub app_id: String,
     pub actr_id: Option<String>,
     pub pool_online: bool,
     pub health: WorkloadHealth,
@@ -218,10 +218,10 @@ pub struct ManagedService {
 #[derive(Deserialize, Serialize)]
 pub struct PendingApplicationDeployment {
     pub operation_id: Uuid,
-    pub realm: String,
+    pub app_id: String,
     pub retryable: bool,
     pub canceled: bool,
-    pub realm_published: bool,
+    pub app_active: bool,
     pub creation_failed: bool,
     pub detail: Option<String>,
 }

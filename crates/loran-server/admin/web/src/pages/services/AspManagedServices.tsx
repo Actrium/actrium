@@ -68,7 +68,7 @@ export function AspManagedServices({
   );
   const all = inventory?.services ?? [];
   const filtered = all.filter((service) =>
-    `${service.name} ${service.service_type} ${service.realm} ${aspServiceStatus(service)}`
+    `${service.name} ${service.service_type} ${service.app_id} ${aspServiceStatus(service)}`
       .toLowerCase()
       .includes(query.toLowerCase().trim()),
   );
@@ -116,13 +116,13 @@ export function AspManagedServices({
             setQuery(event.target.value);
             setPage(0);
           }}
-          placeholder="Name, type, app_id or status"
+          placeholder="Name, type, App ID or status"
         />
       </label>
       <section className={managementCard + " overflow-hidden"}>
         <ManagementTable
           label="Managed Services"
-          columns={["Service", "Status", "app_id", "Resource pool", ""]}
+          columns={["Service", "Status", "App ID", "Resource pool", ""]}
         >
           {filtered
             .slice(currentPage * pageSize, (currentPage + 1) * pageSize)
@@ -157,12 +157,12 @@ export function AspManagedServices({
                     {service.profile_sequence !== null ? (
                       <Link
                         className="text-blue-700 hover:underline"
-                        to={"/admin/apps/" + encodeURIComponent(service.realm)}
+                        to={"/admin/apps/" + encodeURIComponent(service.app_id)}
                       >
-                        {service.realm}
+                        {service.app_id}
                       </Link>
                     ) : (
-                      <span className="text-gray-500">Waiting for Realm</span>
+                      <span className="text-gray-500">Waiting for App Profile publication</span>
                     )}
                   </td>
                   <td className={managementCell}>{pool?.name ?? "—"}</td>
@@ -232,8 +232,8 @@ export function AspManagedServices({
                 <dd className="break-all">{selected.service_type}</dd>
               </div>
               <div>
-                <dt className="font-medium text-gray-500">app_id</dt>
-                <dd className="break-all">{selected.realm}</dd>
+                <dt className="font-medium text-gray-500">App ID</dt>
+                <dd className="break-all">{selected.app_id}</dd>
               </div>
               <div>
                 <dt className="font-medium text-gray-500">Resource pool</dt>

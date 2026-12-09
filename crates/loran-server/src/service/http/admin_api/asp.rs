@@ -83,11 +83,9 @@ pub(super) async fn inventory(
             tracing::warn!(%cause, "could not read ASP inventory");
             unavailable("Could not read ASP inventory.")
         })?;
-    inventory.pending_applications = sqlx::query_as::<
-        _,
-        (String, String, bool, bool, bool, bool, Option<String>),
-    >(
-        "SELECT d.operation_id, d.realm, d.retryable, COALESCE(p.canceled, 0),
+    inventory.pending_applications =
+        sqlx::query_as::<_, (String, String, bool, bool, bool, bool, Option<String>)>(
+            "SELECT d.operation_id, d.realm, d.retryable, COALESCE(p.canceled, 0),
                     COALESCE(r.status = 'active', 0), p.creation_failure IS NOT NULL,
                     COALESCE(p.creation_failure, p.dispatch_error)
          FROM asp_application_dispatch d
@@ -98,27 +96,27 @@ pub(super) async fn inventory(
            AND (COALESCE(p.canceled, 0) = 0 OR COALESCE(p.last_attempt, 0) >= unixepoch() - 86400)
          ORDER BY COALESCE(p.last_attempt, 0) DESC, d.rowid DESC
          LIMIT 100",
-    )
-    .fetch_all(get_database().get_pool())
-    .await
-    .map_err(storage_error)?
-    .into_iter()
-    .map(
-        |(operation_id, realm, retryable, canceled, realm_published, creation_failed, detail)| {
-            Ok(PendingApplicationDeployment {
-                operation_id: operation_id
-                    .parse()
-                    .map_err(|_| unavailable("Stored Application operation ID is invalid."))?,
-                realm,
-                retryable,
-                canceled,
-                realm_published,
-                creation_failed,
-                detail,
-            })
-        },
-    )
-    .collect::<Result<_, ApiError>>()?;
+        )
+        .fetch_all(get_database().get_pool())
+        .await
+        .map_err(storage_error)?
+        .into_iter()
+        .map(
+            |(operation_id, app_id, retryable, canceled, app_active, creation_failed, detail)| {
+                Ok(PendingApplicationDeployment {
+                    operation_id: operation_id
+                        .parse()
+                        .map_err(|_| unavailable("Stored Application operation ID is invalid."))?,
+                    app_id,
+                    retryable,
+                    canceled,
+                    app_active,
+                    creation_failed,
+                    detail,
+                })
+            },
+        )
+        .collect::<Result<_, ApiError>>()?;
     Ok(Json(inventory))
 }
 
@@ -279,12 +277,12 @@ pub(super) async fn create_application(
                 .service
                 .get_app_profile_direct(&realm)
                 .await
-                .map_err(|_| unavailable("Could not check the application Realm."))?
+                .map_err(|_| unavailable("Could not check the App."))?
                 .is_some()
             {
                 return Err(error(
                     StatusCode::CONFLICT,
-                    "The planned application Realm already exists.",
+                    "The planned App ID is already in use.",
                 ));
             }
             {
@@ -342,7 +340,7 @@ pub(super) async fn create_application(
                 .service
                 .get_app_profile_direct(&realm)
                 .await
-                .map_err(|_| unavailable("Could not read the application Realm."))?;
+                .map_err(|_| unavailable("Could not read the App."))?;
             let profile = match existing {
                 Some(document) => document,
                 None => {
@@ -480,9 +478,9 @@ pub(super) async fn create_application(
                         .service
                         .get_app_profile_direct(&realm)
                         .await
-                        .map_err(|_| unavailable("Could not read the new Realm Profile."))?
+                        .map_err(|_| unavailable("Could not read the new App Profile."))?
                         .ok_or_else(|| {
-                            unavailable("The Application does not have a signed Realm Profile yet.")
+                            unavailable("The App does not have a signed App Profile yet.")
                         })?
                 }
             };
@@ -673,10 +671,7 @@ async fn send_dispatch(
         ));
     }
     if !active {
-        return Err(error(
-            StatusCode::CONFLICT,
-            "Application Realm is not active.",
-        ));
+        return Err(error(StatusCode::CONFLICT, "The App is not active."));
     }
     match asp.dispatch_application(dispatch).await {
         Ok(receipt) => {

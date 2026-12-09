@@ -23,7 +23,7 @@ export function Applications() {
   const [pendingService, setPendingService] = useState("");
   const [inventoryVersion, setInventoryVersion] = useState(0);
   const [pendingQueuedAt, setPendingQueuedAt] = useState(0);
-  const unpublished = pendingApplications.filter((item) => !item.realm_published);
+  const creationAttempts = pendingApplications.filter((item) => !item.app_active);
   const refresh = useCallback(async () => {
     const [list, capabilities] = await Promise.all([api.listApps(), api.getCapabilities()]);
     setApps(list.apps);
@@ -87,7 +87,7 @@ export function Applications() {
         setError(service.detail || "Application deployment failed.");
       }
       setPendingService("");
-    } else if (service && apps.some((app) => app.app_id === service.realm)) {
+    } else if (service && apps.some((app) => app.app_id === service.app_id)) {
       setPendingService("");
     } else if (
       inventoryVersion > pendingQueuedAt &&
@@ -141,7 +141,7 @@ export function Applications() {
       {caps?.superv_managed && (
         <p className="text-sm text-gray-600">superv manages application changes on this node.</p>
       )}
-      {pendingService && <p role="status" className="text-sm">App created. See the application for deployment status.</p>}
+      {pendingService && <p role="status" className="text-sm">App created. Open the App to see its deployment status.</p>}
       {showPreparedForm && (
         <PreparedApplicationForm
           onClose={() => setShowPreparedForm(false)}
@@ -155,16 +155,16 @@ export function Applications() {
           }}
         />
       )}
-      {unpublished.length > 0 && (
+      {creationAttempts.length > 0 && (
         <section aria-label="Application creation attempts" className="space-y-2">
           <h2 className="font-semibold">Application creation attempts</h2>
           <ul className="space-y-2 text-sm">
-            {unpublished.map((attempt) => (
+            {creationAttempts.map((attempt) => (
               <li key={attempt.operation_id} className="rounded-lg border p-3">
-                <code>{attempt.realm}</code>
+                <code>{attempt.app_id}</code>
                 <p>{attempt.creation_failed
                   ? attempt.canceled ? "Creation failed. Resources released." : "Creation failed. Releasing resources."
-                  : attempt.canceled ? "Creation canceled." : "Waiting for Realm publication."}</p>
+                  : attempt.canceled ? "Creation canceled." : "Waiting for App Profile publication."}</p>
                 {attempt.detail && <p>{attempt.detail}</p>}
                 {!attempt.canceled && !attempt.creation_failed && caps?.realm_writes_enabled && (
                   <button className={managementButton.secondary} disabled={canceling} onClick={() => {

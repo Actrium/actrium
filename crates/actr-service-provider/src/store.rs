@@ -774,7 +774,7 @@ impl Store {
             service.deployment = Some(deployment);
             operation.needs_realm = false;
             operation.phase = Phase::WaitingForAgent;
-            operation.detail = "Realm Profile verified; waiting for the assigned Agent".into();
+            operation.detail = "App Profile verified. Waiting for the assigned Agent.".into();
             save_service(tx, &service)?;
             queue(tx, &service, &operation)
         })

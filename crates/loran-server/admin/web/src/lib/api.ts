@@ -225,7 +225,7 @@ export interface AspManagedService {
   id: string;
   name: string;
   state: string;
-  realm: string;
+  app_id: string;
   actr_id: string | null;
   pool_online: boolean;
   health: "ready" | "not_ready" | "unknown";
@@ -248,7 +248,7 @@ export interface AspInventory {
   pools: { id: string; name: string; profiles: string[]; available: AspResources }[];
   services: AspManagedService[];
   prepared_services: { id: string; name: string; profile: string; service_type: string; service_digest: string; resources: AspResources }[];
-  pending_applications: { operation_id: string; realm: string; retryable: boolean; canceled: boolean; realm_published: boolean; creation_failed: boolean; detail: string | null }[];
+  pending_applications: { operation_id: string; app_id: string; retryable: boolean; canceled: boolean; app_active: boolean; creation_failed: boolean; detail: string | null }[];
 }
 export interface AspApplicationRequest {
   request_id: string;

@@ -111,8 +111,8 @@ function DetailsPage({ id }: { id: string }) {
     try {
       const inventory = await api.getAspInventory(activeSignal);
       if (!activeSignal?.aborted && inventoryRevision.current === revision) {
-        setManagedServices(inventory.services.filter((service) => service.realm === id));
-        setPendingDeployment(inventory.pending_applications.find((application) => application.realm === id));
+        setManagedServices(inventory.services.filter((service) => service.app_id === id));
+        setPendingDeployment(inventory.pending_applications.find((application) => application.app_id === id));
       }
     } catch {
       // Retain previously loaded ASP inventory on transient polling errors.
@@ -336,8 +336,8 @@ function DetailsPage({ id }: { id: string }) {
                 </div>
               ) : (
                 <p className="text-sm text-gray-600">
-                  {!active ? "Activate the application before opening it."
-                    : !matchesDeployment ? "The current Realm Profile does not match the deployed Service."
+                  {!active ? "Activate the App before opening it."
+                    : !matchesDeployment ? "The current App Profile does not match the deployed Services."
                     : managedServices.some((service) => !service.pool_online) ? "A Service resource pool is offline."
                     : "Wait for the Services to become ready before opening the App."}
                 </p>

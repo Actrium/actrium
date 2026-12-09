@@ -16,9 +16,9 @@ export function AppTable({ apps, services, onOpen }: { apps: AppInfo[]; services
   const tones = { Enabled: "success", Paused: "warning", Pending: "info", Retired: "neutral" } as const;
   const managed = new Map<string, AspManagedService[]>();
   for (const service of services) {
-    const group = managed.get(service.realm) ?? [];
+    const group = managed.get(service.app_id) ?? [];
     group.push(service);
-    managed.set(service.realm, group);
+    managed.set(service.app_id, group);
   }
   const columns = ["Application", "App ID", "Access", "Join policy", "Members", "Created"];
   if (managed.size) columns.push("Managed Service");

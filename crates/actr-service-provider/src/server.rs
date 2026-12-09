@@ -495,6 +495,17 @@ async fn reconcile(state: Shared) {
     }
 }
 
+// ASP Admin uses App IDs for full Realm names. The store keeps its existing document format.
+fn admin_service(service: Service) -> Result<Value> {
+    let mut view = serde_json::to_value(service)?;
+    let fields = view
+        .as_object_mut()
+        .context("Service must serialize as a JSON object")?;
+    let app_id = fields.remove("realm").unwrap_or(Value::Null);
+    fields.insert("app_id".into(), app_id);
+    Ok(view)
+}
+
 async fn dashboard(State(state): State<Shared>) -> Api<Json<Value>> {
     let payload = store_blocking(move || {
         Ok(json!({
@@ -505,7 +516,7 @@ async fn dashboard(State(state): State<Shared>) -> Api<Json<Value>> {
                 "url": format!("https://{}/", state.domain),
             },
             "publishers": state.store.publishers()?,
-            "services": state.store.services()?,
+            "services": state.store.services()?.into_iter().map(admin_service).collect::<Result<Vec<_>>>()?,
             "operations": state.store.operations()?,
         }))
     })
@@ -547,7 +558,7 @@ impl Server {
                     id: service.id,
                     name: service.name,
                     state: service.state,
-                    realm: service.realm?,
+                    app_id: service.realm?,
                     actr_id: service.actr_id,
                     pool_online: pools
                         .iter()
@@ -829,10 +840,7 @@ async fn accept_dispatch(
             .clone()
             .context("signed Profile has no package selection")?;
         if profile.app.status != actr_protocol::app_profile::AppStatus::Active {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Application Realm is not active".into(),
-            ));
+            return Err(ApiError(StatusCode::CONFLICT, "App is not active".into()));
         }
         let open = profile.policy.membership == actr_protocol::app_profile::MembershipMode::Open;
         tokio::task::spawn_blocking(move || {
@@ -1086,7 +1094,7 @@ struct Prepare {
     front: Option<String>,
 }
 
-async fn prepare(State(state): State<Shared>, Json(input): Json<Prepare>) -> Api<Json<Service>> {
+async fn prepare(State(state): State<Shared>, Json(input): Json<Prepare>) -> Api<Json<Value>> {
     check_name(&input.name)?;
     let key = input.request_id.to_string();
     let fingerprint = serde_json::to_string(&(
@@ -1104,7 +1112,7 @@ async fn prepare(State(state): State<Shared>, Json(input): Json<Prepare>) -> Api
         store_blocking(move || state.store.prepared(&key, &fingerprint)).await?
     };
     if let Some(service) = existing {
-        return Ok(Json(service));
+        return Ok(Json(admin_service(service)?));
     }
     let package = if let Some(id) = input.publisher_id {
         let publisher = {
@@ -1143,7 +1151,7 @@ async fn prepare(State(state): State<Shared>, Json(input): Json<Prepare>) -> Api
     let name = input.name;
     let service =
         store_blocking(move || state.store.prepare(package, name, &key, &fingerprint)).await?;
-    Ok(Json(service))
+    Ok(Json(admin_service(service)?))
 }
 
 #[derive(Deserialize)]
@@ -1155,7 +1163,7 @@ async fn attach_front(
     State(state): State<Shared>,
     RoutePath(id): RoutePath<Uuid>,
     Json(input): Json<AttachFront>,
-) -> Api<Json<Service>> {
+) -> Api<Json<Value>> {
     let service = {
         let state = state.clone();
         store_blocking(move || state.store.service(id)).await?
@@ -1182,7 +1190,7 @@ async fn attach_front(
     let front = package.front.context("matching Front was not prepared")?;
     let updated =
         store_blocking(move || state.store.attach_front(id, publisher, &digest, front)).await?;
-    Ok(Json(updated))
+    Ok(Json(admin_service(updated)?))
 }
 
 #[derive(Deserialize)]
@@ -1194,10 +1202,9 @@ async fn reserve(
     State(state): State<Shared>,
     RoutePath(id): RoutePath<Uuid>,
     Json(input): Json<Reserve>,
-) -> Api<Json<Service>> {
-    Ok(Json(
-        store_blocking(move || state.store.reserve(id, input.pool_id)).await?,
-    ))
+) -> Api<Json<Value>> {
+    let service = store_blocking(move || state.store.reserve(id, input.pool_id)).await?;
+    Ok(Json(admin_service(service)?))
 }
 
 #[derive(Deserialize)]
@@ -1210,10 +1217,10 @@ async fn edit_lease(
     State(state): State<Shared>,
     RoutePath(id): RoutePath<Uuid>,
     Json(input): Json<Lease>,
-) -> Api<Json<Service>> {
-    Ok(Json(
-        store_blocking(move || state.store.alter_lease(id, input.lease_id, input.renew)).await?,
-    ))
+) -> Api<Json<Value>> {
+    let service =
+        store_blocking(move || state.store.alter_lease(id, input.lease_id, input.renew)).await?;
+    Ok(Json(admin_service(service)?))
 }
 
 #[derive(Deserialize)]
@@ -1438,6 +1445,35 @@ async fn package_download(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admin_services_expose_app_id_without_changing_stored_realm() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(&directory.path().join("asp.db"))?;
+        let package = crate::protocol::Package {
+            name: "Notes".into(),
+            profile: "actr.component/1".into(),
+            service: crate::protocol::Artifact {
+                sha256: "a".repeat(64),
+                actor_type: "publisher.example/notes@1.0.0".into(),
+                public_key: String::new(),
+                key_id: String::new(),
+            },
+            front: None,
+            publisher_id: None,
+        };
+        let mut service = store.prepare(package, "Notes".into(), "test", "test")?;
+        assert_eq!(admin_service(service.clone())?["app_id"], Value::Null);
+
+        service.realm = Some("notes@acme.com".into());
+        let stored = serde_json::to_value(&service)?;
+        let admin = admin_service(service)?;
+        assert_eq!(stored["realm"], "notes@acme.com");
+        assert_eq!(admin["app_id"], stored["realm"]);
+        assert_eq!(admin["id"], stored["id"]);
+        assert!(admin.get("realm").is_none());
+        Ok(())
+    }
 
     #[test]
     fn internal_dispatch_uses_the_listener_port_and_public_hostname() -> Result<()> {

@@ -42,7 +42,7 @@ export interface DashboardService {
   name: string;
   state: string;
   pool_id: string | null;
-  realm: string | null;
+  app_id: string | null;
   actr_id: string | null;
   application?: unknown;
   deployment: { open_join: boolean } | null;
