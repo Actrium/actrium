@@ -24,7 +24,9 @@ internal static class RealmFrontProbe
             loader.CommitInstalledProfile(realm, first, remember: true);
             CoreProbe.Equal(realm.ProfileBody, ReadInstalledProfile(root));
             await VerifyServicePlanAsync(root, realm, first);
+            await ServiceEventProbe.RunAsync(root, realm, first);
             await ServiceUploadProbe.RunAsync(root, realm, first);
+            await SelectedFileImageProbe.RunAsync(root);
             CoreProbe.Equal(1, endpoint.ArchiveDownloads);
 
             endpoint.Publisher = "publisher-next.json";
@@ -60,7 +62,7 @@ internal static class RealmFrontProbe
 
     private static string? ReadInstalledProfile(string root)
     {
-        var record = Directory.GetFiles(Path.Combine(root, "actr", "trust"), "profile-*.json").Single();
+        var record = Directory.GetFiles(Path.Combine(root, "actr", "trust"), "app-profile-v1-*.json").Single();
         using var json = JsonDocument.Parse(File.ReadAllText(record));
         return json.RootElement.GetProperty("InstalledProfile").GetString();
     }
@@ -92,6 +94,7 @@ internal static class RealmFrontProbe
         var withStreams = plan with { ReplyStreamsAllowed = true, UploadsAllowed = true };
         withStreams.ValidateReplyStream("probe_stream-1");
         withStreams.ValidateUpload("probe_stream-1", 7 * 1024 * 1024, 65_535, 10);
+        withStreams.ValidateUpload("probe_stream-1", 16 * 1024 * 1024, 65_535, 10, referenced: true);
         RejectServiceCall(() => withStreams.ValidateReplyStream("outside/path"));
         RejectServiceCall(() => withStreams.ValidateUpload("probe_stream-1", 7 * 1024 * 1024 + 1, 1, 10));
         var path = Path.Combine(root, "probe-service.toml");

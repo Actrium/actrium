@@ -38,6 +38,12 @@ enum SystemTabType: String, Codable {
     }
 }
 
+/// Last reported content offset for a stable guest scroll-container key.
+struct TabScrollOffset: Codable, Equatable {
+    var x: Double
+    var y: Double
+}
+
 struct Tab: Identifiable {
     let id: UUID
     var title: String
@@ -63,6 +69,18 @@ struct Tab: Identifiable {
     /// v2.0 unified script (unified-app.js) for the single-engine architecture.
     var unifiedScript: String?
 
+    /// Absolute path of the extracted package directory for verified-bytes
+    /// guest loading. Not persisted; repopulated on (re)import.
+    var guestExtractedPath: String?
+
+    /// Signed capability manifest JSON from a Realm front's package manifest.
+    /// Not persisted; repopulated on (re)import, same policy as
+    /// `guestExtractedPath`.
+    var capabilityManifestJSON: String?
+
+    /// Manifest entry file name relative to `guestExtractedPath`.
+    var guestEntry: String?
+
     /// Phase 1 contracts used for host prompts and version compatibility.
     var contractName: String?
     var contractVersion: Int?
@@ -72,6 +90,9 @@ struct Tab: Identifiable {
 
     /// Reload counter passed to React Native as a remount key.
     var reloadNonce: Int
+
+    /// Capability snapshot revision applied to this tab. Not persisted.
+    var capabilityRevision: Int
 
     /// Whether the left panel is visible by default.
     var leftPanelDefaultVisible: Bool
@@ -97,6 +118,9 @@ struct Tab: Identifiable {
     /// Tab status: alive or dead
     var status: TabStatus
 
+    /// Scroll-container snapshots keyed by React's stable recovery ID.
+    var scrollOffsets: [String: TabScrollOffset]
+
     init(
         id: UUID = UUID(),
         title: String,
@@ -110,17 +134,22 @@ struct Tab: Identifiable {
         leftPanelScript: String? = nil,
         rightPanelScript: String? = nil,
         unifiedScript: String? = nil,
+        guestExtractedPath: String? = nil,
+        capabilityManifestJSON: String? = nil,
+        guestEntry: String? = nil,
         contractName: String? = nil,
         contractVersion: Int? = nil,
         permissions: [String] = [],
         reloadNonce: Int = 0,
+        capabilityRevision: Int = 0,
         leftPanelDefaultVisible: Bool = false,
         rightPanelDefaultVisible: Bool = false,
         backgroundColor: String? = nil,
         additionalProps: [String: Any]? = nil,
         hasUnreadMessage: Bool = false,
         isBookmarked: Bool = false,
-        status: TabStatus = .unknown
+        status: TabStatus = .unknown,
+        scrollOffsets: [String: TabScrollOffset] = [:]
     ) {
         self.id = id
         self.title = title
@@ -134,10 +163,14 @@ struct Tab: Identifiable {
         self.leftPanelScript = leftPanelScript
         self.rightPanelScript = rightPanelScript
         self.unifiedScript = unifiedScript
+        self.guestExtractedPath = guestExtractedPath
+        self.capabilityManifestJSON = capabilityManifestJSON
+        self.guestEntry = guestEntry
         self.contractName = contractName
         self.contractVersion = contractVersion
         self.permissions = permissions
         self.reloadNonce = reloadNonce
+        self.capabilityRevision = capabilityRevision
         self.leftPanelDefaultVisible = leftPanelDefaultVisible
         self.rightPanelDefaultVisible = rightPanelDefaultVisible
         self.backgroundColor = backgroundColor ?? Self.generateRandomColor()
@@ -145,6 +178,7 @@ struct Tab: Identifiable {
         self.hasUnreadMessage = hasUnreadMessage
         self.isBookmarked = isBookmarked
         self.status = status
+        self.scrollOffsets = scrollOffsets
     }
 
     /// Generates a random dark hexadecimal color.
@@ -205,8 +239,19 @@ struct PersistedTab: Identifiable, Codable {
     var hasUnreadMessage: Bool
     var isBookmarked: Bool
     var status: TabStatus
+    var scrollOffsets: [String: TabScrollOffset]?
 
-    init(id: UUID, title: String, icon: String?, appUrl: URL?, appId: String? = nil, hasUnreadMessage: Bool = false, isBookmarked: Bool = false, status: TabStatus = .unknown) {
+    init(
+        id: UUID,
+        title: String,
+        icon: String?,
+        appUrl: URL?,
+        appId: String? = nil,
+        hasUnreadMessage: Bool = false,
+        isBookmarked: Bool = false,
+        status: TabStatus = .unknown,
+        scrollOffsets: [String: TabScrollOffset]? = nil
+    ) {
         self.id = id
         self.title = title
         self.icon = icon
@@ -215,6 +260,7 @@ struct PersistedTab: Identifiable, Codable {
         self.hasUnreadMessage = hasUnreadMessage
         self.isBookmarked = isBookmarked
         self.status = status
+        self.scrollOffsets = scrollOffsets
     }
 
     init(from tab: Tab) {
@@ -226,5 +272,27 @@ struct PersistedTab: Identifiable, Codable {
         self.hasUnreadMessage = tab.hasUnreadMessage
         self.isBookmarked = tab.isBookmarked
         self.status = tab.status
+        self.scrollOffsets = tab.scrollOffsets.isEmpty ? nil : tab.scrollOffsets
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, icon, appUrl, appId, hasUnreadMessage, isBookmarked, status, scrollOffsets
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        title = try container.decode(String.self, forKey: .title)
+        icon = try container.decodeIfPresent(String.self, forKey: .icon)
+        appUrl = try container.decodeIfPresent(URL.self, forKey: .appUrl)
+        appId = try container.decodeIfPresent(String.self, forKey: .appId)
+        hasUnreadMessage = try container.decode(Bool.self, forKey: .hasUnreadMessage)
+        isBookmarked = try container.decode(Bool.self, forKey: .isBookmarked)
+        status = try container.decode(TabStatus.self, forKey: .status)
+        // Sessions written before scroll recovery have no such field.
+        scrollOffsets = try container.decodeIfPresent(
+            [String: TabScrollOffset].self,
+            forKey: .scrollOffsets
+        )
     }
 }
