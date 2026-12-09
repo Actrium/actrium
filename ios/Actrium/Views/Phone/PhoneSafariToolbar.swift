@@ -121,8 +121,8 @@ struct PhoneSafariToolbar: View {
                     .focused($isAddressFocused)
                     .onSubmit(commitAddress)
             } else if let tab, tab.url == nil {
-                // No address yet (start page): same English placeholder the
-                // macOS shell uses — WorkspaceMainView's address field.
+                // No address yet (start page): the same English placeholder the
+                // macOS address field shows.
                 Text(Self.addressPlaceholder)
                     .font(ActriumTheme.Typography.iosAddress)
                     .foregroundStyle(ActriumTheme.secondaryLabel)
@@ -180,9 +180,10 @@ struct PhoneSafariToolbar: View {
 
     // MARK: - Actions
 
-    /// Mirrors `macos/Actrium/Views/WorkspaceMainView.swift` — the address field
-    /// is deliberately English there, so the iOS shell keeps the same wording.
-    private static let addressPlaceholder = "Enter URL (http/https) or app id"
+    /// Mirrors the macOS address field's placeholder — CustomTitlebar and the
+    /// window chrome both show "Search or enter website name", so the iOS
+    /// shell keeps the same wording.
+    private static let addressPlaceholder = "Search or enter website name"
 
     private var displayText: String {
         guard let tab else { return "" }
