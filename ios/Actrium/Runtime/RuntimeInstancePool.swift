@@ -4,6 +4,13 @@ import Combine
 
 private let logger = AppLogger.reactNative
 
+/// A restored tab UUID is only unique within its window. Nil is reserved for
+/// legacy tab bindings.
+struct RuntimeTabCacheKey: Hashable {
+    let tabId: UUID
+    let windowId: UUID?
+}
+
 /// In-process pool of RN runtime instances keyed by content fingerprint.
 ///
 /// Mirrors the allocation rules of the macOS `RendererProcessPool`
@@ -37,7 +44,7 @@ final class RuntimeInstancePool: ObservableObject {
     }
 
     private var instances: [String: RuntimeInstance] = [:]
-    private var tabInstanceMap: [UUID: String] = [:]
+    private var tabInstanceMap: [RuntimeTabCacheKey: String] = [:]
     /// Last time each instance was bound, reused, or lost its last tab —
     /// the LRU clock for idle eviction.
     private var lastUsed: [String: Date] = [:]
@@ -88,13 +95,14 @@ final class RuntimeInstancePool: ObservableObject {
             : fingerprint
     }
 
-    /// Returns the instance hosting `tabId`, creating and binding one when
-    /// needed. Reuses the tab's current instance when the fingerprint matches;
-    /// otherwise detaches the tab from its previous instance first.
-    func instance(for tabId: UUID, fingerprint: String) -> RuntimeInstance {
+    /// Returns the instance hosting `tabId` in `windowId`, creating and binding
+    /// one when needed. Reuses the tab's current instance when the fingerprint
+    /// matches; otherwise detaches the tab from its previous instance first.
+    func instance(for tabId: UUID, windowId: UUID? = nil, fingerprint: String) -> RuntimeInstance {
         let canonical = Self.canonicalFingerprint(fingerprint)
+        let cacheKey = RuntimeTabCacheKey(tabId: tabId, windowId: windowId)
 
-        if let currentKey = tabInstanceMap[tabId],
+        if let currentKey = tabInstanceMap[cacheKey],
            let current = instances[currentKey] {
             if currentKey == canonical {
                 lastUsed[currentKey] = Date()
@@ -102,8 +110,8 @@ final class RuntimeInstancePool: ObservableObject {
             }
             // Fingerprint changed (e.g. tab reloaded with new content):
             // detach from the previous instance before rebinding.
-            current.destroyTab(tabId: tabId)
-            tabInstanceMap.removeValue(forKey: tabId)
+            current.destroyTab(tabId: tabId, windowId: windowId)
+            tabInstanceMap.removeValue(forKey: cacheKey)
             lastUsed[currentKey] = Date()
         }
 
@@ -115,7 +123,7 @@ final class RuntimeInstancePool: ObservableObject {
             makeRoomForNewContentInstance(canonical: canonical)
             instance = createInstance(canonical: canonical)
         }
-        tabInstanceMap[tabId] = canonical
+        tabInstanceMap[cacheKey] = canonical
         return instance
     }
 
@@ -139,23 +147,34 @@ final class RuntimeInstancePool: ObservableObject {
         return instance
     }
 
-    /// Removes the tab's root view from whichever instance hosts it.
-    func destroyTab(tabId: UUID) {
-        guard let key = tabInstanceMap.removeValue(forKey: tabId) else { return }
-        instances[key]?.destroyTab(tabId: tabId)
+    /// Removes the tab's root view in this window from whichever instance hosts it.
+    func destroyTab(tabId: UUID, windowId: UUID? = nil) {
+        let cacheKey = RuntimeTabCacheKey(tabId: tabId, windowId: windowId)
+        guard let key = tabInstanceMap.removeValue(forKey: cacheKey) else { return }
+        instances[key]?.destroyTab(tabId: tabId, windowId: windowId)
         // The instance may have become idle just now; start its LRU clock.
         lastUsed[key] = Date()
     }
 
-    /// The root view already created for a tab, if any.
-    func cachedView(tabId: UUID) -> UIView? {
-        guard let key = tabInstanceMap[tabId] else { return nil }
-        return instances[key]?.cachedView(tabId: tabId)
+    /// Removes every binding and root owned by a discarded window.
+    func destroyWindow(windowId: UUID) {
+        let cacheKeys = tabInstanceMap.keys.filter { $0.windowId == windowId }
+        for cacheKey in cacheKeys {
+            destroyTab(tabId: cacheKey.tabId, windowId: windowId)
+        }
     }
 
-    /// Routes JS evaluation to the instance hosting the tab.
-    func executeJS(tabId: UUID, code: String) {
-        guard let key = tabInstanceMap[tabId] else { return }
+    /// The root view already created for a tab in this window, if any.
+    func cachedView(tabId: UUID, windowId: UUID? = nil) -> UIView? {
+        let cacheKey = RuntimeTabCacheKey(tabId: tabId, windowId: windowId)
+        guard let key = tabInstanceMap[cacheKey] else { return nil }
+        return instances[key]?.cachedView(tabId: tabId, windowId: windowId)
+    }
+
+    /// Routes JS evaluation to the instance hosting the tab in this window.
+    func executeJS(tabId: UUID, windowId: UUID? = nil, code: String) {
+        let cacheKey = RuntimeTabCacheKey(tabId: tabId, windowId: windowId)
+        guard let key = tabInstanceMap[cacheKey] else { return }
         instances[key]?.executeJS(tabId: tabId, code: code)
     }
 
@@ -280,9 +299,9 @@ final class RuntimeInstancePool: ObservableObject {
     /// Number of live runtime instances.
     var instanceCount: Int { instances.count }
 
-    /// Canonical fingerprint the tab is currently bound to, if any.
-    func fingerprint(for tabId: UUID) -> String? {
-        tabInstanceMap[tabId]
+    /// Canonical fingerprint the tab is currently bound to in this window, if any.
+    func fingerprint(for tabId: UUID, windowId: UUID? = nil) -> String? {
+        tabInstanceMap[RuntimeTabCacheKey(tabId: tabId, windowId: windowId)]
     }
 
     /// Whether an instance exists for the given (already canonical) fingerprint.

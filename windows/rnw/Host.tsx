@@ -142,6 +142,7 @@ function RuntimeApp({ view, tab }: Props) {
               containerHeight={bounds.height}
               onLoadState={report}
               nativeModules={nativeModules}
+              nativeServiceCallReplyGraceMs={5_000}
             />
           </GuestSelectionSurface>
         </GuestErrorBoundary>

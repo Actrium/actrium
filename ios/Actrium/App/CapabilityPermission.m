@@ -5,4 +5,8 @@
 RCT_EXTERN_METHOD(requestGrant:(NSString *)tabId
                   capability:(NSString *)capability)
 
+RCT_EXTERN_METHOD(requestGrantInWindow:(NSString *)tabId
+                  windowId:(NSString *)windowId
+                  capability:(NSString *)capability)
+
 @end

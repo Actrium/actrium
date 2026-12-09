@@ -877,9 +877,11 @@ impl DestTransport {
                 }
             }
             if !self.has_live_connection_candidate().await || ready.changed().await.is_err() {
-                return Err(NetworkError::ConnectionClosed(
-                    "Peer has no usable RPC channel".into(),
-                ));
+                let message = match self.conn_mgr.failure_summary().await {
+                    Some(detail) => format!("Peer has no usable RPC channel ({detail})"),
+                    None => "Peer has no usable RPC channel".into(),
+                };
+                return Err(NetworkError::ConnectionClosed(message));
             }
         }
     }

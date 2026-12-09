@@ -9,7 +9,7 @@ import ActrBindings
 
 private let logger = AppLogger.viewModel
 
-private enum BrowserTabNotificationContract {
+enum BrowserTabNotificationContract {
     static let tabId = RuntimeBridgeContract.tabId
     static let title = RuntimeBridgeContract.title
     static let icon = RuntimeBridgeContract.icon
@@ -34,10 +34,19 @@ class BrowserViewModel: ObservableObject {
     static weak var active: BrowserViewModel?
     private static let liveInstances = NSHashTable<BrowserViewModel>.weakObjects()
 
+    /// Uniquely identifies this window for native reports from its RN roots.
+    let windowId = UUID()
+
     /// Resolves the window's ViewModel that owns this exact Guest session.
-    static func instance(containingTabId tabId: UUID, reloadNonce: Int? = nil) -> BrowserViewModel? {
+    /// Restored tabs can share a UUID across windows, so window-scoped native
+    /// reports must supply the ID of the window that emitted them.
+    static func instance(
+        windowId: UUID? = nil,
+        containingTabId tabId: UUID,
+        reloadNonce: Int? = nil
+    ) -> BrowserViewModel? {
         liveInstances.allObjects.first { viewModel in
-            viewModel.tabs.contains { tab in
+            (windowId == nil || viewModel.windowId == windowId) && viewModel.tabs.contains { tab in
                 tab.id == tabId && (reloadNonce == nil || tab.reloadNonce == reloadNonce)
             }
         }
@@ -63,6 +72,18 @@ class BrowserViewModel: ObservableObject {
     /// Persistence of shaking: when a high frequency of a change in attributes (title, red dot, collection, etc.) is triggered, combined with delayed saving
     private var saveTabsWorkItem: DispatchWorkItem?
 
+    #if DEBUG
+    /// Counts debounced save requests so tests can assert that a code path
+    /// schedules persistence without waiting for the 2s debounce.
+    private(set) var scheduledSaveCount = 0
+    #endif
+
+    /// The last URL WebKit *committed* for each web tab. `tab.url` may hold a
+    /// requested address that is still loading (or never loads), so persistence
+    /// reads this map instead: only a page that has actually been shown is ever
+    /// saved and restored.
+    private var committedWebURLs: [UUID: URL] = [:]
+
     /// Current fullscreen tab ID (for iPhone only, excluding system tabs)
     @Published var fullscreenTabId: UUID?
 
@@ -74,6 +95,14 @@ class BrowserViewModel: ObservableObject {
     // mirrors it here so the Safari-style bottom bar can drive the same model.
     @Published var tabNavigationURLs: [UUID: [URL]] = [:]
     @Published var tabNavigationIndex: [UUID: Int] = [:]
+
+    /// Back/forward and loading state reported by each web tab's WKWebView.
+    /// Web tabs keep their history inside the web view, not in the arrays above.
+    @Published var webNavigationState: [UUID: WebTabNavigationState] = [:]
+
+    /// Owns this window's WKWebViews. Window-scoped because restored tab UUIDs
+    /// can repeat across iPad windows, and a web view belongs to one window.
+    let webViewHolderManager = WKWebViewHolderManager()
 
     // MARK: - System Tabs (It's a separate management, not a blend. tabs Array)
     @Published var systemTabs: [SystemTabType: Tab] = [:]
@@ -134,11 +163,15 @@ class BrowserViewModel: ObservableObject {
 
         // Route Realm Service events from the in-process bindings to the RN
         // module (the macOS shell routes them over XPC instead).
-        RealmServiceBindings.shared.eventHandler = { tabId, event in
-            RealmService.emit(event, tabId: tabId.uuidString)
+        RealmServiceBindings.shared.eventHandler = { session, event in
+            RealmService.emit(
+                event, tabId: session.tabId.uuidString, windowId: session.windowId?.uuidString
+            )
         }
-        RealmServiceBindings.shared.replyStreamHandler = { tabId, event in
-            RealmService.emitReply(event, tabId: tabId.uuidString)
+        RealmServiceBindings.shared.replyStreamHandler = { session, event in
+            RealmService.emitReply(
+                event, tabId: session.tabId.uuidString, windowId: session.windowId?.uuidString
+            )
         }
 
         // First, try to load persisted tabs
@@ -173,9 +206,61 @@ class BrowserViewModel: ObservableObject {
         initializeSlotPositions()
     }
 
+    isolated deinit {
+        let windowId = self.windowId
+        ActriumReactNativeHost.shared.removeViewsForWindow(windowId: windowId)
+        // Releasing the roots alone leaves the window's Guest-side registries
+        // behind: Realm Service bindings, capability decisions, and cached
+        // attachments would then answer a later window that restores the same
+        // tab UUIDs. An isolated deinit runs on the window's main actor, so a
+        // final release from another executor is scheduled back here instead
+        // of trapping in `MainActor.assumeIsolated`.
+        BrowserViewModel.releaseGuestResources(windowId: windowId)
+    }
+
+    /// Drops every Guest-side registry entry owned by one window. Windows can
+    /// restore the same tab UUIDs, so teardown matches on the window ID and
+    /// must not touch another window's resources.
+    @MainActor
+    static func releaseGuestResources(windowId: UUID) {
+        RealmServiceBindings.shared.removeWindow(windowId)
+        CapabilitySessionGrantStore.shared.clearWindow(windowId)
+        GuestFileImportModule.discardCachedFiles(forWindow: windowId)
+    }
+
     private func persistBrowserPageData() {
-        browserDataRepository.saveSession(tabs: tabs, currentTabId: currentTabId)
+        browserDataRepository.saveSession(tabs: tabsForPersistence, currentTabId: currentTabId)
         browserDataRepository.saveBookmarkedTabs(tabs)
+    }
+
+    /// Tabs with web entries pinned to their last committed URL so a
+    /// requested-but-uncommitted address is never written to the session.
+    private var tabsForPersistence: [Tab] {
+        tabs.map { tab in
+            guard tab.isWebPage else { return tab }
+            var persisted = tab
+            persisted.url = committedWebURLs[tab.id]
+            return persisted
+        }
+    }
+
+    private func seedCommittedWebURLs(from restored: [Tab]) {
+        for tab in restored where tab.isWebPage {
+            committedWebURLs[tab.id] = tab.url
+        }
+    }
+
+    /// Records the URL WebKit has committed for a web tab. Called only from
+    /// `didCommit`/`didFinish` and settled same-document navigation handlers.
+    func markWebURLCommitted(_ url: URL?, for tabId: UUID) {
+        guard let url else { return }
+        guard committedWebURLs[tabId] != url else { return }
+        committedWebURLs[tabId] = url
+        // Persist the newly committed address now. The requested `tab.url` may
+        // already equal it, so assigning `tabs` would not fire its didSet, and an
+        // earlier debounced save could have captured the previous page (or no
+        // URL for a new tab) before this commit.
+        scheduleSaveTabs()
     }
 
     // MARK: - Tab Persistence
@@ -277,7 +362,7 @@ class BrowserViewModel: ObservableObject {
             // actr:// tabs are not restored: their Realm Service binding and RN
             // view are gone after a restart, so restoring the shell would show
             // a dead tab. The user re-opens the link instead.
-            self.tabs = persistedTabs.compactMap { persistedTab in
+            let restoredTabs = persistedTabs.compactMap { persistedTab -> Tab? in
                 if persistedTab.appUrl?.scheme?.lowercased() == "actr" { return nil }
                 return Tab(
                     id: persistedTab.id,
@@ -291,6 +376,8 @@ class BrowserViewModel: ObservableObject {
                     scrollOffsets: persistedTab.scrollOffsets ?? [:]
                 )
             }
+            seedCommittedWebURLs(from: restoredTabs)
+            self.tabs = restoredTabs
             guard !tabs.isEmpty else {
                 logger.debug("📭 [BrowserViewModel] Only actr:// tabs were persisted; starting fresh")
                 return false
@@ -322,6 +409,7 @@ class BrowserViewModel: ObservableObject {
             return false
         }
 
+        seedCommittedWebURLs(from: restoredSession.tabs)
         tabs = restoredSession.tabs
         currentTabId = restoredSession.currentTabId ?? restoredSession.tabs.first?.id
         saveTabsWorkItem?.cancel()
@@ -536,7 +624,7 @@ class BrowserViewModel: ObservableObject {
         return userInfo
     }
 
-    private func tabUpdatedUserInfo(
+    func tabUpdatedUserInfo(
         tabId: UUID,
         title: String?,
         icon: String?,
@@ -596,6 +684,7 @@ class BrowserViewModel: ObservableObject {
         else { return false }
         let snapshot = capabilitySessionGrants.recordDecision(
             tabId: tabId,
+            windowId: windowId,
             capability: capability,
             granted: granted
         )
@@ -607,12 +696,17 @@ class BrowserViewModel: ObservableObject {
         // Cancel any in-flight actr:// navigation for this tab and tear down
         // its Realm Service binding (stops the ActrNode).
         realmNavigations.removeValue(forKey: id)?.task.cancel()
-        RealmServiceBindings.shared.remove(id)
-        capabilitySessionGrants.clear(tabId: id)
-        GuestFileImportModule.discardCachedFiles(forTab: id)
+        RealmServiceBindings.shared.remove(id, windowId: windowId)
+        capabilitySessionGrants.clear(tabId: id, windowId: windowId)
+        GuestFileImportModule.discardCachedFiles(forTab: id, windowId: windowId)
 
         // Cleans up caches View
-        ActriumReactNativeHost.shared.removeViewForTab(tabId: id)
+        ActriumReactNativeHost.shared.removeViewForTab(tabId: id, windowId: windowId)
+        webViewHolderManager.remove(tabId: id)
+        webNavigationState.removeValue(forKey: id)
+        committedWebURLs.removeValue(forKey: id)
+        tabNavigationURLs.removeValue(forKey: id)
+        tabNavigationIndex.removeValue(forKey: id)
 
         // Clean up the snapshot.
         tabSnapshots.removeValue(forKey: id)
@@ -717,7 +811,7 @@ class BrowserViewModel: ObservableObject {
     }
 
     private func savePersistedTabsOnly() {
-        let persistedTabs = tabs.map { PersistedTab(from: $0) }
+        let persistedTabs = tabsForPersistence.map { PersistedTab(from: $0) }
         do {
             let data = try JSONEncoder().encode(persistedTabs)
             UserDefaults.standard.set(data, forKey: tabsKey)
@@ -731,6 +825,9 @@ class BrowserViewModel: ObservableObject {
     /// Divelproof saving:2 Multiple calls in seconds are only last time.
     /// Apply to HF properties changes (titles, red dots, collections, etc.) to avoid each change triggering disk I/O.
     func scheduleSaveTabs() {
+        #if DEBUG
+        scheduledSaveCount += 1
+        #endif
         saveTabsWorkItem?.cancel()
         let workItem = DispatchWorkItem { [weak self] in
             self?.saveTabs()
@@ -773,9 +870,12 @@ class BrowserViewModel: ObservableObject {
 
         // 1. Release all inactive Tab It's... RootView
         for tab in tabs where tab.id != activeTabId {
-            ActriumReactNativeHost.shared.removeViewForTab(tabId: tab.id)
+            ActriumReactNativeHost.shared.removeViewForTab(tabId: tab.id, windowId: windowId)
             releasedCount += 1
         }
+
+        // Web tabs hold a full WKWebView each; drop the inactive ones too.
+        webViewHolderManager.releaseInactiveWebViews(keeping: activeTabId)
 
         // 2. Release a copy of the snapshot memory (reduced disk copy, loaded as required)
         let snapshotCount = tabSnapshots.count
@@ -858,8 +958,8 @@ class BrowserViewModel: ObservableObject {
         let oldGroupId = tab.groupId
 
         tabs.remove(at: index)
-        capabilitySessionGrants.clear(tabId: tabId)
-        GuestFileImportModule.discardCachedFiles(forTab: tabId)
+        capabilitySessionGrants.clear(tabId: tabId, windowId: windowId)
+        GuestFileImportModule.discardCachedFiles(forTab: tabId, windowId: windowId)
         tabSlotPositions.removeValue(forKey: tabId)
 
         // Update current tab if needed
@@ -1787,9 +1887,17 @@ class BrowserViewModel: ObservableObject {
             )
             // A replacement is a new Guest session even though the tab ID is
             // retained. Old grants and view state must not cross that boundary.
-            capabilitySessionGrants.clear(tabId: replacingTabId)
-            tabs[index].capabilityRevision = capabilitySessionGrants.snapshot(for: replacingTabId).revision
-            GuestFileImportModule.discardCachedFiles(forTab: replacingTabId)
+            capabilitySessionGrants.clear(tabId: replacingTabId, windowId: windowId)
+            tabs[index].capabilityRevision = capabilitySessionGrants.snapshot(
+                for: replacingTabId, windowId: windowId
+            ).revision
+            GuestFileImportModule.discardCachedFiles(forTab: replacingTabId, windowId: windowId)
+            // A web tab replaced in place by a Realm must release its cached
+            // WKWebView: the reused tab id would otherwise leave the stale
+            // holder running and its callbacks driving the new Guest tab.
+            webViewHolderManager.remove(tabId: replacingTabId)
+            webNavigationState.removeValue(forKey: replacingTabId)
+            committedWebURLs.removeValue(forKey: replacingTabId)
             tabs[index].scrollOffsets = [:]
             tabs[index].title = title
             tabs[index].url = realmAddress ?? sourceURL
@@ -1815,7 +1923,10 @@ class BrowserViewModel: ObservableObject {
             )
             if previousRuntimeFingerprint != replacementRuntimeFingerprint {
                 // The changed root identity recreates the UIView and rebinds it.
-                ActriumReactNativeHost.shared.removeViewForTab(tabId: replacingTabId)
+                ActriumReactNativeHost.shared.removeViewForTab(
+                    tabId: replacingTabId,
+                    windowId: windowId
+                )
             }
             // Equal fingerprints retain the RootView and its pool binding;
             // reloadNonce still starts the replacement Guest through new props.
@@ -2006,11 +2117,18 @@ extension BrowserViewModel {
 
     func canGoBack(for tabId: UUID?) -> Bool {
         guard let tabId else { return false }
+        if isWebTab(tabId) {
+            return webNavigationState[tabId]?.canGoBack ?? false
+        }
         return (tabNavigationIndex[tabId] ?? 0) > 0
     }
 
     func canGoForward(for tabId: UUID?) -> Bool {
-        guard let tabId, let urls = tabNavigationURLs[tabId] else { return false }
+        guard let tabId else { return false }
+        if isWebTab(tabId) {
+            return webNavigationState[tabId]?.canGoForward ?? false
+        }
+        guard let urls = tabNavigationURLs[tabId] else { return false }
         return (tabNavigationIndex[tabId] ?? 0) < urls.count - 1
     }
 
@@ -2031,13 +2149,23 @@ extension BrowserViewModel {
     }
 
     func goBack() {
-        guard let tabId = currentTabId, canGoBack(for: tabId) else { return }
+        guard let tabId = currentTabId else { return }
+        if isWebTab(tabId) {
+            webViewHolderManager.existingHolder(for: tabId)?.goBack()
+            return
+        }
+        guard canGoBack(for: tabId) else { return }
         let index = (tabNavigationIndex[tabId] ?? 0) - 1
         applyNavigationEntry(at: index, for: tabId)
     }
 
     func goForward() {
-        guard let tabId = currentTabId, canGoForward(for: tabId) else { return }
+        guard let tabId = currentTabId else { return }
+        if isWebTab(tabId) {
+            webViewHolderManager.existingHolder(for: tabId)?.goForward()
+            return
+        }
+        guard canGoForward(for: tabId) else { return }
         let index = (tabNavigationIndex[tabId] ?? 0) + 1
         applyNavigationEntry(at: index, for: tabId)
     }
@@ -2067,8 +2195,80 @@ extension BrowserViewModel {
             return
         }
 
+        // Ordinary http/https addresses render in WKWebView. Other schemes
+        // keep the in-memory navigation stack and existing guest handling.
+        let scheme = url.scheme?.lowercased()
+        if scheme == "http" || scheme == "https" {
+            navigateCurrentTabToWebURL(url, tabId: tabId)
+            return
+        }
+
         recordVisitedURL(url, for: tabId)
         applyNavigationEntry(at: tabNavigationIndex[tabId] ?? 0, for: tabId)
+    }
+
+    /// Converts the tab into an ordinary web tab and loads `url` in WKWebView.
+    ///
+    /// All guest runtime markers are cleared so `Tab.isWebPage` becomes true,
+    /// and the RN root view is removed so the two hosts never coexist.
+    func navigateCurrentTabToWebURL(_ url: URL, tabId: UUID? = nil) {
+        guard let tabId = tabId ?? currentTabId,
+              let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+
+        // Re-submitting the address a web tab already shows reloads in place.
+        // Keep WebKit's back/forward history and publish the unchanged state so
+        // the toolbar's Back button is not disabled.
+        if tabs[index].isWebPage, tabs[index].url == url {
+            if let holder = webViewHolderManager.existingHolder(for: tabId) {
+                holder.reload()
+                holder.publishNavigationState()
+            }
+            return
+        }
+
+        let wasWebPage = tabs[index].isWebPage
+
+        // Stop any in-flight Realm navigation and detach its service binding.
+        realmNavigations.removeValue(forKey: tabId)?.task.cancel()
+        RealmServiceBindings.shared.remove(tabId, windowId: windowId)
+        capabilitySessionGrants.clear(tabId: tabId, windowId: windowId)
+        ActriumReactNativeHost.shared.removeViewForTab(tabId: tabId, windowId: windowId)
+
+        // Clear every guest marker checked by `Tab.hasGuestRuntime`.
+        tabs[index].appId = nil
+        tabs[index].htmlContent = nil
+        tabs[index].guestScript = nil
+        tabs[index].leftPanelScript = nil
+        tabs[index].rightPanelScript = nil
+        tabs[index].unifiedScript = nil
+        tabs[index].guestExtractedPath = nil
+        tabs[index].capabilityManifestJSON = nil
+        tabs[index].guestEntry = nil
+
+        tabs[index].url = url
+        tabs[index].title = url.host ?? url.absoluteString
+        tabs[index].reloadNonce &+= 1
+        tabs[index].scrollOffsets = [:]
+
+        // A newly converted tab has no web history yet. An existing web tab
+        // keeps its WebKit history, so its state must not be wiped here.
+        if !wasWebPage {
+            tabNavigationURLs.removeValue(forKey: tabId)
+            tabNavigationIndex.removeValue(forKey: tabId)
+            webNavigationState[tabId] = WebTabNavigationState()
+        }
+
+        NotificationCenter.default.post(
+            name: .tabUpdatedFromNative,
+            object: nil,
+            userInfo: tabUpdatedUserInfo(
+                tabId: tabId,
+                title: tabs[index].title,
+                icon: nil,
+                appUrl: url
+            )
+        )
+        scheduleSaveTabs()
     }
 
     /// What the address pill shows: the settled address, else the page title.
@@ -2153,7 +2353,22 @@ extension BrowserViewModel {
     /// view yet, in which case the previous snapshot is left in place.
     @discardableResult
     func captureTabSnapshot(for tabId: UUID) -> Bool {
-        guard let view = ActriumReactNativeHost.shared.cachedViewForTab(tabId: tabId),
+        // Web tabs snapshot their WKWebView asynchronously; there is no
+        // synchronous UIKit view to draw here.
+        if isWebTab(tabId) {
+            guard webViewHolderManager.existingHolder(for: tabId) != nil else {
+                return false
+            }
+            webViewHolderManager.takeSnapshot(for: tabId) { [weak self] image in
+                self?.setTabSnapshot(image, for: tabId)
+            }
+            return true
+        }
+
+        guard let view = ActriumReactNativeHost.shared.cachedViewForTab(
+            tabId: tabId,
+            windowId: windowId
+        ),
               view.bounds.width > 0,
               view.bounds.height > 0 else {
             return false
@@ -2507,10 +2722,10 @@ extension BrowserViewModel {
                 )
                 try checkCurrent()
                 if let binding = candidateBinding {
-                    RealmServiceBindings.shared.attach(binding, to: replacingTabId)
+                    RealmServiceBindings.shared.attach(binding, to: replacingTabId, windowId: windowId)
                     candidateBinding = nil
                 } else {
-                    RealmServiceBindings.shared.remove(replacingTabId)
+                    RealmServiceBindings.shared.remove(replacingTabId, windowId: windowId)
                 }
                 if let index = tabs.firstIndex(where: { $0.id == replacingTabId }) {
                     tabs[index].title = instanceTitle
