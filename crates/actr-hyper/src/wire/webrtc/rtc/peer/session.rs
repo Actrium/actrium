@@ -678,8 +678,15 @@ pub(super) async fn lane_pump(
     // Set when the lane opens: the proof cannot start before then, so budgeting
     // it from the pump spawn would charge the ICE/DTLS/SCTP stages against it.
     let mut security_deadline = None;
+    // A locally created data channel can deliver the peer's first record
+    // before its OnOpen event. The Noise exchange cannot start until OnOpen,
+    // so retain one bounded record and replay it once the exchange starts.
+    let mut early_authentication = None;
+    let mut replay_authentication = None;
     loop {
-        let event = if let Some(deadline) = security_deadline {
+        let event = if let Some(message) = replay_authentication.take() {
+            Some(E::OnMessage(message))
+        } else if let Some(deadline) = security_deadline {
             match crate::timer::timeout_at(
                 crate::timer::ids::WEBRTC_ACTR_AUTHENTICATION,
                 deadline,
@@ -731,6 +738,7 @@ pub(super) async fn lane_pump(
                         tracing::warn!(?start, "WebRTC Actr authentication failed to start");
                         break;
                     }
+                    replay_authentication = early_authentication.take();
                 }
                 tracing::debug!(
                     peer = %peer_id.to_string_repr(),
@@ -752,6 +760,26 @@ pub(super) async fn lane_pump(
                 }
             }
             E::OnMessage(message) => {
+                if authentication.is_some()
+                    && security_deadline.is_none()
+                    && let Some(record) = message
+                        .data
+                        .strip_prefix(actr_relay_security::RTC_AUTH_FRAME_PREFIX)
+                {
+                    if early_authentication.is_some()
+                        || actr_relay_security::signing_key_id(record).is_err()
+                    {
+                        tracing::warn!(
+                            peer = %peer_id.to_string_repr(),
+                            generation,
+                            ?lane,
+                            "invalid or repeated early WebRTC Actr authentication record"
+                        );
+                        break;
+                    }
+                    early_authentication = Some(message);
+                    continue;
+                }
                 // Strip the 8-byte fragment header (wire-compatible with 0.14)
                 // and reassemble multi-fragment messages before dispatch.
                 let raw = message.data.freeze();
