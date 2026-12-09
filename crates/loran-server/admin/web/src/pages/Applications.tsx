@@ -19,7 +19,10 @@ export function Applications() {
   const [error, setError] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [showPreparedForm, setShowPreparedForm] = useState(false);
+  const [aspConfigured, setAspConfigured] = useState(false);
   const [pendingService, setPendingService] = useState("");
+  const [inventoryVersion, setInventoryVersion] = useState(0);
+  const [pendingQueuedAt, setPendingQueuedAt] = useState(0);
   const unpublished = pendingApplications.filter((item) => !item.realm_published);
   const refresh = useCallback(async () => {
     const [list, capabilities] = await Promise.all([api.listApps(), api.getCapabilities()]);
@@ -33,8 +36,10 @@ export function Applications() {
   const refreshInventory = useCallback(async (signal?: AbortSignal) => {
     const inventory = await api.getAspInventory(signal);
     if (!signal?.aborted) {
+      setAspConfigured(true);
       setServices(inventory.services);
       setPendingApplications(inventory.pending_applications);
+      setInventoryVersion((version) => version + 1);
     }
   }, []);
   useEffect(() => {
@@ -65,26 +70,47 @@ export function Applications() {
       setPendingService("");
     } else if (service && apps.some((app) => app.app_id === service.realm)) {
       setPendingService("");
-    } else if (!service && !pendingApplications.some((item) => !item.canceled && !item.creation_failed)) {
+    } else if (
+      inventoryVersion > pendingQueuedAt &&
+      !service &&
+      !pendingApplications.some((item) => !item.canceled && !item.creation_failed)
+    ) {
       setPendingService("");
     }
-  }, [apps, services, pendingApplications, pendingService]);
+  }, [apps, services, pendingApplications, pendingService, inventoryVersion, pendingQueuedAt]);
   return (
     <ApplicationPublisherLayout
       description="Applications hosted by this node. Each App ID is its full Realm name."
       headerActions={
         <div className="flex flex-wrap gap-2">
-          <Link to="/admin/services/asp" className={managementButton.secondary}>Managed Services</Link>
-          <button disabled={!caps?.realm_writes_enabled} onClick={() => setShowPreparedForm(true)} className={managementButton.secondary}>
-            Create with prepared Service
-          </button>
-          <button
-            disabled={!caps?.realm_writes_enabled}
-            onClick={() => setShowForm(true)}
-            className={managementButton.primary}
-          >
-            Create app
-          </button>
+          {aspConfigured && (
+            <>
+              <Link to="/admin/services/asp" className={managementButton.secondary}>Managed Services</Link>
+              <button
+                disabled={!caps?.realm_writes_enabled}
+                onClick={() => setShowForm(true)}
+                className={managementButton.secondary}
+              >
+                Create self-hosted app
+              </button>
+              <button
+                disabled={!caps?.realm_writes_enabled}
+                onClick={() => setShowPreparedForm(true)}
+                className={managementButton.primary}
+              >
+                Create app
+              </button>
+            </>
+          )}
+          {!aspConfigured && (
+            <button
+              disabled={!caps?.realm_writes_enabled}
+              onClick={() => setShowForm(true)}
+              className={managementButton.primary}
+            >
+              Create app
+            </button>
+          )}
         </div>
       }
     >
@@ -103,6 +129,7 @@ export function Applications() {
           onFailed={() => void refreshInventory().catch(() => undefined)}
           onQueued={(id) => {
             setShowPreparedForm(false);
+            setPendingQueuedAt(inventoryVersion);
             setPendingService(id);
             void refresh().catch((e) => setError(e.message));
             void refreshInventory().catch(() => undefined);

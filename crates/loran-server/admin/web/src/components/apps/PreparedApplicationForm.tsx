@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import { api, type ApplicationTemplate, type AspApplicationRequest, type AspInventory } from "../../lib/api";
 import { formatAspResources } from "../../lib/asp-resources";
 import { operationId } from "../../lib/utils";
@@ -13,6 +14,7 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
   onFailed: () => void;
 }) {
   const [templates, setTemplates] = useState<ApplicationTemplate[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [inventory, setInventory] = useState<AspInventory>();
   const [templateId, setTemplateId] = useState("");
   const [poolId, setPoolId] = useState("");
@@ -46,6 +48,7 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
     storage_bytes: Math.max(0, required.storage_bytes - available.storage_bytes),
   };
   const hasShortfall = shortfall && Object.values(shortfall).some((quantity) => quantity > 0);
+  const noPreparedServices = loaded && (inventory?.prepared_services.length ?? 0) === 0;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -54,9 +57,13 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
         if (controller.signal.aborted) return;
         setTemplates(results);
         setInventory(current);
+        setLoaded(true);
       },
       (cause) => {
-        if (!controller.signal.aborted) setError(cause.message);
+        if (!controller.signal.aborted) {
+          setError(cause.message);
+          setLoaded(true);
+        }
       },
     );
     return () => controller.abort();
@@ -64,7 +71,7 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !selection || !complete) return;
+    if (busy || !selection || !complete || !poolId) return;
     const fields = new FormData(event.currentTarget);
     const options: Omit<AspApplicationRequest, "request_id"> = {
       name: String(fields.get("name")).trim(),
@@ -72,7 +79,7 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
       service_id: serviceIds[selection.primary_package],
       dependency_services: Object.fromEntries(slots.filter(({ ref }) => ref !== selection.primary_package)
         .map(({ ref }) => [ref, serviceIds[ref]])),
-      pool_id: String(fields.get("pool")),
+      pool_id: poolId,
       open: multiService || fields.get("membership") === "open",
     };
     const payload = JSON.stringify(options);
@@ -98,8 +105,20 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
   }
 
   return (
-    <ManagementDialog title="Create app with a prepared Service" busy={busy} onClose={onClose}>
+    <ManagementDialog title="Create app" busy={busy} onClose={onClose}>
       <form className="space-y-3 text-sm" onSubmit={(event) => void submit(event)}>
+        {noPreparedServices && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-950">
+            <p>No prepared Services are available in ASP yet.</p>
+            <Link
+              to="/admin/services/asp?tab=prepared"
+              onClick={onClose}
+              className="mt-1 inline-block font-medium text-blue-700 hover:underline"
+            >
+              Prepare Service in ASP →
+            </Link>
+          </div>
+        )}
         <fieldset className="space-y-3" disabled={busy}>
           <label className="block">Application name<input name="name" className={field} maxLength={128} required /></label>
           <label className="block">Application template
@@ -113,23 +132,70 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
             </select>
           </label>
           {slots.map(({ ref, pkg, prepared }) => (
-            <label key={ref} className="block">Prepared Service · {pkg.type}
-              <select className={field} value={serviceIds[ref] ?? ""} required onChange={(event) => {
-                setServiceIds({ ...serviceIds, [ref]: event.currentTarget.value });
-                setPoolId("");
-              }}>
-                <option value="">{prepared.length ? "Select a prepared Service" : "No matching prepared Service"}</option>
-                {prepared.map((item) => <option key={item.id} value={item.id}>{item.name} · {formatAspResources(item.resources)}</option>)}
-              </select>
-            </label>
+            <div key={ref} className="space-y-1">
+              <label className="block">Prepared Service · {pkg.type}
+                <select
+                  className={field}
+                  value={serviceIds[ref] ?? ""}
+                  required
+                  disabled={prepared.length === 0}
+                  onChange={(event) => {
+                    setServiceIds({ ...serviceIds, [ref]: event.currentTarget.value });
+                    setPoolId("");
+                  }}
+                >
+                  <option value="">{prepared.length ? "Select a prepared Service" : "No matching prepared Service"}</option>
+                  {prepared.map((item) => <option key={item.id} value={item.id}>{item.name} · {formatAspResources(item.resources)}</option>)}
+                </select>
+              </label>
+              {loaded && prepared.length === 0 && (
+                <p className="text-xs text-amber-800">
+                  No prepared Service matches this package.{" "}
+                  <Link
+                    to="/admin/services/asp?tab=prepared"
+                    onClick={onClose}
+                    className="font-medium text-blue-700 hover:underline"
+                  >
+                    Prepare Service in ASP →
+                  </Link>
+                </p>
+              )}
+            </div>
           ))}
           {complete && <p>Required · {formatAspResources(required)}</p>}
-          <label className="block">Resource pool
-            <select className={field} name="pool" value={poolId} onChange={(event) => setPoolId(event.currentTarget.value)} required>
-              <option value="">Select an online pool</option>
-              {pools.map((pool) => <option key={pool.id} value={pool.id}>{pool.name}</option>)}
-            </select>
-          </label>
+          <div className="space-y-1">
+            <label className="block">Resource pool
+              <select
+                className={field}
+                name="pool"
+                value={poolId}
+                disabled={!complete || pools.length === 0}
+                onChange={(event) => setPoolId(event.currentTarget.value)}
+                required
+              >
+                <option value="">
+                  {!complete
+                    ? "Select prepared Services first"
+                    : pools.length
+                      ? "Select an online pool"
+                      : "No matching online pool"}
+                </option>
+                {pools.map((pool) => <option key={pool.id} value={pool.id}>{pool.name}</option>)}
+              </select>
+            </label>
+            {complete && pools.length === 0 && (
+              <p className="text-xs text-amber-800">
+                No online resource pool supports the selected Service profile.{" "}
+                <Link
+                  to="/admin/services/asp?tab=pools"
+                  onClick={onClose}
+                  className="font-medium text-blue-700 hover:underline"
+                >
+                  Manage resource pools in ASP →
+                </Link>
+              </p>
+            )}
+          </div>
           {available && <p>Available · {formatAspResources(available)}</p>}
           {hasShortfall && <p role="status">Budget shortfall · {formatAspResources(shortfall)}</p>}
           <label className="block">Realm membership
@@ -140,9 +206,14 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
           </label>
         </fieldset>
         {error && <p role="alert" className="text-red-700">{error}</p>}
-        <button type="submit" className={managementButton.primary} disabled={busy || !complete || !pools.length}>
-          {busy ? "Creating application…" : "Create application"}
-        </button>
+        <div className="flex justify-end gap-2">
+          <button type="button" className={managementButton.secondary} disabled={busy} onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className={managementButton.primary} disabled={busy || !complete || !pools.length || !poolId}>
+            {busy ? "Creating application…" : "Create application"}
+          </button>
+        </div>
       </form>
     </ManagementDialog>
   );
