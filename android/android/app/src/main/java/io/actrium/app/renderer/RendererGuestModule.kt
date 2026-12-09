@@ -1,6 +1,7 @@
 package io.actrium.app.renderer
 
 import com.facebook.react.ReactPackage
+import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.NativeModule
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -11,12 +12,12 @@ import com.facebook.react.uimanager.ViewManager
 import java.lang.ref.WeakReference
 
 /**
- * Holds the verified guest bundle source per tab in this renderer process.
- * The renderer loads each package from the verified .actr bytes; the JS guest
- * host pulls its own tab's bundle once its RN instance is up (which may be
- * after loadPackage). Keyed by tabId because one process hosts multiple tabs
- * of the same fingerprint — a single slot would let a later tab's package
- * overwrite a not-yet-started tab's code and capability declarations.
+ * Holds the verified guest bundle source per (tab, front revision) in this
+ * renderer process. The renderer loads each package from the verified .actr
+ * bytes; the JS guest host pulls its own revision's bundle once its RN
+ * instance is up (which may be after loadPackage). One process hosts multiple
+ * tabs and concurrent revisions of the same tab — per-tab slots would let a
+ * newer commit overwrite the code an in-flight candidate is about to read.
  */
 object RendererGuestHolder {
     data class GuestPackage(val code: String, val profileJson: String)
@@ -66,12 +67,20 @@ internal object RendererGuestEventEmitter {
         if (context.get() === value) context.clear()
     }
 
-    fun emit(eventName: String, payloadJson: String) {
+    /** Emits a host broadcast scoped to [frontRevision]. Each root's JS
+     *  filters by its own revision, so a committed candidate and the
+     *  still-displayed guest cannot both react to the same event; an empty
+     *  revision predates any commit and reaches every root. */
+    fun emit(eventName: String, frontRevision: String, payloadJson: String) {
         val reactContext = synchronized(this) { context.get() } ?: return
         reactContext.runOnJSQueueThread {
             if (reactContext.hasActiveReactInstance()) {
+                val event = Arguments.createMap().apply {
+                    putString("frontRevision", frontRevision)
+                    putString("payload", payloadJson)
+                }
                 reactContext.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
-                    .emit(eventName, payloadJson)
+                    .emit(eventName, event)
             }
         }
     }

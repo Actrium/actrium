@@ -176,6 +176,14 @@ open class RendererService : Service() {
                     tabId,
                     liveRevisions + listOfNotNull(tabs[tabId]?.displayedRevision),
                 )
+                // Guarantee reclamation even if the tab goes idle: the host
+                // may already have abandoned this commit (its watchdog), in
+                // which case no further activity would ever trigger the
+                // sweep, and this root would leak until the tab closes.
+                mainHandler.postDelayed(
+                    { sweepStaleCommittedCandidates(tabId) },
+                    STALE_CANDIDATE_TTL_MS,
+                )
                 AppLog.i(TAG) { "guest bundle committed for $tabId (pid=${Process.myPid()})" }
                 null
             } catch (e: Exception) {
@@ -304,12 +312,17 @@ open class RendererService : Service() {
             }
         }
 
-        override fun emitGuestEvent(tabId: String, eventName: String, payloadFd: ParcelFileDescriptor?) {
+        override fun emitGuestEvent(
+            tabId: String,
+            frontRevision: String?,
+            eventName: String,
+            payloadFd: ParcelFileDescriptor?,
+        ) {
             payloadFd ?: return
             try {
                 val payload = CapabilityPayloadIO.read(payloadFd)
                 mainHandler.post {
-                    if (tabId in tabs) RendererGuestEventEmitter.emit(eventName, payload)
+                    if (tabId in tabs) RendererGuestEventEmitter.emit(eventName, frontRevision.orEmpty(), payload)
                 }
             } catch (e: Exception) {
                 AppLog.e(TAG, e) { "failed to deliver guest event $eventName" }
@@ -460,10 +473,12 @@ open class RendererService : Service() {
         private const val GUEST_COMPONENT_NAME = "ActriumGuestHost"
         private const val DEFAULT_GUEST_ENTRY = "guest.bundle.js"
 
-        /** Host-side commit watchdog (RendererProcessPool) plus generous
-         *  margin for a stalled Host main thread; see [sweepStaleCommittedCandidates]. */
+        /** Host-side commit watchdog (RendererProcessPool) plus a generous
+         *  margin: a merely stalled host main thread must not lose its
+         *  candidate to the sweep before the adopt call arrives. See
+         *  [sweepStaleCommittedCandidates]. */
         private const val HOST_COMMIT_TIMEOUT_SECONDS = 20L
-        private const val STALE_CANDIDATE_TTL_MS = (HOST_COMMIT_TIMEOUT_SECONDS + 40L) * 1000L
+        private const val STALE_CANDIDATE_TTL_MS = (HOST_COMMIT_TIMEOUT_SECONDS + 280L) * 1000L
         const val KEY_SURFACE_PACKAGE = "surfacePackage"
     }
 }

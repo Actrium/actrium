@@ -67,6 +67,11 @@ interface IRendererService {
      *  success or a UTF-8 error message on failure and is closed by renderer. */
     void resolveCapability(String requestId, boolean success, in ParcelFileDescriptor payloadFd);
 
-    /** Emits an origin-scoped asynchronous event to renderer JS. */
-    void emitGuestEvent(String tabId, String eventName, in ParcelFileDescriptor payloadFd);
+    /** Emits an origin-scoped asynchronous event to renderer JS. The
+     *  [frontRevision] scope is the host's currently committed revision for
+     *  the tab; roots running another revision ignore the event, so a
+     *  committed candidate and the still-displayed guest cannot both react
+     *  to one broadcast. Empty when no revision committed yet (reaches every
+     *  root). */
+    void emitGuestEvent(String tabId, String frontRevision, String eventName, in ParcelFileDescriptor payloadFd);
 }

@@ -46,7 +46,7 @@ const revocationListeners = new Map();
 let speechSessionSequence = 0;
 
 rendererEvents?.addListener('guestSpeechEvent', (raw) => {
-  const event = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  const event = parseEventPayload(raw);
   const session = speechSessions.get(event.sessionId);
   if (!session || session.tabId !== event.tabId) return;
   if (event.type === 'interim') session.onInterim?.({ text: event.text ?? '' });
@@ -54,7 +54,7 @@ rendererEvents?.addListener('guestSpeechEvent', (raw) => {
 });
 
 rendererEvents?.addListener('capabilityRevoked', (raw) => {
-  const event = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  const event = parseEventPayload(raw);
   for (const listener of revocationListeners.get(event.capability) ?? []) listener();
 });
 
@@ -85,10 +85,26 @@ function onCapabilityRevoked(capability, listener) {
   };
 }
 
-function nativeServiceEmitter() {
+/** Host->renderer broadcasts arrive scoped as { frontRevision, payload }: a
+ *  committed candidate and the still-displayed guest can be running at the
+ *  same time, and only the revision currently on screen may react. An empty
+ *  frontRevision predates any commit and reaches every root. */
+function parseEventPayload(raw) {
+  const body = raw && typeof raw === 'object' && 'payload' in raw ? raw.payload : raw;
+  return typeof body === 'string' ? JSON.parse(body) : body;
+}
+
+/** Drops events scoped to another revision; see [parseEventPayload]. */
+function eventMatchesRevision(raw, frontRevision) {
+  return !raw || typeof raw !== 'object' || !raw.frontRevision ||
+    raw.frontRevision === frontRevision;
+}
+
+function nativeServiceEmitter(frontRevision) {
   return {
     addListener: (_eventName, listener) => rendererEvents.addListener('realmServiceEvent', (raw) => {
-      listener(typeof raw === 'string' ? JSON.parse(raw) : raw);
+      if (!eventMatchesRevision(raw, frontRevision)) return;
+      listener(parseEventPayload(raw));
     }),
   };
 }
@@ -124,13 +140,13 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
   };
   const events = JSON.parse(profile.capabilities).hostModules?.service?.events ?? [];
   const serviceEventSource = events.length
-    ? createNativeServiceEventSource(serviceBridge, tabId, events, nativeServiceEmitter)
+    ? createNativeServiceEventSource(serviceBridge, tabId, events, () => nativeServiceEmitter(frontRevision))
     : undefined;
   const serviceStreams = new NativeServiceStreams(
     tabId,
     serviceBridge,
     (listener) => {
-      const subscription = nativeServiceEmitter().addListener('realmServiceEvent', listener);
+      const subscription = nativeServiceEmitter(frontRevision).addListener('realmServiceEvent', listener);
       return () => subscription.remove();
     },
   );

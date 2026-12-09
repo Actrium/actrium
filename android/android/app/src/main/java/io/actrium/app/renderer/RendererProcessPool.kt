@@ -460,9 +460,13 @@ class RendererProcessPool(
         execute {
             val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
             val service = slot.service ?: return@execute
+            // Scope the broadcast to the displayed revision: while a commit is
+            // in flight the old guest is still on screen and a candidate root
+            // is running off it — both must not react to the same event.
+            val frontRevision = slot.tabRevisions[tabId].orEmpty()
             runCatching {
                 CapabilityPayloadIO.write(appContext.cacheDir, payloadJson).use { fd ->
-                    service.emitGuestEvent(tabId, eventName, fd)
+                    service.emitGuestEvent(tabId, frontRevision, eventName, fd)
                 }
             }.onFailure { AppLog.e(TAG, it) { "failed to emit $eventName for $tabId" } }
         }
