@@ -49,6 +49,7 @@ open class RendererService : Service() {
     private data class TabSurface(
         val scvh: SurfaceControlViewHost,
         val view: ReactRootView,
+        val hostToken: IBinder?,
     )
 
     private val binder = object : IRendererService.Stub() {
@@ -62,19 +63,23 @@ open class RendererService : Service() {
             val frontRevision = config?.getString("frontRevision")?.takeIf { it.isNotEmpty() }
                 ?: error("The Front revision is missing")
             val existing = tabs[tabId]
-            if (existing != null) {
+            if (existing != null && existing.hostToken == hostToken) {
                 existing.scvh.relayout(width, height)
                 return@runOnMainAndWait Bundle().apply {
                     putParcelable(KEY_SURFACE_PACKAGE, existing.scvh.surfacePackage)
                 }
             }
+            // A recreated host Activity supplies a new input token. Release
+            // only the old surface host; ViewRootImpl detaches the React root
+            // so the same running Guest can be embedded in the new host.
             val display = getSystemService(DisplayManager::class.java)
                 .getDisplay(Display.DEFAULT_DISPLAY)
             val displayContext = createDisplayContext(display)
+            val view = existing?.view ?: buildGuestView(displayContext, tabId, frontRevision)
+            existing?.scvh?.release()
             val scvh = SurfaceControlViewHost(displayContext, display, hostToken)
-            val view = buildGuestView(displayContext, tabId, frontRevision)
             scvh.setView(view, width, height)
-            tabs[tabId] = TabSurface(scvh, view)
+            tabs[tabId] = TabSurface(scvh, view, hostToken)
             AppLog.i(TAG) { "attachTab $tabId in pid=${Process.myPid()} (${config?.getString("fingerprint")})" }
             Bundle().apply { putParcelable(KEY_SURFACE_PACKAGE, scvh.surfacePackage) }
         }
