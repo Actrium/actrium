@@ -13,7 +13,7 @@ package actrium.session.v1;
 // AttachRequest — Front requests a business session from a verified Service.
 //
 // Preconditions:
-//   1. Realm Profile and package verified
+//   1. App Profile and package verified
 //   2. Exact serviceActrId resolved and fixed (no rediscovery fallback)
 //   3. Front credential obtained (Realm membership)
 //   4. VerifiedChannel established (mutual authentication complete)
@@ -31,7 +31,7 @@ message AttachRequest {
   bytes  channel_transcript_digest           = 5;   // SHA-256 canonical transcript
 
   // ---- Compatibility (declarations, not remote-code proof) ----
-  ProgramRelease program                     = 6;
+  ActrType        program                    = 6;
   bytes           package_digest             = 7;   // Full .actr SHA-256
   bytes           guest_digest               = 8;   // Guest entry bundle SHA-256
   Runtime         runtime                    = 9;
@@ -73,7 +73,7 @@ message AttachResponse {
 // Sub-messages
 // ---------------------------------------------------------------------------
 
-message ProgramRelease {
+message ActrType {
   string publisher = 1;
   string name      = 2;
   string version   = 3;
@@ -192,7 +192,7 @@ message AuthorizeAttachRequest {
   string         member                  = 2;
   string         client_key              = 3;
   string         role                    = 4;
-  ProgramRelease program                 = 5;
+  ActrType       program                 = 5;
   repeated string requested_capabilities = 6;
 }
 
@@ -213,7 +213,7 @@ enum AttachErrorCode {
   ATTACH_ERROR_CHANNEL_TRANSCRIPT_MISMATCH = 3;
   ATTACH_ERROR_CHANNEL_EXPIRED             = 4;
   ATTACH_ERROR_SERVICE_ACTR_TYPE_MISMATCH  = 5;
-  ATTACH_ERROR_PROGRAM_RELEASE_MISMATCH    = 6;
+  ATTACH_ERROR_ACTR_TYPE_MISMATCH          = 6;
   ATTACH_ERROR_PACKAGE_DIGEST_MISMATCH     = 7;
   ATTACH_ERROR_PROTOCOL_MISMATCH           = 8;
   ATTACH_ERROR_PERMISSION_DENIED           = 9;
@@ -275,7 +275,7 @@ message NegotiationParams {
 }
 
 // Issuer-signed certificate binding Actr identity to Noise static key.
-// Verified using the Issuer key from the accepted Realm Profile.
+// Verified using the Issuer key from the accepted App Profile.
 message ActrChannelCertificate {
   string realm                             = 1;
   string actr_id                          = 2;

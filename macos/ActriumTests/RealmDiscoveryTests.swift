@@ -151,7 +151,7 @@ struct RealmDiscoveryTests {
         return try RealmServiceBinding(
             profile: profile, verifiedProfileBody: body, front: Data(),
             metadata: ActriumSessionMetadata(
-                program: ProgramRelease(publisher: "example.test", name: "service", version: "1.0.0"),
+                program: ActrBindings.ActrType(publisher: "example.test", name: "service", version: "1.0.0"),
                 packageDigest: Data(), guestDigest: Data(), protocolFingerprint: Data(),
                 runtime: ActriumRuntime(actriumVersion: "1.0.0", frontHostApi: "1.0", keelApi: "1.0"),
                 programCapabilities: [], routes: []

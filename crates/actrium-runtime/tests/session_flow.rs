@@ -313,8 +313,8 @@ fn service_config(service_signing_key: SigningKey) -> ServiceConfig {
     }
 }
 
-fn program() -> ProgramRelease {
-    ProgramRelease {
+fn program() -> ActrType {
+    ActrType {
         publisher: "actrium".into(),
         name: "documents".into(),
         version: "1.0.0".into(),
@@ -1865,7 +1865,7 @@ async fn identity_type_nonce_and_compatibility_checks_fail_before_lease() {
     sign_attach_request(&mut wrong_program, &front.key);
     assert_code(
         fixture.service.attach(wrong_program, &channel).await,
-        AttachErrorCode::ProgramReleaseMismatch,
+        AttachErrorCode::ActrTypeMismatch,
     );
 
     let mut wrong_package = attach_request(&front, &channel, "wrong-package");

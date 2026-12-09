@@ -22,9 +22,9 @@ use actr_protocol::{
     prost::Message as _,
 };
 use actrium_runtime::{
-    AttachRequest, AttachResponse, BusinessRequest, DetachRequest, HeartbeatOutcome,
-    HeartbeatRequest, LeaseMode, MessageKind, ProgramRelease, ResumeRequest, SessionSecret,
-    TakeoverRequest, attach_request_digest, resume_digest, resume_proof, sign_attach_request,
+    ActrType, AttachRequest, AttachResponse, BusinessRequest, DetachRequest, HeartbeatOutcome,
+    HeartbeatRequest, LeaseMode, MessageKind, ResumeRequest, SessionSecret, TakeoverRequest,
+    attach_request_digest, resume_digest, resume_proof, sign_attach_request,
     takeover_signing_bytes, verify_attach_response,
 };
 use bytes::Bytes;
@@ -64,7 +64,7 @@ fn now_secs() -> u64 {
 /// node's own Actr key, never from the Guest.
 #[derive(Clone)]
 pub struct ActriumAttachParams {
-    pub program: ProgramRelease,
+    pub program: ActrType,
     pub package_digest: Vec<u8>,
     pub guest_digest: Vec<u8>,
     pub protocol_fingerprint: Vec<u8>,

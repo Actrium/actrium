@@ -244,7 +244,7 @@ fn service_config(service_key: SigningKey) -> ServiceConfig {
         runtime_instance_id: "service-runtime".into(),
         service_signing_key: service_key,
         allowed_front_actr_types: BTreeSet::from(["actrium.front".into()]),
-        program: ProgramRelease {
+        program: ActrType {
             publisher: "example.com".into(),
             name: "documents".into(),
             version: "1.0.0".into(),
@@ -279,7 +279,7 @@ fn attach_request(channel: &VerifiedChannel, key: &SigningKey, attach_id: &str) 
         service_actr_id: "service".into(),
         channel_id: channel.channel_id.clone(),
         channel_transcript_digest: channel.channel_transcript_digest.clone(),
-        program: ProgramRelease {
+        program: ActrType {
             publisher: "example.com".into(),
             name: "documents".into(),
             version: "1.0.0".into(),

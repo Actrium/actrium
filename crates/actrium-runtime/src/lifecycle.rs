@@ -14,7 +14,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use actrium_core::session::{AttachRequest, ProgramRelease, VerifiedChannel};
+use actrium_core::session::{ActrType, AttachRequest, VerifiedChannel};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -195,7 +195,8 @@ pub struct WorkspaceBinding {
 pub struct CreateInstanceRequest {
     pub idempotency_key: String,
     pub package_sources: Vec<String>,
-    pub program_release: ProgramRelease,
+    #[serde(alias = "program_release")]
+    pub actr_type: ActrType,
     pub service_package_digest: String,
     pub front_package_digest: Option<String>,
     pub privacy_contract_digest: Option<String>,
@@ -208,14 +209,14 @@ pub struct CreateInstanceRequest {
 impl CreateInstanceRequest {
     pub fn new(
         idempotency_key: impl Into<String>,
-        program_release: ProgramRelease,
+        actr_type: ActrType,
         service_package_digest: impl Into<String>,
         realm_name: impl Into<String>,
     ) -> Self {
         Self {
             idempotency_key: idempotency_key.into(),
             package_sources: Vec::new(),
-            program_release,
+            actr_type,
             service_package_digest: service_package_digest.into(),
             front_package_digest: None,
             privacy_contract_digest: None,
@@ -264,7 +265,8 @@ pub struct CreationIntent {
     pub schema_version: u32,
     pub idempotency_key: String,
     pub package_sources: Vec<String>,
-    pub program_release: ProgramRelease,
+    #[serde(alias = "program_release")]
+    pub actr_type: ActrType,
     pub service_package_digest: String,
     pub front_package_digest: Option<String>,
     pub privacy_contract_digest: Option<String>,
@@ -285,7 +287,7 @@ impl CreationIntent {
             schema_version: SCHEMA_VERSION,
             idempotency_key: request.idempotency_key.clone(),
             package_sources: request.package_sources.clone(),
-            program_release: request.program_release.clone(),
+            actr_type: request.actr_type.clone(),
             service_package_digest: request.service_package_digest.clone(),
             front_package_digest: request.front_package_digest.clone(),
             privacy_contract_digest: request.privacy_contract_digest.clone(),
@@ -304,7 +306,7 @@ impl CreationIntent {
     fn matches(&self, request: &CreateInstanceRequest) -> bool {
         self.idempotency_key == request.idempotency_key
             && self.package_sources == request.package_sources
-            && program_eq(&self.program_release, &request.program_release)
+            && actr_type_eq(&self.actr_type, &request.actr_type)
             && self.service_package_digest == request.service_package_digest
             && self.front_package_digest == request.front_package_digest
             && self.privacy_contract_digest == request.privacy_contract_digest
@@ -320,7 +322,8 @@ pub struct ServiceInstance {
     pub schema_version: u32,
     pub actr_id: String,
     pub actr_id_hash: String,
-    pub program_release: ProgramRelease,
+    #[serde(alias = "program_release")]
+    pub actr_type: ActrType,
     pub service_package_digest: String,
     pub realm_name: String,
     pub runtime_instance_id: String,
@@ -350,7 +353,7 @@ impl ServiceInstance {
             schema_version: SCHEMA_VERSION,
             actr_id_hash: actr_id_hash(&actr_id),
             actr_id,
-            program_release: intent.program_release.clone(),
+            actr_type: intent.actr_type.clone(),
             service_package_digest: intent.service_package_digest.clone(),
             realm_name: intent.realm_name.clone(),
             runtime_instance_id,
@@ -1160,7 +1163,7 @@ impl LifecycleService {
                 "a Program Release upgrade must retain the Realm".into(),
             ));
         }
-        if program_eq(&request.program_release, &old.program_release) {
+        if actr_type_eq(&request.actr_type, &old.actr_type) {
             return Err(LifecycleError::InvalidRequest(
                 "an upgrade requires a different Program Release".into(),
             ));
@@ -1407,12 +1410,12 @@ fn validate_create_request(request: &CreateInstanceRequest) -> Result<(), Lifecy
     {
         return Err(invalid("realm_name must be a full Realm name"));
     }
-    let program = &request.program_release;
-    if program.publisher.trim().is_empty()
-        || program.name.trim().is_empty()
-        || program.version.trim().is_empty()
+    let actr_type = &request.actr_type;
+    if actr_type.publisher.trim().is_empty()
+        || actr_type.name.trim().is_empty()
+        || actr_type.version.trim().is_empty()
     {
-        return Err(invalid("Program Release fields must not be empty"));
+        return Err(invalid("ActrType fields must not be empty"));
     }
     if request.workspace.as_ref().is_some_and(|workspace| {
         workspace.workspace_id.trim().is_empty()
@@ -1426,7 +1429,7 @@ fn validate_create_request(request: &CreateInstanceRequest) -> Result<(), Lifecy
     Ok(())
 }
 
-fn program_eq(left: &ProgramRelease, right: &ProgramRelease) -> bool {
+fn actr_type_eq(left: &ActrType, right: &ActrType) -> bool {
     left.publisher == right.publisher && left.name == right.name && left.version == right.version
 }
 
@@ -1559,7 +1562,7 @@ mod tests {
             .create(CreateInstanceRequest {
                 idempotency_key: "interrupted-stop".into(),
                 package_sources: vec!["signed-catalog://actrium/documents/1.0.0".into()],
-                program_release: ProgramRelease {
+                actr_type: ActrType {
                     publisher: "actrium".into(),
                     name: "documents".into(),
                     version: "1.0.0".into(),
@@ -1620,7 +1623,7 @@ mod tests {
             .create(CreateInstanceRequest {
                 idempotency_key: "interrupted-migration".into(),
                 package_sources: vec!["signed-catalog://actrium/documents/1.0.0".into()],
-                program_release: ProgramRelease {
+                actr_type: ActrType {
                     publisher: "actrium".into(),
                     name: "documents".into(),
                     version: "1.0.0".into(),

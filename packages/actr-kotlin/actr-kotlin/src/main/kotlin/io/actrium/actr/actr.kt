@@ -8079,7 +8079,7 @@ public object FfiConverterTypeActrType: FfiConverterRustBuffer<ActrType> {
  * Parameters for a peer to Attach to another peer's Service.
  */
 data class ActriumAttachParams (
-    var `program`: ProgramRelease
+    var `program`: ActrType
     ,
     var `packageDigest`: kotlin.ByteArray
     ,
@@ -8106,7 +8106,7 @@ data class ActriumAttachParams (
 public object FfiConverterTypeActriumAttachParams: FfiConverterRustBuffer<ActriumAttachParams> {
     override fun read(buf: ByteBuffer): ActriumAttachParams {
         return ActriumAttachParams(
-            FfiConverterTypeProgramRelease.read(buf),
+            FfiConverterTypeActrType.read(buf),
             FfiConverterByteArray.read(buf),
             FfiConverterByteArray.read(buf),
             FfiConverterByteArray.read(buf),
@@ -8116,7 +8116,7 @@ public object FfiConverterTypeActriumAttachParams: FfiConverterRustBuffer<Actriu
     }
 
     override fun allocationSize(value: ActriumAttachParams) = (
-            FfiConverterTypeProgramRelease.allocationSize(value.`program`) +
+            FfiConverterTypeActrType.allocationSize(value.`program`) +
             FfiConverterByteArray.allocationSize(value.`packageDigest`) +
             FfiConverterByteArray.allocationSize(value.`guestDigest`) +
             FfiConverterByteArray.allocationSize(value.`protocolFingerprint`) +
@@ -8125,7 +8125,7 @@ public object FfiConverterTypeActriumAttachParams: FfiConverterRustBuffer<Actriu
     )
 
     override fun write(value: ActriumAttachParams, buf: ByteBuffer) {
-            FfiConverterTypeProgramRelease.write(value.`program`, buf)
+            FfiConverterTypeActrType.write(value.`program`, buf)
             FfiConverterByteArray.write(value.`packageDigest`, buf)
             FfiConverterByteArray.write(value.`guestDigest`, buf)
             FfiConverterByteArray.write(value.`protocolFingerprint`, buf)
@@ -8235,7 +8235,7 @@ data class ActriumServiceConfig (
     ,
     var `allowedFrontActrTypes`: List<kotlin.String>
     ,
-    var `program`: ProgramRelease
+    var `program`: ActrType
     ,
     var `packageDigest`: kotlin.ByteArray
     ,
@@ -8277,7 +8277,7 @@ public object FfiConverterTypeActriumServiceConfig: FfiConverterRustBuffer<Actri
         return ActriumServiceConfig(
             FfiConverterString.read(buf),
             FfiConverterSequenceString.read(buf),
-            FfiConverterTypeProgramRelease.read(buf),
+            FfiConverterTypeActrType.read(buf),
             FfiConverterByteArray.read(buf),
             FfiConverterByteArray.read(buf),
             FfiConverterByteArray.read(buf),
@@ -8294,7 +8294,7 @@ public object FfiConverterTypeActriumServiceConfig: FfiConverterRustBuffer<Actri
     override fun allocationSize(value: ActriumServiceConfig) = (
             FfiConverterString.allocationSize(value.`serviceActrId`) +
             FfiConverterSequenceString.allocationSize(value.`allowedFrontActrTypes`) +
-            FfiConverterTypeProgramRelease.allocationSize(value.`program`) +
+            FfiConverterTypeActrType.allocationSize(value.`program`) +
             FfiConverterByteArray.allocationSize(value.`packageDigest`) +
             FfiConverterByteArray.allocationSize(value.`guestDigest`) +
             FfiConverterByteArray.allocationSize(value.`protocolFingerprint`) +
@@ -8310,7 +8310,7 @@ public object FfiConverterTypeActriumServiceConfig: FfiConverterRustBuffer<Actri
     override fun write(value: ActriumServiceConfig, buf: ByteBuffer) {
             FfiConverterString.write(value.`serviceActrId`, buf)
             FfiConverterSequenceString.write(value.`allowedFrontActrTypes`, buf)
-            FfiConverterTypeProgramRelease.write(value.`program`, buf)
+            FfiConverterTypeActrType.write(value.`program`, buf)
             FfiConverterByteArray.write(value.`packageDigest`, buf)
             FfiConverterByteArray.write(value.`guestDigest`, buf)
             FfiConverterByteArray.write(value.`protocolFingerprint`, buf)
@@ -8331,7 +8331,7 @@ public object FfiConverterTypeActriumServiceConfig: FfiConverterRustBuffer<Actri
  * Realm's selected Service release.
  */
 data class ActriumSessionMetadata (
-    var `program`: ProgramRelease
+    var `program`: ActrType
     ,
     var `packageDigest`: kotlin.ByteArray
     ,
@@ -8360,7 +8360,7 @@ data class ActriumSessionMetadata (
 public object FfiConverterTypeActriumSessionMetadata: FfiConverterRustBuffer<ActriumSessionMetadata> {
     override fun read(buf: ByteBuffer): ActriumSessionMetadata {
         return ActriumSessionMetadata(
-            FfiConverterTypeProgramRelease.read(buf),
+            FfiConverterTypeActrType.read(buf),
             FfiConverterByteArray.read(buf),
             FfiConverterByteArray.read(buf),
             FfiConverterByteArray.read(buf),
@@ -8371,7 +8371,7 @@ public object FfiConverterTypeActriumSessionMetadata: FfiConverterRustBuffer<Act
     }
 
     override fun allocationSize(value: ActriumSessionMetadata) = (
-            FfiConverterTypeProgramRelease.allocationSize(value.`program`) +
+            FfiConverterTypeActrType.allocationSize(value.`program`) +
             FfiConverterByteArray.allocationSize(value.`packageDigest`) +
             FfiConverterByteArray.allocationSize(value.`guestDigest`) +
             FfiConverterByteArray.allocationSize(value.`protocolFingerprint`) +
@@ -8381,7 +8381,7 @@ public object FfiConverterTypeActriumSessionMetadata: FfiConverterRustBuffer<Act
     )
 
     override fun write(value: ActriumSessionMetadata, buf: ByteBuffer) {
-            FfiConverterTypeProgramRelease.write(value.`program`, buf)
+            FfiConverterTypeActrType.write(value.`program`, buf)
             FfiConverterByteArray.write(value.`packageDigest`, buf)
             FfiConverterByteArray.write(value.`guestDigest`, buf)
             FfiConverterByteArray.write(value.`protocolFingerprint`, buf)
@@ -8478,7 +8478,7 @@ data class CreateInstanceRequest (
     ,
     var `packageSources`: List<kotlin.String>
     ,
-    var `programRelease`: ProgramRelease
+    var `actrType`: ActrType
     ,
     var `servicePackageDigest`: kotlin.String
     ,
@@ -8514,7 +8514,7 @@ public object FfiConverterTypeCreateInstanceRequest: FfiConverterRustBuffer<Crea
         return CreateInstanceRequest(
             FfiConverterString.read(buf),
             FfiConverterSequenceString.read(buf),
-            FfiConverterTypeProgramRelease.read(buf),
+            FfiConverterTypeActrType.read(buf),
             FfiConverterString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
@@ -8528,7 +8528,7 @@ public object FfiConverterTypeCreateInstanceRequest: FfiConverterRustBuffer<Crea
     override fun allocationSize(value: CreateInstanceRequest) = (
             FfiConverterString.allocationSize(value.`idempotencyKey`) +
             FfiConverterSequenceString.allocationSize(value.`packageSources`) +
-            FfiConverterTypeProgramRelease.allocationSize(value.`programRelease`) +
+            FfiConverterTypeActrType.allocationSize(value.`actrType`) +
             FfiConverterString.allocationSize(value.`servicePackageDigest`) +
             FfiConverterOptionalString.allocationSize(value.`frontPackageDigest`) +
             FfiConverterOptionalString.allocationSize(value.`privacyContractDigest`) +
@@ -8541,7 +8541,7 @@ public object FfiConverterTypeCreateInstanceRequest: FfiConverterRustBuffer<Crea
     override fun write(value: CreateInstanceRequest, buf: ByteBuffer) {
             FfiConverterString.write(value.`idempotencyKey`, buf)
             FfiConverterSequenceString.write(value.`packageSources`, buf)
-            FfiConverterTypeProgramRelease.write(value.`programRelease`, buf)
+            FfiConverterTypeActrType.write(value.`actrType`, buf)
             FfiConverterString.write(value.`servicePackageDigest`, buf)
             FfiConverterOptionalString.write(value.`frontPackageDigest`, buf)
             FfiConverterOptionalString.write(value.`privacyContractDigest`, buf)
@@ -8564,7 +8564,7 @@ data class CreationIntent (
     ,
     var `packageSources`: List<kotlin.String>
     ,
-    var `programRelease`: ProgramRelease
+    var `actrType`: ActrType
     ,
     var `servicePackageDigest`: kotlin.String
     ,
@@ -8611,7 +8611,7 @@ public object FfiConverterTypeCreationIntent: FfiConverterRustBuffer<CreationInt
             FfiConverterUInt.read(buf),
             FfiConverterString.read(buf),
             FfiConverterSequenceString.read(buf),
-            FfiConverterTypeProgramRelease.read(buf),
+            FfiConverterTypeActrType.read(buf),
             FfiConverterString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
@@ -8631,7 +8631,7 @@ public object FfiConverterTypeCreationIntent: FfiConverterRustBuffer<CreationInt
             FfiConverterUInt.allocationSize(value.`schemaVersion`) +
             FfiConverterString.allocationSize(value.`idempotencyKey`) +
             FfiConverterSequenceString.allocationSize(value.`packageSources`) +
-            FfiConverterTypeProgramRelease.allocationSize(value.`programRelease`) +
+            FfiConverterTypeActrType.allocationSize(value.`actrType`) +
             FfiConverterString.allocationSize(value.`servicePackageDigest`) +
             FfiConverterOptionalString.allocationSize(value.`frontPackageDigest`) +
             FfiConverterOptionalString.allocationSize(value.`privacyContractDigest`) +
@@ -8650,7 +8650,7 @@ public object FfiConverterTypeCreationIntent: FfiConverterRustBuffer<CreationInt
             FfiConverterUInt.write(value.`schemaVersion`, buf)
             FfiConverterString.write(value.`idempotencyKey`, buf)
             FfiConverterSequenceString.write(value.`packageSources`, buf)
-            FfiConverterTypeProgramRelease.write(value.`programRelease`, buf)
+            FfiConverterTypeActrType.write(value.`actrType`, buf)
             FfiConverterString.write(value.`servicePackageDigest`, buf)
             FfiConverterOptionalString.write(value.`frontPackageDigest`, buf)
             FfiConverterOptionalString.write(value.`privacyContractDigest`, buf)
@@ -9212,52 +9212,6 @@ public object FfiConverterTypePeerEventBridge: FfiConverterRustBuffer<PeerEventB
 
 
 
-/**
- * Program release identifier used when creating a service instance.
- */
-data class ProgramRelease (
-    var `publisher`: kotlin.String
-    ,
-    var `name`: kotlin.String
-    ,
-    var `version`: kotlin.String
-
-){
-
-
-
-
-
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeProgramRelease: FfiConverterRustBuffer<ProgramRelease> {
-    override fun read(buf: ByteBuffer): ProgramRelease {
-        return ProgramRelease(
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: ProgramRelease) = (
-            FfiConverterString.allocationSize(value.`publisher`) +
-            FfiConverterString.allocationSize(value.`name`) +
-            FfiConverterString.allocationSize(value.`version`)
-    )
-
-    override fun write(value: ProgramRelease, buf: ByteBuffer) {
-            FfiConverterString.write(value.`publisher`, buf)
-            FfiConverterString.write(value.`name`, buf)
-            FfiConverterString.write(value.`version`, buf)
-    }
-}
-
-
-
 data class RealmRuntimeConfiguration (
     var `realm`: kotlin.String
     ,
@@ -9412,7 +9366,7 @@ data class ServiceInstance (
     ,
     var `actrIdHash`: kotlin.String
     ,
-    var `programRelease`: ProgramRelease
+    var `actrType`: ActrType
     ,
     var `servicePackageDigest`: kotlin.String
     ,
@@ -9471,7 +9425,7 @@ public object FfiConverterTypeServiceInstance: FfiConverterRustBuffer<ServiceIns
             FfiConverterUInt.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
-            FfiConverterTypeProgramRelease.read(buf),
+            FfiConverterTypeActrType.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
@@ -9497,7 +9451,7 @@ public object FfiConverterTypeServiceInstance: FfiConverterRustBuffer<ServiceIns
             FfiConverterUInt.allocationSize(value.`schemaVersion`) +
             FfiConverterString.allocationSize(value.`actrId`) +
             FfiConverterString.allocationSize(value.`actrIdHash`) +
-            FfiConverterTypeProgramRelease.allocationSize(value.`programRelease`) +
+            FfiConverterTypeActrType.allocationSize(value.`actrType`) +
             FfiConverterString.allocationSize(value.`servicePackageDigest`) +
             FfiConverterString.allocationSize(value.`realmName`) +
             FfiConverterString.allocationSize(value.`runtimeInstanceId`) +
@@ -9522,7 +9476,7 @@ public object FfiConverterTypeServiceInstance: FfiConverterRustBuffer<ServiceIns
             FfiConverterUInt.write(value.`schemaVersion`, buf)
             FfiConverterString.write(value.`actrId`, buf)
             FfiConverterString.write(value.`actrIdHash`, buf)
-            FfiConverterTypeProgramRelease.write(value.`programRelease`, buf)
+            FfiConverterTypeActrType.write(value.`actrType`, buf)
             FfiConverterString.write(value.`servicePackageDigest`, buf)
             FfiConverterString.write(value.`realmName`, buf)
             FfiConverterString.write(value.`runtimeInstanceId`, buf)

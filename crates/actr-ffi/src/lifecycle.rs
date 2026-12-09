@@ -8,17 +8,10 @@
 use std::sync::Arc;
 
 use crate::error::{ActrError, ActrResult, run_on_tokio_runtime};
+use crate::types::ActrType;
 
-/// Program release identifier used when creating a service instance.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ProgramRelease {
-    pub publisher: String,
-    pub name: String,
-    pub version: String,
-}
-
-impl From<ProgramRelease> for actrium_core::session::ProgramRelease {
-    fn from(value: ProgramRelease) -> Self {
+impl From<ActrType> for actrium_core::session::ActrType {
+    fn from(value: ActrType) -> Self {
         Self {
             publisher: value.publisher,
             name: value.name,
@@ -27,8 +20,8 @@ impl From<ProgramRelease> for actrium_core::session::ProgramRelease {
     }
 }
 
-impl From<actrium_core::session::ProgramRelease> for ProgramRelease {
-    fn from(value: actrium_core::session::ProgramRelease) -> Self {
+impl From<actrium_core::session::ActrType> for ActrType {
+    fn from(value: actrium_core::session::ActrType) -> Self {
         Self {
             publisher: value.publisher,
             name: value.name,
@@ -85,7 +78,7 @@ impl From<actrium_runtime::WorkspaceBinding> for WorkspaceBinding {
 pub struct CreateInstanceRequest {
     pub idempotency_key: String,
     pub package_sources: Vec<String>,
-    pub program_release: ProgramRelease,
+    pub actr_type: ActrType,
     pub service_package_digest: String,
     pub front_package_digest: Option<String>,
     pub privacy_contract_digest: Option<String>,
@@ -110,7 +103,7 @@ impl CreateInstanceRequest {
         Ok(actrium_runtime::CreateInstanceRequest {
             idempotency_key: self.idempotency_key,
             package_sources: self.package_sources,
-            program_release: self.program_release.into(),
+            actr_type: self.actr_type.into(),
             service_package_digest: self.service_package_digest,
             front_package_digest: self.front_package_digest,
             privacy_contract_digest: self.privacy_contract_digest,
@@ -279,7 +272,7 @@ pub struct ServiceInstance {
     pub schema_version: u32,
     pub actr_id: String,
     pub actr_id_hash: String,
-    pub program_release: ProgramRelease,
+    pub actr_type: ActrType,
     pub service_package_digest: String,
     pub realm_name: String,
     pub runtime_instance_id: String,
@@ -308,7 +301,7 @@ impl From<actrium_runtime::ServiceInstance> for ServiceInstance {
             schema_version: value.schema_version,
             actr_id: value.actr_id,
             actr_id_hash: value.actr_id_hash,
-            program_release: value.program_release.into(),
+            actr_type: value.actr_type.into(),
             service_package_digest: value.service_package_digest,
             realm_name: value.realm_name,
             runtime_instance_id: value.runtime_instance_id,
@@ -403,7 +396,7 @@ pub struct CreationIntent {
     pub schema_version: u32,
     pub idempotency_key: String,
     pub package_sources: Vec<String>,
-    pub program_release: ProgramRelease,
+    pub actr_type: ActrType,
     pub service_package_digest: String,
     pub front_package_digest: Option<String>,
     pub privacy_contract_digest: Option<String>,
@@ -425,7 +418,7 @@ impl From<actrium_runtime::CreationIntent> for CreationIntent {
             schema_version: value.schema_version,
             idempotency_key: value.idempotency_key,
             package_sources: value.package_sources,
-            program_release: value.program_release.into(),
+            actr_type: value.actr_type.into(),
             service_package_digest: value.service_package_digest,
             front_package_digest: value.front_package_digest,
             privacy_contract_digest: value.privacy_contract_digest,

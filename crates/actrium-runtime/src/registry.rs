@@ -434,7 +434,7 @@ impl InMemorySessionRegistry {
     async fn authorize(
         &self,
         channel: &VerifiedChannel,
-        program: actrium_core::session::ProgramRelease,
+        program: actrium_core::session::ActrType,
         requested: &[String],
         strict_requested_scope: bool,
     ) -> Result<Authorization, SessionError> {
@@ -697,11 +697,11 @@ impl InMemorySessionRegistry {
             ));
         }
 
-        // Steps 6-8: immutable Program, package/Guest, protocol, and one runtime.
+        // Steps 6-8: immutable ActrType, package/Guest, protocol, and one runtime.
         if !self.config.program_matches(&request.program) {
             return Err(SessionError::new(
-                AttachErrorCode::ProgramReleaseMismatch,
-                "Program Release does not match the Service",
+                AttachErrorCode::ActrTypeMismatch,
+                "Actr Type does not match the Service",
             ));
         }
         if request.package_digest != self.config.package_digest {

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use actrium_core::session::{ProgramRelease, Runtime};
+use actrium_core::session::{ActrType, Runtime};
 use ed25519_dalek::SigningKey;
 
 use crate::ConfigError;
@@ -20,7 +20,7 @@ pub struct ServiceConfig {
     pub runtime_instance_id: String,
     pub service_signing_key: SigningKey,
     pub allowed_front_actr_types: BTreeSet<String>,
-    pub program: ProgramRelease,
+    pub program: ActrType,
     pub package_digest: Vec<u8>,
     pub guest_digest: Vec<u8>,
     pub protocol_fingerprint: Vec<u8>,
@@ -134,7 +134,7 @@ impl ServiceConfig {
             == 1
     }
 
-    pub(crate) fn program_matches(&self, program: &ProgramRelease) -> bool {
+    pub(crate) fn program_matches(&self, program: &ActrType) -> bool {
         self.program.publisher == program.publisher
             && self.program.name == program.name
             && self.program.version == program.version

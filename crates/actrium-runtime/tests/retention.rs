@@ -290,8 +290,8 @@ fn service_config() -> ServiceConfig {
     }
 }
 
-fn program() -> ProgramRelease {
-    ProgramRelease {
+fn program() -> ActrType {
+    ActrType {
         publisher: "actrium".into(),
         name: "documents".into(),
         version: "1".into(),

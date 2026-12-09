@@ -384,7 +384,7 @@ final class RealmAdmissionTests: XCTestCase {
         let document = try profile(membership: "invite-only")
         let accepted = try accept(document, preferences: preferences)
         let metadata = ActriumSessionMetadata(
-            program: ProgramRelease(publisher: "publisher.example", name: "echo", version: "1.0.0"),
+            program: ActrBindings.ActrType(publisher: "publisher.example", name: "echo", version: "1.0.0"),
             packageDigest: Data(repeating: 1, count: 32),
             guestDigest: Data(repeating: 2, count: 32),
             protocolFingerprint: Data(repeating: 3, count: 32),

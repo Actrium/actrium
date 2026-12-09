@@ -28,8 +28,7 @@ use actr_hyper::{Hyper, HyperConfig, Node, StaticTrust, WorkloadPackage};
 use actr_protocol::prost::Message as _;
 use actr_protocol::{ActrType, prost};
 use actrium_runtime::{
-    AttachmentPolicy, InMemorySessionService, ProgramRelease, Runtime, ServiceConfig,
-    ServicePolicies,
+    AttachmentPolicy, InMemorySessionService, Runtime, ServiceConfig, ServicePolicies,
 };
 use async_trait::async_trait;
 use base64::Engine;
@@ -345,7 +344,7 @@ fn service_config(
         runtime_instance_id: actr_hyper::process_runtime_instance_id().to_owned(),
         service_signing_key: signing_key,
         allowed_front_actr_types: BTreeSet::from([metadata.front_type.to_string_repr()]),
-        program: ProgramRelease {
+        program: actrium_runtime::ActrType {
             publisher: metadata.service_type.publisher.clone(),
             name: metadata.service_type.name.clone(),
             version: metadata.service_type.version.clone(),
@@ -514,7 +513,7 @@ async fn counterapp_front_attaches_to_the_real_service_package() {
     );
 
     let attach_params = ActriumAttachParams {
-        program: ProgramRelease {
+        program: actrium_runtime::ActrType {
             publisher: metadata.service_type.publisher.clone(),
             name: metadata.service_type.name.clone(),
             version: metadata.service_type.version.clone(),

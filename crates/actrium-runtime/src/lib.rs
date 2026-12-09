@@ -40,8 +40,9 @@ pub use registry::{
 pub use service::InMemorySessionService;
 
 pub use actrium_core::session::{
-    AttachErrorCode, AttachRequest, AttachResponse, AuthorizeAttach as AttachAuthorization,
-    AuthorizeAttachDecision, DetachRequest, FrontServiceSession, GetStatusRequest,
-    HeartbeatRequest, Lease, LeaseMode, MemberRole, PrivacyState, ProgramRelease, ResumeRequest,
-    Runtime, ServiceInfo, SessionState, SessionStatus, TakeoverRequest, VerifiedChannel,
+    ActrType, AttachErrorCode, AttachRequest, AttachResponse,
+    AuthorizeAttach as AttachAuthorization, AuthorizeAttachDecision, DetachRequest,
+    FrontServiceSession, GetStatusRequest, HeartbeatRequest, Lease, LeaseMode, MemberRole,
+    PrivacyState, ResumeRequest, Runtime, ServiceInfo, SessionState, SessionStatus,
+    TakeoverRequest, VerifiedChannel,
 };
