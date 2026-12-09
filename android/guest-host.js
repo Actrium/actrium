@@ -63,10 +63,11 @@ const PULL_INTERVAL_MS = 300;
 
 /** Sends a sandbox capability invocation through the verified tab's renderer
  *  channel. The host resolves the origin from tabId; JS cannot choose it. */
-async function invokeHostCapability(tabId, moduleId, exportName, input) {
+async function invokeHostCapability(tabId, frontRevision, moduleId, exportName, input) {
   if (!RendererGuestModule) throw new Error('RendererGuestModule is unavailable');
   const resultJson = await RendererGuestModule.invokeCapability(
     tabId,
+    frontRevision,
     moduleId,
     exportName,
     JSON.stringify(input ?? null),
@@ -95,8 +96,9 @@ function nativeServiceEmitter() {
 /** Native adapters shared with the macOS Host implementation. Each operation
  *  crosses the origin-scoped broker; no guest capability is implemented by a
  *  local echo or a synthetic success response. */
-function createAndroidHostAdapters(tabId, profile) {
-  const invoke = (moduleId, method, input) => invokeHostCapability(tabId, moduleId, method, input);
+function createAndroidHostAdapters(tabId, frontRevision, profile) {
+  const invoke = (moduleId, method, input) =>
+    invokeHostCapability(tabId, frontRevision, moduleId, method, input);
   const authorizeCapability = (capability) => invoke('host:authorization', 'authorize', { capability });
   const streamSubscriptions = new Map();
   const serviceBridge = {
@@ -264,7 +266,7 @@ function registeredComponents(manifest) {
   return selected;
 }
 
-function ActriumGuestHost({ tabId }) {
+function ActriumGuestHost({ tabId, frontRevision }) {
   const [source, setSource] = useState(null);
   const [profile, setProfile] = useState(null);
   const [error, setError] = useState(null);
@@ -279,7 +281,7 @@ function ActriumGuestHost({ tabId }) {
 
   const engineBundle = useMemo(() => {
     if (!source || !profile || !verification?.ok) return null;
-    const native = createAndroidHostAdapters(tabId, profile);
+    const native = createAndroidHostAdapters(tabId, frontRevision, profile);
     const subscriptions = new Set();
     const hostModules = createHostModules({
       ...native.adapters,
@@ -309,7 +311,7 @@ function ActriumGuestHost({ tabId }) {
         native.cleanup();
       },
     };
-  }, [source, profile, tabId, verification]);
+  }, [source, profile, tabId, frontRevision, verification]);
 
   useEffect(() => () => engineBundle?.cleanup(), [engineBundle]);
 

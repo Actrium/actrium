@@ -10,6 +10,7 @@ interface IRendererHost {
     /** The fd contains a UTF-8 JSON input and is closed by the host. */
     void onCapabilityRequest(
         String tabId,
+        String frontRevision,
         String requestId,
         String moduleId,
         String method,

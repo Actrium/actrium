@@ -108,6 +108,7 @@ class RendererGuestModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun invokeCapability(
         tabId: String,
+        frontRevision: String,
         moduleId: String,
         method: String,
         payloadJson: String,
@@ -116,6 +117,7 @@ class RendererGuestModule(reactContext: ReactApplicationContext) :
         RendererCapabilityDispatcher.request(
             cacheDir = reactApplicationContext.cacheDir,
             tabId = tabId,
+            frontRevision = frontRevision,
             moduleId = moduleId,
             method = method,
             payloadJson = payloadJson,

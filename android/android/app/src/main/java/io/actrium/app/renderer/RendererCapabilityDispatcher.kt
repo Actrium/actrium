@@ -11,6 +11,7 @@ internal object RendererCapabilityDispatcher {
     fun interface Transport {
         fun request(
             tabId: String,
+            frontRevision: String,
             requestId: String,
             moduleId: String,
             method: String,
@@ -39,6 +40,7 @@ internal object RendererCapabilityDispatcher {
     fun request(
         cacheDir: File,
         tabId: String,
+        frontRevision: String,
         moduleId: String,
         method: String,
         payloadJson: String,
@@ -54,7 +56,7 @@ internal object RendererCapabilityDispatcher {
         }
         try {
             CapabilityPayloadIO.write(cacheDir, payloadJson).use { fd ->
-                currentTransport.request(tabId, requestId, moduleId, method, fd)
+                currentTransport.request(tabId, frontRevision, requestId, moduleId, method, fd)
             }
         } catch (e: Exception) {
             pending.remove(requestId)?.reject(

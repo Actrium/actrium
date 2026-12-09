@@ -58,6 +58,7 @@ class RendererProcessPool(
         val tabIds = mutableSetOf<String>()
         val tabProfiles = mutableMapOf<String, String?>()
         val tabPackages = mutableMapOf<String, ByteArray>()
+        val tabRevisions = mutableMapOf<String, String>()
     }
 
     private val slots = listOf(
@@ -83,6 +84,7 @@ class RendererProcessPool(
         surfaceView: SurfaceView,
         packageBytes: ByteArray? = null,
         profileJson: String? = null,
+        frontRevision: String,
         reuseLoaded: Boolean = false,
     ) {
         execute {
@@ -90,14 +92,21 @@ class RendererProcessPool(
                 // The check runs on the pool executor, so the slot maps are
                 // stable while deciding whether a re-feed is needed.
                 val alreadyLoaded = reuseLoaded &&
-                    slots.any { tabId in it.tabIds && it.tabPackages.containsKey(tabId) }
+                    slots.any {
+                        tabId in it.tabIds && it.tabPackages.containsKey(tabId) &&
+                            it.tabRevisions[tabId] == frontRevision
+                    }
                 val slot = acquireSlot(tabId, fingerprint)
                 slot.tabProfiles[tabId] = profileJson
+                slot.tabRevisions[tabId] = frontRevision
                 if (packageBytes != null) slot.tabPackages[tabId] = packageBytes
                 val service = slot.service ?: error("renderer slot unavailable")
                 val width = surfaceView.width.takeIf { it > 0 } ?: surfaceView.holder.surfaceFrame.width()
                 val height = surfaceView.height.takeIf { it > 0 } ?: surfaceView.holder.surfaceFrame.height()
-                val config = Bundle().apply { putString("fingerprint", fingerprint) }
+                val config = Bundle().apply {
+                    putString("fingerprint", fingerprint)
+                    putString("frontRevision", frontRevision)
+                }
                 val result = service.attachTab(
                     tabId,
                     surfaceView.hostToken,
@@ -115,7 +124,7 @@ class RendererProcessPool(
                     AppLog.i(TAG) { "embedded tab $tabId ($fingerprint) into host surface" }
                 }
                 if (packageBytes != null && !alreadyLoaded) {
-                    feedPackage(service, tabId, packageBytes, profileJson)
+                    feedPackage(service, tabId, packageBytes, profileJson, frontRevision)
                 }
             } catch (e: Exception) {
                 AppLog.e(TAG, e) { "failed to attach tab $tabId ($fingerprint)" }
@@ -131,12 +140,13 @@ class RendererProcessPool(
         tabId: String,
         packageBytes: ByteArray,
         profileJson: String?,
+        frontRevision: String,
     ) {
         val temp = File.createTempFile("guest-feed", ".actr", appContext.cacheDir)
         try {
             temp.writeBytes(packageBytes)
             ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-                service.loadPackage(tabId, fd, profileJson)
+                service.loadPackage(tabId, fd, profileJson, frontRevision)
             }
         } finally {
             temp.delete()
@@ -180,6 +190,7 @@ class RendererProcessPool(
             slot.tabIds.remove(tabId)
             slot.tabProfiles.remove(tabId)
             slot.tabPackages.remove(tabId)
+            slot.tabRevisions.remove(tabId)
             onTabClosed(tabId)
         }
     }
@@ -207,6 +218,7 @@ class RendererProcessPool(
                 slot.tabIds.clear()
                 slot.tabProfiles.clear()
                 slot.tabPackages.clear()
+                slot.tabRevisions.clear()
             }
         }
         executor.shutdown()
@@ -250,6 +262,7 @@ class RendererProcessPool(
         idle.fingerprint = null
         idle.tabProfiles.clear()
         idle.tabPackages.clear()
+        idle.tabRevisions.clear()
         return idle
     }
 
@@ -319,11 +332,13 @@ class RendererProcessPool(
 
         override fun onCapabilityRequest(
             tabId: String,
+            frontRevision: String?,
             requestId: String,
             moduleId: String,
             method: String,
             payloadFd: ParcelFileDescriptor?,
         ) {
+            val requestRevision = frontRevision.orEmpty()
             val responded = AtomicBoolean(false)
             val completion: (KeelCapabilityResult) -> Unit = { result ->
                 if (responded.compareAndSet(false, true)) {
@@ -332,7 +347,7 @@ class RendererProcessPool(
             }
             val accepted = execute request@{
                 val fingerprint = slot.fingerprint
-                if (payloadFd == null || fingerprint == null || tabId !in slot.tabIds) {
+                if (payloadFd == null || fingerprint == null || tabId !in slot.tabIds || requestRevision.isEmpty()) {
                     payloadFd?.close()
                     completion(KeelCapabilityResult.failure("The renderer origin is unavailable"))
                     return@request
@@ -340,6 +355,7 @@ class RendererProcessPool(
                 try {
                     val request = KeelCapabilityRequest(
                         tabId = tabId,
+                        frontRevision = requestRevision,
                         fingerprint = fingerprint,
                         profileJson = slot.tabProfiles[tabId],
                         packageBytes = slot.tabPackages[tabId],
@@ -383,6 +399,7 @@ class RendererProcessPool(
             slot.tabIds.clear()
             slot.tabProfiles.clear()
             slot.tabPackages.clear()
+            slot.tabRevisions.clear()
             runCatching { appContext.unbindService(connection) }
             mainHandler.post { onRendererCrashed(fingerprint, affectedTabs) }
         }

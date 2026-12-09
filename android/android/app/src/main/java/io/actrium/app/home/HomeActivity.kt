@@ -35,6 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.util.UUID
 
 /**
  * Native shell home page — a dumb View.
@@ -129,10 +130,12 @@ class HomeActivity : AppCompatActivity() {
                     .put("permissions", org.json.JSONArray(resolved.verified.manifest.permissions))
                     .toString()
                 runOnUiThread {
+                    val frontRevision = UUID.randomUUID().toString()
                     // A resolved Front is a new loaded revision even when its
                     // tabId is stable. Invalidate the previous Service runtime,
                     // routes, and grants before publishing the new metadata.
                     closeGuestSessions(setOf(resolved.realmName))
+                    realmServiceInvoker.activateFront(resolved.realmName, frontRevision)
                     // tabId is the realm name, so one realm owns exactly one
                     // tab: navigating to the same realm again refreshes that
                     // tab in place (upsert by tabId) rather than opening a
@@ -146,6 +149,7 @@ class HomeActivity : AppCompatActivity() {
                             fingerprint = resolved.publisherDomain,
                             packageBytes = resolved.archiveBytes,
                             profileJson = profileJson,
+                            frontRevision = frontRevision,
                         ),
                     )
                     guestSurfaceController.showGuest(
@@ -153,6 +157,7 @@ class HomeActivity : AppCompatActivity() {
                         fingerprint = resolved.publisherDomain,
                         packageBytes = resolved.archiveBytes,
                         profileJson = profileJson,
+                        frontRevision = frontRevision,
                     )
                 }
             },
@@ -381,6 +386,7 @@ class HomeActivity : AppCompatActivity() {
                         fingerprint = active.fingerprint!!,
                         packageBytes = active.packageBytes!!,
                         profileJson = active.profileJson!!,
+                        frontRevision = active.frontRevision!!,
                         // The renderer still holds this tab's guest when the slot
                         // survived; reuseLoaded keeps that state instead of
                         // reloading the package.

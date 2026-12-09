@@ -3,6 +3,7 @@ package io.actrium.app.renderer
 /** One origin-scoped request from sandboxed JS to the trusted host process. */
 data class KeelCapabilityRequest(
     val tabId: String,
+    val frontRevision: String,
     val fingerprint: String,
     val profileJson: String?,
     val packageBytes: ByteArray?,

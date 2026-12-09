@@ -27,7 +27,7 @@ interface IRendererService {
      * the renderer receives its own dup and closes it after reading. The
      * caller closes its descriptor once the call returns.
      */
-    void loadPackage(String tabId, in ParcelFileDescriptor packageFd, String profileJson);
+    void loadPackage(String tabId, in ParcelFileDescriptor packageFd, String profileJson, String frontRevision);
 
     void setViewport(String tabId, int width, int height);
 

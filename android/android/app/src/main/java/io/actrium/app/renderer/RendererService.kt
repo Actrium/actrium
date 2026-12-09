@@ -59,6 +59,8 @@ open class RendererService : Service() {
             height: Int,
             config: Bundle?,
         ): Bundle = runOnMainAndWait {
+            val frontRevision = config?.getString("frontRevision")?.takeIf { it.isNotEmpty() }
+                ?: error("The Front revision is missing")
             val existing = tabs[tabId]
             if (existing != null) {
                 existing.scvh.relayout(width, height)
@@ -70,16 +72,23 @@ open class RendererService : Service() {
                 .getDisplay(Display.DEFAULT_DISPLAY)
             val displayContext = createDisplayContext(display)
             val scvh = SurfaceControlViewHost(displayContext, display, hostToken)
-            val view = buildGuestView(displayContext, tabId)
+            val view = buildGuestView(displayContext, tabId, frontRevision)
             scvh.setView(view, width, height)
             tabs[tabId] = TabSurface(scvh, view)
             AppLog.i(TAG) { "attachTab $tabId in pid=${Process.myPid()} (${config?.getString("fingerprint")})" }
             Bundle().apply { putParcelable(KEY_SURFACE_PACKAGE, scvh.surfacePackage) }
         }
 
-        override fun loadPackage(tabId: String, packageFd: ParcelFileDescriptor?, profileJson: String?) {
+        override fun loadPackage(
+            tabId: String,
+            packageFd: ParcelFileDescriptor?,
+            profileJson: String?,
+            frontRevision: String?,
+        ) {
             packageFd ?: return
             try {
+                val revision = frontRevision?.takeIf { it.isNotEmpty() }
+                    ?: error("The Front revision is missing")
                 val bytes = ParcelFileDescriptor.AutoCloseInputStream(packageFd).use { it.readBytes() }
                 val code = extractGuestBundle(bytes, profileJson)
                 val replaceRunningGuest = RendererGuestHolder.guestPackage(tabId) != null
@@ -91,7 +100,7 @@ open class RendererService : Service() {
                         // the root after both new package and profile are visible
                         // so the old Front cannot run with new host authorization.
                         root.unmountReactApplication()
-                        startGuestApplication(root, tabId)
+                        startGuestApplication(root, tabId, revision)
                     }
                 }
                 AppLog.i(TAG) { "guest bundle ready for $tabId: ${code.length} chars (pid=${Process.myPid()})" }
@@ -180,9 +189,9 @@ open class RendererService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        RendererCapabilityDispatcher.setTransport { tabId, requestId, moduleId, method, payloadFd ->
+        RendererCapabilityDispatcher.setTransport { tabId, frontRevision, requestId, moduleId, method, payloadFd ->
             val currentHost = host ?: throw IllegalStateException("The host callback is not registered")
-            currentHost.onCapabilityRequest(tabId, requestId, moduleId, method, payloadFd)
+            currentHost.onCapabilityRequest(tabId, frontRevision, requestId, moduleId, method, payloadFd)
         }
     }
 
@@ -207,25 +216,28 @@ open class RendererService : Service() {
     /** Starts this process's RN instance on the ActriumGuestHost component.
      *  The verified guest code is pulled by JS via RendererGuestModule once
      *  the bundle is up (loadPackage may land before or after RN is ready). */
-    private fun buildGuestView(context: Context, tabId: String): ReactRootView {
+    private fun buildGuestView(context: Context, tabId: String, frontRevision: String): ReactRootView {
         val reactRootView = ReactRootView(context)
         // ReactDelegate does this for Activity-hosted roots. A manually created
         // root defaults to Paper; in the app's bridgeless/Fabric runtime that
         // runs JS with a root tag that Paper never registers, so every
         // UIManager.createView fails with "Root node ... doesn't exist".
         reactRootView.setIsFabric(BuildConfig.IS_NEW_ARCHITECTURE_ENABLED)
-        startGuestApplication(reactRootView, tabId)
+        startGuestApplication(reactRootView, tabId, frontRevision)
         return reactRootView
     }
 
-    private fun startGuestApplication(reactRootView: ReactRootView, tabId: String) {
+    private fun startGuestApplication(reactRootView: ReactRootView, tabId: String, frontRevision: String) {
         val reactInstanceManager = (application as ReactApplication)
             .reactNativeHost.reactInstanceManager
         // There is no Activity in a renderer process to deliver this lifecycle
         // event. RN explicitly supports a null Activity here; without RESUMED,
         // JS executes but Fabric's frame/layout scheduling remains inactive.
         reactInstanceManager.onHostResume(null)
-        val initialProps = Bundle().apply { putString("tabId", tabId) }
+        val initialProps = Bundle().apply {
+            putString("tabId", tabId)
+            putString("frontRevision", frontRevision)
+        }
         reactRootView.startReactApplication(
             reactInstanceManager,
             GUEST_COMPONENT_NAME,

@@ -35,9 +35,11 @@ object GuestTabStore {
         val fingerprint: String?,
         val packageBytes: ByteArray?,
         val profileJson: String?,
+        val frontRevision: String? = null,
     ) {
         /** The guest payload is available to show without re-resolving. */
-        val isLoaded: Boolean get() = packageBytes != null && profileJson != null && fingerprint != null
+        val isLoaded: Boolean get() = packageBytes != null && profileJson != null &&
+            !frontRevision.isNullOrEmpty() && fingerprint != null
     }
 
     private val openTabs = mutableListOf<GuestTab>()

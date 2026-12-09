@@ -45,6 +45,7 @@ class RealmServiceInvoker(
     private val replyStreams = ConcurrentHashMap<String, ReplyStream>()
     private val uploads = ConcurrentHashMap<String, Upload>()
     private val runtimeGenerations = ConcurrentHashMap<String, Long>()
+    private val frontRevisions = ConcurrentHashMap<String, String>()
     private val closed = AtomicBoolean(false)
 
     override fun invoke(
@@ -59,6 +60,7 @@ class RealmServiceInvoker(
         val requestGeneration = runtimeGenerations[request.tabId] ?: 0L
         scope.launch {
             val response = try {
+                checkRequestRevision(request)
                 val payload = Base64.decode(payloadBase64, Base64.DEFAULT)
                 require(payload.size <= MAX_RPC_PAYLOAD_BYTES) { "The Service payload exceeds 1 MiB" }
                 when (operation) {
@@ -117,6 +119,7 @@ class RealmServiceInvoker(
         val requestGeneration = runtimeGenerations[request.tabId] ?: 0L
         scope.launch {
             try {
+                checkRequestRevision(request)
                 require(events.isNotEmpty() && events.size == events.toSet().size) {
                     "The Service event subscription is empty or contains duplicates"
                 }
@@ -153,6 +156,7 @@ class RealmServiceInvoker(
     ) {
         scope.launch {
             try {
+                checkRequestRevision(request)
                 val subscription = eventSubscriptions[subscriptionId]
                 require(subscription != null && subscription.tabId == request.tabId) {
                     "The Service event subscription is unavailable"
@@ -179,6 +183,7 @@ class RealmServiceInvoker(
         val requestGeneration = runtimeGenerations[request.tabId] ?: 0L
         scope.launch {
             try {
+                checkRequestRevision(request)
                 require(STREAM_ID.matches(streamId)) { "The Service DataStream ID is invalid" }
                 val runtime = runtimeFor(request, requestGeneration)
                 val id = UUID.randomUUID().toString()
@@ -247,11 +252,17 @@ class RealmServiceInvoker(
         completion: (KeelCapabilityResult) -> Unit,
     ) {
         scope.launch {
-            val registrations = replyStreams.values.filter {
-                it.tabId == request.tabId && it.streamId == streamId
+            try {
+                checkRequestRevision(request)
+                val registrations = replyStreams.values.filter {
+                    it.tabId == request.tabId && it.streamId == streamId
+                }
+                registrations.forEach { removeReplyStream(it) }
+                completion(KeelCapabilityResult.success())
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                completion(KeelCapabilityResult.failure(e.message ?: "Could not unregister the Service DataStream"))
             }
-            registrations.forEach { removeReplyStream(it) }
-            completion(KeelCapabilityResult.success())
         }
     }
 
@@ -265,6 +276,7 @@ class RealmServiceInvoker(
     ) {
         scope.launch {
             try {
+                checkRequestRevision(request)
                 require(STREAM_ID.matches(streamId)) { "The Service DataStream ID is invalid" }
                 require(chunkSize in 1..65_535) { "The Service upload chunk size is invalid" }
                 val payload = Base64.decode(payloadBase64, Base64.DEFAULT)
@@ -308,6 +320,7 @@ class RealmServiceInvoker(
     ) {
         scope.launch {
             try {
+                checkRequestRevision(request)
                 val upload = activeUpload(request.tabId, uploadId)
                 upload.runtime.reference.callPeer(
                     upload.runtime.target,
@@ -324,12 +337,18 @@ class RealmServiceInvoker(
         }
     }
 
+    fun activateFront(tabId: String, frontRevision: String) {
+        require(frontRevision.isNotEmpty()) { "The Front revision is missing" }
+        frontRevisions[tabId] = frontRevision
+    }
+
     fun closeTabs(tabIds: Set<String>) {
         val ids = tabIds.toSet()
         if (ids.isEmpty()) return
         val generations = ids.associateWith { tabId ->
             runtimeGenerations.merge(tabId, 1L) { current, _ -> current + 1L } ?: 1L
         }
+        frontRevisions.entries.removeIf { it.key in ids }
         eventSubscriptions.entries.removeIf { it.value.tabId in ids }
         val retiredStreams = replyStreams.values.filter { it.tabId in ids }
         replyStreams.entries.removeIf { it.value.tabId in ids }
@@ -355,6 +374,8 @@ class RealmServiceInvoker(
     fun close() {
         if (!closed.compareAndSet(false, true)) return
         eventSubscriptions.clear()
+        frontRevisions.clear()
+        runtimeGenerations.clear()
         val retiredStreams = replyStreams.values.toList()
         replyStreams.clear()
         uploads.clear()
@@ -444,23 +465,24 @@ class RealmServiceInvoker(
         .toString()
 
     // Public entry points capture requestGeneration before launching their
-    // coroutine. A queued request must never adopt a later Front's generation
-    // and then build a runtime from its own stale package or profile.
+    // coroutine, while frontRevision travels with the request from the Guest
+    // root that issued it. Both are checked again after authorization and
+    // around runtime creation so a queued request cannot adopt a later Front.
     private suspend fun runtimeFor(request: KeelCapabilityRequest, requestGeneration: Long): Runtime {
         if (closed.get()) error("The browser closed")
-        checkRequestGeneration(request.tabId, requestGeneration)
+        checkRequestCurrent(request, requestGeneration)
         runtimes[request.tabId]?.takeIf { it.generation == requestGeneration }?.let { return it }
         val lock = runtimeLocks.getOrPut(request.tabId) { Mutex() }
         return lock.withLock {
             if (closed.get()) error("The browser closed")
-            checkRequestGeneration(request.tabId, requestGeneration)
+            checkRequestCurrent(request, requestGeneration)
             runtimes[request.tabId]?.let { existing ->
                 if (existing.generation == requestGeneration) return@withLock existing
                 runtimes.remove(request.tabId, existing)
                 existing.shutdown()
             }
             val opened = openRuntime(request, requestGeneration)
-            if (closed.get() || !isRequestGenerationCurrent(request.tabId, requestGeneration)) {
+            if (closed.get() || !isRequestCurrent(request, requestGeneration)) {
                 opened.shutdown()
                 error("The Front changed while the Service runtime was opening")
             }
@@ -469,11 +491,23 @@ class RealmServiceInvoker(
         }
     }
 
-    private fun checkRequestGeneration(tabId: String, requestGeneration: Long) {
-        check(isRequestGenerationCurrent(tabId, requestGeneration)) {
+    private fun checkRequestRevision(request: KeelCapabilityRequest) {
+        check(isRequestRevisionCurrent(request)) {
             "The Front changed before the Service request was dispatched"
         }
     }
+
+    private fun checkRequestCurrent(request: KeelCapabilityRequest, requestGeneration: Long) {
+        check(isRequestCurrent(request, requestGeneration)) {
+            "The Front changed before the Service request was dispatched"
+        }
+    }
+
+    private fun isRequestCurrent(request: KeelCapabilityRequest, requestGeneration: Long): Boolean =
+        isRequestGenerationCurrent(request.tabId, requestGeneration) && isRequestRevisionCurrent(request)
+
+    private fun isRequestRevisionCurrent(request: KeelCapabilityRequest): Boolean =
+        frontRevisions[request.tabId] == request.frontRevision
 
     private fun isRequestGenerationCurrent(tabId: String, requestGeneration: Long): Boolean =
         (runtimeGenerations[tabId] ?: 0L) == requestGeneration

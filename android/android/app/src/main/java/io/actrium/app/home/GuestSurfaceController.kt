@@ -48,13 +48,14 @@ class GuestSurfaceController(
         fingerprint: String,
         packageBytes: ByteArray,
         profileJson: String,
+        frontRevision: String,
         reuseLoaded: Boolean = false,
     ) {
         showingTabId = tabId
         surfaceView.visibility = View.VISIBLE
         surfaceView.requestFocus()
         val attach = {
-            pool.attach(tabId, fingerprint, surfaceView, packageBytes, profileJson, reuseLoaded)
+            pool.attach(tabId, fingerprint, surfaceView, packageBytes, profileJson, frontRevision, reuseLoaded)
         }
         if (surfaceReady) {
             attach()
