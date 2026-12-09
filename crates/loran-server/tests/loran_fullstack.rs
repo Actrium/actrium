@@ -3583,13 +3583,20 @@ async fn signaling_register_and_discovery_acl_allow() {
     graceful_shutdown(child);
 }
 
-/// Exercise the standalone Profile policy through real discovery and WebRTC.
-/// The linked test workloads adopt package-issued credentials and the fixture
-/// installs the instance ACL an ASP Agent would send during registration.
+/// Exercise standalone Profile discovery and WebRTC RPC across both
+/// registration orders (Service first and Front first).
+/// The Front registers with its standard reverse `allow` ACL, and the fixture
+/// installs the instance ACL an ASP Agent would send during Service registration.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[serial]
 async fn standalone_profile_allows_front_discovery_and_echo_rpc() {
+    assert_standalone_profile_front_discovery_and_echo_rpc(false).await;
+    assert_standalone_profile_front_discovery_and_echo_rpc(true).await;
+}
+
+#[cfg(unix)]
+async fn assert_standalone_profile_front_discovery_and_echo_rpc(front_registers_first: bool) {
     use actr_framework::{Bytes, Context, MessageDispatcher, Workload};
     use actr_hyper::{Hyper, HyperConfig, Node, StaticTrust};
     use actr_protocol::authority::{
@@ -3655,7 +3662,7 @@ async fn standalone_profile_allows_front_discovery_and_echo_rpc() {
         name: "standalone-echo".into(),
         version: "1.0.0".into(),
     };
-    let start = |dir: &tempfile::TempDir, actor_type: ActrType| {
+    let start = |dir: &tempfile::TempDir, actor_type: ActrType, acl: Option<Acl>| {
         let dir = dir.path().to_path_buf();
         let issuer = issuer.clone();
         let signaling = format!("ws://127.0.0.1:{}/signaling/ws", harness.port);
@@ -3702,7 +3709,7 @@ async fn standalone_profile_allows_front_discovery_and_echo_rpc() {
                 actr_type: actor_type.clone(),
                 realm: TEST_REALM.into(),
                 service_spec: None,
-                acl: None,
+                acl,
                 service: None,
                 ws_address: None,
                 manifest_raw: Some(package.manifest_raw.into()),
@@ -3799,13 +3806,50 @@ async fn standalone_profile_allows_front_discovery_and_echo_rpc() {
     };
     let service_dir = tempfile::tempdir().unwrap();
     let front_dir = tempfile::tempdir().unwrap();
-    let (service, signing_key_id, signing_public_key) =
-        start(&service_dir, service_type.clone()).await;
-    let (front, front_key_id, front_public_key) = start(&front_dir, front_type.clone()).await;
+    let front_acl = Acl {
+        rules: vec![AclRule {
+            permission: Permission::Allow as i32,
+            from_type: service_type.clone(),
+            source_realm: None,
+        }],
+    };
+    let (service, signing_key_id, signing_public_key, front, front_key_id, front_public_key) =
+        if front_registers_first {
+            let (front, front_key_id, front_public_key) =
+                start(&front_dir, front_type.clone(), Some(front_acl)).await;
+            let (service, signing_key_id, signing_public_key) =
+                start(&service_dir, service_type.clone(), None).await;
+            (
+                service,
+                signing_key_id,
+                signing_public_key,
+                front,
+                front_key_id,
+                front_public_key,
+            )
+        } else {
+            let (service, signing_key_id, signing_public_key) =
+                start(&service_dir, service_type.clone(), None).await;
+            let (front, front_key_id, front_public_key) =
+                start(&front_dir, front_type.clone(), Some(front_acl)).await;
+            (
+                service,
+                signing_key_id,
+                signing_public_key,
+                front,
+                front_key_id,
+                front_public_key,
+            )
+        };
     assert_eq!(front_key_id, signing_key_id);
     assert_eq!(front_public_key, signing_public_key);
     let service_id = service.actr_id();
     let front_id = front.actr_id();
+    if front_registers_first {
+        assert!(front_id.serial_number < service_id.serial_number);
+    } else {
+        assert!(service_id.serial_number < front_id.serial_number);
+    }
 
     let signer = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
     let keys = RealmSigningKeys {
@@ -3898,10 +3942,6 @@ async fn standalone_profile_allows_front_discovery_and_echo_rpc() {
     .expect("echo RPC completes")
     .expect("echo RPC succeeds");
     assert_eq!(response.payload, b"standalone echo");
-    assert!(
-        service.discover_service(&front_type).await.is_err(),
-        "reciprocal signaling must not grant reverse discovery"
-    );
     assert_ne!(front_id, service_id);
     front.shutdown();
     front.wait_for_shutdown().await;

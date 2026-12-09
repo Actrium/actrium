@@ -2062,28 +2062,14 @@ async fn handle_actr_relay(
         return Ok(());
     };
 
-    let from_type = type_key(&source_type);
-    let to_type = type_key(&target_type);
-    let can_relay = ActrAcl::can_discover_actr(&source.realm, &from_type, &target, &to_type)
-        .await
-        .unwrap_or(false);
-    let reciprocal_control = matches!(
-        relay.payload,
-        Some(
-            actr_relay::Payload::IceCandidate(_)
-                | actr_relay::Payload::IceRestartRejected(_)
-                | actr_relay::Payload::IceRestartRequestAck(_)
-        )
-    ) || matches!(
-        relay.payload,
-        Some(actr_relay::Payload::SessionDescription(ref sd))
-            if sd.r#type == actr_protocol::session_description::Type::Answer as i32
-    );
-    let can_relay = can_relay
-        || reciprocal_control
-            && ActrAcl::can_reply_to_managed_dependency(&source, &from_type, &target, &to_type)
-                .await
-                .unwrap_or(false);
+    let can_relay = ActrAcl::can_discover_actr(
+        &source.realm,
+        &type_key(&source_type),
+        &target,
+        &type_key(&target_type),
+    )
+    .await
+    .unwrap_or(false);
 
     if !can_relay {
         platform::recording::warn!(

@@ -419,19 +419,11 @@ impl ActrAcl {
         from_type: &str,
         to_type: &str,
     ) -> Result<bool, RealmError> {
-        Self::profile_dependency(realm, from_type, to_type, true).await
-    }
-
-    async fn profile_dependency(
-        realm: &str,
-        from_type: &str,
-        to_type: &str,
-        require_dispatch: bool,
-    ) -> Result<bool, RealmError> {
         Ok(sqlx::query_scalar(
             "SELECT EXISTS(
                 SELECT 1 FROM realm_profile p
                 JOIN realm r ON r.name = p.realm
+                JOIN asp_application_dispatch d ON d.realm = p.realm AND d.queued = 1
                 JOIN json_each(p.document, '$.packages') caller
                 JOIN json_each(caller.value, '$.dependencies') dependency
                 JOIN json_each(p.document, '$.packages') target ON target.key = dependency.value
@@ -439,41 +431,13 @@ impl ActrAcl {
                     AND json_extract(p.document, '$.app.status') = 'active'
                     AND json_extract(caller.value, '$.type') = ?2
                     AND json_extract(target.value, '$.type') = ?3
-                    AND (?4 = 0 OR EXISTS (
-                        SELECT 1 FROM asp_application_dispatch d
-                        WHERE d.realm = p.realm AND d.queued = 1
-                    ))
             )",
         )
         .bind(realm)
         .bind(from_type)
         .bind(to_type)
-        .bind(require_dispatch)
         .fetch_one(get_database().get_pool())
         .await?)
-    }
-
-    /// Reciprocal WebRTC control for an authorized Profile dependency.
-    /// Discovery and role negotiation still follow only the outbound edge.
-    pub async fn can_reply_to_managed_dependency(
-        source: &ActrId,
-        from_type: &str,
-        target: &ActrId,
-        to_type: &str,
-    ) -> Result<bool, RealmError> {
-        if source.realm != target.realm
-            || Self::get_by_types(&target.realm, &source.realm, from_type, to_type)
-                .await?
-                .is_some_and(|acl| !acl.access())
-        {
-            return Ok(false);
-        }
-        // Standalone Services have no dispatch row, so require the forward
-        // dependency and authorization before allowing reciprocal control.
-        Ok(
-            Self::profile_dependency(&source.realm, to_type, from_type, false).await?
-                && Self::can_discover_actr(&target.realm, to_type, source, from_type).await?,
-        )
     }
 
     /// Store Open Service rules under the issued instance's identity.
@@ -954,8 +918,7 @@ mod tests {
 
     #[tokio::test]
     #[serial]
-    async fn managed_dependency_uses_app_status_for_discovery_and_reciprocal_control()
-    -> anyhow::Result<()> {
+    async fn managed_dependency_uses_app_status_for_discovery() -> anyhow::Result<()> {
         setup_test_db().await?;
 
         let realm_record = Realm::create("managed-deps@example.com".to_string()).await?;
@@ -1000,10 +963,6 @@ mod tests {
         .execute(pool)
         .await?;
 
-        let notebook_id = actr_protocol::ActrId {
-            realm: realm.clone(),
-            serial_number: 10,
-        };
         let indexer_id = actr_protocol::ActrId {
             realm: realm.clone(),
             serial_number: 11,
@@ -1014,15 +973,6 @@ mod tests {
                 "acme:notebook@1.0.0",
                 &indexer_id,
                 "acme:indexer@1.0.0"
-            )
-            .await?
-        );
-        assert!(
-            ActrAcl::can_reply_to_managed_dependency(
-                &indexer_id,
-                "acme:indexer@1.0.0",
-                &notebook_id,
-                "acme:notebook@1.0.0"
             )
             .await?
         );
@@ -1051,22 +1001,13 @@ mod tests {
             )
             .await?
         );
-        assert!(
-            !ActrAcl::can_reply_to_managed_dependency(
-                &indexer_id,
-                "acme:indexer@1.0.0",
-                &notebook_id,
-                "acme:notebook@1.0.0"
-            )
-            .await?
-        );
 
         Ok(())
     }
 
     #[tokio::test]
     #[serial]
-    async fn standalone_profile_allows_only_authorized_reciprocal_control() -> anyhow::Result<()> {
+    async fn standalone_profile_requires_instance_acl_for_discovery() -> anyhow::Result<()> {
         use actr_protocol::{AclRule, ActrType};
 
         setup_test_db().await?;
@@ -1080,7 +1021,7 @@ mod tests {
             .await?;
         let front_type = "acme.com/front@1.0.0";
         let service_type = "acme.com/echo@1.0.0";
-        let mut profile = serde_json::json!({
+        let profile = serde_json::json!({
             "schema": "actr.app/v1",
             "app": {"name": realm, "status": "active"},
             "packages": {
@@ -1106,10 +1047,6 @@ mod tests {
         };
         // A profile by itself must not grant discovery to an arbitrary instance.
         assert!(!ActrAcl::can_discover_actr(&realm, front_type, &service, service_type).await?);
-        assert!(
-            !ActrAcl::can_reply_to_managed_dependency(&service, service_type, &front, front_type)
-                .await?
-        );
 
         // The standalone Agent registers the Service with its profile-derived ACL.
         let acl = Acl {
@@ -1134,71 +1071,18 @@ mod tests {
         tx.commit().await?;
         assert!(ActrAcl::can_discover_actr(&realm, front_type, &service, service_type).await?);
         assert!(!ActrAcl::can_discover_actr(&realm, service_type, &front, front_type).await?);
-        assert!(
-            ActrAcl::can_reply_to_managed_dependency(&service, service_type, &front, front_type)
-                .await?
-        );
         let unapproved = ActrId {
             realm: realm.clone(),
             serial_number: 3,
         };
         assert!(!ActrAcl::can_discover_actr(&realm, front_type, &unapproved, service_type).await?);
-        assert!(
-            !ActrAcl::can_reply_to_managed_dependency(
-                &unapproved,
-                service_type,
-                &front,
-                front_type
-            )
-            .await?
-        );
-        let foreign = ActrId {
-            realm: "other@example.com".into(),
-            serial_number: 4,
-        };
-        assert!(
-            !ActrAcl::can_reply_to_managed_dependency(&service, service_type, &foreign, front_type)
-                .await?
-        );
 
         let mut deny_forward =
             ActrAcl::new(realm.clone(), front_type.into(), service_type.into(), false);
         deny_forward.save().await?;
         assert!(!ActrAcl::can_discover_actr(&realm, front_type, &service, service_type).await?);
-        assert!(
-            !ActrAcl::can_reply_to_managed_dependency(&service, service_type, &front, front_type)
-                .await?
-        );
         ActrAcl::delete_by_id(deny_forward.rowid.expect("saved forward deny rule")).await?;
-
-        let mut deny = ActrAcl::new(realm.clone(), service_type.into(), front_type.into(), false);
-        deny.save().await?;
-        assert!(
-            !ActrAcl::can_reply_to_managed_dependency(&service, service_type, &front, front_type)
-                .await?
-        );
-        ActrAcl::delete_by_id(deny.rowid.expect("saved deny rule")).await?;
-        profile["packages"]["front"]["dependencies"] = serde_json::json!({});
-        sqlx::query("UPDATE realm_profile SET document = ? WHERE realm = ?")
-            .bind(profile.to_string())
-            .bind(&realm)
-            .execute(pool)
-            .await?;
-        assert!(
-            !ActrAcl::can_reply_to_managed_dependency(&service, service_type, &front, front_type)
-                .await?
-        );
-        profile["packages"]["front"]["dependencies"] = serde_json::json!({"service":"echo"});
-        profile["app"]["status"] = serde_json::json!("retired");
-        sqlx::query("UPDATE realm_profile SET document = ? WHERE realm = ?")
-            .bind(profile.to_string())
-            .bind(&realm)
-            .execute(pool)
-            .await?;
-        assert!(
-            !ActrAcl::can_reply_to_managed_dependency(&service, service_type, &front, front_type)
-                .await?
-        );
+        assert!(ActrAcl::can_discover_actr(&realm, front_type, &service, service_type).await?);
         Ok(())
     }
 }
