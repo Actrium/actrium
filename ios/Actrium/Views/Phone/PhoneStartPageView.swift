@@ -140,6 +140,8 @@ struct PhoneStartPageView: View {
 
     // MARK: Section switcher
 
+    /// Transparent segment style shared with the phone tab switcher: a
+    /// faint primary-tinted track, selected pill on the active-tab plate.
     private var sectionSwitcher: some View {
         HStack(spacing: 4) {
             ForEach(Section.allCases, id: \.self) { candidate in
@@ -151,19 +153,22 @@ struct PhoneStartPageView: View {
                 } label: {
                     Text(candidate.rawValue)
                         .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? Color.white : ActriumTheme.secondaryLabel)
+                        .foregroundStyle(isSelected ? ActriumTheme.label : ActriumTheme.secondaryLabel)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 7)
-                        .background(
-                            Capsule().fill(isSelected ? Color.blue : Color.clear)
-                        )
+                        .background {
+                            if isSelected {
+                                Capsule()
+                                    .fill(ActriumTheme.activeTabPlate)
+                            }
+                        }
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(4)
         .background(
-            Capsule().fill(Color(uiColor: .systemGray5))
+            Capsule().fill(Color.primary.opacity(0.06))
         )
         .padding(.horizontal, 16)
         .padding(.top, 12)
