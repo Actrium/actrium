@@ -18,14 +18,26 @@ class GuestSurfaceController(
     private val pool: RendererProcessPool,
 ) : SurfaceHolder.Callback {
 
-    /** The tab currently shown in the content area; null when blank. */
-    var showingTabId: String? = null
-        private set
+    private data class DisplayedGuest(
+        val tabId: String,
+        val frontRevision: String,
+        val attachmentId: String,
+    )
+
+    private data class PendingGuest(
+        val tabId: String,
+        val frontRevision: String,
+        val attachmentId: String,
+        val previousDisplayed: DisplayedGuest?,
+    )
+
+    /** The tab that owns the displayed surface, not a pending replacement. */
+    val showingTabId: String? get() = displayed?.tabId
 
     private var surfaceReady = false
-    private var pendingAttach: (() -> Unit)? = null
-    private var shownFrontRevision: String? = null
-    private var shownAttachmentId: String? = null
+    private var pendingSurfaceAttach: (() -> Unit)? = null
+    private var displayed: DisplayedGuest? = null
+    private var pendingGuest: PendingGuest? = null
 
     init {
         surfaceView.holder.addCallback(this)
@@ -55,14 +67,10 @@ class GuestSurfaceController(
         attachmentId: String,
         reuseLoaded: Boolean = false,
         shouldEmbed: () -> Boolean = { true },
+        beforeCommit: () -> Unit = {},
         onComplete: (result: RendererAttachResult, errorMessage: String?) -> Unit = { _, _ -> },
     ) {
-        val previousTabId = showingTabId
-        val previousFrontRevision = shownFrontRevision
-        val previousAttachmentId = shownAttachmentId
-        showingTabId = tabId
-        shownFrontRevision = frontRevision
-        shownAttachmentId = attachmentId
+        pendingGuest = PendingGuest(tabId, frontRevision, attachmentId, displayed)
         surfaceView.visibility = View.VISIBLE
         surfaceView.requestFocus()
         val attach = {
@@ -76,17 +84,29 @@ class GuestSurfaceController(
                 attachmentId = attachmentId,
                 reuseLoaded = reuseLoaded,
                 shouldEmbed = {
-                    showingTabId == tabId && shownFrontRevision == frontRevision &&
-                        shownAttachmentId == attachmentId && shouldEmbed()
+                    val pending = pendingGuest
+                    val ownsPending = pending != null && pending.tabId == tabId &&
+                        pending.frontRevision == frontRevision && pending.attachmentId == attachmentId
+                    if (ownsPending && shouldEmbed()) {
+                        displayed = DisplayedGuest(tabId, frontRevision, attachmentId)
+                        true
+                    } else {
+                        false
+                    }
                 },
+                beforeCommit = beforeCommit,
             ) { result, errorMessage ->
-                if (result == RendererAttachResult.FAILED && showingTabId == tabId &&
-                    shownFrontRevision == frontRevision && shownAttachmentId == attachmentId
-                ) {
-                    showingTabId = previousTabId
-                    shownFrontRevision = previousFrontRevision
-                    shownAttachmentId = previousAttachmentId
-                    if (previousTabId == null) showBlank()
+                val pending = pendingGuest
+                val ownsPending = pending != null && pending.tabId == tabId &&
+                    pending.frontRevision == frontRevision && pending.attachmentId == attachmentId
+                if (ownsPending) {
+                    if (result == RendererAttachResult.ATTACHED) {
+                        pendingGuest = null
+                    } else {
+                        displayed = pending.previousDisplayed
+                        pendingGuest = null
+                        if (displayed == null) showBlank()
+                    }
                 }
                 onComplete(result, errorMessage)
             }
@@ -94,17 +114,16 @@ class GuestSurfaceController(
         if (surfaceReady) {
             attach()
         } else {
-            pendingAttach = attach
+            pendingSurfaceAttach = attach
         }
     }
 
     /** Hides the content area for a fresh (blank) tab. The renderer sessions
      *  of other tabs keep running; the next showGuest replaces the surface. */
     fun showBlank() {
-        showingTabId = null
-        shownFrontRevision = null
-        shownAttachmentId = null
-        pendingAttach = null
+        displayed = null
+        pendingGuest = null
+        pendingSurfaceAttach = null
         surfaceView.visibility = View.GONE
     }
 
@@ -116,8 +135,8 @@ class GuestSurfaceController(
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         surfaceReady = true
-        pendingAttach?.invoke()
-        pendingAttach = null
+        pendingSurfaceAttach?.invoke()
+        pendingSurfaceAttach = null
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
