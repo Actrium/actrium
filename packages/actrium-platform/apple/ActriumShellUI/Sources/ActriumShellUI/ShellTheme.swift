@@ -81,6 +81,16 @@ public enum ShellTheme {
     public static let cardShadowRadius: CGFloat = 5
     public static let cardShadowOffset = CGSize(width: 0, height: 2)
     public static let cardTitleBarHeight: CGFloat = 24
+    /// Gap between the card's top edge and its floating title bar.
+    public static let cardTitleBarGap: CGFloat = 4
+    public static let cardTitleBarHorizontalPadding: CGFloat = 8
+    public static let cardTitleBarItemSpacing: CGFloat = 8
+    public static let cardCloseButtonSize: CGFloat = 20
+    public static let cardCloseIconFontSize: CGFloat = 14
+    public static let cardCloseIconOpacity: Double = 0.6
+    public static let cardTitleFontSize: CGFloat = 12
+    public static let cardTitleOpacity: Double = 0.9
+    public static let cardTitlePlaceholder = "New Tab"
 }
 
 /// What the current tab's address says about the page's transport security.

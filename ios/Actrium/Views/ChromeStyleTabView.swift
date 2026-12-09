@@ -29,7 +29,7 @@ struct ChromeStyleTabView: View {
     var body: some View {
         GeometryReader { geometry in
             overviewView
-                .background(Color.black)
+                .background(ShellTheme.overviewCanvas.dynamic)
                 .fullScreenCover(item: $focusedTab) { tab in
                     focusSheetContent(tab: tab)
                         .ignoresSafeArea(.all, edges: .bottom)
@@ -209,7 +209,9 @@ struct ChromeTabOverviewView: View {
     @State private var showSettings: Bool = false
 
     private let interItemSpacing: CGFloat = 16
-    private let lineSpacing: CGFloat = 20
+    /// Rows must clear the floating title strip (24pt) plus its 4pt gap above
+    /// each card, so the next row's title does not overlap the card above.
+    private let lineSpacing: CGFloat = 34
     private let sideInset: CGFloat = 16
 
     private func calculateNumberOfColumns(availableWidth: CGFloat) -> Int {
@@ -404,8 +406,6 @@ struct ChromeTabCardView: View {
 
     @EnvironmentObject private var theme: ThemeManager
 
-    private let iconWidth: CGFloat = 32.0
-
     private func toggleBookmark() {
         let newBookmarkStatus = !tab.isBookmarked
         if let index = viewModel.tabs.firstIndex(where: { $0.id == tab.id }) {
@@ -426,104 +426,40 @@ struct ChromeTabCardView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            // Content preview area
-            HStack {
-                if let snapshot = viewModel.tabSnapshots[tab.id] {
-                    GeometryReader { geo in
-                        Image(uiImage: snapshot)
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
-                            .frame(width: geo.size.width, height: geo.size.height)
-                    }
-                } else {
-                    Color.white
+        // The macOS overview card: the snapshot fills the whole plate (no
+        // embedded footer), with the title floating above the card on its own
+        // strip — close glyph, title, nothing else.
+        ZStack {
+            Color(hslString: tab.backgroundColor)
+
+            if let snapshot = viewModel.tabSnapshots[tab.id] {
+                GeometryReader { geo in
+                    Image(uiImage: snapshot)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: geo.size.width, height: geo.size.height)
                 }
             }
-            .padding(.bottom, 56)
-            .clipped()
-            .allowsHitTesting(false)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                onSelect()
-            }
-            .layoutPriority(1)
-
-            // Bottom title bar
-            HStack(alignment: .center, spacing: 12) {
-                // App icon
-                ZStack(alignment: .topTrailing) {
-                    Circle()
-                        .fill(Color(hslString: tab.backgroundColor))
-                        .frame(width: iconWidth, height: iconWidth)
-                        .overlay {
-                            if tab.status == .dead {
-                                Image("service_stop")
-                                    .font(.system(size: iconWidth))
-                            } else if let icon = tab.icon, let url = URL(string: icon) {
-                                KFImage(url)
-                                    .resizable()
-                                    .scaledToFit()
-                                    .frame(width: iconWidth, height: iconWidth)
-                                    .cornerRadius(iconWidth / 2)
-                            } else {
-                                Image(systemName: "plus.viewfinder")
-                                    .font(.system(size: 14))
-                                    .foregroundColor(.white.opacity(0.9))
-                            }
-                        }
-
-                    // Unread indicator
-                    if tab.hasUnreadMessage {
-                        Circle()
-                            .fill(Color.red)
-                            .frame(width: 10, height: 10)
-                            .overlay(
-                                Circle()
-                                    .stroke(Color(.systemBackground), lineWidth: 2)
-                            )
-                            .offset(x: 2, y: -2)
-                    }
-                }
-                .frame(width: iconWidth, height: iconWidth)
-
-                // Title
-                Text(tab.status == .dead ? "\(tab.title)(\(TM.tabStatus.serverClosed()))" : tab.title)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(theme.isDarkMode ? Color(hex: "#ECECED") : Color(hex: "#404040"))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .layoutPriority(1)
-
-                Spacer(minLength: 0)
-
-                // Bookmark button
-                if tab.title != TM.active.blackTab() {
-                    Button(action: {
-                        toggleBookmark()
-                    }) {
-                        Image(systemName: "star.circle.fill")
-                            .font(.system(size: 20))
-                            .foregroundColor(tab.isBookmarked ? Color(hex: "#EAC15B") : Color(hex: "#9E9EA7"))
-                            .frame(width: 36, height: 36)
-                    }
-                }
-
-                // Close button
-                Button(action: onClose) {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 20))
-                        .foregroundColor(Color(hex: "#9E9EA7"))
-                        .frame(width: 36, height: 36)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 56)
-            .padding(.horizontal, 14)
-            .background(Color(hex: theme.isDarkMode ? "#2C2C2C" : "#E5E5EA"))
         }
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .background(Color.black)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipShape(RoundedRectangle(cornerRadius: ShellTheme.cardCornerRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: ShellTheme.cardCornerRadius, style: .continuous)
+                .strokeBorder(ShellTheme.separator.dynamic, lineWidth: ShellTheme.cardBorderWidth)
+        }
+        .shadow(
+            color: .black.opacity(ShellTheme.cardShadowOpacity),
+            radius: ShellTheme.cardShadowRadius,
+            x: ShellTheme.cardShadowOffset.width,
+            y: ShellTheme.cardShadowOffset.height
+        )
+        .contentShape(Rectangle())
+        .onTapGesture { onSelect() }
+        .overlay(alignment: .top) {
+            floatingTitleBar
+                .frame(height: ShellTheme.cardTitleBarHeight)
+                .offset(y: -(ShellTheme.cardTitleBarHeight + ShellTheme.cardTitleBarGap))
+        }
         .onAppear {
             // Memory Warning Recovered Snapshots When Cards appear, load from disk as necessary
             viewModel.loadSnapshotIfNeeded(for: tab.id)
@@ -554,27 +490,70 @@ struct ChromeTabCardView: View {
             }
         }
     }
+
+    /// The macOS floating title strip: small close glyph plus a 12pt title,
+    /// sitting above the card with its own hit-testing area.
+    private var floatingTitleBar: some View {
+        HStack(spacing: ShellTheme.cardTitleBarItemSpacing) {
+            Button(action: onClose) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: ShellTheme.cardCloseIconFontSize))
+                    .foregroundStyle(
+                        ShellTheme.secondaryLabel.dynamic.opacity(ShellTheme.cardCloseIconOpacity)
+                    )
+                    .frame(
+                        width: ShellTheme.cardCloseButtonSize,
+                        height: ShellTheme.cardCloseButtonSize
+                    )
+            }
+            .buttonStyle(.plain)
+            .contentShape(Rectangle())
+
+            Text(cardTitle)
+                .font(.system(size: ShellTheme.cardTitleFontSize, weight: .medium))
+                .foregroundStyle(ShellTheme.label.dynamic.opacity(ShellTheme.cardTitleOpacity))
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, ShellTheme.cardTitleBarHorizontalPadding)
+    }
+
+    private var cardTitle: String {
+        let base = tab.title.isEmpty ? ShellTheme.cardTitlePlaceholder : tab.title
+        return tab.status == .dead ? "\(base)(\(TM.tabStatus.serverClosed()))" : base
+    }
 }
 
 // MARK: - New Tab Card (SwiftUI)
 struct ChromeNewTabCardView: View {
     var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "plus")
-                .font(.system(size: 40))
-                .foregroundColor(.white.opacity(0.5))
+        // The macOS NewTabPanel: the white card plate with one centred plus
+        // glyph sized off the card's own width, plus the shared border and
+        // shadow treatment.
+        GeometryReader { geo in
+            ZStack {
+                RoundedRectangle(cornerRadius: ShellTheme.cardCornerRadius, style: .continuous)
+                    .fill(ShellTheme.overviewCard.dynamic)
 
-            Text("New Tab")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundColor(.white.opacity(0.5))
+                Image(systemName: "plus")
+                    .font(.system(
+                        size: min(geo.size.width, geo.size.height) * 0.16
+                    ))
+                    .foregroundStyle(ShellTheme.secondaryLabel.dynamic)
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(Color.white.opacity(0.15), lineWidth: 1)
+        .overlay {
+            RoundedRectangle(cornerRadius: ShellTheme.cardCornerRadius, style: .continuous)
+                .strokeBorder(ShellTheme.separator.dynamic, lineWidth: ShellTheme.cardBorderWidth)
+        }
+        .shadow(
+            color: .black.opacity(ShellTheme.cardShadowOpacity),
+            radius: ShellTheme.cardShadowRadius,
+            x: ShellTheme.cardShadowOffset.width,
+            y: ShellTheme.cardShadowOffset.height
         )
-        .background(Color.black)
     }
 }
 
