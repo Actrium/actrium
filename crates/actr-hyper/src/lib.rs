@@ -1843,18 +1843,17 @@ impl Node<Attached> {
 impl Node<Registered> {
     /// Enforce the verified Front package's route grants on an ordinary
     /// Service. This does not install an Attach registry or lease.
+    ///
+    /// Requests and stream chunks are admitted only when they arrive on a
+    /// verified Actr channel whose peer is the configured Front type; the Actr
+    /// type claimed by Signaling is not consulted. Clients that cannot complete
+    /// Actor channel authentication are therefore rejected rather than
+    /// downgraded.
     pub fn with_ordinary_service_authorization(
         self,
         metadata: crate::actrium::FrontSessionMetadata,
     ) -> Self {
-        let attachment = self
-            .attachment
-            .as_ref()
-            .expect("Node<Registered> without attachment");
-        let guard = crate::actrium::ordinary::OrdinaryServiceGuard::new(
-            metadata,
-            attachment.node.peer_types.clone(),
-        );
+        let guard = crate::actrium::ordinary::OrdinaryServiceGuard::new(metadata);
         self.with_incoming_guard(Arc::new(guard))
     }
 
