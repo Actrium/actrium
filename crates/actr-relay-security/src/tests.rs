@@ -307,3 +307,21 @@ fn reconnect_has_fresh_ephemeral_keys_and_old_ciphertext_fails() {
     assert_ne!(old, new);
     assert!(sessions[1].1.receive(&old, None, 1001).is_err());
 }
+
+#[test]
+fn initial_handshake_record_validation_rejects_non_initial_and_oversized_frames() {
+    assert!(validate_initial_handshake_record(&wrap(1, 0, &[0xaa; 32])).is_ok());
+    assert!(validate_initial_handshake_record(&[]).is_err());
+    assert!(validate_initial_handshake_record(&[0; HEADER]).is_err());
+
+    let mut bad_magic = wrap(1, 0, &[0xaa; 32]);
+    bad_magic[0] ^= 0xff;
+    assert!(validate_initial_handshake_record(&bad_magic).is_err());
+
+    let oversized = wrap(1, 0, &vec![0xaa; MAX_RECORD_BYTES - HEADER + 1]);
+    assert_eq!(oversized.len(), MAX_RECORD_BYTES + 1);
+    assert!(validate_initial_handshake_record(&oversized).is_err());
+
+    assert!(validate_initial_handshake_record(&wrap(2, 0, &[0xaa; 32])).is_err());
+    assert!(validate_initial_handshake_record(&wrap(1, 1, &[0xaa; 32])).is_err());
+}

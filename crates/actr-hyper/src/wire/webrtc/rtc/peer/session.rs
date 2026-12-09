@@ -623,6 +623,19 @@ fn channel_rotation_preserves_time_for_reauthentication() {
 /// so this starts at `OnOpen` rather than at the pump spawn.
 const ACTR_AUTHENTICATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+fn discard_early_auth_on_cancel(
+    early_authentication: &mut Option<webrtc::data_channel::RTCDataChannelMessage>,
+    replay_authentication: &mut Option<webrtc::data_channel::RTCDataChannelMessage>,
+    has_authentication: bool,
+    secure: &SecureCell,
+) {
+    *early_authentication = None;
+    *replay_authentication = None;
+    if has_authentication {
+        secure.drive_terminal(SecureChannelState::Closed);
+    }
+}
+
 /// Poll a data channel as its single `poll()` consumer (RFC §"DataChannel
 /// model": "There MUST be only one `DataChannel::poll()` consumer per
 /// DataChannel"), covering every `DataChannelEvent`:
@@ -684,16 +697,36 @@ pub(super) async fn lane_pump(
     let mut early_authentication = None;
     let mut replay_authentication = None;
     loop {
+        if cancellation.is_cancelled() {
+            discard_early_auth_on_cancel(
+                &mut early_authentication,
+                &mut replay_authentication,
+                authentication.is_some(),
+                &secure,
+            );
+            return;
+        }
         let event = if let Some(message) = replay_authentication.take() {
             Some(E::OnMessage(message))
         } else if let Some(deadline) = security_deadline {
-            match crate::timer::timeout_at(
-                crate::timer::ids::WEBRTC_ACTR_AUTHENTICATION,
-                deadline,
-                channel.poll(),
-            )
-            .await
-            {
+            let timed_poll = tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => {
+                    discard_early_auth_on_cancel(
+                        &mut early_authentication,
+                        &mut replay_authentication,
+                        authentication.is_some(),
+                        &secure,
+                    );
+                    return;
+                }
+                result = crate::timer::timeout_at(
+                    crate::timer::ids::WEBRTC_ACTR_AUTHENTICATION,
+                    deadline,
+                    channel.poll(),
+                ) => result,
+            };
+            match timed_poll {
                 Ok(event) => event,
                 Err(_) => {
                     // An expired rotation deadline is routine; a proof that never
@@ -717,7 +750,19 @@ pub(super) async fn lane_pump(
                 }
             }
         } else {
-            channel.poll().await
+            tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => {
+                    discard_early_auth_on_cancel(
+                        &mut early_authentication,
+                        &mut replay_authentication,
+                        authentication.is_some(),
+                        &secure,
+                    );
+                    return;
+                }
+                event = channel.poll() => event,
+            }
         };
         let Some(event) = event else {
             break;
@@ -728,12 +773,23 @@ pub(super) async fn lane_pump(
                     security_deadline = Some(Instant::now() + ACTR_AUTHENTICATION_TIMEOUT);
                 }
                 if let (Some(auth), Some(deadline)) = (authentication.as_mut(), security_deadline) {
-                    let start = crate::timer::timeout_at(
-                        crate::timer::ids::WEBRTC_ACTR_AUTHENTICATION,
-                        deadline,
-                        auth.start(&channel, &secure),
-                    )
-                    .await;
+                    let start = tokio::select! {
+                        biased;
+                        _ = cancellation.cancelled() => {
+                            discard_early_auth_on_cancel(
+                                &mut early_authentication,
+                                &mut replay_authentication,
+                                true,
+                                &secure,
+                            );
+                            return;
+                        }
+                        result = crate::timer::timeout_at(
+                            crate::timer::ids::WEBRTC_ACTR_AUTHENTICATION,
+                            deadline,
+                            auth.start(&channel, &secure),
+                        ) => result,
+                    };
                     if !matches!(start, Ok(Ok(()))) {
                         tracing::warn!(?start, "WebRTC Actr authentication failed to start");
                         break;
@@ -767,7 +823,7 @@ pub(super) async fn lane_pump(
                         .strip_prefix(actr_relay_security::RTC_AUTH_FRAME_PREFIX)
                 {
                     if early_authentication.is_some()
-                        || actr_relay_security::signing_key_id(record).is_err()
+                        || actr_relay_security::validate_initial_handshake_record(record).is_err()
                     {
                         tracing::warn!(
                             peer = %peer_id.to_string_repr(),
@@ -777,7 +833,10 @@ pub(super) async fn lane_pump(
                         );
                         break;
                     }
-                    early_authentication = Some(message);
+                    early_authentication = Some(webrtc::data_channel::RTCDataChannelMessage {
+                        is_string: message.is_string,
+                        data: bytes::BytesMut::from(message.data.as_ref()),
+                    });
                     continue;
                 }
                 // Strip the 8-byte fragment header (wire-compatible with 0.14)
@@ -787,12 +846,23 @@ pub(super) async fn lane_pump(
                     if let (Some(auth), Some(deadline)) =
                         (authentication.as_mut(), security_deadline)
                     {
-                        let receive = crate::timer::timeout_at(
-                            crate::timer::ids::WEBRTC_ACTR_AUTHENTICATION,
-                            deadline,
-                            auth.receive(record, &channel, &secure),
-                        )
-                        .await;
+                        let receive = tokio::select! {
+                            biased;
+                            _ = cancellation.cancelled() => {
+                                discard_early_auth_on_cancel(
+                                    &mut early_authentication,
+                                    &mut replay_authentication,
+                                    true,
+                                    &secure,
+                                );
+                                return;
+                            }
+                            result = crate::timer::timeout_at(
+                                crate::timer::ids::WEBRTC_ACTR_AUTHENTICATION,
+                                deadline,
+                                auth.receive(record, &channel, &secure),
+                            ) => result,
+                        };
                         if !matches!(receive, Ok(Ok(()))) {
                             tracing::warn!(?receive, "WebRTC Actr authentication failed");
                             break;
