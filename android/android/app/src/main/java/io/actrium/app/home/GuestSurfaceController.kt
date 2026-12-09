@@ -79,7 +79,9 @@ class GuestSurfaceController(
                         shownAttachmentId == attachmentId && shouldEmbed()
                 },
             ) { success, errorMessage ->
-                if (!success && showingTabId == tabId && shownFrontRevision == frontRevision) {
+                if (!success && showingTabId == tabId && shownFrontRevision == frontRevision &&
+                    shownAttachmentId == attachmentId
+                ) {
                     showingTabId = previousTabId
                     shownFrontRevision = previousFrontRevision
                     shownAttachmentId = previousAttachmentId
