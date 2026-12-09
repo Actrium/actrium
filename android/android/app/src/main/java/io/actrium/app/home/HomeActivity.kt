@@ -112,75 +112,6 @@ class HomeActivity : AppCompatActivity() {
             realmResolver = RealmFrontResolver(applicationContext),
             joinService = RealmJoinService(applicationContext),
             verifier = ActrPackageVerifier(applicationContext),
-            guestLoader = GuestLoader { resolved ->
-                // Called on the state machine's IO dispatcher.
-                val profileJson = org.json.JSONObject()
-                    .put("entry", resolved.verified.manifest.entry)
-                    .put("address", resolved.address)
-                    .put("realmName", resolved.realmName)
-                    .put("displayName", resolved.displayName)
-                    .put("issuerUrl", resolved.profile.issuerUrl)
-                    .put("providerId", resolved.profile.providerId)
-                    .put("frontType", resolved.profile.packageType)
-                    .put("serviceType", resolved.profile.serviceType)
-                    .put("verifiedProfileBody", resolved.verifiedProfileBody)
-                    .put(
-                        "trustedFrontKeyBase64",
-                        android.util.Base64.encodeToString(resolved.trustedKeyBytes, android.util.Base64.NO_WRAP),
-                    )
-                    .put("capabilities", resolved.capabilitiesJson)
-                    .put("permissions", org.json.JSONArray(resolved.verified.manifest.permissions))
-                    .toString()
-                runOnUiThread {
-                    val previousActive = GuestTabStore.activeTab()
-                    val frontRevision = UUID.randomUUID().toString()
-                    // A resolved Front is a new loaded revision even when its
-                    // tabId is stable. Invalidate the previous Service runtime,
-                    // routes, and grants before publishing the new metadata.
-                    closeGuestSessions(setOf(resolved.realmName))
-                    frontRevisionRegistry.activate(resolved.realmName, frontRevision)
-                    // Commit the tab only after its renderer attaches. A full
-                    // process pool must leave the previous active tab intact.
-                    val tab = GuestTabStore.GuestTab(
-                        tabId = resolved.realmName,
-                        title = resolved.displayName,
-                        address = resolved.address,
-                        fingerprint = resolved.publisherDomain,
-                        packageBytes = resolved.archiveBytes,
-                        profileJson = profileJson,
-                        frontRevision = frontRevision,
-                    )
-                    latestGuestAttachRevision = frontRevision
-                    guestSurfaceController.showGuest(
-                        tabId = tab.tabId,
-                        fingerprint = tab.fingerprint!!,
-                        packageBytes = tab.packageBytes!!,
-                        profileJson = tab.profileJson!!,
-                        frontRevision = frontRevision,
-                    ) { success, errorMessage ->
-                        if (latestGuestAttachRevision != frontRevision) {
-                            closeGuestSessionIfCurrent(tab.tabId, frontRevision)
-                            return@showGuest
-                        }
-                        latestGuestAttachRevision = null
-                        if (success) {
-                            // tabId is the realm name, so navigating to the same
-                            // realm refreshes that tab instead of duplicating it.
-                            GuestTabStore.upsert(tab)
-                        } else {
-                            closeGuestSessionIfCurrent(tab.tabId, frontRevision)
-                            previousActive?.takeIf { it.isLoaded }?.let {
-                                frontRevisionRegistry.activate(it.tabId, it.frontRevision!!)
-                            }
-                            viewModel.displayAddress(previousActive?.address.orEmpty())
-                            presentError(
-                                "Could Not Open Guest",
-                                errorMessage ?: "The Guest could not be attached",
-                            )
-                        }
-                    }
-                }
-            },
         )
     }
     private var inviteDialog: AlertDialog? = null
@@ -256,6 +187,7 @@ class HomeActivity : AppCompatActivity() {
                     }
                 }
                 launch { viewModel.effects.collect(::performEffect) }
+                launch { viewModel.verifiedFronts.collect(::loadVerifiedFront) }
             }
         }
 
@@ -281,6 +213,73 @@ class HomeActivity : AppCompatActivity() {
                 // Persisted sessions only carry addresses. Resolve the active
                 // address through verification; other tabs resolve lazily.
                 viewModel.submit(restoredActive.address)
+            }
+        }
+    }
+
+    private fun loadVerifiedFront(resolved: RealmFrontResolver.ResolvedRealmFront) {
+        val profileJson = JSONObject()
+            .put("entry", resolved.verified.manifest.entry)
+            .put("address", resolved.address)
+            .put("realmName", resolved.realmName)
+            .put("displayName", resolved.displayName)
+            .put("issuerUrl", resolved.profile.issuerUrl)
+            .put("providerId", resolved.profile.providerId)
+            .put("frontType", resolved.profile.packageType)
+            .put("serviceType", resolved.profile.serviceType)
+            .put("verifiedProfileBody", resolved.verifiedProfileBody)
+            .put(
+                "trustedFrontKeyBase64",
+                android.util.Base64.encodeToString(resolved.trustedKeyBytes, android.util.Base64.NO_WRAP),
+            )
+            .put("capabilities", resolved.capabilitiesJson)
+            .put("permissions", org.json.JSONArray(resolved.verified.manifest.permissions))
+            .toString()
+        val previousActive = GuestTabStore.activeTab()
+        val frontRevision = UUID.randomUUID().toString()
+        // A resolved Front is a new loaded revision even when its tabId is
+        // stable. Invalidate the previous Service runtime, routes, and grants
+        // before publishing the new metadata.
+        closeGuestSessions(setOf(resolved.realmName))
+        frontRevisionRegistry.activate(resolved.realmName, frontRevision)
+        // Commit the tab only after its renderer attaches. A full process pool
+        // must leave the previous active tab intact.
+        val tab = GuestTabStore.GuestTab(
+            tabId = resolved.realmName,
+            title = resolved.displayName,
+            address = resolved.address,
+            fingerprint = resolved.publisherDomain,
+            packageBytes = resolved.archiveBytes,
+            profileJson = profileJson,
+            frontRevision = frontRevision,
+        )
+        latestGuestAttachRevision = frontRevision
+        guestSurfaceController.showGuest(
+            tabId = tab.tabId,
+            fingerprint = tab.fingerprint!!,
+            packageBytes = tab.packageBytes!!,
+            profileJson = tab.profileJson!!,
+            frontRevision = frontRevision,
+        ) { success, errorMessage ->
+            if (latestGuestAttachRevision != frontRevision) {
+                closeGuestSessionIfCurrent(tab.tabId, frontRevision)
+                return@showGuest
+            }
+            latestGuestAttachRevision = null
+            if (success) {
+                // tabId is the realm name, so navigating to the same realm
+                // refreshes that tab instead of duplicating it.
+                GuestTabStore.upsert(tab)
+            } else {
+                closeGuestSessionIfCurrent(tab.tabId, frontRevision)
+                previousActive?.takeIf { it.isLoaded }?.let {
+                    frontRevisionRegistry.activate(it.tabId, it.frontRevision!!)
+                }
+                viewModel.displayAddress(previousActive?.address.orEmpty())
+                presentError(
+                    "Could Not Open Guest",
+                    errorMessage ?: "The Guest could not be attached",
+                )
             }
         }
     }

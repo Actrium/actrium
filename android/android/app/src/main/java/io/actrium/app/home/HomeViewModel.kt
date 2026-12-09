@@ -3,6 +3,7 @@ package io.actrium.app.home
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.actrium.app.core.log.AppLog
+import io.actrium.app.core.actr.RealmFrontResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -21,9 +22,14 @@ import kotlinx.coroutines.withContext
  */
 class HomeViewModel(
     private val stateMachine: HomeNavigationStateMachine,
+    verifiedFronts: Channel<RealmFrontResolver.ResolvedRealmFront>,
 ) : ViewModel() {
 
     val state: StateFlow<HomeUiState> = stateMachine.state
+
+    // Verified results remain queued while no Activity is started. Each result
+    // is consumed once by the Activity that is current when collection resumes.
+    val verifiedFronts = verifiedFronts.receiveAsFlow()
 
     private val effectChannel = Channel<HomeEffect>(Channel.BUFFERED)
     val effects: kotlinx.coroutines.flow.Flow<HomeEffect> = effectChannel.receiveAsFlow()

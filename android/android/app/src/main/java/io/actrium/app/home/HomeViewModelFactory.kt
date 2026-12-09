@@ -5,25 +5,27 @@ import androidx.lifecycle.ViewModelProvider
 import io.actrium.app.core.actr.ActrPackageVerifier
 import io.actrium.app.core.actr.RealmFrontResolver
 import io.actrium.app.core.actr.RealmJoinService
+import kotlinx.coroutines.channels.Channel
 
 /** Wires the navigation state machine's domain dependencies. */
 class HomeViewModelFactory(
     private val realmResolver: RealmFrontResolver,
     private val joinService: RealmJoinService,
     private val verifier: ActrPackageVerifier,
-    private val guestLoader: GuestLoader = GuestLoader { },
 ) : ViewModelProvider.Factory {
 
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         require(modelClass.isAssignableFrom(HomeViewModel::class.java))
+        val verifiedFronts = Channel<RealmFrontResolver.ResolvedRealmFront>(Channel.UNLIMITED)
         return HomeViewModel(
-            HomeNavigationStateMachine(
+            stateMachine = HomeNavigationStateMachine(
                 realmResolver = realmResolver,
                 joinService = joinService,
                 verifier = verifier,
-                guestLoader = guestLoader,
+                guestLoader = GuestLoader { resolved -> verifiedFronts.trySend(resolved) },
             ),
+            verifiedFronts = verifiedFronts,
         ) as T
     }
 }
