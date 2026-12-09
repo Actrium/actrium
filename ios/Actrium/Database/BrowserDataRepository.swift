@@ -140,11 +140,28 @@ final class BrowserDataRepository {
     @discardableResult
     func deleteBookmark(address: String) -> Bool {
         guard let url = URL(string: address), Self.isBrowserPageURL(url) else { return false }
-        let succeeded = database?.deleteBookmark(address: Self.canonicalAddress(url)) == true
+        let succeeded = deleteBookmarkRow(matching: Self.canonicalAddress(url))
         if succeeded {
             scheduleSyncAfterLocalChange()
         }
         return succeeded
+    }
+
+    /// Delete exactly the row whose canonical identity matches `canonical`.
+    ///
+    /// The shared storage layer deletes by `LOWER(address) = LOWER(?)`, which
+    /// folds the path case as well; deleting `/Docs` would also delete `/docs`.
+    /// Resolve the one row we mean here and delete it by its primary key so the
+    /// case-sensitive identity is preserved end to end.
+    @discardableResult
+    private func deleteBookmarkRow(matching canonical: String) -> Bool {
+        guard let database else { return false }
+        guard let existing = database.loadRecentBookmarks(limit: bookmarkReadLimit).first(where: {
+            Self.canonicalAddress($0.address) == canonical
+        }) else {
+            return false
+        }
+        return database.deleteBookmark(id: existing.id)
     }
 
     /// Add or remove a bookmark by address. This is the only explicit path that
@@ -164,7 +181,12 @@ final class BrowserDataRepository {
             let item = AppleBrowserBookmarkItem(
                 id: existing?.id ?? UUID().uuidString,
                 title: normalizedTitle(title, url: url),
-                address: normalizedAddress,
+                // Reuse the stored address verbatim when a row already exists:
+                // rewriting it to the canonical form would insert under the same
+                // primary key while only the address key matches, which SQLite
+                // rejects as a UNIQUE/PK conflict for legacy rows stored with
+                // their original casing.
+                address: existing?.address ?? normalizedAddress,
                 createdAtUnixSeconds: existing?.createdAtUnixSeconds ?? now,
                 updatedAtUnixSeconds: now,
                 sortOrder: existing?.sortOrder ?? 0,
@@ -174,7 +196,7 @@ final class BrowserDataRepository {
             )
             succeeded = database.upsertBookmarkItem(item)
         } else {
-            succeeded = database.deleteBookmark(address: normalizedAddress)
+            succeeded = deleteBookmarkRow(matching: normalizedAddress)
         }
         if succeeded {
             scheduleSyncAfterLocalChange()
@@ -199,6 +221,12 @@ final class BrowserDataRepository {
     func backfillBookmarksIfNeeded(_ tabs: [Tab]) {
         guard let database, !database.hasMetaFlag(iOSBookmarkBackfillKey) else { return }
         let now = Int64(Date().timeIntervalSince1970)
+        // Legacy rows were keyed by the tab's UUID and stored the address with
+        // its original casing. Reuse both the row's id and its stored address
+        // so the address-keyed upsert updates that row instead of colliding on
+        // the primary key; only brand-new bookmarks get a fresh id and the
+        // canonical address.
+        let existing = database.loadRecentBookmarks(limit: bookmarkReadLimit)
         var succeeded = true
         var migrated = false
         for (index, tab) in tabs.enumerated() {
@@ -206,16 +234,20 @@ final class BrowserDataRepository {
                   let url = tab.url,
                   Self.isBrowserPageURL(url) else { continue }
             migrated = true
+            let normalizedAddress = Self.canonicalAddress(url)
+            let match = existing.first {
+                Self.canonicalAddress($0.address) == normalizedAddress
+            }
             let item = AppleBrowserBookmarkItem(
-                id: tab.id.uuidString,
+                id: match?.id ?? UUID().uuidString,
                 title: normalizedTitle(tab.title, url: url),
-                address: Self.canonicalAddress(url),
-                createdAtUnixSeconds: now,
+                address: match?.address ?? normalizedAddress,
+                createdAtUnixSeconds: match?.createdAtUnixSeconds ?? now,
                 updatedAtUnixSeconds: now,
                 sortOrder: Int32(index),
-                favicon: tab.icon,
-                ownerKind: "tab",
-                ownerId: tab.id.uuidString
+                favicon: tab.icon ?? match?.favicon,
+                ownerKind: match?.ownerKind ?? "tab",
+                ownerId: match?.ownerId ?? tab.id.uuidString
             )
             succeeded = database.upsertBookmarkItem(item) && succeeded
         }

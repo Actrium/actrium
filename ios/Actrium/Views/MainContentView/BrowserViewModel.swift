@@ -257,7 +257,7 @@ class BrowserViewModel: ObservableObject {
     /// Reconcile one tab's star with the URL-keyed bookmark list after its
     /// address changes, so a tab that navigates onto (or away from) a
     /// bookmarked page shows the correct state without a full reload.
-    private func reconcileBookmarkFlag(forTabAt index: Int) {
+    func reconcileBookmarkFlag(forTabAt index: Int) {
         guard tabs.indices.contains(index) else { return }
         let marked: Bool
         if let url = tabs[index].url {
@@ -307,7 +307,11 @@ class BrowserViewModel: ObservableObject {
             object: nil,
             userInfo: tab.runtimeBookmarkChangedUserInfo(isBookmarked: bookmarked)
         )
-        refreshBookmarks()
+        // The bookmark store changed outside this tab's own UI action, so every
+        // window must reload its cached bookmarks and stars. Otherwise an iPad
+        // window that did not initiate the change keeps a stale (empty) star
+        // and can try to re-add the entry.
+        BrowserViewModel.refreshBookmarksInAllWindows()
         scheduleSaveTabs()
         return true
     }

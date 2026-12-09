@@ -329,6 +329,12 @@ class TabModule: NSObject {
                     updatedTab.status = status
                 }
                 viewModel.tabs[index] = updatedTab
+                // An RN-driven URL change must update the star too, otherwise a
+                // tab that lands on a bookmarked page keeps showing an empty
+                // star (and vice versa) until the next full reload.
+                if updateAppUrl != nil {
+                    viewModel.reconcileBookmarkFlag(forTabAt: index)
+                }
                 resolve(true)
             } else {
                 reject("TAB_NOT_FOUND", "Tab with ID \(updateTabId) not found", nil)

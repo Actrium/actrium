@@ -129,6 +129,31 @@ final class BookmarkPersistenceTests: XCTestCase {
         )
     }
 
+    func testUnstarringOneCaseVariantKeepsTheOther() {
+        let base = uniqueBookmarkAddress()
+        let lower = base + "/docs"
+        let upper = base + "/Docs"
+        defer {
+            removeBookmark(lower)
+            removeBookmark(upper)
+        }
+
+        XCTAssertTrue(setBookmark(lower))
+        XCTAssertTrue(setBookmark(upper))
+
+        XCTAssertTrue(removeBookmark(upper), "Unstarring the upper-case entry must delete exactly that row")
+
+        let stored = BrowserDataRepository.shared.loadBookmarks()
+        XCTAssertTrue(
+            stored.contains { sameAddress($0.address, lower) },
+            "Deleting /Docs must not also delete the distinctly-cased /docs entry"
+        )
+        XCTAssertFalse(
+            stored.contains { sameAddress($0.address, upper) },
+            "The unstarred /Docs entry must be gone"
+        )
+    }
+
     func testUnsupportedSchemeIsNotBookmarkable() {
         let realmURL = URL(string: "actr://realm-\(UUID().uuidString.lowercased()).example")!
         let tab = Tab(title: "Realm", url: realmURL)
@@ -162,8 +187,9 @@ final class BookmarkPersistenceTests: XCTestCase {
         BrowserDataRepository.canonicalAddress(lhs) == BrowserDataRepository.canonicalAddress(rhs)
     }
 
-    private func removeBookmark(_ address: String) {
-        _ = BrowserDataRepository.shared.setBookmark(
+    @discardableResult
+    private func removeBookmark(_ address: String) -> Bool {
+        BrowserDataRepository.shared.setBookmark(
             title: "",
             address: address,
             favicon: nil,
