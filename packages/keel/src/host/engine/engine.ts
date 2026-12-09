@@ -1187,6 +1187,62 @@ export class Engine implements IEngine {
       }
     }; // end finishPolyfillSetup
 
+    // ES2022 built-ins missing from some sandbox engines: the vendored QuickJS
+    // build has no Array/String.prototype.at or findLast/findLastIndex, and
+    // guests compiled against modern JS fail with an opaque "not a function"
+    // TypeError (rejected async functions make this silent). Fill the gaps
+    // before the Guest bundle evaluates. Each polyfill is guarded so engines
+    // with native implementations are untouched.
+    this.evalCode(`
+      (function() {
+        function relativeIndex(length, index) {
+          var n = Math.trunc(index) || 0;
+          return n >= 0 ? n : length + n;
+        }
+        if (typeof Array.prototype.at !== 'function') {
+          Object.defineProperty(Array.prototype, 'at', {
+            value: function at(index) {
+              var i = relativeIndex(this.length, index);
+              return i >= 0 && i < this.length ? this[i] : undefined;
+            },
+            writable: true, enumerable: false, configurable: true
+          });
+        }
+        if (typeof String.prototype.at !== 'function') {
+          Object.defineProperty(String.prototype, 'at', {
+            value: function at(index) {
+              var s = String(this);
+              var i = relativeIndex(s.length, index);
+              return i >= 0 && i < s.length ? s[i] : undefined;
+            },
+            writable: true, enumerable: false, configurable: true
+          });
+        }
+        if (typeof Array.prototype.findLast !== 'function') {
+          Object.defineProperty(Array.prototype, 'findLast', {
+            value: function findLast(predicate, thisArg) {
+              for (var i = this.length - 1; i >= 0; i--) {
+                if (predicate.call(thisArg, this[i], i, this)) return this[i];
+              }
+              return undefined;
+            },
+            writable: true, enumerable: false, configurable: true
+          });
+        }
+        if (typeof Array.prototype.findLastIndex !== 'function') {
+          Object.defineProperty(Array.prototype, 'findLastIndex', {
+            value: function findLastIndex(predicate, thisArg) {
+              for (var i = this.length - 1; i >= 0; i--) {
+                if (predicate.call(thisArg, this[i], i, this)) return i;
+              }
+              return -1;
+            },
+            writable: true, enumerable: false, configurable: true
+          });
+        }
+      })();
+    `);
+
     // Inject Guest Bundle (includes shims, console, runtime helpers, reconciler)
     // Single eval for entire Guest runtime.
     // For sync providers (JSC): returns void, finishPolyfillSetup runs inline

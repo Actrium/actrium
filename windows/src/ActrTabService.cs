@@ -1,6 +1,7 @@
 #if ACTRIUM_CORE_BINDINGS && ACTRIUM_RUNTIME_BINDINGS
 using System.Collections.Concurrent;
 using System.Text.Json;
+using uniffi.actr;
 
 namespace Actrium.Windows;
 
@@ -10,10 +11,10 @@ internal sealed partial class ActrTabService(string root, DiscoveredRealm realm,
     private readonly object gate = new();
     private readonly CancellationTokenSource lifetime = new();
     private readonly ConcurrentDictionary<string, IActrRealmUpload> uploads = new();
-    private Task<ActrRealmService>? session;
+    private ServiceStartup? session;
     private bool closed;
 
-    public async Task<object?> ReceiveAsync(JsonElement request, CancellationToken cancellation)
+    public async Task<object?> ReceiveAsync(JsonElement request, CancellationToken cancellation, ActrFileReferences? references = null)
     {
         var method = request.GetProperty("method").GetString();
         var payload = request.GetProperty("payload");
@@ -21,15 +22,25 @@ internal sealed partial class ActrTabService(string root, DiscoveredRealm realm,
         if (method is "service.stream.register" or "service.events.subscribe" or "service.events.unsubscribe")
             return await HandleSubscriptionAsync(method, payload, linked.Token).ConfigureAwait(false);
         if (method == "service.upload")
-            return await HandleUploadAsync(payload, linked.Token).ConfigureAwait(false);
+            return await HandleUploadAsync(payload, references, linked.Token).ConfigureAwait(false);
         if (method != "service.call")
             throw new InvalidOperationException("This ACTR Service capability is unavailable.");
-        var service = await ConnectAsync(linked.Token).ConfigureAwait(false);
-        var response = await service.CallAsync(Route(payload), Bytes(payload), Timeout(payload), linked.Token).ConfigureAwait(false);
+        return await CallServiceAsync(payload, linked.Token).ConfigureAwait(false);
+    }
+
+    private async Task<object> CallServiceAsync(JsonElement payload, CancellationToken cancellation)
+    {
+        using var deadline = new ActrServiceCallDeadline(Timeout(payload), cancellation);
+        var route = Route(payload);
+        var bytes = Bytes(payload);
+        var startup = GetOrStartService();
+        var service = await deadline.WaitForConnectionAsync(startup.Task, () => startup.LastFailure).ConfigureAwait(false);
+        var response = await deadline.CallAsync((remainingMs, token) => service.CallAsync(route, bytes, remainingMs, token))
+            .ConfigureAwait(false);
         return new { payloadBase64 = Convert.ToBase64String(response) };
     }
 
-    private async Task<object?> HandleUploadAsync(JsonElement payload, CancellationToken cancellation)
+    private async Task<object?> HandleUploadAsync(JsonElement payload, ActrFileReferences? references, CancellationToken cancellation)
     {
         var action = payload.GetProperty("action").GetString();
         var timeout = Timeout(payload);
@@ -62,8 +73,7 @@ internal sealed partial class ActrTabService(string root, DiscoveredRealm realm,
             throw new InvalidOperationException("The Service upload is no longer active.");
         if (action == "send")
         {
-            await active.SendAsync(payload.GetProperty("streamId").GetString()!, Bytes(payload),
-                payload.GetProperty("chunkSize").GetInt32(), timeout, cancellation).ConfigureAwait(false);
+            await SendUploadAsync(active, payload, references, timeout, cancellation).ConfigureAwait(false);
             return new { payloadBase64 = "" };
         }
         if (action != "continue")
@@ -72,29 +82,63 @@ internal sealed partial class ActrTabService(string root, DiscoveredRealm realm,
         return new { payloadBase64 = Convert.ToBase64String(response) };
     }
 
+    private static async Task SendUploadAsync(IActrRealmUpload upload, JsonElement payload,
+        ActrFileReferences? references, long timeout, CancellationToken cancellation)
+    {
+        var streamId = payload.GetProperty("streamId").GetString()
+            ?? throw new InvalidDataException("Missing Service upload stream ID.");
+        var chunkSize = payload.GetProperty("chunkSize").GetInt32();
+        if (payload.TryGetProperty("fileId", out _))
+        {
+            if (payload.TryGetProperty("payloadBase64", out _) || references is null)
+                throw new InvalidDataException("Invalid Service upload file reference.");
+            using var file = references.Acquire(ActrFileReferences.ReadId(payload));
+            await upload.SendAsync(streamId, file, chunkSize, timeout, cancellation).ConfigureAwait(false);
+        }
+        else
+        {
+            await upload.SendAsync(streamId, Bytes(payload), chunkSize, timeout, cancellation).ConfigureAwait(false);
+        }
+    }
+
     private async Task<IActrRealmUpload> OpenServiceUploadAsync(string route, byte[] bytes, long timeout, CancellationToken cancellation)
     {
         var service = await ConnectAsync(cancellation).ConfigureAwait(false);
         return await service.OpenUploadAsync(route, bytes, timeout, cancellation).ConfigureAwait(false);
     }
 
-    private Task<ActrRealmService> ConnectAsync(CancellationToken cancellation)
+    private Task<ActrRealmService> ConnectAsync(CancellationToken cancellation) =>
+        GetOrStartService().Task.WaitAsync(cancellation);
+
+    private ServiceStartup GetOrStartService()
     {
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(closed, this);
-            if (session is null || session.IsFaulted)
-                session = StartAsync(lifetime.Token);
-            return session.WaitAsync(cancellation);
+            if (session is null || session.Task.IsFaulted)
+                session = new ServiceStartup(observe => StartAsync(lifetime.Token, observe));
+            return session;
         }
     }
 
-    private async Task<ActrRealmService> StartAsync(CancellationToken cancellation)
+    private sealed class ServiceStartup
+    {
+        private ActrException? lastFailure;
+        public Task<ActrRealmService> Task { get; }
+        public ActrException? LastFailure => Volatile.Read(ref lastFailure);
+
+        public ServiceStartup(Func<Action<ActrException?>, Task<ActrRealmService>> start)
+        {
+            Task = start(error => Volatile.Write(ref lastFailure, error));
+        }
+    }
+
+    private async Task<ActrRealmService> StartAsync(CancellationToken cancellation, Action<ActrException?> observe)
     {
         var plan = await ActrRealmService.ReadPlanAsync(realm, front, cancellation).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The signed Front does not declare a Service.");
         declaredEvents = plan.Events.ToHashSet(StringComparer.Ordinal);
-        return await ActrRealmService.StartAsync(root, plan, cancellation).ConfigureAwait(false);
+        return await ActrRealmService.StartAsync(root, plan, cancellation, observe).ConfigureAwait(false);
     }
 
     private static string Route(JsonElement payload) =>
@@ -113,7 +157,7 @@ internal sealed partial class ActrTabService(string root, DiscoveredRealm realm,
             if (closed)
                 return;
             closed = true;
-            startup = session;
+            startup = session?.Task;
         }
         lifetime.Cancel();
         foreach (var item in uploads)

@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use actr_protocol::TurnCredential;
 use futures_util::FutureExt;
+use rtc::ice::mdns::MulticastDnsMode;
 use webrtc::error::Error as RtcError;
 use webrtc::peer_connection::{
     PeerConnection, PeerConnectionBuilder, RTCBundlePolicy, RTCConfiguration,
@@ -60,6 +61,11 @@ pub(crate) struct PeerConnectionFactory {
     configuration: Option<RTCConfiguration>,
     turn_credential_provider: Option<Arc<dyn TurnCredentialProvider>>,
     setting_engine: SettingEngine,
+    /// Identical to `setting_engine`, except with `MulticastDnsMode::Disabled`.
+    /// Used as a one-shot fallback when `PeerConnectionBuilder::build()` fails
+    /// with an I/O error while mDNS is enabled (e.g., Windows Winsock 10065 /
+    /// `WSAEHOSTUNREACH` when joining `224.0.0.251` on the default interface).
+    mdns_disabled_setting_engine: Option<SettingEngine>,
     #[cfg(feature = "test-utils")]
     directed_faults: Option<(
         crate::wire::webrtc::rtc::signaling::SharedLocalId,
@@ -73,7 +79,8 @@ impl PeerConnectionFactory {
         address_provider: Arc<dyn LocalAddressProvider>,
         ice_servers: Vec<RTCIceServer>,
     ) -> Self {
-        let setting_engine = default_setting_engine(&runtime_config);
+        let (setting_engine, mdns_disabled_setting_engine) =
+            default_setting_engine_pair(&runtime_config);
         Self {
             runtime_config,
             address_provider: Some(address_provider),
@@ -81,6 +88,7 @@ impl PeerConnectionFactory {
             configuration: None,
             turn_credential_provider: None,
             setting_engine,
+            mdns_disabled_setting_engine,
             #[cfg(feature = "test-utils")]
             directed_faults: None,
         }
@@ -94,7 +102,8 @@ impl PeerConnectionFactory {
         address_provider: Arc<dyn LocalAddressProvider>,
         configuration: RTCConfiguration,
     ) -> Self {
-        let setting_engine = default_setting_engine(&runtime_config);
+        let (setting_engine, mdns_disabled_setting_engine) =
+            default_setting_engine_pair(&runtime_config);
         Self {
             runtime_config,
             address_provider: Some(address_provider),
@@ -102,6 +111,7 @@ impl PeerConnectionFactory {
             configuration: Some(configuration),
             turn_credential_provider: None,
             setting_engine,
+            mdns_disabled_setting_engine,
             #[cfg(feature = "test-utils")]
             directed_faults: None,
         }
@@ -117,7 +127,8 @@ impl PeerConnectionFactory {
         runtime_config: RtcRuntimeConfig,
         configuration: RTCConfiguration,
     ) -> Self {
-        let setting_engine = default_setting_engine(&runtime_config);
+        let (setting_engine, mdns_disabled_setting_engine) =
+            default_setting_engine_pair(&runtime_config);
         Self {
             runtime_config,
             address_provider: None,
@@ -125,6 +136,7 @@ impl PeerConnectionFactory {
             configuration: Some(configuration),
             turn_credential_provider: None,
             setting_engine,
+            mdns_disabled_setting_engine,
             #[cfg(feature = "test-utils")]
             directed_faults: None,
         }
@@ -155,8 +167,23 @@ impl PeerConnectionFactory {
     /// Apply the RTC-native ICE/transport settings for every fresh
     /// generation. The engine is cloned per build; a consumed Builder is never
     /// reused.
+    #[allow(dead_code)]
     pub(crate) fn with_setting_engine(mut self, setting_engine: SettingEngine) -> Self {
         self.setting_engine = setting_engine;
+        self.mdns_disabled_setting_engine = None;
+        self
+    }
+
+    /// Apply RTC-native ICE/transport settings constructed for a given mDNS
+    /// mode, retaining an identical `MulticastDnsMode::Disabled` fallback
+    /// engine so `build()` can keep IP-based ICE paths usable when joining
+    /// mDNS fails on the host.
+    pub(crate) fn with_setting_engine_builder<F>(mut self, build: F) -> Self
+    where
+        F: Fn(MulticastDnsMode) -> SettingEngine,
+    {
+        self.setting_engine = build(MulticastDnsMode::QueryOnly);
+        self.mdns_disabled_setting_engine = Some(build(MulticastDnsMode::Disabled));
         self
     }
 
@@ -254,27 +281,7 @@ impl PeerConnectionFactory {
             .into_iter()
             .map(|ip| SocketAddr::new(ip, 0))
             .collect();
-        let address_resolver = match &self.address_provider {
-            Some(provider) => LocalAddressResolver::new(provider.clone()),
-            None => LocalAddressResolver::wildcard(),
-        };
-
         let configuration = self.current_configuration().await?;
-
-        // S6-7b: register the default codec set and interceptor registry.
-        // webrtc 0.20 does NOT auto-register either (the builder defaults to
-        // an empty MediaEngine + NoopInterceptor), so media tracks cannot
-        // negotiate codecs and RTCP feedback (NACK/PLI/reports) is inert
-        // without this. Mirrors the canonical rtc 0.20 setup.
-        let mut media_engine = webrtc::peer_connection::MediaEngine::default();
-        media_engine
-            .register_default_codecs()
-            .map_err(|e| RtcError::Other(format!("default codec registration failed: {e}")))?;
-        let interceptor_registry = webrtc::peer_connection::register_default_interceptors(
-            webrtc::peer_connection::Registry::new(),
-            &mut media_engine,
-        )
-        .map_err(|e| RtcError::Other(format!("default interceptor registration failed: {e}")))?;
 
         let runtime = self.runtime_config.runtime();
         #[cfg(feature = "test-utils")]
@@ -297,7 +304,50 @@ impl PeerConnectionFactory {
         // on every restart rebind; production wildcard expansion therefore
         // happens at the actual bind/rebind point, while concrete test
         // providers are queried afresh.
-        let setting_engine = self.setting_engine.clone();
+        let pc = build_with_mdns_fallback(
+            self.setting_engine.clone(),
+            self.mdns_disabled_setting_engine.clone(),
+            |setting_engine| {
+                let configuration = configuration.clone();
+                let runtime = runtime.clone();
+                let handler = handler.clone();
+                async move {
+                    self.build_once(configuration, runtime, handler, setting_engine)
+                        .await
+                }
+            },
+        )
+        .await?;
+        Ok(pc)
+    }
+
+    async fn build_once(
+        &self,
+        configuration: RTCConfiguration,
+        runtime: Arc<dyn webrtc::runtime::Runtime>,
+        handler: Arc<WebRtcEventHandler>,
+        setting_engine: SettingEngine,
+    ) -> Result<Arc<dyn PeerConnection>, RtcError> {
+        let address_resolver = match &self.address_provider {
+            Some(provider) => LocalAddressResolver::new(provider.clone()),
+            None => LocalAddressResolver::wildcard(),
+        };
+
+        // S6-7b: register the default codec set and interceptor registry.
+        // webrtc 0.20 does NOT auto-register either (the builder defaults to
+        // an empty MediaEngine + NoopInterceptor), so media tracks cannot
+        // negotiate codecs and RTCP feedback (NACK/PLI/reports) is inert
+        // without this. Mirrors the canonical rtc 0.20 setup.
+        let mut media_engine = webrtc::peer_connection::MediaEngine::default();
+        media_engine
+            .register_default_codecs()
+            .map_err(|e| RtcError::Other(format!("default codec registration failed: {e}")))?;
+        let interceptor_registry = webrtc::peer_connection::register_default_interceptors(
+            webrtc::peer_connection::Registry::new(),
+            &mut media_engine,
+        )
+        .map_err(|e| RtcError::Other(format!("default interceptor registration failed: {e}")))?;
+
         let builder = PeerConnectionBuilder::<LocalAddressResolver>::new()
             .with_configuration(configuration)
             .with_runtime(runtime)
@@ -323,10 +373,63 @@ impl PeerConnectionFactory {
     }
 }
 
-fn default_setting_engine(runtime_config: &RtcRuntimeConfig) -> SettingEngine {
+fn is_mdns_fallback_eligible(err: &RtcError) -> bool {
+    // `webrtc` 0.21.3's `PeerConnectionDriver::event_loop` stringifies
+    // `bind_transports()` failures into `Error::Other(err.to_string())` before
+    // sending them across `init_tx`, so mDNS socket bind/join failures arrive
+    // as `RtcError::Other` rather than `RtcError::Io`.
+    matches!(err, RtcError::Io(_) | RtcError::Other(_))
+}
+
+async fn build_with_mdns_fallback<T, F, Fut>(
+    primary: SettingEngine,
+    fallback: Option<SettingEngine>,
+    mut build_once: F,
+) -> Result<T, RtcError>
+where
+    F: FnMut(SettingEngine) -> Fut,
+    Fut: std::future::Future<Output = Result<T, RtcError>>,
+{
+    let primary_mode = primary.multicast_dns().mode;
+    match build_once(primary).await {
+        Ok(pc) => Ok(pc),
+        Err(err)
+            if is_mdns_fallback_eligible(&err) && primary_mode != MulticastDnsMode::Disabled =>
+        {
+            let Some(disabled_engine) = fallback else {
+                return Err(err);
+            };
+            tracing::warn!(
+                error = %err,
+                mdns_mode = ?primary_mode,
+                "PeerConnection build failed with I/O error while mDNS is enabled; retrying with MulticastDnsMode::Disabled"
+            );
+            build_once(disabled_engine).await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn default_setting_engine_pair(
+    runtime_config: &RtcRuntimeConfig,
+) -> (SettingEngine, Option<SettingEngine>) {
+    (
+        default_setting_engine(runtime_config, MulticastDnsMode::QueryOnly),
+        Some(default_setting_engine(
+            runtime_config,
+            MulticastDnsMode::Disabled,
+        )),
+    )
+}
+
+fn default_setting_engine(
+    runtime_config: &RtcRuntimeConfig,
+    mdns_mode: MulticastDnsMode,
+) -> SettingEngine {
     SettingEngineBuilder::new()
         .with_discard_local_candidates_during_ice_restart(true)
         .with_sctp_max_receive_buffer_size(runtime_config.sctp_receive_buffer_size())
+        .with_multicast_dns_mode(mdns_mode)
         .build()
 }
 
@@ -523,5 +626,141 @@ mod tests {
             "ICE restart must produce a new offer"
         );
         pc.close().await.expect("close wildcard PC");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn mdns_fallback_retries_with_disabled_mode_and_builds_real_pc() {
+        let factory = factory(RTCConfigurationBuilder::default().build());
+        let (mailbox, events) = peer_event_mailbox();
+        let handler = Arc::new(WebRtcEventHandler::new(test_actr_id(4), 1, mailbox));
+        let configuration = factory.current_configuration().await.unwrap();
+        let runtime = factory.runtime_config.runtime();
+        let mut observed_modes = Vec::new();
+
+        let pc = build_with_mdns_fallback(
+            factory.setting_engine.clone(),
+            factory.mdns_disabled_setting_engine.clone(),
+            |engine| {
+                let mode = engine.multicast_dns().mode;
+                observed_modes.push(mode);
+                let factory = &factory;
+                let configuration = configuration.clone();
+                let runtime = runtime.clone();
+                let handler = handler.clone();
+                async move {
+                    if mode != MulticastDnsMode::Disabled {
+                        // Mirror `webrtc` 0.21.3's `driver.rs` init_tx error path,
+                        // which wraps `bind_transports()` I/O errors in `RtcError::Other`.
+                        let io_err = std::io::Error::from_raw_os_error(10065);
+                        return Err(RtcError::Other(io_err.to_string()));
+                    }
+                    factory
+                        .build_once(configuration, runtime, handler, engine)
+                        .await
+                }
+            },
+        )
+        .await
+        .expect("mDNS I/O failure must fall back to MulticastDnsMode::Disabled");
+
+        assert_eq!(
+            observed_modes,
+            vec![MulticastDnsMode::QueryOnly, MulticastDnsMode::Disabled]
+        );
+        pc.create_data_channel("fallback", Some(RTCDataChannelInit::default()))
+            .await
+            .expect("create data channel on fallback PC");
+        let offer = pc.create_offer(None).await.expect("create fallback offer");
+        pc.set_local_description(offer)
+            .await
+            .expect("set fallback offer");
+        wait_for_gathering_complete(&pc, &events, 0).await;
+        let sdp = pc
+            .local_description()
+            .await
+            .expect("fallback local description")
+            .sdp;
+        assert!(
+            sdp.contains("a=candidate:"),
+            "IP-based ICE candidates must remain usable after mDNS fallback"
+        );
+        pc.close().await.expect("close fallback PC");
+    }
+
+    #[tokio::test]
+    async fn mdns_fallback_does_not_mask_non_mdns_bind_failure() {
+        let factory = factory(RTCConfigurationBuilder::default().build());
+        let mut attempts = 0usize;
+
+        let err = build_with_mdns_fallback::<(), _, _>(
+            factory.setting_engine.clone(),
+            factory.mdns_disabled_setting_engine.clone(),
+            |_engine| {
+                attempts += 1;
+                async move {
+                    Err(RtcError::Io(
+                        std::io::Error::new(
+                            std::io::ErrorKind::AddrNotAvailable,
+                            "no usable UDP bind address",
+                        )
+                        .into(),
+                    ))
+                }
+            },
+        )
+        .await
+        .expect_err("persistent bind failure must still surface");
+
+        assert_eq!(attempts, 2);
+        assert!(
+            err.to_string().contains("no usable UDP bind address"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn mdns_fallback_skips_retry_for_non_io_errors() {
+        let factory = factory(RTCConfigurationBuilder::default().build());
+        let mut attempts = 0usize;
+
+        let err = build_with_mdns_fallback::<(), _, _>(
+            factory.setting_engine.clone(),
+            factory.mdns_disabled_setting_engine.clone(),
+            |_engine| {
+                attempts += 1;
+                async move { Err(RtcError::ErrNoTurnCredentials) }
+            },
+        )
+        .await
+        .expect_err("non-I/O build failure must not be retried");
+
+        assert_eq!(attempts, 1);
+        assert_eq!(err, RtcError::ErrNoTurnCredentials);
+    }
+
+    #[test]
+    fn setting_engine_builder_retains_disabled_fallback_preserving_options() {
+        let host_wait = Duration::from_millis(120);
+        let srflx_wait = Duration::from_millis(240);
+        let factory = factory(RTCConfigurationBuilder::default().build())
+            .with_setting_engine_builder(move |mdns_mode| {
+                SettingEngineBuilder::new()
+                    .with_host_acceptance_min_wait(Some(host_wait))
+                    .with_srflx_acceptance_min_wait(Some(srflx_wait))
+                    .with_discard_local_candidates_during_ice_restart(true)
+                    .with_multicast_dns_mode(mdns_mode)
+                    .build()
+            });
+
+        assert_eq!(
+            factory.setting_engine.multicast_dns().mode,
+            MulticastDnsMode::QueryOnly
+        );
+        let fallback = factory
+            .mdns_disabled_setting_engine
+            .as_ref()
+            .expect("disabled fallback engine must be populated");
+        assert_eq!(fallback.multicast_dns().mode, MulticastDnsMode::Disabled);
+        assert!(fallback.discard_local_candidates_during_ice_restart());
     }
 }

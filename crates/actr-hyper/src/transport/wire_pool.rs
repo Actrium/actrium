@@ -95,6 +95,11 @@ pub(crate) struct WirePool {
     /// Connection status (array optimization: WebSocket=0, WebRTC=1)
     connections: Arc<RwLock<[Option<WireStatus>; 2]>>,
 
+    /// Last terminal connection failure message per slot (WebSocket=0, WebRTC=1),
+    /// retained so callers waiting for an RPC lane surface why transport setup
+    /// failed when no candidate can become ready.
+    last_failures: Arc<RwLock<[Option<String>; 2]>>,
+
     /// Immutable CAS key captured when the WebRTC connection flight obtains a
     /// Controller attempt. It intentionally survives Ready -> Failed so a
     /// racing send-path invalidation cannot erase terminal-cleanup identity.
@@ -124,6 +129,7 @@ impl WirePool {
 
         Self {
             connections: Arc::new(RwLock::new([None, None])),
+            last_failures: Arc::new(RwLock::new([None, None])),
             webrtc_lifecycle: Arc::new(RwLock::new(None)),
             ready_tx: tx,
             ready_rx: rx,
@@ -158,8 +164,10 @@ impl WirePool {
         if conn_type == ConnType::WebRTC {
             *self.webrtc_lifecycle.write().await = None;
         }
+        self.last_failures.write().await[conn_type.as_index()] = None;
 
         let connections = Arc::clone(&self.connections);
+        let last_failures = Arc::clone(&self.last_failures);
         let webrtc_lifecycle = Arc::clone(&self.webrtc_lifecycle);
         let ready_tx = self.ready_tx.clone();
         let pending = Arc::clone(&self.pending);
@@ -170,6 +178,7 @@ impl WirePool {
         tokio::spawn(async move {
             // Create exponential backoff iterator
             let mut backoff = retry_config.create_backoff();
+            let mut last_error: Option<String> = None;
 
             // The first attempt starts immediately. Backoff values belong to
             // the gaps before retries, so the first retry consumes the
@@ -316,6 +325,7 @@ impl WirePool {
                         let initial_epoch = connection.secure_epoch();
 
                         // Broadcast new ready connection set (keep all connections, no replacement)
+                        last_failures.write().await[conn_type.as_index()] = None;
                         Self::broadcast_ready_connections(&connections, &ready_tx).await;
 
                         // Observe asynchronous secure-state transitions (e.g.
@@ -358,6 +368,7 @@ impl WirePool {
                             attempt + 1,
                             e
                         );
+                        last_error = Some(e.to_string());
                     }
                 }
             }
@@ -423,6 +434,7 @@ impl WirePool {
                 }
                 return;
             }
+            last_failures.write().await[conn_type.as_index()] = last_error;
 
             Self::broadcast_ready_connections(&connections, &ready_tx).await;
         });
@@ -497,6 +509,24 @@ impl WirePool {
         self.ready_rx.clone()
     }
 
+    /// Summary of recorded transport setup failures across failed slots.
+    pub(crate) async fn failure_summary(&self) -> Option<String> {
+        let failures = self.last_failures.read().await;
+        let parts: Vec<String> = [ConnType::WebRTC, ConnType::WebSocket]
+            .into_iter()
+            .filter_map(|conn_type| {
+                failures[conn_type.as_index()]
+                    .as_ref()
+                    .map(|detail| format!("{conn_type:?}: {detail}"))
+            })
+            .collect();
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join("; "))
+        }
+    }
+
     /// Test-only status summary for one connection slot (see
     /// [`WireStatusKind`]).
     #[cfg(test)]
@@ -557,6 +587,7 @@ impl WirePool {
             slots[index] = Some(WireStatus::Ready(connection.clone()));
         }
         let mut epoch = connection.secure_epoch();
+        self.last_failures.write().await[index] = None;
         Self::broadcast_ready_connections(&self.connections, &self.ready_tx).await;
         let connections = self.connections.clone();
         let ready_tx = self.ready_tx.clone();

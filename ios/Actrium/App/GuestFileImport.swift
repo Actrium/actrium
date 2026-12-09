@@ -44,6 +44,9 @@ private enum GuestFileImportFailure: LocalizedError {
 final class GuestFileImportModule: NSObject {
     private struct CachedFile {
         let tabId: String
+        /// Restored tabs can share a UUID across windows; attachments belong to
+        /// the window that picked them.
+        let windowId: String?
         let reloadKey: Int
         let name: String
         let data: Data
@@ -60,7 +63,17 @@ final class GuestFileImportModule: NSObject {
         _ tabId: String, reloadKey: NSNumber, source: String, accept: [String], multiple: Bool,
         resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
-        pickFiles(tabId, reloadKey: reloadKey, source: source, accept: accept, multiple: multiple,
+        pickFiles(tabId, reloadKey: reloadKey, windowId: nil, source: source, accept: accept, multiple: multiple,
+                  cache: false, resolve: resolve, reject: reject)
+    }
+
+    @objc(pickInWindow:reloadKey:windowId:source:accept:multiple:resolver:rejecter:)
+    func pickInWindow(
+        _ tabId: String, reloadKey: NSNumber, windowId: String,
+        source: String, accept: [String], multiple: Bool,
+        resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        pickFiles(tabId, reloadKey: reloadKey, windowId: windowId, source: source, accept: accept, multiple: multiple,
                   cache: false, resolve: resolve, reject: reject)
     }
 
@@ -69,12 +82,23 @@ final class GuestFileImportModule: NSObject {
         _ tabId: String, reloadKey: NSNumber, source: String, accept: [String], multiple: Bool,
         resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
-        pickFiles(tabId, reloadKey: reloadKey, source: source, accept: accept, multiple: multiple,
+        pickFiles(tabId, reloadKey: reloadKey, windowId: nil, source: source, accept: accept, multiple: multiple,
+                  cache: true, resolve: resolve, reject: reject)
+    }
+
+    @objc(pickCachedInWindow:reloadKey:windowId:source:accept:multiple:resolver:rejecter:)
+    func pickCachedInWindow(
+        _ tabId: String, reloadKey: NSNumber, windowId: String,
+        source: String, accept: [String], multiple: Bool,
+        resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        pickFiles(tabId, reloadKey: reloadKey, windowId: windowId, source: source, accept: accept, multiple: multiple,
                   cache: true, resolve: resolve, reject: reject)
     }
 
     private func pickFiles(
-        _ tabId: String, reloadKey: NSNumber, source: String, accept: [String], multiple: Bool, cache: Bool,
+        _ tabId: String, reloadKey: NSNumber, windowId: String?,
+        source: String, accept: [String], multiple: Bool, cache: Bool,
         resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
     ) {
         guard !tabId.isEmpty, reloadKey.intValue >= 0,
@@ -93,7 +117,7 @@ final class GuestFileImportModule: NSObject {
         }
 
         DispatchQueue.main.async {
-            guard let window = Self.owningWindow(tabId: tabId, reloadKey: reloadKey.intValue),
+            guard let window = Self.owningWindow(tabId: tabId, windowId: windowId, reloadKey: reloadKey.intValue),
                   Self.activePicker == nil,
                   let presenter = Self.presenter(in: window) else {
                 reject("file_import_failed", "A selection dialog is already open or the tab is unavailable.", nil)
@@ -109,14 +133,14 @@ final class GuestFileImportModule: NSObject {
                 case .success(let files):
                     // The picker can finish after a tab was closed or replaced.
                     // Do not let that late result allocate cache for a dead Guest.
-                    guard Self.owningWindow(tabId: tabId, reloadKey: reloadKey.intValue) != nil else {
+                    guard Self.owningWindow(tabId: tabId, windowId: windowId, reloadKey: reloadKey.intValue) != nil else {
                         reject("file_import_failed", GuestFileImportFailure.unavailable.localizedDescription, nil)
                         return
                     }
                     if cache {
                         do {
                             resolve(["files": try Self.cache(
-                                files, tabId: tabId, reloadKey: reloadKey.intValue
+                                files, tabId: tabId, reloadKey: reloadKey.intValue, windowId: windowId
                             )])
                         } catch {
                             reject("file_import_failed", error.localizedDescription, error as NSError)
@@ -141,6 +165,23 @@ final class GuestFileImportModule: NSObject {
         _ tabId: String, reloadKey: NSNumber, action: String, fileId: String,
         resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
+        cachedAttachment(tabId, reloadKey: reloadKey, windowId: nil, action: action, fileId: fileId,
+                         resolve: resolve, reject: reject)
+    }
+
+    @objc(cachedAttachmentInWindow:reloadKey:windowId:action:fileId:resolver:rejecter:)
+    func cachedAttachmentInWindow(
+        _ tabId: String, reloadKey: NSNumber, windowId: String, action: String, fileId: String,
+        resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        cachedAttachment(tabId, reloadKey: reloadKey, windowId: windowId, action: action, fileId: fileId,
+                         resolve: resolve, reject: reject)
+    }
+
+    private func cachedAttachment(
+        _ tabId: String, reloadKey: NSNumber, windowId: String?, action: String, fileId: String,
+        resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+    ) {
         guard let id = UUID(uuidString: fileId) else {
             reject("invalid_cached_attachment", "Invalid attachment request.", nil)
             return
@@ -149,13 +190,19 @@ final class GuestFileImportModule: NSObject {
             do {
                 switch action {
                 case "read":
-                    let file = try Self.cachedFile(id, tabId: tabId, reloadKey: reloadKey.intValue)
+                    let file = try Self.cachedFile(
+                        id, tabId: tabId, reloadKey: reloadKey.intValue, windowId: windowId
+                    )
                     resolve(["filename": file.name, "base64": file.data.base64EncodedString()])
                 case "preview":
-                    let url = try Self.previewURL(id, tabId: tabId, reloadKey: reloadKey.intValue)
+                    let url = try Self.previewURL(
+                        id, tabId: tabId, reloadKey: reloadKey.intValue, windowId: windowId
+                    )
                     resolve(url.absoluteString)
                 case "release":
-                    try Self.release(id, tabId: tabId, reloadKey: reloadKey.intValue)
+                    try Self.release(
+                        id, tabId: tabId, reloadKey: reloadKey.intValue, windowId: windowId
+                    )
                     resolve(nil)
                 default:
                     reject("invalid_cached_attachment", "Invalid attachment request.", nil)
@@ -167,26 +214,54 @@ final class GuestFileImportModule: NSObject {
     }
 
     @MainActor
-    private static func owningWindow(tabId: String, reloadKey: Int) -> UIWindow? {
+    private static func owningWindow(tabId: String, windowId: String?, reloadKey: Int) -> UIWindow? {
+        let parsedWindowId: UUID?
+        if let windowId {
+            guard let id = UUID(uuidString: windowId) else { return nil }
+            parsedWindowId = id
+        } else {
+            parsedWindowId = nil
+        }
         guard let id = UUID(uuidString: tabId),
-              BrowserViewModel.instance(containingTabId: id, reloadNonce: reloadKey) != nil
+              let viewModel = BrowserViewModel.instance(
+                windowId: parsedWindowId,
+                containingTabId: id,
+                reloadNonce: reloadKey
+              )
         else { return nil }
-        return ActriumReactNativeHost.shared.cachedViewForTab(tabId: id)?.window
+        return ActriumReactNativeHost.shared.cachedViewForTab(
+            tabId: id,
+            windowId: viewModel.windowId
+        )?.window
     }
 
     @MainActor
-    static func discardCachedFiles(forTab tabId: UUID) {
-        let key = tabId.uuidString
-        let ids = cachedFiles.compactMap { id, file in file.tabId == key ? id : nil }
+    static func discardCachedFiles(forTab tabId: UUID, windowId: UUID? = nil) {
+        let tabKey = tabId.uuidString
+        let windowKey = windowId?.uuidString
+        let ids = cachedFiles.compactMap { id, file in
+            file.tabId == tabKey && file.windowId == windowKey ? id : nil
+        }
+        ids.forEach(discard)
+    }
+
+    /// Drops every cached attachment owned by one window when that window
+    /// closes. Windowless attachments are not owned by any window.
+    @MainActor
+    static func discardCachedFiles(forWindow windowId: UUID) {
+        let windowKey = windowId.uuidString
+        let ids = cachedFiles.compactMap { id, file in
+            file.windowId == windowKey ? id : nil
+        }
         ids.forEach(discard)
     }
 
     @MainActor
     private static func cache(
-        _ files: [GuestImportedFile], tabId: String, reloadKey: Int
+        _ files: [GuestImportedFile], tabId: String, reloadKey: Int, windowId: String?
     ) throws -> [[String: Any]] {
         let stale = cachedFiles.compactMap { id, file in
-            file.tabId == tabId && file.reloadKey != reloadKey ? id : nil
+            file.tabId == tabId && file.windowId == windowId && file.reloadKey != reloadKey ? id : nil
         }
         stale.forEach(discard)
         let used = cachedFiles.values.reduce(0) { $0 + $1.data.count }
@@ -198,8 +273,9 @@ final class GuestFileImportModule: NSObject {
         return files.map { file in
             let id = UUID()
             cachedFiles[id] = CachedFile(
-                tabId: tabId, reloadKey: reloadKey, name: file.name, data: file.data,
-                thumbnail: file.thumbnail, canPreview: file.canPreview, previewURL: nil
+                tabId: tabId, windowId: windowId, reloadKey: reloadKey, name: file.name,
+                data: file.data, thumbnail: file.thumbnail, canPreview: file.canPreview,
+                previewURL: nil
             )
             return withThumbnail([
                 "fileId": id.uuidString,
@@ -211,16 +287,23 @@ final class GuestFileImportModule: NSObject {
     }
 
     @MainActor
-    private static func cachedFile(_ id: UUID, tabId: String, reloadKey: Int) throws -> CachedFile {
-        guard let file = cachedFiles[id], file.tabId == tabId, file.reloadKey == reloadKey else {
+    private static func cachedFile(
+        _ id: UUID, tabId: String, reloadKey: Int, windowId: String?
+    ) throws -> CachedFile {
+        guard let file = cachedFiles[id],
+              file.tabId == tabId,
+              file.windowId == windowId,
+              file.reloadKey == reloadKey else {
             throw GuestFileImportFailure.unavailable
         }
         return file
     }
 
     @MainActor
-    private static func previewURL(_ id: UUID, tabId: String, reloadKey: Int) throws -> URL {
-        let file = try cachedFile(id, tabId: tabId, reloadKey: reloadKey)
+    private static func previewURL(
+        _ id: UUID, tabId: String, reloadKey: Int, windowId: String?
+    ) throws -> URL {
+        let file = try cachedFile(id, tabId: tabId, reloadKey: reloadKey, windowId: windowId)
         guard file.canPreview else { throw GuestFileImportFailure.notAnImage }
         if let url = file.previewURL { return url }
 
@@ -239,10 +322,10 @@ final class GuestFileImportModule: NSObject {
     }
 
     @MainActor
-    private static func release(_ id: UUID, tabId: String, reloadKey: Int) throws {
+    private static func release(_ id: UUID, tabId: String, reloadKey: Int, windowId: String?) throws {
         guard reloadKey >= 0 else { throw GuestFileImportFailure.unavailable }
         if let file = cachedFiles[id] {
-            guard file.tabId == tabId, file.reloadKey == reloadKey else {
+            guard file.tabId == tabId, file.windowId == windowId, file.reloadKey == reloadKey else {
                 throw GuestFileImportFailure.unavailable
             }
             discard(id)

@@ -25,8 +25,6 @@ pub const CERTIFICATE_DOMAIN: &str = "ACTR-RELAY-IDENTITY-V2";
 pub const CERTIFICATE_TTL: u64 = 300;
 pub const MAX_APPLICATION_BYTES: usize = 8 * 1024 * 1024 + 5;
 pub const MAX_RECORD_BYTES: usize = 65535 + 13;
-/// Enables the mutual Actr proof for Relay channels and Actrium sessions.
-pub const ACTR_CHANNEL_AUTHENTICATION_ENABLED: bool = true;
 const MAGIC: &[u8; 8] = b"ACTRE2E1";
 const HEADER: usize = 13;
 #[cfg(not(test))]
@@ -63,6 +61,11 @@ pub struct IdentityRequest {
     /// A commitment to a private relay admission secret, not the secret itself.
     pub admission_commitment: [u8; 32],
     /// Optional Actr channel enrollment. Legacy relay-only clients omit it.
+    ///
+    /// Absence must be encoded as an absent key, never as `"actr": null`:
+    /// Issuers deployed before Actr channels reject the unknown key outright
+    /// (`deny_unknown_fields`), which would otherwise break even relay-only
+    /// enrollment against them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actr: Option<actr::ActrChannelEnrollment>,
 }
@@ -136,7 +139,9 @@ pub struct IssuedIdentity {
     pub certificate: Certificate,
     pub issuer: IssuerKey,
     /// Present only when the enrollment requested an Actr channel certificate.
-    #[serde(default)]
+    /// Omitted when absent so pre-Actr-channel clients, which also deny
+    /// unknown fields, can still parse a legacy enrollment response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actr_certificate: Option<actr::ActrChannelCertificate>,
 }
 

@@ -22,23 +22,30 @@ export const ScrollRecoveryContext = React.createContext<ScrollRecoveryContextVa
 
 export type TabViewState = {
   tabId: string;
+  windowId?: string;
+  /** Guest generation that produced this report; stale sessions are rejected. */
+  reloadKey?: number;
   scrollOffsets: Record<string, ScrollOffset>;
 };
 type ReportViewState = (state: TabViewState) => void;
 
 export const ScrollRecoveryProvider: React.FC<{
   tabId: string;
+  windowId?: string;
+  reloadKey?: number;
   scrollOffsets?: ScrollOffsets;
   scrollViewComponent: ScrollViewComponent;
   reportViewState?: ReportViewState;
   children: React.ReactNode;
-}> = ({ tabId, scrollOffsets, scrollViewComponent, reportViewState, children }) => {
+}> = ({ tabId, windowId, reloadKey, scrollOffsets, scrollViewComponent, reportViewState, children }) => {
   const value = React.useMemo<ScrollRecoveryContextValue>(() => {
     const report = reportViewState
       ? (containerId: string, offset: ScrollOffset) => {
           try {
             reportViewState({
               tabId,
+              windowId,
+              reloadKey,
               scrollOffsets: { [containerId]: offset },
             });
           } catch {
@@ -49,7 +56,7 @@ export const ScrollRecoveryProvider: React.FC<{
     return { scrollOffsets: scrollOffsets ?? {}, report, scrollViewComponent };
     // A snapshot is an initial-mount input. Native reports must not feed it
     // back through appProperties and restart the guest scroll position.
-  }, [reportViewState, scrollViewComponent, tabId]);
+  }, [reportViewState, scrollViewComponent, tabId, windowId, reloadKey]);
 
   return <ScrollRecoveryContext.Provider value={value}>{children}</ScrollRecoveryContext.Provider>;
 };

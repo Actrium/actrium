@@ -47,7 +47,7 @@ internal sealed partial class MainForm
 
     private async Task PresentActrAsync(BrowserTab tab, string address, VerifiedActrLaunch package,
         Func<bool> isCurrent, CancellationToken cancellation, bool recordVisit,
-        Func<JsonElement, CancellationToken, Task<object?>>? receive = null, Func<ValueTask>? close = null,
+        Func<JsonElement, CancellationToken, ActrFileReferences, Task<object?>>? receive = null, Func<ValueTask>? close = null,
         Action<Func<string, object, Task>>? bindPublisher = null, string? publisherIdentity = null,
         Action? commitVerifiedFront = null)
     {
@@ -154,12 +154,13 @@ internal sealed partial class MainForm
     }
 
     private static Task<object?> DispatchActrHostAsync(ActrWindowsHost windowsHost,
-        Func<JsonElement, CancellationToken, Task<object?>>? receive, JsonElement request, CancellationToken cancellation)
+        Func<JsonElement, CancellationToken, ActrFileReferences, Task<object?>>? receive,
+        JsonElement request, CancellationToken cancellation)
     {
         var method = request.GetProperty("method").GetString();
         if (windowsHost.Handles(method))
             return windowsHost.ReceiveAsync(method!, request.GetProperty("payload"), cancellation);
-        return receive?.Invoke(request, cancellation)
+        return receive?.Invoke(request, cancellation, windowsHost.FileReferences)
             ?? Task.FromException<object?>(new InvalidOperationException("The ACTR tab has no Service session."));
     }
 

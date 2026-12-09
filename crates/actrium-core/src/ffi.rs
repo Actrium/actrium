@@ -1400,18 +1400,20 @@ fn trusted_app_profile_snapshots(
                 continue;
             }
         }
-        let profile = AppProfile::verify(document, realm_name, keys).map_err(|error| {
-            invalid(format!(
-                "the accepted App Profile is no longer verifiable: {error}"
-            ))
-        })?;
+        let profile =
+            AppProfile::verify_saved_snapshot(document, realm_name, keys).map_err(|error| {
+                invalid(format!(
+                    "the accepted App Profile is no longer verifiable: {error}"
+                ))
+            })?;
         trusted.insert(signer.to_owned(), (profile, snapshot));
     }
     // Older Hosts kept only the latest acceptance and the installed Profile.
     // The installed snapshot is a usable fallback only under a still-trusted key.
     if current_was_revoked
         && let Some(document) = installed_profile_json
-        && let Ok(profile) = AppProfile::verify(document.as_bytes(), realm_name, keys)
+        && let Ok(profile) =
+            AppProfile::verify_saved_snapshot(document.as_bytes(), realm_name, keys)
         && pins.is_some_and(|pins| {
             pins.keys.iter().any(|key| {
                 key.id == profile.signature.key_id && key.status != PinnedStatus::Removed

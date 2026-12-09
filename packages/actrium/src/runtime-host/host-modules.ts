@@ -74,13 +74,14 @@ function notImplemented(moduleId: string, exportName: string): Error {
 // `callActr` is expected to resolve with a failure result instead of
 // rejecting after the race settles. HostHttpHandler catches transport errors,
 // so a late rejection cannot surface as an unhandled rejection here.
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  message = `Service call timed out after ${timeoutMs} ms`
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`Service call timed out after ${timeoutMs} ms`)),
-      timeoutMs
-    );
+    timer = setTimeout(() => reject(new Error(message)), timeoutMs);
   });
   return Promise.race([promise, timeout]).finally(() => {
     if (timer !== undefined) clearTimeout(timer);
@@ -98,6 +99,8 @@ export function createHostModules(options: {
   hasServiceCapability: boolean;
   hasServiceOnCapability: boolean;
   callActr: ActrCall;
+  /** Give a native Host time to return its deadline or setup error over IPC. */
+  serviceCallReplyGraceMs?: number;
   serviceEventSource?: ServiceEventSource;
   serviceStreams?: NativeServiceStreams;
   sendServiceUpload?: (input: ServiceUploadFile) => Promise<void>;
@@ -232,7 +235,12 @@ export function createHostModules(options: {
           ...(input.upload === undefined ? {} : { upload: input.upload }),
         });
         // The native renderer owns upload timeouts and releases late upload opens.
-        const result = await (input.upload ? call : withTimeout(call, timeoutMs));
+        const graceMs = options.serviceCallReplyGraceMs;
+        const result = await (input.upload ? call : withTimeout(
+          call,
+          timeoutMs + (graceMs ?? 0),
+          graceMs === undefined ? undefined : 'The Host did not reply to the Service call.'
+        ));
         if (!result.success || typeof result.payloadBase64 !== 'string') {
           throw new Error(result.message ?? 'Service call failed');
         }
