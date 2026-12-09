@@ -70,11 +70,11 @@ open class RendererService : Service() {
     private data class TabSurface(
         val scvh: SurfaceControlViewHost,
         val container: FrameLayout,
-        var view: ReactRootView,
+        var view: ReactRootView?,
         val hostToken: IBinder?,
         var width: Int,
         var height: Int,
-        var displayedRevision: String,
+        var displayedRevision: String?,
     )
 
     private val binder = object : IRendererService.Stub() {
@@ -85,7 +85,7 @@ open class RendererService : Service() {
             height: Int,
             config: Bundle?,
         ): Bundle = runOnMainAndWait {
-            val frontRevision = config?.getString("frontRevision")?.takeIf { it.isNotEmpty() }
+            config?.getString("frontRevision")?.takeIf { it.isNotEmpty() }
                 ?: error("The Front revision is missing")
             val existing = tabs[tabId]
             if (existing != null && existing.hostToken == hostToken) {
@@ -97,13 +97,15 @@ open class RendererService : Service() {
                 }
             }
             // A recreated host Activity supplies a new input token. Release
-            // only the old surface host; detach the displayed Guest from its
+            // only the old surface host; detach any displayed Guest from its
             // old container so the same running root moves to the new host.
+            // A brand-new tab has no root yet: starting one here would let it
+            // pull the committed bundle concurrently with the candidate root.
             val display = getSystemService(DisplayManager::class.java)
                 .getDisplay(Display.DEFAULT_DISPLAY)
             val displayContext = createDisplayContext(display)
-            val view = existing?.view ?: buildGuestView(displayContext, tabId, frontRevision)
-            existing?.container?.removeView(view)
+            val view = existing?.view
+            if (view != null) existing?.container?.removeView(view)
             existing?.scvh?.release()
             val container = GuestSurfaceContainer.create(displayContext, view)
             val scvh = SurfaceControlViewHost(displayContext, display, hostToken)
@@ -117,7 +119,7 @@ open class RendererService : Service() {
                 hostToken,
                 width,
                 height,
-                existing?.displayedRevision ?: frontRevision,
+                existing?.displayedRevision,
             )
             AppLog.i(TAG) { "attachTab $tabId in pid=${Process.myPid()} (${config?.getString("fingerprint")})" }
             Bundle().apply { putParcelable(KEY_SURFACE_PACKAGE, scvh.surfacePackage) }
@@ -180,16 +182,7 @@ open class RendererService : Service() {
                     staged.frontRevision,
                     SystemClock.elapsedRealtime(),
                 )
-                // Keyed by revision, the holder would otherwise accumulate one
-                // bundle string per navigation until the tab closes. Revisions
-                // neither on display nor mounted in a live candidate are dead.
-                val liveRevisions = committedCandidates
-                    .filter { it.key.tabId == tabId }
-                    .map { it.value.frontRevision }
-                RendererGuestHolder.removeRevisionsExcept(
-                    tabId,
-                    liveRevisions + listOfNotNull(tabs[tabId]?.displayedRevision),
-                )
+                retainLiveGuestRevisions(tabId)
                 // Guarantee reclamation even if the tab goes idle: the host
                 // may already have abandoned this commit (its watchdog), in
                 // which case no further activity would ever trigger the
@@ -201,7 +194,8 @@ open class RendererService : Service() {
                 AppLog.i(TAG) { "guest bundle committed for $tabId (pid=${Process.myPid()})" }
                 null
             } catch (e: Exception) {
-                committedCandidates.remove(key)
+                committedCandidates.remove(key)?.let(::releaseCommittedCandidate)
+                retainLiveGuestRevisions(tabId)
                 AppLog.e(TAG, e) { "failed to commit package for $tabId" }
                 e.message ?: "Failed to commit the guest package"
             }
@@ -230,7 +224,7 @@ open class RendererService : Service() {
                             GuestSurfaceContainer.swap(tab.container, previous, candidate.view)
                             tab.view = candidate.view
                             tab.displayedRevision = candidate.frontRevision
-                            runCatching { previous.unmountReactApplication() }
+                            runCatching { previous?.unmountReactApplication() }
                                 .onFailure { AppLog.w(TAG, it) { "failed to unmount replaced view for $tabId" } }
                             AppLog.i(TAG) { "adopted committed guest for $tabId (pid=${Process.myPid()})" }
                             null
@@ -389,7 +383,7 @@ open class RendererService : Service() {
     /** Runs on the renderer main thread so React can execute JS cleanup before
      *  the embedded surface and its native resources are released. */
     private fun releaseTabSurface(tab: TabSurface) {
-        tab.view.unmountReactApplication()
+        tab.view?.unmountReactApplication()
         tab.scvh.release()
     }
 
@@ -398,6 +392,19 @@ open class RendererService : Service() {
     private fun releaseCommittedCandidate(candidate: CommittedCandidate) {
         runCatching { candidate.view.unmountReactApplication() }
             .onFailure { AppLog.w(TAG, it) { "failed to release committed candidate" } }
+    }
+
+    /** Retains only the displayed revision and revisions held by live
+     *  candidates. Also runs after a failed commit so repeated retries cannot
+     *  accumulate unreachable bundle strings in the revision-keyed holder. */
+    private fun retainLiveGuestRevisions(tabId: String) {
+        val liveRevisions = committedCandidates
+            .filter { it.key.tabId == tabId }
+            .map { it.value.frontRevision }
+        RendererGuestHolder.removeRevisionsExcept(
+            tabId,
+            liveRevisions + listOfNotNull(tabs[tabId]?.displayedRevision),
+        )
     }
 
     /** Reclaims candidates the Host can never adopt anymore. The Host
@@ -429,8 +436,13 @@ open class RendererService : Service() {
         // runs JS with a root tag that Paper never registers, so every
         // UIManager.createView fails with "Root node ... doesn't exist".
         reactRootView.setIsFabric(BuildConfig.IS_NEW_ARCHITECTURE_ENABLED)
-        startGuestApplication(reactRootView, tabId, frontRevision)
-        return reactRootView
+        try {
+            startGuestApplication(reactRootView, tabId, frontRevision)
+            return reactRootView
+        } catch (e: Exception) {
+            runCatching { reactRootView.unmountReactApplication() }
+            throw e
+        }
     }
 
     private fun startGuestApplication(reactRootView: ReactRootView, tabId: String, frontRevision: String) {

@@ -8,21 +8,28 @@ import android.widget.FrameLayout
  *  accepts only its first root view, so Guest replacements swap children of
  *  this container instead of calling SurfaceControlViewHost.setView again. */
 internal object GuestSurfaceContainer {
-    fun create(context: Context, initialView: View): FrameLayout =
+    fun create(context: Context, initialView: View? = null): FrameLayout =
         FrameLayout(context).apply {
-            addView(
-                initialView,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                ),
-            )
+            initialView?.let {
+                addView(
+                    it,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                    ),
+                )
+            }
         }
 
-    /** Makes [candidate] the sole displayed child. If removing the previous
-     *  child fails, roll back the addition so the old Guest remains intact. */
-    fun swap(container: FrameLayout, previous: View, candidate: View) {
-        check(previous.parent === container) { "The displayed Guest is not in its surface container" }
+    /** Makes [candidate] the sole displayed child. The first open starts with
+     *  an empty container; a refresh replaces the previous child. If removing
+     *  the previous child fails, roll back the addition so it remains intact. */
+    fun swap(container: FrameLayout, previous: View?, candidate: View) {
+        if (previous == null) {
+            check(container.childCount == 0) { "The empty surface container already has a child" }
+        } else {
+            check(previous.parent === container) { "The displayed Guest is not in its surface container" }
+        }
         check(candidate.parent == null) { "The candidate Guest is already attached to a parent" }
         container.addView(
             candidate,
@@ -32,7 +39,7 @@ internal object GuestSurfaceContainer {
             ),
         )
         try {
-            container.removeView(previous)
+            previous?.let(container::removeView)
         } catch (e: Exception) {
             container.removeView(candidate)
             throw e

@@ -12,15 +12,16 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class GuestSurfaceContainerInstrumentedTest {
     @Test
-    fun firstOpenInstallsGuestInsideSurfaceRoot() {
+    fun firstOpenDisplaysCandidateInEmptySurfaceRoot() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val initialGuest = View(context)
+        val candidateGuest = View(context)
+        val container = GuestSurfaceContainer.create(context)
 
-        val container = GuestSurfaceContainer.create(context, initialGuest)
+        GuestSurfaceContainer.swap(container, null, candidateGuest)
 
         assertEquals(1, container.childCount)
-        assertSame(initialGuest, container.getChildAt(0))
-        assertSame(container, initialGuest.parent)
+        assertSame(candidateGuest, container.getChildAt(0))
+        assertSame(container, candidateGuest.parent)
     }
 
     @Test

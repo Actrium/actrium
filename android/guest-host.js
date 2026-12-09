@@ -55,7 +55,12 @@ rendererEvents?.addListener('guestSpeechEvent', (raw) => {
 
 rendererEvents?.addListener('capabilityRevoked', (raw) => {
   const event = parseEventPayload(raw);
-  for (const listener of revocationListeners.get(event.capability) ?? []) listener();
+  for (const registration of revocationListeners.get(event.capability) ?? []) {
+    // Legacy unscoped events reach every root. Scoped events belong only to
+    // the displayed revision; a concurrently mounted candidate must not react.
+    if (!eventMatchesRevision(raw, registration.frontRevision)) continue;
+    registration.listener();
+  }
 });
 
 const MAX_PULL_ATTEMPTS = 20;
@@ -75,12 +80,13 @@ async function invokeHostCapability(tabId, frontRevision, moduleId, exportName, 
   return JSON.parse(resultJson);
 }
 
-function onCapabilityRevoked(capability, listener) {
+function onCapabilityRevoked(frontRevision, capability, listener) {
   const listeners = revocationListeners.get(capability) ?? new Set();
-  listeners.add(listener);
+  const registration = { frontRevision, listener };
+  listeners.add(registration);
   revocationListeners.set(capability, listeners);
   return () => {
-    listeners.delete(listener);
+    listeners.delete(registration);
     if (!listeners.size) revocationListeners.delete(capability);
   };
 }
@@ -116,6 +122,8 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
   const invoke = (moduleId, method, input) =>
     invokeHostCapability(tabId, frontRevision, moduleId, method, input);
   const authorizeCapability = (capability) => invoke('host:authorization', 'authorize', { capability });
+  const onRevoked = (capability, listener) =>
+    onCapabilityRevoked(frontRevision, capability, listener);
   const streamSubscriptions = new Map();
   const serviceBridge = {
     subscribeServiceEvents: async (ownerTabId, events) => {
@@ -157,7 +165,7 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
       stop: (sessionId) => invoke('host:tts', 'stop', { sessionId }),
     },
     authorize: authorizeCapability,
-    onRevoked: onCapabilityRevoked,
+    onRevoked,
     onCleanupError: (error) => console.warn('[ActriumGuestHost] TTS cleanup failed', error),
   });
 
@@ -171,7 +179,7 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
       sendServiceUpload: (input) => invoke('host:service-stream', 'send', input),
       closeServiceUpload: (input) => invoke('host:service-stream', 'closeUpload', input),
       authorizeCapability,
-      onCapabilityRevoked,
+      onCapabilityRevoked: onRevoked,
       writeClipboardText: async (text) => invoke('host:clipboard', 'writeText', { text }),
       setTabTitle: (title) => {
         void invoke('host:tab', 'setTitle', { title }).catch((error) => {

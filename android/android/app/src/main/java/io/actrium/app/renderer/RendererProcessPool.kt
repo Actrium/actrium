@@ -262,10 +262,18 @@ class RendererProcessPool(
                                 var adoptionWatchdog: java.util.concurrent.ScheduledFuture<*>? = null
                                 try {
                                     adoptionWatchdog = commitTimeoutExecutor.schedule({
-                                        if (adoptionCompleted.compareAndSet(false, true)) {
-                                            execute {
-                                                publishAttachment("The renderer adoption timed out")
-                                            }
+                                        // A timeout cannot decide the result:
+                                        // the renderer may already have made
+                                        // the irreversible swap. Remove a still
+                                        // queued candidate, then wait for the
+                                        // adoption reply to report whether the
+                                        // swap happened or cancellation won.
+                                        execute {
+                                            AppLog.w(TAG) { "renderer adoption timed out; discarding $tabId ($attachmentId)" }
+                                            runCatching { service.discardPackage(tabId, attachmentId) }
+                                                .onFailure {
+                                                    AppLog.w(TAG, it) { "failed to discard timed-out adoption $tabId" }
+                                                }
                                         }
                                     }, COMMIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                                     service.adoptCommittedPackage(
