@@ -1,4 +1,5 @@
 import SwiftUI
+import ActriumCore
 
 private enum PhoneTabNotificationContract {
     static let systemAppType = RuntimeBridgeContract.systemAppType
@@ -15,6 +16,9 @@ struct PhoneMainView: View {
     @ObservedObject var historyVM: HistoryViewModel
 
     @State private var isTabSwitcherPresented = false
+    /// Favorites shown on the phone start page; loaded on the page's appear so
+    /// the body itself never reads the database.
+    @State private var startPageBookmarks: [AppleBrowserBookmarkItem] = []
     @Namespace private var animation
 
     private var currentTab: Tab? {
@@ -27,9 +31,27 @@ struct PhoneMainView: View {
                 .ignoresSafeArea()
 
             if let tab = currentTab {
-                PhoneBrowserView(tab: tab, viewModel: viewModel, historyVM: historyVM)
+                // A fresh tab with no address yet renders the phone start page
+                // (Favorites / History switcher over a four-column tile grid)
+                // instead of the blank RN shell, mirroring the macOS shell.
+                if tab.isPhoneStartPage {
+                    PhoneStartPageView(
+                        bookmarks: startPageBookmarks,
+                        historyItems: historyVM.recentItems,
+                        onOpen: { url in
+                            viewModel.submitAddress(url.absoluteString)
+                        }
+                    )
                     .id(tab.id)
-                    .ignoresSafeArea()
+                    .onAppear {
+                        startPageBookmarks = BrowserDataRepository.shared.loadBookmarks(limit: 24)
+                        historyVM.loadRecent(limit: 24)
+                    }
+                } else {
+                    PhoneBrowserView(tab: tab, viewModel: viewModel, historyVM: historyVM)
+                        .id(tab.id)
+                        .ignoresSafeArea()
+                }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
