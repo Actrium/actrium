@@ -229,6 +229,7 @@ class RendererProcessPool(
             }
         }
         executor.shutdown()
+        snapshotExecutor.shutdown()
     }
 
     private fun execute(block: () -> Unit): Boolean {
