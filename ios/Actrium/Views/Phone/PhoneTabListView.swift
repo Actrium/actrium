@@ -374,7 +374,7 @@ struct PhoneTabCardView: View {
             viewModel.loadSnapshotIfNeeded(for: tab.id)
         }
         .contextMenu {
-            if displayTitle != TM.active.blackTab() {
+            if displayTitle != TM.active.blackTab(), tab.supportsBookmark {
                 Button {
                     toggleBookmark()
                 } label: {

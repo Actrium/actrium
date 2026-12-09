@@ -37,6 +37,16 @@ class BrowserViewModel: ObservableObject {
     /// Uniquely identifies this window for native reports from its RN roots.
     let windowId = UUID()
 
+    /// Reconcile every window's stars with the bookmark store after a native
+    /// module mutates bookmarks outside a tab's own action (for example deleting
+    /// from the React Native Favorites list). Keeps the database the source of
+    /// truth for the current URL's star.
+    static func refreshBookmarksInAllWindows() {
+        for viewModel in liveInstances.allObjects {
+            viewModel.refreshBookmarks()
+        }
+    }
+
     /// Resolves the window's ViewModel that owns this exact Guest session.
     /// Restored tabs can share a UUID across windows, so window-scoped native
     /// reports must supply the ID of the window that emitted them.
@@ -215,23 +225,51 @@ class BrowserViewModel: ObservableObject {
     }
 
     private func persistBrowserPageData() {
+        // Bookmarks are written only through the explicit `setBookmark(...)`
+        // path (plus the one-time legacy migration), never as a side effect of
+        // saving tabs, so navigating a starred tab cannot create a bookmark for
+        // its new address.
         browserDataRepository.saveSession(tabs: tabs, currentTabId: currentTabId)
-        browserDataRepository.saveBookmarkedTabs(tabs)
     }
 
     // MARK: - Bookmarks
 
     /// Reload the URL-keyed bookmark list and reconcile each open tab's star.
     func refreshBookmarks() {
+        // One-time migration of legacy tab flags; a no-op once the meta flag is
+        // set. Kept here so every entry path (restored session, fresh launch)
+        // migrates before the first reconcile.
+        browserDataRepository.backfillBookmarksIfNeeded(tabs)
+
         let loaded = browserDataRepository.loadBookmarks()
         bookmarks = loaded
-        let addresses = Set(loaded.map { $0.address.lowercased() })
+        let addresses = Set(loaded.compactMap { BrowserDataRepository.canonicalAddress($0.address) })
         for index in tabs.indices {
-            guard let url = tabs[index].url else { continue }
-            let marked = addresses.contains(url.absoluteString.lowercased())
+            let marked = tabs[index].url
+                .map(BrowserDataRepository.canonicalAddress)
+                .map { addresses.contains($0) } ?? false
             if tabs[index].isBookmarked != marked {
                 tabs[index].isBookmarked = marked
             }
+        }
+    }
+
+    /// Reconcile one tab's star with the URL-keyed bookmark list after its
+    /// address changes, so a tab that navigates onto (or away from) a
+    /// bookmarked page shows the correct state without a full reload.
+    private func reconcileBookmarkFlag(forTabAt index: Int) {
+        guard tabs.indices.contains(index) else { return }
+        let marked: Bool
+        if let url = tabs[index].url {
+            let key = BrowserDataRepository.canonicalAddress(url)
+            marked = bookmarks.contains {
+                BrowserDataRepository.canonicalAddress($0.address) == key
+            }
+        } else {
+            marked = false
+        }
+        if tabs[index].isBookmarked != marked {
+            tabs[index].isBookmarked = marked
         }
     }
 
@@ -245,20 +283,24 @@ class BrowserViewModel: ObservableObject {
 
     @discardableResult
     func toggleBookmark(for tabId: UUID) -> Bool {
-        guard let tab = tabs.first(where: { $0.id == tabId }) else { return false }
+        guard let tab = tabs.first(where: { $0.id == tabId }),
+              tab.supportsBookmark else { return false }
         return setBookmark(!tab.isBookmarked, for: tabId)
     }
 
     @discardableResult
     private func setBookmark(_ bookmarked: Bool, forTabAt index: Int) -> Bool {
         let tab = tabs[index]
-        guard let url = tab.url else { return false }
+        // Only http(s) pages are bookmarkable; actr:// and other schemes have
+        // no URL-keyed entry, so leave the star untouched on a rejected write.
+        guard tab.supportsBookmark, let url = tab.url else { return false }
         let succeeded = browserDataRepository.setBookmark(
             title: tab.title,
             address: url.absoluteString,
             favicon: tab.icon,
             bookmarked: bookmarked
         )
+        guard succeeded else { return false }
         tabs[index].isBookmarked = bookmarked
         NotificationCenter.default.post(
             name: .tabBookmarkChangedFromNative,
@@ -267,7 +309,7 @@ class BrowserViewModel: ObservableObject {
         )
         refreshBookmarks()
         scheduleSaveTabs()
-        return succeeded
+        return true
     }
 
     /// Open a URL-keyed bookmark, reusing an existing tab when one already
@@ -275,10 +317,14 @@ class BrowserViewModel: ObservableObject {
     @discardableResult
     func openBookmark(_ bookmark: AppleBrowserBookmarkItem) -> Tab? {
         guard let url = URL(string: bookmark.address) else { return nil }
+        let key = BrowserDataRepository.canonicalAddress(url)
         if let existing = tabs.first(where: {
-            $0.url?.absoluteString.caseInsensitiveCompare(url.absoluteString) == .orderedSame
+            $0.url.map(BrowserDataRepository.canonicalAddress) == key
         }) {
             switchToTab(id: existing.id)
+            if let index = tabs.firstIndex(where: { $0.id == existing.id }) {
+                reconcileBookmarkFlag(forTabAt: index)
+            }
             return existing
         }
         let tab = addNewTab()
@@ -1331,6 +1377,7 @@ class BrowserViewModel: ObservableObject {
         }
         if let appUrl = appUrl {
             tabs[index].url = appUrl
+            reconcileBookmarkFlag(forTabAt: index)
             // RN reported a settled address: keep the shell's back/forward stack
             // in step with what the page actually loaded.
             recordVisitedURL(appUrl, for: currentTabId)
@@ -1906,6 +1953,7 @@ class BrowserViewModel: ObservableObject {
             tabs[index].scrollOffsets = [:]
             tabs[index].title = title
             tabs[index].url = realmAddress ?? sourceURL
+            reconcileBookmarkFlag(forTabAt: index)
             tabs[index].appId = appId
             tabs[index].htmlContent = htmlContent
             tabs[index].systemTabType = nil
@@ -2248,6 +2296,7 @@ extension BrowserViewModel {
         realmNavigations.removeValue(forKey: tabId)?.task.cancel()
         tabNavigationIndex[tabId] = index
         tabs[tabIndex].url = url
+        reconcileBookmarkFlag(forTabAt: tabIndex)
 
         // RN consumes the same `onTabUpdated` event it already handles for
         // title/icon, so no new bridge event is required.

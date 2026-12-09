@@ -1077,7 +1077,7 @@ private struct TabCardView: View {
             Spacer()
 
             // Collection Star (titled "Step-In-Sight")
-            if tab.title != TM.active.blackTab() {
+            if tab.title != TM.active.blackTab(), tab.supportsBookmark {
                 Button(action: {
                     // Persist the bookmark by URL (survives the tab closing) and
                     // notify RN side-processing.

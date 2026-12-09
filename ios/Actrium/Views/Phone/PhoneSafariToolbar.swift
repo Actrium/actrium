@@ -139,8 +139,11 @@ struct PhoneSafariToolbar: View {
             }
 
             // The bookmark affordance lives inside the address capsule; tapping
-            // the icon toggles it for the current page.
-            bookmarkIcon
+            // the icon toggles it for the current page. Only http(s) pages can
+            // be bookmarked, so the star is hidden for other schemes.
+            if tab?.supportsBookmark == true {
+                bookmarkIcon
+            }
         }
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity)

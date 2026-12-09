@@ -115,6 +115,14 @@ struct Tab: Identifiable {
     /// Tab bookmark status (managed by RN side)
     var isBookmarked: Bool
 
+    /// Bookmarks are URL-keyed http(s) entries. Tabs with another scheme
+    /// (`actr://`, `about:blank`, no address) have nothing to bookmark, so the
+    /// star affordance is hidden and writes are rejected.
+    var supportsBookmark: Bool {
+        guard let scheme = url?.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https"
+    }
+
     /// Tab status: alive or dead
     var status: TabStatus
 

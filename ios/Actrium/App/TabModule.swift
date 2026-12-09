@@ -273,12 +273,18 @@ class TabModule: NSObject {
             }
             
             // Persist by URL so the bookmark survives the tab closing.
-            if viewModel.tabs.contains(where: { $0.id == uuid }) {
-                _ = viewModel.setBookmark(payloadMarked, for: uuid)
-                resolve(true)
-            } else {
+            guard viewModel.tabs.contains(where: { $0.id == uuid }) else {
                 reject("TAB_NOT_FOUND", "Tab with ID \(payloadTabId) not found", nil)
+                return
             }
+            // Propagate a rejected write: a tab with a non-http(s) address has
+            // no URL-keyed bookmark, so resolve only when the write succeeded
+            // (the ViewModel raises the changed event on success only).
+            guard viewModel.setBookmark(payloadMarked, for: uuid) else {
+                reject("BOOKMARK_UNAVAILABLE", "This tab's address cannot be bookmarked", nil)
+                return
+            }
+            resolve(true)
         }
     }
     

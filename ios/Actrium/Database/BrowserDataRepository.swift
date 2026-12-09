@@ -3,6 +3,7 @@ import ActriumCore
 
 private let browserDataLogger = AppLogger.database
 private let iOSHistoryBackfillKey = "apple_ios_local_history_backfilled_v1"
+private let iOSBookmarkBackfillKey = "apple_ios_bookmarks_backfilled_from_tabs_v1"
 
 final class BrowserDataRepository {
     static let shared = BrowserDataRepository()
@@ -118,10 +119,28 @@ final class BrowserDataRepository {
         }
     }
 
+    /// Canonical bookmark identity. The scheme and host are case-insensitive,
+    /// but the path and query stay case-sensitive: servers can serve different
+    /// resources at `/docs` and `/Docs`, so collapsing case there would merge
+    /// distinct bookmarks or reopen the wrong tab.
+    static func canonicalAddress(_ url: URL) -> String {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url.absoluteString
+        }
+        components.scheme = components.scheme?.lowercased()
+        components.host = components.host?.lowercased()
+        return components.string ?? url.absoluteString
+    }
+
+    static func canonicalAddress(_ address: String) -> String? {
+        guard let url = URL(string: address) else { return nil }
+        return canonicalAddress(url)
+    }
+
     @discardableResult
     func deleteBookmark(address: String) -> Bool {
         guard let url = URL(string: address), Self.isBrowserPageURL(url) else { return false }
-        let succeeded = database?.deleteBookmark(address: url.absoluteString) == true
+        let succeeded = database?.deleteBookmark(address: Self.canonicalAddress(url)) == true
         if succeeded {
             scheduleSyncAfterLocalChange()
         }
@@ -135,12 +154,12 @@ final class BrowserDataRepository {
         guard let url = URL(string: address), Self.isBrowserPageURL(url), let database else {
             return false
         }
-        let normalizedAddress = url.absoluteString
+        let normalizedAddress = Self.canonicalAddress(url)
         let succeeded: Bool
         if bookmarked {
             let now = Int64(Date().timeIntervalSince1970)
             let existing = database.loadRecentBookmarks(limit: bookmarkReadLimit).first {
-                $0.address.caseInsensitiveCompare(normalizedAddress) == .orderedSame
+                Self.canonicalAddress($0.address) == normalizedAddress
             }
             let item = AppleBrowserBookmarkItem(
                 id: existing?.id ?? UUID().uuidString,
@@ -172,22 +191,25 @@ final class BrowserDataRepository {
         return succeeded
     }
 
-    /// Mirror bookmarked tabs into storage. This is intentionally additive: a
-    /// bookmark is keyed by URL and must survive its tab closing, so this never
-    /// deletes stale entries. Removal happens only through `setBookmark(...)`
-    /// when the user unbookmarks.
-    func saveBookmarkedTabs(_ tabs: [Tab]) {
-        guard let database else { return }
+    /// One-time migration of legacy tab `isBookmarked` flags into the URL-keyed
+    /// bookmark store. After this runs, bookmarks are written only through the
+    /// explicit `setBookmark(...)` path, so an ordinary tab save can never
+    /// re-insert a bookmark the user deleted or leak a stale star onto a new
+    /// address. Guarded by a meta flag so it happens exactly once.
+    func backfillBookmarksIfNeeded(_ tabs: [Tab]) {
+        guard let database, !database.hasMetaFlag(iOSBookmarkBackfillKey) else { return }
         let now = Int64(Date().timeIntervalSince1970)
-        var changed = false
+        var succeeded = true
+        var migrated = false
         for (index, tab) in tabs.enumerated() {
             guard tab.isBookmarked,
                   let url = tab.url,
                   Self.isBrowserPageURL(url) else { continue }
+            migrated = true
             let item = AppleBrowserBookmarkItem(
                 id: tab.id.uuidString,
                 title: normalizedTitle(tab.title, url: url),
-                address: url.absoluteString,
+                address: Self.canonicalAddress(url),
                 createdAtUnixSeconds: now,
                 updatedAtUnixSeconds: now,
                 sortOrder: Int32(index),
@@ -195,10 +217,13 @@ final class BrowserDataRepository {
                 ownerKind: "tab",
                 ownerId: tab.id.uuidString
             )
-            changed = database.upsertBookmarkItem(item) || changed
+            succeeded = database.upsertBookmarkItem(item) && succeeded
         }
-        if changed {
-            scheduleSyncAfterLocalChange()
+        if succeeded {
+            _ = database.setMetaFlag(iOSBookmarkBackfillKey)
+            if migrated {
+                scheduleSyncAfterLocalChange()
+            }
         }
     }
 

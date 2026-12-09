@@ -481,7 +481,7 @@ struct ChromeTabCardView: View {
                 Spacer(minLength: 0)
 
                 // Bookmark button
-                if tab.title != TM.active.blackTab() {
+                if tab.title != TM.active.blackTab(), tab.supportsBookmark {
                     Button(action: {
                         toggleBookmark()
                     }) {
@@ -512,7 +512,7 @@ struct ChromeTabCardView: View {
             viewModel.loadSnapshotIfNeeded(for: tab.id)
         }
         .contextMenu {
-            if tab.title != TM.active.blackTab() {
+            if tab.title != TM.active.blackTab(), tab.supportsBookmark {
                 Button {
                     toggleBookmark()
                 } label: {

@@ -7,8 +7,7 @@ final class BookmarkPersistenceTests: XCTestCase {
         let address = uniqueBookmarkAddress()
         defer { removeBookmark(address) }
 
-        let url = URL(string: address)!
-        let tab = Tab(title: "Bookmark test", url: url)
+        let tab = Tab(title: "Bookmark test", url: URL(string: address)!)
         let viewModel = BrowserViewModel()
         viewModel.tabs = [tab]
         viewModel.currentTabId = tab.id
@@ -20,9 +19,16 @@ final class BookmarkPersistenceTests: XCTestCase {
         viewModel.closeTab(id: tab.id)
 
         XCTAssertTrue(viewModel.tabs.isEmpty)
+        // Reload from storage after the close: the bookmark is URL-keyed and
+        // must not depend on the tab still existing.
+        viewModel.refreshBookmarks()
         XCTAssertTrue(
             viewModel.bookmarks.contains { sameAddress($0.address, address) },
             "Closing a tab must not delete its URL-keyed bookmark"
+        )
+        XCTAssertTrue(
+            BrowserDataRepository.shared.loadBookmarks().contains { sameAddress($0.address, address) },
+            "The bookmark must still be in storage after the tab is closed"
         )
     }
 
@@ -30,8 +36,7 @@ final class BookmarkPersistenceTests: XCTestCase {
         let address = uniqueBookmarkAddress()
         defer { removeBookmark(address) }
 
-        let url = URL(string: address)!
-        let tab = Tab(title: "Bookmark test", url: url)
+        let tab = Tab(title: "Bookmark test", url: URL(string: address)!)
         let viewModel = BrowserViewModel()
         viewModel.tabs = [tab]
         viewModel.currentTabId = tab.id
@@ -43,14 +48,118 @@ final class BookmarkPersistenceTests: XCTestCase {
         XCTAssertFalse(viewModel.tabs.first?.isBookmarked ?? true)
     }
 
+    func testNavigatingAwayClearsStarButKeepsBookmark() {
+        let addressA = uniqueBookmarkAddress()
+        let addressB = uniqueBookmarkAddress()
+        defer {
+            removeBookmark(addressA)
+            removeBookmark(addressB)
+        }
+
+        let tab = Tab(title: "Page A", url: URL(string: addressA)!)
+        let viewModel = BrowserViewModel()
+        viewModel.tabs = [tab]
+        viewModel.currentTabId = tab.id
+        viewModel.tabSlotPositions[tab.id] = 0
+
+        XCTAssertTrue(viewModel.setBookmark(true, for: tab.id))
+
+        // Navigate the same tab to a different page. The tab keeps its UUID but
+        // its address changes, so the star must follow the address, and the
+        // ordinary tab save must not insert the new page into Favorites.
+        viewModel.submitAddress(addressB)
+
+        XCTAssertEqual(viewModel.tabs.first?.url?.absoluteString, addressB)
+        XCTAssertFalse(viewModel.tabs.first?.isBookmarked ?? true)
+        XCTAssertTrue(viewModel.bookmarks.contains { sameAddress($0.address, addressA) })
+        XCTAssertFalse(
+            BrowserDataRepository.shared.loadBookmarks().contains { sameAddress($0.address, addressB) },
+            "Navigating away must not create a bookmark for the new address"
+        )
+    }
+
+    func testReopeningFavoriteRestoresStar() {
+        let address = uniqueBookmarkAddress()
+        defer { removeBookmark(address) }
+
+        let tab = Tab(title: "Favorite", url: URL(string: address)!)
+        let viewModel = BrowserViewModel()
+        viewModel.tabs = [tab]
+        viewModel.currentTabId = tab.id
+        viewModel.tabSlotPositions[tab.id] = 0
+
+        XCTAssertTrue(viewModel.setBookmark(true, for: tab.id))
+        viewModel.closeTab(id: tab.id)
+        XCTAssertTrue(viewModel.tabs.isEmpty)
+
+        guard let bookmark = BrowserDataRepository.shared.loadBookmarks()
+            .first(where: { sameAddress($0.address, address) }) else {
+            return XCTFail("Bookmark should survive the tab closing")
+        }
+
+        let reopened = viewModel.openBookmark(bookmark)
+
+        XCTAssertNotNil(reopened)
+        XCTAssertTrue(
+            viewModel.tabs.first(where: { $0.id == reopened?.id })?.isBookmarked == true,
+            "Reopening a favorite must restore the star for its URL"
+        )
+    }
+
+    func testBookmarkIdentityPreservesPathCase() {
+        let base = uniqueBookmarkAddress()
+        let lower = base + "/docs"
+        let upper = base + "/Docs"
+        defer {
+            removeBookmark(lower)
+            removeBookmark(upper)
+        }
+
+        XCTAssertTrue(setBookmark(lower))
+        XCTAssertTrue(setBookmark(upper))
+
+        let stored = BrowserDataRepository.shared.loadBookmarks()
+        XCTAssertTrue(
+            stored.contains { sameAddress($0.address, lower) },
+            "The lower-case path entry must exist"
+        )
+        XCTAssertTrue(
+            stored.contains { sameAddress($0.address, upper) },
+            "The upper-case path entry must be stored separately, not folded into the lower-case one"
+        )
+    }
+
+    func testUnsupportedSchemeIsNotBookmarkable() {
+        let realmURL = URL(string: "actr://realm-\(UUID().uuidString.lowercased()).example")!
+        let tab = Tab(title: "Realm", url: realmURL)
+        let viewModel = BrowserViewModel()
+        viewModel.tabs = [tab]
+        viewModel.currentTabId = tab.id
+        viewModel.tabSlotPositions[tab.id] = 0
+
+        XCTAssertFalse(tab.supportsBookmark)
+        XCTAssertFalse(viewModel.setBookmark(true, for: tab.id))
+        XCTAssertFalse(viewModel.toggleBookmark(for: tab.id))
+        XCTAssertFalse(viewModel.tabs.first?.isBookmarked ?? true)
+    }
+
     // MARK: - Helpers
 
     private func uniqueBookmarkAddress() -> String {
         "https://bookmark-\(UUID().uuidString.lowercased()).example/page"
     }
 
+    private func setBookmark(_ address: String) -> Bool {
+        BrowserDataRepository.shared.setBookmark(
+            title: "Bookmark test",
+            address: address,
+            favicon: nil,
+            bookmarked: true
+        )
+    }
+
     private func sameAddress(_ lhs: String, _ rhs: String) -> Bool {
-        lhs.caseInsensitiveCompare(rhs) == .orderedSame
+        BrowserDataRepository.canonicalAddress(lhs) == BrowserDataRepository.canonicalAddress(rhs)
     }
 
     private func removeBookmark(_ address: String) {

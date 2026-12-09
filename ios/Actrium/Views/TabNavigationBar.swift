@@ -373,7 +373,7 @@ struct TabItemView: View {
                 onSelect()
             }
             .contextMenu {
-                if tab.title != TM.active.blackTab() {
+                if tab.title != TM.active.blackTab(), tab.supportsBookmark {
                     Button {
                         onToggleBookmark()
                     } label: {
