@@ -63,17 +63,19 @@ function mathBlock(state, start, end, silent) {
 
 function mathInline(state, silent) {
   const { pos, posMax, src } = state;
-  if (src[pos] !== '$' || src[pos + 1] === '$') return false;
+  const start = pos + 1;
+  if (src[pos] !== '$' || start === posMax || src[start] === '$' || /\s/u.test(src[start])) return false;
 
-  for (let end = pos + 1; end < posMax && src[end] !== '\n'; end++) {
+  for (let end = start; end < posMax && src[end] !== '\n'; end++) {
     if (src[end] === '\\' && (src[end + 1] === '$' || src[end + 1] === '\\')) {
       end++;
       continue;
     }
     if (src[end] !== '$') continue;
-    // A delimiter immediately followed by a digit is usually a new price.
-    if (/[0-9]/u.test(src[end + 1] ?? '')) return false;
-    if (!silent) state.push('math_inline', '', 0).content = src.slice(pos + 1, end);
+    // A closing dollar must touch the formula and cannot introduce another price.
+    const next = end + 1 < posMax ? src[end + 1] : '';
+    if (/\s/u.test(src[end - 1]) || /[0-9]/u.test(next)) return false;
+    if (!silent) state.push('math_inline', '', 0).content = src.slice(start, end);
     state.pos = end + 1;
     return true;
   }

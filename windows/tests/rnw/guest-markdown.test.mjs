@@ -59,6 +59,19 @@ test('recognizes inline math in Markdown and preserves its TeX source', () => {
   assert.equal(escapedDelimiter.children.find((token) => token.type === 'math_inline')?.content, String.raw`x + \$ + y`);
 });
 
+test('keeps prices selectable when a sentence also contains inline math', () => {
+  for (const [source, prefix, tex, suffix] of [
+    ['Costs $5 per month and $x$ is the rate.', 'Costs $5 per month and ', 'x', ' is the rate.'],
+    ['Costs $5 or $10 per month and $x$ is the rate.', 'Costs $5 or $10 per month and ', 'x', ' is the rate.'],
+    ['Costs $5 per month and $5x$ is the total.', 'Costs $5 per month and ', '5x', ' is the total.'],
+  ]) {
+    const { units } = prepareGuestMarkdown(parser.parse(source, {}));
+    assert.deepEqual(units.map((unit) => [unit.kind, unit.text ?? unit.node.value]), [
+      ['text', prefix], ['atom', tex], ['text', suffix],
+    ]);
+  }
+});
+
 test('recognizes multiline display math and retains the line breaks', () => {
   const tex = ['\\begin{aligned}', 'x &= 1 \\\\', 'y &= 2', '\\end{aligned}'].join('\n');
   const source = `Before\n$$\n${tex}\n$$\nAfter`;
@@ -68,7 +81,7 @@ test('recognizes multiline display math and retains the line breaks', () => {
 });
 
 test('leaves escaped, unfinished and code math as literal text', () => {
-  for (const input of [String.raw`Escaped \$x^2\$`, '`$x^2$`', 'Price $5', 'Price $5 or $10', '$x\ny$', '$$\nx^2']) {
+  for (const input of [String.raw`Escaped \$x^2\$`, '`$x^2$`', 'Price $5', 'Price $5 or $10', '$ x$', '$x $', '$x\ny$', '$$\nx^2']) {
     const tokens = parser.parse(input, {}).flatMap((token) => [token, ...token.children ?? []]);
     assert.equal(tokens.some(({ type }) => type.startsWith('math_')), false, input);
   }
