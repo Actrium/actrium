@@ -90,9 +90,18 @@ object GuestTabStore {
             }
             openTabs.clear()
             openTabs.addAll(restored)
-            activeTabId = json.optString("activeTabId").takeIf { id ->
-                id.isNotEmpty() && restored.any { it.tabId == id }
-            } ?: restored.firstOrNull()?.tabId
+            activeTabId = if (!json.has("activeTabId")) {
+                restored.firstOrNull()?.tabId
+            } else {
+                val persistedId = json.optString("activeTabId")
+                when {
+                    // An empty ID is an explicitly selected blank tab, not
+                    // missing session data.
+                    persistedId.isEmpty() -> null
+                    restored.any { it.tabId == persistedId } -> persistedId
+                    else -> restored.firstOrNull()?.tabId
+                }
+            }
             // Restored tabs keep the thumbnail captured when they were last
             // visible (stale, but far better than a black placeholder).
             for (tab in restored) {
