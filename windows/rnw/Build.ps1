@@ -125,6 +125,102 @@ function Update-TextInputCoordinates([string] $sourceRoot) {
     if ($updated -cne $source) { [IO.File]::WriteAllText($path, $updated) }
 }
 
+function Update-TextInputSubmit([string] $sourceRoot) {
+    $directory = Join-Path $sourceRoot 'Microsoft.ReactNative/Fabric/Composition/TextInput'
+    $headerPath = Join-Path $directory 'WindowsTextInputComponentView.h'
+    $sourcePath = Join-Path $directory 'WindowsTextInputComponentView.cpp'
+    $header = [IO.File]::ReadAllText($headerPath)
+    $source = [IO.File]::ReadAllText($sourcePath)
+    $newline = if ($source.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $signature = 'bool ShouldSubmit(' + $newline +
+        '      const winrt::Microsoft::ReactNative::Composition::Input::CharacterReceivedRoutedEventArgs &args) noexcept;'
+    $parameters = 'uint32_t keyCode,' + $newline +
+        '    const winrt::Microsoft::ReactNative::Composition::Input::KeyboardSource &keyboard) noexcept'
+    $declaration = 'bool ShouldSubmit(' + $parameters + ';'
+    $definition = 'bool WindowsTextInputComponentView::ShouldSubmit(' + $parameters
+    $updated = $source
+    if (!$updated.Contains($definition)) {
+        $start = $updated.IndexOf('bool WindowsTextInputComponentView::ShouldSubmit(', [StringComparison]::Ordinal)
+        $end = $updated.IndexOf('void WindowsTextInputComponentView::OnCharacterReceived(', [StringComparison]::Ordinal)
+        if ($start -lt 0 -or $end -le $start) { throw "The TextInput submit handler does not match RNW $rnwVersion." }
+        $oldSubmit = $updated.Substring($start, $end - $start)
+        $body = $oldSubmit.IndexOf(' {', [StringComparison]::Ordinal)
+        if ($body -lt 0) { throw "The TextInput submit signature does not match RNW $rnwVersion." }
+        $newSubmit = $definition + $oldSubmit.Substring($body).Replace('args.KeyCode()', 'keyCode').Replace('args.KeyboardSource()', 'keyboard')
+        $updated = $updated.Remove($start, $end - $start).Insert($start, $newSubmit)
+    }
+    $keyDown = 'void WindowsTextInputComponentView::OnKeyDown(' + $newline +
+        '    const winrt::Microsoft::ReactNative::Composition::Input::KeyRoutedEventArgs &args) noexcept {'
+    $routeSubmit = @'
+  // RichEdit can insert a newline on key down. Let CharacterReceived submit this chord.
+  if (m_multiline && args.Key() == winrt::Windows::System::VirtualKey::Enter &&
+      ShouldSubmit('\r', args.KeyboardSource())) {
+    Super::OnKeyDown(args);
+    return;
+  }
+'@
+    $changes = [ordered]@{
+        $keyDown = $keyDown + $newline + ($routeSubmit -replace '\r?\n', $newline)
+        '  if (ShouldSubmit(args)) {' = '  if (ShouldSubmit(args.KeyCode(), args.KeyboardSource())) {' + $newline +
+            '    args.Handled(true);'
+        '      onSubmitEditingArgs.eventCount = ++m_nativeEventCount;' =
+            '      // Submitting does not change the text revision used for controlled updates.' + $newline +
+            '      onSubmitEditingArgs.eventCount = m_nativeEventCount;'
+    }
+    foreach ($before in $changes.Keys) {
+        $after = $changes[$before]
+        if ($updated.Contains($after)) { continue }
+        $position = $updated.IndexOf($before, [StringComparison]::Ordinal)
+        if ($position -lt 0 -or $position -ne $updated.LastIndexOf($before, [StringComparison]::Ordinal)) {
+            throw "The TextInput submit patch does not match RNW $rnwVersion."
+        }
+        $updated = $updated.Replace($before, $after)
+    }
+    if (!$header.Contains($declaration)) {
+        if (!$header.Contains($signature)) { throw "The TextInput submit declaration does not match RNW $rnwVersion." }
+        [IO.File]::WriteAllText($headerPath, $header.Replace($signature, $declaration))
+    }
+    if ($updated -cne $source) { [IO.File]::WriteAllText($sourcePath, $updated) }
+}
+
+function Update-IslandFocus([string] $sourceRoot) {
+    $rootPath = Join-Path $sourceRoot 'Microsoft.ReactNative/Fabric/Composition/RootComponentView.cpp'
+    $root = [IO.File]::ReadAllText($rootPath)
+    $newline = if ($root.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $suffix = $newline + '  }'
+    $before = '    winrt::get_self<winrt::Microsoft::ReactNative::implementation::ComponentView>(value)->onGotFocus(args);' + $suffix
+    $after = $before + ' else {' + $newline + '    m_focusedComponent = nullptr;' + $suffix
+    if (!$root.Contains($after)) {
+        $position = $root.IndexOf($before, [StringComparison]::Ordinal)
+        if ($position -lt 0 -or $position -ne $root.LastIndexOf($before, [StringComparison]::Ordinal)) {
+            throw "The focused component reset does not match RNW $rnwVersion."
+        }
+        [IO.File]::WriteAllText($rootPath, $root.Replace($before, $after))
+    }
+
+    $path = Join-Path $sourceRoot 'Microsoft.ReactNative/Fabric/Composition/ReactNativeIsland.cpp'
+    $source = [IO.File]::ReadAllText($path)
+    $anchor = '    // ContentIsland does not support weak_ref, so we cannot use auto_revoke for these events'
+    $handler = @'
+    focusController.LostFocus([weakThis = get_weak()](auto const &, auto const &) {
+      if (auto island = weakThis.get()) {
+        if (auto rootView = island->GetComponentView()) {
+          rootView->SetFocusedComponent(nullptr, winrt::Microsoft::ReactNative::FocusNavigationDirection::None);
+        }
+      }
+    });
+
+'@
+    $newline = if ($source.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $handler = ($handler -replace '\r?\n', $newline) + $newline
+    if ($source.Contains($handler + $anchor)) { return }
+    $position = $source.IndexOf($anchor, [StringComparison]::Ordinal)
+    if ($position -lt 0 -or $position -ne $source.LastIndexOf($anchor, [StringComparison]::Ordinal)) {
+        throw "The island focus patch does not match RNW $rnwVersion."
+    }
+    [IO.File]::WriteAllText($path, $source.Insert($position, $handler))
+}
+
 Push-Location -LiteralPath $work
 $previousCl = $env:CL
 $previousLink = $env:LINK
@@ -160,6 +256,8 @@ try {
     }
         $rnwSource = (Resolve-Path -LiteralPath 'node_modules/react-native-windows').Path
         Update-TextInputCoordinates $rnwSource
+        Update-TextInputSubmit $rnwSource
+        Update-IslandFocus $rnwSource
         $rnw = Join-Path $rnwSource 'Microsoft.ReactNative.Cxx'
         # RNW's source project references must inherit the Helper's x64 platform.
         $solution = "windows/$name.sln"

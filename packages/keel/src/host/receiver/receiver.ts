@@ -5,6 +5,7 @@
  */
 
 import React from 'react';
+import { getTextInputSync, type TextInputSyncProps } from '../../shared/text-input';
 import type { ComponentRegistry } from '../registry';
 import {
   type BridgeValue,
@@ -744,6 +745,29 @@ export class Receiver {
     return el;
   }
 
+  private getLiveTextInputCallbacks(node: NodeInstance) {
+    const callbacks: TextInputSyncProps & { onSubmitEditing?: () => unknown } = {};
+    const isMounted = () => this.nodeMap.get(node.id) === node;
+    const sync = getTextInputSync((node.props as TextInputSyncProps).__keelTextInput);
+    // An edit can replace these Guest callbacks before React commits the new props.
+    if (sync) {
+      callbacks.__keelTextInput = {
+        eventCount: sync.eventCount,
+        onEdit: (edit) => {
+          if (isMounted()) getTextInputSync((node.props as TextInputSyncProps).__keelTextInput)?.onEdit(edit);
+        },
+      };
+    }
+    if (typeof node.props.onSubmitEditing === 'function') {
+      callbacks.onSubmitEditing = () => {
+        if (!isMounted() || node.props.editable === false) return;
+        const submit = node.props.onSubmitEditing;
+        if (typeof submit === 'function') return submit();
+      };
+    }
+    return callbacks;
+  }
+
   /**
    * Render single node
    *
@@ -802,6 +826,7 @@ export class Receiver {
     const { key: _key, ref: _ref, ...filteredProps } = node.props;
     const props: Record<string, unknown> = {
       ...filteredProps,
+      ...(node.type === 'TextInput' && this.getLiveTextInputCallbacks(node)),
       key: `keel-${id}`,
       ref: nodeRef, // Inject ref for Remote Ref method calls
     };

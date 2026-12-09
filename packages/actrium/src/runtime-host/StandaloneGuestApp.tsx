@@ -4,7 +4,6 @@ import {
   Image as NativeImage,
   NativeEventEmitter,
   NativeModules,
-  Pressable as NativePressable,
   Text as NativeText,
   type ViewStyle,
   View as NativeView,
@@ -33,6 +32,7 @@ import {
 } from './contract';
 import { createHostModules, type ActrCall } from './host-modules';
 import { createGuestMenuComponents, guestMenuNames } from './guest-menu';
+import { GuestPressable } from './GuestPressable';
 import { GuestTTS, type GuestTTSBridge } from './guest-tts';
 import { guestImage } from './GuestFileImage';
 import {
@@ -87,7 +87,7 @@ const GuestButton: React.FC<GuestButtonProps> = ({
   accessibilityLabel,
   testID,
 }) => (
-  <NativePressable
+  <GuestPressable
     accessibilityRole='button'
     accessibilityLabel={accessibilityLabel ?? title}
     testID={testID}
@@ -103,7 +103,7 @@ const GuestButton: React.FC<GuestButtonProps> = ({
     {children ?? <NativeText style={{ color: '#ffffff', fontSize: 16, fontWeight: '600' }}>
       {title}
     </NativeText>}
-  </NativePressable>
+  </GuestPressable>
 );
 
 type GuestImageProps = React.ComponentProps<typeof NativeImage>;
