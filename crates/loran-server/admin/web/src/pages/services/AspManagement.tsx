@@ -243,6 +243,7 @@ export function AspManagement({
         {active === "pools" && (
           <AspResourcePools
             dashboard={dashboard}
+            inventory={inventory}
             busy={busy}
             writesEnabled={writesEnabled}
             run={run}

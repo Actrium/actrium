@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -238,6 +238,17 @@ impl Store {
             .lock()
             .map_err(|_| anyhow::anyhow!("database lock failed"))?;
         let tx = connection.transaction()?;
+        let value = run(&tx)?;
+        tx.commit()?;
+        Ok(value)
+    }
+
+    fn placement_tx<T>(&self, run: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        let mut connection = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("database lock failed"))?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let value = run(&tx)?;
         tx.commit()?;
         Ok(value)
@@ -491,16 +502,59 @@ impl Store {
         &self,
         package: Package,
         name: String,
+        pool: Uuid,
+        resources: Resources,
         key: &str,
         fingerprint: &str,
     ) -> Result<Service> {
-        self.tx(|tx| {
+        self.placement_tx(|tx| {
             if let Some(id) = request(tx, key, fingerprint)? {
                 return load_service(tx, id.parse()?);
             }
-            let service = insert_service(tx, package, name)?;
+            validate_resources(resources)?;
+            let mut service = insert_service(tx, package, name)?;
+            service.prepared_resources = Some(resources);
+            check_pool(tx, pool, &service)?;
+            service.pool_id = Some(pool);
+            save_service(tx, &service)?;
             remember(tx, key, fingerprint, service.id)?;
             Ok(service)
+        })
+    }
+
+    pub fn place_prepared(&self, id: Uuid, pool: Uuid, resources: Resources) -> Result<Service> {
+        self.placement_tx(|tx| {
+            let mut service = load_service(tx, id)?;
+            ensure!(
+                service.state == "available"
+                    && service.realm.is_none()
+                    && service.deployment.is_none(),
+                "only an available prepared Service can change placement"
+            );
+            validate_resources(resources)?;
+            service.prepared_resources = Some(resources);
+            check_pool(tx, pool, &service)?;
+            service.pool_id = Some(pool);
+            save_service(tx, &service)?;
+            Ok(service)
+        })
+    }
+
+    pub fn delete_prepared(&self, id: Uuid) -> Result<()> {
+        self.placement_tx(|tx| {
+            let mut service = load_service(tx, id)?;
+            if service.state == "deleted" {
+                return Ok(());
+            }
+            ensure!(
+                service.state == "available"
+                    && service.realm.is_none()
+                    && service.deployment.is_none(),
+                "only an available prepared Service can be deleted"
+            );
+            service.state = "deleted".into();
+            service.pool_id = None;
+            save_service(tx, &service)
         })
     }
 
@@ -545,6 +599,10 @@ impl Store {
                 service.deployment.is_none() && service.state == "available",
                 "Service is not available"
             );
+            ensure!(
+                service.pool_id == Some(pool),
+                "Service is bound to a different resource pool"
+            );
             check_pool(tx, pool, &service)?;
             service.state = "reserved".into();
             service.pool_id = Some(pool);
@@ -566,7 +624,6 @@ impl Store {
                 service.lease_until = Some(now() + LEASE_SECONDS);
             } else {
                 service.state = "available".into();
-                service.pool_id = None;
                 service.lease_id = None;
                 service.lease_until = None;
             }
@@ -654,11 +711,18 @@ impl Store {
     pub(crate) fn reserve_application(
         &self,
         operation: Uuid,
-        pool: Uuid,
         services: &[ApplicationService],
         hold: ApplicationHold,
     ) -> Result<()> {
-        self.tx(|tx| reserve_application_services(tx, operation, pool, services, hold))
+        self.tx(|tx| reserve_application_services(tx, operation, services, hold))
+    }
+
+    pub(crate) fn application_placements(
+        &self,
+        operation: Uuid,
+        services: &[Uuid],
+    ) -> Result<BTreeMap<Uuid, Uuid>> {
+        self.tx(|tx| application_placements(tx, operation, services))
     }
 
     pub(crate) fn cancel_application(&self, operation: Uuid) -> Result<()> {
@@ -679,7 +743,7 @@ impl Store {
             }
             tx.execute(
                 "UPDATE services SET document=json_set(document,
-                     '$.state', 'available', '$.pool_id', NULL,
+                     '$.state', 'available',
                      '$.lease_id', NULL, '$.lease_until', NULL)
                  WHERE json_extract(document, '$.state') = 'application_reserved'
                      AND json_extract(document, '$.lease_id') = ?1",
@@ -705,10 +769,17 @@ impl Store {
             reserve_application_services(
                 tx,
                 input.operation_id,
-                input.pool_id,
                 &services,
                 ApplicationHold::Binding,
             )?;
+            let ids = services
+                .iter()
+                .map(|service| service.id)
+                .collect::<Vec<_>>();
+            ensure!(
+                application_placements(tx, input.operation_id, &ids)? == input.placements,
+                "Application placements differ from the bound Services"
+            );
             let mut primary = None;
             for placement in services {
                 let mut service = load_service(tx, placement.id)?;
@@ -1121,7 +1192,6 @@ fn recent(last_seen: u64) -> bool {
 fn reserve_application_services(
     tx: &Transaction<'_>,
     operation: Uuid,
-    pool: Uuid,
     services: &[ApplicationService],
     hold: ApplicationHold,
 ) -> Result<()> {
@@ -1151,18 +1221,32 @@ fn reserve_application_services(
             Ok(service)
         })
         .collect::<Result<Vec<_>>>()?;
+    let distinct = placements
+        .iter()
+        .map(|service| service.id)
+        .collect::<std::collections::BTreeSet<_>>();
+    ensure!(
+        distinct.len() == placements.len(),
+        "duplicate prepared Service"
+    );
     if held > 0 {
         ensure!(
             held == placements.len()
                 && placements.iter().all(|service| {
                     service.state == "application_reserved"
                         && service.lease_id == Some(operation)
-                        && service.pool_id == Some(pool)
+                        && service.pool_id.is_some()
                 }),
             "operation already holds a different Application reservation"
         );
     }
     for mut service in placements {
+        let pool = service.pool_id.ok_or_else(|| {
+            PlacementUnavailable(format!(
+                "Prepared Service {} needs a resource pool",
+                service.name
+            ))
+        })?;
         if held == 0 {
             if service.state != "available" || service.deployment.is_some() {
                 return Err(PlacementUnavailable(format!(
@@ -1174,7 +1258,6 @@ fn reserve_application_services(
             check_pool(tx, pool, &service)?;
         }
         service.state = "application_reserved".into();
-        service.pool_id = Some(pool);
         service.lease_id = Some(operation);
         // A binding can already have a published Realm, so a reservation replay
         // must preserve it. Only explicit cancellation or dispatch consumes it.
@@ -1187,6 +1270,50 @@ fn reserve_application_services(
         };
         save_service(tx, &service)?;
     }
+    Ok(())
+}
+
+fn application_placements(
+    tx: &Transaction<'_>,
+    operation: Uuid,
+    services: &[Uuid],
+) -> Result<BTreeMap<Uuid, Uuid>> {
+    let mut placements = BTreeMap::new();
+    for id in services {
+        let service = load_service(tx, *id)?;
+        ensure!(
+            service.state == "application_reserved" && service.lease_id == Some(operation),
+            "Application does not hold the selected prepared Service"
+        );
+        ensure!(
+            service.lease_until.is_none(),
+            "Application binding is not durable"
+        );
+        let pool = service
+            .pool_id
+            .context("Prepared Service has no resource pool")?;
+        ensure!(
+            placements.insert(*id, pool).is_none(),
+            "duplicate prepared Service"
+        );
+    }
+    let held: usize = tx.query_row(
+        "SELECT count(*) FROM services WHERE json_extract(document, '$.state') = 'application_reserved' AND json_extract(document, '$.lease_id') = ?1",
+        [operation.to_string()],
+        |row| row.get(0),
+    )?;
+    ensure!(
+        held == placements.len(),
+        "Application holds a different set of Services"
+    );
+    Ok(placements)
+}
+
+fn validate_resources(resources: Resources) -> Result<()> {
+    ensure!(
+        resources.cpu_millis > 0 && resources.memory_bytes > 0 && resources.storage_bytes > 0,
+        "CPU, memory and storage budgets must be positive"
+    );
     Ok(())
 }
 
@@ -1397,7 +1524,6 @@ fn expire_at(service: &mut Service, at: u64) {
         && matches!(service.state.as_str(), "reserved" | "application_reserved")
     {
         service.state = "available".into();
-        service.pool_id = None;
         service.lease_id = None;
         service.lease_until = None;
     }
@@ -1910,7 +2036,33 @@ mod tests {
             front: None,
             publisher_id: Some(publisher_id),
         };
-        let service = store.prepare(package, "Echo".into(), "request", "fingerprint")?;
+        let pool = Uuid::new_v4();
+        let resources = Resources::for_profile(&package.profile);
+        let capacity = Capacity {
+            backend: Backend::Vm,
+            architecture: "x86_64".into(),
+            cpu_millis: resources.cpu_millis,
+            memory_bytes: resources.memory_bytes,
+            storage_bytes: resources.storage_bytes,
+            profiles: vec![package.profile.clone()],
+            storage_class: None,
+            kubernetes: None,
+        };
+        store.tx(|tx| {
+            tx.execute(
+                "INSERT INTO pools VALUES (?1,'Test pool','certificate',1,?2,?3)",
+                params![pool.to_string(), serde_json::to_string(&capacity)?, now()],
+            )?;
+            Ok(())
+        })?;
+        let service = store.prepare(
+            package,
+            "Echo".into(),
+            pool,
+            resources,
+            "request",
+            "fingerprint",
+        )?;
         let before = serde_json::to_value(&service)?;
 
         assert!(store.remove_publisher(publisher_id)?);
@@ -1976,6 +2128,10 @@ mod tests {
 
             native.lease_until = Some(0);
             save_service(tx, &native)?;
+            assert!(check_pool(tx, pool_id, &container).is_err());
+            native.state = "deleted".into();
+            native.pool_id = None;
+            save_service(tx, &native)?;
             check_pool(tx, pool_id, &container)
         })
     }
@@ -1988,9 +2144,9 @@ mod tests {
         let capacity = Capacity {
             backend: Backend::Vm,
             architecture: "x86_64".into(),
-            cpu_millis: resources.cpu_millis,
-            memory_bytes: resources.memory_bytes,
-            storage_bytes: resources.storage_bytes,
+            cpu_millis: resources.cpu_millis * 2,
+            memory_bytes: resources.memory_bytes * 2,
+            storage_bytes: resources.storage_bytes * 2,
             profiles: vec!["actr.component/1".into()],
             storage_class: None,
             kubernetes: None,
@@ -2014,7 +2170,10 @@ mod tests {
                     front: None,
                     publisher_id: None,
                 };
-                *id = insert_service(tx, package, name.into())?.id;
+                let mut service = insert_service(tx, package, name.into())?;
+                service.pool_id = Some(pool);
+                save_service(tx, &service)?;
+                *id = service.id;
             }
             Ok(ids)
         })?;
@@ -2030,33 +2189,32 @@ mod tests {
     }
 
     #[test]
-    fn application_reservation_is_atomic_under_capacity_contention() -> Result<()> {
-        let (_dir, store, pool, [primary, dependency]) = application_fixture()?;
+    fn application_reservation_is_atomic_under_contention() -> Result<()> {
+        let (_dir, store, _pool, [primary, dependency]) = application_fixture()?;
+        let competing = Uuid::new_v4();
+        store.reserve_application(
+            competing,
+            &[placement(&store, dependency)?],
+            ApplicationHold::Binding,
+        )?;
         let request = Uuid::new_v4();
         let failure = store.reserve_application(
             request,
-            pool,
             &[placement(&store, primary)?, placement(&store, dependency)?],
             ApplicationHold::Reservation,
         );
         assert!(matches!(failure, Err(error) if error.is::<PlacementUnavailable>()));
-        for id in [primary, dependency] {
-            let service = store.service(id)?;
-            assert_eq!(service.state, "available");
-            assert!(service.realm.is_none() && service.lease_id.is_none());
-        }
+        let service = store.service(primary)?;
+        assert_eq!(service.state, "available");
+        assert!(service.realm.is_none() && service.lease_id.is_none());
+        store.cancel_application(competing)?;
 
         let start = std::sync::Barrier::new(2);
         let first = placement(&store, primary)?;
-        let second = placement(&store, dependency)?;
+        let second = placement(&store, primary)?;
         let attempt = |service| {
             start.wait();
-            store.reserve_application(
-                Uuid::new_v4(),
-                pool,
-                &[service],
-                ApplicationHold::Reservation,
-            )
+            store.reserve_application(Uuid::new_v4(), &[service], ApplicationHold::Reservation)
         };
         std::thread::scope(|scope| {
             let first = scope.spawn(move || attempt(first));
@@ -2074,13 +2232,13 @@ mod tests {
     fn expired_application_reservation_recovers_and_dispatches_only_once() -> Result<()> {
         use crate::protocol::DispatchApplication;
 
-        let (_dir, store, pool, [primary, dependency]) = application_fixture()?;
+        let (_dir, store, pool, [primary, _dependency]) = application_fixture()?;
         let operation_id = Uuid::new_v4();
         let request = DispatchApplication {
             operation_id,
             service_id: primary,
             dependency_services: BTreeMap::new(),
-            pool_id: pool,
+            placements: BTreeMap::from([(primary, pool)]),
             realm_profile: "signed profile".into(),
         };
         let expire_reservation = |id| {
@@ -2092,7 +2250,6 @@ mod tests {
         };
         store.reserve_application(
             operation_id,
-            pool,
             &[placement(&store, primary)?],
             ApplicationHold::Reservation,
         )?;
@@ -2101,8 +2258,7 @@ mod tests {
 
         store.reserve_application(
             Uuid::new_v4(),
-            pool,
-            &[placement(&store, dependency)?],
+            &[placement(&store, primary)?],
             ApplicationHold::Reservation,
         )?;
         let deploy = || {
@@ -2116,7 +2272,7 @@ mod tests {
         };
         assert!(matches!(deploy(), Err(error) if error.is::<PlacementUnavailable>()));
         assert!(store.operations()?.is_empty());
-        expire_reservation(dependency)?;
+        expire_reservation(primary)?;
 
         assert_eq!(deploy()?.id, operation_id);
         assert!(store.cancel_application(operation_id).is_err());
@@ -2135,9 +2291,9 @@ mod tests {
         let (dir, store, pool, [primary, _]) = application_fixture()?;
         let operation = Uuid::new_v4();
         let selected = || Ok::<_, anyhow::Error>([placement(&store, primary)?]);
-        store.reserve_application(operation, pool, &selected()?, ApplicationHold::Reservation)?;
-        store.reserve_application(operation, pool, &selected()?, ApplicationHold::Binding)?;
-        store.reserve_application(operation, pool, &selected()?, ApplicationHold::Reservation)?;
+        store.reserve_application(operation, &selected()?, ApplicationHold::Reservation)?;
+        store.reserve_application(operation, &selected()?, ApplicationHold::Binding)?;
+        store.reserve_application(operation, &selected()?, ApplicationHold::Reservation)?;
         drop(store);
         let store = Store::open(&dir.path().join("asp.db"))?;
         store.tx(|tx| {
@@ -2150,7 +2306,6 @@ mod tests {
         let contender = Uuid::new_v4();
         let failure = store.reserve_application(
             contender,
-            pool,
             &[placement(&store, primary)?],
             ApplicationHold::Reservation,
         );
@@ -2161,7 +2316,7 @@ mod tests {
             operation_id: operation,
             service_id: primary,
             dependency_services: BTreeMap::new(),
-            pool_id: pool,
+            placements: BTreeMap::from([(primary, pool)]),
             realm_profile: "signed profile".into(),
         };
         assert!(
@@ -2177,7 +2332,6 @@ mod tests {
         );
         store.reserve_application(
             contender,
-            pool,
             &[placement(&store, primary)?],
             ApplicationHold::Reservation,
         )?;
@@ -2230,7 +2384,7 @@ mod tests {
                 operation_id: Uuid::new_v4(),
                 service_id: downstream,
                 dependency_services: BTreeMap::from([("index".into(), upstream)]),
-                pool_id: pool,
+                placements: BTreeMap::from([(upstream, pool), (downstream, pool)]),
                 realm_profile: "signed profile".into(),
             },
             vec![placement(store, upstream)?, consumer],
@@ -2261,6 +2415,226 @@ mod tests {
     }
 
     #[test]
+    fn prepared_budget_survives_cancellation_and_moves_atomically() -> Result<()> {
+        let (dir, store, first_pool, [first, second]) = application_fixture()?;
+        let capacity = store.pools()?.remove(0).capacity;
+        let second_pool = Uuid::new_v4();
+        store.tx(|tx| {
+            tx.execute(
+                "INSERT INTO pools VALUES (?1,'Other pool','other-certificate',1,?2,?3)",
+                params![
+                    second_pool.to_string(),
+                    serde_json::to_string(&capacity)?,
+                    now()
+                ],
+            )?;
+            Ok(())
+        })?;
+        let resources = store.service(first)?.prepared_resources();
+        store.place_prepared(first, second_pool, resources)?;
+        let operation = Uuid::new_v4();
+        store.reserve_application(
+            operation,
+            &[placement(&store, first)?],
+            ApplicationHold::Binding,
+        )?;
+        assert!(store.place_prepared(first, first_pool, resources).is_err());
+        assert!(store.delete_prepared(first).is_err());
+        store.cancel_application(operation)?;
+        assert_eq!(store.service(first)?.pool_id, Some(second_pool));
+        drop(store);
+        let store = Store::open(&dir.path().join("asp.db"))?;
+        assert_eq!(store.service(first)?.pool_id, Some(second_pool));
+        assert_eq!(store.service(first)?.state, "available");
+        assert_eq!(store.service(second)?.pool_id, Some(first_pool));
+        store.delete_prepared(first)?;
+        assert!(store.service(first)?.pool_id.is_none());
+        let package = store.service(second)?.package;
+        let prepared = store.prepare(
+            package.clone(),
+            "replacement".into(),
+            second_pool,
+            resources,
+            "one",
+            "fingerprint",
+        )?;
+        let replay = store.prepare(
+            package,
+            "replacement".into(),
+            second_pool,
+            resources,
+            "one",
+            "fingerprint",
+        )?;
+        assert_eq!(prepared.id, replay.id);
+        Ok(())
+    }
+
+    #[test]
+    fn prepare_concurrency_does_not_overallocate_pool_budget() -> Result<()> {
+        let (dir, store, pool, [first, second]) = application_fixture()?;
+        let package = store.service(first)?.package;
+        let resources = store.service(first)?.prepared_resources();
+        store.delete_prepared(first)?;
+        store.delete_prepared(second)?;
+        store.tx(|tx| {
+            let mut capacity: Capacity = serde_json::from_str(&tx.query_row::<String, _, _>(
+                "SELECT capacity FROM pools WHERE id=?1",
+                [pool.to_string()],
+                |row| row.get(0),
+            )?)?;
+            capacity.cpu_millis = resources.cpu_millis;
+            capacity.memory_bytes = resources.memory_bytes;
+            capacity.storage_bytes = resources.storage_bytes;
+            tx.execute(
+                "UPDATE pools SET capacity=?2 WHERE id=?1",
+                params![pool.to_string(), serde_json::to_string(&capacity)?],
+            )?;
+            Ok(())
+        })?;
+        let other_store = Store::open(&dir.path().join("asp.db"))?;
+        let barrier = std::sync::Barrier::new(2);
+        let run = |store: &Store, key: &'static str| {
+            barrier.wait();
+            store.prepare(package.clone(), key.into(), pool, resources, key, key)
+        };
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| run(&store, "first"));
+            let second = scope.spawn(|| run(&other_store, "second"));
+            assert_ne!(
+                first.join().unwrap().is_ok(),
+                second.join().unwrap().is_ok()
+            );
+        });
+        assert_eq!(
+            store
+                .services()?
+                .into_iter()
+                .filter(|service| service.state == "available")
+                .count(),
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn application_tasks_follow_each_prepared_services_pool() -> Result<()> {
+        let (_dir, store, primary_pool, [primary, dependency]) = application_fixture()?;
+        let capacity = store.pools()?.remove(0).capacity;
+        let dependency_pool = Uuid::new_v4();
+        store.tx(|tx| {
+            tx.execute(
+                "INSERT INTO pools VALUES (?1,'Other pool','other-certificate',1,?2,?3)",
+                params![
+                    dependency_pool.to_string(),
+                    serde_json::to_string(&capacity)?,
+                    now()
+                ],
+            )?;
+            Ok(())
+        })?;
+        let resources = store.service(dependency)?.prepared_resources();
+        store.place_prepared(dependency, dependency_pool, resources)?;
+        let mut caller = placement(&store, primary)?;
+        caller.dependencies.insert("index".into(), dependency);
+        let selected = vec![placement(&store, dependency)?, caller];
+        let operation = Uuid::new_v4();
+        store.reserve_application(operation, &selected, ApplicationHold::Binding)?;
+        let placements = store.application_placements(operation, &[primary, dependency])?;
+        assert_eq!(
+            placements,
+            BTreeMap::from([(primary, primary_pool), (dependency, dependency_pool)])
+        );
+        let request = crate::protocol::DispatchApplication {
+            operation_id: operation,
+            service_id: primary,
+            dependency_services: BTreeMap::from([("index".into(), dependency)]),
+            placements,
+            realm_profile: "signed profile".into(),
+        };
+        store.launch_application(&request, selected, "dispatch", "test@example.com", true)?;
+        let index_operation = pending_job(&store, dependency)?;
+        store.provisioned(
+            index_operation,
+            deployment_fixture(&store.service(dependency)?),
+            None,
+        )?;
+        assert!(
+            store
+                .poll(primary_pool, "certificate", &capacity, &[], &[], false)?
+                .is_none()
+        );
+        let task = store
+            .poll(
+                dependency_pool,
+                "other-certificate",
+                &capacity,
+                &[],
+                &[],
+                false,
+            )?
+            .context("dependency task")?;
+        assert_eq!(task.pool_id, dependency_pool);
+        let observation = WorkloadObservation {
+            service_id: dependency,
+            revision: task.revision,
+            health: WorkloadHealth::Ready,
+            reason: None,
+        };
+        store.poll(
+            dependency_pool,
+            "other-certificate",
+            &capacity,
+            &[successful_report(&task, Some("1.test@example.com".into()))],
+            &[observation],
+            true,
+        )?;
+        let caller_operation = pending_job(&store, primary)?;
+        assert!(store.dependency_bindings(&caller_operation)?.is_some());
+        store.provisioned(
+            caller_operation,
+            deployment_fixture(&store.service(primary)?),
+            None,
+        )?;
+        let task = store
+            .poll(primary_pool, "certificate", &capacity, &[], &[], false)?
+            .context("primary task")?;
+        assert_eq!(task.pool_id, primary_pool);
+        assert_eq!(task.service_id, primary);
+        Ok(())
+    }
+
+    #[test]
+    fn dispatch_rejects_a_changed_pool_without_claiming_services() -> Result<()> {
+        let (_dir, store, pool, [primary, _]) = application_fixture()?;
+        let operation = Uuid::new_v4();
+        let request = crate::protocol::DispatchApplication {
+            operation_id: operation,
+            service_id: primary,
+            dependency_services: BTreeMap::new(),
+            placements: BTreeMap::from([(primary, Uuid::new_v4())]),
+            realm_profile: "signed profile".into(),
+        };
+        assert!(
+            store
+                .launch_application(
+                    &request,
+                    vec![placement(&store, primary)?],
+                    "dispatch",
+                    "test@example.com",
+                    true
+                )
+                .is_err()
+        );
+        let service = store.service(primary)?;
+        assert_eq!(service.state, "available");
+        assert_eq!(service.pool_id, Some(pool));
+        assert!(service.lease_id.is_none());
+        assert!(store.operations()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn mismatched_restart_report_does_not_block_unrelated_work() -> Result<()> {
         let (_dir, store, pool, [first, second]) = application_fixture()?;
         let mut capacity = store.pools()?.remove(0).capacity;
@@ -2279,7 +2653,7 @@ mod tests {
                 operation_id: Uuid::new_v4(),
                 service_id: first,
                 dependency_services: BTreeMap::from([("other".into(), second)]),
-                pool_id: pool,
+                placements: BTreeMap::from([(first, pool), (second, pool)]),
                 realm_profile: "signed profile".into(),
             },
             vec![placement(&store, first)?, placement(&store, second)?],

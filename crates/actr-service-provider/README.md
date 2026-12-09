@@ -116,9 +116,11 @@ processing operations for the same pool.
 The capacity in Agent settings is the administrator's placement budget for
 that pool. The default CPU and memory budget for each newly prepared Service
 is 2 vCPU and 4 GiB. The default storage budget is 2 GiB for Actor Container
-and 1 GiB for other profiles. The example pool budgets fit one Service.
-Set a larger pool budget for Applications that place multiple Services on
-the same pool. Kubernetes makes the final scheduling decision. Package-specific
+and 1 GiB for other profiles. An administrator can adjust these budgets when
+preparing a Service. A prepared Service reserves its pool's ASP budget until
+it is removed or its deployed workload has been cleaned up. This is an ASP
+accounting reservation, not a physical reservation on the host or cluster.
+The example pool budgets fit one Service. Kubernetes makes the final scheduling decision. Package-specific
 resource limits and runtime requirements are tracked in
 [#630](https://github.com/Actrium/actrium/issues/630).
 
@@ -224,21 +226,22 @@ release. Prepare does not require a Front or a Realm Profile.
 ## Deploy and verify
 
 In Loran Admin, open **Services → ASP** and click **Prepare Service** for
-each Service in the application template. Preparation verifies and caches
-the selected Service release. In **Applications**, choose **Create with
-prepared Service**, select the template, match each Service package to a
-prepared release, and choose an online pool. Applications with multiple
-managed Services require an Open Realm.
+each Service in the application template. Choose a supported online pool and
+resource budget for each Service. Preparation verifies and caches the release
+and reserves that pool's ASP budget. In **Applications**, choose **Create with
+prepared Service**, select the template, and match each Service package to a
+prepared Service. Each Service runs in its own selected pool; multiple Services
+may use different pools. Applications with multiple managed Services require
+an Open Realm.
 
-Preparation records each Service's default resource requirements. The
-Applications form shows the combined requirements and the selected pool's
-available budget. Creating the Application reserves the entire group on the
-selected pool before publishing the Realm. A preliminary reservation can
-expire after 30 minutes. Once Loran has saved the deployment intent, ASP
-binds the prepared Services to its operation ID before Loran publishes the
-Realm. The binding keeps the Services and capacity across restarts. Queuing
-transfers ownership to the managed deployments. Before queuing, the
-Application page offers **Cancel deployment** to release the binding.
+Creating an Application atomically claims the selected prepared Services
+before publishing the Realm, without reserving their budgets a second time.
+A preliminary claim can expire after 30 minutes; expiration and cancellation
+return the Services to the prepared state while retaining their pool budgets.
+Once Loran has saved the deployment intent, ASP binds the prepared Services to
+its operation ID before Loran publishes the Realm. The binding survives restarts.
+Before queuing, the Application page offers **Cancel deployment** to release
+the Application's claim without removing the prepared Services.
 The cancel API also accepts the operation ID for an attempt that has yet to
 publish a Realm.
 
@@ -285,8 +288,8 @@ Once the Service is running and its deployment matches the current Realm
 Profile, use **Open in Actrium** on the application page. For an invite-only
 Realm with no active Owner, retrieve the initial invitation from the same page.
 
-Prepare one built-in release in Loran Admin, reserve it on an enabled
-resource pool, and initialize it with the desired Realm membership policy.
+Prepare one built-in release in Loran Admin with an enabled resource pool,
+then initialize it with the desired Realm membership policy.
 Open the reported explicit `actr://` address in Actrium. In invite-only mode,
 redeem the initial Owner invitation shown by ASP. The managed Service uses a
 separate, package-scoped Realm client key. Send an Echo message through the

@@ -245,9 +245,9 @@ export interface AspResources {
 }
 export interface AspInventory {
   provider: string;
-  pools: { id: string; name: string; profiles: string[]; available: AspResources }[];
+  pools: { id: string; name: string; profiles: string[]; backend: "kubernetes" | "vm"; storage_class: string | null; online: boolean; enabled: boolean; budget: AspResources; allocated: AspResources; available: AspResources }[];
   services: AspManagedService[];
-  prepared_services: { id: string; name: string; profile: string; service_type: string; service_digest: string; resources: AspResources }[];
+  prepared_services: { id: string; name: string; profile: string; service_type: string; service_digest: string; resources: AspResources; pool_id: string | null }[];
   pending_applications: { operation_id: string; app_id: string; retryable: boolean; canceled: boolean; app_active: boolean; creation_failed: boolean; detail: string | null }[];
 }
 export interface AspApplicationRequest {
@@ -256,7 +256,6 @@ export interface AspApplicationRequest {
   template_id: string;
   service_id: string;
   dependency_services?: Record<string, string>;
-  pool_id: string;
   open: boolean;
 }
 export interface AspDeployment {
@@ -579,11 +578,15 @@ export const api = {
       body: JSON.stringify(deployment),
     }),
 
-  prepareAspService: (service: { request_id: string; name: string; service_digest: string }) =>
+  prepareAspService: (service: { request_id: string; name: string; service_digest: string; pool_id: string; resources: AspResources }) =>
     request<AspInventory["prepared_services"][number]>("/services/asp/prepared", {
       method: "POST",
       body: JSON.stringify(service),
     }),
+
+  deleteAspPreparedService: async (id: string) => {
+    await apiResponse(`/asp-management/services/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
 
   createAspApplication: (application: AspApplicationRequest) =>
     request<{ id: string; service_id: string }>("/services/asp/applications", {

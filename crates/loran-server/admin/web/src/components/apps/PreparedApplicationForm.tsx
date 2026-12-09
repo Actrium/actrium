@@ -17,7 +17,6 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
   const [loaded, setLoaded] = useState(false);
   const [inventory, setInventory] = useState<AspInventory>();
   const [templateId, setTemplateId] = useState("");
-  const [poolId, setPoolId] = useState("");
   const [serviceIds, setServiceIds] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -32,22 +31,17 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
       service.service_digest === pkg.sha256 && service.service_type === pkg.type) ?? [],
   })) : [];
   const chosen = slots.map((slot) => slot.prepared.find((item) => item.id === serviceIds[slot.ref]));
-  const complete = slots.length > 0 && chosen.every(Boolean);
-  const pools = complete ? inventory?.pools.filter((pool) =>
-    chosen.every((service) => service && pool.profiles.includes(service.profile))) ?? [] : [];
-  const multiService = slots.length > 1;
-  const required = chosen.reduce((total, service) => ({
-    cpu_millis: total.cpu_millis + (service?.resources.cpu_millis ?? 0),
-    memory_bytes: total.memory_bytes + (service?.resources.memory_bytes ?? 0),
-    storage_bytes: total.storage_bytes + (service?.resources.storage_bytes ?? 0),
-  }), { cpu_millis: 0, memory_bytes: 0, storage_bytes: 0 });
-  const available = pools.find((pool) => pool.id === poolId)?.available;
-  const shortfall = available && {
-    cpu_millis: Math.max(0, required.cpu_millis - available.cpu_millis),
-    memory_bytes: Math.max(0, required.memory_bytes - available.memory_bytes),
-    storage_bytes: Math.max(0, required.storage_bytes - available.storage_bytes),
+  const servicePool = (service: NonNullable<typeof chosen[number]>) => inventory?.pools.find((pool) => pool.id === service.pool_id);
+  const selectable = (service: NonNullable<typeof chosen[number]>) => {
+    const pool = servicePool(service);
+    return Boolean(pool?.online && pool.enabled && pool.profiles.includes(service.profile)
+      && (pool.backend !== "kubernetes" || pool.storage_class)
+      && pool.allocated.cpu_millis <= pool.budget.cpu_millis
+      && pool.allocated.memory_bytes <= pool.budget.memory_bytes
+      && pool.allocated.storage_bytes <= pool.budget.storage_bytes);
   };
-  const hasShortfall = shortfall && Object.values(shortfall).some((quantity) => quantity > 0);
+  const complete = slots.length > 0 && chosen.every((service) => service && selectable(service));
+  const multiService = slots.length > 1;
   const noPreparedServices = loaded && (inventory?.prepared_services.length ?? 0) === 0;
 
   useEffect(() => {
@@ -71,7 +65,7 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !selection || !complete || !poolId) return;
+    if (busy || !selection || !complete) return;
     const fields = new FormData(event.currentTarget);
     const options: Omit<AspApplicationRequest, "request_id"> = {
       name: String(fields.get("name")).trim(),
@@ -79,7 +73,6 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
       service_id: serviceIds[selection.primary_package],
       dependency_services: Object.fromEntries(slots.filter(({ ref }) => ref !== selection.primary_package)
         .map(({ ref }) => [ref, serviceIds[ref]])),
-      pool_id: poolId,
       open: multiService || fields.get("membership") === "open",
     };
     const payload = JSON.stringify(options);
@@ -125,7 +118,6 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
             <select className={field} value={templateId} required onChange={(event) => {
               setTemplateId(event.currentTarget.value);
               setServiceIds({});
-              setPoolId("");
             }}>
               <option value="">Select a template</option>
               {templates.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
@@ -141,11 +133,15 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
                   disabled={prepared.length === 0}
                   onChange={(event) => {
                     setServiceIds({ ...serviceIds, [ref]: event.currentTarget.value });
-                    setPoolId("");
                   }}
                 >
                   <option value="">{prepared.length ? "Select a prepared Service" : "No matching prepared Service"}</option>
-                  {prepared.map((item) => <option key={item.id} value={item.id}>{item.name} · {formatAspResources(item.resources)}</option>)}
+                  {prepared.map((item) => {
+                    const pool = servicePool(item);
+                    return <option key={item.id} value={item.id} disabled={!selectable(item)}>
+                      {item.name} · {pool?.name ?? "Needs resource pool"} · {formatAspResources(item.resources)}{pool && !selectable(item) ? " · Pool unavailable" : ""}
+                    </option>;
+                  })}
                 </select>
               </label>
               {loaded && prepared.length === 0 && (
@@ -162,42 +158,7 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
               )}
             </div>
           ))}
-          {complete && <p>Required · {formatAspResources(required)}</p>}
-          <div className="space-y-1">
-            <label className="block">Resource pool
-              <select
-                className={field}
-                name="pool"
-                value={poolId}
-                disabled={!complete || pools.length === 0}
-                onChange={(event) => setPoolId(event.currentTarget.value)}
-                required
-              >
-                <option value="">
-                  {!complete
-                    ? "Select prepared Services first"
-                    : pools.length
-                      ? "Select an online pool"
-                      : "No matching online pool"}
-                </option>
-                {pools.map((pool) => <option key={pool.id} value={pool.id}>{pool.name}</option>)}
-              </select>
-            </label>
-            {complete && pools.length === 0 && (
-              <p className="text-xs text-amber-800">
-                No online resource pool supports the selected Service profile.{" "}
-                <Link
-                  to="/admin/services/asp?tab=pools"
-                  onClick={onClose}
-                  className="font-medium text-blue-700 hover:underline"
-                >
-                  Manage resource pools in ASP →
-                </Link>
-              </p>
-            )}
-          </div>
-          {available && <p>Available · {formatAspResources(available)}</p>}
-          {hasShortfall && <p role="status">Budget shortfall · {formatAspResources(shortfall)}</p>}
+          <p className="text-xs text-gray-500">Each Service uses the resource pool and budget selected when it was prepared.</p>
           <label className="block">Join policy
             <select className={field} name="membership" key={String(multiService)} defaultValue={multiService ? "open" : "invite-only"}>
               {!multiService && <option value="invite-only">Invitation required</option>}
@@ -210,7 +171,7 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
           <button type="button" className={managementButton.secondary} disabled={busy} onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className={managementButton.primary} disabled={busy || !complete || !pools.length || !poolId}>
+          <button type="submit" className={managementButton.primary} disabled={busy || !complete}>
             {busy ? "Creating application…" : "Create application"}
           </button>
         </div>

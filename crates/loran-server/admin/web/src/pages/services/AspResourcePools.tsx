@@ -1,6 +1,6 @@
 import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Check, Copy, Plus } from "lucide-react";
-import { api } from "../../lib/api";
+import { api, type AspInventory } from "../../lib/api";
 import { formatAspResources } from "../../lib/asp-resources";
 import { cn, copyText } from "../../lib/utils";
 import { ManagementDialog } from "../../components/ui/ManagementDialog";
@@ -50,6 +50,7 @@ function poolStatus(pool: Pool) {
 
 export function AspResourcePools({
   dashboard,
+  inventory,
   busy,
   writesEnabled,
   run,
@@ -59,6 +60,7 @@ export function AspResourcePools({
   clearFeedback,
 }: {
   dashboard: Dashboard | null;
+  inventory: AspInventory | null;
   busy: boolean;
   writesEnabled: boolean;
   run: Run;
@@ -72,6 +74,7 @@ export function AspResourcePools({
   const copyAttempt = useRef(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = dashboard?.pools.find((pool) => pool.id === selectedId);
+  const selectedBudget = inventory?.pools.find((pool) => pool.id === selectedId);
 
   function closeAddDialog() {
     clearFeedback();
@@ -336,6 +339,12 @@ export function AspResourcePools({
                 <dt className="font-medium text-gray-500">Storage class</dt>
                 <dd>{selected.capacity.storage_class ?? "—"}</dd>
               </div>
+              {selectedBudget && <>
+                <div><dt className="font-medium text-gray-500">Allocated ASP budget</dt><dd>{formatAspResources(selectedBudget.allocated)}</dd></div>
+                <div><dt className="font-medium text-gray-500">Available ASP budget</dt><dd>{formatAspResources(selectedBudget.available)}</dd></div>
+                {(selectedBudget.allocated.cpu_millis > selectedBudget.budget.cpu_millis || selectedBudget.allocated.memory_bytes > selectedBudget.budget.memory_bytes || selectedBudget.allocated.storage_bytes > selectedBudget.budget.storage_bytes) &&
+                  <div role="status" className="text-amber-800">Allocated budget exceeds the current pool budget.</div>}
+              </>}
             </dl>
             {selected.capacity.kubernetes && (
               <div className="rounded-lg bg-gray-50 p-3">

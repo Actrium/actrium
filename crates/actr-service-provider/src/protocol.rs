@@ -121,6 +121,8 @@ pub struct PreparePublished {
     pub request_id: Uuid,
     pub name: String,
     pub service_digest: String,
+    pub pool_id: Uuid,
+    pub resources: Resources,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -131,7 +133,6 @@ pub struct CreatePublishedApplication {
     pub service_id: Uuid,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependency_services: BTreeMap<String, Uuid>,
-    pub pool_id: Uuid,
     pub open: bool,
 }
 
@@ -141,7 +142,7 @@ pub struct DispatchApplication {
     pub service_id: Uuid,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependency_services: BTreeMap<String, Uuid>,
-    pub pool_id: Uuid,
+    pub placements: BTreeMap<Uuid, Uuid>,
     pub realm_profile: String,
 }
 
@@ -153,6 +154,7 @@ pub struct PreparedService {
     pub service_type: String,
     pub service_digest: String,
     pub resources: Resources,
+    pub pool_id: Option<Uuid>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -176,6 +178,12 @@ pub struct ManagedPool {
     pub id: Uuid,
     pub name: String,
     pub profiles: Vec<String>,
+    pub backend: Backend,
+    pub storage_class: Option<String>,
+    pub online: bool,
+    pub enabled: bool,
+    pub budget: Resources,
+    pub allocated: Resources,
     pub available: Resources,
 }
 

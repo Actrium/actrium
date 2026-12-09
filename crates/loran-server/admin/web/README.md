@@ -98,8 +98,8 @@ Enable `[services.asp]` in the Loran configuration using the
 Loran hosts the ASP listener and serves the **Services → ASP** page. Use
 **Manage ASP** to open the ASP console for resource pool management.
 
-From **Services → ASP**, select a signed release from the published catalog
-and click **Prepare Service**. In **Applications**, choose **Create with
-prepared Service**, select a template and a prepared release for each Service,
-then choose a resource pool. Open the resulting Application to see the Service
-bindings and launch Actrium.
+From **Services → ASP**, select a signed release, an online resource pool, and
+the resource budget, then click **Prepare Service**. In **Applications**,
+choose **Create with prepared Service**, select a template and a prepared
+Service for each package. Services in one Application may use different pools.
+Open the resulting Application to see the bindings and launch Actrium.

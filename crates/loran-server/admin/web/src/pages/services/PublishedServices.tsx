@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { Plus, RefreshCw } from "lucide-react";
-import { api, type AspInventory, type PublishedPackage } from "../../lib/api";
+import { api, type AspInventory, type AspResources, type PublishedPackage } from "../../lib/api";
 import { formatAspResources } from "../../lib/asp-resources";
 import { operationId } from "../../lib/utils";
 import { ManagementDialog } from "../../components/ui/ManagementDialog";
@@ -25,6 +25,27 @@ const serviceProfiles = [
 const pageSize = 10;
 
 type PreparedService = AspInventory["prepared_services"][number];
+type Budget = { cpu: string; memory: string; storage: string };
+
+function asResources(budget: Budget): AspResources | null {
+  const values = [Number(budget.cpu) * 1000, Number(budget.memory) * 1024 ** 3, Number(budget.storage) * 1024 ** 3].map(Math.round);
+  if (values.some((value) => !Number.isSafeInteger(value) || value <= 0)) return null;
+  return { cpu_millis: values[0], memory_bytes: values[1], storage_bytes: values[2] };
+}
+
+function budgetFor(resources: AspResources): Budget {
+  return { cpu: String(resources.cpu_millis / 1000), memory: String(resources.memory_bytes / 1024 ** 3), storage: String(resources.storage_bytes / 1024 ** 3) };
+}
+
+function BudgetFields({ value, onChange, disabled }: { value: Budget; onChange: (value: Budget) => void; disabled: boolean }) {
+  return <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+    {([ ["cpu", "CPU (vCPU)"], ["memory", "Memory (GiB)"], ["storage", "Storage (GiB)"] ] as const).map(([key, label]) => (
+      <label key={key} className="block">{label}
+        <input className={field} type="number" min="0.001" step="0.001" required disabled={disabled} value={value[key]} onChange={(event) => onChange({ ...value, [key]: event.currentTarget.value })} />
+      </label>
+    ))}
+  </div>;
+}
 
 export function PublishedServices({
   inventory,
@@ -44,6 +65,11 @@ export function PublishedServices({
     [],
   );
   const [release, setRelease] = useState("");
+  const [poolId, setPoolId] = useState("");
+  const [budget, setBudget] = useState<Budget>({ cpu: "2", memory: "4", storage: "1" });
+  const [editPoolId, setEditPoolId] = useState("");
+  const [editBudget, setEditBudget] = useState<Budget>({ cpu: "2", memory: "4", storage: "1" });
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [loadingReleases, setLoadingReleases] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -53,6 +79,16 @@ export function PublishedServices({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [releaseRefresh, setReleaseRefresh] = useState(0);
   const attempt = useRef<{ fingerprint: string; id: string } | null>(null);
+  const selectedProfile = source === "local"
+    ? localReleases.find((item) => item.sha256 === release)?.runtime
+    : externalReleases.find((item) => item.sha256 === release)?.profile;
+  const availablePools = (inventory?.pools ?? []).filter((pool) => pool.online && pool.enabled && (pool.backend !== "kubernetes" || pool.storage_class) && !!selectedProfile && pool.profiles.includes(selectedProfile));
+  const selectedPool = availablePools.find((pool) => pool.id === poolId);
+
+  useEffect(() => {
+    setPoolId("");
+    setBudget({ cpu: "2", memory: "4", storage: selectedProfile === "actr.container/1" ? "2" : "1" });
+  }, [selectedProfile, release]);
 
   useEffect(() => {
     if (!dialog) return;
@@ -86,11 +122,13 @@ export function PublishedServices({
 
   async function prepare(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !release) return;
+    if (busy || !release || !poolId) return;
     const form = event.currentTarget;
     const name = String(new FormData(form).get("name")).trim();
     if (!name) return;
-    const fingerprint = JSON.stringify([source, name, release]);
+    const resources = asResources(budget);
+    if (!resources) { setError("Enter positive CPU, memory and storage budgets."); return; }
+    const fingerprint = JSON.stringify([source, name, release, poolId, resources]);
     const requestId =
       attempt.current?.fingerprint === fingerprint
         ? attempt.current.id
@@ -105,6 +143,8 @@ export function PublishedServices({
           name,
           service_digest: release,
           request_id: requestId,
+          pool_id: poolId,
+          resources,
         });
       } else {
         await api.aspManagement("/services", {
@@ -113,6 +153,8 @@ export function PublishedServices({
           publisher_id: source,
           front: null,
           request_id: requestId,
+          pool_id: poolId,
+          resources,
         });
       }
       attempt.current = null;
@@ -141,6 +183,43 @@ export function PublishedServices({
     if (page !== safePage) setPage(safePage);
   }, [page, safePage]);
   const selected = all.find((service) => service.id === selectedId);
+  const poolName = (id: string | null) => inventory?.pools.find((pool) => pool.id === id)?.name ?? "Needs resource pool";
+  function showDetails(service: PreparedService) {
+    setError("");
+    setConfirmDelete(false);
+    setEditPoolId(service.pool_id ?? "");
+    setEditBudget(budgetFor(service.resources));
+    setSelectedId(service.id);
+  }
+  async function savePlacement(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selected || !editPoolId || busy) return;
+    const resources = asResources(editBudget);
+    if (!resources) { setError("Enter positive CPU, memory and storage budgets."); return; }
+    setBusy(true);
+    setError("");
+    try {
+      await api.aspManagement(`/services/${encodeURIComponent(selected.id)}/placement`, { pool_id: editPoolId, resources });
+      setSelectedId(null);
+      setNotice(`${selected.name} placement updated.`);
+      await onRefresh();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not update Service placement.");
+    } finally { setBusy(false); }
+  }
+  async function removePrepared() {
+    if (!selected || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api.deleteAspPreparedService(selected.id);
+      setSelectedId(null);
+      setNotice(`${selected.name} was removed and its budget released.`);
+      await onRefresh();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not remove prepared Service.");
+    } finally { setBusy(false); }
+  }
   const sourceName = (service: PreparedService) => {
     const publisherId = dashboard?.services.find(
       (item) => item.id === service.id,
@@ -205,6 +284,7 @@ export function PublishedServices({
               columns={[
                 "Service",
                 "Workload profile",
+                "Resource pool",
                 "Resource requirements",
                 "",
               ]}
@@ -222,6 +302,7 @@ export function PublishedServices({
                       </code>
                     </td>
                     <td className={managementCell}>{service.profile}</td>
+                    <td className={managementCell}>{poolName(service.pool_id)}</td>
                     <td className={managementCell}>
                       {formatAspResources(service.resources)}
                     </td>
@@ -229,7 +310,7 @@ export function PublishedServices({
                       <button
                         type="button"
                         className={managementButton.secondary}
-                        onClick={() => setSelectedId(service.id)}
+                        onClick={() => showDetails(service)}
                       >
                         Details
                       </button>
@@ -238,7 +319,7 @@ export function PublishedServices({
                 ))}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={4} className={managementCell + " text-gray-500"}>
+                  <td colSpan={5} className={managementCell + " text-gray-500"}>
                     {query
                       ? "No Services match your search."
                       : "No prepared Services yet. Prepare a signed package to get started."}
@@ -257,8 +338,8 @@ export function PublishedServices({
           onClose={() => setDialog(false)}
         >
           <p className="mb-4 text-sm text-gray-600">
-            Choose a signed Service package. Its Realm and resource pool are
-            selected when an Application is created.
+            Choose a signed Service package and resource pool. Its budget is
+            reserved until the Service is removed and cleaned up.
           </p>
           <form
             className="space-y-4 text-sm"
@@ -338,6 +419,17 @@ export function PublishedServices({
             >
               <RefreshCw size={14} /> Refresh releases
             </button>
+            <label className="block">
+              Resource pool
+              <select className={field} value={poolId} required disabled={busy || !selectedProfile} onChange={(event) => setPoolId(event.currentTarget.value)}>
+                <option value="">{selectedProfile ? "Select an online resource pool" : "Select a release first"}</option>
+                {availablePools.map((pool) => <option key={pool.id} value={pool.id}>{pool.name}</option>)}
+              </select>
+            </label>
+            {selectedProfile && availablePools.length === 0 && <p className="text-amber-800">No online, enabled resource pool supports this workload profile.</p>}
+            {selectedPool && <p className="text-gray-500">Available ASP budget · {formatAspResources(selectedPool.available)}</p>}
+            <BudgetFields value={budget} onChange={setBudget} disabled={busy} />
+            <p className="text-xs text-gray-500">This is an ASP budget, not a reservation of physical cluster or VM resources.</p>
             {error && (
               <p role="alert" className="text-red-700">
                 {error}
@@ -354,7 +446,7 @@ export function PublishedServices({
               </button>
               <button
                 className={managementButton.primary}
-                disabled={busy || loadingReleases || !release}
+                disabled={busy || loadingReleases || !release || !poolId || !asResources(budget)}
               >
                 {busy ? "Verifying package…" : "Prepare Service"}
               </button>
@@ -365,8 +457,8 @@ export function PublishedServices({
       {selected && (
         <ManagementDialog
           title={selected.name}
-          busy={false}
-          onClose={() => setSelectedId(null)}
+          busy={busy}
+          onClose={() => { setSelectedId(null); setError(""); }}
         >
           <dl className="space-y-3 text-sm">
             <div>
@@ -380,6 +472,10 @@ export function PublishedServices({
             <div>
               <dt className="font-medium text-gray-500">Workload profile</dt>
               <dd>{selected.profile}</dd>
+            </div>
+            <div>
+              <dt className="font-medium text-gray-500">Resource pool</dt>
+              <dd>{poolName(selected.pool_id)}</dd>
             </div>
             <div>
               <dt className="font-medium text-gray-500">
@@ -397,6 +493,21 @@ export function PublishedServices({
           <p className="mt-5 text-sm text-gray-600">
             Select this Service when creating an Application from a template.
           </p>
+          {error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}
+          {writesEnabled && <form className="mt-5 space-y-3 text-sm" onSubmit={(event) => void savePlacement(event)}>
+            <label className="block">Change resource pool
+              <select className={field} value={editPoolId} required disabled={busy} onChange={(event) => setEditPoolId(event.currentTarget.value)}>
+                <option value="">Select an online resource pool</option>
+                {(inventory?.pools ?? []).filter((pool) => pool.online && pool.enabled && (pool.backend !== "kubernetes" || pool.storage_class) && pool.profiles.includes(selected.profile)).map((pool) => <option key={pool.id} value={pool.id}>{pool.name} · available {formatAspResources(pool.available)}</option>)}
+              </select>
+            </label>
+            <BudgetFields value={editBudget} onChange={setEditBudget} disabled={busy} />
+            <button className={managementButton.secondary} disabled={busy || !editPoolId || !asResources(editBudget)}>Save placement</button>
+          </form>}
+          {writesEnabled && <div className="mt-4 text-sm">
+            {confirmDelete ? <div className="space-y-2"><p>Remove this prepared Service and release its ASP budget?</p><button type="button" className={managementButton.secondary} disabled={busy} onClick={() => void removePrepared()}>Confirm removal</button></div> :
+              <button type="button" className={managementButton.secondary} disabled={busy} onClick={() => setConfirmDelete(true)}>Remove prepared Service</button>}
+          </div>}
           <Link to="/admin/apps" className={managementButton.primary + " mt-3"}>
             Open Applications
           </Link>

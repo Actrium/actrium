@@ -498,8 +498,14 @@ mod tests {
             )?;
             store.service(operation.service_id)?
         } else {
-            let prepared =
-                store.prepare(package.clone(), "reserved echo".into(), "prepare", "fp")?;
+            let prepared = store.prepare(
+                package.clone(),
+                "reserved echo".into(),
+                pool,
+                crate::protocol::Resources::for_profile(&package.profile),
+                "prepare",
+                "fp",
+            )?;
             let reserved = store.reserve(prepared.id, pool)?;
             let operation = store.initialize(
                 prepared.id,

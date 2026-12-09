@@ -312,6 +312,8 @@ fn management_routes() -> Router<Shared> {
         )
         .route("/pools/{id}/enable", post(enable))
         .route("/services", post(prepare))
+        .route("/services/{id}", axum::routing::delete(delete_prepared))
+        .route("/services/{id}/placement", post(place_prepared))
         .route("/services/{id}/front", post(attach_front))
         .route("/services/{id}/reserve", post(reserve))
         .route("/services/{id}/lease", post(edit_lease))
@@ -585,12 +587,17 @@ impl Server {
             .collect();
         let pools = pools
             .into_iter()
-            .filter(|pool| pool.online && pool.enabled)
             .map(|pool| ManagedPool {
                 id: pool.id,
                 name: pool.name,
+                online: pool.online,
+                enabled: pool.enabled,
+                budget: crate::protocol::Resources::from_capacity(&pool.capacity),
+                allocated: allocated.get(&pool.id).copied().unwrap_or_default(),
                 available: crate::protocol::Resources::from_capacity(&pool.capacity)
                     .remaining(allocated.get(&pool.id).copied().unwrap_or_default()),
+                backend: pool.capacity.backend,
+                storage_class: pool.capacity.storage_class.clone(),
                 profiles: pool.capacity.profiles,
             })
             .collect();
@@ -622,8 +629,14 @@ impl Server {
                     .prepare_package(&input.service_digest, None, &state.catalog)
                     .await?;
                 let name = input.name;
-                store_blocking(move || state.store.prepare(package, name, &key, &fingerprint))
-                    .await?
+                let pool = input.pool_id;
+                let resources = input.resources;
+                store_blocking(move || {
+                    state
+                        .store
+                        .prepare(package, name, pool, resources, &key, &fingerprint)
+                })
+                .await?
             }
         };
         Ok(prepared_service(&service))
@@ -697,7 +710,21 @@ impl Server {
         )?;
         self.state
             .store
-            .reserve_application(input.request_id, input.pool_id, &services, hold)
+            .reserve_application(input.request_id, &services, hold)
+    }
+
+    pub fn application_placements(
+        &self,
+        operation: Uuid,
+        primary: Uuid,
+        dependencies: &BTreeMap<String, Uuid>,
+    ) -> Result<BTreeMap<Uuid, Uuid>> {
+        let services = std::iter::once(primary)
+            .chain(dependencies.values().copied())
+            .collect::<Vec<_>>();
+        self.state
+            .store
+            .application_placements(operation, &services)
     }
 
     pub fn cancel_application(&self, operation: Uuid) -> Result<()> {
@@ -962,6 +989,7 @@ fn prepared_service(service: &Service) -> PreparedService {
         service_type: service.package.service.actor_type.clone(),
         service_digest: service.package.service.sha256.clone(),
         resources: service.prepared_resources(),
+        pool_id: service.pool_id,
     }
 }
 
@@ -1092,6 +1120,8 @@ struct Prepare {
     request_id: Uuid,
     publisher_id: Option<Uuid>,
     front: Option<String>,
+    pool_id: Uuid,
+    resources: crate::protocol::Resources,
 }
 
 async fn prepare(State(state): State<Shared>, Json(input): Json<Prepare>) -> Api<Json<Value>> {
@@ -1103,6 +1133,8 @@ async fn prepare(State(state): State<Shared>, Json(input): Json<Prepare>) -> Api
         &input.package,
         input.publisher_id,
         &input.front,
+        input.pool_id,
+        input.resources,
     ))
     .map_err(anyhow::Error::from)?;
     let existing = {
@@ -1149,9 +1181,43 @@ async fn prepare(State(state): State<Shared>, Json(input): Json<Prepare>) -> Api
         package
     };
     let name = input.name;
-    let service =
-        store_blocking(move || state.store.prepare(package, name, &key, &fingerprint)).await?;
+    let pool = input.pool_id;
+    let resources = input.resources;
+    let service = store_blocking(move || {
+        state
+            .store
+            .prepare(package, name, pool, resources, &key, &fingerprint)
+    })
+    .await?;
     Ok(Json(admin_service(service)?))
+}
+
+#[derive(Deserialize)]
+struct PreparedPlacement {
+    pool_id: Uuid,
+    resources: crate::protocol::Resources,
+}
+
+async fn place_prepared(
+    State(state): State<Shared>,
+    RoutePath(id): RoutePath<Uuid>,
+    Json(input): Json<PreparedPlacement>,
+) -> Api<Json<Value>> {
+    let service = store_blocking(move || {
+        state
+            .store
+            .place_prepared(id, input.pool_id, input.resources)
+    })
+    .await?;
+    Ok(Json(admin_service(service)?))
+}
+
+async fn delete_prepared(
+    State(state): State<Shared>,
+    RoutePath(id): RoutePath<Uuid>,
+) -> Api<StatusCode> {
+    store_blocking(move || state.store.delete_prepared(id)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -1462,7 +1528,27 @@ mod tests {
             front: None,
             publisher_id: None,
         };
-        let mut service = store.prepare(package, "Notes".into(), "test", "test")?;
+        let resources = crate::protocol::Resources::for_profile(&package.profile);
+        let capacity = crate::protocol::Capacity {
+            backend: crate::protocol::Backend::Vm,
+            architecture: "x86_64".into(),
+            cpu_millis: resources.cpu_millis,
+            memory_bytes: resources.memory_bytes,
+            storage_bytes: resources.storage_bytes,
+            profiles: vec![package.profile.clone()],
+            storage_class: None,
+            kubernetes: None,
+        };
+        store.invite("Test pool", "invitation")?;
+        let pool = store
+            .enroll("invitation", "csr", &capacity, None, |_| {
+                Ok(("certificate".into(), "fingerprint".into()))
+            })?
+            .pool_id;
+        store.enable_pool(pool, true)?;
+        store.poll(pool, "fingerprint", &capacity, &[], &[], true)?;
+        let mut service =
+            store.prepare(package, "Notes".into(), pool, resources, "test", "test")?;
         assert_eq!(admin_service(service.clone())?["app_id"], Value::Null);
 
         service.realm = Some("notes@acme.com".into());

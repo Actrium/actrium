@@ -484,11 +484,24 @@ pub(super) async fn create_application(
                         })?
                 }
             };
+            let placements = {
+                let asp_owned = asp.clone();
+                let operation_id = input.request_id;
+                let primary = input.service_id;
+                let dependencies = input.dependency_services.clone();
+                spawn_asp(move || {
+                    asp_owned.application_placements(operation_id, primary, &dependencies)
+                })
+                .await
+                .map_err(|cause| {
+                    unavailable(&format!("Could not read bound Service placements: {cause}"))
+                })?
+            };
             let dispatch = DispatchApplication {
                 operation_id: input.request_id,
                 service_id: input.service_id,
                 dependency_services: input.dependency_services,
-                pool_id: input.pool_id,
+                placements,
                 realm_profile: profile,
             };
             let body = serde_json::to_string(&dispatch)
