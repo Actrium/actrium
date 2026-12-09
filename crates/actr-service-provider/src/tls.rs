@@ -39,6 +39,8 @@ pub fn new_internal_client_identity(ca: &Path, ca_key: &Path) -> Result<(Vec<u8>
         .push(rcgen::DnType::CommonName, "asp-internal-dispatch");
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    // Renewals can reuse the public key, but each certificate needs its own serial number.
+    params.serial_number = Some(Uuid::new_v4().as_bytes().to_vec().into());
     params.not_before = time::OffsetDateTime::now_utc() - time::Duration::minutes(5);
     params.not_after = params.not_before + time::Duration::days(365);
     let certificate = params.signed_by(&client_key, &issuer)?;
@@ -103,6 +105,10 @@ impl Listener {
             .await
             .with_context(|| format!("bind ASP HTTPS listener at {address}"))?;
         Ok(Self { socket, acceptor })
+    }
+
+    pub(crate) fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.socket.local_addr()
     }
 
     pub async fn serve(self, app: Router, cancel: CancellationToken) -> Result<()> {

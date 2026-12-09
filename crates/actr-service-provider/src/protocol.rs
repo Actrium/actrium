@@ -240,6 +240,13 @@ pub struct Enroll {
     pub invitation: String,
     pub csr: String,
     pub capacity: Capacity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_id: Option<Uuid>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct RenewEnrollment {
+    pub csr: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

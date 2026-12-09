@@ -11,7 +11,8 @@ use crate::{
     loran::Loran,
     protocol::{
         Action, DeploymentReceipt, DispatchApplication, Enroll, Enrollment, ManagedInventory,
-        ManagedPool, ManagedService, Poll, PreparePublished, PreparedService, StartPublished, Task,
+        ManagedPool, ManagedService, Poll, PreparePublished, PreparedService, RenewEnrollment,
+        StartPublished, Task,
     },
     publishers::{ConsolePublishers, PublisherSummary, PublisherTrust, RegisterPublisher, Release},
     store::{ApplicationService, Operation, Pool, Service, Store, now},
@@ -107,6 +108,7 @@ impl rustls::client::danger::ServerCertVerifier for PinnedLeafVerifier {
 pub struct Server {
     state: Shared,
     public_url: Url,
+    dispatch_url: Url,
     dispatch_client: reqwest::Client,
 }
 
@@ -165,6 +167,24 @@ impl IntoResponse for ApiError {
     }
 }
 
+fn dispatch_target(public_url: &Url, listen: SocketAddr) -> Result<(Url, SocketAddr)> {
+    let ip = match listen.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
+        IpAddr::V6(ip) if ip.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
+        ip => ip,
+    };
+    let mut url = public_url.join("/v1/internal/application-deployments")?;
+    // A literal IP bypasses the resolver. DNS hosts remain in the URL for TLS SNI.
+    if matches!(url.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_))) {
+        url.set_ip_host(ip)
+            .map_err(|_| anyhow::anyhow!("invalid internal ASP host"))?;
+    }
+    // An explicit URL port takes precedence over the resolver's socket port.
+    url.set_port(Some(listen.port()))
+        .map_err(|_| anyhow::anyhow!("invalid internal ASP port"))?;
+    Ok((url, SocketAddr::new(ip, listen.port())))
+}
+
 impl Server {
     pub async fn bind(config: Config, trust: Arc<dyn PublisherTrust>) -> Result<(Self, Listener)> {
         ensure!(
@@ -212,11 +232,8 @@ impl Server {
             &config.agent_ca,
         )
         .await?;
-        let internal_ip = match config.listen.ip() {
-            IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
-            IpAddr::V6(ip) if ip.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
-            ip => ip,
-        };
+        let (dispatch_url, dispatch_addr) =
+            dispatch_target(&config.public_url, listener.local_addr()?)?;
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let expected_leaf = crate::tls::certificates(&config.tls_certificate)?
             .into_iter()
@@ -246,17 +263,15 @@ impl Server {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(75))
             .resolve(
-                config
-                    .public_url
-                    .host_str()
-                    .context("ASP origin has no host")?,
-                SocketAddr::new(internal_ip, config.listen.port()),
+                dispatch_url.host_str().context("ASP origin has no host")?,
+                dispatch_addr,
             )
             .build()?;
         Ok((
             Self {
                 state,
                 public_url: config.public_url,
+                dispatch_url,
                 dispatch_client,
             },
             listener,
@@ -291,6 +306,10 @@ fn management_routes() -> Router<Shared> {
         .route("/publishers/{id}", axum::routing::delete(remove_publisher))
         .route("/publishers/{id}/packages", get(publisher_packages))
         .route("/invitations", post(invite))
+        .route(
+            "/pools/{id}/recovery-invitations",
+            post(invite_pool_recovery),
+        )
         .route("/pools/{id}/enable", post(enable))
         .route("/services", post(prepare))
         .route("/services/{id}/front", post(attach_front))
@@ -310,6 +329,7 @@ fn router(state: Shared) -> Router {
             post(accept_dispatch),
         )
         .route("/v1/agent/enroll", post(enroll))
+        .route("/v1/agent/{id}/renew", post(renew_enrollment))
         .route("/v1/agent/{id}/poll", post(poll))
         .route("/packages/{name}", get(package_download))
         .layer(middleware::from_fn(security_headers))
@@ -604,11 +624,7 @@ impl Server {
     ) -> Api<DeploymentReceipt> {
         let response = self
             .dispatch_client
-            .post(
-                self.public_url
-                    .join("/v1/internal/application-deployments")
-                    .map_err(anyhow::Error::from)?,
-            )
+            .post(self.dispatch_url.clone())
             .bearer_auth(&self.state.dispatch_token)
             .json(input)
             .send()
@@ -1033,6 +1049,16 @@ async fn invite(State(state): State<Shared>, Json(input): Json<Named>) -> Api<Js
     Ok(Json(json!({"invitation":token,"expires_in":600})))
 }
 
+async fn invite_pool_recovery(
+    State(state): State<Shared>,
+    RoutePath(id): RoutePath<Uuid>,
+) -> Api<Json<Value>> {
+    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let token_hash = digest(token.as_bytes());
+    store_blocking(move || state.store.invite_pool_recovery(id, &token_hash)).await?;
+    Ok(Json(json!({"invitation":token,"expires_in":600})))
+}
+
 #[derive(Deserialize)]
 struct Enable {
     enabled: bool,
@@ -1281,6 +1307,7 @@ async fn enroll(State(state): State<Shared>, Json(input): Json<Enroll>) -> Api<J
             &digest(input.invitation.as_bytes()),
             &input.csr,
             &input.capacity,
+            input.pool_id,
             |id| new_client_certificate(&state.agent_ca, &state.agent_ca_key, &input.csr, id),
         )
     })
@@ -1299,6 +1326,35 @@ async fn enroll(State(state): State<Shared>, Json(input): Json<Enroll>) -> Api<J
             ApiError::from(error)
         }
     })?;
+    Ok(Json(enrollment))
+}
+
+async fn renew_enrollment(
+    State(state): State<Shared>,
+    RoutePath(id): RoutePath<Uuid>,
+    Extension(peer): Extension<PeerCertificate>,
+    Json(input): Json<RenewEnrollment>,
+) -> Api<Json<Enrollment>> {
+    let certificate = peer.0.ok_or_else(|| {
+        ApiError(
+            StatusCode::UNAUTHORIZED,
+            "Agent client certificate required".into(),
+        )
+    })?;
+    if input.csr.len() > 8192 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "invalid renewal request".into(),
+        ));
+    }
+    let enrollment = store_blocking(move || {
+        state
+            .store
+            .renew_pool_certificate(id, &certificate, &input.csr, |id| {
+                new_client_certificate(&state.agent_ca, &state.agent_ca_key, &input.csr, id)
+            })
+    })
+    .await?;
     Ok(Json(enrollment))
 }
 
@@ -1382,6 +1438,27 @@ async fn package_download(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn internal_dispatch_uses_the_listener_port_and_public_hostname() -> Result<()> {
+        let public_url = Url::parse("https://asp.example:9443/")?;
+        let (url, addr) = dispatch_target(&public_url, "0.0.0.0:8443".parse()?)?;
+        assert_eq!(
+            url.as_str(),
+            "https://asp.example:8443/v1/internal/application-deployments"
+        );
+        assert_eq!(addr, "127.0.0.1:8443".parse::<SocketAddr>()?);
+        assert_eq!(public_url.port(), Some(9443));
+
+        let public_url = Url::parse("https://192.0.2.1:9443/")?;
+        let (url, addr) = dispatch_target(&public_url, "[::]:8443".parse()?)?;
+        assert_eq!(
+            url.as_str(),
+            "https://[::1]:8443/v1/internal/application-deployments"
+        );
+        assert_eq!(addr, "[::1]:8443".parse::<SocketAddr>()?);
+        Ok(())
+    }
 
     #[test]
     fn local_publisher_origin_matches_same_domain_regardless_of_port() {

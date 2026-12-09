@@ -104,6 +104,15 @@ Agent image, supply a `kubectl` compatible with the managed cluster. Use
 4. Enable placement for the connected pool in Loran Admin. Keep Agent state on a persistent volume
    or directory to preserve the pool identity and operation journal.
 
+The Agent starts renewing its client certificate 14 days before expiration.
+If it has already expired, use an authenticated Loran Admin session to send
+`POST /admin/api/asp-management/pools/{id}/recovery-invitations` for the existing pool ID.
+Put the returned `invitation` in the Agent's configured `invitation_file` (the
+`invitation` key of its Kubernetes Secret), and restart the Agent if the file or
+configuration is unavailable to the running process. Redeem the invitation within
+10 minutes. Preserve the existing Agent state so it can resume reporting and
+processing operations for the same pool.
+
 The capacity in Agent settings is the administrator's placement budget for
 that pool. The default CPU and memory budget for each newly prepared Service
 is 2 vCPU and 4 GiB. The default storage budget is 2 GiB for Actor Container

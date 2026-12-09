@@ -13,8 +13,8 @@ use uuid::Uuid;
 
 use crate::{
     protocol::{
-        Action, Artifact, Capacity, Deployment, Package, Phase, Report, Resources, Task,
-        WorkloadHealth, WorkloadObservation,
+        Action, Artifact, Capacity, Deployment, Enrollment, Package, Phase, Report, Resources,
+        Task, WorkloadHealth, WorkloadObservation,
     },
     publishers::{Publisher, PublisherSummary},
 };
@@ -193,6 +193,14 @@ impl Store {
                  id TEXT PRIMARY KEY, name TEXT NOT NULL, certificate_hash TEXT NOT NULL UNIQUE,
                  enabled INTEGER NOT NULL DEFAULT 0, capacity TEXT NOT NULL, last_seen INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS pool_recovery_invitations (
+                 token_hash TEXT PRIMARY KEY REFERENCES invitations(token_hash) ON DELETE CASCADE,
+                 pool_id TEXT NOT NULL UNIQUE REFERENCES pools(id)
+             );
+             CREATE TABLE IF NOT EXISTS pool_certificate_renewals (
+                 pool_id TEXT PRIMARY KEY REFERENCES pools(id), csr TEXT NOT NULL,
+                 certificate_hash TEXT NOT NULL, certificate TEXT NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS services (id TEXT PRIMARY KEY, document TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS operations (
                  id TEXT PRIMARY KEY, service_id TEXT NOT NULL REFERENCES services(id),
@@ -247,13 +255,39 @@ impl Store {
         })
     }
 
+    pub fn invite_pool_recovery(&self, pool: Uuid, hash: &str) -> Result<()> {
+        self.tx(|tx| {
+            let id = pool.to_string();
+            let timestamp = now();
+            tx.execute(
+                "DELETE FROM invitations WHERE expires <= ?1 OR token_hash IN
+                    (SELECT token_hash FROM pool_recovery_invitations WHERE pool_id = ?2)",
+                params![timestamp, id],
+            )?;
+            ensure!(
+                tx.execute(
+                    "INSERT INTO invitations (token_hash,name,expires)
+                     SELECT ?1,name,?2 FROM pools WHERE id=?3",
+                    params![hash, timestamp + 600, id],
+                )? == 1,
+                "unknown resource pool"
+            );
+            tx.execute(
+                "INSERT INTO pool_recovery_invitations VALUES (?1,?2)",
+                params![hash, id],
+            )?;
+            Ok(())
+        })
+    }
+
     pub fn enroll(
         &self,
         token_hash: &str,
         csr: &str,
         capacity: &Capacity,
+        expected_pool: Option<Uuid>,
         issue: impl FnOnce(Uuid) -> Result<(String, String)>,
-    ) -> Result<crate::protocol::Enrollment> {
+    ) -> Result<Enrollment> {
         self.tx(|tx| {
             let timestamp = now();
             tx.execute(
@@ -265,18 +299,69 @@ impl Store {
                 [token_hash], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             ).optional()?.context("invalid invitation")?;
             ensure!(expires > timestamp, "invitation has expired");
+            let recovery_pool = tx.query_row(
+                "SELECT pool_id FROM pool_recovery_invitations WHERE token_hash=?1",
+                [token_hash], |row| row.get::<_, String>(0),
+            ).optional()?.map(|id| id.parse::<Uuid>()).transpose()?;
+            ensure!(
+                expected_pool.is_none() || expected_pool == recovery_pool,
+                "a recovery invitation for this resource pool is required"
+            );
             if let Some(response) = response {
                 ensure!(existing_csr.as_deref() == Some(csr), "invitation has already been used");
                 return Ok(serde_json::from_str(&response)?);
             }
-            let id = Uuid::new_v4();
+            let id = recovery_pool.unwrap_or_else(Uuid::new_v4);
             let (certificate, certificate_hash) = issue(id)?;
-            let enrollment = crate::protocol::Enrollment { pool_id: id, certificate };
-            tx.execute("INSERT INTO pools (id,name,certificate_hash,capacity,last_seen) VALUES (?1,?2,?3,?4,0)",
-                params![id.to_string(), name, certificate_hash, serde_json::to_string(capacity)?])?;
+            let enrollment = Enrollment { pool_id: id, certificate };
+            if recovery_pool.is_some() {
+                tx.execute("UPDATE pools SET certificate_hash=?2 WHERE id=?1",
+                    params![id.to_string(), certificate_hash])?;
+                tx.execute("DELETE FROM pool_certificate_renewals WHERE pool_id=?1", [id.to_string()])?;
+            } else {
+                tx.execute("INSERT INTO pools (id,name,certificate_hash,capacity,last_seen) VALUES (?1,?2,?3,?4,0)",
+                    params![id.to_string(), name, certificate_hash, serde_json::to_string(capacity)?])?;
+            }
             tx.execute("UPDATE invitations SET csr=?2,response=?3 WHERE token_hash=?1",
                 params![token_hash, csr, serde_json::to_string(&enrollment)?])?;
             Ok(enrollment)
+        })
+    }
+
+    pub fn renew_pool_certificate(
+        &self,
+        pool: Uuid,
+        current_certificate: &str,
+        csr: &str,
+        issue: impl FnOnce(Uuid) -> Result<(String, String)>,
+    ) -> Result<Enrollment> {
+        self.tx(|tx| {
+            let id = pool.to_string();
+            let registered: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pools WHERE id=?1 AND certificate_hash=?2)",
+                params![id, current_certificate],
+                |row| row.get(0),
+            )?;
+            ensure!(registered, "Agent certificate is not registered for this resource pool");
+            let pending = tx.query_row(
+                "SELECT certificate FROM pool_certificate_renewals WHERE pool_id=?1 AND csr=?2",
+                params![id, csr],
+                |row| row.get::<_, String>(0),
+            ).optional()?;
+            let certificate = match pending {
+                Some(certificate) => certificate,
+                None => {
+                    let (certificate, fingerprint) = issue(pool)?;
+                    tx.execute(
+                        "INSERT INTO pool_certificate_renewals VALUES (?1,?2,?3,?4)
+                         ON CONFLICT(pool_id) DO UPDATE SET csr=excluded.csr,
+                             certificate_hash=excluded.certificate_hash, certificate=excluded.certificate",
+                        params![id, csr, fingerprint, certificate],
+                    )?;
+                    certificate
+                }
+            };
+            Ok(Enrollment { pool_id: pool, certificate })
         })
     }
 
@@ -935,10 +1020,19 @@ impl Store {
         busy: bool,
     ) -> Result<Option<Task>> {
         self.tx(|tx| {
+            let id = pool.to_string();
+            // Keep the current certificate usable until the Agent polls with its persisted replacement.
+            if tx.execute(
+                "UPDATE pools SET certificate_hash=?2 WHERE id=?1 AND EXISTS
+                     (SELECT 1 FROM pool_certificate_renewals WHERE pool_id=?1 AND certificate_hash=?2)",
+                params![id, certificate],
+            )? == 1 {
+                tx.execute("DELETE FROM pool_certificate_renewals WHERE pool_id=?1", [&id])?;
+            }
             let (enabled, prior): (bool, String) = tx
                 .query_row(
                     "SELECT enabled,capacity FROM pools WHERE id=?1 AND certificate_hash=?2",
-                    params![pool.to_string(), certificate],
+                    params![id, certificate],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?
@@ -1662,6 +1756,81 @@ fn realm_has_other_services(tx: &Transaction<'_>, service: &Service) -> Result<b
 mod tests {
     use super::*;
     use crate::protocol::{Artifact, Backend, StartPublished};
+
+    #[test]
+    fn renewing_and_recovering_an_agent_preserves_its_pool_and_queued_work() -> Result<()> {
+        let (_dir, store, pool, [upstream, downstream]) = application_fixture()?;
+        let capacity = dependent_application(&store, pool, upstream, downstream)?;
+        let start = pending_job(&store, upstream)?;
+        store.provisioned(
+            start.clone(),
+            deployment_fixture(&store.service(upstream)?),
+            None,
+        )?;
+
+        let renew = |id| {
+            assert_eq!(id, pool);
+            Ok(("renewed PEM".into(), "renewed fingerprint".into()))
+        };
+        assert!(
+            store
+                .renew_pool_certificate(pool, "wrong fingerprint", "csr", renew)
+                .is_err()
+        );
+        let renewed = store.renew_pool_certificate(pool, "certificate", "csr", renew)?;
+        assert_eq!(renewed.pool_id, pool);
+        let replay = store.renew_pool_certificate(pool, "certificate", "csr", |_| {
+            panic!("retry should return the already issued certificate")
+        })?;
+        assert_eq!(replay.certificate, renewed.certificate);
+        store.poll(pool, "certificate", &capacity, &[], &[], true)?;
+        store.poll(pool, "renewed fingerprint", &capacity, &[], &[], true)?;
+        assert!(store.poll_next_task(pool, "certificate").is_err());
+
+        store.renew_pool_certificate(pool, "renewed fingerprint", "next csr", |_| {
+            Ok(("pending PEM".into(), "pending fingerprint".into()))
+        })?;
+        let recover = |id| {
+            assert_eq!(id, pool);
+            Ok(("recovered PEM".into(), "recovered fingerprint".into()))
+        };
+        store.invite("New pool", "regular token")?;
+        assert!(
+            store
+                .enroll("regular token", "csr", &capacity, Some(pool), recover)
+                .is_err()
+        );
+        store.invite_pool_recovery(pool, "recovery token")?;
+        assert!(
+            store
+                .enroll(
+                    "recovery token",
+                    "csr",
+                    &capacity,
+                    Some(Uuid::new_v4()),
+                    recover
+                )
+                .is_err()
+        );
+        let recovered = store.enroll("recovery token", "csr", &capacity, Some(pool), recover)?;
+        assert_eq!(recovered.pool_id, pool);
+        assert!(
+            store
+                .poll(pool, "pending fingerprint", &capacity, &[], &[], true)
+                .is_err()
+        );
+        assert!(store.poll_next_task(pool, "renewed fingerprint").is_err());
+        let task = store
+            .poll(pool, "recovered fingerprint", &capacity, &[], &[], false)?
+            .unwrap();
+        assert_eq!(task.operation_id, start.id);
+        assert_eq!(task.pool_id, pool);
+        assert_eq!(store.service(upstream)?.pool_id, Some(pool));
+        let pools = store.pools()?;
+        assert_eq!(pools.len(), 1);
+        assert!(pools[0].enabled);
+        Ok(())
+    }
 
     #[test]
     fn removing_a_publisher_preserves_services_and_allows_readding() -> Result<()> {

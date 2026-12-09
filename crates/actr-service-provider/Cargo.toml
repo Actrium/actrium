@@ -41,6 +41,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 url = { workspace = true, features = ["serde"] }
+x509-parser = "0.18"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

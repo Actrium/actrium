@@ -5,14 +5,15 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use actr_service_provider::{
     catalog::{validate_digest, verify_artifact},
     protocol::{
         Action, Artifact, Backend, Capacity, Deployment, Enroll, Enrollment, KubernetesCapacity,
-        NodeResources, Phase, Poll, Report, Task, WorkloadHealth, WorkloadObservation,
+        NodeResources, Phase, Poll, RenewEnrollment, Report, Task, WorkloadHealth,
+        WorkloadObservation,
     },
 };
 use anyhow::{Context, Result, anyhow, ensure};
@@ -395,101 +396,128 @@ fn https(ca: Option<&Path>, identity: Option<&[u8]>) -> Result<Client> {
     Ok(builder.build()?)
 }
 
-#[derive(Serialize, Deserialize)]
-struct EnrollmentMeta {
-    expires_at: u64,
+struct AgentSession {
+    pool_id: Uuid,
+    expires_at: time::OffsetDateTime,
+    client: Client,
 }
 
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+impl AgentSession {
+    fn new(config: &Config, enrollment: &Enrollment, private_key: &str) -> Result<Self> {
+        use rustls_pki_types::{CertificateDer, pem::PemObject};
 
-async fn join(config: &Config) -> Result<(Uuid, Client)> {
-    const AGENT_CERT_LIFETIME_SECS: u64 = 90 * 24 * 60 * 60;
-    const RENEW_WARNING_SECS: u64 = 14 * 24 * 60 * 60;
+        let der = CertificateDer::from_pem_slice(enrollment.certificate.as_bytes())?;
+        let (_, certificate) = x509_parser::parse_x509_certificate(der.as_ref())
+            .map_err(|error| anyhow!("invalid Agent certificate: {error}"))?;
+        let identity = format!("{}{}", enrollment.certificate, private_key);
+        Ok(Self {
+            pool_id: enrollment.pool_id,
+            expires_at: certificate.validity().not_after.to_datetime(),
+            client: https(Some(&config.ca_certificate), Some(identity.as_bytes()))?,
+        })
+    }
 
-    let key_path = config.state.join("agent-key.pem");
-    let enrollment_path = config.state.join("agent-enrollment.json");
-    let meta_path = config.state.join("agent-enrollment-meta.json");
-    let private_key = match fs::read_to_string(&key_path) {
-        Ok(key) => key,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519)?.serialize_pem();
-            private_write(&key_path, key.as_bytes())?;
-            key
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let existing: Option<Enrollment> = match fs::read(&enrollment_path) {
-        Ok(bytes) => {
-            let parsed: Enrollment = serde_json::from_slice(&bytes)?;
-            let now = unix_now();
-            let expired = match fs::read(&meta_path)
-                .ok()
-                .and_then(|raw| serde_json::from_slice::<EnrollmentMeta>(&raw).ok())
-            {
-                Some(meta) if meta.expires_at <= now => {
-                    tracing::warn!("Agent mTLS certificate has expired");
-                    true
-                }
-                Some(meta) if meta.expires_at.saturating_sub(now) <= RENEW_WARNING_SECS => {
-                    tracing::warn!(
-                        remaining_secs = meta.expires_at.saturating_sub(now),
-                        "Agent mTLS certificate is approaching its 90-day expiry"
-                    );
-                    false
-                }
-                _ => false,
-            };
-            if expired && config.invitation_file.is_some() {
-                None
-            } else {
-                Some(parsed)
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
-    let enrollment = match existing {
-        Some(enrollment) => enrollment,
-        None => {
-            let path = config
-                .invitation_file
-                .as_ref()
-                .context("Agent needs a one-time invitation")?;
-            let invitation = fs::read_to_string(path)?.trim().to_owned();
-            let key = rcgen::KeyPair::from_pem(&private_key)?;
-            let csr = rcgen::CertificateParams::default()
-                .serialize_request(&key)?
-                .pem()?;
-            let response: Enrollment = https(Some(&config.ca_certificate), None)?
-                .post(config.asp_url.join("v1/agent/enroll")?)
-                .json(&Enroll {
-                    invitation,
-                    csr,
-                    capacity: config.capacity.clone(),
+    fn persist(
+        config: &Config,
+        enrollment: Enrollment,
+        private_key: &str,
+        expected_pool: Option<Uuid>,
+    ) -> Result<Self> {
+        ensure!(
+            expected_pool.is_none_or(|id| id == enrollment.pool_id),
+            "replacement Agent certificate is for a different resource pool"
+        );
+        let session = Self::new(config, &enrollment, private_key)?;
+        ensure!(
+            session.expires_at > time::OffsetDateTime::now_utc(),
+            "ASP returned an expired Agent certificate"
+        );
+        private_write(
+            &config.state.join("agent-enrollment.json"),
+            &serde_json::to_vec(&enrollment)?,
+        )?;
+        Ok(session)
+    }
+
+    async fn refresh(&self, config: &Config, private_key: &str) -> Result<Self> {
+        let enrollment = if self.expires_at <= time::OffsetDateTime::now_utc() {
+            enroll(config, private_key, Some(self.pool_id)).await?
+        } else {
+            self.client
+                .post(
+                    config
+                        .asp_url
+                        .join(&format!("v1/agent/{}/renew", self.pool_id))?,
+                )
+                .json(&RenewEnrollment {
+                    csr: agent_csr(private_key)?,
                 })
                 .send()
                 .await?
                 .error_for_status()?
                 .json()
-                .await?;
-            private_write(&enrollment_path, &serde_json::to_vec(&response)?)?;
-            let meta = EnrollmentMeta {
-                expires_at: unix_now() + AGENT_CERT_LIFETIME_SECS,
-            };
-            private_write(&meta_path, &serde_json::to_vec(&meta)?)?;
-            response
+                .await?
+        };
+        Self::persist(config, enrollment, private_key, Some(self.pool_id))
+    }
+}
+
+fn agent_private_key(state: &Path) -> Result<String> {
+    let path = state.join("agent-key.pem");
+    match fs::read_to_string(&path) {
+        Ok(key) => Ok(key),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519)?.serialize_pem();
+            private_write(&path, key.as_bytes())?;
+            Ok(key)
         }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn agent_csr(private_key: &str) -> Result<String> {
+    let key = rcgen::KeyPair::from_pem(private_key)?;
+    Ok(rcgen::CertificateParams::default()
+        .serialize_request(&key)?
+        .pem()?)
+}
+
+async fn enroll(config: &Config, private_key: &str, pool_id: Option<Uuid>) -> Result<Enrollment> {
+    let path = config.invitation_file.as_ref().context(match pool_id {
+        Some(_) => "Expired Agent certificate requires a recovery invitation for its resource pool",
+        None => "Agent needs a one-time invitation",
+    })?;
+    let invitation = fs::read_to_string(path)?.trim().to_owned();
+    Ok(https(Some(&config.ca_certificate), None)?
+        .post(config.asp_url.join("v1/agent/enroll")?)
+        .json(&Enroll {
+            invitation,
+            csr: agent_csr(private_key)?,
+            capacity: config.capacity.clone(),
+            pool_id,
+        })
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?)
+}
+
+async fn join(config: &Config, private_key: &str) -> Result<AgentSession> {
+    let pool_id = match fs::read(config.state.join("agent-enrollment.json")) {
+        Ok(bytes) => {
+            let enrollment: Enrollment = serde_json::from_slice(&bytes)?;
+            let session = AgentSession::new(config, &enrollment, private_key)?;
+            if session.expires_at > time::OffsetDateTime::now_utc() {
+                return Ok(session);
+            }
+            Some(session.pool_id)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
     };
-    let identity = format!("{}{}", enrollment.certificate, private_key);
-    Ok((
-        enrollment.pool_id,
-        https(Some(&config.ca_certificate), Some(identity.as_bytes()))?,
-    ))
+    let enrollment = enroll(config, private_key, pool_id).await?;
+    AgentSession::persist(config, enrollment, private_key, pool_id)
 }
 
 async fn run(config: Config) -> Result<()> {
@@ -571,8 +599,9 @@ async fn run(config: Config) -> Result<()> {
             );
         }
     }
-    let (pool_id, client) = loop {
-        match join(&config).await {
+    let private_key = agent_private_key(&config.state)?;
+    let mut session = loop {
+        match join(&config, &private_key).await {
             Ok(session) => break session,
             Err(error) => {
                 tracing::warn!(%error, "Agent enrollment failed");
@@ -580,6 +609,7 @@ async fn run(config: Config) -> Result<()> {
             }
         }
     };
+    let pool_id = session.pool_id;
     tracing::info!(%pool_id, "ASP Agent enrolled");
     let endpoint = config.asp_url.join(&format!("v1/agent/{pool_id}/poll"))?;
     let pending_path = config.state.join("pending-report.json");
@@ -591,7 +621,23 @@ async fn run(config: Config) -> Result<()> {
     let config = Arc::new(config);
     let (samples, mut observations) = watch::channel(None);
     tokio::spawn(observe_workloads(config.clone(), samples));
+    let mut next_refresh_attempt = tokio::time::Instant::now();
     loop {
+        if session.expires_at - time::OffsetDateTime::now_utc() <= time::Duration::days(14)
+            && tokio::time::Instant::now() >= next_refresh_attempt
+        {
+            match session.refresh(&config, &private_key).await {
+                Ok(replacement) => {
+                    session = replacement;
+                    tracing::info!(%pool_id, expires_at = %session.expires_at, "Agent certificate refreshed");
+                }
+                Err(error) => {
+                    tracing::warn!(%error, %pool_id, "Could not refresh Agent certificate")
+                }
+            }
+            next_refresh_attempt = tokio::time::Instant::now() + Duration::from_secs(60);
+        }
+        let client = &session.client;
         let capacity = match capacity(&config).await {
             Ok(capacity) => capacity,
             Err(error) => {

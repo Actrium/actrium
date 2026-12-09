@@ -153,11 +153,35 @@ impl LoranHarness {
             let db = platform::storage::db::Database::new(&data_dir)
                 .await
                 .unwrap();
-            sqlx::query(
-                "INSERT INTO publisher (name, public_key, key_id, status, created_at, key_expires_at)
-                 VALUES (?, ?, ?, 'active', 1, strftime('%s','now') + 86400)",
-            ).bind(publisher).bind(key.verifying_key).bind(key_id)
-                .execute(db.get_pool()).await.unwrap();
+            let root = ed25519_dalek::SigningKey::from_bytes(&[42; 32]);
+            let now = chrono::Utc::now();
+            let mut document = json!({
+                "schema": "actr.publisher/v1",
+                "domain": publisher,
+                "sequence": 1,
+                "profile_issued_at": (now - chrono::Duration::minutes(1)).to_rfc3339(),
+                "profile_expires_at": (now + chrono::Duration::days(1)).to_rfc3339(),
+                "profile_signing_keys": [{
+                    "id": "test-profile-root",
+                    "algorithm": "Ed25519",
+                    "public_key": base64::engine::general_purpose::STANDARD.encode(root.verifying_key().as_bytes()),
+                    "status": "active",
+                }],
+                "keys": [{
+                    "id": key_id,
+                    "algorithm": "Ed25519",
+                    "public_key": key.verifying_key,
+                    "status": "active",
+                }],
+            });
+            actr_protocol::app_profile::sign_document(&mut document, "test-profile-root", &root);
+            let profile: actr_protocol::PublisherProfile =
+                serde_json::from_value(document).unwrap();
+            let profile_keys = profile.verify(publisher, now).unwrap();
+            loran_publisher_registry::PublisherRegistryManager::new(db.get_pool().clone())
+                .register_publisher(publisher, &profile, &profile_keys)
+                .await
+                .unwrap();
             let mut file = fs::OpenOptions::new()
                 .append(true)
                 .open(&config_path)
