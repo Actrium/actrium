@@ -211,7 +211,8 @@ internal sealed partial class ActrRealmService(
             catch (ActrException error)
             {
                 remember(error);
-                if (error is not ActrException.NotFound)
+                if (error is not (ActrException.NotFound or ActrException.Unavailable
+                    or ActrException.ConnectionNotReady or ActrException.TimedOut))
                     throw;
                 await Task.Delay(500, cancellation).ConfigureAwait(false);
             }

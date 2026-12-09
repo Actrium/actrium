@@ -8,7 +8,7 @@ internal sealed class ActrServiceCallDeadline : IDisposable
     private readonly long startedAt = Stopwatch.GetTimestamp();
     private readonly long timeoutMs;
     private readonly CancellationToken cancellation;
-    private readonly CancellationTokenSource deadline;
+    private readonly CancellationTokenSource connectionDeadline;
 
     public ActrServiceCallDeadline(long timeoutMs, CancellationToken cancellation)
     {
@@ -17,8 +17,8 @@ internal sealed class ActrServiceCallDeadline : IDisposable
         cancellation.ThrowIfCancellationRequested();
         this.timeoutMs = timeoutMs;
         this.cancellation = cancellation;
-        deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        deadline.CancelAfter(TimeSpan.FromMilliseconds(timeoutMs));
+        connectionDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        connectionDeadline.CancelAfter(TimeSpan.FromMilliseconds(timeoutMs));
     }
 
     public async Task<T> WaitForConnectionAsync<T>(Task<T> startup, Func<Exception?> lastFailure)
@@ -26,11 +26,11 @@ internal sealed class ActrServiceCallDeadline : IDisposable
         try
         {
             // Only this caller stops waiting. The tab still owns the startup.
-            var connection = await startup.WaitAsync(deadline.Token).ConfigureAwait(false);
-            deadline.Token.ThrowIfCancellationRequested();
+            var connection = await startup.WaitAsync(connectionDeadline.Token).ConfigureAwait(false);
+            connectionDeadline.Token.ThrowIfCancellationRequested();
             return connection;
         }
-        catch (OperationCanceledException error) when (deadline.IsCancellationRequested && !cancellation.IsCancellationRequested)
+        catch (OperationCanceledException error) when (connectionDeadline.IsCancellationRequested && !cancellation.IsCancellationRequested)
         {
             var cause = lastFailure();
             var message = $"The Realm's selected Service did not become ready within {timeoutMs} ms.";
@@ -42,21 +42,17 @@ internal sealed class ActrServiceCallDeadline : IDisposable
 
     public async Task<byte[]> CallAsync(Func<long, CancellationToken, Task<byte[]>> send)
     {
-        var message = $"Service call timed out after {timeoutMs} ms";
-        try
-        {
-            deadline.Token.ThrowIfCancellationRequested();
-            var remainingMs = (long)Math.Floor(timeoutMs - Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds);
-            if (remainingMs <= 0)
-                throw new TimeoutException(message);
-            return await send(remainingMs, deadline.Token).WaitAsync(deadline.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException error) when (deadline.IsCancellationRequested && !cancellation.IsCancellationRequested)
-        {
-            throw new TimeoutException(message, error);
-        }
+        cancellation.ThrowIfCancellationRequested();
+        connectionDeadline.CancelAfter(Timeout.Infinite);
+        var remainingMs = timeoutMs - Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds;
+        if (remainingMs <= 0)
+            throw new TimeoutException($"Service call timed out after {timeoutMs} ms");
+
+        // The native RPC deadline can distinguish a pre-send timeout from
+        // uncertain delivery. Only caller or tab cancellation can stop this wait.
+        return await send((long)Math.Ceiling(remainingMs), cancellation).ConfigureAwait(false);
     }
 
-    public void Dispose() => deadline.Dispose();
+    public void Dispose() => connectionDeadline.Dispose();
 }
 #endif

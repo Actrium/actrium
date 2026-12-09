@@ -15,6 +15,9 @@ internal static class ServiceConnectionProbe
         await PreparationRetriesAreBoundedAsync();
         await DeadlineDoesNotCancelSharedConnectionAsync();
         await RpcUsesOnlyTheRemainingBudgetAsync();
+        await RpcPreservesUncertainDeliveryAfterDeadlineAsync();
+        await TransientDiscoveryFailuresRecoverAsync();
+        await ReadyConnectionCanUseOneMillisecondAsync();
         Console.WriteLine("[ok] Windows Service discovery, transport errors, and RPC deadlines");
     }
 
@@ -111,6 +114,64 @@ internal static class ServiceConnectionProbe
             return Task.FromResult(new byte[] { 7 });
         });
         CoreProbe.Equal((byte)7, reply.Single());
+    }
+
+    private static async Task RpcPreservesUncertainDeliveryAfterDeadlineAsync()
+    {
+        var cause = new ActrException.DeliveryUncertain("test-request", "transport submission may have started");
+        using var caller = new CancellationTokenSource();
+        using var call = new ActrServiceCallDeadline(50, caller.Token);
+        var sendToken = CancellationToken.None;
+        var error = await FailsAsync<ActrException.DeliveryUncertain>(call.CallAsync(async (_, token) =>
+        {
+            sendToken = token;
+            await Task.Delay(100);
+            throw cause;
+        }));
+        CoreProbe.Equal(cause, error);
+        CoreProbe.Equal(caller.Token, sendToken);
+    }
+
+    private static async Task TransientDiscoveryFailuresRecoverAsync()
+    {
+        var failures = new Queue<ActrException>([
+            new ActrException.Unavailable("Signaling client is not connected."),
+            new ActrException.ConnectionNotReady(new ConnectionNotReadyInfo(null)),
+            new ActrException.TimedOut(),
+        ]);
+        var preparations = 0;
+        var peer = await ActrRealmService.ConnectAsync(
+            () => failures.TryDequeue(out var error) ? Task.FromException<ActrId>(error) : Task.FromResult(Peer),
+            _ => { preparations++; return Task.CompletedTask; },
+            StartupTimeout, CancellationToken.None);
+        CoreProbe.Equal(Peer, peer);
+        CoreProbe.Equal(0, failures.Count);
+        CoreProbe.Equal(1, preparations);
+    }
+
+    private static async Task ReadyConnectionCanUseOneMillisecondAsync()
+    {
+        var ready = Task.FromResult(Peer);
+        var sent = 0;
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            using var call = new ActrServiceCallDeadline(1, CancellationToken.None);
+            try
+            {
+                await call.WaitForConnectionAsync(ready, () => null);
+                await call.CallAsync((remainingMs, _) =>
+                {
+                    CoreProbe.Equal(1L, remainingMs);
+                    sent++;
+                    return Task.FromResult(Array.Empty<byte>());
+                });
+            }
+            catch (TimeoutException)
+            {
+                // A slow iteration can genuinely consume its entire budget.
+            }
+        }
+        CoreProbe.Equal(true, sent > 0);
     }
 
     private static async Task<T> FailsAsync<T>(Task action) where T : Exception
