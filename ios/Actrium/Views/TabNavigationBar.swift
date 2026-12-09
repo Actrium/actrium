@@ -90,59 +90,109 @@ struct FocusModeNavigationBar: View {
     /// Background colour of the navigation bar — the shared chrome plate.
     private let barColor: Color = ShellTheme.chromePlate.dynamic
 
-    /// Record the last label number to judge whether the label is new
-    @State private var previousTabCount: Int = 0
-
     /// Width the strip has for Tabs, after the trailing control capsule.
     private var tabAreaWidth: CGFloat {
         availableWidth - Self.trailingControlsWidth
-    }
-
-    // Whether the strip is out of room at the preferred width.
-    private var needsFolding: Bool {
-        let tabWidth = calculateTabWidth()
-        let totalTabsWidth = CGFloat(viewModel.tabs.count) * (tabWidth + ShellTheme.tabSeparation)
-        return totalTabsWidth > tabAreaWidth
     }
 
     /// The macOS fold: outer Tabs narrow to a peek at the strip's ends while
     /// the middle Tabs keep their preferred width, shrinking toward the
     /// compressed floor before the strip falls back to scrolling.
     /// Returns per-Tab widths, or nil when folding cannot fit.
-    private func foldedTabWidths() -> [CGFloat]? {
-        let count = viewModel.tabs.count
-        guard count > 2, needsFolding else { return nil }
+    // MARK: Scroll-driven stacking (the macOS #589 fold)
 
-        let peeks = 2 * ShellTheme.foldPeekWidth
-        let middle = count - 2
-        let remaining = tabAreaWidth - peeks
-        guard middle > 0 else { return nil }
-        let middleEven = (remaining - CGFloat(middle) * ShellTheme.tabSeparation) / CGFloat(middle)
-        let preferred = calculateTabWidth()
-        let middleWidth: CGFloat
-        if middleEven >= preferred {
-            middleWidth = preferred
-        } else if middleEven >= ShellTheme.foldMiddleFloor {
-            middleWidth = ShellTheme.foldMiddleFloor
-        } else if middleEven >= ShellTheme.foldMiddleCompressedFloor {
-            middleWidth = ShellTheme.foldMiddleCompressedFloor
-        } else {
-            return nil // Even compressed does not fit: fall back to scrolling.
-        }
-        return [ShellTheme.foldPeekWidth]
-            + Array(repeating: middleWidth, count: middle)
-            + [ShellTheme.foldPeekWidth]
+    /// One Tab's placement in the stacked strip.
+    private struct StackSlot {
+        /// Left edge in strip coordinates.
+        var x: CGFloat
+        /// Stacking z-order; Tabs in the flow sit at zero.
+        var z: Double
     }
 
-    /// How many Tabs stack behind each end peek: the surplus over what the
-    /// middle row could show at the compressed floor, split to both ends.
-    private func foldStackDepths() -> (leading: Int, trailing: Int) {
+    /// Horizontal offset of the strip's content. Sliding left deepens the
+    /// trailing stack and peels layers off the leading one, a little at a
+    /// time; sliding right does the opposite. Clamped to the overflow.
+    @State private var stripScrollX: CGFloat = 0
+    /// Scroll offset where the drag began, so each gesture is relative.
+    @GestureState private var stripDragOrigin: CGFloat?
+
+    /// Each stacked layer peels in over this many points of reveal, so a
+    /// small slide releases or deepens exactly one layer.
+    private static let stackLayerStep: CGFloat = 8
+
+    private var naturalStripWidth: CGFloat {
         let count = viewModel.tabs.count
-        guard count > 2, foldedTabWidths() != nil else { return (0, 0) }
-        let middle = count - 2
-        let room = Int((tabAreaWidth - 2 * ShellTheme.foldPeekWidth) / (ShellTheme.foldMiddleCompressedFloor + ShellTheme.tabSeparation))
-        let surplus = max(0, middle - room)
-        return (surplus / 2, surplus - surplus / 2)
+        guard count > 0 else { return 0 }
+        return CGFloat(count) * calculateTabWidth()
+            + CGFloat(count - 1) * ShellTheme.tabSeparation
+    }
+
+    private var stripOverflow: CGFloat {
+        max(0, naturalStripWidth - tabAreaWidth)
+    }
+
+    /// The macOS geometry as a function of the scroll offset: every Tab keeps
+    /// its full plate. A Tab whose natural position runs past an end slides
+    /// onto that end's stack — full width, layered one `stackLayerStep` per
+    /// Tab, outermost Tab on top — so the stack's depth tracks the scroll a
+    /// few points at a time. Tabs that fit stay in the flow, z zero.
+    private func stackLayout() -> [StackSlot] {
+        let count = viewModel.tabs.count
+        let width = calculateTabWidth()
+        let gap = ShellTheme.tabSeparation
+        let step = Self.stackLayerStep
+        let stripWidth = tabAreaWidth
+        let scroll = min(max(stripScrollX, 0), max(stripOverflow, 0))
+
+        var slots: [StackSlot] = []
+        for index in 0..<count {
+            // Natural position in strip coordinates.
+            let naturalX = CGFloat(index) * (width + gap) - scroll
+
+            // Layer numbers from each end: index 0 is the leading stack's
+            // outermost Tab; index count-1 the trailing stack's.
+            let leadingLayer = index
+            let trailingLayer = count - 1 - index
+            let leadingSlot = CGFloat(leadingLayer) * step
+            let trailingSlot = stripWidth - width - CGFloat(trailingLayer) * step
+
+            var slot = StackSlot(x: naturalX, z: 0)
+            if naturalX + width > stripWidth {
+                // Overflowing the trailing end: pin to its stack layer, the
+                // outermost (rightmost) Tab layered on top of inner ones.
+                slot.x = min(naturalX, max(trailingSlot, leadingSlot + width))
+                slot.z = 100 + Double(trailingLayer)
+            } else if naturalX < 0 {
+                // Overflowing the leading end symmetrically.
+                slot.x = max(naturalX, min(leadingSlot, trailingSlot))
+                slot.z = 100 + Double(leadingLayer)
+            }
+            slots.append(slot)
+        }
+        return slots
+    }
+
+    /// Slide the strip so the given Tab is fully released from any stack —
+    /// the reveal macOS performs when the selection moves.
+    private func revealTab(_ tabId: UUID) {
+        guard stripOverflow > 0,
+              let index = viewModel.tabs.firstIndex(where: { $0.id == tabId })
+        else { return }
+        let width = calculateTabWidth()
+        let gap = ShellTheme.tabSeparation
+        let leftEdge = CGFloat(index) * (width + gap)
+        let rightEdge = leftEdge + width
+        var target = stripScrollX
+        if rightEdge - stripScrollX > tabAreaWidth {
+            target = rightEdge - tabAreaWidth
+        } else if leftEdge - stripScrollX < 0 {
+            target = leftEdge
+        }
+        if target != stripScrollX {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                stripScrollX = min(max(target, 0), stripOverflow)
+            }
+        }
     }
 
     var body: some View {
@@ -197,120 +247,89 @@ struct FocusModeNavigationBar: View {
         return width > 0 ? width : nil
     }
 
+    /// The whole strip: every Tab at full width, placed by `stackLayout`,
+    /// clipped to the strip, and slidable. Dragging changes the scroll offset
+    /// which the layout reads back as stack depths — releasing and deepening
+    /// the ends a layer at a time.
+    private var stackedStrip: some View {
+        let slots = stackLayout()
+        let overflow = stripOverflow
+        return ZStack(alignment: .leading) {
+            ForEach(Array(viewModel.tabs.enumerated()), id: \.element.id) { index, tab in
+                let slot = index < slots.count ? slots[index] : StackSlot(x: 0, z: 0)
+                tabItemView(at: index, width: calculateTabWidth())
+                    .offset(x: slot.x)
+                    .zIndex(slot.z)
+                    // Press-and-hold reordering, the same drag contract the
+                    // overview grid uses: drag the tab's id, drop it on another
+                    // tab to swap slot positions, then tell the runtime.
+                    .draggable(tab.id.uuidString)
+                    .dropDestination(for: String.self) { items, _ in
+                        guard let sourceIdStr = items.first,
+                              let sourceId = UUID(uuidString: sourceIdStr),
+                              sourceId != tab.id else { return false }
+                        withAnimation(.spring(response: 0.35, dampingFraction: 1.0)) {
+                            viewModel.swapSlotPositions(tabId1: sourceId, tabId2: tab.id)
+                            let tabIds = viewModel.tabsSortedBySlotPosition()
+                                .map { $0.tab.id.uuidString }
+                            NotificationCenter.default.post(
+                                name: .tabsReorderedFromNative,
+                                object: nil,
+                                userInfo: ["tabIds": tabIds]
+                            )
+                        }
+                        return true
+                    }
+            }
+        }
+        .frame(width: max(tabAreaWidth, 0), height: stripHeight, alignment: .leading)
+        .clipped()
+        .contentShape(Rectangle())
+        // Sliding the strip: a short press stays a tap; a drag moves the
+        // content, which re-lays the stacks continuously.
+        .gesture(
+            DragGesture(minimumDistance: 6)
+                .updating($stripDragOrigin) { value, state, _ in
+                    if state == nil { state = stripScrollX }
+                }
+                .onChanged { value in
+                    guard let origin = stripDragOrigin else { return }
+                    stripScrollX = min(max(origin - value.translation.width, 0), max(overflow, 0))
+                }
+        )
+        .onChange(of: viewModel.currentTabId) { _, newTabId in
+            // The macOS reveal: selecting a Tab slides the strip just enough
+            // to release it from either stack.
+            if let newTabId { revealTab(newTabId) }
+        }
+        .onChange(of: viewModel.tabs.count) { _, _ in
+            // The overflow changed (tabs added or closed): keep the offset
+            // valid, pinned to the nearer end.
+            if stripScrollX > stripOverflow {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    stripScrollX = stripOverflow
+                }
+            }
+        }
+    }
+
     // Left button + List of Middle Tabs
     private var tabListArea: some View {
         HStack(spacing: 0) {
-            // Middle: Tab List. The new-tab and view-switch controls live in
-            // the trailing capsule instead of flanking the strip.
-            if foldedTabWidths() != nil {
-                foldedTabs
-            } else if needsFolding {
-                scrollingTabs
-            } else {
-                staticTabsWithAddButton
-            }
+            // The strip always lays Tabs at full width. When they overflow,
+            // the ends take up the slack as stacks whose depth follows the
+            // slide: scroll left, the trailing end layers in a step at a
+            // time; scroll right, the leading end peels back the same way.
+            stackedStrip
         }
         .padding(.leading, viewModel.multipleWindowMode ? 0 : 65)
         .background(barColor)
     }
 
-    private var scrollingTabs: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                ZStack(alignment: .topLeading) {
-                    HStack(spacing: 0) {
-                        Color.clear.frame(width: 19)
-                        tabsContent
-                        Color.clear.frame(width: 120)
-                            .id("trailingSpacer")
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .background(barColor)
-            .onChange(of: viewModel.currentTabId) { _, newTabId in
-                let isTabAdded = viewModel.tabs.count > previousTabCount
-                previousTabCount = viewModel.tabs.count
-                guard newTabId != nil, isTabAdded else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                    withAnimation {
-                        proxy.scrollTo("trailingSpacer", anchor: .trailing)
-                    }
-                }
-            }
-            .onAppear {
-                previousTabCount = viewModel.tabs.count
-            }
-        }
-    }
-
-    private var staticTabsWithAddButton: some View {
-        ZStack(alignment: .topLeading) {
-            HStack(spacing: 0) {
-                Color.clear.frame(width: 19)
-                tabsContent
-                Spacer()
-            }
-
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    /// Folded strip: outer peeks with the macOS stacked contour, middle Tabs
-    /// at the folded width. Tapping a peek selects that Tab, which re-lays the
-    /// strip with it fully rendered.
-    private var foldedTabs: some View {
-        let widths = foldedTabWidths() ?? []
-        let depths = foldStackDepths()
-        return HStack(spacing: ShellTheme.tabSeparation) {
-            ForEach(Array(viewModel.tabs.enumerated()), id: \.element.id) { index, tab in
-                let width = index < widths.count ? widths[index] : calculateTabWidth()
-                let isLeadingPeek = index == 0
-                let isTrailingPeek = index == viewModel.tabs.count - 1
-                let isPeek = (isLeadingPeek || isTrailingPeek) && viewModel.tabs.count > 2
-
-                tabItemView(at: index, width: width)
-                    .overlay {
-                        if isPeek {
-                            // The macOS edge-stack contour: the Tab's own
-                            // shape stroked once per accumulated layer, offset
-                            // toward the strip's end, one point per layer up to
-                            // five and compressed beyond — the C-shaped rim the
-                            // fold shows on its outer edge.
-                            let stackDepth = isLeadingPeek ? depths.leading : depths.trailing
-                            let shape = UnevenRoundedRectangle(
-                                cornerRadii: .init(
-                                    topLeading: isLeadingPeek ? ShellTheme.edgeTabCornerRadius : ShellTheme.tabCornerRadius,
-                                    bottomLeading: isLeadingPeek ? ShellTheme.edgeTabCornerRadius : ShellTheme.tabCornerRadius,
-                                    bottomTrailing: isTrailingPeek ? ShellTheme.edgeTabCornerRadius : ShellTheme.tabCornerRadius,
-                                    topTrailing: isTrailingPeek ? ShellTheme.edgeTabCornerRadius : ShellTheme.tabCornerRadius
-                                ),
-                                style: .continuous
-                            )
-                            Canvas { context, size in
-                                for offset in shellAccordionStackOffsets(stackDepth: stackDepth) {
-                                    var rect = CGRect(origin: .zero, size: size)
-                                    rect.origin.x += isLeadingPeek ? -offset : offset
-                                    context.stroke(
-                                        shape.path(in: rect),
-                                        with: .color(ShellTheme.chromePlate.dynamic),
-                                        lineWidth: 1
-                                    )
-                                }
-                            }
-                            .allowsHitTesting(false)
-                        }
-                    }
-            }
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
     /// Panel toggle plus the grouped controls, which sit flush right.
     private var trailingButtonsArea: some View {
         HStack(spacing: 0) {
-            if needsFolding {
+            if stripOverflow > 0 {
                 scrollFadeGradient
             }
             trailingControlCapsule
@@ -381,43 +400,6 @@ struct FocusModeNavigationBar: View {
 
     // Tab Contents
     @ViewBuilder
-    private var tabsContent: some View {
-        // One constant gap between Tabs, rest or fold: the strip never
-        // re-spaces its Tabs when the fold engages or releases.
-        HStack(spacing: ShellTheme.tabSeparation) {
-        ForEach(Array(viewModel.tabs.enumerated()), id: \.element.id) { index, _ in
-            tabItemView(at: index)
-                .onHover { hovering in
-                    hoveredTabId = hovering ? viewModel.tabs[index].id : nil
-                }
-                // Press-and-hold reordering, the same drag contract the
-                // overview grid uses: drag the tab's id, drop it on another
-                // tab to swap slot positions, then tell the runtime.
-                .draggable(viewModel.tabs[index].id.uuidString)
-                .dropDestination(for: String.self) { items, _ in
-                    guard let sourceIdStr = items.first,
-                          let sourceId = UUID(uuidString: sourceIdStr),
-                          sourceId != viewModel.tabs[index].id else { return false }
-                    withAnimation(.spring(response: 0.35, dampingFraction: 1.0)) {
-                        viewModel.swapSlotPositions(
-                            tabId1: sourceId,
-                            tabId2: viewModel.tabs[index].id
-                        )
-                        let tabIds = viewModel.tabsSortedBySlotPosition()
-                            .map { $0.tab.id.uuidString }
-                        NotificationCenter.default.post(
-                            name: .tabsReorderedFromNative,
-                            object: nil,
-                            userInfo: ["tabIds": tabIds]
-                        )
-                    }
-                    return true
-                }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-        }
-        }
-    }
-
     /// Built as a separate function: the full argument list plus the closures
     /// is more than the type checker digests in one expression.
     private func tabItemView(at index: Int, width: CGFloat? = nil) -> some View {
