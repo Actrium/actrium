@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace Actrium.Windows;
 
-internal sealed class ActrRendererPool
+internal sealed class ActrRendererPool(Func<JsonElement, CancellationToken, Task<object?>>? processSupramark = null)
 {
     public static ActrRendererPool Shared { get; } = new();
 
@@ -19,7 +19,7 @@ internal sealed class ActrRendererPool
             var key = (fingerprint, profile);
             if (!groups.TryGetValue(key, out var process) || process.Stopped.IsCompleted)
             {
-                process = new ActrRendererProcess(HelperPath());
+                process = new ActrRendererProcess(HelperPath(), processSupramark);
                 groups[key] = process;
             }
             var id = $"{tabId:N}.{generation}";
@@ -114,6 +114,7 @@ internal sealed class ActrRendererProcess
     private readonly Stream incoming;
     private readonly SemaphoreSlim writer = new(1, 1);
     private readonly CancellationTokenSource lifetime = new();
+    private readonly Func<JsonElement, CancellationToken, Task<object?>>? processSupramark;
     private readonly TaskCompletionSource<string> stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> pending = new();
     private readonly ConcurrentDictionary<string, Func<JsonElement, CancellationToken, Task<object?>>> views = new();
@@ -121,8 +122,9 @@ internal sealed class ActrRendererProcess
     private long nextId;
     private int stopping;
 
-    public ActrRendererProcess(string helperPath)
+    public ActrRendererProcess(string helperPath, Func<JsonElement, CancellationToken, Task<object?>>? processSupramark)
     {
+        this.processSupramark = processSupramark;
         child = Process.Start(new ProcessStartInfo(helperPath)
         {
             UseShellExecute = false,
@@ -256,10 +258,7 @@ internal sealed class ActrRendererProcess
         var id = token.GetString();
         try
         {
-            if (value.GetProperty("view").GetString() is not { } view
-                || !views.TryGetValue(view, out var receive))
-                throw new InvalidOperationException("The ACTR view generation has closed.");
-            var response = await receive(value, lifetime.Token).ConfigureAwait(false);
+            var response = await DispatchRequestAsync(value).ConfigureAwait(false);
             using var retained = response as ActrRendererReply;
             var result = retained is null ? response : retained.Value;
             await WriteAsync(new { type = "reply", id, result }, lifetime.Token).ConfigureAwait(false);
@@ -275,6 +274,17 @@ internal sealed class ActrRendererProcess
                 Stop();
             }
         }
+    }
+
+    private Task<object?> DispatchRequestAsync(JsonElement request)
+    {
+        var view = request.GetProperty("view").GetString();
+        // Only the offline SupraMark runtime accepts process-scoped requests.
+        if (view == "" && request.GetProperty("method").GetString() == "supramark.process" && processSupramark is not null)
+            return processSupramark(request.GetProperty("payload"), lifetime.Token);
+        if (view is not null && views.TryGetValue(view, out var receive))
+            return receive(request, lifetime.Token);
+        throw new InvalidOperationException("The ACTR view generation has closed.");
     }
 
     public void Stop()

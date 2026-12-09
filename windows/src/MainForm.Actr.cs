@@ -5,10 +5,6 @@ namespace Actrium.Windows;
 internal sealed partial class MainForm
 {
     private readonly HashSet<ActrTabSession> startingActrSessions = [];
-    private ActrSupramarkRuntime? actrSupramark;
-
-    private Task<object?> ProcessActrSupramarkAsync(ActrSupramarkRequest request, CancellationToken cancellation) =>
-        (actrSupramark ??= new ActrSupramarkRuntime(this, GetWebViewEnvironmentAsync)).ProcessAsync(request, cancellation);
 
     private void FocusActiveContent()
     {
@@ -68,14 +64,14 @@ internal sealed partial class MainForm
             if (!isCurrent())
                 return;
             var windowsHost = new ActrWindowsHost(this, presentation.Content, package, profile,
-                () => activeTab == tab && session is not null && tab.ActrContent == session, UpdateTitle, ProcessActrSupramarkAsync);
+                () => activeTab == tab && session is not null && tab.ActrContent == session, UpdateTitle);
             session = new ActrTabSession(presentation, package, address,
                 (request, token) => DispatchActrHostAsync(windowsHost, receive, request, token),
                 async () =>
                 {
                     try { windowsHost.Dispose(); }
                     finally { if (close is not null) await close(); }
-                }, storage, windowsHost.Deactivate);
+                }, storage, windowsHost.Deactivate, rendererPool);
             startingActrSessions.Add(session);
             bindPublisher?.Invoke(session.PublishAsync);
             presentation.Content.Dock = DockStyle.Fill;

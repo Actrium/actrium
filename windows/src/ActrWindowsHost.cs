@@ -8,7 +8,7 @@ namespace Actrium.Windows;
 
 internal sealed class ActrWindowsHost(
     Form owner, Control surface, VerifiedActrLaunch package, string profile, Func<bool> isActive,
-    Action<string> setTitle, Func<ActrSupramarkRequest, CancellationToken, Task<object?>> processSupramark) : IDisposable
+    Action<string> setTitle) : IDisposable
 {
     private static readonly Dictionary<string, string> PermissionLabels = new()
     {
@@ -27,7 +27,7 @@ internal sealed class ActrWindowsHost(
     public ActrFileReferences FileReferences => files.References;
 
     public bool Handles(string? method) => method is "permission.request" or "clipboard.write" or "menu.show"
-        or "file.pick" or "file.cached" or "file.access" or "file.save" or "asset.image" or "tab.title" or "supramark.process";
+        or "file.pick" or "file.cached" or "file.access" or "file.save" or "asset.image" or "tab.title";
 
     public Task<object?> ReceiveAsync(string method, JsonElement input, CancellationToken cancellation) => method switch
     {
@@ -39,15 +39,6 @@ internal sealed class ActrWindowsHost(
     private async Task<object?> DispatchAsync(string method, JsonElement input, CancellationToken cancellation)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        if (method == "supramark.process")
-        {
-            var operation = ReadString(input, "operation", 8);
-            if (operation is not ("parse" or "render")) throw new InvalidDataException("Unknown SupraMark runtime operation.");
-            var source = ReadString(input, "source", 64 * 1024, allowEmpty: true);
-            var engine = operation == "render" ? ReadString(input, "engine", 32) : null;
-            var options = input.TryGetProperty("options", out var value) && value.ValueKind == JsonValueKind.Object ? value : (JsonElement?)null;
-            return await processSupramark(new(operation, source, engine, options), cancellation);
-        }
         if (method == "tab.title")
         {
             RequireCapability("host:tab.setTitle");

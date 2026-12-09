@@ -55,6 +55,7 @@ internal static class Program
                 options.UserDataRoot);
         }
 
-        Application.Run(new BrowserApplicationContext(options));
+        using var context = new BrowserApplicationContext(options);
+        Application.Run(context);
     }
 }

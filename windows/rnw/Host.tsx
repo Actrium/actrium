@@ -4,7 +4,7 @@ import { ActrErrorPage } from '../../packages/actrium/src/runtime-host/ActrError
 import { StandaloneGuestApp } from '../../packages/actrium/src/runtime-host/StandaloneGuestApp';
 import type { TabConfig } from '../../packages/actrium/src/runtime-host/types';
 import { GuestSelectionSurface } from './GuestSelection';
-import { connectSupramarkRuntime } from './supramark-runtime';
+import './supramark-runtime';
 
 interface RendererModule extends TurboModule {
   installSandbox(): boolean;
@@ -46,7 +46,6 @@ function RuntimeApp({ view, tab }: Props) {
     if (!renderer) throw new Error('The ACTR renderer transport is unavailable.');
     return JSON.parse(await renderer.request(JSON.stringify({ view, method, payload })));
   }, [view]);
-  React.useLayoutEffect(() => connectSupramarkRuntime(request), [request]);
   const report = React.useCallback((error?: string, errorCode?: string) => {
     void renderer?.request(JSON.stringify({ view, method: 'loaded', error, errorCode })).catch(() => {
       setBridgeError(true);

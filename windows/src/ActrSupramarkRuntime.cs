@@ -7,48 +7,96 @@ namespace Actrium.Windows;
 internal sealed record ActrSupramarkRequest(string Operation, string Source, string? Engine, JsonElement? Options);
 
 // Hosts the offline WASM runtime for the renderer's SupraMark adapters.
-internal sealed class ActrSupramarkRuntime(Form owner, Func<Task<CoreWebView2Environment>> environment) : IDisposable
+internal sealed class ActrSupramarkRuntime : IDisposable
 {
     private const string Origin = "https://actrium-supramark.invalid";
     private const string Page = Origin + "/index.html";
     private static readonly JsonSerializerOptions RequestJson = new(JsonSerializerDefaults.Web);
-    private readonly SemaphoreSlim gate = new(1);
+    private readonly Form owner = new() { ShowInTaskbar = false };
     private readonly CancellationTokenSource lifetime = new();
-    private CoreWebView2Controller? controller;
+    private readonly CancellationToken lifetimeToken;
+    private readonly Lane parser = new("Parser");
+    private readonly Lane diagrams = new("Diagrams");
     private long nextId;
-    private bool disposed;
+    private volatile bool disposed;
 
-    public async Task<object?> ProcessAsync(ActrSupramarkRequest request, CancellationToken cancellation)
+    public ActrSupramarkRuntime()
+    {
+        // Create the dispatch window on the app's UI thread before a Helper can call it.
+        _ = owner.Handle;
+        lifetimeToken = lifetime.Token;
+    }
+
+    public async Task<object?> ProcessAsync(JsonElement input, CancellationToken cancellation)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, cancellation);
-        await gate.WaitAsync(deadline.Token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var operation = ActrWindowsHost.ReadString(input, "operation", 8);
+        var lane = operation switch
+        {
+            "parse" => parser,
+            "render" => diagrams,
+            _ => throw new InvalidDataException("Unknown SupraMark runtime operation."),
+        };
+        var source = ActrWindowsHost.ReadString(input, "source", 64 * 1024, allowEmpty: true);
+        var engine = operation == "render" ? ActrWindowsHost.ReadString(input, "engine", 32) : null;
+        var options = input.TryGetProperty("options", out var value) && value.ValueKind == JsonValueKind.Object ? value : (JsonElement?)null;
+        if (!input.TryGetProperty("timeoutMs", out var timeout) || timeout.ValueKind != JsonValueKind.Number ||
+            !timeout.TryGetInt32(out var timeoutMs) || timeoutMs is < 1 or > 20_000)
+            throw new InvalidDataException("Invalid SupraMark request timeout.");
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken, cancellation);
+        deadline.CancelAfter(timeoutMs);
+        var token = deadline.Token;
+        var request = new ActrSupramarkRequest(operation, source, engine, options);
+        var completion = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        owner.BeginInvoke((Action)(async () =>
+        {
+            try { completion.TrySetResult(await ProcessOnUiAsync(lane, request, token)); }
+            catch (OperationCanceledException error) { completion.TrySetCanceled(error.CancellationToken); }
+            catch (Exception error) { completion.TrySetException(error); }
+        }));
         try
         {
-            var web = controller?.CoreWebView2 ?? await OpenAsync(deadline.Token);
-            return await RequestAsync(web, request, deadline.Token);
+            return await completion.Task.WaitAsync(token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException error)
+        catch (OperationCanceledException error) when (!cancellation.IsCancellationRequested && !lifetimeToken.IsCancellationRequested)
         {
-            CloseController();
-            if (cancellation.IsCancellationRequested || disposed) throw;
             throw new TimeoutException("The Windows SupraMark runtime timed out.", error);
-        }
-        finally
-        {
-            gate.Release();
         }
     }
 
-    private async Task<CoreWebView2> OpenAsync(CancellationToken cancellation)
+    private async Task<string> ProcessOnUiAsync(Lane lane, ActrSupramarkRequest request, CancellationToken cancellation)
+    {
+        await lane.Gate.WaitAsync(cancellation);
+        try
+        {
+            var web = lane.Controller?.CoreWebView2 ?? await OpenAsync(lane, cancellation);
+            return await RequestAsync(web, request, cancellation);
+        }
+        catch (OperationCanceledException)
+        {
+            lane.CloseController();
+            throw;
+        }
+        finally
+        {
+            lane.Gate.Release();
+        }
+    }
+
+    private async Task<CoreWebView2> OpenAsync(Lane lane, CancellationToken cancellation)
     {
         var folder = Path.Combine(Path.GetDirectoryName(ActrRendererPool.HelperPath())!, "Bundle", "GuestDiagrams");
         if (!File.Exists(Path.Combine(folder, "index.html")))
             throw new FileNotFoundException("The Windows SupraMark runtime assets are missing.", folder);
 
-        var webEnvironment = await environment().WaitAsync(cancellation);
-        var created = await webEnvironment.CreateCoreWebView2ControllerAsync(owner.Handle);
+        // Separate browser processes keep synchronous chart engines from blocking the parser.
+        var profile = Path.Combine(WindowsAppPaths.GetLocalAppDataRoot(), "SupraMark", lane.Name);
+        var environment = lane.Environment ??= await CoreWebView2Environment.CreateAsync(userDataFolder: profile)
+            .WaitAsync(cancellation);
+        var options = environment.CreateCoreWebView2ControllerOptions();
+        options.IsInPrivateModeEnabled = true;
+        var created = await environment.CreateCoreWebView2ControllerAsync(owner.Handle, options);
         try
         {
             cancellation.ThrowIfCancellationRequested();
@@ -56,7 +104,7 @@ internal sealed class ActrSupramarkRuntime(Form owner, Func<Task<CoreWebView2Env
             var web = created.CoreWebView2;
             Configure(web, folder);
             await NavigateAsync(web, cancellation);
-            controller = created;
+            lane.Controller = created;
             return web;
         }
         catch
@@ -139,18 +187,28 @@ internal sealed class ActrSupramarkRuntime(Form owner, Func<Task<CoreWebView2Env
         }
     }
 
-    private void CloseController()
-    {
-        controller?.Close();
-        controller = null;
-    }
-
     public void Dispose()
     {
         if (disposed) return;
         disposed = true;
         lifetime.Cancel();
-        CloseController();
+        parser.CloseController();
+        diagrams.CloseController();
+        owner.Dispose();
         lifetime.Dispose();
+    }
+
+    private sealed class Lane(string name)
+    {
+        public string Name { get; } = name;
+        public SemaphoreSlim Gate { get; } = new(1);
+        public CoreWebView2Environment? Environment { get; set; }
+        public CoreWebView2Controller? Controller { get; set; }
+
+        public void CloseController()
+        {
+            Controller?.Close();
+            Controller = null;
+        }
     }
 }

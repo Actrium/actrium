@@ -62,6 +62,7 @@ internal sealed partial class MainForm : Form
     private bool contentBlockingEnabled;
     private string lastFindQuery = string.Empty;
     private string? lastCompletedDownloadPath;
+    private readonly ActrRendererPool rendererPool;
 
     public MainForm(WindowsStartupOptions startupOptions)
         : this(
@@ -102,8 +103,10 @@ internal sealed partial class MainForm : Form
         bool persistSession,
         bool restoreWindowState,
         bool persistWindowState,
-        bool isPrivateWindow)
+        bool isPrivateWindow,
+        ActrRendererPool? rendererPool = null)
     {
+        this.rendererPool = rendererPool ?? ActrRendererPool.Shared;
         this.startupOptions = startupOptions;
         this.sessionStore = sessionStore;
         historyStore = BrowserHistoryStore.CreateDefault();
@@ -336,7 +339,6 @@ internal sealed partial class MainForm : Form
         foreach (var tab in closingTabs)
             tab.Dispose();
 
-        actrSupramark?.Dispose();
         browserSyncScheduler.Dispose();
     }
 
