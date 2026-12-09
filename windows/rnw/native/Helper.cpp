@@ -108,8 +108,8 @@ class View {
   }
 
   void RestoreFocus() const {
-    if (!island.NavigateFocus(rn::FocusNavigationRequest(rn::FocusNavigationReason::Restore)).WasFocusMoved())
-      Focus();
+    (void)island.NavigateFocus(rn::FocusNavigationRequest(rn::FocusNavigationReason::Restore));
+    Focus();
   }
 
   HWND Handle() const { return window; }
