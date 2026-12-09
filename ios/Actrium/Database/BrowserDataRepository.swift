@@ -163,7 +163,9 @@ final class BrowserDataRepository {
     @discardableResult
     private func deleteBookmarkRows(matching canonical: String) -> Bool {
         guard let database else { return false }
-        let matches = database.loadRecentBookmarks(limit: bookmarkReadLimit).filter {
+        // Read the whole table, not the newest page: a duplicate outside the
+        // UI's recency window would otherwise survive and re-star the page.
+        let matches = database.loadAllBookmarks().filter {
             Self.canonicalAddress($0.address) == canonical
         }
         guard !matches.isEmpty else { return false }
@@ -185,7 +187,9 @@ final class BrowserDataRepository {
         let succeeded: Bool
         if bookmarked {
             let now = Int64(Date().timeIntervalSince1970)
-            let existing = database.loadRecentBookmarks(limit: bookmarkReadLimit).first {
+            // Match against every row so a legacy bookmark older than the
+            // newest page is reused instead of duplicated under a new id.
+            let existing = database.loadAllBookmarks().first {
                 Self.canonicalAddress($0.address) == normalizedAddress
             }
             let item = AppleBrowserBookmarkItem(
@@ -231,6 +235,12 @@ final class BrowserDataRepository {
     func upsertBookmarkRowForTesting(_ item: AppleBrowserBookmarkItem) -> Bool {
         database?.upsertBookmarkItem(item) ?? false
     }
+
+    /// Test seam: read every live bookmark, bypassing the UI's recency cap, so a
+    /// test can assert on rows outside the newest page.
+    func loadAllBookmarksForTesting() -> [AppleBrowserBookmarkItem] {
+        database?.loadAllBookmarks() ?? []
+    }
     #endif
 
     /// One-time migration of legacy tab `isBookmarked` flags into the URL-keyed
@@ -246,7 +256,9 @@ final class BrowserDataRepository {
         // so the address-keyed upsert updates that row instead of colliding on
         // the primary key; only brand-new bookmarks get a fresh id and the
         // canonical address.
-        let existing = database.loadRecentBookmarks(limit: bookmarkReadLimit)
+        // Use the whole table so a legacy row older than the newest page is
+        // reused rather than duplicated during migration.
+        let existing = database.loadAllBookmarks()
         let items = bookmarkBackfillPlan(for: tabs, existing: existing, now: now)
         var succeeded = true
         for item in items {
