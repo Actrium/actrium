@@ -1,4 +1,5 @@
 import SwiftUI
+import ActriumShellUI
 
 /// Overview Navigation bar for mode (intermediate read"Active"icon, in the upper text, select the accentColor, not selected gray)
 struct OverviewNavigationBar: View {
@@ -79,15 +80,15 @@ struct FocusModeNavigationBar: View {
     let availableWidth: CGFloat
     let onBackToOverview: () -> Void
 
-    /// Background colour of the navigation bar
-    private let barColor: Color = Color(hex: "#E0E0E0")
+    /// Background colour of the navigation bar — the shared chrome plate.
+    private let barColor: Color = ShellTheme.chromePlate.dynamic
 
     /// Record the last label number to judge whether the label is new
     @State private var previousTabCount: Int = 0
 
     // Calculate whether scrolling is required
     private var needsScrolling: Bool {
-        let tabAreaWidth = availableWidth - 44 - 44 - tabHeight // minus Left button, Right button, New button
+        let tabAreaWidth = availableWidth - Self.trailingControlsWidth // panel toggle + control capsule
         let tabWidth = calculateTabWidth()
         let totalTabsWidth = CGFloat(viewModel.tabs.count) * (tabWidth + 2) // Every one. tab Add Spacing
         return totalTabsWidth > tabAreaWidth
@@ -124,9 +125,8 @@ struct FocusModeNavigationBar: View {
     // Left button + List of Middle Tabs
     private var tabListArea: some View {
         HStack(spacing: 0) {
-            overviewButton
-
-            // Middle: Tab List
+            // Middle: Tab List. The new-tab and view-switch controls live in
+            // the trailing capsule instead of flanking the strip.
             if needsScrolling {
                 scrollingTabs
             } else {
@@ -134,17 +134,6 @@ struct FocusModeNavigationBar: View {
             }
         }
         .padding(.leading, viewModel.multipleWindowMode ? 0 : 65)
-        .background(barColor)
-    }
-
-    private var overviewButton: some View {
-        Button(action: onBackToOverview) {
-            Image(systemName: "rectangle.grid.2x2.fill")
-                .font(.system(size: 16))
-                .foregroundColor(.black)
-                .frame(width: 44, height: tabHeight)
-        }
-        .buttonStyle(.plain)
         .background(barColor)
     }
 
@@ -161,11 +150,11 @@ struct FocusModeNavigationBar: View {
                     // Select tab Two counter-arranged shades at the bottom. tab Upper)
                     if let leftX = selectedTabLeftX, let tabWidth = calculateTabWidthSafe, let currentTabId = viewModel.currentTabId {
                         let cornerSize: CGFloat = 19
-                        let cornerColor: Color = Color(hex: "#F2F2F6")
+                        let cornerColor: Color = ShellTheme.chromePlate.dynamic
                         // Bottom Left Reverse: Right Side Alignment Selected tab Left edge, bottom alignment to bottom of the navigation bar
                         BottomLeftInverseCorner(radius: cornerSize, color: cornerColor)
                             .frame(width: cornerSize, height: cornerSize)
-                            .offset(x: leftX - cornerSize, y: tabHeight - cornerSize + 2)
+                            .offset(x: leftX - cornerSize, y: tabHeight + TabItemView.straddleDepth - cornerSize)
                             .id("leftCorner_\(currentTabId)")
                             .transition(.asymmetric(
                                 insertion: .move(edge: .bottom).combined(with: .opacity),
@@ -175,7 +164,7 @@ struct FocusModeNavigationBar: View {
                         // Bottom-Right Reverse Angle: Left-Light Alignment Selection tab Right edge, bottom alignment to the bottom of the navigation bar.
                         BottomRightInverseCorner(radius: cornerSize, color: cornerColor)
                             .frame(width: cornerSize, height: cornerSize)
-                            .offset(x: leftX + tabWidth, y: tabHeight - cornerSize + 2)
+                            .offset(x: leftX + tabWidth, y: tabHeight + TabItemView.straddleDepth - cornerSize)
                             .id("rightCorner_\(currentTabId)")
                             .transition(.asymmetric(
                                 insertion: .move(edge: .bottom).combined(with: .opacity),
@@ -213,11 +202,11 @@ struct FocusModeNavigationBar: View {
             // Select tab Two counter-arranged shades at the bottom. tab Upper)
             if let leftX = selectedTabLeftX, let tabWidth = calculateTabWidthSafe, let currentTabId = viewModel.currentTabId {
                 let cornerSize: CGFloat = 19
-                let cornerColor: Color = Color(hex: "#F2F2F6")
+                let cornerColor: Color = ShellTheme.chromePlate.dynamic
                 // Bottom Left Reverse
                 BottomLeftInverseCorner(radius: cornerSize, color: cornerColor)
                     .frame(width: cornerSize, height: cornerSize)
-                    .offset(x: leftX - cornerSize, y: tabHeight - cornerSize + 2)
+                    .offset(x: leftX - cornerSize, y: tabHeight + TabItemView.straddleDepth - cornerSize)
                     .id("leftCorner_\(currentTabId)")
                     .transition(.asymmetric(
                         insertion: .move(edge: .bottom).combined(with: .opacity),
@@ -227,7 +216,7 @@ struct FocusModeNavigationBar: View {
                 // Bottom-Right Reverse
                 BottomRightInverseCorner(radius: cornerSize, color: cornerColor)
                     .frame(width: cornerSize, height: cornerSize)
-                    .offset(x: leftX + tabWidth, y: tabHeight - cornerSize + 2)
+                    .offset(x: leftX + tabWidth, y: tabHeight + TabItemView.straddleDepth - cornerSize)
                     .id("rightCorner_\(currentTabId)")
                     .transition(.asymmetric(
                         insertion: .move(edge: .bottom).combined(with: .opacity),
@@ -238,7 +227,32 @@ struct FocusModeNavigationBar: View {
         .frame(maxWidth: .infinity)
     }
 
-    private var addTabButton: some View {
+    /// Panel toggle plus the grouped controls, which sit flush right.
+    private var trailingButtonsArea: some View {
+        HStack(spacing: 0) {
+            if needsScrolling {
+                scrollFadeGradient
+            }
+            leftPanelToggleButton
+            trailingControlCapsule
+        }
+    }
+
+    /// New tab and view switch share one glass capsule at the far right of the
+    /// bar, matching the macOS strip's grouped affordances.
+    private var trailingControlCapsule: some View {
+        HStack(spacing: 0) {
+            newTabButton
+            viewSwitchButton
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 3)
+        .background(Capsule().fill(.ultraThinMaterial))
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+        .padding(.trailing, 6)
+    }
+
+    private var newTabButton: some View {
         Button(action: {
             withAnimation(.easeOut(duration: 0.3)) {
                 let newTab = viewModel.addNewTab()
@@ -247,22 +261,28 @@ struct FocusModeNavigationBar: View {
         }) {
             Image(systemName: "plus")
                 .font(.system(size: 14, weight: .medium))
-                .foregroundColor(.black)
-                .frame(width: tabHeight, height: tabHeight)
+                .foregroundColor(ShellTheme.label.dynamic)
+                .frame(width: 32, height: 32)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .background(barColor)
+        .accessibilityLabel("New Tab")
     }
 
-    private var trailingButtonsArea: some View {
-        HStack(spacing: 0) {
-            if needsScrolling {
-                scrollFadeGradient
-                scrollingAddTabButton
-            }
-            leftPanelToggleButton
+    private var viewSwitchButton: some View {
+        Button(action: onBackToOverview) {
+            Image(systemName: "rectangle.grid.2x2.fill")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundColor(ShellTheme.label.dynamic)
+                .frame(width: 32, height: 32)
+                .contentShape(Circle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Tab Overview")
     }
+
+    /// Width the trailing controls occupy, so the strip knows its budget.
+    private static let trailingControlsWidth: CGFloat = 44 + 76
 
     private var scrollFadeGradient: some View {
         LinearGradient(
@@ -275,22 +295,6 @@ struct FocusModeNavigationBar: View {
         )
         .frame(width: 50)
         .allowsHitTesting(false)
-    }
-
-    private var scrollingAddTabButton: some View {
-        Button(action: {
-            withAnimation(.easeOut(duration: 0.3)) {
-                let newTab = viewModel.addNewTab(focus: false)
-                viewModel.switchToTab(id: newTab.id)
-            }
-        }) {
-            Image(systemName: "plus")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundColor(.black)
-                .frame(width: tabHeight, height: tabHeight)
-        }
-        .buttonStyle(.plain)
-        .background(barColor)
     }
 
     private var leftPanelToggleButton: some View {
@@ -344,15 +348,15 @@ struct FocusModeNavigationBar: View {
             }
             .transition(.move(edge: .bottom).combined(with: .opacity))
             
-            if index == viewModel.tabs.count - 1, !needsScrolling {
-                addTabButton
-            }
+
         }
     }
 }
 
 /// Single Tab Item View
 struct TabItemView: View {
+    /// How far the active plate descends past the bar's bottom edge.
+    static let straddleDepth: CGFloat = 4
     let tab: Tab
     let isActive: Bool
     let isHovered: Bool
@@ -367,15 +371,13 @@ struct TabItemView: View {
     var body: some View {
         tabContent
             .padding(.horizontal, 12)
-            .frame(width: width, height: tabHeight + (isActive ? 2 : 0))
+            // The active plate runs past the bar's bottom edge so the tab
+            // reads as straddling the chrome; both states are fully rounded,
+            // the way the macOS strip draws them.
+            .frame(width: width, height: tabHeight + (isActive ? Self.straddleDepth : 0))
             .background(
-                UnevenRoundedRectangle(
-                    topLeadingRadius: 14,
-                    bottomLeadingRadius: 0,
-                    bottomTrailingRadius: 0,
-                    topTrailingRadius: 14
-                )
-                .fill(isActive ? Color(hex: "#F2F2F6") : Color(hex: "#EAEAEA"))
+                RoundedRectangle(cornerRadius: ShellTheme.tabCornerRadius, style: .continuous)
+                    .fill(isActive ? ShellTheme.activeTabPlate.dynamic : ShellTheme.inactiveTabPlate.dynamic)
             )
             .contentShape(Rectangle())
             .onTapGesture {
@@ -414,7 +416,7 @@ struct TabItemView: View {
         HStack(spacing: 8) {
             Text(tab.title.isEmpty ? TM.active.blackTab() : (tab.status == .dead ? "\(tab.title)(\(TM.tabStatus.serverClosed()))" : tab.title))
                 .font(.system(size: 13))
-                .foregroundColor(isActive ? .black : Color(hex: "#9E9EA7"))
+                .foregroundColor(isActive ? ShellTheme.label.dynamic : ShellTheme.secondaryLabel.dynamic)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -422,7 +424,7 @@ struct TabItemView: View {
             Button(action: onClose) {
                 Image(systemName: "xmark")
                     .font(.system(size: 12))
-                    .foregroundColor(isActive ? .black : Color(hex: "#9E9EA7"))
+                    .foregroundColor(isActive ? ShellTheme.label.dynamic : ShellTheme.secondaryLabel.dynamic)
             }
             .buttonStyle(.plain)
         }

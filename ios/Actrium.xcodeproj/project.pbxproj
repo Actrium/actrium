@@ -12,6 +12,7 @@
 		45693714731FFE1094AABA6D /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 9E8F106EEB5ACFC4B33B67C7 /* PrivacyInfo.xcprivacy */; };
 		AA20110022003300AA00BB02 /* ActriumVault in Frameworks */ = {isa = PBXBuildFile; productRef = AA20110022003300AA00BB03 /* ActriumVault */; };
 		AB20110022003300AA00BB02 /* ActriumCore in Frameworks */ = {isa = PBXBuildFile; productRef = AB20110022003300AA00BB03 /* ActriumCore */; };
+		AB30110022003300AA00BB02 /* ActriumShellUI in Frameworks */ = {isa = PBXBuildFile; productRef = AB30110022003300AA00BB03 /* ActriumShellUI */; };
 		E55904C52F1643D700514034 /* Highlightr in Frameworks */ = {isa = PBXBuildFile; productRef = E55904C42F1643D700514034 /* Highlightr */; };
 		E57012CD2F20D8BD0033B7CE /* A1SDK in Frameworks */ = {isa = PBXBuildFile; productRef = E57012CC2F20D8BD0033B7CE /* A1SDK */; };
 		E57012D02F20D8DD0033B7CE /* Kingfisher in Frameworks */ = {isa = PBXBuildFile; productRef = E57012CF2F20D8DD0033B7CE /* Kingfisher */; };
@@ -73,6 +74,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AB20110022003300AA00BB02 /* ActriumCore in Frameworks */,
+				AB30110022003300AA00BB02 /* ActriumShellUI in Frameworks */,
 				AA20110022003300AA00BB02 /* ActriumVault in Frameworks */,
 				E55904C52F1643D700514034 /* Highlightr in Frameworks */,
 				E57012CD2F20D8BD0033B7CE /* A1SDK in Frameworks */,
@@ -158,6 +160,7 @@
 			name = Actrium;
 			packageProductDependencies = (
 				AB20110022003300AA00BB03 /* ActriumCore */,
+				AB30110022003300AA00BB03 /* ActriumShellUI */,
 				AA20110022003300AA00BB03 /* ActriumVault */,
 				E55904C42F1643D700514034 /* Highlightr */,
 				E57012CC2F20D8BD0033B7CE /* A1SDK */,
@@ -228,6 +231,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				AB20110022003300AA00BB05 /* XCLocalSwiftPackageReference "../packages/actrium-platform/apple/ActriumCore" */,
+				AB30110022003300AA00BB05 /* XCLocalSwiftPackageReference "../packages/actrium-platform/apple/ActriumShellUI" */,
 				AA20110022003300AA00BB05 /* XCLocalSwiftPackageReference "../packages/actrium-platform/apple/ActriumVault" */,
 				E55904C32F1643D700514034 /* XCRemoteSwiftPackageReference "Highlightr" */,
 				E57012CB2F20D8BD0033B7CE /* XCRemoteSwiftPackageReference "a1-sdk-swift" */,
@@ -908,6 +912,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = "../packages/actrium-platform/apple/ActriumCore";
 		};
+		AB30110022003300AA00BB05 /* XCLocalSwiftPackageReference "../packages/actrium-platform/apple/ActriumShellUI" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "../packages/actrium-platform/apple/ActriumShellUI";
+		};
 		E5B7BB882FA1B0DC004E7692 /* XCLocalSwiftPackageReference "../packages/actr-swift" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = "../packages/actr-swift";
@@ -959,6 +967,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = AB20110022003300AA00BB05 /* XCLocalSwiftPackageReference "../packages/actrium-platform/apple/ActriumCore" */;
 			productName = ActriumCore;
+		};
+		AB30110022003300AA00BB03 /* ActriumShellUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AB30110022003300AA00BB05 /* XCLocalSwiftPackageReference "../packages/actrium-platform/apple/ActriumShellUI" */;
+			productName = ActriumShellUI;
 		};
 		E55904C42F1643D700514034 /* Highlightr */ = {
 			isa = XCSwiftPackageProductDependency;
