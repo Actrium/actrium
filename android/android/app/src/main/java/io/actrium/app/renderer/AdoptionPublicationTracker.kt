@@ -18,7 +18,11 @@ internal class AdoptionPublicationTracker {
 }
 
 /** Returns true only for the exact pending-attachment instance that started
- *  an adoption. Sequence numbers alone cannot distinguish a closed tab from a
- *  reopened tab whose renderer and publication tracker have been reused. */
-internal fun isCurrentAdoptionAttachment(expected: Any, current: Any?): Boolean =
-    expected === current
+ *  an adoption, with no other pending attachment for the same tab. Sequence
+ *  numbers alone cannot distinguish a closed tab from a reopened tab whose
+ *  renderer and publication tracker have been reused. */
+internal fun isCurrentAdoptionAttachment(
+    expected: Any,
+    current: Any?,
+    hasOtherPendingAttachment: Boolean = false,
+): Boolean = expected === current && !hasOtherPendingAttachment

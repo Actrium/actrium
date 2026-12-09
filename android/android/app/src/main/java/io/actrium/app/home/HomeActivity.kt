@@ -296,10 +296,12 @@ class HomeActivity : AppCompatActivity() {
                 val retainedPreviousTab = !embedded && previousActive != null &&
                     previousActive.tabId != tab.tabId
                 if (latestGuestAttachRevision == frontRevision) latestGuestAttachRevision = null
+                // A stale invalidated attempt must not close a newer
+                // navigation's registration or sessions for the same tab.
+                if (!isCurrent) return@showGuest
                 // Only the failed tab's sessions are unreliable. A different
                 // displayed tab remains healthy when this attempt never embedded.
                 closeGuestSessions(setOf(tab.tabId))
-                if (!isCurrent) return@showGuest
                 viewModel.displayAddress(
                     if (retainedPreviousTab) previousActive?.address.orEmpty() else "",
                 )

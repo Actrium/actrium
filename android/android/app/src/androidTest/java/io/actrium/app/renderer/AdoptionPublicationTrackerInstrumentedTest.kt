@@ -44,4 +44,19 @@ class AdoptionPublicationTrackerInstrumentedTest {
         assertFalse(isCurrentAdoptionAttachment(oldAttachment, reopenedAttachment))
         assertTrue(isCurrentAdoptionAttachment(reopenedAttachment, reopenedAttachment))
     }
+
+    @Test
+    fun pendingReplacementPreventsOlderFinalizerFromInvalidatingTab() {
+        val oldAttachment = Any()
+        val replacementAttachment = Any()
+
+        assertFalse(
+            isCurrentAdoptionAttachment(
+                oldAttachment,
+                oldAttachment,
+                hasOtherPendingAttachment = true,
+            ),
+        )
+        assertTrue(isCurrentAdoptionAttachment(replacementAttachment, replacementAttachment))
+    }
 }

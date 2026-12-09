@@ -312,14 +312,19 @@ class RendererProcessPool(
                                                 ?.shouldPublish(sequence) == false
                                             // A close and reopen may reuse the
                                             // renderer and restart sequences.
-                                            // Only the exact attachment that
-                                            // started this adoption may
-                                            // invalidate that tab instance.
+                                            // Only the exact, sole remaining
+                                            // attachment may invalidate that
+                                            // tab instance. A newer pending
+                                            // navigation owns the outcome and
+                                            // must not be killed by this timer.
                                             val current = slot.service === service &&
                                                 tabId in slot.tabIds &&
                                                 isCurrentAdoptionAttachment(
                                                     pendingAttachment,
                                                     slot.pendingAttachments[attachmentId],
+                                                    hasOtherPendingAttachment = slot.pendingAttachments.values.any {
+                                                        it.tabId == tabId && it !== pendingAttachment
+                                                    },
                                                 )
                                             Pair(stale, current)
                                         }
