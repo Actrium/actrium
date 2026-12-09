@@ -31,7 +31,7 @@
       "$ref": "#/$defs/app_signing_keys"
     },
     "publisher": {
-      "description": "Optional signed Publisher Profile carried inline (snake_case, schema actr.publisher/v1), verified by its own signature. 'domain' must equal the authority host. profile_signing_keys and rotations follow the rules of app_signing_keys; package signing key ids are actr-pub-<first 16 hex of SHA-256(public key)>.",
+      "description": "Optional signed Actr Publisher Profile carried inline (snake_case, schema actr.publisher/v1), verified by its own signature. 'domain' must equal the authority host. profile_signing_keys and rotations follow the rules of app_signing_keys; package signing key ids are actr-pub-<first 16 hex of SHA-256(public key)>.",
       "type": "object",
       "required": [
         "schema",

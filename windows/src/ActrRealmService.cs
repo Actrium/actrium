@@ -49,7 +49,7 @@ internal sealed record ActrRealmServicePlan(
             .OrderBy(server => server.GetProperty("priority").GetInt32())
             .First().GetProperty("url").GetString();
         if (!Uri.TryCreate(signaling, UriKind.Absolute, out var signalUri) || signalUri.Scheme != "wss")
-            throw new InvalidDataException("The Realm Profile does not specify secure signaling.");
+            throw new InvalidDataException("The App Profile does not specify secure signaling.");
         var ice = provider.GetProperty("ice").EnumerateArray()
             .SelectMany(server => server.GetProperty("urls").EnumerateArray().Select(url => url.GetString()!)).ToArray();
         var stun = ice.Where(url => url.StartsWith("stun:", StringComparison.Ordinal) || url.StartsWith("stuns:", StringComparison.Ordinal));

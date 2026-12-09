@@ -809,7 +809,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             let provider = try JSONDecoder().decode(ProfileDocument.self, from: verifiedProfileBody).provider
             guard let signaling = provider.signaling.sorted(by: { $0.priority < $1.priority }).first,
                   URL(string: signaling.url)?.scheme?.lowercased() == "wss" else {
-                throw RealmServiceError(message: "The verified Realm profile has invalid signaling information.")
+                throw RealmServiceError(message: "The verified App Profile has invalid signaling information.")
             }
             let iceURLs = provider.ice.flatMap(\.urls)
             realm = profile.realmName
@@ -1925,7 +1925,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             try await Task.sleep(nanoseconds: 500_000_000)
         }
         if let lastError { throw lastError }
-        throw RealmServiceError(message: "The Realm's selected Service is not online.")
+        throw RealmServiceError(message: "The Application's selected Service is not online.")
     }
 
     /// The Front node cannot host a useful Service, but the P2P session protocol

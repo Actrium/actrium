@@ -168,7 +168,7 @@ enum AppProfileStore {
         var pins: PackageDigestPins = [:]
         if let stored = cached?["packageDigestPins"] {
             guard let stored = stored as? PackageDigestPins else {
-                throw CoreError.AppProfileInvalid(message: "The cached Realm package digests could not be read.")
+                throw CoreError.AppProfileInvalid(message: "The cached Application package digests could not be read.")
             }
             pins = stored.filter { trustedSigners.contains($0.key) }
         } else {
@@ -294,12 +294,12 @@ enum AppProfileStore {
     ) throws {
         for requirement in requirements {
             guard let profile = profiles.first(where: { $0.domain == requirement.domain }) else {
-                throw RealmServiceError(message: "The accepted Publisher is unavailable.")
+                throw RealmServiceError(message: "The accepted Actr Publisher is unavailable.")
             }
             let allowed = requirement.localFront.map { profile.verificationKey(for: $0) == requirement.publicKey }
                 ?? profile.fixedArchiveVerificationKeys.contains(requirement.publicKey)
             guard allowed else {
-                throw RealmServiceError(message: "The Publisher key is no longer trusted for this package.")
+                throw RealmServiceError(message: "The Actr Publisher key is no longer trusted for this package.")
             }
         }
     }

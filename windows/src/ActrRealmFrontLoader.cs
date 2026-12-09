@@ -132,15 +132,15 @@ internal sealed class ActrRealmFrontLoader(string root, string? packageRoot = nu
             }
         }
         if (verificationError is null)
-            throw new ActrOpenException(ActrOpenFailure.PublisherUnverified, "The Publisher has no trusted signing key allowed for this Realm Front.");
-        throw new InvalidDataException($"The Realm application package could not be verified. {verificationError.Message}", verificationError);
+            throw new ActrOpenException(ActrOpenFailure.PublisherUnverified, "The Actr Publisher has no trusted signing key allowed for this Application Front.");
+        throw new InvalidDataException($"The Application Actr Package could not be verified. {verificationError.Message}", verificationError);
     }
 
     private async Task<byte[]> FetchFixedArchiveAsync(AppProfileInfo profile, CancellationToken cancellation)
     {
         var digest = profile.packageSha256.ToLowerInvariant();
         if (digest.Length != 64 || !digest.All(Uri.IsHexDigit))
-            throw new InvalidDataException("The Realm Profile does not contain a valid Front digest.");
+            throw new InvalidDataException("The App Profile does not contain a valid Front digest.");
 
         try
         {
@@ -179,7 +179,7 @@ internal sealed class ActrRealmFrontLoader(string root, string? packageRoot = nu
     {
         cancellation.ThrowIfCancellationRequested();
         if (!discovery.IsCurrent(realm))
-            throw new InvalidDataException("The Realm Profile changed during Front verification.");
+            throw new InvalidDataException("The App Profile changed during Front verification.");
     }
 
     private GuestLocalStorage OpenPublisherStore()

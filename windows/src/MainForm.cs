@@ -2750,7 +2750,7 @@ internal sealed partial class MainForm : Form
             if (!IsCurrent())
                 return;
             if (!discovery.IsCurrent(realm))
-                throw new ActrOpenException(ActrOpenFailure.RealmUnverified, "The Realm Profile changed while opening the application.");
+                throw new ActrOpenException(ActrOpenFailure.RealmUnverified, "The App Profile changed while opening the application.");
 #if ACTRIUM_RUNTIME_BINDINGS
             await VerifyRealmFrontForTabAsync(tab, root, realm, IsCurrent, navigation.Token, recordVisit);
 #else

@@ -23,7 +23,7 @@ pub struct RealmArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum RealmCommand {
-    /// Create a Realm signing key and print its self-signed
+    /// Create a domain signing key for Applications / Realms and print its self-signed
     /// `app_signing_keys` member for the domain's authority descriptor.
     Keygen(KeygenArgs),
 }

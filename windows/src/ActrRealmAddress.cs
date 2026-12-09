@@ -119,7 +119,7 @@ internal sealed class ActrRealmAddress(
         {
             var parsed = Core.ParseActrUri(address, installationId);
             if (parsed.isLocal || parsed.realmId is null || parsed.discoveryUrl is null)
-                throw new InvalidDataException("Enter an ACTR Realm address.");
+                throw new InvalidDataException("Enter an Actr Application address.");
             return new ActrRealmAddress(address, parsed.domain, parsed.realmId,
                 new Uri(parsed.discoveryUrl), invite, explicitInvite);
         }
@@ -127,11 +127,11 @@ internal sealed class ActrRealmAddress(
         {
             throw new InvalidDataException(error switch
             {
-                CoreException.UriDomainInvalid => "The domain in the address is not a valid Realm domain.",
-                CoreException.UriLabelInvalid => "The address is missing a valid Realm or Actor identifier.",
-                CoreException.UriLegacyForm => "This ACTR address uses an outdated format.",
-                CoreException.UriLocalRealmForeign => "This local Realm belongs to a different Actrium installation.",
-                _ => "The ACTR Realm address is invalid.",
+                CoreException.UriDomainInvalid => "The domain in the address is not a valid Application domain.",
+                CoreException.UriLabelInvalid => "The address is missing a valid Application or Actr identifier.",
+                CoreException.UriLegacyForm => "This Actr address uses an outdated format.",
+                CoreException.UriLocalRealmForeign => "This local Application belongs to a different Actrium installation.",
+                _ => "The Actr Application address is invalid.",
             }, error);
         }
     }
@@ -146,7 +146,7 @@ internal sealed class ActrRealmAddress(
         }
         catch (CoreException)
         {
-            throw new InvalidDataException("The Realm invite code is invalid.");
+            throw new InvalidDataException("The Application invite code is invalid.");
         }
     }
 }
