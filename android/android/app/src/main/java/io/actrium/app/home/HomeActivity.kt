@@ -276,11 +276,16 @@ class HomeActivity : AppCompatActivity() {
             profileJson = tab.profileJson!!,
             frontRevision = frontRevision,
             attachmentId = attachmentId,
+            shouldEmbed = {
+                latestGuestAttachRevision == frontRevision &&
+                    viewModel.isNavigationCurrent(front.navigationGeneration)
+            },
         ) { success, errorMessage ->
             if (latestGuestAttachRevision != frontRevision ||
                 !viewModel.isNavigationCurrent(front.navigationGeneration)
             ) {
                 closeGuestSessionIfCurrent(tab.tabId, frontRevision)
+                restorePreviousRegistration(previousRegistration)
                 return@showGuest
             }
             latestGuestAttachRevision = null
@@ -290,7 +295,7 @@ class HomeActivity : AppCompatActivity() {
                 GuestTabStore.upsert(tab)
             } else {
                 closeGuestSessionIfCurrent(tab.tabId, frontRevision)
-                previousRegistration?.let(frontRevisionRegistry::restoreIfAbsent)
+                restorePreviousRegistration(previousRegistration)
                 viewModel.displayAddress(previousActive?.address.orEmpty())
                 presentError(
                     "Could Not Open Guest",
@@ -478,6 +483,12 @@ class HomeActivity : AppCompatActivity() {
         errorDialog = null
         rendererPool.shutdown()
         super.onDestroy()
+    }
+
+    private fun restorePreviousRegistration(registration: FrontRevisionRegistry.Registration?) {
+        registration ?: return
+        if (GuestTabStore.tabs().none { it.tabId == registration.tabId }) return
+        frontRevisionRegistry.restoreIfAbsent(registration)
     }
 
     private fun closeCrashedGuestSession(attachment: RendererTabAttachment) {

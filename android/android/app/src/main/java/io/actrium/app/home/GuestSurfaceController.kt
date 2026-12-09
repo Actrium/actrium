@@ -53,6 +53,7 @@ class GuestSurfaceController(
         frontRevision: String,
         attachmentId: String,
         reuseLoaded: Boolean = false,
+        shouldEmbed: () -> Boolean = { true },
         onComplete: (success: Boolean, errorMessage: String?) -> Unit = { _, _ -> },
     ) {
         val previousTabId = showingTabId
@@ -75,7 +76,7 @@ class GuestSurfaceController(
                 reuseLoaded = reuseLoaded,
                 shouldEmbed = {
                     showingTabId == tabId && shownFrontRevision == frontRevision &&
-                        shownAttachmentId == attachmentId
+                        shownAttachmentId == attachmentId && shouldEmbed()
                 },
             ) { success, errorMessage ->
                 if (!success && showingTabId == tabId && shownFrontRevision == frontRevision) {

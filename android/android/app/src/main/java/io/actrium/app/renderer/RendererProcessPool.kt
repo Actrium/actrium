@@ -151,8 +151,9 @@ class RendererProcessPool(
                     RendererService.KEY_SURFACE_PACKAGE,
                     SurfaceControlViewHost.SurfacePackage::class.java,
                 ) ?: error("renderer returned no SurfacePackage")
-                if (packageBytes != null && !alreadyLoaded) {
-                    feedPackage(service, tabId, packageBytes, profileJson, frontRevision)?.let { message ->
+                val packageReplaced = packageBytes != null && !alreadyLoaded
+                if (packageReplaced) {
+                    feedPackage(service, tabId, packageBytes!!, profileJson, frontRevision)?.let { message ->
                         error(message)
                     }
                 }
@@ -163,11 +164,15 @@ class RendererProcessPool(
                     if (shouldEmbed()) {
                         surfaceView.setChildSurfacePackage(surfacePackage)
                         AppLog.i(TAG) { "embedded tab $tabId ($fingerprint) into host surface" }
+                        onComplete(true, null)
+                    } else {
+                        restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous, packageReplaced) {
+                            onComplete(true, null)
+                        }
                     }
-                    onComplete(true, null)
                 }
             } catch (e: Exception) {
-                restorePreviousTab(tabId, frontRevision, previous)
+                restorePreviousTab(tabId, frontRevision, attachmentId, previous)
                 AppLog.e(TAG, e) { "failed to attach tab $tabId ($fingerprint)" }
                 val message = e.message ?: "The Guest could not be attached"
                 mainHandler.post { onComplete(false, message) }
@@ -178,12 +183,66 @@ class RendererProcessPool(
         }
     }
 
+    /** A replacement can become stale after its package was installed but
+     *  before its surface commits. Reinstall the previous verified package so
+     *  the still-visible surface keeps a matching renderer and Host revision. */
+    private fun restoreSupersededAttachment(
+        tabId: String,
+        frontRevision: String,
+        attachmentId: String,
+        previous: PreviousTabState?,
+        packageReplaced: Boolean,
+        completion: () -> Unit,
+    ) {
+        val accepted = execute {
+            try {
+                if (previous != null &&
+                    previous.slot.tabRevisions[tabId] == frontRevision &&
+                    previous.slot.tabAttachments[tabId] == attachmentId
+                ) {
+                    val packageBytes = previous.packageBytes.takeIf { packageReplaced }
+                    val service = previous.slot.service
+                    if (packageBytes == null) {
+                        restorePreviousTab(tabId, frontRevision, attachmentId, previous)
+                    } else if (service != null) {
+                        val error = feedPackage(
+                            service,
+                            tabId,
+                            packageBytes,
+                            previous.profileJson,
+                            previous.frontRevision,
+                        )
+                        if (error == null) {
+                            restorePreviousTab(tabId, frontRevision, attachmentId, previous)
+                        } else {
+                            AppLog.e(TAG) { "failed to restore superseded tab $tabId: $error" }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                AppLog.e(TAG, e) { "failed to restore superseded tab $tabId" }
+            } finally {
+                mainHandler.post { completion() }
+            }
+        }
+        if (!accepted) mainHandler.post { completion() }
+    }
+
     /** Restores the previous revision when replacing an existing tab fails.
      *  Home can then clean up the failed revision without closing the Guest
      *  whose surface and renderer state are still visible. */
-    private fun restorePreviousTab(tabId: String, failedRevision: String, previous: PreviousTabState?) {
+    private fun restorePreviousTab(
+        tabId: String,
+        failedRevision: String,
+        failedAttachmentId: String,
+        previous: PreviousTabState?,
+    ) {
         previous ?: return
-        if (previous.slot.tabRevisions[tabId] != failedRevision) return
+        if (previous.slot.tabRevisions[tabId] != failedRevision ||
+            previous.slot.tabAttachments[tabId] != failedAttachmentId
+        ) {
+            return
+        }
         previous.slot.tabProfiles[tabId] = previous.profileJson
         previous.slot.tabRevisions[tabId] = previous.frontRevision
         previous.slot.tabAttachments[tabId] = previous.attachmentId
