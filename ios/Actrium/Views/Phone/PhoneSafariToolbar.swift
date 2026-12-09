@@ -122,12 +122,13 @@ struct PhoneSafariToolbar: View {
                     .onSubmit(commitAddress)
             } else if let tab, tab.url == nil {
                 // No address yet (start page): the same English placeholder the
-                // macOS address field shows.
+                // macOS address field shows. Truncate at the tail so the hint
+                // reads as one clipped phrase instead of a gap in the middle.
                 Text(Self.addressPlaceholder)
                     .font(ActriumTheme.Typography.iosAddress)
                     .foregroundStyle(ActriumTheme.secondaryLabel)
                     .lineLimit(1)
-                    .truncationMode(.middle)
+                    .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .center)
             } else {
                 Text(displayText)
