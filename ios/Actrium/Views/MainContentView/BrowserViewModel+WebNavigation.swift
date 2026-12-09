@@ -22,6 +22,7 @@ extension BrowserViewModel {
 
         if let url {
             tabs[index].url = url
+            markWebURLCommitted(url, for: tabId)
         }
         let normalizedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let usableTitle = (normalizedTitle?.isEmpty == false) ? normalizedTitle : nil
@@ -46,9 +47,15 @@ extension BrowserViewModel {
     /// Applies a committed URL change (redirect, SPA history navigation).
     func handleWebURLChanged(tabId: UUID, url: URL?) {
         guard let url, let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
-        guard tabs[index].url != url else { return }
+        guard tabs[index].url != url else {
+            // The display already shows this address; still pin it as committed
+            // in case an earlier request had left it uncommitted.
+            markWebURLCommitted(url, for: tabId)
+            return
+        }
 
         tabs[index].url = url
+        markWebURLCommitted(url, for: tabId)
         NotificationCenter.default.post(
             name: .tabUpdatedFromNative,
             object: nil,

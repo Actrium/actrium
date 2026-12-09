@@ -72,6 +72,12 @@ class BrowserViewModel: ObservableObject {
     /// Persistence of shaking: when a high frequency of a change in attributes (title, red dot, collection, etc.) is triggered, combined with delayed saving
     private var saveTabsWorkItem: DispatchWorkItem?
 
+    /// The last URL WebKit *committed* for each web tab. `tab.url` may hold a
+    /// requested address that is still loading (or never loads), so persistence
+    /// reads this map instead: only a page that has actually been shown is ever
+    /// saved and restored.
+    private var committedWebURLs: [UUID: URL] = [:]
+
     /// Current fullscreen tab ID (for iPhone only, excluding system tabs)
     @Published var fullscreenTabId: UUID?
 
@@ -217,8 +223,32 @@ class BrowserViewModel: ObservableObject {
     }
 
     private func persistBrowserPageData() {
-        browserDataRepository.saveSession(tabs: tabs, currentTabId: currentTabId)
+        browserDataRepository.saveSession(tabs: tabsForPersistence, currentTabId: currentTabId)
         browserDataRepository.saveBookmarkedTabs(tabs)
+    }
+
+    /// Tabs with web entries pinned to their last committed URL so a
+    /// requested-but-uncommitted address is never written to the session.
+    private var tabsForPersistence: [Tab] {
+        tabs.map { tab in
+            guard tab.isWebPage else { return tab }
+            var persisted = tab
+            persisted.url = committedWebURLs[tab.id]
+            return persisted
+        }
+    }
+
+    private func seedCommittedWebURLs(from restored: [Tab]) {
+        for tab in restored where tab.isWebPage {
+            committedWebURLs[tab.id] = tab.url
+        }
+    }
+
+    /// Records the URL WebKit has committed for a web tab. Called only from
+    /// `didCommit`/`didFinish` and settled same-document navigation handlers.
+    func markWebURLCommitted(_ url: URL?, for tabId: UUID) {
+        guard let url else { return }
+        committedWebURLs[tabId] = url
     }
 
     // MARK: - Tab Persistence
@@ -320,7 +350,7 @@ class BrowserViewModel: ObservableObject {
             // actr:// tabs are not restored: their Realm Service binding and RN
             // view are gone after a restart, so restoring the shell would show
             // a dead tab. The user re-opens the link instead.
-            self.tabs = persistedTabs.compactMap { persistedTab in
+            let restoredTabs = persistedTabs.compactMap { persistedTab -> Tab? in
                 if persistedTab.appUrl?.scheme?.lowercased() == "actr" { return nil }
                 return Tab(
                     id: persistedTab.id,
@@ -334,6 +364,8 @@ class BrowserViewModel: ObservableObject {
                     scrollOffsets: persistedTab.scrollOffsets ?? [:]
                 )
             }
+            seedCommittedWebURLs(from: restoredTabs)
+            self.tabs = restoredTabs
             guard !tabs.isEmpty else {
                 logger.debug("📭 [BrowserViewModel] Only actr:// tabs were persisted; starting fresh")
                 return false
@@ -365,6 +397,7 @@ class BrowserViewModel: ObservableObject {
             return false
         }
 
+        seedCommittedWebURLs(from: restoredSession.tabs)
         tabs = restoredSession.tabs
         currentTabId = restoredSession.currentTabId ?? restoredSession.tabs.first?.id
         saveTabsWorkItem?.cancel()
@@ -659,6 +692,7 @@ class BrowserViewModel: ObservableObject {
         ActriumReactNativeHost.shared.removeViewForTab(tabId: id, windowId: windowId)
         webViewHolderManager.remove(tabId: id)
         webNavigationState.removeValue(forKey: id)
+        committedWebURLs.removeValue(forKey: id)
         tabNavigationURLs.removeValue(forKey: id)
         tabNavigationIndex.removeValue(forKey: id)
 
@@ -765,7 +799,7 @@ class BrowserViewModel: ObservableObject {
     }
 
     private func savePersistedTabsOnly() {
-        let persistedTabs = tabs.map { PersistedTab(from: $0) }
+        let persistedTabs = tabsForPersistence.map { PersistedTab(from: $0) }
         do {
             let data = try JSONEncoder().encode(persistedTabs)
             UserDefaults.standard.set(data, forKey: tabsKey)
@@ -1848,6 +1882,7 @@ class BrowserViewModel: ObservableObject {
             // holder running and its callbacks driving the new Guest tab.
             webViewHolderManager.remove(tabId: replacingTabId)
             webNavigationState.removeValue(forKey: replacingTabId)
+            committedWebURLs.removeValue(forKey: replacingTabId)
             tabs[index].scrollOffsets = [:]
             tabs[index].title = title
             tabs[index].url = realmAddress ?? sourceURL

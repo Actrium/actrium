@@ -153,25 +153,17 @@ final class WKWebViewHolder: NSObject {
     }
 
     private func handleObservedURLChange() {
-        adoptCurrentURL(notify: true)
         notifyNavigationState()
+        // While a load is in flight `webView.url` is the provisional
+        // destination (and back/forward can move the history cursor before the
+        // load commits), so only a settled change — a `pushState`/`replaceState`
+        // — is reported here. `didCommit` reports the committed navigation.
+        guard !webView.isLoading else { return }
+        adoptLiveURL(notify: true)
     }
 
-    /// The committed address of the page WebKit is actually showing.
-    ///
-    /// `webView.url` reports the provisional destination as soon as a
-    /// navigation starts, which would let redirect targets and late commits
-    /// overwrite the tab (and its history) before they load. The back/forward
-    /// list only advances on commit, so it is the source of truth to persist.
-    private var committedURL: URL? {
-        if let url = webView.backForwardList.currentItem?.url { return url }
-        // Before the first commit the list is empty; fall back to the live URL
-        // only once loading has settled so a provisional value cannot win.
-        return webView.isLoading ? nil : webView.url
-    }
-
-    private func adoptCurrentURL(notify: Bool) {
-        guard let url = committedURL, !Self.isBlank(url) else { return }
+    private func adoptLiveURL(notify: Bool) {
+        guard let url = webView.url, !Self.isBlank(url) else { return }
         loadedURL = url
         lastKnownURL = url
         if notify {
@@ -209,16 +201,20 @@ extension WKWebViewHolder: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        adoptCurrentURL(notify: true)
+        // `didCommit` is the authoritative signal that this navigation — a new
+        // load or a back/forward traversal — has actually committed. Use the
+        // live URL here instead of the back/forward cursor, which WebKit can
+        // advance before the traversal commits.
+        adoptLiveURL(notify: true)
         notifyNavigationState()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         updateLoading(false)
-        adoptCurrentURL(notify: false)
+        adoptLiveURL(notify: false)
         notifyNavigationState()
 
-        guard let url = committedURL, !Self.isBlank(url) else { return }
+        guard let url = webView.url, !Self.isBlank(url) else { return }
         lastKnownURL = url
         onNavigationFinished?(url, webView.title)
     }
