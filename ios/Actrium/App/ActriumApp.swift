@@ -67,6 +67,23 @@ struct BrowserWindowView: View {
                 guard let userInfo = notification.userInfo,
                       let url = userInfo["url"] as? URL else { return }
 
+                // When the bridge carried the originating window, only that
+                // window handles the tap; otherwise every mounted window would
+                // open its own copy of the page.
+                if let windowIdString = userInfo[RuntimeBridgeContract.windowId] as? String,
+                   let originatingWindowId = UUID(uuidString: windowIdString),
+                   originatingWindowId != viewModel.windowId {
+                    return
+                }
+
+                // Ordinary http(s) pages reopen in a web tab; app links and
+                // package paths keep the ACTR import path below.
+                if isOrdinaryWebHistoryEntry(url) {
+                    let tab = viewModel.addNewTab()
+                    viewModel.navigateCurrentTabToWebURL(url, tabId: tab.id)
+                    return
+                }
+
                 // Check if it's a directory or .actr file
                 var isDirectory: ObjCBool = false
                 if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) {
@@ -365,11 +382,26 @@ struct ActriumApp: App {
 
     private func openHistoryItem(_ item: HistoryItem) {
         guard let vm = focusedViewModel else { return }
-        if let url = item.appURL {
+        guard let url = item.appURL else { return }
+
+        if isOrdinaryWebHistoryEntry(url) {
+            let tab = vm.addNewTab()
+            vm.navigateCurrentTabToWebURL(url, tabId: tab.id)
+        } else {
             vm.importACTRPackage(from: url)
-            historyVM.recordVisit(item: item)
         }
+        historyVM.recordVisit(item: item)
     }
+}
+
+/// A history entry is an ordinary web page when it is an http(s) address.
+///
+/// iOS opens ACTR apps from `actr://` addresses or local package paths, which
+/// fail the browser-page check below. A `/with/<id>` path on an ordinary host
+/// is a normal web path, not an ACTR link, so it must render in the web view
+/// instead of being fed to the package importer.
+private func isOrdinaryWebHistoryEntry(_ url: URL) -> Bool {
+    BrowserDataRepository.isBrowserPageURL(url)
 }
 
 extension Notification.Name {

@@ -43,13 +43,12 @@ RCT_EXTERN_METHOD(cachedAttachment:(NSString *)tabId
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
-RCT_REMAP_METHOD(cachedAttachmentInWindow,
-                 cachedAttachmentInWindow:(NSString *)tabId
-                 reloadKey:(NSNumber *)reloadKey
-                 windowId:(NSString *)windowId
-                 action:(NSString *)action
-                 fileId:(NSString *)fileId
-                 resolver:(RCTPromiseResolveBlock)resolve
-                 rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(cachedAttachmentInWindow:(NSString *)tabId
+                  reloadKey:(NSNumber *)reloadKey
+                  windowId:(NSString *)windowId
+                  action:(NSString *)action
+                  fileId:(NSString *)fileId
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
 
 @end

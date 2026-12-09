@@ -589,7 +589,6 @@
 				INFOPLIST_FILE = Actrium/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Actrium;
 				INFOPLIST_KEY_CFBundleName = Actrium;
-				INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsArbitraryLoads = YES;
 				INFOPLIST_KEY_NSCameraUsageDescription = "We need camera for QR scan";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "We need your position to support the attachment to the location.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "We need microphone access to record your voice messages.";
@@ -769,7 +768,6 @@
 				INFOPLIST_FILE = Actrium/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Actrium;
 				INFOPLIST_KEY_CFBundleName = Actrium;
-				INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsArbitraryLoads = YES;
 				INFOPLIST_KEY_NSCameraUsageDescription = "We need camera for QR scan";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "We need your position to support the attachment to the location.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "We need microphone access to record your voice messages.";

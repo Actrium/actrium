@@ -4,7 +4,7 @@ import { historySections, historySiteLabel } from './history-sections';
 import type { BookmarkData, HistoryItemData, HistoryPageData } from './types';
 
 type LibraryItem = HistoryItemData | BookmarkData;
-type LibraryPageProps = { tabId: string } & (
+type LibraryPageProps = { tabId: string; windowId?: string } & (
   | { kind: 'history'; items: readonly HistoryItemData[]; page?: HistoryPageData }
   | { kind: 'bookmarks'; items: readonly BookmarkData[] }
 );
@@ -24,12 +24,14 @@ type ItemActions = {
   setPage?: (index: number) => void;
 };
 
-function itemActions(kind: LibraryPageProps['kind'], tabId: string): ItemActions {
+function itemActions(kind: LibraryPageProps['kind'], tabId: string, windowId?: string): ItemActions {
   if (kind === 'history') {
     const native = NativeModules.HistoryModule;
     if (!native) return {};
     return {
-      open: (id: string) => native.openHistoryItem(tabId, id),
+      open: (id: string) => windowId && typeof native.openHistoryItemInWindow === 'function'
+        ? native.openHistoryItemInWindow(tabId, windowId, id)
+        : native.openHistoryItem(tabId, id),
       remove: (id: string) => native.deleteHistoryItem(tabId, id),
       setPage: typeof native.setHistoryPage === 'function'
         ? (index: number) => native.setHistoryPage(tabId, index)
@@ -45,7 +47,7 @@ function itemActions(kind: LibraryPageProps['kind'], tabId: string): ItemActions
 }
 
 export function LibraryPage(props: LibraryPageProps) {
-  const { kind, items, tabId } = props;
+  const { kind, items, tabId, windowId } = props;
   const colors = useColorScheme() === 'dark' ? dark : light;
   const isHistory = kind === 'history';
   const title = isHistory ? 'History' : 'Bookmarks';
@@ -56,7 +58,7 @@ export function LibraryPage(props: LibraryPageProps) {
     if (kind === 'history') return historySections(items);
     return items.length ? [{ key: 'bookmarks', data: items }] : [];
   }, [kind, items]);
-  const actions = itemActions(kind, tabId);
+  const actions = itemActions(kind, tabId, windowId);
 
   return (
     <SectionList<LibraryItem, { title?: string }>
