@@ -253,11 +253,6 @@ class HomeActivity : AppCompatActivity() {
         val previousRegistration = previousActive?.let { frontRevisionRegistry.registration(it.tabId) }
         val frontRevision = UUID.randomUUID().toString()
         val attachmentId = UUID.randomUUID().toString()
-        // A resolved Front is a new loaded revision even when its tabId is
-        // stable. Invalidate the previous Service runtime, routes, and grants
-        // before publishing the new metadata.
-        closeGuestSessions(setOf(resolved.realmName))
-        frontRevisionRegistry.activate(resolved.realmName, frontRevision, attachmentId)
         // Commit the tab only after its renderer attaches. A full process pool
         // must leave the previous active tab intact.
         val tab = GuestTabStore.GuestTab(
@@ -281,12 +276,18 @@ class HomeActivity : AppCompatActivity() {
                 latestGuestAttachRevision == frontRevision &&
                     viewModel.isNavigationCurrent(front.navigationGeneration)
             },
+            beforeCommit = {
+                // The old root and its Service operations remain active while
+                // the replacement is staged. Switch ownership only at commit.
+                closeGuestSessions(setOf(resolved.realmName))
+                frontRevisionRegistry.activate(resolved.realmName, frontRevision, attachmentId)
+            },
         ) { result, errorMessage ->
             if (result == RendererAttachResult.SUPERSEDED || latestGuestAttachRevision != frontRevision ||
                 !viewModel.isNavigationCurrent(front.navigationGeneration)
             ) {
                 if (latestGuestAttachRevision == frontRevision) latestGuestAttachRevision = null
-                closeGuestSessionIfCurrent(tab.tabId, frontRevision)
+                closeGuestSessionIfCurrent(tab.tabId, frontRevision, attachmentId)
                 restorePreviousRegistration(previousRegistration)
                 return@showGuest
             }
@@ -296,7 +297,7 @@ class HomeActivity : AppCompatActivity() {
                 // refreshes that tab instead of duplicating it.
                 GuestTabStore.upsert(tab)
             } else {
-                closeGuestSessionIfCurrent(tab.tabId, frontRevision)
+                closeGuestSessionIfCurrent(tab.tabId, frontRevision, attachmentId)
                 restorePreviousRegistration(previousRegistration)
                 viewModel.displayAddress(previousActive?.address.orEmpty())
                 presentError(
@@ -507,14 +508,11 @@ class HomeActivity : AppCompatActivity() {
         closeGuestSessions(setOf(attachment.tabId))
     }
 
-    private fun closeGuestSessionIfCurrent(tabId: String, frontRevision: String) {
-        // The renderer revision check is independent of the Host registry: a
-        // superseded attach still needs its slot released, but must not close
-        // a newer attachment for the same tab or clear the newer Host session.
-        rendererPool.closeTabIfRevision(tabId, frontRevision)
-        // Activation and attach completion both run on the main thread. If a
-        // newer revision owns this tab, the stale completion must not close it.
-        if (!frontRevisionRegistry.closeIfCurrent(tabId, frontRevision)) return
+    private fun closeGuestSessionIfCurrent(tabId: String, frontRevision: String, attachmentId: String) {
+        // Both checks are attachment-scoped so a stale completion cannot close
+        // a cached reattach that happens to reuse the same Front revision.
+        rendererPool.closeTabIfAttachment(tabId, frontRevision, attachmentId)
+        if (!frontRevisionRegistry.closeAttachmentIfCurrent(tabId, frontRevision, attachmentId)) return
         closeGuestSessions(setOf(tabId))
     }
 

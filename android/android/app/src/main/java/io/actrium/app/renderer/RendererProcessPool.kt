@@ -15,6 +15,7 @@ import androidx.core.os.BundleCompat
 import io.actrium.app.core.log.AppLog
 import java.io.File
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
@@ -67,11 +68,11 @@ class RendererProcessPool(
 
         @Volatile
         var fingerprint: String? = null
-        val tabIds = mutableSetOf<String>()
-        val tabProfiles = mutableMapOf<String, String?>()
-        val tabPackages = mutableMapOf<String, ByteArray>()
-        val tabRevisions = mutableMapOf<String, String>()
-        val tabAttachments = mutableMapOf<String, String>()
+        val tabIds = ConcurrentHashMap.newKeySet<String>()
+        val tabProfiles = ConcurrentHashMap<String, String>()
+        val tabPackages = ConcurrentHashMap<String, ByteArray>()
+        val tabRevisions = ConcurrentHashMap<String, String>()
+        val tabAttachments = ConcurrentHashMap<String, String>()
     }
 
     private data class PreviousTabState(
@@ -104,11 +105,12 @@ class RendererProcessPool(
         fingerprint: String,
         surfaceView: SurfaceView,
         packageBytes: ByteArray? = null,
-        profileJson: String? = null,
+        profileJson: String,
         frontRevision: String,
         attachmentId: String,
         reuseLoaded: Boolean = false,
         shouldEmbed: () -> Boolean = { true },
+        beforeCommit: () -> Unit = {},
         onComplete: (result: RendererAttachResult, errorMessage: String?) -> Unit = { _, _ -> },
     ) {
         val accepted = execute {
@@ -134,10 +136,12 @@ class RendererProcessPool(
                             it.tabRevisions[tabId] == frontRevision
                     }
                 val slot = acquireSlot(tabId, fingerprint)
-                slot.tabProfiles[tabId] = profileJson
-                slot.tabRevisions[tabId] = frontRevision
-                slot.tabAttachments[tabId] = attachmentId
-                if (packageBytes != null) slot.tabPackages[tabId] = packageBytes
+                if (previous == null) {
+                    slot.tabProfiles[tabId] = profileJson
+                    slot.tabRevisions[tabId] = frontRevision
+                    slot.tabAttachments[tabId] = attachmentId
+                    if (packageBytes != null) slot.tabPackages[tabId] = packageBytes
+                }
                 val service = slot.service ?: error("renderer slot unavailable")
                 val width = surfaceView.width.takeIf { it > 0 } ?: surfaceView.holder.surfaceFrame.width()
                 val height = surfaceView.height.takeIf { it > 0 } ?: surfaceView.holder.surfaceFrame.height()
@@ -168,13 +172,26 @@ class RendererProcessPool(
                     // is ready, and never let a stale attach replace a newer
                     // selection while this completion waits on the main queue.
                     if (shouldEmbed()) {
-                        // This oneway call and the surface swap share Home's
-                        // main-thread commit point. The renderer keeps the old
-                        // root mounted until it processes this exact attachment.
-                        if (packageReplaced) service.commitPackage(tabId, attachmentId)
-                        surfaceView.setChildSurfacePackage(surfacePackage)
-                        AppLog.i(TAG) { "embedded tab $tabId ($fingerprint) into host surface" }
-                        onComplete(RendererAttachResult.ATTACHED, null)
+                        try {
+                            // This oneway call and the surface swap share Home's
+                            // main-thread commit point. A dead renderer must
+                            // still enter the normal attach failure path.
+                            if (packageReplaced) service.commitPackage(tabId, attachmentId)
+                            slot.tabProfiles[tabId] = profileJson
+                            slot.tabRevisions[tabId] = frontRevision
+                            slot.tabAttachments[tabId] = attachmentId
+                            if (packageBytes != null) slot.tabPackages[tabId] = packageBytes
+                            beforeCommit()
+                            surfaceView.setChildSurfacePackage(surfacePackage)
+                            AppLog.i(TAG) { "embedded tab $tabId ($fingerprint) into host surface" }
+                            onComplete(RendererAttachResult.ATTACHED, null)
+                        } catch (e: Exception) {
+                            AppLog.e(TAG, e) { "failed to commit tab $tabId ($fingerprint)" }
+                            val message = e.message ?: "The Guest could not be committed"
+                            restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+                                onComplete(RendererAttachResult.FAILED, message)
+                            }
+                        }
                     } else {
                         restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
                             onComplete(RendererAttachResult.SUPERSEDED, null)
@@ -233,7 +250,11 @@ class RendererProcessPool(
         ) {
             return
         }
-        previous.slot.tabProfiles[tabId] = previous.profileJson
+        if (previous.profileJson == null) {
+            previous.slot.tabProfiles.remove(tabId)
+        } else {
+            previous.slot.tabProfiles[tabId] = previous.profileJson
+        }
         previous.slot.tabRevisions[tabId] = previous.frontRevision
         previous.slot.tabAttachments[tabId] = previous.attachmentId
         if (previous.packageBytes == null) {
@@ -295,12 +316,16 @@ class RendererProcessPool(
         }
     }
 
-    /** Releases an attach that Home no longer accepts. A newer revision of the
-     *  same tab owns the renderer state and must not be closed by this cleanup. */
-    fun closeTabIfRevision(tabId: String, frontRevision: String) {
+    /** Releases an attach that Home no longer accepts. A newer attachment of
+     *  the same tab owns the renderer state and must not be closed by cleanup. */
+    fun closeTabIfAttachment(tabId: String, frontRevision: String, attachmentId: String) {
         execute {
             val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
-            if (slot.tabRevisions[tabId] != frontRevision) return@execute
+            if (slot.tabRevisions[tabId] != frontRevision ||
+                slot.tabAttachments[tabId] != attachmentId
+            ) {
+                return@execute
+            }
             runCatching { slot.service?.closeTab(tabId) }
                 .onFailure { AppLog.w(TAG, it) { "failed to release superseded tab $tabId" } }
             slot.tabIds.remove(tabId)
