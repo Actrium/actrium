@@ -178,7 +178,9 @@ class RendererProcessPool(
                 val completeAttachment: (commitError: String?) -> Unit = { commitError ->
                     // A stale completion must never replace a newer one: the
                     // attempt may have been released, the tab closed, or the
-                    // slot rebound after a process death.
+                    // slot rebound after a process death. This is only a fast
+                    // path — the main-thread block re-checks under the slot
+                    // lock, which is what invalidation serializes on.
                     val stillCurrent = slot.service === service && tabId in slot.tabIds &&
                         slot.pendingAttachments.containsKey(attachmentId)
                     mainHandler.post {
@@ -186,40 +188,49 @@ class RendererProcessPool(
                         // replacement is ready, and never let a stale attach
                         // replace a newer selection while this completion
                         // waits on the main queue.
-                        if (!stillCurrent || !shouldEmbed()) {
-                            restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
-                                onComplete(RendererAttachResult.SUPERSEDED, null)
+                        synchronized(slot) {
+                            val publishable = stillCurrent &&
+                                slot.service === service && tabId in slot.tabIds &&
+                                slot.pendingAttachments.containsKey(attachmentId)
+                            if (!publishable || !shouldEmbed()) {
+                                restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+                                    onComplete(RendererAttachResult.SUPERSEDED, null)
+                                }
+                                return@post
                             }
-                            return@post
-                        }
-                        if (commitError != null) {
-                            // A renderer rejection must not publish the
-                            // replacement surface.
-                            AppLog.e(TAG) { "failed to commit tab $tabId ($fingerprint): $commitError" }
-                            restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
-                                onComplete(RendererAttachResult.FAILED, commitError)
+                            if (commitError != null) {
+                                // A renderer rejection must not publish the
+                                // replacement surface.
+                                AppLog.e(TAG) { "failed to commit tab $tabId ($fingerprint): $commitError" }
+                                restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+                                    onComplete(RendererAttachResult.FAILED, commitError)
+                                }
+                                return@post
                             }
-                            return@post
-                        }
-                        try {
-                            // The blocking renderer commit already completed
-                            // off the main thread; only ownership and the
-                            // surface swap share Home's main-thread boundary.
-                            slot.tabProfiles[tabId] = profileJson
-                            slot.tabRevisions[tabId] = frontRevision
-                            slot.tabAttachments[tabId] = attachmentId
-                            if (packageBytes != null) slot.tabPackages[tabId] = packageBytes
-                            beforeCommit()
-                            surfaceView.setChildSurfacePackage(surfacePackage)
-                            afterCommit()
-                            slot.pendingAttachments.remove(attachmentId)
-                            AppLog.i(TAG) { "embedded tab $tabId ($fingerprint) into host surface" }
-                            onComplete(RendererAttachResult.ATTACHED, null)
-                        } catch (e: Exception) {
-                            AppLog.e(TAG, e) { "failed to commit tab $tabId ($fingerprint)" }
-                            val message = e.message ?: "The Guest could not be committed"
-                            restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
-                                onComplete(RendererAttachResult.FAILED, message)
+                            try {
+                                // The blocking renderer commit already completed
+                                // off the main thread; only ownership and the
+                                // surface swap share Home's main-thread
+                                // boundary. The renderer mounts replacements
+                                // in a separate candidate view and swaps it in
+                                // only now, after the attachment validated.
+                                slot.tabProfiles[tabId] = profileJson
+                                slot.tabRevisions[tabId] = frontRevision
+                                slot.tabAttachments[tabId] = attachmentId
+                                if (packageBytes != null) slot.tabPackages[tabId] = packageBytes
+                                beforeCommit()
+                                service.adoptCommittedPackage(tabId, attachmentId)
+                                surfaceView.setChildSurfacePackage(surfacePackage)
+                                afterCommit()
+                                slot.pendingAttachments.remove(attachmentId)
+                                AppLog.i(TAG) { "embedded tab $tabId ($fingerprint) into host surface" }
+                                onComplete(RendererAttachResult.ATTACHED, null)
+                            } catch (e: Exception) {
+                                AppLog.e(TAG, e) { "failed to commit tab $tabId ($fingerprint)" }
+                                val message = e.message ?: "The Guest could not be committed"
+                                restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+                                    onComplete(RendererAttachResult.FAILED, message)
+                                }
                             }
                         }
                     }
@@ -444,16 +455,18 @@ class RendererProcessPool(
         if (!closed.compareAndSet(false, true)) return
         execute {
             slots.forEach { slot ->
-                slot.connection?.let { runCatching { appContext.unbindService(it) } }
-                slot.connection = null
-                slot.service = null
-                slot.fingerprint = null
-                slot.tabIds.clear()
-                slot.tabProfiles.clear()
-                slot.tabPackages.clear()
-                slot.tabRevisions.clear()
-                slot.tabAttachments.clear()
-                slot.pendingAttachments.clear()
+                synchronized(slot) {
+                    slot.connection?.let { runCatching { appContext.unbindService(it) } }
+                    slot.connection = null
+                    slot.service = null
+                    slot.fingerprint = null
+                    slot.tabIds.clear()
+                    slot.tabProfiles.clear()
+                    slot.tabPackages.clear()
+                    slot.tabRevisions.clear()
+                    slot.tabAttachments.clear()
+                    slot.pendingAttachments.clear()
+                }
             }
         }
         executor.shutdown()
@@ -493,15 +506,17 @@ class RendererProcessPool(
         val idle = slots.firstOrNull { it.tabIds.isEmpty() && it.service != null }
             ?: throw IllegalStateException("Renderer process pool is full (all slots host tabs)")
         AppLog.i(TAG) { "evicting idle renderer ${idle.fingerprint} for $fingerprint" }
-        idle.connection?.let { runCatching { appContext.unbindService(it) } }
-        idle.connection = null
-        idle.service = null
-        idle.fingerprint = null
-        idle.tabProfiles.clear()
-        idle.tabPackages.clear()
-        idle.tabRevisions.clear()
-        idle.tabAttachments.clear()
-        idle.pendingAttachments.clear()
+        synchronized(idle) {
+            idle.connection?.let { runCatching { appContext.unbindService(it) } }
+            idle.connection = null
+            idle.service = null
+            idle.fingerprint = null
+            idle.tabProfiles.clear()
+            idle.tabPackages.clear()
+            idle.tabRevisions.clear()
+            idle.tabAttachments.clear()
+            idle.pendingAttachments.clear()
+        }
         return idle
     }
 
@@ -523,7 +538,7 @@ class RendererProcessPool(
                     slot.fingerprint = fingerprint
                 } catch (e: Exception) {
                     AppLog.e(TAG, e) { "failed to initialize renderer callback ${slot.serviceClass.simpleName}" }
-                    slot.service = null
+                    synchronized(slot) { slot.service = null }
                 } finally {
                     latch.countDown()
                 }
@@ -552,9 +567,11 @@ class RendererProcessPool(
             }
             check(slot.service != null) { "renderer returned a null binding" }
         } catch (e: Exception) {
-            if (slot.connection === connection) slot.connection = null
-            slot.service = null
-            slot.fingerprint = null
+            synchronized(slot) {
+                if (slot.connection === connection) slot.connection = null
+                slot.service = null
+                slot.fingerprint = null
+            }
             runCatching { appContext.unbindService(connection) }
             throw e
         }
@@ -638,15 +655,20 @@ class RendererProcessPool(
                 RendererTabAttachment(tabId, revision, attachment)
             }.toSet()
             AppLog.e(TAG) { "renderer process died: $fingerprint, tabs=${affectedTabs.map { it.tabId }}" }
-            slot.connection = null
-            slot.service = null
-            slot.fingerprint = null
-            slot.tabIds.clear()
-            slot.tabProfiles.clear()
-            slot.tabPackages.clear()
-            slot.tabRevisions.clear()
-            slot.tabAttachments.clear()
-            slot.pendingAttachments.clear()
+            // The slot lock serializes invalidation with the main-thread
+            // publication block, so a queued completion cannot publish into
+            // a slot that process-death cleanup has already cleared.
+            synchronized(slot) {
+                slot.connection = null
+                slot.service = null
+                slot.fingerprint = null
+                slot.tabIds.clear()
+                slot.tabProfiles.clear()
+                slot.tabPackages.clear()
+                slot.tabRevisions.clear()
+                slot.tabAttachments.clear()
+                slot.pendingAttachments.clear()
+            }
             runCatching { appContext.unbindService(connection) }
             mainHandler.post { onRendererCrashed(fingerprint, affectedTabs) }
         }

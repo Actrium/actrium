@@ -44,6 +44,7 @@ open class RendererService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val tabs = mutableMapOf<String, TabSurface>()
     private val stagedPackages = ConcurrentHashMap<PackageKey, StagedPackage>()
+    private val committedCandidates = ConcurrentHashMap<PackageKey, CommittedCandidate>()
 
     @Volatile
     private var host: IRendererHost? = null
@@ -56,10 +57,18 @@ open class RendererService : Service() {
         val profileJson: String,
     )
 
+    /** A committed replacement mounted in its own root view, waiting for the
+     *  Host to validate the attachment before it becomes visible. */
+    private data class CommittedCandidate(
+        val view: ReactRootView,
+    )
+
     private data class TabSurface(
         val scvh: SurfaceControlViewHost,
-        val view: ReactRootView,
+        var view: ReactRootView,
         val hostToken: IBinder?,
+        var width: Int,
+        var height: Int,
     )
 
     private val binder = object : IRendererService.Stub() {
@@ -75,6 +84,8 @@ open class RendererService : Service() {
             val existing = tabs[tabId]
             if (existing != null && existing.hostToken == hostToken) {
                 existing.scvh.relayout(width, height)
+                existing.width = width
+                existing.height = height
                 return@runOnMainAndWait Bundle().apply {
                     putParcelable(KEY_SURFACE_PACKAGE, existing.scvh.surfacePackage)
                 }
@@ -89,7 +100,7 @@ open class RendererService : Service() {
             existing?.scvh?.release()
             val scvh = SurfaceControlViewHost(displayContext, display, hostToken)
             scvh.setView(view, width, height)
-            tabs[tabId] = TabSurface(scvh, view, hostToken)
+            tabs[tabId] = TabSurface(scvh, view, hostToken, width, height)
             AppLog.i(TAG) { "attachTab $tabId in pid=${Process.myPid()} (${config?.getString("fingerprint")})" }
             Bundle().apply { putParcelable(KEY_SURFACE_PACKAGE, scvh.surfacePackage) }
         }
@@ -122,10 +133,13 @@ open class RendererService : Service() {
         override fun commitPackage(tabId: String, attachmentId: String?, callback: IRendererCommitCallback?) {
             // Asynchronous: the host must never block on this commit. The
             // reply goes back through [callback] once the renderer main
-            // thread has published (or rejected) the staged package.
+            // thread has mounted (or rejected) the staged package.
             mainHandler.post {
                 val error = commitStagedPackage(tabId, attachmentId)
-                callback?.onCommitComplete(error)
+                // The Host may disconnect before the reply arrives; a failed
+                // delivery must never crash the renderer main thread.
+                runCatching { callback?.onCommitComplete(error) }
+                    .onFailure { AppLog.w(TAG, it) { "failed to deliver commit reply for $tabId" } }
             }
         }
 
@@ -136,21 +150,65 @@ open class RendererService : Service() {
                 ?: return "The staged Guest package is no longer available"
             val tab = tabs[tabId]
                 ?: return "The Guest renderer tab is no longer available"
-            RendererGuestHolder.setGuestCode(tabId, staged.code, staged.profileJson)
-            // Keep the currently mounted Guest untouched until Home commits
-            // this navigation. Only now replace its root and initial props.
-            tab.view.unmountReactApplication()
-            startGuestApplication(tab.view, tabId, staged.frontRevision)
-            AppLog.i(TAG) { "guest bundle committed for $tabId (pid=${Process.myPid()})" }
-            return null
+            return try {
+                RendererGuestHolder.setGuestCode(tabId, staged.code, staged.profileJson)
+                // Mount the candidate in its own root so a superseded commit
+                // leaves the displayed Guest untouched. The Host adopts the
+                // candidate only after it validates the attachment.
+                val candidate = buildGuestView(displayContext(), tabId, staged.frontRevision)
+                committedCandidates[key] = CommittedCandidate(candidate)
+                AppLog.i(TAG) { "guest bundle committed for $tabId (pid=${Process.myPid()})" }
+                null
+            } catch (e: Exception) {
+                committedCandidates.remove(key)
+                AppLog.e(TAG, e) { "failed to commit package for $tabId" }
+                e.message ?: "Failed to commit the guest package"
+            }
+        }
+
+        override fun adoptCommittedPackage(tabId: String, attachmentId: String?) {
+            // The Host validated the attachment; swap the candidate into the
+            // displayed surface and release the previous view.
+            mainHandler.post {
+                val key = PackageKey(tabId, attachmentId.orEmpty())
+                val candidate = committedCandidates.remove(key) ?: return@post
+                val tab = tabs[tabId]
+                if (tab == null) {
+                    releaseCommittedCandidate(candidate)
+                    return@post
+                }
+                try {
+                    tab.scvh.setView(candidate.view, tab.width, tab.height)
+                    runCatching { tab.view.unmountReactApplication() }
+                        .onFailure { AppLog.w(TAG, it) { "failed to unmount replaced view for $tabId" } }
+                    tab.view = candidate.view
+                    AppLog.i(TAG) { "adopted committed guest for $tabId (pid=${Process.myPid()})" }
+                } catch (e: Exception) {
+                    releaseCommittedCandidate(candidate)
+                    AppLog.e(TAG, e) { "failed to adopt committed guest for $tabId" }
+                    runCatching { host?.onGuestError(tabId, e.message ?: "Failed to adopt the committed guest") }
+                }
+            }
         }
 
         override fun discardPackage(tabId: String, attachmentId: String?) {
-            stagedPackages.remove(PackageKey(tabId, attachmentId.orEmpty()))
+            val key = PackageKey(tabId, attachmentId.orEmpty())
+            stagedPackages.remove(key)
+            // A discarded candidate mounted its own root; release it off the
+            // binder thread so the unmount runs on the renderer main thread.
+            committedCandidates.remove(key)?.let { candidate ->
+                mainHandler.post { releaseCommittedCandidate(candidate) }
+            }
         }
 
         override fun setViewport(tabId: String, width: Int, height: Int) {
-            mainHandler.post { tabs[tabId]?.scvh?.relayout(width, height) }
+            mainHandler.post {
+                tabs[tabId]?.let {
+                    it.scvh.relayout(width, height)
+                    it.width = width
+                    it.height = height
+                }
+            }
         }
 
         override fun captureTab(tabId: String, maxWidth: Int): ParcelFileDescriptor? =
@@ -194,6 +252,14 @@ open class RendererService : Service() {
             mainHandler.post {
                 tabs.remove(tabId)?.let(::releaseTabSurface)
                 stagedPackages.keys.removeIf { it.tabId == tabId }
+                committedCandidates.entries.removeIf { (key, candidate) ->
+                    if (key.tabId == tabId) {
+                        releaseCommittedCandidate(candidate)
+                        true
+                    } else {
+                        false
+                    }
+                }
                 RendererGuestHolder.remove(tabId)
                 AppLog.i(TAG) { "closeTab $tabId (pid=${Process.myPid()})" }
             }
@@ -242,8 +308,16 @@ open class RendererService : Service() {
             tabs.values.forEach(::releaseTabSurface)
             tabs.clear()
             stagedPackages.clear()
+            committedCandidates.values.forEach(::releaseCommittedCandidate)
+            committedCandidates.clear()
         }
         super.onDestroy()
+    }
+
+    private fun displayContext(): Context {
+        val display = getSystemService(DisplayManager::class.java)
+            .getDisplay(Display.DEFAULT_DISPLAY)
+        return createDisplayContext(display)
     }
 
     /** Runs on the renderer main thread so React can execute JS cleanup before
@@ -251,6 +325,13 @@ open class RendererService : Service() {
     private fun releaseTabSurface(tab: TabSurface) {
         tab.view.unmountReactApplication()
         tab.scvh.release()
+    }
+
+    /** Releases a candidate root whose content never became visible. Runs on
+     *  the renderer main thread, where React expects lifecycle events. */
+    private fun releaseCommittedCandidate(candidate: CommittedCandidate) {
+        runCatching { candidate.view.unmountReactApplication() }
+            .onFailure { AppLog.w(TAG, it) { "failed to release committed candidate" } }
     }
 
     /** Starts this process's RN instance on the ActriumGuestHost component.

@@ -33,10 +33,17 @@ interface IRendererService {
     String loadPackage(String tabId, in ParcelFileDescriptor packageFd, String profileJson, String frontRevision, String attachmentId);
 
     /** Commits only this attachment's staged package on the renderer main
-     *  thread. Asynchronous: the result (null on success or an error before
-     *  the Host commits) arrives through [callback], so the Host never blocks
-     *  its own main thread on the renderer's mount work. */
+     *  thread: the candidate Guest mounts in its own root view while the
+     *  displayed view keeps running, so a superseded commit never disturbs
+     *  the live Guest. Asynchronous: the result (null on success or an
+     *  error) arrives through [callback], so the Host never blocks its own
+     *  main thread on the renderer's mount work. */
     oneway void commitPackage(String tabId, String attachmentId, IRendererCommitCallback callback);
+
+    /** Swaps the committed candidate into the tab's displayed surface and
+     *  releases the previous view. The Host calls this only after the
+     *  attachment has been validated as current; asynchronous. */
+    oneway void adoptCommittedPackage(String tabId, String attachmentId);
 
     /** Discards a staged replacement whose navigation was superseded. */
     oneway void discardPackage(String tabId, String attachmentId);
