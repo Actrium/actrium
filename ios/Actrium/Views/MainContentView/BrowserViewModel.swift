@@ -186,17 +186,16 @@ class BrowserViewModel: ObservableObject {
         initializeSlotPositions()
     }
 
-    deinit {
+    isolated deinit {
         let windowId = self.windowId
         ActriumReactNativeHost.shared.removeViewsForWindow(windowId: windowId)
         // Releasing the roots alone leaves the window's Guest-side registries
         // behind: Realm Service bindings, capability decisions, and cached
         // attachments would then answer a later window that restores the same
-        // tab UUIDs. Deinit is nonisolated, so hop onto the main actor for the
-        // registries the window created there.
-        MainActor.assumeIsolated {
-            BrowserViewModel.releaseGuestResources(windowId: windowId)
-        }
+        // tab UUIDs. An isolated deinit runs on the window's main actor, so a
+        // final release from another executor is scheduled back here instead
+        // of trapping in `MainActor.assumeIsolated`.
+        BrowserViewModel.releaseGuestResources(windowId: windowId)
     }
 
     /// Drops every Guest-side registry entry owned by one window. Windows can
