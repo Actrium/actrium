@@ -239,41 +239,23 @@ impl PackageUploads {
     ) -> Result<Option<File>, ApiError> {
         let store = self.store.clone();
         spawn_blocking(move || {
-            Self::published_index(&store, &digest, size)?
-                .map(|index| store.assemble_file(&index))
-                .transpose()
-        })
-        .await
-        .map_err(internal)?
-        .map_err(internal)
-    }
-
-    pub(super) async fn is_archive_published(&self, index: &Index) -> Result<bool, ApiError> {
-        let store = self.store.clone();
-        let digest = index.archive_sha256.clone();
-        let size = index.archive_size;
-        spawn_blocking(move || {
-            Self::published_index(&store, &digest, size).map(|index| index.is_some())
-        })
-        .await
-        .map_err(internal)?
-        .map_err(internal)
-    }
-
-    fn published_index(store: &Store, digest: &str, size: u64) -> Result<Option<Index>, PackError> {
-        let index = match store.index(digest) {
-            Ok(index) => index,
-            Err(PackError::IoError(error)) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(None);
+            let index = match store.index(&digest) {
+                Ok(index) => index,
+                Err(PackError::IoError(error)) if error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            };
+            if index.archive_size != size {
+                return Err(PackError::InvalidPackage(
+                    "Stored package size has changed.".into(),
+                ));
             }
-            Err(error) => return Err(error),
-        };
-        if index.archive_size != size {
-            return Err(PackError::InvalidPackage(
-                "Stored package size has changed.".into(),
-            ));
-        }
-        Ok(Some(index))
+            store.assemble_file(&index).map(Some)
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)
     }
 
     pub(super) async fn publish_signed(

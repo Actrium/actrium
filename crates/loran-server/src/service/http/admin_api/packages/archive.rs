@@ -119,29 +119,6 @@ pub(super) async fn prepare(
     .map_err(internal)
 }
 
-/// Recreate the old byte layout solely to locate a previously published archive.
-/// Drop this temporary copy before rebuilding the package in the new format.
-pub(super) async fn legacy_index(
-    directory: PathBuf,
-    mut staged: File,
-    signature: [u8; 64],
-) -> Result<(File, Index), ApiError> {
-    spawn_blocking(move || {
-        staged.rewind()?;
-        let mut output = tempfile::tempfile_in(directory)?;
-        io::copy(&mut staged, &mut output)?;
-        let mut archive = ZipWriter::new_append(&mut output)?;
-        archive.start_file("manifest.sig", stored())?;
-        archive.write_all(&signature)?;
-        archive.finish()?;
-        let index = Index::from_package(&mut output)?;
-        Ok::<_, PackError>((staged, index))
-    })
-    .await
-    .map_err(internal)?
-    .map_err(internal)
-}
-
 pub(super) async fn finish(
     directory: PathBuf,
     mut staged: File,
@@ -260,13 +237,9 @@ mod tests {
         // A concurrent completion may already have unlinked the snapshot.
         std::fs::remove_file(staged_path(dir.path(), &snapshot)).unwrap();
         let signature = [0x5au8; 64];
-        let (staged, legacy) = legacy_index(dir.path().to_path_buf(), staged, signature)
-            .await
-            .unwrap();
         let (mut finished, index) = finish(dir.path().to_path_buf(), staged, signature)
             .await
             .unwrap();
-        assert_ne!(legacy.archive_sha256, index.archive_sha256);
 
         finished.rewind().unwrap();
         let mut bytes = Vec::new();
