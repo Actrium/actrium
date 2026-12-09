@@ -68,11 +68,13 @@ class GuestSurfaceController(
         reuseLoaded: Boolean = false,
         shouldEmbed: () -> Boolean = { true },
         beforeCommit: () -> Unit = {},
-        onComplete: (result: RendererAttachResult, errorMessage: String?) -> Unit = { _, _ -> },
+        onComplete: (result: RendererAttachResult, errorMessage: String?, embedded: Boolean) -> Unit =
+            { _, _, _ -> },
     ) {
         pendingGuest = PendingGuest(tabId, frontRevision, attachmentId, displayed)
         surfaceView.visibility = View.VISIBLE
         surfaceView.requestFocus()
+        var didEmbed = false
         val attach = {
             pool.attach(
                 tabId = tabId,
@@ -91,6 +93,7 @@ class GuestSurfaceController(
                 },
                 beforeCommit = beforeCommit,
                 afterCommit = {
+                    didEmbed = true
                     val pending = pendingGuest
                     if (pending != null && pending.tabId == tabId &&
                         pending.frontRevision == frontRevision && pending.attachmentId == attachmentId
@@ -103,15 +106,22 @@ class GuestSurfaceController(
                 val ownsPending = pending != null && pending.tabId == tabId &&
                     pending.frontRevision == frontRevision && pending.attachmentId == attachmentId
                 if (ownsPending) {
-                    if (result == RendererAttachResult.ATTACHED) {
-                        pendingGuest = null
-                    } else {
-                        displayed = pending.previousDisplayed
-                        pendingGuest = null
-                        if (displayed == null) showBlank()
+                    when (result) {
+                        RendererAttachResult.ATTACHED -> pendingGuest = null
+                        RendererAttachResult.INVALIDATED -> {
+                            // The renderer could not prove which root survived;
+                            // never restore a previous surface as if it were live.
+                            displayed = null
+                            showBlank()
+                        }
+                        else -> {
+                            displayed = pending.previousDisplayed
+                            pendingGuest = null
+                            if (displayed == null) showBlank()
+                        }
                     }
                 }
-                onComplete(result, errorMessage)
+                onComplete(result, errorMessage, didEmbed)
             }
         }
         if (surfaceReady) {

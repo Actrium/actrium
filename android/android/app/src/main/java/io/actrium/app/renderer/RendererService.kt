@@ -303,21 +303,11 @@ open class RendererService : Service() {
             }
 
         override fun closeTab(tabId: String) {
-            mainHandler.post {
-                sweepStaleCommittedCandidates(tabId)
-                tabs.remove(tabId)?.let(::releaseTabSurface)
-                stagedPackages.keys.removeIf { it.tabId == tabId }
-                committedCandidates.entries.removeIf { (key, candidate) ->
-                    if (key.tabId == tabId) {
-                        releaseCommittedCandidate(candidate)
-                        true
-                    } else {
-                        false
-                    }
-                }
-                RendererGuestHolder.remove(tabId)
-                AppLog.i(TAG) { "closeTab $tabId (pid=${Process.myPid()})" }
-            }
+            mainHandler.post { closeTabOnMain(tabId) }
+        }
+
+        override fun invalidateTab(tabId: String) = runOnMainAndWait {
+            closeTabOnMain(tabId)
         }
 
         override fun registerHost(host: IRendererHost?) {
@@ -350,6 +340,23 @@ open class RendererService : Service() {
                 AppLog.e(TAG, e) { "failed to deliver guest event $eventName" }
             }
         }
+    }
+
+    /** Removes every root and package for a tab on the renderer main thread. */
+    private fun closeTabOnMain(tabId: String) {
+        sweepStaleCommittedCandidates(tabId)
+        tabs.remove(tabId)?.let(::releaseTabSurface)
+        stagedPackages.keys.removeIf { it.tabId == tabId }
+        committedCandidates.entries.removeIf { (key, candidate) ->
+            if (key.tabId == tabId) {
+                releaseCommittedCandidate(candidate)
+                true
+            } else {
+                false
+            }
+        }
+        RendererGuestHolder.remove(tabId)
+        AppLog.i(TAG) { "closeTab $tabId (pid=${Process.myPid()})" }
     }
 
     override fun onCreate() {

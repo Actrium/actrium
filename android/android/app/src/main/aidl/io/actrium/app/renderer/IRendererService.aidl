@@ -64,6 +64,10 @@ interface IRendererService {
 
     void closeTab(String tabId);
 
+    /** Synchronously closes a tab whose adoption outcome is uncertain. The
+     *  Host calls this off its main thread before reporting INVALIDATED. */
+    void invalidateTab(String tabId);
+
     void registerHost(IRendererHost host);
 
     /** Resolves a pending renderer Promise. The fd contains UTF-8 JSON on

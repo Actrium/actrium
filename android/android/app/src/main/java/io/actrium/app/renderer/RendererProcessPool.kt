@@ -43,6 +43,8 @@ enum class RendererAttachResult {
     ATTACHED,
     SUPERSEDED,
     FAILED,
+    /** The renderer state was uncertain, so the tab surface was invalidated. */
+    INVALIDATED,
 }
 
 class RendererProcessPool(
@@ -72,6 +74,10 @@ class RendererProcessPool(
         val packageBytes: ByteArray?,
     )
 
+    private class PendingAdoption(
+        val terminate: (message: String) -> Unit,
+    )
+
     private class Slot(val serviceClass: Class<out RendererService>) {
         @Volatile
         var service: IRendererService? = null
@@ -85,6 +91,8 @@ class RendererProcessPool(
         val tabRevisions = ConcurrentHashMap<String, String>()
         val tabAttachments = ConcurrentHashMap<String, String>()
         val pendingAttachments = ConcurrentHashMap<String, PendingAttachment>()
+        val pendingAdoptions = ConcurrentHashMap<String, PendingAdoption>()
+        val adoptionPublicationTrackers = mutableMapOf<String, AdoptionPublicationTracker>()
     }
 
     private data class PreviousTabState(
@@ -176,6 +184,8 @@ class RendererProcessPool(
                     }
                 }
 
+                var adoptionSequence: Long? = null
+
                 // Final publication happens only after a required adoption has
                 // been acknowledged. Until then the previous revision remains
                 // the slot owner and its sessions stay active.
@@ -193,6 +203,17 @@ class RendererProcessPool(
                                 slot.service === service && tabId in slot.tabIds &&
                                 slot.pendingAttachments.containsKey(attachmentId)
                             val candidateAdopted = packageReplaced && adoptionError == null
+                            val staleAdoption = candidateAdopted && adoptionSequence?.let { sequence ->
+                                slot.adoptionPublicationTrackers[tabId]?.shouldPublish(sequence) == false
+                            } == true
+                            if (staleAdoption) {
+                                // A newer reply already published this tab.
+                                // The late root swap itself was ordered by the
+                                // renderer; only its Host completion is stale.
+                                slot.pendingAttachments.remove(attachmentId)
+                                onComplete(RendererAttachResult.SUPERSEDED, null)
+                                return@post
+                            }
                             if (!publishable || (!candidateAdopted && !shouldEmbed())) {
                                 restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
                                     onComplete(RendererAttachResult.SUPERSEDED, null)
@@ -221,10 +242,13 @@ class RendererProcessPool(
                                 // let that newer navigation own the embedding.
                                 if (shouldEmbed()) {
                                     surfaceView.setChildSurfacePackage(surfacePackage)
+                                    afterCommit()
                                 }
-                                afterCommit()
                                 slot.pendingAttachments.remove(attachmentId)
-                                AppLog.i(TAG) { "embedded tab $tabId ($fingerprint) into host surface" }
+                                adoptionSequence?.let { sequence ->
+                                    slot.adoptionPublicationTrackers[tabId]?.markPublished(sequence)
+                                }
+                                AppLog.i(TAG) { "published tab $tabId ($fingerprint) after renderer adoption" }
                                 onComplete(RendererAttachResult.ATTACHED, null)
                             } catch (e: Exception) {
                                 AppLog.e(TAG, e) { "failed to commit tab $tabId ($fingerprint)" }
@@ -260,14 +284,53 @@ class RendererProcessPool(
                                 }
                                 val adoptionCompleted = AtomicBoolean(false)
                                 var adoptionWatchdog: java.util.concurrent.ScheduledFuture<*>? = null
+                                var adoptionFinalizer: java.util.concurrent.ScheduledFuture<*>? = null
+                                val sequence = slot.adoptionPublicationTrackers
+                                    .getOrPut(tabId) { AdoptionPublicationTracker() }
+                                    .next()
+                                adoptionSequence = sequence
+                                val terminateAdoption: (String) -> Unit = { message ->
+                                    if (adoptionCompleted.compareAndSet(false, true)) {
+                                        adoptionWatchdog?.cancel(false)
+                                        adoptionFinalizer?.cancel(false)
+                                        slot.pendingAdoptions.remove(attachmentId)
+                                        val stale = synchronized(slot) {
+                                            slot.adoptionPublicationTrackers[tabId]
+                                                ?.shouldPublish(sequence) == false
+                                        }
+                                        if (stale) {
+                                            // A newer adoption already owns the
+                                            // tab; do not invalidate its surface.
+                                            slot.pendingAttachments.remove(attachmentId)
+                                            mainHandler.post {
+                                                onComplete(RendererAttachResult.SUPERSEDED, null)
+                                            }
+                                        } else {
+                                            AppLog.e(TAG) { "invalidating tab $tabId after adoption failure: $message" }
+                                            // The reply is absent, so the old and
+                                            // new roots are both uncertain. Close
+                                            // the whole tab before letting Home
+                                            // hide the invalidated surface.
+                                            runCatching { service.invalidateTab(tabId) }
+                                                .onFailure {
+                                                    AppLog.w(TAG, it) { "failed to invalidate renderer tab $tabId" }
+                                                }
+                                            synchronized(slot) {
+                                                if (slot.service === service) {
+                                                    clearCommittedTab(slot, tabId, keepMembership = false)
+                                                    slot.pendingAttachments.entries.removeIf { it.value.tabId == tabId }
+                                                    slot.adoptionPublicationTrackers.remove(tabId)
+                                                }
+                                            }
+                                            restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+                                                onComplete(RendererAttachResult.INVALIDATED, message)
+                                            }
+                                        }
+                                    }
+                                }
+                                slot.pendingAdoptions[attachmentId] = PendingAdoption(terminateAdoption)
                                 try {
                                     adoptionWatchdog = commitTimeoutExecutor.schedule({
-                                        // A timeout cannot decide the result:
-                                        // the renderer may already have made
-                                        // the irreversible swap. Remove a still
-                                        // queued candidate, then wait for the
-                                        // adoption reply to report whether the
-                                        // swap happened or cancellation won.
                                         execute {
                                             AppLog.w(TAG) { "renderer adoption timed out; discarding $tabId ($attachmentId)" }
                                             runCatching { service.discardPackage(tabId, attachmentId) }
@@ -276,12 +339,17 @@ class RendererProcessPool(
                                                 }
                                         }
                                     }, COMMIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                                    adoptionFinalizer = commitTimeoutExecutor.schedule({
+                                        execute { terminateAdoption("The renderer adoption did not finish") }
+                                    }, ADOPTION_FINAL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                                     service.adoptCommittedPackage(
                                         tabId,
                                         attachmentId,
                                         object : IRendererAdoptionCallback.Stub() {
                                             override fun onAdoptionComplete(errorMessage: String?) {
                                                 adoptionWatchdog?.cancel(false)
+                                                adoptionFinalizer?.cancel(false)
+                                                slot.pendingAdoptions.remove(attachmentId)
                                                 if (adoptionCompleted.compareAndSet(false, true)) {
                                                     execute { publishAttachment(errorMessage) }
                                                 }
@@ -290,6 +358,8 @@ class RendererProcessPool(
                                     )
                                 } catch (e: Exception) {
                                     adoptionWatchdog?.cancel(false)
+                                    adoptionFinalizer?.cancel(false)
+                                    slot.pendingAdoptions.remove(attachmentId)
                                     if (adoptionCompleted.compareAndSet(false, true)) {
                                         AppLog.e(TAG, e) { "failed to adopt tab $tabId ($fingerprint)" }
                                         publishAttachment(e.message ?: "The renderer adoption failed")
@@ -490,7 +560,10 @@ class RendererProcessPool(
     }
 
     private fun clearCommittedTab(slot: Slot, tabId: String, keepMembership: Boolean) {
-        if (!keepMembership) slot.tabIds.remove(tabId)
+        if (!keepMembership) {
+            slot.tabIds.remove(tabId)
+            slot.adoptionPublicationTrackers.remove(tabId)
+        }
         slot.tabProfiles.remove(tabId)
         slot.tabPackages.remove(tabId)
         slot.tabRevisions.remove(tabId)
@@ -509,6 +582,7 @@ class RendererProcessPool(
                 slot.tabRevisions.remove(tabId)
                 slot.tabAttachments.remove(tabId)
                 slot.pendingAttachments.entries.removeIf { it.value.tabId == tabId }
+                slot.adoptionPublicationTrackers.remove(tabId)
             }
             runCatching { slot.service?.closeTab(tabId) }
             onTabClosed(tabId)
@@ -546,6 +620,8 @@ class RendererProcessPool(
                     slot.tabRevisions.clear()
                     slot.tabAttachments.clear()
                     slot.pendingAttachments.clear()
+                    slot.pendingAdoptions.clear()
+                    slot.adoptionPublicationTrackers.clear()
                 }
             }
         }
@@ -596,6 +672,8 @@ class RendererProcessPool(
             idle.tabRevisions.clear()
             idle.tabAttachments.clear()
             idle.pendingAttachments.clear()
+            idle.pendingAdoptions.clear()
+            idle.adoptionPublicationTrackers.clear()
         }
         return idle
     }
@@ -742,6 +820,7 @@ class RendererProcessPool(
                 RendererTabAttachment(tabId, revision, attachment)
             }.toSet()
             AppLog.e(TAG) { "renderer process died: $fingerprint, tabs=${affectedTabs.map { it.tabId }}" }
+            val pendingAdoptions = slot.pendingAdoptions.values.toList()
             // The slot lock serializes invalidation with the main-thread
             // publication block, so a queued completion cannot publish into
             // a slot that process-death cleanup has already cleared.
@@ -755,8 +834,11 @@ class RendererProcessPool(
                 slot.tabRevisions.clear()
                 slot.tabAttachments.clear()
                 slot.pendingAttachments.clear()
+                slot.pendingAdoptions.clear()
+                slot.adoptionPublicationTrackers.clear()
             }
             runCatching { appContext.unbindService(connection) }
+            pendingAdoptions.forEach { it.terminate("The renderer disconnected during adoption") }
             mainHandler.post { onRendererCrashed(fingerprint, affectedTabs) }
         }
     }
@@ -767,5 +849,8 @@ class RendererProcessPool(
         // The renderer answers its own attach timeout in 15s; add margin so
         // the watchdog only fires when the renderer fell silent (dead process).
         private const val COMMIT_TIMEOUT_SECONDS = 20L
+        // Give the cancellation transaction time to reach the renderer before
+        // invalidating the uncertain tab and completing the pending attach.
+        private const val ADOPTION_FINAL_TIMEOUT_SECONDS = COMMIT_TIMEOUT_SECONDS + 5L
     }
 }

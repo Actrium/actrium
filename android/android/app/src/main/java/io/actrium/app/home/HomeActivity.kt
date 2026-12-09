@@ -282,15 +282,26 @@ class HomeActivity : AppCompatActivity() {
                 closeGuestSessions(setOf(resolved.realmName))
                 frontRevisionRegistry.activate(resolved.realmName, frontRevision, attachmentId)
             },
-        ) { result, errorMessage ->
+        ) { result, errorMessage, embedded ->
             if (result == RendererAttachResult.ATTACHED) {
-                // A confirmed adoption has already replaced the renderer root.
-                // Even if a newer navigation started while its acknowledgment
-                // was in flight, this revision must stay registered; cleaning
-                // it up here would desynchronize the visible Guest. A newer
-                // attach will subsequently activate its own revision.
+                // A confirmed background adoption updates the tab's contents,
+                // but only an actual embed may replace the user's selection.
                 if (latestGuestAttachRevision == frontRevision) latestGuestAttachRevision = null
-                GuestTabStore.upsert(tab)
+                GuestTabStore.upsert(tab, activate = embedded)
+                return@showGuest
+            }
+            if (result == RendererAttachResult.INVALIDATED) {
+                val isCurrent = latestGuestAttachRevision == frontRevision &&
+                    viewModel.isNavigationCurrent(front.navigationGeneration)
+                if (latestGuestAttachRevision == frontRevision) latestGuestAttachRevision = null
+                // Neither the old nor the candidate root is reliable anymore.
+                closeGuestSessions(setOf(tab.tabId))
+                if (!isCurrent) return@showGuest
+                viewModel.displayAddress("")
+                presentError(
+                    "Could Not Open Guest",
+                    errorMessage ?: "The Guest renderer was invalidated",
+                )
                 return@showGuest
             }
             if (result == RendererAttachResult.SUPERSEDED || latestGuestAttachRevision != frontRevision ||

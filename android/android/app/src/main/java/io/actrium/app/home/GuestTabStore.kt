@@ -142,15 +142,16 @@ object GuestTabStore {
     }
 
     /** Adds the tab or replaces the payload of an existing one (same tabId),
-     *  keeping its position, and makes it active. */
-    fun upsert(tab: GuestTab) {
+     *  keeping its position. Only a foreground embed may change the active tab;
+     *  a background adoption must preserve the user's newer selection. */
+    fun upsert(tab: GuestTab, activate: Boolean = true) {
         val index = openTabs.indexOfFirst { it.tabId == tab.tabId }
         if (index >= 0) {
             openTabs[index] = tab
         } else {
             openTabs.add(tab)
         }
-        activeTabId = tab.tabId
+        if (activate) activeTabId = tab.tabId
         persist()
     }
 
