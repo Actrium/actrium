@@ -547,6 +547,7 @@ class RendererProcessPool(
             slot.tabProfiles.clear()
             slot.tabPackages.clear()
             slot.tabRevisions.clear()
+            slot.tabAttachments.clear()
             runCatching { appContext.unbindService(connection) }
             mainHandler.post { onRendererCrashed(fingerprint, affectedTabs) }
         }
