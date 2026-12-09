@@ -462,6 +462,10 @@ class HomeActivity : AppCompatActivity() {
     }
 
     private fun closeGuestSessionIfCurrent(tabId: String, frontRevision: String) {
+        // The renderer revision check is independent of the Host registry: a
+        // superseded attach still needs its slot released, but must not close
+        // a newer attachment for the same tab or clear the newer Host session.
+        rendererPool.closeTabIfRevision(tabId, frontRevision)
         // Activation and attach completion both run on the main thread. If a
         // newer revision owns this tab, the stale completion must not close it.
         if (!frontRevisionRegistry.closeIfCurrent(tabId, frontRevision)) return

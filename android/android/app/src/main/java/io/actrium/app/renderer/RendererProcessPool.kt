@@ -192,6 +192,21 @@ class RendererProcessPool(
         }
     }
 
+    /** Releases an attach that Home no longer accepts. A newer revision of the
+     *  same tab owns the renderer state and must not be closed by this cleanup. */
+    fun closeTabIfRevision(tabId: String, frontRevision: String) {
+        execute {
+            val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
+            if (slot.tabRevisions[tabId] != frontRevision) return@execute
+            runCatching { slot.service?.closeTab(tabId) }
+                .onFailure { AppLog.w(TAG, it) { "failed to release superseded tab $tabId" } }
+            slot.tabIds.remove(tabId)
+            slot.tabProfiles.remove(tabId)
+            slot.tabPackages.remove(tabId)
+            slot.tabRevisions.remove(tabId)
+        }
+    }
+
     fun closeTab(tabId: String) {
         execute {
             val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
