@@ -31,22 +31,22 @@ flowchart TB
 
 Conclusions:
 
-- A Realm corresponds to one application instance: creating an application instance creates a Realm;
+- A Realm is Actrium's internal identity and trust governance boundary; upper-layer workflows use **Application**, with a 1:1 mapping between an Application and a Realm in v1;
 - A Realm is named by "RealmId + Realm domain"; one domain can hold many Realms;
 - A Realm is usually tightly bound to signaling, but the binding is "trust and configuration delegation," not "one Realm equals one signaling server";
 - One Realm can delegate to multiple signaling clusters;
-- One Actr Facility Provider (AFP) provides shared signaling, STUN/TURN and Issuer services for many Realms.
+- One Actr Facility Provider (AFP) provides Application creation and management along with shared signaling, STUN/TURN/Relay, and Issuer services for many Realms.
 - A Realm is bound to one Actr Facility Provider at creation and can never switch; the machines and endpoints inside that Actr Facility Provider can be replaced without changing the Realm identity or ActrIds.
 
 In v1, multiple signaling endpoints must belong to the same logical control plane, using shared/replicated presence, or having every Actr use the same active primary under a deterministic rule. They are replicas and failover entry points, not independent Actr Facility Providers freely federating with each other; federation across Actr Facility Providers is a later protocol.
 
 ## 2. Definition of a Realm
 
-### 2.1 A Realm is an instance concept
+### 2.1 Realm is an internal trust and governance boundary
 
-A Realm is the logical trust and governance domain of one application instance. In Actrium, creating a new instance means creating a new Realm under the chosen domain. The instance's Service, the other Actrs it orchestrates, and the Fronts that Attach to it all belong to this Realm. The signed App Profile selects the Service and Front packages.
+A Realm is Actrium's internal identity and trust governance boundary within the Actr network; upper-layer workflows use **Application** to represent an application, and in v1 creating an Application creates a corresponding Realm under the chosen domain. The Application's Service Actr, the other Actrs it orchestrates, and the Front Actrs that Attach to it all belong to this Realm. The signed App Profile selects the Service and Front Actr Packages.
 
-A Realm does not follow the program: the same `notes.example/team-notes` created once by organization A and once by organization B yields two Realms. Nor is a Realm an organization-level membership domain: an organization runs as many Realms as it runs application instances.
+A Realm does not follow an individual Actr Package or Application Template: the same `notes.example/team-notes` package created as an Application by organization A and by organization B yields two Realms. Nor is a Realm an organization-level membership domain: an organization runs as many Realms as it runs Applications.
 
 A Realm is responsible for:
 
@@ -76,17 +76,17 @@ Local      = k7m2q9xh@<installation-id>.actr.alt
 - The RealmId of a retired Realm is never reused: the domain owner must not reuse it, and Actr Facility Providers enforce this with Actr Facility Provider tombstones;
 - A domain's Realm signing key is the long-term trust root of every Realm under it.
 
-### 2.3 Realm, Publisher and Actr Facility Provider
+### 2.3 Realm, Actr Publisher and Actr Facility Provider
 
-| | Publisher | Realm | Actr Facility Provider |
+| | Actr Publisher | Realm (backs an Application) | Actr Facility Provider (AFP) |
 |---|---|---|---|
-| What it is | Publisher of a program | Trust domain of one application instance | Shared infrastructure |
-| Identifier | Normalized DNS domain | Realm name `<realm_id>@<domain>` | Actr Facility Provider ID (the Actr Facility Provider's domain) |
-| Long-term trust root | Publisher key | Realm signing key | None; it is the trust root when it holds a Realm signing key (Realms under its own domain, or delegated custody) |
+| What it is | Publisher of an Actr Package | Internal identity & trust boundary of one Application | Platform provider (Application creation & management + shared infrastructure) |
+| Identifier | Normalized DNS domain | Realm name / App ID `<realm_id>@<domain>` | Actr Facility Provider ID (the AFP's domain) |
+| Long-term trust root | Actr Publisher key | Realm signing key | None; it is the trust root when it holds a Realm signing key (Realms under its own domain, or delegated custody) |
 
-Each Realm is bound to one Actr Facility Provider when it is created and can never switch. To change operators, create a new instance on the new Actr Facility Provider, migrate data at the application level, and retire the old instance.
+Each Realm is bound to one Actr Facility Provider when it is created and can never switch. To change operators, create a new Application (and its Realm) on the new Actr Facility Provider, migrate data at the application level, and retire the old Realm.
 
-A Publisher domain names the program (who published it); a Realm domain names the deployment (who operates it). The same package can run on `notes@acme.com` and also on `notes@foo.org`. One Actr Facility Provider (such as a Loran deployment) hosts a large number of Realms from many domains.
+An Actr Publisher domain names packages and Actr types (who published them); a Realm domain names an Application / Realm deployment (who operates it). The same Actr Package can run on `notes@acme.com` and also on `notes@foo.org`. One Actr Facility Provider (such as a Loran deployment) hosts a large number of Realms from many domains.
 
 A Realm is not:
 
@@ -326,7 +326,7 @@ The following operations must preserve the ActrId:
 The following operations produce a new ActrId:
 
 - Creating a new Service;
-- Upgrading a Service to a new Program Release (the new Service is still created in the same Realm; membership and application permissions carry over);
+- Upgrading a Service Actr to a new Actr Type version (the new Service Actr is still created in the same Realm; membership and application permissions carry over);
 - Migrating to another Realm (including from the local Realm to a Realm under a domain);
 - The long-term key being revoked and unrecoverable;
 - An explicit clone/fork (always creates a new Realm).

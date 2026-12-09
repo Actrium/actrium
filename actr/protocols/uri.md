@@ -10,19 +10,19 @@ the IANA `actr` URI scheme registration.
 
 ## 1. Purpose
 
-An `actr:` URI points to an application instance (a Realm) or to one Actr in
+An `actr:` URI points to an Application (backed 1:1 by an internal Realm) or to one Actr in
 it. The first segment is the part of the Realm name or ActrId left of the
 `@`, optionally followed by an in-app path:
 
 ```text
-actr://acme.com/k7m2q9xh                    ; instance k7m2q9xh@acme.com
-actr://acme.com/k7m2q9xh/today?view=week    ; same instance, with a path
+actr://acme.com/k7m2q9xh                    ; Application / Realm k7m2q9xh@acme.com
+actr://acme.com/k7m2q9xh/today?view=week    ; same Application, with a path
 actr://acme.com/2af01.k7m2q9xh              ; Actr 2af01.k7m2q9xh@acme.com
 ```
 
-Opening an instance means: fetch the Realm's App Profile, start the
-application from the package it names, then connect to the instance's Service
-(Section 4). Where the program is downloaded from is stated in the App
+Opening an Application means: fetch its App Profile, start the
+Application from the Actr Packages it names, then connect to its Service Actr
+(Section 4). Where each Actr Package is downloaded from is stated in the App
 Profile, not in the URI.
 
 An `actr:` URI is not a transport address for signaling, WebSocket, WebRTC,

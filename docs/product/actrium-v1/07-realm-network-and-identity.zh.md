@@ -31,24 +31,24 @@ flowchart TB
 
 结论：
 
-- Realm 对应一个应用实例：每创建一个应用实例，就创建一个 Realm；
+- Realm 是 Actrium 内部的身份与信任治理边界，上层业务使用 Application 表达应用，v1 中一个 Application 对应一个 Realm；
 - Realm 以「RealmId + Realm 域名」命名，一个域名下可以有多个 Realm；
 - Realm 与信令通常强绑定，但这种绑定是「信任和配置委派」，不是「一个 Realm 等于一台信令服务器」；
 - 一个 Realm 可以委派多个信令集群；
-- 一个 Actr Facility Provider（AFP）提供信令、STUN/TURN、Issuer 等共享基础设施，承载大量 Realm。
+- 一个 Actr Facility Provider（AFP）提供应用的创建与管理以及信令、STUN/TURN/Relay、Issuer 等平台服务，承载大量 Realm。
 - Realm 在创建时绑定一个 Actr Facility Provider，此后不可更换；同一 Actr Facility Provider 内部的机器与端点可以替换，Realm 身份和 ActrId 不变。
 
 v1 中多个 signaling endpoint 必须属于同一个逻辑控制面，使用共享/复制的 presence，或按确定规则让所有 Actr 使用同一 active primary。它们是副本与故障切换入口，不是任意相互联邦的独立 Actr Facility Provider；跨 Actr Facility Provider federation 是后续协议。
 
 ## 2. Realm 的定义
 
-### 2.1 Realm 是实例概念
+### 2.1 Realm 是内部信任与治理边界
 
-Realm 是一个应用实例的逻辑信任和治理域。在 Actrium 中，新建实例就是在所选域名下创建一个新 Realm。
-该实例的 Service、它编排的其他 Actr，以及 Attach 到它的 Front，都属于这个 Realm。
-App Profile 选定 Service 和 Front 包。
+Realm 是 Actrium 内部用于划分 Actr 网络中身份与信任治理边界的概念；上层业务使用 Application 表达应用，v1 中创建一个 Application 对应在所选域名下创建一个 Realm。
+该 Application 的 Service Actr、它编排的其他 Actr，以及 Attach 到它的 Front Actr，都属于这个 Realm。
+App Profile 选定 Service 和 Front 的 Actr Package。
 
-Realm 不跟程序走：同一个 `notes.example/team-notes` 被 A 组织创建一次、被 B 组织创建一次，就是两个 Realm。Realm 也不是组织级成员域：一个组织运营多少个应用实例，就有多少个 Realm。
+Realm 不跟单个 Actr Package 或 Application Template 走：同一组 `notes.example/team-notes` 包被 A 组织创建一个 Application、被 B 组织创建一个 Application，就是两个 Realm。Realm 也不是组织级成员域：一个组织运营多少个 Application，就有多少个 Realm。
 
 Realm 负责：
 
@@ -78,17 +78,17 @@ Realm 名 = <realm_id>@<domain>
 - 已退役 Realm 的 RealmId 永不复用：域名所有者不得复用，Actr Facility Provider 以 Actr Facility Provider tombstone 强制；
 - 域名的 Realm 签名 key 是该域名下所有 Realm 的长期信任根。
 
-### 2.3 Realm、Publisher 与 Actr Facility Provider
+### 2.3 Realm、Actr Publisher 与 Actr Facility Provider
 
-| | Publisher | Realm | Actr Facility Provider |
+| | Actr Publisher | Realm（对应 Application） | Actr Facility Provider（AFP） |
 |---|---|---|---|
-| 是什么 | 程序的发布者 | 一个应用实例的信任域 | 共享基础设施 |
-| 标识 | 规范化 DNS 域名 | Realm 名 `<realm_id>@<domain>` | Actr Facility Provider ID（Actr Facility Provider 的域名） |
-| 长期信任根 | Publisher key | Realm 签名 key | 无；持有 Realm 签名 key 时（其域名下的 Realm，或受托代持）即为信任根 |
+| 是什么 | Actr Package 的发布方 | Application 对应的内部身份与信任治理边界 | 承担平台职责的提供方（应用创建与管理 + 共享网络/身份服务） |
+| 标识 | 规范化 DNS 域名 | Realm 名 / App ID `<realm_id>@<domain>` | Actr Facility Provider ID（AFP 的域名） |
+| 长期信任根 | Actr Publisher key | Realm 签名 key | 无；持有 Realm 签名 key 时（其域名下的 Realm，或受托代持）即为信任根 |
 
-每个 Realm 在创建时绑定一个 Actr Facility Provider，此后不可更换。需要换运营方时，在新 Actr Facility Provider 上新建实例并做应用层数据迁移，旧实例退役。
+每个 Realm 在创建时绑定一个 Actr Facility Provider，此后不可更换。需要换运营方时，在新 Actr Facility Provider 上新建 Application（及对应 Realm）并做应用层数据迁移，旧 Realm 退役。
 
-Publisher 域名命名程序（谁发布），Realm 域名命名部署（谁运营）。同一个包可以运行在 `notes@acme.com`，也可以运行在 `notes@foo.org`。一个 Actr Facility Provider（如一套 Loran 部署）承载来自多个域名的大量 Realm。
+Actr Publisher 域名命名包与 Actr 类型（谁发布），Realm 域名命名 Application / Realm 部署（谁运营）。同一个 Actr Package 可以运行在 `notes@acme.com`，也可以运行在 `notes@foo.org`。一个 Actr Facility Provider（如一套 Loran 部署）承载来自多个域名的大量 Realm。
 
 Realm 不是：
 
@@ -328,7 +328,7 @@ Service 的长期私钥和 ActrId 在创建事务中一次生成/签发并持久
 以下操作产生新 ActrId：
 
 - 创建新 Service；
-- Service 升级为新 Program Release（新 Service 仍创建在同一 Realm，成员与应用权限延续）；
+- Service Actr 升级为新 Actr Type 版本（新 Service Actr 仍创建在同一 Realm，成员与应用权限延续）；
 - 迁移到另一个 Realm（包括从本机 Realm 迁到域名下的 Realm）；
 - 长期 key 被撤销且不能恢复；
 - 显式 clone/fork（总是新建 Realm）。

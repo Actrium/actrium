@@ -571,7 +571,7 @@ CHANNEL_INVALID
 
 ## 11. 状态枚举
 
-### Program Release
+### Actr Package（`ActrType` 版本）
 
 ```text
 discovered

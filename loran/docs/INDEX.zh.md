@@ -3,7 +3,7 @@
 ## 建议阅读顺序
 
 1. [`README`](../README.md)：产品边界、启动和发布门槛。
-2. [`REALM_V1_ARCHITECTURE.zh.md`](REALM_V1_ARCHITECTURE.zh.md)：规范性架构契约：Realm 对应应用实例，
+2. [`REALM_V1_ARCHITECTURE.zh.md`](REALM_V1_ARCHITECTURE.zh.md)：规范性架构契约：Realm 作为内部身份与信任治理边界（v1 与 Application 一一对应），
    以 Realm 名 `<realm_id>@<domain>` 标识，一个实例承载多个 Realm；第 9 节列出与当前代码的差异。
 3. [`THREAT_MODEL_REALM_V1.zh.md`](THREAT_MODEL_REALM_V1.zh.md)：资产、威胁、缓解与发布门槛。
 4. [`CONFIGURATION.md`](CONFIGURATION.zh.md)：单节点生产配置，一个实例承载多个 Realm。

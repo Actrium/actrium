@@ -4,54 +4,49 @@
 
 ```mermaid
 flowchart LR
-    P["Program Release<br/>publisher/program@version"] -->|Provides| G["Keel Guest"]
+    P["Actr Package / ActrType\npublisher/name@version"] -->|Provides| G["Keel Guest"]
     P -->|Provides| W["Service Workload"]
     T["Tab"] -->|Owns 1| F["Front Actr"]
     F -->|Loads| G
-    F -->|Binds exactly 1| S["Service"]
+    F -->|Binds exactly 1| S["Service Actr"]
     S -->|Runs| W
     S -->|Binds 0..1| WS["Workspace"]
     S -->|May orchestrate| A["Other Actrs in the Realm"]
-    S -->|Belongs to| R["Realm"]
+    S -->|Belongs to| R["Realm / Application"]
     F -->|Belongs to| R
-    R -->|Named under| NS["Domain<br/>domain / installation-id.actr.alt"]
+    R -->|Named under| NS["Domain\ndomain / installation-id.actr.alt"]
     F -.Privacy aggregation.-> PRIV["Application Privacy Closure"]
     PRIV -.Covers.-> S
     PRIV -.Covers.-> A
     PRIV -.Covers.-> WS
 ```
 
-## 2. Seven core objects
+## 2. Core objects
 
-### 2.1 Program
+(For the high-level glossary covering `Application Template`, `Application Publisher`, and `Actr Service Provider`, see [Actrium Terminology](../../finalized/actrium-terminology.zh.md).)
 
-The stable name of a program; it does not include install state or a running instance.
+### 2.1 Actr Type (`ActrType`) and Actr Package
+
+An `ActrType` consists of three required fields — `publisher`, `name`, and `version` — formatted canonically as:
 
 ```text
-ProgramId = publisher/program
+publisher/name@version
 ```
 
 Example:
 
 ```text
-notes.example/team-notes
+notes.example/team-notes@1.4.2
 ```
 
-`publisher` is a normalized DNS domain; `program` is a name unique under that Publisher.
+`publisher` is a normalized DNS domain identifying the Actr Publisher; `name` is unique under that Actr Publisher; `version` identifies an immutable release. Each Actr Package (`.actr`) version pins one archive digest and declares its Workload, contracts, and Host requirements. The Service manifest declares static Workspace requirements in `[workspace]`. Actrium applies provisioning, actual grants, quotas, and other instance policies through deployment and authorization.
 
-### 2.2 Program Release
+### 2.2 Application Template and Application
 
-An immutable version of a program:
+- **Application Template**: Composed of one or more Actr Packages and service selection metadata describing the package and service combination an application needs. Created and maintained by an Application Publisher; a direct selection made when creating an Application can also be saved as a template.
+- **Application**: The upper-layer application object composed of one or more Actrs (Front, Service, and optional auxiliary Actrs). Each Application has its own Realm, Service Actr, and business data (mapped 1:1 to a Realm in v1).
 
-```text
-ProgramReleaseId = publisher/program@version
-```
-
-Each Actr package version pins one archive digest. The packages carry their respective Workloads, contracts and Host requirements. The Service manifest declares
-static Workspace requirements in `[workspace]`. Actrium applies provisioning, actual grants,
-quotas, and other instance policies through deployment and authorization.
-
-### 2.3 Service
+### 2.3 Service (Service Actr)
 
 The instance's Service: exactly one per Realm, created together with the Realm:
 
@@ -110,7 +105,7 @@ WorkspaceBinding
 
 ### 2.7 Realm
 
-The trust and governance domain of one application instance. Creating an instance creates a new Realm under the chosen Realm domain; the instance's Service, the other Actrs it orchestrates, and the Fronts that Attach to it all belong to this Realm. A Realm does not follow the Program, and it is not an organization-level membership domain.
+Actrium's internal identity and trust governance boundary within the Actr network. Upper-layer workflows represent applications as **Applications**, with a 1:1 mapping between an Application and a Realm in v1. Creating an Application creates a corresponding Realm under the chosen Realm domain; the Application's Service Actr, the other Actrs it orchestrates, and the Front Actrs that Attach to it all belong to this Realm. A Realm does not follow an individual Actr Package or Application Template, and it is not an organization-level membership domain.
 
 ```text
 Realm name = <realm_id>@<domain>                      # networked, e.g. k7m2q9xh@acme.com
@@ -118,12 +113,12 @@ Realm name = <realm_id>@<domain>                      # networked, e.g. k7m2q9xh
 ```
 
 - The Realm domain belongs to its owner and serves only as a naturally unique, ownership-verifiable name; it carries no infrastructure. A local Realm uses the pseudo-domain `<installation-id>.actr.alt` (generated at random at install time, never resolved via DNS), belonging to that Actrium installation;
-- the domain's Realm signing key is the long-term trust root for its App Profiles and signs each instance's package selection.
+- the domain's Realm signing key is the long-term trust root for its App Profiles and signs each Application's package selection.
 - the RealmId is unique within the domain, immutable after creation, and never reused after retirement;
-- one Actr Facility Provider (Signaling, TURN, Issuer) hosts a large number of Realms; a Realm is bound to one Actr Facility Provider at creation and can never switch afterward;
-- the Actr Facility Provider records the members of a networked Realm: exactly one owner (the creator, transferable), the rest editors or viewers; members join with a one-time Realm invitation, and each client registers one Realm client key. A local Realm has no members.
+- one Actr Facility Provider (Application creation and management, Signaling, STUN/TURN/Relay, Issuer) hosts a large number of Realms; a Realm is bound to one Actr Facility Provider at creation and can never switch afterward;
+- the Actr Facility Provider records the members (`Realm Member`) of a networked Realm: a single Owner (transferable), plus Editors or Viewers; members join with a one-time Realm invitation, and each client registers one Realm client key. A local Realm has no members.
 
-A Publisher domain names a program (who publishes it); a Realm domain names a deployment (who operates it). The same Program Release can run at `notes@acme.com` and also at `notes@foo.org`.
+An Actr Publisher domain names packages and Actr types (who publishes them); a Realm domain names an Application / Realm deployment (who operates it). The same Actr Packages or Application Template can run at `notes@acme.com` and also at `notes@foo.org`.
 
 The Realm selects its Service and Front using `primary_package` and `front_package` in `packages`. Authorized deployment configuration determines which Actrs run. See [App Profile §4](../../../actr/protocols/app-profile.md#4-profile-format).
 
@@ -177,25 +172,25 @@ Actrium's v1 session policy uses `exclusive`.
 
 ## 4. Identity, type, and instance
 
-### 4.1 Program Release and Actr type
+### 4.1 Actr Package and Actr type (`ActrType`)
 
-A Program Release corresponds one-to-one with a Service's Actr type (`ActrType` in code):
+Each Actr Package release is identified by its exact Actr type (`ActrType` in code):
 
 ```text
-publisher/program@version
+publisher/name@version
             ↓
 ActrType {
   publisher    = publisher
-  name         = program
+  name         = name
   version      = version
 }
 ```
 
-Actr currently shares a shorter `Name` constraint between publisher and name. The target design must change Publisher validation to full DNS/IDNA rules and support A-label domains up to 253 bytes.
+Actr currently shares a shorter `Name` constraint between publisher and name. The target design must change Actr Publisher validation to full DNS/IDNA rules and support A-label domains up to 253 bytes.
 
 ### 4.2 ActrId
 
-A Service's ActrId must satisfy:
+A Service Actr's ActrId must satisfy:
 
 - `serial + Realm name` is globally distinguishable as a whole;
 - it carries a verifiable, resolvable Realm name on its own;
@@ -204,7 +199,7 @@ A Service's ActrId must satisfy:
 - it stays unchanged across normal credential renewal, hard re-auth, signaling switchover, process restart, and migration of where it runs;
 - it is bound to the Actr's long-term key;
 - it can resolve to a current online address, or explicitly report offline;
-- the Actr type is not part of the ID: it is carried by registration and the Actr credential, and must match the Program Release.
+- the Actr type is not part of the ID: it is carried by registration and the Actr credential, and must match the Actr Package type selected in the App Profile.
 
 An ActrId contains only the Actr serial and the Realm name, so the Realm can be resolved from the ActrId itself:
 
@@ -247,7 +242,7 @@ Actrium's local database may have a `record_id` for pure storage purposes, but i
 | Business state | Service | Never held in the Front |
 | Workspace content | Workspace Provider | Accessed via the Service's capability |
 | Workspace binding | Service | Cannot be rebound by the Front |
-| Program Release metadata | Program Catalog | Verified Actr type and digest for each archive |
+| Actr Package metadata | Program Catalog | Verified Actr type (`ActrType`) and digest for each archive |
 | Actr long-term private key | Secure storage | Never enters ordinary SQLite |
 | Realm domain trust (Realm signing key pin) | Actrium Realm Manager | Fixed after first confirmation; updated only via the signed rotation chain |
 | Realm client key | Secure storage | Independent per Realm (i.e. per instance); registering it with the Actr Facility Provider constitutes Realm membership; revocable |

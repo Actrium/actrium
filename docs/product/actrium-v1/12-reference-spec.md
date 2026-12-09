@@ -613,7 +613,7 @@ CHANNEL_INVALID
 
 ## 11. State enumerations
 
-### Program Release
+### Actr Package (`ActrType` release)
 
 ```text
 discovered

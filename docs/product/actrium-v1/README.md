@@ -32,10 +32,10 @@ Its main value is not drawing fewer layers, but giving each layer exactly one re
 - Keel Guest is the only front-end code the program developer can customize.
 - Each instance has one Service, which holds state; Front only connects to it.
 - Workspace is held by the Service; Front never touches paths, keys or the underlying storage.
-- An application instance is a Realm, addressed by a Realm link `actr://<Realm domain>/<realm_id>`; where the program is downloaded from is written in the App Profile.
-- `ActrId` has the form `<serial>.<realm_id>@<domain>`, carries its own Realm name and contains no program type; once an `ActrId` is known it must not be load-balanced.
-- `publisher/program@version` exactly identifies an immutable program version.
-- A Realm corresponds to one application instance and governs that instance's identity, admission and network entry; a domain is only used to name Realms; signaling and TURN are shared infrastructure delegated by the Realm.
+- An Application is the upper-layer object and a Realm is its internal identity and trust boundary (1:1 in v1), addressed by `actr://<Realm domain>/<realm_id>`; the selected Actr Packages are recorded in the App Profile.
+- `ActrId` has the form `<serial>.<realm_id>@<domain>`, carries its own Realm name and contains no Actr type; once an `ActrId` is known it must not be load-balanced.
+- `ActrType` (`publisher/name@version`) exactly identifies an immutable Actr Package version.
+- A Realm backs one Application and governs its identity, admission and network entry; a domain is only used to name Realms; signaling and TURN/Relay are shared platform services provided by an AFP and delegated by the Realm.
 
 But it depends on three foundational capabilities that must be completed first:
 
@@ -59,7 +59,7 @@ But it depends on three foundational capabilities that must be completed first:
 | D-010 | Publisher identity is a normalized domain without a port. Its Publisher Profile supplies the trusted keys for package verification. |
 | D-011 | Marketplace is a source of discovery, review and revocation information, not a Publisher naming authority; the domain and the package signature are the provenance chain. |
 | D-012 | A v1 ActrId must contain a verifiable Realm name (`<realm_id>@<domain>`, e.g. `notes@acme.com`); the program type is not in the ActrId. It is a public address and cryptographic identity, not a bearer token: knowing the address does not grant the right to connect. |
-| D-013 | A Realm is a logical trust domain corresponding to one application instance, and may delegate multiple signaling/TURN services; a Realm is not the same thing as a physical signaling process — one Actr Facility Provider hosts many Realms; a Realm is bound to an Actr Facility Provider when it is created and can never switch afterward. |
+| D-013 | A Realm is Actrium's internal identity and trust governance boundary, mapped 1:1 to an Application in v1, and may delegate multiple signaling/TURN services; a Realm is not the same thing as a physical signaling process — one Actr Facility Provider hosts many Realms; a Realm is bound to an Actr Facility Provider when it is created and can never switch afterward. |
 | D-014 | A Service instance is pinned to an exact version and package digest; v1 upgrades create a new Actr through an explicit migration, rather than replacing the workload in place. |
 | D-015 | An Actr credential proves the Actr key, identity and claims; it does not prove what code the other side is actually running. How an application authorizes on that basis is up to the application; see [Application development guidance](app-development-guidance.md). |
 | D-016 | A Service manifest's `[workspace]` declares requirement, requested access, and supported Providers. The deployment or instance-creation flow determines provisioning, and the Host stores the actual binding and grant per instance. |
@@ -91,10 +91,10 @@ But it depends on three foundational capabilities that must be completed first:
 Recommended reading order:
 
 1. [Product definition](01-product-definition.md): why, for whom, what, and what not.
-2. [Domain model](02-domain-model.md): the relationships among Tab, Front, Service, Workspace, Program and Realm.
+2. [Domain model](02-domain-model.md): the relationships among Tab, Front Actr, Service Actr, Workspace, Actr Package, Application Template, Application and Realm.
 3. [User experience](03-user-experience.md): from the address bar to the Program Catalog, the Service Inventory and error recovery.
-4. [Realm links and the address bar](04-uri-and-resolution.md): how an instance address is shown, opened, saved and shared.
-5. [Program package and HTTPS distribution](05-program-package-and-distribution.md): the domain-name Publisher, the `.actr` package, the marketplace and updates.
+4. [Realm links and the address bar](04-uri-and-resolution.md): how an Application address is shown, opened, saved and shared.
+5. [Actr Package and HTTPS distribution](05-program-package-and-distribution.md): the Actr Publisher, the `.actr` package, the marketplace and updates.
 6. [Runtime and the Front–Service protocol](06-runtime-and-protocol.md): the Native Host, the Keel Guest, capability boundaries and the session protocol.
 7. [Realm, signaling, TURN and identity](07-realm-network-and-identity.md): the trust chain, network discovery and port policy.
 8. [Workspace, lifecycle and local storage](08-workspace-lifecycle-and-storage.md): state ownership, creation, reconnection, deletion and migration.

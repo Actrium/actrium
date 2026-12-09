@@ -79,7 +79,7 @@
 |---|---|
 | FR-SVC-001 | 本地新建必须创建持久 Service ActrId。 |
 | FR-SVC-002 | Service 重启、续期、signaling 切换后必须保留 ActrId。 |
-| FR-SVC-003 | Service 实例必须固定 Program Release 和它所运行的 Service 包摘要。 |
+| FR-SVC-003 | Service Actr 实例必须固定 Actr Type（`ActrType`）和它所运行的 Service 包摘要。 |
 | FR-SVC-004 | Service 必须有独立于 ActrType 的 per-instance store。 |
 | FR-SVC-005 | Workspace 必须由 Service Host broker 持有，Front 不得获得路径/credential。 |
 | FR-SVC-006 | v1 默认 Workspace 写入模式为 exclusive writer。 |

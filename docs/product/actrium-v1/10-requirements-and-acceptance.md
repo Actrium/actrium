@@ -79,7 +79,7 @@
 |---|---|
 | FR-SVC-001 | A local Create MUST create a persistent Service ActrId. |
 | FR-SVC-002 | The Service MUST keep its ActrId across restarts, credential renewal and signaling switchover. |
-| FR-SVC-003 | Each Service instance MUST pin its Program Release and the digest of the Service package it runs. |
+| FR-SVC-003 | Each Service Actr instance MUST pin its Actr Type (`ActrType`) and the digest of the Service package it runs. |
 | FR-SVC-004 | The Service MUST have a per-instance store independent of the ActrType. |
 | FR-SVC-005 | The Workspace MUST be held by a broker in the Service Host; the Front MUST NOT obtain its path/credential. |
 | FR-SVC-006 | v1's default Workspace write mode is exclusive writer. |

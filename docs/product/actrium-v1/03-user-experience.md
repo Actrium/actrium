@@ -334,7 +334,7 @@ Each instance shows:
 
 - User-given name;
 - Realm name and a "copy link" entry;
-- Program Release;
+- Actr Type (`ActrType`);
 - Workspace;
 - Local/Remote;
 - Running status;

@@ -9,18 +9,18 @@
 
 ## 1. 范围
 
-Realm 是一个应用实例的信任边界。创建一个应用实例就创建一个新的 Realm。Realm 名写作
-`<realm_id>@<domain>`，例如 `k7m2q9xh@acme.com`，语法见 [Actr URI](uri.zh.md) 第 5.1 节。
+Realm 是 Actrium 内部用于划分 Actr 网络中身份与信任治理边界的概念；上层业务使用 Application 表达应用，v1 中一个 Application 对应一个 Realm。Realm 名写作
+`<realm_id>@<domain>`，例如 `k7m2q9xh@acme.com`（在 App Profile 与上层管理面中亦作为完整 App ID），语法见 [Actr URI](uri.zh.md) 第 5.1 节。
 
-App Profile 是一份签名的公开文档，公布实例选定的 Service、Front 和辅助包，以及服务该 Realm 的 Issuer 和 Actr Facility Provider。它由该 Realm 域名的 Realm 签名 key 签署，因此可以存放在任何地方：域名自己的静态
+App Profile 是一份签名的公开文档，公布 Application 选定的 Service Actr、Front Actr 和辅助包，以及服务该 Realm 的 Issuer 和 Actr Facility Provider。它由该 Realm 域名的 Realm 签名 key 签署，因此可以存放在任何地方：域名自己的静态
 托管、Actr Facility Provider，或内嵌在 Realm 邀请中。取得它的位置不影响其有效性。
 
 Realm 在整个生命周期内只由一个 Actr Facility Provider 服务。Actr Facility Provider 是由某个运营方运行的
-部署，为 Realm 提供 signaling、TURN 与 Issuer。把应用迁到另一个运营方，意味着在那里新建
-Realm 并迁移应用数据，旧 Realm 退役。
+部署，提供应用的创建与管理，以及 signaling、TURN/Relay 与 Issuer 等平台能力。把应用迁到另一个运营方，意味着在那里新建
+Application（及对应 Realm）并迁移应用数据，旧 Realm 退役。
 
 本文不定义 Actr Facility Provider 提供的 signaling、identity 或 ICE 协议，不定义 Actr credential
-格式，也不定义应用实例内部的应用权限。Realm membership（成员、Realm 邀请与 Realm 客户端 key）见
+格式，也不定义 Application 内部的应用权限。Realm membership（Realm Member、Realm 邀请与 Realm 客户端 key）见
 [Actr Realm Membership](realm-membership.zh.md)。
 
 本文中的大写关键词 **MUST**、**MUST NOT**、**SHOULD**、**SHOULD NOT** 和 **MAY**
@@ -96,14 +96,14 @@ App Profile 是 UTF-8 JSON object，member 名使用 snake_case。
 | `app.name` | 完整 App ID `<app_id>@<domain>`，**MUST** 与正在解析的 App ID 一致。 |
 | `app.display_name` | 人类可读名称，不是标识符。 |
 | `app.status` | `active` 或 `retired`。 |
-| `app.application_template_id` | 必填。创建 App 时所用应用目录中的模板 ID。 |
-| `primary_package` | `packages` 中的一个引用名，指定本实例的默认主 Service 包。 |
-| `front_package` | `packages` 中本实例选用的 Front 包引用名。 |
-| `packages` | 本应用实例选定的包引用映射。 |
+| `app.application_template_id` | 必填。创建 Application 时所使用的 Application Template ID。 |
+| `primary_package` | `packages` 中的一个引用名，指定本 Application 的默认主 Service Actr 包。 |
+| `front_package` | `packages` 中本 Application 选用的 Front Actr 包引用名。 |
+| `packages` | 本 Application 选定的 Actr Package 引用映射。 |
 | `packages[ref].href` | 该归档的 HTTPS 下载地址。声明 `local_path` 时填写本地绝对路径，兼容已有的文件名提示。 |
 | `packages[ref].sha256` | 该归档全部字节的 SHA-256（64 位小写十六进制）。仅 `allow_rebuild: true` 的本地 Front 省略。 |
 | `packages[ref].local_path` | 所选 Front 的可选签名字段，包含 `signing_key_id` 和 `allow_rebuild`。 |
-| `packages[ref].type` | 该归档 manifest 声明的精确 Actr 类型 `publisher/program@version`。 |
+| `packages[ref].type` | 该归档 manifest 声明的精确 Actr 类型 `publisher/name@version`。 |
 | `packages[ref].dependencies` | 可选映射：该包 manifest 中的依赖 alias → `packages` 中选定的目标包引用。见 §4.3。 |
 | `issuer.url` | Issuer 的注册与验证端点。 |
 | `issuer.keys` | 用于验证 Actr credential 的 Realm issuer 公钥，1 至 3 项（第 6.1 节）。 |
@@ -127,16 +127,16 @@ ICE 地址 **MUST NOT** 包含 `//`、userinfo、path 或 fragment。
 App Profile **MUST NOT** 包含 secret、私钥、access token、成员列表或用户专属数据。
 Actr Host **MUST** 忽略未知 member。
 
-### 4.1 应用实例的包选择配置
+### 4.1 Application 的包选择配置
 
-Realm 从 `packages` 中选定本实例的 Service 和 Front。其余条目供获授权的部署按需选用。成员权限、Actr 身份、路由和启动由各自的配置决定。
+App Profile 从 `packages` 中选定本 Application 的 Service Actr 和 Front Actr。其余条目供获授权的部署按需选用。成员权限、Actr 身份、路由和启动由各自的配置决定。
 
 ### 4.2 包选择校验
 
 1. `active` Profile **MUST** 同时提供 `primary_package`、`front_package` 和 `packages`。`retired` Profile 可整体省略包选择。字段不齐时拒绝。
 2. `packages` 是包含 2–32 项的 JSON 对象。键为 1–63 个 ASCII 小写字母、数字或连字符，首尾须为字母或数字。
 3. 提供包选择时，`primary_package` 与 `front_package` **MUST** 精确匹配两个不同的键，且条目的 Actr 类型不同。
-4. 每项 **MUST** 包含精确 `type`（`publisher/program@version`）。下载包须提供 HTTPS `href` 和固定摘要。仅所选 Front 可声明 `local_path`，其 `href` 为本地 `.actr` 绝对路径或已有的文件名提示，`service` 依赖必须绑定 `primary_package`。固定包的精确类型和摘要绑定保持不可变。接收方 **MUST** 拒绝版本范围和 `latest`。
+4. 每项 **MUST** 包含精确 `type`（`publisher/name@version`）。下载包须提供 HTTPS `href` 和固定摘要。仅所选 Front 可声明 `local_path`，其 `href` 为本地 `.actr` 绝对路径或已有的文件名提示，`service` 依赖必须绑定 `primary_package`。固定包的精确类型和摘要绑定保持不可变。接收方 **MUST** 拒绝版本范围和 `latest`。
 5. 完整签名 Profile 最多 64 KiB。接收方 **MUST** 拒绝超限文档和重复的 JSON member。
 6. 提供 `packages[ref].dependencies` 时，它 **MUST** 是 JSON 对象；键是非空且首尾无空白的依赖 alias，值 **MUST** 精确匹配 `packages` 中的一个键。不存在的目标引用必须拒绝。
 

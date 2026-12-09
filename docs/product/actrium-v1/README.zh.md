@@ -32,10 +32,10 @@ Tab
 - Keel Guest 是程序开发者唯一可定制的前台代码。
 - 每个实例有一个 Service，持有状态；Front 只连它。
 - Workspace 由 Service 持有，Front 不碰路径、密钥或底层存储。
-- 应用实例就是 Realm，地址是 Realm 链接 `actr://<Realm 域名>/<realm_id>`；程序从哪里下载写在 App Profile 里。
-- `ActrId` 形如 `<serial>.<realm_id>@<domain>`，自带 Realm 名，不含程序类型；已知 `ActrId` 时不得再负载均衡。
-- `publisher/program@version` 精确标识不可变的程序版本。
-- Realm 对应一个应用实例，管该实例的身份、准入与网络入口；域名只用来给 Realm 命名；信令和 TURN 是 Realm 委派的共享基础设施。
+- Application 是上层业务对象，Realm 是其内部的身份与信任治理边界（v1 一一对应）；地址是 `actr://<Realm 域名>/<realm_id>`，选定的 Actr Package 写在 App Profile 里。
+- `ActrId` 形如 `<serial>.<realm_id>@<domain>`，自带 Realm 名，不含 Actr 类型；已知 `ActrId` 时不得再负载均衡。
+- `ActrType`（`publisher/name@version`）精确标识不可变的 Actr 包版本。
+- Realm 对应一个 Application，管其身份、准入与网络入口；域名只用来给 Realm 命名；信令和 TURN/Relay 是由 AFP 提供并由 Realm 委派的共享平台能力。
 
 但它依赖三项必须先补齐的基础能力：
 
@@ -59,7 +59,7 @@ Tab
 | D-010 | Publisher 身份是无端口的规范化域名。Publisher Profile 提供验证包签名的受信公钥。 |
 | D-011 | Marketplace 是发现、审核与撤销信息源，不是 Publisher 命名权威；域名与包签名才是来源链。 |
 | D-012 | v1 ActrId 必须包含可验证的 Realm 名（`<realm_id>@<domain>`，如 `notes@acme.com`），程序类型不在 ActrId 中；它是公开地址和密码学身份，不是 bearer token，知道地址不等于有权连接。 |
-| D-013 | Realm 是逻辑信任域，对应一个应用实例，可委派多个信令/TURN 服务；Realm 与某个物理信令进程不是一回事，一个 Actr Facility Provider 承载多个 Realm；Realm 在创建时绑定一个 Actr Facility Provider，此后不可更换。 |
+| D-013 | Realm 是内部身份与信任治理边界，v1 与一个 Application 一一对应，可委派多个信令/TURN 服务；Realm 与某个物理信令进程不是一回事，一个 Actr Facility Provider 承载多个 Realm；Realm 在创建时绑定一个 Actr Facility Provider，此后不可更换。 |
 | D-014 | Service 实例固定到精确版本与包 digest；v1 升级通过显式迁移创建新 Actr，而不是原地替换 workload。 |
 | D-015 | Actr credential 证明 Actr key、身份和 claims，不证明对端实际运行的代码。应用如何据此授权属于应用写法，见[应用开发建议](app-development-guidance.zh.md)。 |
 | D-016 | Service manifest 的 `[workspace]` 声明必需性、申请的访问级别和支持的 Provider。部署或实例创建流程决定准备方式，Host 按实例保存实际绑定和授权。 |
@@ -91,10 +91,10 @@ Tab
 建议按顺序阅读：
 
 1. [产品定义](01-product-definition.md)：为什么做、为谁做、做什么、不做什么。
-2. [领域模型](02-domain-model.md)：Tab、Front、Service、Workspace、Program、Realm 的关系。
-3. [用户体验](03-user-experience.md)：从地址栏到程序库、实例库与错误恢复。
-4. [Realm 链接与地址栏](04-uri-and-resolution.md)：实例地址怎样显示、打开、保存和分享。
-5. [程序包与 HTTPS 分发](05-program-package-and-distribution.md)：域名 Publisher、`.actr` 包、市场与更新。
+2. [领域模型](02-domain-model.zh.md)：Tab、Front Actr、Service Actr、Workspace、Actr Package、Application Template、Application 与 Realm 的关系。
+3. [用户体验](03-user-experience.zh.md)：从地址栏到程序库、实例库与错误恢复。
+4. [Realm 链接与地址栏](04-uri-and-resolution.zh.md)：应用地址怎样显示、打开、保存和分享。
+5. [Actr Package 与 HTTPS 分发](05-program-package-and-distribution.zh.md)：Actr Publisher、`.actr` 包、市场与更新。
 6. [运行时与 Front–Service 协议](06-runtime-and-protocol.md)：Native Host、Keel Guest、能力边界与会话协议。
 7. [Realm、信令、TURN 与身份](07-realm-network-and-identity.md)：信任链、网络发现和端口政策。
 8. [Workspace、生命周期与本地存储](08-workspace-lifecycle-and-storage.md)：状态归属、创建、重连、删除和迁移。

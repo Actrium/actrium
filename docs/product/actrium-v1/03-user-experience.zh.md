@@ -334,7 +334,7 @@ Actrium 在实例运行时评定 Application assurance。
 
 - 用户名称；
 - Realm 名和「复制链接」入口；
-- Program Release；
+- Actr Type（`ActrType`）；
 - Workspace；
 - 本地/远端；
 - 运行状态；

@@ -14,12 +14,12 @@
   两个 header，因此改用 `actr.v1`、`actr.id.<base64url>` 和
   `actr.credential.<base64url-protobuf>` 子协议项；服务器验证全部身份后只协商返回
   `actr.v1`，避免把凭证暴露为页面可读的已选子协议。
-- Publisher 由 Publisher Profile 签名 key 持有方以 `register_publisher` 登记，Publisher
-  管理（停用、撤销 key）和配置变更只允许系统管理员调用。其他域名的 Realm 由 Realm 签名
+- Actr Publisher 由 Publisher Profile 签名 key 持有方以 `register_publisher` 登记，Actr Publisher
+  管理（停用、撤销 key）和配置变更只允许系统管理员调用。其他域名的 Application / Realm 由 Realm 签名
   key 持有方以 Realm 管理请求（`create_realm`、`publish_profile`、`reissue_owner_invite`）创建、
   更新与退役，`POST` 到 Loran authority descriptor 中的 `realm-management` service link（Actr
-  App Profile 第 8 节，见下文「Realm 管理请求」）；Actr Facility Provider 域名下的 Realm 由系统管理员
-  创建，其 owner 以 membership 请求 `update_realm` 更新或退役。
+  App Profile 第 8 节，见下文「Realm 管理请求」）；Actr Facility Provider 域名下的 Application / Realm 由
+  Application Publisher / 系统管理员创建（支持基于 Application Template 或直接选包组合），其 Owner 以 membership 请求 `update_realm` 更新或退役。
 - Realm 成员凭一次性 Realm 邀请加入，每个客户端登记一把 Realm 客户端 key（协议
   `actr/protocols/realm-membership`）。成员管理是 `POST /issuer/membership`（见下文「Realm
   membership」）；Actr credential 的注册、重签与续期带 `x-actr-client-proof`。没有共享的

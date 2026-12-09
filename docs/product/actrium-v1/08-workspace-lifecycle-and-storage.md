@@ -107,7 +107,7 @@ A failed start shows up as the lifecycle returning to `stopped` with health=`fai
 
 Creation is idempotent from the user's point of view; internally it must commit in sequence via a durable saga:
 
-- the Program Release reference;
+- the Actr Type (`ActrType`) reference;
 - the Actr long-term key;
 - the persistent ActrId;
 - the Actr credential state;
@@ -314,7 +314,7 @@ An instance uses the Realm name as its business primary key (unchanged across up
 
 ### The Program Catalog can be synced
 
-- Program Release;
+- Actr Type (`ActrType`);
 - digest;
 - favorites;
 - Marketplace metadata;
@@ -328,7 +328,7 @@ May sync:
 
 - ActrId;
 - Realm;
-- Program Release;
+- Actr Type (`ActrType`);
 - display name;
 - remote host hints.
 
@@ -387,7 +387,7 @@ Snapshots have two layers:
 
 The manifest should declare a snapshot schema version. Restoring must verify:
 
-- the Program Release and the pinned Service package digest.
+- the Actr Type (`ActrType`) and the pinned Service package digest.
 - the snapshot schema;
 - the Workspace fingerprint;
 - the ActrId;
@@ -403,7 +403,7 @@ When backing up Actr identity, it is required to:
 
 ## 11. Service upgrade
 
-v1 does not modify a Service's Program Release (its Actr type version) in place.
+v1 does not modify a Service Actr's Actr Type (`ActrType` version) in place.
 
 Upgrade is migration:
 
@@ -434,7 +434,7 @@ process shutdown and state removal require separate deployment actions.
 
 ## 12. Migrating a Service to another device
 
-Migrating the host within the same Realm and the same Program Release can keep the ActrId. A Realm is permanently bound to its Actr Facility Provider; changing operators means creating a new instance on the new Actr Facility Provider and migrating under the rules in this section. Migrating to a different Realm (including from a local Realm to a Realm under a domain) must produce a new ActrId.
+Migrating the host within the same Realm and the same Actr Type can keep the ActrId. A Realm is permanently bound to its Actr Facility Provider; changing operators means creating a new Application (and its Realm) on the new Actr Facility Provider and migrating under the rules in this section. Migrating to a different Realm (including from a local Realm to a Realm under a domain) must produce a new ActrId.
 
 1. obtain a migration lease;
 2. stop accepting new requests on the old host;

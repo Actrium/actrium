@@ -61,19 +61,23 @@ Core tasks:
 - publish an immutable `.actr` package under their own domain;
 - debug quickly in local development mode.
 
-### 3.3 Publisher
+### 3.3 Actr Publisher
 
-Publishes programs through a domain name and maintains the Publisher signing key, versions and revocation information. Realms are created per instance, so a Publisher cannot designate a particular Realm in advance.
+Publishes `Actr Package` (`.actr`) archives through a domain name and maintains signing keys, versions, and revocation information. Realms are created per Application, so an Actr Publisher cannot designate a particular Realm in advance.
 
-### 3.4 Realm signing key holder and Realm owner
+### 3.4 Application Publisher and Actr Service Provider
 
-The owner of a Realm domain is the Realm signing key holder: it publishes the Realm signing key in the authority descriptor, authorizes Realm creation under that domain after authenticating requesters under its own policy, decides which Actr Facility Provider to use, and is responsible for rotating the Realm signing key; it may also delegate custody of the key to an Actr Facility Provider. No domain, no Realm (except the local Realm).
+An **Application Publisher** creates and maintains `Application Template` definitions from one or more Actr Packages, and creates `Application` instances either from a template or by directly selecting a `Front / Service` combination (which can also be saved as a template). An **Actr Service Provider** deploys, starts, and manages Actr Service instances made available to Applications (each Service instance is dedicated to a single Application).
 
-The Realm owner is the creator of the application instance and manages that Realm's membership, Actr admission, connection ACL, Realm invitations, client revocation and audit.
+### 3.5 Realm signing key holder and Realm Owner
 
-### 3.5 Marketplace operator
+The owner of a Realm domain is the Realm signing key holder: it publishes `app_signing_keys` in the authority descriptor, authorizes Application / Realm creation under that domain after authenticating requesters under its own policy, decides which Actr Facility Provider to use, and is responsible for rotating the Realm signing key; it may also delegate custody of the key to an Actr Facility Provider. No domain, no Realm (except the local Realm).
 
-Provides program discovery, categorization, review, risk labeling and revocation information, but does not own Publisher naming rights.
+Each Realm has a single **Owner** who manages that Application's Realm membership (`Realm Member`), Actr admission, connection ACL, Realm invitations, client revocation, and audit, while also holding the in-application Owner role.
+
+### 3.6 Marketplace operator
+
+Provides Actr Package and Application Template discovery, categorization, review, risk labeling, and revocation information, but does not own Actr Publisher naming rights.
 
 ## 4. Core user stories
 

@@ -61,19 +61,23 @@ Actrium 要把 Actr 程序变成普通用户可以理解、安装、创建、打
 - 用自己的域名发布不可变 `.actr` 包；
 - 在本地开发模式快速调试。
 
-### 3.3 Publisher
+### 3.3 Actr Publisher（Actr 发布方）
 
-通过域名发布程序，维护 Publisher 签名 key、版本和撤销信息。Realm 按实例创建，Publisher 无法预先指定某个 Realm。
+通过域名发布 `Actr Package`（`.actr` 包），维护 Actr Publisher 签名 key、版本和撤销信息。Realm 按 Application 创建，Actr Publisher 无法预先指定某个 Realm。
 
-### 3.4 Realm 签名 key 持有方与 Realm 所有者
+### 3.4 Application Publisher（应用发布方）与 Actr Service Provider
 
-Realm 域名的所有者即 Realm 签名 key 持有方：在 authority descriptor 中发布 Realm 签名 key，按自己的策略认证请求方后授权在该域名下创建 Realm，决定使用哪个 Actr Facility Provider，并负责 Realm 签名 key 轮换；也可以委托 Actr Facility Provider 代持 key。没有域名就不分配 Realm（本机 Realm 除外）。
+Application Publisher 负责将所需的 Actr Package 组合成 `Application Template`，并基于模板或直接选择 `Front / Service` 组合创建 `Application`（直接选择的组合也可保存为模板）。Actr Service Provider 负责 Actr 服务的部署、启动和运行管理，向应用提供可选服务实例（每个服务实例仅供一个 Application 使用）。
 
-Realm 所有者即应用实例的创建者，管理该实例 Realm 的成员身份、Actr 准入、连接 ACL、Realm 邀请、客户端撤销与审计。
+### 3.5 Realm 签名 key 持有方与 Realm Owner
 
-### 3.5 Marketplace 运营者
+Realm 域名的所有者即 Realm 签名 key 持有方：在 authority descriptor 中发布 `app_signing_keys`，按自己的策略认证请求方后授权在该域名下创建 Application / Realm，决定使用哪个 Actr Facility Provider，并负责 Realm 签名 key 轮换；也可以委托 Actr Facility Provider 代持 key。没有域名就不分配 Realm（本机 Realm 除外）。
 
-提供程序发现、分类、审核、风险标注和撤销信息，但不拥有 Publisher 的命名权。
+Realm Owner（每个 Realm 唯一）负责管理该 Application 对应 Realm 的成员身份（Realm Member）、Actr 准入、连接 ACL、Realm 邀请、客户端撤销与审计，同时拥有应用内的 Owner 角色。
+
+### 3.6 Marketplace 运营者
+
+提供 Actr Package 与 Application Template 的发现、分类、审核、风险标注和撤销信息，但不拥有 Actr Publisher 的命名权。
 
 ## 4. 核心用户故事
 

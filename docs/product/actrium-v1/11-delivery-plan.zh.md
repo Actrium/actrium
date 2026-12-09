@@ -335,7 +335,7 @@ flowchart LR
 - 不进入新公共模型；
 - 不继续扩展双轨 API；
 - 迁移期 UI 清楚标记 legacy；
-- 最终以 Program Release + Service 替换。
+- 最终以 Actr Package（`ActrType`）+ Service Actr 替换。
 
 ## 12. 风险清单
 

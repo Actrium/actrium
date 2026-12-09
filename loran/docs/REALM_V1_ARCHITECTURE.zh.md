@@ -6,15 +6,14 @@ Realm；首版不承诺 HA 或跨 Realm federation。尚未落地的部分集中
 
 ## 1. Realm 模型
 
-### 1.1 Realm 是实例概念
+### 1.1 Realm 与 Application 的关系
 
-Realm 对应一次应用实例部署，而不是一个应用（程序），也不是组织级成员域。同一个程序
-`notes.example/team-notes` 被 A 组织部署一次、被 B 组织部署一次，就是两个 Realm。
-在 Actrium 中，新建一个实例就同时创建一个新 Realm；该实例的 Service、Realm 内的其他
-Actr 以及 Attach 到它的 Front 都在这个 Realm 内。Realm membership 与 Realm 客户端准入、ActrId、Actr credential 签发与续期、连接 ACL、撤销与审计
+Realm 是 Actrium 内部用于划分 Actr 网络中身份与信任治理边界的概念；上层业务使用 Application 表达应用，v1 中一个 Application 对应一个 Realm。Realm 不是 Application Template，也不是组织级成员域：由同一 Application Template 或相同 Actr Package（如 `notes.example/team-notes`）在 A 组织创建一个 Application、在 B 组织创建一个 Application，就对应两个独立的 Realm。
+创建一个 Application 即对应创建一个内部 Realm；该 Application 的 Service Actr、Realm 内的其他
+Actr 以及 Attach 到它的 Front Actr 都在这个 Realm 内。Realm membership 与 Realm 客户端准入、ActrId、Actr credential 签发与续期、连接 ACL、撤销与审计
 都属于该 Realm。
 
-由此 Realm 的数量按部署次数增长，远多于应用数量，也远多于基础设施节点数量。Realm
+由此 Realm 的数量按创建的 Application 数量增长，远多于模板或程序包数量，也远多于基础设施节点数量。Realm
 必须是轻量的逻辑记录：创建一个 Realm 不启动新进程、不占用新端口、不需要新数据库。
 
 ### 1.2 Realm 名
@@ -41,21 +40,21 @@ Realm 名 = <realm_id>@<domain>        例：k7m2q9xh@acme.com、crm@acme.com
 
 一个 Realm 域名下可以有多个 Realm。
 
-### 1.3 Realm 与 Publisher 的区别
+### 1.3 Realm 与 Actr Publisher 的区别
 
 两者都使用域名，但角色不同：
 
-| | Publisher | Realm |
+| | Actr Publisher | Realm（对应 Application） |
 | --- | --- | --- |
-| 命名对象 | 程序（谁发布了这个包） | 部署（谁运营这个实例） |
-| 标识 | `publisher` 域名 | Realm 名 `<realm_id>@<domain>` |
+| 命名对象 | Actr Package（谁发布了这个包） | Application / Realm（谁运营这个应用） |
+| 标识 | `publisher` 域名 | Realm 名 / App ID `<realm_id>@<domain>` |
 | 长期信任根 | Publisher Profile 签名 key | Realm 签名 key |
 
-同一个包可以运行在 `notes@acme.com`，也可以运行在 `notes@foo.org`。
+同一个 Actr Package 可以运行在 `notes@acme.com`，也可以运行在 `notes@foo.org`。
 
 ### 1.4 Realm 与 Actr Facility Provider 的区别
 
-Realm 是逻辑信任域；Actr Facility Provider 是运营中的共享基础设施，Loran 是其参考实现。一个 Loran
+Realm 是内部身份与信任治理边界；Actr Facility Provider（AFP）是承担平台职责的运营方与共享基础设施（提供应用的创建与管理、Issuer、Signaling、STUN/TURN/Relay 等能力），Loran 是其参考实现。一个 Loran
 实例承载来自多个 Realm 域名的多个 Realm，共用同一进程、同一 SQLite、同一 signaling 服务、同一
 STUN/TURN 端口池和同一 Issuer Signer（每个 Realm 一把 Realm issuer key）。Realm 在创建时
 绑定一个 Actr Facility Provider，此后不可更换：App Profile 的 `provider.id` 在 Realm 生命周期内

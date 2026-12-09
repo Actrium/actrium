@@ -5,8 +5,7 @@
 
 ## 边界
 
-一个 Loran 实例是共享 Actr Facility Provider（AFP），承载来自多个 Realm 域名的多个 Realm；Realm 对应
-一次应用实例部署，以 Realm 名 `<realm_id>@<domain>`（如 `k7m2q9xh@acme.com`）标识，以
+一个 Loran 实例是共享 Actr Facility Provider（AFP），承担应用的创建与管理及平台基础设施职责，承载来自多个 Realm 域名的多个 Realm；Realm 是内部身份与信任治理边界，v1 中与上层 Application 一一对应，以 Realm 名 `<realm_id>@<domain>`（如 `k7m2q9xh@acme.com`，上层亦作 App ID）标识，以
 该 Realm 域名的 Realm 签名 key 为长期信任根。v1 是单节点、SQLite、单一 Actr Facility Provider，
 不提供 HA 或跨 Realm federation。管理权限分实例运营者、Realm 签名 key 持有方发起的 Realm
 管理请求、成员用 Realm 客户端 key 签名的 membership 请求（按角色，owner 管理成员）三类；尚未
@@ -41,9 +40,9 @@ Actr Facility Provider、audience 与 endpoint scope。
 - ActrId 表示实例身份，形式为 `<serial_hex>.<realm_id>@<domain>`，不含程序类型；
   程序类型由注册与 Actr credential 携带。Actr credential 的 issuer 即 Realm 名。
 - Service 通过 renewal possession proof 在重启后保留 ID。
-- 程序身份规范写作 `publisher/program@version`。
-- Publisher 是规范化 DNS 域名，其 Publisher Profile 是 authority descriptor
-  `https://<publisher>/.well-known/actr` 中带签名的可选成员 `publisher`。
+- Actr 类型规范写作 `publisher/name@version`（`ActrType`）。
+- Actr Publisher 是规范化 DNS 域名，其 Publisher Profile 是 authority descriptor
+  `https://<publisher>/.well-known/actr` 中带签名的可选成员 `publisher`；Loran Admin 同时区分面向应用编排的 Application Publisher（管理 Application 与 Application Template）和面向包发布的 Actr Publisher。
 - HTTPS 证明域名控制与安全传输；长期包真实性由 publisher key、signature、
   digest 和 revocation 状态决定。
 - Signaling 只做已认证 Actr 的 rendezvous，不签发身份，也不是信任根。

@@ -335,7 +335,7 @@ The historical `.actr` URL, remote app API, and multi-Tab legacy runtime:
 - do not enter the new public model;
 - the dual-track API is not extended further;
 - the UI clearly marks legacy items during migration;
-- and are ultimately replaced by Program Release + Service.
+- and are ultimately replaced by Actr Package (`ActrType`) + Service Actr.
 
 ## 12. Risk list
 

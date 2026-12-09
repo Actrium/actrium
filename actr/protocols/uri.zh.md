@@ -9,17 +9,17 @@
 
 ## 1. 目的
 
-`actr:` URI 指向一个应用实例（Realm），或实例里的某个 Actr。第一段就是 Realm 名或
+`actr:` URI 指向一个 Application（对应一个内部 Realm），或其中的某个 Actr。第一段就是 Realm 名或
 ActrId 在 `@` 左边的部分，后面可以跟页面路径：
 
 ```text
-actr://acme.com/k7m2q9xh                    ; 实例 k7m2q9xh@acme.com
-actr://acme.com/k7m2q9xh/today?view=week    ; 同一实例，带页面路径
+actr://acme.com/k7m2q9xh                    ; Application / Realm k7m2q9xh@acme.com
+actr://acme.com/k7m2q9xh/today?view=week    ; 同一 Application，带页面路径
 actr://acme.com/2af01.k7m2q9xh              ; Actr 2af01.k7m2q9xh@acme.com
 ```
 
-打开实例时，Actr Host 取得该 Realm 的 App Profile，按其中的包启动应用并连接该实例的
-Service（第 4 节）。程序从哪里下载写在 App Profile 里，不写在 URI 里。
+打开 Application 时，Actr Host 取得对应的 App Profile，按其中选定的 Actr Package 启动应用并连接其
+Service Actr（第 4 节）。程序包从哪里下载写在 App Profile 里，不写在 URI 里。
 
 `actr:` URI 不是 signaling、WebSocket、WebRTC、STUN 或 TURN 的传输地址。
 

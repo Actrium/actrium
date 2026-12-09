@@ -107,7 +107,7 @@ stateDiagram-v2
 
 对用户而言创建是一个幂等操作；内部必须用 durable saga 依次提交：
 
-- Program Release reference；
+- Actr Type（`ActrType`）引用；
 - Actr long-term key；
 - persistent ActrId；
 - Actr credential state；
@@ -314,7 +314,7 @@ realm
 
 ### Program Catalog 可同步
 
-- Program Release；
+- Actr Type（`ActrType`）；
 - digest；
 - 收藏；
 - Marketplace metadata；
@@ -328,7 +328,7 @@ realm
 
 - ActrId；
 - Realm；
-- Program Release；
+- Actr Type（`ActrType`）；
 - 显示名；
 - 远端宿主提示。
 
@@ -387,7 +387,7 @@ Snapshot 分两层：
 
 Manifest 应声明 snapshot schema version。恢复必须验证：
 
-- Program Release 与固定的 Service 包摘要。
+- Actr Type（`ActrType`）与固定的 Service 包摘要。
 - snapshot schema；
 - Workspace fingerprint；
 - ActrId；
@@ -403,7 +403,7 @@ Manifest 应声明 snapshot schema version。恢复必须验证：
 
 ## 11. Service 升级
 
-v1 不原地修改 Service 的 Program Release（其 Actr 类型版本）。
+v1 不原地修改 Service Actr 的 Actr Type（`ActrType` 版本）。
 
 升级是迁移：
 
@@ -433,7 +433,7 @@ Old Service ActrId + v1 Workspace
 
 ## 12. Service 迁移设备
 
-同 Realm、同 Program Release 的主机迁移可以保留 ActrId。Realm 与 Actr Facility Provider 永久绑定；换运营方即在新 Actr Facility Provider 上新建实例，按本节规则迁移。迁移到另一个 Realm（包括从本机 Realm 迁到域名下的 Realm）必须产生新 ActrId。
+同 Realm、同 Actr Type 的主机迁移可以保留 ActrId。Realm 与 Actr Facility Provider 永久绑定；换运营方即在新 Actr Facility Provider 上新建 Application（及对应 Realm），按本节规则迁移。迁移到另一个 Realm（包括从本机 Realm 迁到域名下的 Realm）必须产生新 ActrId。
 
 1. 获取 migration lease；
 2. 停止旧宿主新请求；

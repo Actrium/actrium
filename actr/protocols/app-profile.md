@@ -10,25 +10,24 @@ and the Realm management requests an Actr Facility Provider accepts.
 
 ## 1. Scope
 
-A Realm is the trust boundary of one application instance. Creating an
-application instance creates a new Realm. A Realm is named `<realm_id>@<domain>`,
-for example `k7m2q9xh@acme.com`; the syntax is defined in
+A Realm is Actrium's internal identity and trust governance boundary within the Actr network; upper-layer workflows use **Application** to represent an application, with a 1:1 mapping between an Application and a Realm in v1. A Realm is named `<realm_id>@<domain>`,
+for example `k7m2q9xh@acme.com` (also used as the full App ID in App Profiles and management APIs); the syntax is defined in
 [Actr URI](uri.md), Section 5.1.
 
-An App Profile is a signed public document naming the instance’s Service, Front, any additional packages, and the Issuer and Actr Facility Provider that serve the Realm. A Realm signing key of the Realm domain signs
+An App Profile is a signed public document naming the Application's Service Actr, Front Actr, any additional Actr Packages, and the Issuer and Actr Facility Provider that serve the Realm. A Realm signing key of the Realm domain signs
 it, so the App Profile can be stored anywhere: on the domain's own static
 hosting, at an Actr Facility Provider, or embedded in a Realm invitation. Where it was
 fetched from does not affect its validity.
 
 A Realm is served by one Actr Facility Provider for its whole life. An Actr Facility Provider
-is a running deployment, run by some operator, that provides the Realm's
-signaling, TURN, and Issuer. Moving an application to another operator means
-creating a new Realm there and migrating application data; the old Realm is
+is a running deployment, run by some operator, that provides Application creation and management along with the Realm's
+signaling, TURN/Relay, and Issuer. Moving an Application to another operator means
+creating a new Application (and its Realm) there and migrating application data; the old Realm is
 retired.
 
 This document does not define the signaling, identity, or ICE protocols an
 Actr Facility Provider exposes, the Actr credential format, or application
-permissions inside an application instance. Realm membership (members, Realm
+permissions inside an Application. Realm membership (Realm Members, Realm
 invites, and Realm client keys) is defined in
 [Actr Realm Membership](realm-membership.md).
 
@@ -122,14 +121,14 @@ An App Profile is a UTF-8 JSON object. Member names use snake_case.
 | `app.name` | The full App ID `<app_id>@<domain>`. It **MUST** equal the App ID being resolved. |
 | `app.display_name` | Human-readable title. It is not an identifier. |
 | `app.status` | `active` or `retired`. |
-| `app.application_template_id` | Required template ID from the application catalog used to create this application. |
-| `primary_package` | A key in `packages` selecting the instance's default Service package. |
-| `front_package` | A key in `packages` selecting the Front for this instance. |
-| `packages` | Map of archive references selected for this application instance. |
+| `app.application_template_id` | Required Application Template ID used to create this Application. |
+| `primary_package` | A key in `packages` selecting the Application's default Service Actr package. |
+| `front_package` | A key in `packages` selecting the Front Actr package for this Application. |
+| `packages` | Map of Actr Package archive references selected for this Application. |
 | `packages[ref].href` | HTTPS download address, or an absolute local path when `local_path` is present. Existing filename hints are supported. |
 | `packages[ref].sha256` | SHA-256 of all archive bytes, as 64 lowercase hexadecimal digits. Omit only for a local Front with `allow_rebuild: true`. |
 | `packages[ref].local_path` | Optional signed declaration for the selected Front: `signing_key_id` and `allow_rebuild`. |
-| `packages[ref].type` | Exact Actr type `publisher/program@version` declared by that archive's manifest. |
+| `packages[ref].type` | Exact Actr type `publisher/name@version` declared by that archive's manifest. |
 | `packages[ref].dependencies` | Optional map from a dependency alias in that package's manifest to a selected key in `packages`. See Section 4.3. |
 | `issuer.url` | Registration and verification endpoint of the Issuer. |
 | `issuer.keys` | Realm issuer public keys used to verify Actr credentials, 1 to 3 entries (Section 6.1). |
