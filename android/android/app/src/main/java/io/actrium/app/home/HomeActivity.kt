@@ -383,6 +383,7 @@ class HomeActivity : AppCompatActivity() {
             }
             active.tabId != guestSurfaceController.showingTabId -> {
                 if (active.isLoaded) {
+                    frontRevisionRegistry.activate(active.tabId, active.frontRevision!!)
                     guestSurfaceController.showGuest(
                         tabId = active.tabId,
                         fingerprint = active.fingerprint!!,
