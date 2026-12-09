@@ -38,19 +38,17 @@ class BrowserViewModel: ObservableObject {
     let windowId = UUID()
 
     /// Resolves the window's ViewModel that owns this exact Guest session.
-    static func instance(containingTabId tabId: UUID, reloadNonce: Int? = nil) -> BrowserViewModel? {
+    /// Restored tabs can share a UUID across windows, so window-scoped native
+    /// reports must supply the ID of the window that emitted them.
+    static func instance(
+        windowId: UUID? = nil,
+        containingTabId tabId: UUID,
+        reloadNonce: Int? = nil
+    ) -> BrowserViewModel? {
         liveInstances.allObjects.first { viewModel in
-            viewModel.tabs.contains { tab in
+            (windowId == nil || viewModel.windowId == windowId) && viewModel.tabs.contains { tab in
                 tab.id == tabId && (reloadNonce == nil || tab.reloadNonce == reloadNonce)
             }
-        }
-    }
-
-    /// Restored tabs can share a UUID across windows, so native view-state
-    /// reports must also match the window that emitted them.
-    static func instance(windowId: UUID, containingTabId tabId: UUID) -> BrowserViewModel? {
-        liveInstances.allObjects.first { viewModel in
-            viewModel.windowId == windowId && viewModel.tabs.contains { $0.id == tabId }
         }
     }
 
@@ -182,6 +180,10 @@ class BrowserViewModel: ObservableObject {
 
         // Initialize slot positions
         initializeSlotPositions()
+    }
+
+    deinit {
+        ActriumReactNativeHost.shared.removeViewsForWindow(windowId: windowId)
     }
 
     private func persistBrowserPageData() {

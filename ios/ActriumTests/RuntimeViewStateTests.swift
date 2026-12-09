@@ -132,6 +132,26 @@ final class RuntimeViewStateTests: XCTestCase {
         withExtendedLifetime((firstWindow, secondWindow)) {}
     }
 
+    @MainActor
+    func testNativePresenterLookupDistinguishesIdenticalRestoredGuestSessions() {
+        let tabId = UUID()
+        let firstWindow = BrowserViewModel()
+        let secondWindow = BrowserViewModel()
+        firstWindow.tabs = [Tab(id: tabId, title: "First window", reloadNonce: 7)]
+        secondWindow.tabs = [Tab(id: tabId, title: "Second window", reloadNonce: 7)]
+
+        XCTAssertTrue(BrowserViewModel.instance(
+            windowId: firstWindow.windowId, containingTabId: tabId, reloadNonce: 7
+        ) === firstWindow)
+        XCTAssertTrue(BrowserViewModel.instance(
+            windowId: secondWindow.windowId, containingTabId: tabId, reloadNonce: 7
+        ) === secondWindow)
+        XCTAssertNil(BrowserViewModel.instance(
+            windowId: secondWindow.windowId, containingTabId: tabId, reloadNonce: 8
+        ))
+        withExtendedLifetime((firstWindow, secondWindow)) {}
+    }
+
     func testRootIdentityIncludesCanonicalRuntimeFingerprint() {
         let tabId = UUID()
         let windowId = UUID()

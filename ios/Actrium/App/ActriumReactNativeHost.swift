@@ -30,6 +30,10 @@ final class ActriumReactNativeHost {
         RuntimeInstancePool.shared.destroyTab(tabId: tabId, windowId: windowId)
     }
 
+    func removeViewsForWindow(windowId: UUID) {
+        RuntimeInstancePool.shared.destroyWindow(windowId: windowId)
+    }
+
     /// The root view already created for a tab, if any.
     /// Snapshotting reads through this so it can never instantiate a view as a
     /// side effect.

@@ -156,6 +156,14 @@ final class RuntimeInstancePool: ObservableObject {
         lastUsed[key] = Date()
     }
 
+    /// Removes every binding and root owned by a discarded window.
+    func destroyWindow(windowId: UUID) {
+        let cacheKeys = tabInstanceMap.keys.filter { $0.windowId == windowId }
+        for cacheKey in cacheKeys {
+            destroyTab(tabId: cacheKey.tabId, windowId: windowId)
+        }
+    }
+
     /// The root view already created for a tab in this window, if any.
     func cachedView(tabId: UUID, windowId: UUID? = nil) -> UIView? {
         let cacheKey = RuntimeTabCacheKey(tabId: tabId, windowId: windowId)

@@ -8,9 +8,28 @@ final class CapabilityPermissionModule: NSObject {
 
     @objc(requestGrant:capability:)
     func requestGrant(_ tabId: String, capability: String) {
+        requestGrant(tabId, windowId: nil, capability: capability)
+    }
+
+    @objc(requestGrantInWindow:windowId:capability:)
+    func requestGrantInWindow(_ tabId: String, windowId: String, capability: String) {
+        requestGrant(tabId, windowId: windowId, capability: capability)
+    }
+
+    private func requestGrant(_ tabId: String, windowId: String?, capability: String) {
         DispatchQueue.main.async {
+            let parsedWindowId: UUID?
+            if let windowId {
+                guard let id = UUID(uuidString: windowId) else { return }
+                parsedWindowId = id
+            } else {
+                parsedWindowId = nil
+            }
             guard let uuid = UUID(uuidString: tabId),
-                  let viewModel = BrowserViewModel.instance(containingTabId: uuid),
+                  let viewModel = BrowserViewModel.instance(
+                    windowId: parsedWindowId,
+                    containingTabId: uuid
+                  ),
                   let tab = viewModel.tabs.first(where: { $0.id == uuid }),
                   BrowserViewModel.isCapabilityPermissionRequestValid(
                     tab: tab, expectedReloadNonce: tab.reloadNonce, capability: capability
@@ -19,7 +38,7 @@ final class CapabilityPermissionModule: NSObject {
             }
             let requestedReloadNonce = tab.reloadNonce
 
-            let promptKey = "\(uuid.uuidString):\(capability)"
+            let promptKey = "\(viewModel.windowId.uuidString):\(uuid.uuidString):\(capability)"
             guard !Self.pendingPrompts.contains(promptKey),
                   let window = ActriumReactNativeHost.shared.cachedViewForTab(
                     tabId: uuid,

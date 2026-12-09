@@ -173,6 +173,46 @@ final class RuntimeInstancePoolTests: XCTestCase {
         XCTAssertEqual(pool.fingerprint(for: tabId, windowId: windowB), "script.shared")
     }
 
+    func testDestroyWindowReleasesAllItsRootsAndAllowsIdleEviction() {
+        let sharedTabId = UUID()
+        let closedWindowOnlyTabId = UUID()
+        let windowA = UUID()
+        let windowB = UUID()
+        let rootProvider: ([String: Any]) -> UIView = { _ in UIView() }
+
+        let sharedRuntime = pool.instance(for: sharedTabId, windowId: windowA, fingerprint: "script.shared")
+        _ = sharedRuntime.loadContent(
+            tabId: sharedTabId, windowId: windowA, config: [:], rootViewProvider: rootProvider
+        )
+        let closedWindowRuntime = pool.instance(
+            for: closedWindowOnlyTabId, windowId: windowA, fingerprint: "script.closed-window"
+        )
+        _ = closedWindowRuntime.loadContent(
+            tabId: closedWindowOnlyTabId, windowId: windowA, config: [:], rootViewProvider: rootProvider
+        )
+        let secondRuntime = pool.instance(for: sharedTabId, windowId: windowB, fingerprint: "script.shared")
+        let rootB = secondRuntime.loadContent(
+            tabId: sharedTabId, windowId: windowB, config: [:], rootViewProvider: rootProvider
+        )
+
+        pool.destroyWindow(windowId: windowA)
+
+        XCTAssertNil(pool.cachedView(tabId: sharedTabId, windowId: windowA))
+        XCTAssertNil(pool.cachedView(tabId: closedWindowOnlyTabId, windowId: windowA))
+        XCTAssertNil(pool.fingerprint(for: sharedTabId, windowId: windowA))
+        XCTAssertNil(pool.fingerprint(for: closedWindowOnlyTabId, windowId: windowA))
+        XCTAssertTrue(pool.cachedView(tabId: sharedTabId, windowId: windowB) === rootB)
+        XCTAssertEqual(pool.fingerprint(for: sharedTabId, windowId: windowB), "script.shared")
+
+        pool.evictAllIdleInstances(reason: "test")
+        XCTAssertFalse(pool.hasInstance(forCanonical: "script.closed-window"))
+        XCTAssertTrue(pool.hasInstance(forCanonical: "script.shared"))
+
+        pool.destroyWindow(windowId: windowB)
+        pool.evictAllIdleInstances(reason: "test")
+        XCTAssertEqual(pool.instanceCount, 0)
+    }
+
     // MARK: - Instance cap + LRU eviction (phase 3)
 
     /// Builds an isolated pool with a small cap and no memory-warning hook.

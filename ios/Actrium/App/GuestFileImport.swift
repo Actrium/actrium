@@ -60,7 +60,17 @@ final class GuestFileImportModule: NSObject {
         _ tabId: String, reloadKey: NSNumber, source: String, accept: [String], multiple: Bool,
         resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
-        pickFiles(tabId, reloadKey: reloadKey, source: source, accept: accept, multiple: multiple,
+        pickFiles(tabId, reloadKey: reloadKey, windowId: nil, source: source, accept: accept, multiple: multiple,
+                  cache: false, resolve: resolve, reject: reject)
+    }
+
+    @objc(pickInWindow:reloadKey:windowId:source:accept:multiple:resolver:rejecter:)
+    func pickInWindow(
+        _ tabId: String, reloadKey: NSNumber, windowId: String,
+        source: String, accept: [String], multiple: Bool,
+        resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        pickFiles(tabId, reloadKey: reloadKey, windowId: windowId, source: source, accept: accept, multiple: multiple,
                   cache: false, resolve: resolve, reject: reject)
     }
 
@@ -69,12 +79,23 @@ final class GuestFileImportModule: NSObject {
         _ tabId: String, reloadKey: NSNumber, source: String, accept: [String], multiple: Bool,
         resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
-        pickFiles(tabId, reloadKey: reloadKey, source: source, accept: accept, multiple: multiple,
+        pickFiles(tabId, reloadKey: reloadKey, windowId: nil, source: source, accept: accept, multiple: multiple,
+                  cache: true, resolve: resolve, reject: reject)
+    }
+
+    @objc(pickCachedInWindow:reloadKey:windowId:source:accept:multiple:resolver:rejecter:)
+    func pickCachedInWindow(
+        _ tabId: String, reloadKey: NSNumber, windowId: String,
+        source: String, accept: [String], multiple: Bool,
+        resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        pickFiles(tabId, reloadKey: reloadKey, windowId: windowId, source: source, accept: accept, multiple: multiple,
                   cache: true, resolve: resolve, reject: reject)
     }
 
     private func pickFiles(
-        _ tabId: String, reloadKey: NSNumber, source: String, accept: [String], multiple: Bool, cache: Bool,
+        _ tabId: String, reloadKey: NSNumber, windowId: String?,
+        source: String, accept: [String], multiple: Bool, cache: Bool,
         resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
     ) {
         guard !tabId.isEmpty, reloadKey.intValue >= 0,
@@ -93,7 +114,7 @@ final class GuestFileImportModule: NSObject {
         }
 
         DispatchQueue.main.async {
-            guard let window = Self.owningWindow(tabId: tabId, reloadKey: reloadKey.intValue),
+            guard let window = Self.owningWindow(tabId: tabId, windowId: windowId, reloadKey: reloadKey.intValue),
                   Self.activePicker == nil,
                   let presenter = Self.presenter(in: window) else {
                 reject("file_import_failed", "A selection dialog is already open or the tab is unavailable.", nil)
@@ -109,7 +130,7 @@ final class GuestFileImportModule: NSObject {
                 case .success(let files):
                     // The picker can finish after a tab was closed or replaced.
                     // Do not let that late result allocate cache for a dead Guest.
-                    guard Self.owningWindow(tabId: tabId, reloadKey: reloadKey.intValue) != nil else {
+                    guard Self.owningWindow(tabId: tabId, windowId: windowId, reloadKey: reloadKey.intValue) != nil else {
                         reject("file_import_failed", GuestFileImportFailure.unavailable.localizedDescription, nil)
                         return
                     }
@@ -167,9 +188,20 @@ final class GuestFileImportModule: NSObject {
     }
 
     @MainActor
-    private static func owningWindow(tabId: String, reloadKey: Int) -> UIWindow? {
+    private static func owningWindow(tabId: String, windowId: String?, reloadKey: Int) -> UIWindow? {
+        let parsedWindowId: UUID?
+        if let windowId {
+            guard let id = UUID(uuidString: windowId) else { return nil }
+            parsedWindowId = id
+        } else {
+            parsedWindowId = nil
+        }
         guard let id = UUID(uuidString: tabId),
-              let viewModel = BrowserViewModel.instance(containingTabId: id, reloadNonce: reloadKey)
+              let viewModel = BrowserViewModel.instance(
+                windowId: parsedWindowId,
+                containingTabId: id,
+                reloadNonce: reloadKey
+              )
         else { return nil }
         return ActriumReactNativeHost.shared.cachedViewForTab(
             tabId: id,

@@ -206,16 +206,23 @@ const setTabTitle = (tabId: string, reloadKey: number, title: string,
 
 type CapabilityPermissionBridge = {
   requestGrant?: (tabId: string, capability: string) => void | Promise<void>;
+  requestGrantInWindow?: (tabId: string, windowId: string, capability: string) => void | Promise<void>;
 };
 
 type NativePick = (
   tabId: string, reloadKey: number, source: NonNullable<FileImportPickInput['source']>,
   accept: string[], multiple: boolean
 ) => Promise<FileImportPickOutput>;
+type WindowedNativePick = (
+  tabId: string, reloadKey: number, windowId: string,
+  source: NonNullable<FileImportPickInput['source']>, accept: string[], multiple: boolean
+) => Promise<FileImportPickOutput>;
 type CachedFileResult = { read: { filename: string; base64: string }; preview: string; release: void };
 type FileImportBridge = {
   pick?: NativePick;
   pickCached?: NativePick;
+  pickInWindow?: WindowedNativePick;
+  pickCachedInWindow?: WindowedNativePick;
   pickReferenced?: NativePick;
   accessFile?(
     tabId: string, reloadKey: number, operation: 'read' | 'release' | 'image' | 'thumbnail',
@@ -231,9 +238,13 @@ type FileExportBridge = {
 
 const requestNativeCapabilityGrant = (
   tabId: string,
+  windowId: string | undefined,
   capability: string,
   bridge: CapabilityPermissionBridge | undefined
 ): void | Promise<void> => {
+  if (windowId && bridge?.requestGrantInWindow) {
+    return bridge.requestGrantInWindow(tabId, windowId, capability);
+  }
   if (!bridge?.requestGrant) {
     throw new Error('The native capability permission bridge is not available.');
   }
@@ -297,7 +308,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
   if (!authorizerRef.current && capabilitySnapshot) {
     authorizerRef.current = new CapabilityAuthorizer(
       capabilitySnapshot,
-      (capability) => requestNativeCapabilityGrant(tab.id, capability,
+      (capability) => requestNativeCapabilityGrant(tab.id, tab.windowId, capability,
         nativeModules?.CapabilityPermission ?? NativeModules.CapabilityPermission)
     );
   }
@@ -437,8 +448,12 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     const fileImport = (nativeModules?.GuestFileImport ?? NativeModules.GuestFileImport) as FileImportBridge | undefined;
     const fileExport = (nativeModules?.GuestFileExport ?? NativeModules.GuestFileExport) as FileExportBridge | undefined;
     const nativeSave = fileExport?.save?.bind(fileExport, tab.id, tab.reloadKey ?? 0);
-    const nativePick = fileImport?.pick?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
-    const nativePickCached = fileImport?.pickCached?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
+    const nativePick = tab.windowId && fileImport?.pickInWindow
+      ? fileImport.pickInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
+      : fileImport?.pick?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
+    const nativePickCached = tab.windowId && fileImport?.pickCachedInWindow
+      ? fileImport.pickCachedInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
+      : fileImport?.pickCached?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
     const nativePickReferenced = fileImport?.pickReferenced?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
     const accessReferencedFile = fileImport?.accessFile?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
     if (requiresModule('host:file-import') && !nativePick) {
@@ -699,6 +714,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     hasServiceCapability,
     hasServiceOnCapability,
     tab.id,
+    tab.windowId,
     tab.legacyActrBridge,
     tab.serviceCallUrl,
     tab.serviceEventsUrl,
