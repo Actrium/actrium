@@ -109,10 +109,19 @@ class GuestSurfaceController(
                     when (result) {
                         RendererAttachResult.ATTACHED -> pendingGuest = null
                         RendererAttachResult.INVALIDATED -> {
-                            // The renderer could not prove which root survived;
-                            // never restore a previous surface as if it were live.
-                            displayed = null
-                            showBlank()
+                            val previous = pending.previousDisplayed
+                            if (!didEmbed && previous != null && previous.tabId != tabId) {
+                                // Only the failed tab was invalidated. Keep
+                                // the unrelated healthy surface and its active
+                                // tab selection visible.
+                                displayed = previous
+                                pendingGuest = null
+                            } else {
+                                // The failed tab's old root or newly embedded
+                                // surface is unreliable and must not be shown.
+                                displayed = null
+                                showBlank()
+                            }
                         }
                         else -> {
                             displayed = pending.previousDisplayed

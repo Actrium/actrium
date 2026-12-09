@@ -16,3 +16,9 @@ internal class AdoptionPublicationTracker {
         publishedSequence = maxOf(publishedSequence, sequence)
     }
 }
+
+/** Returns true only for the exact pending-attachment instance that started
+ *  an adoption. Sequence numbers alone cannot distinguish a closed tab from a
+ *  reopened tab whose renderer and publication tracker have been reused. */
+internal fun isCurrentAdoptionAttachment(expected: Any, current: Any?): Boolean =
+    expected === current

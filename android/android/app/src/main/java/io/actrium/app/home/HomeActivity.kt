@@ -293,11 +293,16 @@ class HomeActivity : AppCompatActivity() {
             if (result == RendererAttachResult.INVALIDATED) {
                 val isCurrent = latestGuestAttachRevision == frontRevision &&
                     viewModel.isNavigationCurrent(front.navigationGeneration)
+                val retainedPreviousTab = !embedded && previousActive != null &&
+                    previousActive.tabId != tab.tabId
                 if (latestGuestAttachRevision == frontRevision) latestGuestAttachRevision = null
-                // Neither the old nor the candidate root is reliable anymore.
+                // Only the failed tab's sessions are unreliable. A different
+                // displayed tab remains healthy when this attempt never embedded.
                 closeGuestSessions(setOf(tab.tabId))
                 if (!isCurrent) return@showGuest
-                viewModel.displayAddress("")
+                viewModel.displayAddress(
+                    if (retainedPreviousTab) previousActive?.address.orEmpty() else "",
+                )
                 presentError(
                     "Could Not Open Guest",
                     errorMessage ?: "The Guest renderer was invalidated",

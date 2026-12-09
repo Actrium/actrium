@@ -75,7 +75,9 @@ class RendererProcessPool(
     )
 
     private class PendingAdoption(
-        val terminate: (message: String) -> Unit,
+        val tabId: String,
+        val cancel: () -> Unit,
+        val terminate: (message: String, rendererDied: Boolean) -> Unit,
     )
 
     private class Slot(val serviceClass: Class<out RendererService>) {
@@ -157,7 +159,8 @@ class RendererProcessPool(
                             it.tabRevisions[tabId] == frontRevision
                     }
                 val slot = acquireSlot(tabId, fingerprint)
-                slot.pendingAttachments[attachmentId] = PendingAttachment(tabId, frontRevision, profileJson, packageBytes)
+                val pendingAttachment = PendingAttachment(tabId, frontRevision, profileJson, packageBytes)
+                slot.pendingAttachments[attachmentId] = pendingAttachment
                 val service = slot.service ?: error("renderer slot unavailable")
                 val width = surfaceView.width.takeIf { it > 0 } ?: surfaceView.holder.surfaceFrame.width()
                 val height = surfaceView.height.takeIf { it > 0 } ?: surfaceView.holder.surfaceFrame.height()
@@ -289,18 +292,41 @@ class RendererProcessPool(
                                     .getOrPut(tabId) { AdoptionPublicationTracker() }
                                     .next()
                                 adoptionSequence = sequence
-                                val terminateAdoption: (String) -> Unit = { message ->
+                                val cancelAdoption = {
                                     if (adoptionCompleted.compareAndSet(false, true)) {
                                         adoptionWatchdog?.cancel(false)
                                         adoptionFinalizer?.cancel(false)
                                         slot.pendingAdoptions.remove(attachmentId)
-                                        val stale = synchronized(slot) {
-                                            slot.adoptionPublicationTrackers[tabId]
-                                                ?.shouldPublish(sequence) == false
+                                        mainHandler.post {
+                                            onComplete(RendererAttachResult.SUPERSEDED, null)
                                         }
-                                        if (stale) {
-                                            // A newer adoption already owns the
-                                            // tab; do not invalidate its surface.
+                                    }
+                                }
+                                val terminateAdoption: (String, Boolean) -> Unit = { message, rendererDied ->
+                                    if (adoptionCompleted.compareAndSet(false, true)) {
+                                        adoptionWatchdog?.cancel(false)
+                                        adoptionFinalizer?.cancel(false)
+                                        slot.pendingAdoptions.remove(attachmentId)
+                                        val (stale, current) = synchronized(slot) {
+                                            val stale = slot.adoptionPublicationTrackers[tabId]
+                                                ?.shouldPublish(sequence) == false
+                                            // A close and reopen may reuse the
+                                            // renderer and restart sequences.
+                                            // Only the exact attachment that
+                                            // started this adoption may
+                                            // invalidate that tab instance.
+                                            val current = slot.service === service &&
+                                                tabId in slot.tabIds &&
+                                                isCurrentAdoptionAttachment(
+                                                    pendingAttachment,
+                                                    slot.pendingAttachments[attachmentId],
+                                                )
+                                            Pair(stale, current)
+                                        }
+                                        if (stale || (!current && !rendererDied)) {
+                                            // A newer adoption or tab instance
+                                            // owns the renderer; the old timer
+                                            // must not invalidate its surface.
                                             slot.pendingAttachments.remove(attachmentId)
                                             mainHandler.post {
                                                 onComplete(RendererAttachResult.SUPERSEDED, null)
@@ -322,13 +348,18 @@ class RendererProcessPool(
                                                     slot.adoptionPublicationTrackers.remove(tabId)
                                                 }
                                             }
+                                            cancelPendingAdoptions(slot, tabId)
                                             restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
                                                 onComplete(RendererAttachResult.INVALIDATED, message)
                                             }
                                         }
                                     }
                                 }
-                                slot.pendingAdoptions[attachmentId] = PendingAdoption(terminateAdoption)
+                                slot.pendingAdoptions[attachmentId] = PendingAdoption(
+                                    tabId,
+                                    cancelAdoption,
+                                    terminateAdoption,
+                                )
                                 try {
                                     adoptionWatchdog = commitTimeoutExecutor.schedule({
                                         execute {
@@ -340,7 +371,9 @@ class RendererProcessPool(
                                         }
                                     }, COMMIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                                     adoptionFinalizer = commitTimeoutExecutor.schedule({
-                                        execute { terminateAdoption("The renderer adoption did not finish") }
+                                        execute {
+                                            terminateAdoption("The renderer adoption did not finish", false)
+                                        }
                                     }, ADOPTION_FINAL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                                     service.adoptCommittedPackage(
                                         tabId,
@@ -538,6 +571,7 @@ class RendererProcessPool(
             // main-thread publication block, so a close cannot interleave
             // between the publication check and the surface swap.
             synchronized(slot) {
+                slot.pendingAdoptions[attachmentId]?.cancel()
                 slot.pendingAttachments.remove(attachmentId)
                 runCatching { slot.service?.discardPackage(tabId, attachmentId) }
                     .onFailure { AppLog.w(TAG, it) { "failed to discard attachment $attachmentId" } }
@@ -570,12 +604,19 @@ class RendererProcessPool(
         slot.tabAttachments.remove(tabId)
     }
 
+    private fun cancelPendingAdoptions(slot: Slot, tabId: String) {
+        slot.pendingAdoptions.values
+            .filter { it.tabId == tabId }
+            .forEach { it.cancel() }
+    }
+
     fun closeTab(tabId: String) {
         execute {
             val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
             // Same lock as the publication block: the membership clear must
             // not interleave between the publication check and the swap.
             synchronized(slot) {
+                cancelPendingAdoptions(slot, tabId)
                 slot.tabIds.remove(tabId)
                 slot.tabProfiles.remove(tabId)
                 slot.tabPackages.remove(tabId)
@@ -838,7 +879,9 @@ class RendererProcessPool(
                 slot.adoptionPublicationTrackers.clear()
             }
             runCatching { appContext.unbindService(connection) }
-            pendingAdoptions.forEach { it.terminate("The renderer disconnected during adoption") }
+            pendingAdoptions.forEach {
+                it.terminate("The renderer disconnected during adoption", true)
+            }
             mainHandler.post { onRendererCrashed(fingerprint, affectedTabs) }
         }
     }
