@@ -197,6 +197,61 @@ final class BookmarkPersistenceTests: XCTestCase {
         )
     }
 
+    func testUnstarringFindsLegacyDuplicateBeyondTheReadLimit() {
+        let token = UUID().uuidString.lowercased()
+        let targetHost = "bookmark-\(token).example"
+        let target = "https://\(targetHost)/Docs"
+        let fillerHost = "filler-\(token).example"
+        let repository = BrowserDataRepository.shared
+        let now = Int64(Date().timeIntervalSince1970)
+
+        var fillers: [String] = []
+        defer {
+            removeBookmark(target)
+            for filler in fillers { removeBookmark(filler) }
+        }
+
+        // A legacy duplicate older than the newest page of bookmarks. The UI
+        // reads at most 500 rows, so a delete that looks only at that page
+        // never sees this row and leaves it to re-star the page.
+        let oldDuplicate = AppleBrowserBookmarkItem(
+            id: UUID().uuidString,
+            title: "Legacy",
+            address: "https://\(targetHost.uppercased())/Docs",
+            createdAtUnixSeconds: now - 10_000
+        )
+        XCTAssertTrue(repository.upsertBookmarkRowForTesting(oldDuplicate))
+
+        // 500 newer rows fill the recency window and push the duplicate past it.
+        for index in 0..<500 {
+            let address = "https://\(fillerHost)/\(index)"
+            fillers.append(address)
+            XCTAssertTrue(
+                repository.upsertBookmarkRowForTesting(
+                    AppleBrowserBookmarkItem(
+                        title: "Filler",
+                        address: address,
+                        createdAtUnixSeconds: now + Int64(index)
+                    )
+                )
+            )
+        }
+        XCTAssertEqual(
+            repository.loadBookmarks().filter { sameAddress($0.address, target) }.count,
+            0,
+            "The duplicate must sit outside the newest page before the unstar"
+        )
+
+        XCTAssertTrue(
+            removeBookmark(target),
+            "Unstar must find the duplicate even though it is outside the newest 500 rows"
+        )
+        XCTAssertFalse(
+            repository.loadAllBookmarksForTesting().contains { sameAddress($0.address, target) },
+            "No row for the canonical URL may survive an unstar"
+        )
+    }
+
     func testBackfillReusesLegacyRowWhenAddressCasingDiffers() {
         let tabId = UUID()
         let legacyAddress = "https://EXAMPLE.test/Docs"
