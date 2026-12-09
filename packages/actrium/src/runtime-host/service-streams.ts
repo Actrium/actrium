@@ -3,6 +3,9 @@ import { contract, type ServiceStreamChunk } from './contract';
 export interface NativeServiceStreamModule {
   subscribeServiceStream(tabId: string, streamId: string): Promise<string>;
   unsubscribeServiceEvents(tabId: string, subscriptionId: string): void;
+  /** Window-scoped variants keep restored tabs with the same UUID isolated. */
+  subscribeServiceStreamInWindow?(tabId: string, windowId: string, streamId: string): Promise<string>;
+  unsubscribeServiceEventsInWindow?(tabId: string, windowId: string, subscriptionId: string): void;
 }
 
 type ChunkHandler = (chunk: ServiceStreamChunk) => void;
@@ -32,7 +35,22 @@ export class NativeServiceStreams {
     private readonly tabId: string,
     private readonly native: NativeServiceStreamModule,
     private readonly listen: (listener: (event: unknown) => void) => () => void,
+    private readonly windowId?: string,
   ) {}
+
+  private subscribeNative(streamId: string): Promise<string> {
+    return this.windowId && this.native.subscribeServiceStreamInWindow
+      ? this.native.subscribeServiceStreamInWindow(this.tabId, this.windowId, streamId)
+      : this.native.subscribeServiceStream(this.tabId, streamId);
+  }
+
+  private unsubscribeNative(subscriptionId: string): void {
+    if (this.windowId && this.native.unsubscribeServiceEventsInWindow) {
+      this.native.unsubscribeServiceEventsInWindow(this.tabId, this.windowId, subscriptionId);
+    } else {
+      this.native.unsubscribeServiceEvents(this.tabId, subscriptionId);
+    }
+  }
 
   async register(
     streamId: string,
@@ -76,9 +94,9 @@ export class NativeServiceStreams {
 
   private async registerNative(streamId: string, registration: StreamRegistration): Promise<void> {
     registration.early = { frames: [], characters: 0 };
-    const id = await this.native.subscribeServiceStream(this.tabId, streamId);
+    const id = await this.subscribeNative(streamId);
     if (this.streams.get(streamId) !== registration) {
-      this.native.unsubscribeServiceEvents(this.tabId, id);
+      this.unsubscribeNative(id);
       throw new Error('Service DataStream registration was cancelled.');
     }
     registration.id = id;
@@ -110,7 +128,7 @@ export class NativeServiceStreams {
     try {
       registration.stopWatching?.();
       if (releaseNative && registration.id) {
-        this.native.unsubscribeServiceEvents(this.tabId, registration.id);
+        this.unsubscribeNative(registration.id);
       }
     } finally {
       this.stopListeningIfIdle();
@@ -126,8 +144,15 @@ export class NativeServiceStreams {
 
   private receive(value: unknown): void {
     if (!value || typeof value !== 'object') return;
-    const event = value as Partial<ServiceStreamChunk> & { tabId?: string; subscriptionId?: string };
-    if (event.tabId !== this.tabId || typeof event.streamId !== 'string' || typeof event.subscriptionId !== 'string') return;
+    const event = value as Partial<ServiceStreamChunk> & {
+      tabId?: string; windowId?: string; subscriptionId?: string;
+    };
+    if (
+      event.tabId !== this.tabId ||
+      (this.windowId && event.windowId && event.windowId !== this.windowId) ||
+      typeof event.streamId !== 'string' ||
+      typeof event.subscriptionId !== 'string'
+    ) return;
     const registration = this.streams.get(event.streamId);
     if (!registration || (registration.id ? registration.id !== event.subscriptionId : !registration.early)) return;
     const parse = contract.hostModules['host:service-stream'].onChunk.schema!.parseEvent!;

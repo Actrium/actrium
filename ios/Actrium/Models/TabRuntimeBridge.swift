@@ -9,6 +9,7 @@ enum RuntimeBridgeContract {
     static let appUrl = runtimeBridgeAppUrlKey()
     static let scrollOffsets = "scrollOffsets"
     static let windowId = "windowId"
+    static let viewStateReloadKey = "reloadKey"
     static let isBookmarked = runtimeBridgeIsBookmarkedKey()
     static let containerWidth = runtimeBridgeContainerWidthKey()
     static let containerHeight = runtimeBridgeContainerHeightKey()
@@ -118,6 +119,8 @@ struct RuntimeTabUpdatePayload {
 struct RuntimeTabViewStatePayload {
     let tabId: UUID
     let windowId: UUID
+    /// Guest generation that emitted the report. Legacy roots omit it.
+    let reloadNonce: Int?
     let scrollOffsets: [String: TabScrollOffset]
 }
 
@@ -154,9 +157,11 @@ enum RuntimeTabMutationContract {
                   let y = finiteOffset(rawOffset["y"]) else { continue }
             scrollOffsets[containerId] = TabScrollOffset(x: x, y: y)
         }
+        let reloadNonce = (options[RuntimeBridgeContract.viewStateReloadKey] as? NSNumber)?.intValue
         return RuntimeTabViewStatePayload(
             tabId: tabId,
             windowId: windowId,
+            reloadNonce: reloadNonce,
             scrollOffsets: scrollOffsets
         )
     }

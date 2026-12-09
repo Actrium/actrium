@@ -338,7 +338,8 @@ class TabModule: NSObject {
         DispatchQueue.main.async {
             BrowserViewModel.instance(
                 windowId: payload.windowId,
-                containingTabId: payload.tabId
+                containingTabId: payload.tabId,
+                reloadNonce: payload.reloadNonce
             )?.updateScrollOffsets(
                 payload.scrollOffsets,
                 for: payload.tabId

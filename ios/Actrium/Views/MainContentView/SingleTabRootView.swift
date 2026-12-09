@@ -258,7 +258,9 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
             // when the front declares host modules.
             if let capabilityManifestJSON = tab.capabilityManifestJSON {
                 tabDict["capabilityManifestJSON"] = capabilityManifestJSON
-                let capabilitySnapshot = viewModel.capabilitySessionGrants.snapshot(for: tab.id)
+                let capabilitySnapshot = viewModel.capabilitySessionGrants.snapshot(
+                    for: tab.id, windowId: viewModel.windowId
+                )
                 if let snapshot = RealmCapabilitySnapshot.makeJSON(
                     appId: tab.appId,
                     version: nil,

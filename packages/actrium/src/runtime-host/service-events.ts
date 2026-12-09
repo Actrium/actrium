@@ -16,10 +16,14 @@ export interface ServiceEventSource {
 export interface NativeServiceEventModule extends NativeModule {
   subscribeServiceEvents(tabId: string, events: string[]): Promise<string>;
   unsubscribeServiceEvents(tabId: string, subscriptionId: string): void;
+  /** Window-scoped variants keep restored tabs with the same UUID isolated. */
+  subscribeServiceEventsInWindow?(tabId: string, windowId: string, events: string[]): Promise<string>;
+  unsubscribeServiceEventsInWindow?(tabId: string, windowId: string, subscriptionId: string): void;
 }
 
 type NativeServiceEventBody = ServiceEvent & {
   tabId: string;
+  windowId?: string;
   subscriptionId: string;
 };
 
@@ -58,6 +62,8 @@ function deliver(handlers: Iterable<ServiceEventHandler>, event: ServiceEvent): 
 export interface NativeServiceEventSourceOptions {
   initialRetryDelayMs?: number;
   maxRetryDelayMs?: number;
+  /** Window that owns the Guest session when restored tabs share a UUID. */
+  windowId?: string;
 }
 
 /** Create an event source backed by the RealmService RCTEventEmitter. */
@@ -81,6 +87,7 @@ export function createNativeServiceEventSource(
     throw new Error('Invalid native Service event retry limits.');
   }
 
+  const windowId = options.windowId;
   const handlers = new Map<ServiceEventHandler, number>();
   let handlerCount = 0;
   const allowedEvents = new Set(events);
@@ -100,13 +107,21 @@ export function createNativeServiceEventSource(
   }[] = [];
   const maxEarlyEvents = 256;
 
+  const unsubscribeNative = (subscriptionId: string) => {
+    if (windowId && nativeModule?.unsubscribeServiceEventsInWindow) {
+      nativeModule.unsubscribeServiceEventsInWindow(tabId, windowId, subscriptionId);
+    } else {
+      nativeModule?.unsubscribeServiceEvents(tabId, subscriptionId);
+    }
+  };
+
   const stopTransport = () => {
     generation += 1;
     earlyEvents.length = 0;
     emitterSubscription?.remove();
     emitterSubscription = undefined;
     if (nativeSubscriptionId) {
-      nativeModule?.unsubscribeServiceEvents(tabId, nativeSubscriptionId);
+      unsubscribeNative(nativeSubscriptionId);
       nativeSubscriptionId = undefined;
     }
   };
@@ -119,7 +134,13 @@ export function createNativeServiceEventSource(
   };
 
   const start = () => {
-    if (!nativeModule?.subscribeServiceEvents || !nativeModule.unsubscribeServiceEvents) {
+    if (!nativeModule) {
+      throw new Error('The native Realm Service event bridge is unavailable.');
+    }
+    const subscribe = windowId && nativeModule.subscribeServiceEventsInWindow
+      ? nativeModule.subscribeServiceEventsInWindow.bind(nativeModule, tabId, windowId)
+      : nativeModule.subscribeServiceEvents?.bind(nativeModule, tabId);
+    if (!subscribe) {
       throw new Error('The native Realm Service event bridge is unavailable.');
     }
     const current = ++generation;
@@ -130,6 +151,7 @@ export function createNativeServiceEventSource(
       if (
         !body ||
         body.tabId !== tabId ||
+        (windowId && body.windowId && body.windowId !== windowId) ||
         typeof body.subscriptionId !== 'string' ||
         typeof body.event !== 'string' ||
         !allowedEvents.has(body.event)
@@ -168,7 +190,7 @@ export function createNativeServiceEventSource(
     });
     let request: Promise<string>;
     try {
-      request = nativeModule.subscribeServiceEvents(tabId, events);
+      request = subscribe(events);
     } catch (error) {
       console.warn('[Actrium] Service event subscription failed:', error);
       scheduleRetry();
@@ -177,7 +199,7 @@ export function createNativeServiceEventSource(
     void request.then(
       (subscriptionId) => {
         if (current !== generation) {
-          nativeModule.unsubscribeServiceEvents(tabId, subscriptionId);
+          unsubscribeNative(subscriptionId);
           return;
         }
         if (typeof subscriptionId !== 'string' || subscriptionId.length === 0) {

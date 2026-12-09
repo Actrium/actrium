@@ -133,6 +133,45 @@ final class RuntimeViewStateTests: XCTestCase {
     }
 
     @MainActor
+    func testViewStateReportRejectsReplacedGuestGeneration() async {
+        let tabId = UUID()
+        let window = BrowserViewModel()
+        window.tabs = [Tab(id: tabId, title: "Replacement", reloadNonce: 8)]
+
+        let staleReport: NSDictionary = [
+            RuntimeBridgeContract.tabId: tabId.uuidString,
+            RuntimeBridgeContract.windowId: window.windowId.uuidString,
+            RuntimeBridgeContract.viewStateReloadKey: 7,
+            RuntimeBridgeContract.scrollOffsets: NSDictionary(dictionary: [
+                "scroll:main": NSDictionary(dictionary: ["x": 0, "y": 240]),
+            ]),
+        ]
+        TabModule().reportViewState(staleReport)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        XCTAssertEqual(window.tabs[0].scrollOffsets, [:])
+
+        let currentReport: NSDictionary = [
+            RuntimeBridgeContract.tabId: tabId.uuidString,
+            RuntimeBridgeContract.windowId: window.windowId.uuidString,
+            RuntimeBridgeContract.viewStateReloadKey: 8,
+            RuntimeBridgeContract.scrollOffsets: NSDictionary(dictionary: [
+                "scroll:main": NSDictionary(dictionary: ["x": 0, "y": 360]),
+            ]),
+        ]
+        TabModule().reportViewState(currentReport)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        XCTAssertEqual(
+            window.tabs[0].scrollOffsets,
+            ["scroll:main": TabScrollOffset(x: 0, y: 360)]
+        )
+        withExtendedLifetime(window) {}
+    }
+
+    @MainActor
     func testNativePresenterLookupDistinguishesIdenticalRestoredGuestSessions() {
         let tabId = UUID()
         let firstWindow = BrowserViewModel()

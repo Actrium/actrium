@@ -143,11 +143,15 @@ class BrowserViewModel: ObservableObject {
 
         // Route Realm Service events from the in-process bindings to the RN
         // module (the macOS shell routes them over XPC instead).
-        RealmServiceBindings.shared.eventHandler = { tabId, event in
-            RealmService.emit(event, tabId: tabId.uuidString)
+        RealmServiceBindings.shared.eventHandler = { session, event in
+            RealmService.emit(
+                event, tabId: session.tabId.uuidString, windowId: session.windowId?.uuidString
+            )
         }
-        RealmServiceBindings.shared.replyStreamHandler = { tabId, event in
-            RealmService.emitReply(event, tabId: tabId.uuidString)
+        RealmServiceBindings.shared.replyStreamHandler = { session, event in
+            RealmService.emitReply(
+                event, tabId: session.tabId.uuidString, windowId: session.windowId?.uuidString
+            )
         }
 
         // First, try to load persisted tabs
@@ -609,6 +613,7 @@ class BrowserViewModel: ObservableObject {
         else { return false }
         let snapshot = capabilitySessionGrants.recordDecision(
             tabId: tabId,
+            windowId: windowId,
             capability: capability,
             granted: granted
         )
@@ -620,9 +625,9 @@ class BrowserViewModel: ObservableObject {
         // Cancel any in-flight actr:// navigation for this tab and tear down
         // its Realm Service binding (stops the ActrNode).
         realmNavigations.removeValue(forKey: id)?.task.cancel()
-        RealmServiceBindings.shared.remove(id)
-        capabilitySessionGrants.clear(tabId: id)
-        GuestFileImportModule.discardCachedFiles(forTab: id)
+        RealmServiceBindings.shared.remove(id, windowId: windowId)
+        capabilitySessionGrants.clear(tabId: id, windowId: windowId)
+        GuestFileImportModule.discardCachedFiles(forTab: id, windowId: windowId)
 
         // Cleans up caches View
         ActriumReactNativeHost.shared.removeViewForTab(tabId: id, windowId: windowId)
@@ -871,8 +876,8 @@ class BrowserViewModel: ObservableObject {
         let oldGroupId = tab.groupId
 
         tabs.remove(at: index)
-        capabilitySessionGrants.clear(tabId: tabId)
-        GuestFileImportModule.discardCachedFiles(forTab: tabId)
+        capabilitySessionGrants.clear(tabId: tabId, windowId: windowId)
+        GuestFileImportModule.discardCachedFiles(forTab: tabId, windowId: windowId)
         tabSlotPositions.removeValue(forKey: tabId)
 
         // Update current tab if needed
@@ -1800,9 +1805,11 @@ class BrowserViewModel: ObservableObject {
             )
             // A replacement is a new Guest session even though the tab ID is
             // retained. Old grants and view state must not cross that boundary.
-            capabilitySessionGrants.clear(tabId: replacingTabId)
-            tabs[index].capabilityRevision = capabilitySessionGrants.snapshot(for: replacingTabId).revision
-            GuestFileImportModule.discardCachedFiles(forTab: replacingTabId)
+            capabilitySessionGrants.clear(tabId: replacingTabId, windowId: windowId)
+            tabs[index].capabilityRevision = capabilitySessionGrants.snapshot(
+                for: replacingTabId, windowId: windowId
+            ).revision
+            GuestFileImportModule.discardCachedFiles(forTab: replacingTabId, windowId: windowId)
             tabs[index].scrollOffsets = [:]
             tabs[index].title = title
             tabs[index].url = realmAddress ?? sourceURL
@@ -2526,10 +2533,10 @@ extension BrowserViewModel {
                 )
                 try checkCurrent()
                 if let binding = candidateBinding {
-                    RealmServiceBindings.shared.attach(binding, to: replacingTabId)
+                    RealmServiceBindings.shared.attach(binding, to: replacingTabId, windowId: windowId)
                     candidateBinding = nil
                 } else {
-                    RealmServiceBindings.shared.remove(replacingTabId)
+                    RealmServiceBindings.shared.remove(replacingTabId, windowId: windowId)
                 }
                 if let index = tabs.firstIndex(where: { $0.id == replacingTabId }) {
                     tabs[index].title = instanceTitle
