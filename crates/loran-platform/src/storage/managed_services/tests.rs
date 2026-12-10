@@ -7,6 +7,22 @@ const REALM: &str = "migration@acme.com";
 async fn legacy(path: &std::path::Path, historical: bool) -> Result<String> {
     let db = Database::new(path).await?;
     let pool = db.get_pool();
+    // Simulate a v23 plan written by the independent network-overrides change.
+    // The current schema already has these columns when both changes are present.
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('asp_application_plan')")
+            .fetch_all(pool)
+            .await?;
+    if !columns.iter().any(|name| name == "creation_endpoints") {
+        sqlx::query("ALTER TABLE asp_application_plan ADD COLUMN creation_endpoints TEXT")
+            .execute(pool)
+            .await?;
+    }
+    if !columns.iter().any(|name| name == "signed_profile") {
+        sqlx::query("ALTER TABLE asp_application_plan ADD COLUMN signed_profile TEXT")
+            .execute(pool)
+            .await?;
+    }
     sqlx::raw_sql("DROP TABLE managed_service_client;
         CREATE TABLE managed_service_client (
             realm TEXT NOT NULL, client_key_id TEXT NOT NULL,
@@ -15,8 +31,6 @@ async fn legacy(path: &std::path::Path, historical: bool) -> Result<String> {
             PRIMARY KEY(realm,client_key_id), UNIQUE(realm),
             FOREIGN KEY(realm,client_key_id) REFERENCES realm_client_key(realm,key_id) ON DELETE CASCADE);
         PRAGMA user_version=23;
-        ALTER TABLE asp_application_plan ADD COLUMN creation_endpoints TEXT;
-        ALTER TABLE asp_application_plan ADD COLUMN signed_profile TEXT;
         INSERT INTO asp_application_dispatch(operation_id,fingerprint,realm) VALUES ('unrelated','fp','unrelated@acme.com');
         INSERT INTO asp_application_plan(operation_id,selection,creation_endpoints,signed_profile)
             VALUES ('unrelated','{}','{\"keep\":true}','profile-by-peer682');")
