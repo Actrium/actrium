@@ -26,6 +26,8 @@ class HomeViewModel(
 
     val state: StateFlow<HomeUiState> = stateMachine.state
 
+    val navigationGeneration: Int get() = stateMachine.navigationGeneration
+
     // Verified results remain queued while no Activity is started. Each result
     // is consumed once by the Activity that is current when collection resumes.
     val verifiedFronts = verifiedFronts.receiveAsFlow()

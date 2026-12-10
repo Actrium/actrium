@@ -92,6 +92,8 @@ class HomeNavigationStateMachine(
     @Volatile
     private var generation = 0
 
+    val navigationGeneration: Int get() = generation
+
     private val _state = MutableStateFlow(HomeUiState())
     val state = _state.asStateFlow()
 

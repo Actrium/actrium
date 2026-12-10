@@ -1110,17 +1110,16 @@ class RendererProcessPool(
         execute {
             if (slot.connection !== connection) return@execute
             val fingerprint = slot.fingerprint ?: return@execute
-            val affectedTabs = slot.tabIds.mapNotNull { tabId ->
-                val revision = slot.tabRevisions[tabId] ?: return@mapNotNull null
-                val attachment = slot.tabAttachments[tabId] ?: return@mapNotNull null
-                RendererTabAttachment(tabId, revision, attachment)
-            }.toSet()
-            AppLog.e(TAG) { "renderer process died: $fingerprint, tabs=${affectedTabs.map { it.tabId }}" }
-            val pendingAdoptions = slot.pendingAdoptions.values.toList()
-            // The slot lock serializes invalidation with the main-thread
-            // publication block, so a queued completion cannot publish into
-            // a slot that process-death cleanup has already cleared.
-            synchronized(slot) {
+            // Capture cleanup targets in the same lock that clears the slot.
+            // Publication either wins and is included here, or observes the
+            // cleared slot and cannot publish after process death.
+            val (affectedTabs, pendingAdoptions) = synchronized(slot) {
+                val affectedTabs = slot.tabIds.mapNotNull { tabId ->
+                    val revision = slot.tabRevisions[tabId] ?: return@mapNotNull null
+                    val attachment = slot.tabAttachments[tabId] ?: return@mapNotNull null
+                    RendererTabAttachment(tabId, revision, attachment)
+                }.toSet()
+                val pendingAdoptions = slot.pendingAdoptions.values.toList()
                 slot.connection = null
                 slot.service = null
                 slot.fingerprint = null
@@ -1132,7 +1131,9 @@ class RendererProcessPool(
                 slot.pendingAttachments.clear()
                 slot.pendingAdoptions.clear()
                 slot.adoptionPublicationTrackers.clear()
+                Pair(affectedTabs, pendingAdoptions)
             }
+            AppLog.e(TAG) { "renderer process died: $fingerprint, tabs=${affectedTabs.map { it.tabId }}" }
             runCatching { appContext.unbindService(connection) }
             pendingAdoptions.forEach {
                 it.terminate("The renderer disconnected during adoption", true)

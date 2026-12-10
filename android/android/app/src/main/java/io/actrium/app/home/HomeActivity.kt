@@ -471,6 +471,7 @@ class HomeActivity : AppCompatActivity() {
             active.tabId != guestSurfaceController.showingTabId -> {
                 if (active.isLoaded) {
                     val attachmentId = UUID.randomUUID().toString()
+                    val navigationGeneration = viewModel.navigationGeneration
                     guestSurfaceController.showGuest(
                         tabId = active.tabId,
                         fingerprint = active.fingerprint!!,
@@ -493,7 +494,8 @@ class HomeActivity : AppCompatActivity() {
                             if (result == RendererAttachResult.ATTACHED ||
                                 guestSurfaceController.hasPendingGuest ||
                                 GuestTabStore.activeTabId != active.tabId ||
-                                latestGuestAttachRevision != null
+                                latestGuestAttachRevision != null ||
+                                !viewModel.isNavigationCurrent(navigationGeneration)
                             ) {
                                 return@showGuest
                             }
