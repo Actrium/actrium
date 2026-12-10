@@ -26,7 +26,8 @@ internal sealed class ActrTabStorage : IDisposable
 
     public string DocumentId { get; } = Guid.NewGuid().ToString("N");
 
-    public static ActrTabStorage? Prepare(string root, string? privateRoot, VerifiedActrLaunch package, string? publisherIdentity)
+    public static ActrTabStorage? Prepare(string root, string? privateRoot, VerifiedActrLaunch package,
+        (string PublisherIdentity, string ApplicationTemplateId)? realmStorage)
     {
 #if ACTRIUM_CORE_BINDINGS
         var permissions = package.RequiredCapabilities.Concat(package.OptionalCapabilities).ToArray();
@@ -36,21 +37,19 @@ internal sealed class ActrTabStorage : IDisposable
         var program = package.ActorType[..package.ActorType.LastIndexOf('@')];
         var origin = $"signed:{package.SigningPublicKey}:{program}";
         var storageDirectory = Path.Combine(privateRoot ?? root, "actr");
-        if (publisherIdentity is not null && privateRoot is null)
+        if (realmStorage is { } realm)
         {
             try
             {
-                using var resolver = OpenDatabase(storageDirectory);
-                origin = resolver.ResolveSignedOrigin(origin, publisherIdentity, null);
+                using var resolver = privateRoot is null
+                    ? OpenDatabase(storageDirectory)
+                    : OpenPublisherDatabase(Path.Combine(root, "actr"));
+                origin = resolver.AuthorizedSignedOrigin($"{origin}:{realm.ApplicationTemplateId}", realm.PublisherIdentity);
             }
             catch (GuestLocalStorageException error)
             {
                 throw new InvalidDataException("The application storage could not be prepared for the verified Publisher.", error);
             }
-        }
-        else if (publisherIdentity is not null)
-        {
-            origin = $"publisher:{publisherIdentity}:{program}";
         }
         return new ActrTabStorage(storageDirectory, origin, permissions);
 #else
@@ -108,6 +107,9 @@ internal sealed class ActrTabStorage : IDisposable
         return "null";
     }
 
+    private static GuestLocalStorage OpenPublisherDatabase(string directory) =>
+        new(Path.Combine(directory, "guest-storage.db"));
+
     private static GuestLocalStorage OpenDatabase(string directory)
     {
         try
@@ -117,7 +119,7 @@ internal sealed class ActrTabStorage : IDisposable
             var key = LoadOrCreateKey(database, Path.Combine(directory, "guest-storage.key"));
             try
             {
-                using var publisher = new GuestLocalStorage(Path.Combine(directory, "guest-storage.db"));
+                using var publisher = OpenPublisherDatabase(directory);
                 return GuestLocalStorage.NewEncryptedSplit(database, publisher, key);
             }
             finally
