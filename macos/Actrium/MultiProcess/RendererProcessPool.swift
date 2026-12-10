@@ -162,17 +162,20 @@ final class RendererProcessPool: ObservableObject {
     private let localStorage: RendererLocalStorage
     private let fileImport = RendererFileImport()
     private let fileExport = RendererFileExport()
-    private lazy var attachmentStorage: (container: URL, lock: FileHandle)? = {
-        guard let container = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: ActriumRuntimePaths.appGroupID
-        ) else { return nil }
-        do {
-            return (container, try RendererAttachmentDirectory.acquireHostLock(in: container))
-        } catch {
-            NSLog("Could not prepare the Host attachment cache: %@", error.localizedDescription)
-            return nil
+    private lazy var attachmentContainer = FileManager.default.containerURL(
+        forSecurityApplicationGroupIdentifier: ActriumRuntimePaths.appGroupID
+    )
+    private lazy var attachmentHostLock: Task<FileHandle?, Never>? = attachmentContainer.map { container in
+        // First access to the App Group can wait for a macOS permission prompt.
+        Task.detached(priority: .utility) {
+            do {
+                return try RendererAttachmentDirectory.acquireHostLock(in: container)
+            } catch {
+                NSLog("Could not prepare the Host attachment cache: %@", error.localizedDescription)
+                return nil
+            }
         }
-    }()
+    }
     var documentWindow: ((UUID, Int) -> NSWindow?)?
     var fileImportWindow: ((UUID, Int) -> NSWindow?)?
     var fileExportWindow: ((UUID, Int) -> NSWindow?)?
@@ -577,6 +580,7 @@ final class RendererProcessPool: ObservableObject {
 
     func prewarmInitialRenderersAsync() async {
         guard verifyRendererHelper() else { return }
+        _ = await attachmentHostLock?.value
         if systemWorkerId == nil {
             do {
                 let worker = try launchWorker(
@@ -658,8 +662,10 @@ final class RendererProcessPool: ObservableObject {
 
         let process = Process()
         process.executableURL = executableURL
-        let attachmentDirectory = attachmentStorage.flatMap {
-            RendererAttachmentDirectory.url(rendererID: id, in: $0.container)
+        // Each renderer acquires its own shared lock before using the directory.
+        _ = attachmentHostLock
+        let attachmentDirectory = attachmentContainer.flatMap {
+            RendererAttachmentDirectory.url(rendererID: id, in: $0)
         }
         var arguments = [
             "--renderer-id", id,

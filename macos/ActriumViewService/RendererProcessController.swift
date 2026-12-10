@@ -340,8 +340,19 @@ final class RendererProcessController {
     }
     private lazy var fileExport = GuestFileExportClient(connection: connection)
     private var guestMenus: [String: (call: GuestMenuCall, reply: (GuestMenuReply) -> Void)] = [:]
-    private let attachmentStorage: (cache: RendererAttachmentCache, lock: FileHandle)?
-    private var attachmentCache: RendererAttachmentCache? { attachmentStorage?.cache }
+    private lazy var attachmentStorage: Task<(cache: RendererAttachmentCache, lock: FileHandle)?, Never>? =
+        arguments.attachmentDirectory.map { directory in
+            Task.detached(priority: .utility) {
+                do {
+                    let lock = try RendererAttachmentDirectory.acquireRendererLock(for: directory)
+                    return (RendererAttachmentCache(directory: directory), lock)
+                } catch {
+                    NSLog("Could not lock the renderer attachment cache: %@", error.localizedDescription)
+                    return nil
+                }
+            }
+        }
+    private var attachmentCache: RendererAttachmentCache?
 
     static func showGuestMenu(
         _ call: GuestMenuCall, tabId: String, reply: @escaping (GuestMenuReply) -> Void
@@ -368,12 +379,28 @@ final class RendererProcessController {
         }
     }
 
-    static func attachmentCache(for tabId: String) throws -> RendererAttachmentCache {
-        guard let controller = RendererProcessLifetime.shared.controller, controller.surfaces[tabId] != nil,
-              let cache = controller.attachmentCache else {
+    static func attachmentCache(for tabId: String) async throws -> RendererAttachmentCache {
+        guard let controller = RendererProcessLifetime.shared.controller, !controller.isTerminating,
+              controller.surfaces[tabId] != nil else {
             throw RendererAttachmentCache.Failure.unavailable
         }
-        return cache
+        if let cache = controller.attachmentCache { return cache }
+
+        // Start cache access on the first attachment request so opening a page
+        // does not depend on macOS granting access to the shared directory.
+        let storage = await controller.attachmentStorage?.value
+        try Task.checkCancellation()
+        guard let storage, !controller.isTerminating, controller.surfaces[tabId] != nil else {
+            throw RendererAttachmentCache.Failure.unavailable
+        }
+        if let cache = controller.attachmentCache { return cache }
+        for surface in controller.surfaces.values {
+            if let reloadKey = surface.attachmentReloadKey {
+                storage.cache.load(tabId: surface.tabId, reloadKey: reloadKey)
+            }
+        }
+        controller.attachmentCache = storage.cache
+        return storage.cache
     }
 
     static func pickFiles(
@@ -561,15 +588,6 @@ final class RendererProcessController {
 
     private init(arguments: Arguments) {
         self.arguments = arguments
-        attachmentStorage = arguments.attachmentDirectory.flatMap { directory in
-            do {
-                let lock = try RendererAttachmentDirectory.acquireRendererLock(for: directory)
-                return (RendererAttachmentCache(directory: directory), lock)
-            } catch {
-                NSLog("Could not lock the renderer attachment cache: %@", error.localizedDescription)
-                return nil
-            }
-        }
         installRNMarkedTextGate()
         connection = IPCHelperConnection(
             tabId: arguments.rendererId,
@@ -849,7 +867,6 @@ final class RendererProcessController {
         if let pending = guestMenus[tabId], pending.call.reloadKey != Int(request.reloadKey) {
             cancelGuestMenu(tabId)
         }
-        attachmentCache?.load(tabId: tabId, reloadKey: Int(request.reloadKey))
         config["tabId"] = tabId
         if config["title"] == nil {
             config["title"] = request.title
@@ -892,6 +909,9 @@ final class RendererProcessController {
             surface = created
         }
 
+        let attachmentReloadKey = Int(request.reloadKey)
+        surface.attachmentReloadKey = attachmentReloadKey
+        attachmentCache?.load(tabId: tabId, reloadKey: attachmentReloadKey)
         reactNativeHost.applyRendererConfig(config) { [weak self, weak surface] success, error in
             guard let self, let surface else {
                 reply(false, "Renderer surface released")
@@ -1238,6 +1258,7 @@ private final class RendererTabSurface {
     let container: ResizableContainerView
     let window: RendererWindow
     let context: RendererCAContext
+    var attachmentReloadKey: Int?
     private var generation: UInt64 = 0
     private var hasCommitted = false
     private var accessibilityObservers: [NSObjectProtocol] = []
