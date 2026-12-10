@@ -41,5 +41,12 @@ final class GuestTTSModule: NSObject {
         }
     }
 
+    /// Called on the module queue when `RuntimeInstance.destroy()` invalidates the bridge.
+    @objc func invalidate() {
+        DispatchQueue.main.async {
+            self.playback.releaseAll()
+        }
+    }
+
     @objc static func requiresMainQueueSetup() -> Bool { false }
 }

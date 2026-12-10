@@ -159,6 +159,46 @@ final class GuestTTSPlaybackTests: XCTestCase {
     }
 
     @MainActor
+    func testReleasedBridgeReleasesAudioOwnership() async throws {
+        let firstSynthesizer = TestSynthesizer()
+        let secondSynthesizer = TestSynthesizer()
+        var firstDeactivations = 0
+        var secondDeactivations = 0
+        let first = GuestTTSPlayback(
+            makeSynthesizer: { firstSynthesizer },
+            deactivateAudioSession: { firstDeactivations += 1 }
+        )
+        let second = GuestTTSPlayback(
+            makeSynthesizer: { secondSynthesizer },
+            deactivateAudioSession: { secondDeactivations += 1 }
+        )
+        let secondFinished = expectation(description: "Remaining playback finished")
+
+        try first.speak(sessionId: "first", text: "First", locale: nil, voice: .system) { _ in
+            XCTFail("A released bridge must not deliver playback results")
+        }
+        try second.speak(sessionId: "second", text: "Second", locale: nil, voice: .system) { status in
+            XCTAssertEqual(status, .finished)
+            secondFinished.fulfill()
+        }
+        let secondDelegate = try XCTUnwrap(secondSynthesizer.delegate)
+        let secondUtterance = try XCTUnwrap(secondSynthesizer.utterance)
+
+        // Bridge invalidation releases its playback before the utterance finishes.
+        first.releaseAll()
+        XCTAssertEqual(firstSynthesizer.stopCount, 1)
+        XCTAssertNil(firstSynthesizer.delegate)
+        XCTAssertEqual(firstDeactivations, 0)
+        XCTAssertEqual(secondDeactivations, 0)
+        XCTAssertNotNil(secondSynthesizer.delegate)
+
+        secondDelegate.speechSynthesizer?(secondSynthesizer, didFinish: secondUtterance)
+        await fulfillment(of: [secondFinished], timeout: 2)
+        XCTAssertEqual(secondDeactivations, 1)
+        XCTAssertEqual(secondSynthesizer.stopCount, 0)
+    }
+
+    @MainActor
     func testExplicitStopCancelsAndRepeatedStopIsIdempotent() async throws {
         let synthesizer = TestSynthesizer()
         let playback = GuestTTSPlayback(makeSynthesizer: { synthesizer })

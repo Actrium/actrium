@@ -109,6 +109,21 @@ final class GuestTTSPlayback {
         finish(sessionId: sessionId, token: token, status: .cancelled)
     }
 
+    /// Releases every playback owned by this bridge when it is invalidated mid-speech.
+    /// Without this the static audio-session ownership set keeps orphaned tokens, because
+    /// the delegate and watchdog only hold weak references to the released playback.
+    func releaseAll() {
+        guard !sessions.isEmpty else { return }
+        for session in sessions.values {
+            session.watchdog.cancel()
+            session.synthesizer.delegate = nil
+            session.synthesizer.stopSpeaking(at: .immediate)
+            Self.audioSessionOwners.remove(session.token)
+        }
+        sessions.removeAll()
+        if Self.audioSessionOwners.isEmpty { deactivateAudioSession() }
+    }
+
     private func activateAudioSession(token: UUID) throws {
         let audioSession = AVAudioSession.sharedInstance()
         do {
