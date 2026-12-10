@@ -40,6 +40,7 @@ internal static class ActrGuestPermissionTests
         VerifyWriteFailure(directory.Path);
         VerifyReset(database);
         VerifyReadFailure(Path.Combine(directory.Path, "unavailable.db"));
+        VerifyPeerUpdates(Path.Combine(directory.Path, "peer-updates.db"));
     }
 
     private static void VerifyReopened(string database)
@@ -83,10 +84,13 @@ internal static class ActrGuestPermissionTests
         Open(database, otherSubject).Decide(Export, ActrGuestPermissionChoice.Deny);
         var session = Open(database);
         var before = session.Decide(Clipboard, ActrGuestPermissionChoice.AllowForSession);
+        var updates = new List<ActrGuestPermissionSnapshot>();
+        session.SnapshotChanged += updates.Add;
         session.Reset();
-        var reset = session.ReadSnapshot();
+        var reset = session.CurrentSnapshot;
         Equal(0, reset.Grants.Count);
         Equal(true, reset.Revision > before.Revision);
+        Equal(reset, updates.Single());
         Equal(0, Open(database).ReadSnapshot().Grants.Count);
         Equal("denied", Open(database, otherSubject).ReadSnapshot().Grants.GetValueOrDefault(Export));
         Equal("granted", session.Decide(Export, ActrGuestPermissionChoice.AlwaysAllow).Grants.GetValueOrDefault(Export));
@@ -102,6 +106,8 @@ internal static class ActrGuestPermissionTests
         File.Move(database, savedDatabase);
         File.WriteAllText(database, "An invalid SQLite database");
 
+        var updates = new List<ActrGuestPermissionSnapshot>();
+        session.SnapshotChanged += updates.Add;
         var unavailable = session.ReadForAccess();
         Equal(true, unavailable.DatabaseError?.InnerException is SqliteException);
         Equal("granted", unavailable.Snapshot.Grants.GetValueOrDefault(Clipboard));
@@ -109,6 +115,9 @@ internal static class ActrGuestPermissionTests
         Equal("denied", unavailable.Snapshot.Grants.GetValueOrDefault(Export));
         Equal("denied", session.Decide(Export, ActrGuestPermissionChoice.AllowForSession).Grants.GetValueOrDefault(Export));
         Equal("denied", session.Decide(Import, ActrGuestPermissionChoice.DenyForSession).Grants.GetValueOrDefault(Import));
+        Equal(2, updates.Count);
+        Equal(null, updates[0].Grants.GetValueOrDefault(Import));
+        Equal("denied", updates[1].Grants.GetValueOrDefault(Import));
         Throws<IOException>(() => session.Reset());
         Equal("granted", session.ReadSnapshot().Grants.GetValueOrDefault(Clipboard));
 
@@ -120,6 +129,33 @@ internal static class ActrGuestPermissionTests
         Equal("denied", session.ReadSnapshot().Grants.GetValueOrDefault(Import));
         Equal("granted", fresh.ReadSnapshot().Grants.GetValueOrDefault(Import));
         Equal("denied", fresh.ReadSnapshot().Grants.GetValueOrDefault(Export));
+    }
+
+    private static void VerifyPeerUpdates(string database)
+    {
+        var first = Open(database);
+        var second = Open(database);
+        var opening = first.Decide(Clipboard, ActrGuestPermissionChoice.AllowForSession);
+        var updates = new List<ActrGuestPermissionSnapshot>();
+        first.SnapshotChanged += updates.Add;
+        second.DurableDecisionsChanged += decisions =>
+        {
+            // The saved decision should reach the already open tab without another database read.
+            var unavailable = database + ".unavailable";
+            File.Move(database, unavailable);
+            try { first.ApplyDurableDecisions(decisions); }
+            finally { File.Move(unavailable, database); }
+        };
+
+        second.Decide(Clipboard, ActrGuestPermissionChoice.AllowForSession);
+        Equal(0, updates.Count);
+        second.Decide(Clipboard, ActrGuestPermissionChoice.Deny);
+
+        var denied = updates.Single();
+        Equal("granted", opening.Grants.GetValueOrDefault(Clipboard));
+        Equal("denied", denied.Grants.GetValueOrDefault(Clipboard));
+        Equal(true, denied.Revision > opening.Revision);
+        Equal(denied, first.CurrentSnapshot);
     }
 
     private static ActrGuestPermissions Open(string? database, ActrGuestPermissionSubject? subject = null) =>

@@ -592,7 +592,7 @@ internal sealed partial class MainForm : Form
                 _ = ClearBrowsingDataAsync();
                 break;
             case BrowserMenuCommand.ResetGuestPermissions:
-                _ = ResetGuestPermissionsAsync();
+                ResetGuestPermissions();
                 break;
         }
     }

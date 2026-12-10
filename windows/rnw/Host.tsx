@@ -111,7 +111,7 @@ function RuntimeApp({ view, tab }: Props) {
     if (!installed) report('The Windows Keel sandbox is unavailable.', 'ACTR_HOST_FEATURE_MISSING');
   }, [installed, report]);
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const listener = DeviceEventEmitter.addListener('actriumWindowsEvent', (raw: string) => {
       const event = JSON.parse(raw);
       if (event.view !== view) return;

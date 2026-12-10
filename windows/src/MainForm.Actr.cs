@@ -62,12 +62,8 @@ internal sealed partial class MainForm
             var profile = isPrivateWindow ? userDataFolder : root;
             var permissions = ActrWindowsHost.CreatePermissions(
                 package, isPrivateWindow ? null : root, realmStorage?.PublisherIdentity, realmName);
-            var (initialPermissions, storage) = await Task.Run(() =>
-            {
-                var initial = permissions.ReadSnapshot();
-                return (initial, ActrTabStorage.Prepare(
-                    root, isPrivateWindow ? userDataFolder : null, package, realmStorage));
-            }, cancellation);
+            var storage = await Task.Run(() => ActrTabStorage.Prepare(
+                root, isPrivateWindow ? userDataFolder : null, package, realmStorage), cancellation);
             if (!isCurrent())
                 return;
             var windowsHost = new ActrWindowsHost(this, presentation.Content, package, profile,
@@ -80,8 +76,12 @@ internal sealed partial class MainForm
                     finally { if (close is not null) await close(); }
                 }, storage, windowsHost.Deactivate)
             {
-                InitialPermissions = initialPermissions,
                 GuestPermissions = permissions,
+            };
+            permissions.DurableDecisionsChanged += decisions =>
+            {
+                foreach (var peer in FindPeerGuestPermissions(permissions))
+                    peer.ApplyDurableDecisions(decisions);
             };
             startingActrSessions.Add(session);
             bindPublisher?.Invoke(session.PublishAsync);
@@ -175,7 +175,7 @@ internal sealed partial class MainForm
             ?? Task.FromException<object?>(new InvalidOperationException("The ACTR tab has no Service session."));
     }
 
-    private async Task ResetGuestPermissionsAsync()
+    private void ResetGuestPermissions()
     {
         var current = activeTab?.ActrContent;
         if (current?.GuestPermissions is not { CanPersist: true } permissions)
@@ -193,20 +193,19 @@ internal sealed partial class MainForm
             return;
         }
 
-        var sessions = Application.OpenForms.OfType<MainForm>().SelectMany(window => window.tabs)
-            .Select(tab => tab.ActrContent).OfType<ActrTabSession>()
-            .Where(session => session.GuestPermissions is { CanPersist: true } state && state.Subject == permissions.Subject);
-        try
-        {
-            await Task.WhenAll(sessions.Select(session =>
-                session.PublishAsync("guestPermissions", session.GuestPermissions!.ClearDecisions())));
-            ShowTransientStatus(BrowserStrings.Get("status.actr.guestPermissionsReset"));
-        }
-        catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException)
-        {
-            ShowTransientStatus(BrowserStrings.Get("status.actr.guestPermissionsResetReload"));
-        }
+        foreach (var peer in FindPeerGuestPermissions(permissions))
+            peer.ClearDecisions();
+        ShowTransientStatus(BrowserStrings.Get("status.actr.guestPermissionsReset"));
     }
+
+    private static IEnumerable<ActrGuestPermissions> FindPeerGuestPermissions(ActrGuestPermissions source) =>
+        Application.OpenForms.OfType<MainForm>()
+            .SelectMany(window => window.tabs.Select(tab => tab.ActrContent).Concat(window.startingActrSessions))
+            .OfType<ActrTabSession>()
+            .Select(session => session.GuestPermissions)
+            .OfType<ActrGuestPermissions>()
+            .Where(peer => peer != source && peer.CanPersist && peer.Subject == source.Subject)
+            .Distinct();
 
     private async Task WatchActrRendererAsync(BrowserTab tab, ActrTabSession session, Task<ActrRendererFailure> stopped)
     {

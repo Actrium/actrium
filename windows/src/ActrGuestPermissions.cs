@@ -21,10 +21,12 @@ internal sealed class ActrGuestPermissions(
 
     private readonly Dictionary<string, string> sessionGrants = new(StringComparer.Ordinal);
     private Dictionary<string, string> persistedGrants = new(StringComparer.Ordinal);
-    private ActrGuestPermissionSnapshot snapshot = ActrGuestPermissionSnapshot.Empty;
 
     public ActrGuestPermissionSubject Subject { get; } = subject;
     public bool CanPersist => databasePath is not null;
+    public ActrGuestPermissionSnapshot CurrentSnapshot { get; private set; } = ActrGuestPermissionSnapshot.Empty;
+    public event Action<ActrGuestPermissionSnapshot>? SnapshotChanged;
+    public event Action<IReadOnlyDictionary<string, string>>? DurableDecisionsChanged;
 
     public ActrGuestPermissionSnapshot ReadSnapshot() => ReadForAccess().Snapshot;
 
@@ -56,13 +58,22 @@ internal sealed class ActrGuestPermissions(
         if (CanPersist && choice is ActrGuestPermissionChoice.AlwaysAllow or ActrGuestPermissionChoice.Deny)
         {
             persistedGrants = UseDatabase(connection => SaveGrant(connection, capability, effect));
-            return UpdateSnapshot(persistedGrants);
+            var snapshot = UpdateSnapshot(persistedGrants);
+            DurableDecisionsChanged?.Invoke(persistedGrants.ToFrozenDictionary(StringComparer.Ordinal));
+            return snapshot;
         }
         if (choice == ActrGuestPermissionChoice.AlwaysAllow)
             throw new InvalidOperationException("This ACTR Guest session cannot persist permission decisions.");
 
         sessionGrants[capability] = effect;
         return ReadSnapshot();
+    }
+
+    public void ApplyDurableDecisions(IReadOnlyDictionary<string, string> decisions)
+    {
+        persistedGrants = new Dictionary<string, string>(
+            decisions.Where(decision => canRequest(decision.Key)), StringComparer.Ordinal);
+        UpdateSnapshot(persistedGrants);
     }
 
     public void Reset()
@@ -80,11 +91,11 @@ internal sealed class ActrGuestPermissions(
     }
 
     // The owner calls this after a successful reset for the same subject.
-    public ActrGuestPermissionSnapshot ClearDecisions()
+    public void ClearDecisions()
     {
         sessionGrants.Clear();
         persistedGrants.Clear();
-        return UpdateSnapshot(persistedGrants);
+        UpdateSnapshot(persistedGrants);
     }
 
     private ActrGuestPermissionSnapshot UpdateSnapshot(IEnumerable<KeyValuePair<string, string>> storedGrants)
@@ -95,12 +106,14 @@ internal sealed class ActrGuestPermissions(
             if (effect == "denied" || grants.GetValueOrDefault(capability) != "denied")
                 grants[capability] = effect;
         }
-        if (grants.Count != snapshot.Grants.Count ||
-            grants.Any(grant => snapshot.Grants.GetValueOrDefault(grant.Key) != grant.Value))
+        if (grants.Count != CurrentSnapshot.Grants.Count ||
+            grants.Any(grant => CurrentSnapshot.Grants.GetValueOrDefault(grant.Key) != grant.Value))
         {
-            snapshot = new ActrGuestPermissionSnapshot(snapshot.Revision + 1, grants.ToFrozenDictionary(StringComparer.Ordinal));
+            CurrentSnapshot = new ActrGuestPermissionSnapshot(
+                CurrentSnapshot.Revision + 1, grants.ToFrozenDictionary(StringComparer.Ordinal));
+            SnapshotChanged?.Invoke(CurrentSnapshot);
         }
-        return snapshot;
+        return CurrentSnapshot;
     }
 
     private Dictionary<string, string> ReadGrants(SqliteConnection connection, SqliteTransaction? transaction)

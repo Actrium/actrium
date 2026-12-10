@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 
@@ -16,6 +17,7 @@ internal sealed class ActrTabSession : IDisposable
     private readonly Action? deactivate;
     private ActrRendererView? renderer;
     private string title;
+    private bool permissionUpdatesReady;
     private int disposed;
 
     public ActrTabSession(IActrTabPresentation presentation, VerifiedActrLaunch package, string address,
@@ -36,7 +38,6 @@ internal sealed class ActrTabSession : IDisposable
     public VerifiedActrLaunch Package { get; }
     public string Address { get; }
     public string Title => title;
-    public ActrGuestPermissionSnapshot InitialPermissions { private get; init; } = ActrGuestPermissionSnapshot.Empty;
     public ActrGuestPermissions? GuestPermissions { get; init; }
     public int? RendererPid => renderer?.ProcessId;
     public Task<ActrRendererFailure>? RendererStopped { get; private set; }
@@ -58,7 +59,10 @@ internal sealed class ActrTabSession : IDisposable
             var view = ActrRendererPool.Shared.Rent(Package.Fingerprint, profile, tabId, generation, ReceiveAsync);
             renderer = view;
             RendererStopped = ObservePresentationAsync(view.Stopped);
-            var props = BuildProps(view.Id, tabId, generation);
+            var openingPermissions = GuestPermissions?.ReadSnapshot() ?? ActrGuestPermissionSnapshot.Empty;
+            if (GuestPermissions is not null)
+                GuestPermissions.SnapshotChanged += OnGuestPermissionsChanged;
+            var props = BuildProps(view.Id, tabId, generation, openingPermissions);
             await view.SendAsync("open", new { props }, deadline.Token);
             await Presentation.AttachAsync(view, deadline.Token);
             Presentation.SetActive(true);
@@ -66,6 +70,10 @@ internal sealed class ActrTabSession : IDisposable
             if (completed == view.Stopped)
                 throw new ActrOpenException(ActrOpenFailure.GuestStartFailed, await view.Stopped);
             await firstFrame.Task;
+            permissionUpdatesReady = true;
+            // Changes during open may precede the renderer's event listener.
+            if (GuestPermissions?.CurrentSnapshot is { } current && current.Revision > openingPermissions.Revision)
+                await PublishGuestPermissionsAsync(current);
         }
         catch (OperationCanceledException error) when (!lifetime.IsCancellationRequested && !cancellation.IsCancellationRequested)
         {
@@ -95,7 +103,7 @@ internal sealed class ActrTabSession : IDisposable
         }
     }
 
-    private object BuildProps(string view, Guid tabId, long generation)
+    private object BuildProps(string view, Guid tabId, long generation, ActrGuestPermissionSnapshot permissions)
     {
         var type = Package.ActorType;
         var slash = type.IndexOf('/');
@@ -105,11 +113,11 @@ internal sealed class ActrTabSession : IDisposable
         var snapshot = JsonSerializer.Serialize(new
         {
             schemaVersion = 1,
-            revision = InitialPermissions.Revision,
+            revision = permissions.Revision,
             subject = new { publisher = type[..slash], program = type[(slash + 1)..at], majorVersion, packageDigest = Package.Digest },
             audience = "third_party",
             declaredCapabilities = declarations,
-            grants = InitialPermissions.Grants,
+            grants = permissions.Grants,
             platform = new Dictionary<string, string>(),
             session = new { generation, state = "active", allowedCapabilities = declarations },
         });
@@ -164,10 +172,27 @@ internal sealed class ActrTabSession : IDisposable
     public Task PublishAsync(string kind, object value) =>
         renderer?.PublishAsync(kind, value) ?? Task.CompletedTask;
 
+    private void OnGuestPermissionsChanged(ActrGuestPermissionSnapshot snapshot)
+    {
+        if (permissionUpdatesReady)
+            _ = PublishGuestPermissionsAsync(snapshot);
+    }
+
+    private async Task PublishGuestPermissionsAsync(ActrGuestPermissionSnapshot snapshot)
+    {
+        try { await PublishAsync("guestPermissions", snapshot); }
+        catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException)
+        {
+            Trace.TraceWarning("Could not deliver ACTR Guest permissions to the renderer ({0}).", error.GetType().Name);
+        }
+    }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0)
             return;
+        if (GuestPermissions is not null)
+            GuestPermissions.SnapshotChanged -= OnGuestPermissionsChanged;
         lifetime.Cancel();
         try
         {
