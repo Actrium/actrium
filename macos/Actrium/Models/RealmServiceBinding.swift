@@ -1009,7 +1009,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         self.configuration = configuration
     }
 
-    func replacingConnection(_ connection: Connection, profile: RealmProfileInfo) throws -> RealmServiceBinding {
+    func replacingConnection(_ connection: Connection, profile: AppProfileInfo) throws -> RealmServiceBinding {
         guard !stopped else { throw CancellationError() }
         return try RealmServiceBinding(
             connection: connection, profile: profile, front: front, metadata: metadata, frontType: frontType,
