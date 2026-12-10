@@ -113,6 +113,7 @@ fn runtime_config_with_type(
         signaling_url: url::Url::parse(&server.url()).unwrap(),
         realm: "test7@example.com".to_string(),
         issuer_endpoint: format!("http://127.0.0.1:{}/issuer", server.port()),
+        verifier: None,
         realm_client_key: None,
         visible_in_discovery: true,
         acl: None,

@@ -1,5 +1,5 @@
 #![cfg(all(
-    any(target_os = "macos", target_os = "ios"),
+    any(target_os = "macos", target_os = "ios", windows),
     feature = "guest-storage-sqlcipher"
 ))]
 
@@ -8,7 +8,6 @@ mod support;
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::sync::{Arc, Barrier};
 use std::thread;
 
@@ -34,14 +33,17 @@ fn encrypted_guest_database_persists_and_rejects_unkeyed_and_wrong_key_reads() {
     drop(store);
 
     let bytes = assert_no_plaintext(&path);
-    let unkeyed = Command::new("/usr/bin/sqlite3")
-        .arg("-readonly")
-        .arg(&path)
-        .arg("SELECT * FROM guest_local_storage")
-        .output()
-        .unwrap();
-    assert!(!unkeyed.status.success());
-    assert!(unkeyed.stdout.is_empty());
+    let unkeyed =
+        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let error = unkeyed
+        .query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
+        .unwrap_err();
+    assert_eq!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::NotADatabase)
+    );
+    drop(unkeyed);
     assert!(matches!(
         open(&path, &[17; 32], &publisher),
         Err(GuestLocalStorageError::DatabaseUnlockFailed)

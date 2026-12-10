@@ -101,6 +101,7 @@ jsonwebtoken = { version = "10.3", default-features = false, features = ["aws_lc
 argon2 = "0.5"
 mime_guess = { version = "2", optional = true }
 sqlx.workspace = true
+semver = "1"
 tempfile = { workspace = true }
 fs2 = "0.4.3"
 zip = { version = "9.0.3", default-features = false }

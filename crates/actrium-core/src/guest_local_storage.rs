@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use thiserror::Error;
 
 #[cfg(all(
-    any(target_os = "macos", target_os = "ios"),
+    any(target_os = "macos", target_os = "ios", windows),
     feature = "guest-storage-sqlcipher"
 ))]
 mod encryption;
@@ -154,7 +154,7 @@ impl GuestLocalStorage {
         key: Vec<u8>,
     ) -> Result<Self, GuestLocalStorageError> {
         #[cfg(all(
-            any(target_os = "macos", target_os = "ios"),
+            any(target_os = "macos", target_os = "ios", windows),
             feature = "guest-storage-sqlcipher"
         ))]
         {
@@ -165,7 +165,7 @@ impl GuestLocalStorage {
             Ok(store)
         }
         #[cfg(not(all(
-            any(target_os = "macos", target_os = "ios"),
+            any(target_os = "macos", target_os = "ios", windows),
             feature = "guest-storage-sqlcipher"
         )))]
         {
