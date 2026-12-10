@@ -5042,7 +5042,8 @@ data class AppProfileInfo (
     /**
      * Actr Facility Provider ID; a membership client binds to it.
      */
-    var `providerId`: kotlin.String
+    var `providerId`: kotlin.String,
+    var `verifier`: RealmVerifierInfo?
 ) {
 
     companion object
@@ -5070,6 +5071,7 @@ public object FfiConverterTypeAppProfileInfo: FfiConverterRustBuffer<AppProfileI
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterOptionalTypeRealmVerifierInfo.read(buf),
         )
     }
 
@@ -5089,7 +5091,8 @@ public object FfiConverterTypeAppProfileInfo: FfiConverterRustBuffer<AppProfileI
             FfiConverterString.allocationSize(value.`serviceSha256`) +
             FfiConverterString.allocationSize(value.`serviceType`) +
             FfiConverterString.allocationSize(value.`issuerUrl`) +
-            FfiConverterString.allocationSize(value.`providerId`)
+            FfiConverterString.allocationSize(value.`providerId`) +
+            FfiConverterOptionalTypeRealmVerifierInfo.allocationSize(value.`verifier`)
     )
 
     override fun write(value: AppProfileInfo, buf: ByteBuffer) {
@@ -5109,6 +5112,7 @@ public object FfiConverterTypeAppProfileInfo: FfiConverterRustBuffer<AppProfileI
             FfiConverterString.write(value.`serviceType`, buf)
             FfiConverterString.write(value.`issuerUrl`, buf)
             FfiConverterString.write(value.`providerId`, buf)
+            FfiConverterOptionalTypeRealmVerifierInfo.write(value.`verifier`, buf)
     }
 }
 
@@ -7033,6 +7037,42 @@ public object FfiConverterTypeRealmSigningKeyInfo: FfiConverterRustBuffer<RealmS
 
 
 
+data class RealmVerifierInfo (
+    var `url`: kotlin.String,
+    var `publicKey`: kotlin.String,
+    var `policyDigest`: kotlin.String
+) {
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRealmVerifierInfo: FfiConverterRustBuffer<RealmVerifierInfo> {
+    override fun read(buf: ByteBuffer): RealmVerifierInfo {
+        return RealmVerifierInfo(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: RealmVerifierInfo) = (
+            FfiConverterString.allocationSize(value.`url`) +
+            FfiConverterString.allocationSize(value.`publicKey`) +
+            FfiConverterString.allocationSize(value.`policyDigest`)
+    )
+
+    override fun write(value: RealmVerifierInfo, buf: ByteBuffer) {
+            FfiConverterString.write(value.`url`, buf)
+            FfiConverterString.write(value.`publicKey`, buf)
+            FfiConverterString.write(value.`policyDigest`, buf)
+    }
+}
+
+
+
 data class RuntimeContainerSizeChangeEventInfo (
     var `containerWidth`: kotlin.Int,
     var `containerHeight`: kotlin.Int
@@ -8519,6 +8559,38 @@ public object FfiConverterOptionalTypePackageIntegrityPlanInfo: FfiConverterRust
         } else {
             buf.put(1)
             FfiConverterTypePackageIntegrityPlanInfo.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeRealmVerifierInfo: FfiConverterRustBuffer<RealmVerifierInfo?> {
+    override fun read(buf: ByteBuffer): RealmVerifierInfo? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeRealmVerifierInfo.read(buf)
+    }
+
+    override fun allocationSize(value: RealmVerifierInfo?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeRealmVerifierInfo.allocationSize(value)
+        }
+    }
+
+    override fun write(value: RealmVerifierInfo?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeRealmVerifierInfo.write(value, buf)
         }
     }
 }

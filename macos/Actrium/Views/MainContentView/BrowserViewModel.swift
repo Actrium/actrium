@@ -2102,7 +2102,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                         if connection != activeBinding.connection {
                             bindingHandoff = activeBinding
                             try await activeBinding.suspendForLocalFrontReplacement()
-                            let replacement = try await activeBinding.replacingConnection(connection)
+                            let replacement = try await activeBinding.replacingConnection(connection, profile: profile)
                             candidateBinding = replacement
                             try await replacement.prepareForSwitch()
                             let replaced = try await bindings.replaceConnection(

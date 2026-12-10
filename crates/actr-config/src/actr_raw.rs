@@ -41,6 +41,10 @@ pub struct RuntimeRawConfig {
     #[serde(default)]
     pub issuer_endpoint: RawIssuerEndpointConfig,
 
+    /// Verifier from the accepted, signature-checked Realm Profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verifier: Option<actr_protocol::verifier::VerifierBinding>,
+
     /// Deployment parameters (realm, etc.)
     #[serde(default)]
     pub deployment: RawDeploymentConfig,
