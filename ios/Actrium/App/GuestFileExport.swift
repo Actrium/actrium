@@ -1,0 +1,199 @@
+import Foundation
+import React
+import UIKit
+
+private enum GuestFileExportFailure: LocalizedError {
+    case unavailable
+    case timedOut
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable: "File export is unavailable for this tab or file."
+        case .timedOut: "The save dialog was closed or timed out."
+        }
+    }
+}
+
+@objc(GuestFileExport)
+final class GuestFileExportModule: NSObject {
+    private static var activeExporter: GuestFileExportPicker?
+
+    @objc(save:reloadKey:name:base64:resolver:rejecter:)
+    func save(
+        _ tabId: String, reloadKey: NSNumber, name: String, base64: String,
+        resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        guard base64.utf8.count <= GuestFileExportCall.maxBase64Bytes, let data = Data(base64Encoded: base64) else {
+            reject("invalid_file_export", "The file data is invalid or exceeds 7 MiB.", nil)
+            return
+        }
+        let call = GuestFileExportCall(reloadKey: reloadKey.intValue, name: name, data: data)
+        guard call.hasValidArguments else {
+            reject("invalid_file_export", "The file name is invalid or the file exceeds 7 MiB.", nil)
+            return
+        }
+
+        DispatchQueue.main.async {
+            guard Self.activeExporter == nil else {
+                reject("file_export_failed", "A file dialog is already open.", nil)
+                return
+            }
+            guard let (window, owningTab) = Self.owningTab(tabId: tabId, reloadKey: call.reloadKey),
+                  let presenter = Self.presenter(in: window) else {
+                reject("file_export_failed", GuestFileExportFailure.unavailable.localizedDescription, nil)
+                return
+            }
+            let staged: (directory: URL, fileURL: URL)
+            do {
+                staged = try Self.stage(call)
+            } catch {
+                reject("file_export_failed", "Could not stage the file for export.", error as NSError)
+                return
+            }
+            let picker = GuestFileExportPicker(
+                fileURL: staged.fileURL,
+                stagingDirectory: staged.directory,
+                owningTab: owningTab,
+                presenter: presenter
+            ) { result in
+                Self.activeExporter = nil
+                switch result {
+                case .failure(let error):
+                    reject("file_export_failed", error.localizedDescription, error as NSError)
+                case .success(let saved):
+                    resolve(["saved": saved])
+                }
+            }
+            Self.activeExporter = picker
+            picker.present()
+        }
+    }
+
+    @MainActor
+    private static func owningTab(
+        tabId: String, reloadKey: Int
+    ) -> (window: UIWindow, owningTab: () -> Bool)? {
+        guard let id = UUID(uuidString: tabId),
+              let viewModel = BrowserViewModel.instance(
+                  windowId: nil, containingTabId: id, reloadNonce: reloadKey
+              ),
+              BrowserViewModel.isCapabilityPermissionRequestValid(
+                  tab: viewModel.tabs.first(where: { $0.id == id }),
+                  expectedReloadNonce: reloadKey,
+                  capability: GuestFileExportCall.capability
+              ),
+              let window = ActriumReactNativeHost.shared.cachedViewForTab(
+                  tabId: id, windowId: viewModel.windowId
+              )?.window
+        else { return nil }
+        let windowId = viewModel.windowId
+        let owningTab: () -> Bool = { @MainActor in
+            guard let current = BrowserViewModel.instance(
+                windowId: windowId, containingTabId: id, reloadNonce: reloadKey
+            ) else { return false }
+            return BrowserViewModel.isCapabilityPermissionRequestValid(
+                tab: current.tabs.first(where: { $0.id == id }),
+                expectedReloadNonce: reloadKey,
+                capability: GuestFileExportCall.capability
+            )
+        }
+        return (window, owningTab)
+    }
+
+    private static func stage(_ call: GuestFileExportCall) throws -> (directory: URL, fileURL: URL) {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ActriumGuestFileExport", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+        )
+        let directory = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+        )
+        let fileURL = directory.appendingPathComponent(call.name, isDirectory: false)
+        do {
+            try call.data.write(to: fileURL, options: .atomic)
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
+        return (directory, fileURL)
+    }
+
+    @MainActor
+    private static func presenter(in window: UIWindow) -> UIViewController? {
+        var controller = window.rootViewController
+        while let presented = controller?.presentedViewController {
+            controller = presented
+        }
+        return controller
+    }
+
+    @objc static func requiresMainQueueSetup() -> Bool { false }
+}
+
+@MainActor
+private final class GuestFileExportPicker: NSObject {
+    private let fileURL: URL
+    private let stagingDirectory: URL
+    private let owningTab: () -> Bool
+    private weak var presenter: UIViewController?
+    private weak var documentPicker: UIDocumentPickerViewController?
+    private var timeoutWorkItem: DispatchWorkItem?
+    private var completion: ((Result<Bool, Error>) -> Void)?
+
+    init(
+        fileURL: URL, stagingDirectory: URL, owningTab: @escaping () -> Bool,
+        presenter: UIViewController, completion: @escaping (Result<Bool, Error>) -> Void
+    ) {
+        self.fileURL = fileURL
+        self.stagingDirectory = stagingDirectory
+        self.owningTab = owningTab
+        self.presenter = presenter
+        self.completion = completion
+    }
+
+    func present() {
+        let picker = UIDocumentPickerViewController(forExporting: [fileURL], asCopy: true)
+        picker.delegate = self
+        documentPicker = picker
+        let timeout = DispatchWorkItem { [weak self] in
+            self?.finish(.failure(GuestFileExportFailure.timedOut), dismiss: true)
+        }
+        timeoutWorkItem = timeout
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + .seconds(GuestFileExportCall.dialogTimeoutSeconds), execute: timeout
+        )
+        presenter?.present(picker, animated: true)
+    }
+
+    private func finish(_ result: Result<Bool, Error>, dismiss: Bool = false) {
+        // Clear completion before dismissing so a dismissal callback cannot
+        // settle the same promise twice.
+        let complete = completion
+        completion = nil
+        timeoutWorkItem?.cancel()
+        timeoutWorkItem = nil
+        let picker = documentPicker
+        documentPicker = nil
+        try? FileManager.default.removeItem(at: stagingDirectory)
+        if dismiss {
+            picker?.dismiss(animated: true)
+        }
+        complete?(result)
+    }
+}
+
+extension GuestFileExportPicker: UIDocumentPickerDelegate {
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        if owningTab() {
+            finish(.success(true))
+        } else {
+            finish(.failure(GuestFileExportFailure.unavailable))
+        }
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        finish(.success(false))
+    }
+}
