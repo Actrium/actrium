@@ -1,6 +1,7 @@
 import React from 'react';
 import { NativeEventEmitter, NativeModules, Platform } from 'react-native';
 import type { SpeechInterimHandler, SpeechRecognizeInput, SpeechStateHandler } from './contract';
+import { availableGuestSpeechModule } from './guest-speech-platform';
 import { createSpeechRecognizer, type SpeechRecognitionBackend } from './speech-recognition';
 
 type NativeSpeechModule = SpeechRecognitionBackend &
@@ -14,9 +15,10 @@ export function isGuestSpeechAvailable(): boolean {
 }
 
 function nativeSpeechModule(): NativeSpeechModule | undefined {
-  if (Platform.OS !== 'ios' && Platform.OS !== 'macos') return undefined;
-  const module = NativeModules.ExpoSpeechRecognition as NativeSpeechModule | undefined;
-  return typeof module?.start === 'function' ? module : undefined;
+  return availableGuestSpeechModule(
+    Platform.OS,
+    NativeModules.ExpoSpeechRecognition as NativeSpeechModule | undefined,
+  );
 }
 
 function getRecognizer() {

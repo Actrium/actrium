@@ -1,46 +1,23 @@
-import { afterEach, expect, mock, test } from 'bun:test';
+import { expect, test } from 'bun:test';
+import { availableGuestSpeechModule } from './guest-speech-platform';
 
-const platform = { OS: 'ios' };
-const nativeModules: { ExpoSpeechRecognition?: { start?: unknown } } = {};
+const nativeModule = { start() {} };
 
-async function loadAvailability() {
-  mock.module('react-native', () => ({
-    NativeEventEmitter: class {},
-    NativeModules: nativeModules,
-    Platform: platform,
-  }));
-  return (await import('./use-guest-speech')).isGuestSpeechAvailable;
-}
-
-afterEach(() => {
-  mock.restore();
-});
-
-test('makes Guest speech recognition available on iOS and macOS', async () => {
-  nativeModules.ExpoSpeechRecognition = { start() {} };
-  const isGuestSpeechAvailable = await loadAvailability();
+test('makes Guest speech recognition available on iOS and macOS', () => {
   for (const os of ['ios', 'macos']) {
-    platform.OS = os;
-    expect(isGuestSpeechAvailable()).toBe(true);
+    expect(availableGuestSpeechModule(os, nativeModule)).toBe(nativeModule);
   }
 });
 
-test('keeps Guest speech recognition unavailable on unsupported platforms', async () => {
-  nativeModules.ExpoSpeechRecognition = { start() {} };
-  const isGuestSpeechAvailable = await loadAvailability();
+test('keeps Guest speech recognition unavailable on unsupported platforms', () => {
   for (const os of ['android', 'windows', 'web']) {
-    platform.OS = os;
-    expect(isGuestSpeechAvailable()).toBe(false);
+    expect(availableGuestSpeechModule(os, nativeModule)).toBeUndefined();
   }
 });
 
-test('keeps Guest speech recognition unavailable without the native start method', async () => {
-  const isGuestSpeechAvailable = await loadAvailability();
+test('keeps Guest speech recognition unavailable without the native start method', () => {
   for (const os of ['ios', 'macos']) {
-    platform.OS = os;
-    nativeModules.ExpoSpeechRecognition = undefined;
-    expect(isGuestSpeechAvailable()).toBe(false);
-    nativeModules.ExpoSpeechRecognition = {};
-    expect(isGuestSpeechAvailable()).toBe(false);
+    expect(availableGuestSpeechModule(os, undefined)).toBeUndefined();
+    expect(availableGuestSpeechModule(os, {})).toBeUndefined();
   }
 });
