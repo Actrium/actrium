@@ -105,33 +105,40 @@ struct PhoneStartPageView: View {
     var body: some View {
         VStack(spacing: 16) {
             sectionSwitcher
-            ScrollView {
-                LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
-                    switch section {
-                    case .favorites:
-                        ForEach(bookmarks.prefix(24), id: \.id) { bookmark in
-                            PhoneStartPageTile(
-                                pageURL: URL(string: bookmark.address),
-                                name: bookmark.title,
-                                fallbackColors: Self.tintColors(for: bookmark.title)
-                            ) { url in
-                                onOpen(url)
+            if bookmarks.isEmpty && historyItems.isEmpty {
+                // Both sections empty (fresh install): mirror the macOS start
+                // page's StartPageEmptyState instead of an empty grid.
+                PhoneStartPageEmptyState()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+                        switch section {
+                        case .favorites:
+                            ForEach(bookmarks.prefix(24), id: \.id) { bookmark in
+                                PhoneStartPageTile(
+                                    pageURL: URL(string: bookmark.address),
+                                    name: bookmark.title,
+                                    fallbackColors: Self.tintColors(for: bookmark.title)
+                                ) { url in
+                                    onOpen(url)
+                                }
                             }
-                        }
-                    case .history:
-                        ForEach(historyItems.prefix(24)) { item in
-                            PhoneStartPageTile(
-                                pageURL: item.appURL,
-                                name: Self.hostName(of: item.appURL) ?? item.title,
-                                fallbackColors: Self.tintColors(for: item.title)
-                            ) { url in
-                                onOpen(url)
+                        case .history:
+                            ForEach(historyItems.prefix(24)) { item in
+                                PhoneStartPageTile(
+                                    pageURL: item.appURL,
+                                    name: Self.hostName(of: item.appURL) ?? item.title,
+                                    fallbackColors: Self.tintColors(for: item.title)
+                                ) { url in
+                                    onOpen(url)
+                                }
                             }
                         }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 24)
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 24)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -188,7 +195,33 @@ struct PhoneStartPageView: View {
 
     private static func hostName(of url: URL?) -> String? {
         guard let host = url?.host, !host.isEmpty else { return nil }
-        return host
+        // Strip the www. prefix like the macOS grid's extractDomain so both
+        // shells label the same site identically (www.example.com ->
+        // example.com).
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+}
+
+// MARK: - Empty state
+
+/// The phone twin of the macOS StartPageEmptyState: shown when favorites and
+/// recent history are both empty, e.g. on a fresh install.
+private struct PhoneStartPageEmptyState: View {
+    var body: some View {
+        VStack(spacing: 16) {
+            Text("🌐")
+                .font(.system(size: 64))
+                .opacity(0.3)
+
+            Text("Enter a URL to get started")
+                .font(.system(size: 16))
+                .foregroundColor(ActriumTheme.secondaryLabel)
+
+            Text("Your favorites and recent history will appear here")
+                .font(.system(size: 13))
+                .foregroundColor(ActriumTheme.secondaryLabel.opacity(0.75))
+                .multilineTextAlignment(.center)
+        }
     }
 }
 
