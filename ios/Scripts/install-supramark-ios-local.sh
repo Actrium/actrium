@@ -90,11 +90,18 @@ fi
 # gates (ios/Podfile and metro.config.js) re-verify every line on each use,
 # so a later pnpm install that replaces or removes a staged package disables
 # iOS Supramark again even though the marker file itself survives.
+# Publish atomically: the redirection would otherwise create a partial
+# manifest before a failing checksum aborts the script, and that incomplete
+# marker would pass the gates with entries missing. Write to a temporary
+# file and rename only after every entry has been written successfully.
+STAGING_MANIFEST_TMP="$STAGING_MARKER.tmp"
+trap 'rm -f "$STAGING_MANIFEST_TMP"' EXIT
 {
   for entry in "${packages[@]}"; do
     IFS='|' read -r npm_name _ podspec framework <<< "$entry"
     (cd "$NODE_MODULES" && shasum -a 256 "$npm_name/$podspec.podspec")
     printf 'D  %s\n' "$npm_name/ios/Frameworks/$framework"
   done
-} > "$STAGING_MARKER"
+} > "$STAGING_MANIFEST_TMP"
+mv "$STAGING_MANIFEST_TMP" "$STAGING_MARKER"
 echo "Supramark iOS frameworks staged. Next: cd ios && pod install"

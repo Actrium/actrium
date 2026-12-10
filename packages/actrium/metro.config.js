@@ -98,18 +98,21 @@ const customConfig = {
           filePath: path.join(projectRoot, 'src/runtime-host/shims/keel-native-workers.stub.js'),
         };
       }
-      if (usesSupramarkRenderer(platform) && moduleName === './guest-svg-renderer') {
+      // Match the module name first: the staging validation below is
+      // synchronous filesystem work and must only run for these renderer
+      // aliases, never for unrelated imports.
+      if (moduleName === './guest-svg-renderer' && usesSupramarkRenderer(platform)) {
         return {
           type: 'sourceFile',
           filePath: path.join(projectRoot, 'src/runtime-host/guest-svg-renderer.rnsvg.js'),
         };
       }
-      if (usesSupramarkRenderer(platform) && (
+      if ((
         moduleName === 'react-native-svg' || moduleName === 'react-native-svg/lib/commonjs/xml'
-      )) {
+      ) && usesSupramarkRenderer(platform)) {
         return { type: 'sourceFile', filePath: path.join(projectRoot, 'src/runtime-host/guest-diagram-svg.js') };
       }
-      if (usesSupramarkRenderer(platform) && moduleName === './guest-markdown-renderer') {
+      if (moduleName === './guest-markdown-renderer' && usesSupramarkRenderer(platform)) {
         return {
           type: 'sourceFile',
           filePath: path.join(projectRoot, 'src/runtime-host/guest-markdown-renderer.supramark.js'),
