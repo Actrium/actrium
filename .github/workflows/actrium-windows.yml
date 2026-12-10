@@ -111,6 +111,17 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
+      - name: Verify Guest storage through Windows bindings
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $bindgen = Join-Path $env:RUNNER_TEMP 'actrium-core-bindgen'
+          $source = Join-Path $bindgen 'source'
+          git clone --depth 1 --branch 'v0.10.0+v0.29.4' https://github.com/NordSecurity/uniffi-bindgen-cs.git $source
+          git -C $source apply --unidiff-zero (Resolve-Path 'windows/tests/ffi/uniffi-0.29-jagged-arrays.patch').Path
+          cargo install --locked --path "$source/bindgen" --root $bindgen
+          ./windows/tests/ffi/verify.ps1 -CoreBindgen "$bindgen/bin/uniffi-bindgen-cs.exe" -CoreLibrary windows/native/actrium_core.dll
+
       # Runs the full contract-grep + build + 162-case harness with the
       # zero-warning gate, exactly as on a developer Windows host.
       - name: Run Windows verification harness
