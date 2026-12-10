@@ -2339,6 +2339,15 @@ pub(crate) async fn load_workload_package_inner(
                         packaged_lock.as_ref(),
                     ))
                 });
+            #[cfg(feature = "wasm-engine")]
+            let limits = inner.config.wasm_limits_for_package(
+                &actr_type,
+                manifest
+                    .workload
+                    .wasm
+                    .as_ref()
+                    .map(|wasm| wasm.fuel_per_invocation),
+            );
             (
                 BinaryKind::Wasm,
                 instantiate_wasm_component(
@@ -2347,13 +2356,7 @@ pub(crate) async fn load_workload_package_inner(
                     actr_type,
                     grants,
                     #[cfg(feature = "wasm-engine")]
-                    inner.config.wasm_limits_for_package(
-                        manifest
-                            .workload
-                            .wasm
-                            .as_ref()
-                            .map(|wasm| wasm.fuel_per_invocation),
-                    ),
+                    limits,
                     #[cfg(feature = "wasm-engine")]
                     egress,
                 )

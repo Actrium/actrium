@@ -220,6 +220,59 @@ async fn signed_wasm_fuel_controls_workload_instantiation() {
     server.shutdown().await;
 }
 
+#[cfg(all(feature = "wasm-engine", actr_wasm_fixture_available))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signed_wasm_start_exceeds_default_ceiling_but_succeeds_with_higher_ceiling() {
+    use actr_hyper::WasmFuelPolicy::PackageCapped;
+    use std::num::NonZeroU64;
+
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let verifying_key = signing_key.verifying_key();
+    let requested_fuel = NonZeroU64::new(10_000_000).unwrap();
+    let package = build_package(
+        wasm_actr_fixture::WASM_ACTR_FIXTURE,
+        "FuelWasm",
+        "wasm32-wasip2",
+        "bin/actr.wasm".into(),
+        &signing_key,
+        Some(requested_fuel.get()),
+    );
+    let mut server = TestSignalingServer::start().await.unwrap();
+
+    for policy in [None, Some(PackageCapped(requested_fuel))] {
+        let dir = TempDir::new().unwrap();
+        let config = dev_config_with_key(&dir, &verifying_key).with_wasm_fuel_policy(policy);
+        let hyper = Hyper::new(config).await.unwrap();
+        let mut runtime = test_runtime_config(&dir, &server, "FuelWasm");
+        runtime.realm = "fuel-budget@example.com".into();
+        let attached = Node::from_hyper(hyper, runtime)
+            .attach(&package)
+            .await
+            .expect("the same signed package should attach with either ceiling");
+        let registered = attached.register(&issuer_endpoint(&server)).await.unwrap();
+        let started = registered.start().await;
+
+        match (policy, started) {
+            (None, Err(error)) => {
+                assert!(
+                    error
+                        .to_string()
+                        .contains("WASM invocation exceeded fuel budget"),
+                    "default ceiling should fail in on_start with fuel exhaustion, got: {error}"
+                );
+            }
+            (None, Ok(_)) => panic!("default ceiling should exhaust fuel during on_start"),
+            (Some(_), Err(error)) => panic!("raised ceiling should let on_start finish: {error}"),
+            (Some(_), Ok(reference)) => {
+                reference.shutdown();
+                reference.wait_for_shutdown().await;
+            }
+        }
+    }
+
+    server.shutdown().await;
+}
+
 #[cfg(feature = "dynclib-engine")]
 fn fixture_so_path() -> PathBuf {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));

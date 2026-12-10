@@ -905,6 +905,7 @@ impl HyperConfig {
     #[cfg(feature = "wasm-engine")]
     pub(crate) fn wasm_limits_for_package(
         &self,
+        actr_type: &str,
         requested_fuel: Option<NonZeroU64>,
     ) -> WasmRuntimeLimits {
         let mut limits = self.resolved_wasm_limits();
@@ -915,6 +916,7 @@ impl HyperConfig {
             Some(WasmFuelPolicy::Fixed(_)) => {
                 if limits.fuel_per_invocation != requested_fuel {
                     tracing::warn!(
+                        actr_type,
                         requested_fuel,
                         effective_fuel = limits.fuel_per_invocation,
                         "Host WASM fuel override replaces the signed package budget"
@@ -928,12 +930,14 @@ impl HyperConfig {
         limits.fuel_per_invocation = requested_fuel.min(ceiling);
         if requested_fuel > ceiling {
             tracing::warn!(
+                actr_type,
                 requested_fuel,
                 effective_fuel = limits.fuel_per_invocation,
                 "Host WASM fuel ceiling caps the signed package budget"
             );
         } else {
             tracing::info!(
+                actr_type,
                 fuel_per_invocation = requested_fuel,
                 "using signed package WASM fuel budget"
             );
