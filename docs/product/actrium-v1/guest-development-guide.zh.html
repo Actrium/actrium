@@ -712,7 +712,7 @@ actr pkg verify \
   <div class="table-wrap"><table>
     <tr><th>API</th><th>来源与签名</th><th>Product v1 说明</th></tr>
     <tr><td>React hooks</td><td><code>react</code>：<code>useState</code> / <code>useEffect</code> / <code>useRef</code> 等</td><td>用于状态、生命周期和本地引用；setState 触发增量重渲染</td></tr>
-    <tr><td><code>useConfig</code></td><td><code>keel/guest</code>：<code>&lt;T&gt;() =&gt; config</code></td><td>读取当前配置，由初始配置和 <code>CONFIG_UPDATE</code> 驱动</td></tr>
+    <tr><td><code>useConfig</code></td><td><code>keel/guest</code>：<code>&lt;T&gt;() =&gt; config</code></td><td>读取当前配置，由初始配置和 <code>CONFIG_UPDATE</code> 驱动。<code>platformOS</code> 是 Host 平台，例如 <code>macos</code>、<code>windows</code>、<code>android</code>。旧版 Host 可能省略该字段。</td></tr>
     <tr><td><code>StyleSheet</code></td><td><code>keel/guest</code></td><td>样式工具，不占用组件 capability</td></tr>
     <tr><td>UTF-8 / Base64</td><td><code>createUtf8Encoder</code> / <code>createUtf8Decoder</code> / <code>encodeBase64</code> / <code>decodeBase64</code></td><td>Service 业务载荷编解码，避免依赖浏览器全局</td></tr>
     <tr><td><code>nowMs</code></td><td><code>keel/guest</code>：<code>() =&gt; number</code></td><td>沙箱兼容计时</td></tr>

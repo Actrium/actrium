@@ -712,7 +712,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
         unsubscribeRootError();
         engine.destroy();
       };
-      await engine.loadBundle(guestScript, { containerHeight, containerWidth });
+      await engine.loadBundle(guestScript, { containerHeight, containerWidth, platformOS: Platform.OS });
       update();
       setTimeout(update, 0);
     };
