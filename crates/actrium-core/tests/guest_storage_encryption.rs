@@ -1,4 +1,7 @@
-#![cfg(all(target_os = "macos", feature = "guest-storage-sqlcipher"))]
+#![cfg(all(
+    any(target_os = "macos", target_os = "ios"),
+    feature = "guest-storage-sqlcipher"
+))]
 
 #[path = "support/publisher_storage.rs"]
 mod support;

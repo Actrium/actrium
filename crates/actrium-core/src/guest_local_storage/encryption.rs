@@ -1,3 +1,4 @@
+use std::ffi::{c_char, c_void};
 use std::path::{Path, PathBuf};
 
 use libsqlite3_sys as ffi;
@@ -6,7 +7,12 @@ use zeroize::Zeroizing;
 
 use super::{BUSY_TIMEOUT, GuestLocalStorageError};
 
+unsafe extern "C" {
+    fn sqlcipher_version() -> *mut c_char;
+}
+
 pub(super) fn open(path: &Path, key: Vec<u8>) -> Result<Connection, GuestLocalStorageError> {
+    ensure_sqlcipher_linked()?;
     let key = Zeroizing::new(key);
     if key.len() != 32 {
         return Err(GuestLocalStorageError::DatabaseUnlockFailed);
@@ -37,13 +43,28 @@ fn database_path(path: &Path) -> Result<PathBuf, GuestLocalStorageError> {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    // Resolve directory aliases such as macOS /var before SQLite applies NOFOLLOW.
+    // Resolve directory aliases such as /var before SQLite applies NOFOLLOW.
     let directory = directory.canonicalize().map_err(|error| {
         GuestLocalStorageError::DatabaseFailure(format!(
             "could not resolve the Guest storage directory: {error}"
         ))
     })?;
     Ok(directory.join(filename))
+}
+
+// iOS system libsqlite3 exports sqlite3_key for its private SEE codec. When a host app
+// links -lsqlite3 before libactrium_core.a, the linker would otherwise bind rusqlite to
+// that non-SQLCipher codec and never extract SQLCipher's object from the archive.
+// Referencing this SQLCipher-only symbol forces the archive member to be linked in.
+fn ensure_sqlcipher_linked() -> Result<(), GuestLocalStorageError> {
+    // SAFETY: sqlcipher_version returns a sqlite3_mprintf-allocated string that the
+    // caller must release with sqlite3_free.
+    let version = unsafe { sqlcipher_version() };
+    if version.is_null() {
+        return Err(GuestLocalStorageError::EncryptionUnavailable);
+    }
+    unsafe { ffi::sqlite3_free(version.cast::<c_void>()) };
+    Ok(())
 }
 
 fn apply_key(connection: &Connection, key: &[u8]) -> Result<(), GuestLocalStorageError> {

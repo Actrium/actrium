@@ -9461,7 +9461,8 @@ public func actrBridgeContract() -> ActrBridgeContractInfo  {
 })
 }
 /**
- * Return the optional Host capabilities from a validated TOML manifest.
+ * Return optional Host capabilities after parsing and validating the TOML manifest.
+ * Verify the package archive before trusting these declarations.
  */
 public func actrPackageOptionalCapabilities(source: String)throws  -> [String]  {
     return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
