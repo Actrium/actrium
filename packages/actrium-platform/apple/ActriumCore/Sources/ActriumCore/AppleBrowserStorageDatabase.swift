@@ -229,6 +229,20 @@ public final class AppleBrowserStorageDatabase {
         ).map(bookmark(from:))
     }
 
+    /// Tombstoned bookmarks whose stable ids and stored addresses can be reused
+    /// when a local user explicitly re-stars the same canonical address.
+    public func loadDeletedBookmarks() -> [AppleBrowserBookmarkItem] {
+        database.query(
+            """
+            SELECT id, folder_id, title, address, created_at, updated_at, sort_order, favicon, owner_kind, owner_id
+            FROM browser_bookmarks
+            WHERE is_deleted = 1 OR deleted_at IS NOT NULL
+            ORDER BY updated_at DESC, id ASC
+            """,
+            params: []
+        ).map(bookmark(from:))
+    }
+
     private func bookmark(from row: [String: Any]) -> AppleBrowserBookmarkItem {
         AppleBrowserBookmarkItem(
             id: stringValue(row["id"]),

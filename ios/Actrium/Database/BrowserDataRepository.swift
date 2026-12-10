@@ -42,6 +42,13 @@ final class BrowserDataRepository {
         }
     }
 
+    #if DEBUG
+    init(database: AppleBrowserStorageDatabase) {
+        self.database = database
+        syncScheduler = nil
+    }
+    #endif
+
     func syncNow() async -> String? {
         await syncScheduler?.runNow()
     }
@@ -223,7 +230,14 @@ final class BrowserDataRepository {
             // newest page is reused instead of duplicated under a new id.
             let bookmarks = database.loadAllBookmarks()
             let identities = Self.canonicalAddresses(bookmarks.map { $0.address })
-            let existing = bookmarks.first { identities[$0.address] == normalizedAddress }
+            var existing = bookmarks.first { identities[$0.address] == normalizedAddress }
+            if existing == nil {
+                // Unstarring keeps a sync tombstone. Reuse its stable identity
+                // instead of creating a second row for the same canonical URL.
+                let deleted = database.loadDeletedBookmarks()
+                let deletedIdentities = Self.canonicalAddresses(deleted.map { $0.address })
+                existing = deleted.first { deletedIdentities[$0.address] == normalizedAddress }
+            }
             let item = AppleBrowserBookmarkItem(
                 id: existing?.id ?? UUID().uuidString,
                 title: normalizedTitle(title, url: url),

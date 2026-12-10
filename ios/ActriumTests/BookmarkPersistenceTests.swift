@@ -232,6 +232,55 @@ final class BookmarkPersistenceTests: XCTestCase {
         )
     }
 
+    func testRestarringLegacyBookmarkReusesTombstoneForRemoteApply() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bookmark-restore-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let source = try AppleBrowserStorageDatabase(
+            path: root.appendingPathComponent("source.sqlite").path
+        )
+        let remote = try AppleBrowserStorageDatabase(
+            path: root.appendingPathComponent("remote.sqlite").path
+        )
+        let repository = BrowserDataRepository(database: source)
+        let token = UUID().uuidString.lowercased()
+        let address = "https://bookmark-\(token).example/Docs"
+        let legacy = AppleBrowserBookmarkItem(
+            id: UUID().uuidString,
+            title: "Legacy",
+            address: "https://BOOKMARK-\(token.uppercased()).example:443/Docs",
+            createdAtUnixSeconds: 100,
+            updatedAtUnixSeconds: 100
+        )
+        XCTAssertTrue(source.upsertBookmarkItem(legacy))
+
+        // Seed the receiving device with the legacy row's original stable id.
+        let seedResult = try applyRemoteBatch(
+            source.exportDirtySyncBatch(deviceId: "source", generatedAtUnixSeconds: 101),
+            to: remote
+        )
+        XCTAssertEqual(seedResult["failedCount"] as? Int, 0, "Seed apply failed: \(seedResult)")
+
+        XCTAssertTrue(repository.setBookmark(title: "", address: address, favicon: nil, bookmarked: false))
+        XCTAssertTrue(repository.setBookmark(title: "Restored", address: address, favicon: nil, bookmarked: true))
+
+        let restored = source.loadAllBookmarks().filter { sameAddress($0.address, address) }
+        XCTAssertEqual(restored.count, 1)
+        XCTAssertEqual(restored.first?.id, legacy.id)
+        XCTAssertEqual(restored.first?.address, legacy.address)
+
+        let applyResult = try applyRemoteBatch(
+            source.exportDirtySyncBatch(deviceId: "source", generatedAtUnixSeconds: 103),
+            to: remote
+        )
+        XCTAssertEqual(applyResult["failedCount"] as? Int, 0, "Remote apply failed: \(applyResult)")
+        let remoteMatches = remote.loadAllBookmarks().filter { sameAddress($0.address, address) }
+        XCTAssertEqual(remoteMatches.count, 1)
+        XCTAssertEqual(remoteMatches.first?.id, legacy.id)
+    }
+
     func testUnstarringOneCaseVariantKeepsTheOther() {
         let base = uniqueBookmarkAddress()
         let lower = base + "/docs"
@@ -464,6 +513,15 @@ final class BookmarkPersistenceTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    private func applyRemoteBatch(
+        _ batch: String,
+        to database: AppleBrowserStorageDatabase
+    ) throws -> [String: Any] {
+        let result = database.applyRemoteSyncBatch(batch)
+        let data = try XCTUnwrap(result.data(using: .utf8))
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
 
     private func uniqueBookmarkAddress() -> String {
         "https://bookmark-\(UUID().uuidString.lowercased()).example/page"
