@@ -92,6 +92,9 @@ class GuestSurfaceController(
                         shouldEmbed()
                 },
                 beforeCommit = beforeCommit,
+                afterPublication = {
+                    advancePublishedOwner(tabId, frontRevision, attachmentId)
+                },
                 afterCommit = {
                     didEmbed = true
                     surfaceView.visibility = View.VISIBLE
@@ -138,6 +141,18 @@ class GuestSurfaceController(
             attach()
         } else {
             pendingSurfaceAttach = attach
+        }
+    }
+
+    /** An acknowledged adoption may replace a root inside an already embedded
+     *  surface. Advance that owner even when a newer navigation blocks embed. */
+    private fun advancePublishedOwner(tabId: String, frontRevision: String, attachmentId: String) {
+        val owner = DisplayedGuest(tabId, frontRevision, attachmentId)
+        if (surfaceView.visibility == View.VISIBLE && displayed?.tabId == tabId) displayed = owner
+        pendingGuest?.let { pending ->
+            if (pending.previousDisplayed?.tabId == tabId) {
+                pendingGuest = pending.copy(previousDisplayed = owner)
+            }
         }
     }
 

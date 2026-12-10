@@ -295,9 +295,8 @@ class HomeActivity : AppCompatActivity() {
                 val isCurrent = latestGuestAttachRevision == frontRevision &&
                     viewModel.isNavigationCurrent(front.navigationGeneration)
                 val retainedPreviousTab = !embedded && previousActive != null &&
-                    previousActive.tabId != tab.tabId && previousRegistration?.let {
-                        rendererPool.isCommittedOwner(it.tabId, it.frontRevision, it.attachmentId)
-                    } == true
+                    previousActive.tabId != tab.tabId &&
+                    hasLiveCommittedRegistration(previousActive.tabId)
                 if (latestGuestAttachRevision == frontRevision) latestGuestAttachRevision = null
                 // A stale invalidated attempt must not close a newer
                 // navigation's registration or sessions for the same tab.
@@ -306,7 +305,7 @@ class HomeActivity : AppCompatActivity() {
                 // displayed tab remains healthy when this attempt never embedded.
                 closeGuestSessions(setOf(tab.tabId))
                 viewModel.displayAddress(
-                    if (retainedPreviousTab) previousActive?.address.orEmpty() else "",
+                    if (retainedPreviousTab) currentTabAddress(previousActive?.tabId) else "",
                 )
                 presentError(
                     "Could Not Open Guest",
@@ -326,7 +325,7 @@ class HomeActivity : AppCompatActivity() {
             closeGuestSessionIfCurrent(tab.tabId, frontRevision, attachmentId)
             val previousRestored = restorePreviousRegistration(previousRegistration)
             viewModel.displayAddress(
-                if (previousRestored) previousActive?.address.orEmpty() else "",
+                if (previousRestored) currentTabAddress(previousActive?.tabId) else "",
             )
             presentError(
                 "Could Not Open Guest",
@@ -514,9 +513,22 @@ class HomeActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private fun hasLiveCommittedRegistration(tabId: String): Boolean {
+        val current = frontRevisionRegistry.registration(tabId) ?: return false
+        return rendererPool.isCommittedOwner(tabId, current.frontRevision, current.attachmentId)
+    }
+
+    private fun currentTabAddress(tabId: String?): String =
+        GuestTabStore.tabs().firstOrNull { it.tabId == tabId }?.address.orEmpty()
+
     private fun restorePreviousRegistration(registration: FrontRevisionRegistry.Registration?): Boolean {
         registration ?: return false
         if (GuestTabStore.tabs().none { it.tabId == registration.tabId }) return false
+        if (hasLiveCommittedRegistration(registration.tabId)) {
+            // An in-place adoption may have advanced the previous tab's owner
+            // while this navigation was pending. That live revision is valid.
+            return true
+        }
         if (!rendererPool.isCommittedOwner(
                 registration.tabId,
                 registration.frontRevision,

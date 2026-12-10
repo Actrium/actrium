@@ -134,6 +134,7 @@ class RendererProcessPool(
         reuseLoaded: Boolean = false,
         shouldEmbed: () -> Boolean = { true },
         beforeCommit: () -> Unit = {},
+        afterPublication: () -> Unit = {},
         afterCommit: () -> Unit = {},
         onComplete: (result: RendererAttachResult, errorMessage: String?) -> Unit = { _, _ -> },
     ) {
@@ -194,11 +195,17 @@ class RendererProcessPool(
                 // been acknowledged. Until then the previous revision remains
                 // the slot owner and its sessions stay active.
                 val publishAttachment: (adoptionError: String?) -> Unit = publishAttachment@{ adoptionError ->
-                    if (adoptionError != null || !packageReplaced) {
-                        // An earlier adoption may already have swapped the
-                        // renderer root. A failed replacement or cache-only
-                        // reattach cannot prove that the previous owner is live.
-                        val message = adoptionError ?: "The renderer owner could not be confirmed"
+                    val cacheOnlyUncertain = !packageReplaced && synchronized(slot) {
+                        slot.service === service && tabId in slot.tabIds &&
+                            slot.pendingAttachments[attachmentId] === pendingAttachment &&
+                            slot.adoptionPublicationTrackers[tabId]
+                                ?.shouldInvalidateFailedAttachment() == true
+                    }
+                    if (cacheOnlyUncertain) {
+                        // A cache-only attach never changes the renderer root,
+                        // so it cannot resolve an earlier uncertain swap. Let
+                        // a later acknowledged adoption decide the outcome.
+                        val message = "The renderer owner could not be confirmed"
                         if (invalidateUncertainAttachmentIfNeeded(
                                 slot,
                                 service,
@@ -211,6 +218,22 @@ class RendererProcessPool(
                         ) {
                             return@publishAttachment
                         }
+                        restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+                            onComplete(RendererAttachResult.SUPERSEDED, null)
+                        }
+                        return@publishAttachment
+                    }
+                    if (adoptionError != null && invalidateUncertainAttachmentIfNeeded(
+                            slot,
+                            service,
+                            pendingAttachment,
+                            attachmentId,
+                            previous,
+                            adoptionError,
+                            onComplete,
+                        )
+                    ) {
+                        return@publishAttachment
                     }
                     // A stale completion must never replace a newer one: the
                     // attempt may have been released, the tab closed, or the
@@ -266,6 +289,11 @@ class RendererProcessPool(
                                     surfaceView.setChildSurfacePackage(surfacePackage)
                                     afterCommit()
                                 }
+                                // An in-place adoption can replace the root
+                                // inside an already embedded surface without
+                                // running afterCommit. Advance that surface's
+                                // owner and any pending fallback regardless.
+                                afterPublication()
                                 slot.pendingAttachments.remove(attachmentId)
                                 adoptionSequence?.let { sequence ->
                                     slot.adoptionPublicationTrackers[tabId]?.markPublished(sequence)
