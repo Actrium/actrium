@@ -1,12 +1,15 @@
 package io.actrium.app.home
 
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.util.TypedValue
+import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
 import android.view.SurfaceView
@@ -14,6 +17,7 @@ import android.view.inputmethod.EditorInfo
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.OnBackPressedCallback
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -183,6 +187,9 @@ class HomeActivity : AppCompatActivity() {
         configureWebView()
 
         binding.ivBack.setOnClickListener { onBackRequested() }
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = onBackRequested()
+        })
         binding.ivTabs.setOnClickListener {
             awaitingOverviewResult = true
             overviewSelectionVersion = GuestTabStore.selectionVersion
@@ -378,14 +385,16 @@ class HomeActivity : AppCompatActivity() {
             // timeout or the late renderer reply fires.
             if (proceeded.compareAndSet(false, true) && !isFinishing && !isDestroyed) next()
         }
+        binding.root.postDelayed(proceed, SNAPSHOT_TIMEOUT_MS)
         if (currentWebTabId != null) {
-            // The WebView draws in this process; no renderer round-trip and
-            // no timeout fallback are needed.
-            captureWebSnapshot(tabId)
-            proceed()
+            // The WebView lives in this process; no renderer round-trip. The
+            // timeout still guards a stuck PixelCopy.
+            captureWebSnapshot(tabId) {
+                binding.root.removeCallbacks(proceed)
+                proceed()
+            }
             return
         }
-        binding.root.postDelayed(proceed, SNAPSHOT_TIMEOUT_MS)
         guestSurfaceController.captureSnapshot(tabId, SNAPSHOT_MAX_WIDTH) { bytes ->
             val bitmap = bytes?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
             if (bitmap != null) {
@@ -398,15 +407,33 @@ class HomeActivity : AppCompatActivity() {
         }
     }
 
-    /** The WebView renders in this process, so a plain software canvas
-     *  captures it (unlike the renderer's embedded surface). */
-    private fun captureWebSnapshot(tabId: String) {
-        if (webView.width <= 0 || webView.height <= 0) return
+    /** The WebView renders in this process, so PixelCopy captures it directly
+     *  (unlike the renderer's embedded surface). A software-Canvas draw can
+     *  return blank pixels for hardware-accelerated WebView content. */
+    private fun captureWebSnapshot(tabId: String, onDone: () -> Unit) {
+        if (webView.width <= 0 || webView.height <= 0 || !webView.isAttachedToWindow) {
+            onDone()
+            return
+        }
         runCatching {
             val bitmap = Bitmap.createBitmap(webView.width, webView.height, Bitmap.Config.ARGB_8888)
-            webView.draw(Canvas(bitmap))
-            GuestTabStore.setSnapshot(tabId, bitmap)
-        }
+            // The Window overload copies from the window origin, so pass the
+            // WebView's on-screen rect to avoid capturing the status bar.
+            val location = IntArray(2)
+            webView.getLocationInWindow(location)
+            val rect = Rect(
+                location[0], location[1],
+                location[0] + webView.width, location[1] + webView.height,
+            )
+            PixelCopy.request(window, rect, bitmap, { result ->
+                if (result == PixelCopy.SUCCESS) {
+                    GuestTabStore.setSnapshot(tabId, bitmap)
+                } else {
+                    AppLog.w(TAG) { "web snapshot for $tabId failed: $result" }
+                }
+                onDone()
+            }, Handler(Looper.getMainLooper()))
+        }.onFailure { onDone() }
     }
 
     private fun configureWebView() {
@@ -433,14 +460,21 @@ class HomeActivity : AppCompatActivity() {
     private fun loadWebPage(navigation: WebNavigation) {
         if (!viewModel.isNavigationCurrent(navigation.navigationGeneration)) return
         val url = navigation.url
-        // Like a browser, a new address navigates the current web tab in
-        // place; a guest tab stays untouched and a fresh web tab opens instead.
-        val current = GuestTabStore.activeTab()?.takeIf { it.tabId.startsWith(WEB_TAB_PREFIX) }
-        val tabId = current?.tabId ?: WEB_TAB_PREFIX + UUID.randomUUID().toString()
+        // macOS navigateCurrentTab parity: a web address converts the current
+        // tab in place, whatever it showed before. A guest tab is torn down
+        // and replaced (keeping its ID and position); an existing web tab just
+        // navigates. Only the blank state opens a fresh tab.
+        val active = GuestTabStore.activeTab()
+        val isWebTab = active != null && AddressEntry.parse(active.address) is AddressEntry.Web
+        val tabId = active?.tabId ?: WEB_TAB_PREFIX + UUID.randomUUID().toString()
+        if (active != null && !isWebTab) {
+            rendererPool.closeTab(active.tabId)
+            closeGuestSessions(setOf(active.tabId))
+        }
         GuestTabStore.upsert(
             GuestTabStore.GuestTab(
                 tabId = tabId,
-                title = current?.title ?: webTabTitle(url),
+                title = active?.takeIf { isWebTab }?.title ?: webTabTitle(url),
                 address = url,
                 fingerprint = null,
                 packageBytes = null,
@@ -492,10 +526,11 @@ class HomeActivity : AppCompatActivity() {
         Uri.parse(url).host?.takeIf { it.isNotEmpty() } ?: url
 
     /** Hides the WebView when a guest or a blank tab takes over the content
-     *  area. The web tab itself stays in the store and reloads on return. */
+     *  area. Loading deliberately continues in the background so a page that
+     *  is restored by [restoreWebContent] is never left half-loaded. The web
+     *  tab itself stays in the store and reloads on return. */
     private fun hideWebContent() {
         currentWebTabId = null
-        webView.stopLoading()
         webView.visibility = View.GONE
     }
 
@@ -820,7 +855,12 @@ class HomeActivity : AppCompatActivity() {
     }
 
     private fun onBackRequested() {
-        // Placeholder until guest content provides in-page navigation.
+        // Web tabs consume in-page history before the shell exits, matching
+        // browser back on both the bar button and the system back gesture.
+        if (currentWebTabId != null && webView.canGoBack()) {
+            webView.goBack()
+            return
+        }
         finish()
     }
 
@@ -829,7 +869,9 @@ class HomeActivity : AppCompatActivity() {
         private const val SNAPSHOT_MAX_WIDTH = 540
         private const val SNAPSHOT_TIMEOUT_MS = 1000L
 
-        /** Web tab IDs can never collide with guest tabs (realm names). */
+        /** Fresh tabs opened from the blank state get this prefix. A web
+         *  address submitted inside an existing tab converts that tab in
+         *  place instead, keeping its ID (macOS navigateCurrentTab). */
         private const val WEB_TAB_PREFIX = "web:"
     }
 }
