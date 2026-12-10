@@ -71,12 +71,12 @@ internal sealed class ActrWindowsHost(
                 return null;
             case "file.pick":
                 RequireGrant("host:file-import.pick");
-                return await files.PickAsync(input, RequireActive, cancellation);
+                return await files.PickAsync(input, () => RequireActiveGrant("host:file-import.pick"), cancellation);
             case "file.cached":
                 return CachedFile(input);
             case "file.save":
                 RequireGrant("host:file-export.save");
-                return files.Save(input, RequireActive);
+                return files.Save(input, () => RequireActiveGrant("host:file-export.save"));
             default: throw new InvalidDataException("Unknown Windows Host operation.");
         }
     }
@@ -179,6 +179,12 @@ internal sealed class ActrWindowsHost(
         RequireCapability(capability);
         if (permissions.ReadSnapshot().Grants.GetValueOrDefault(capability) != "granted")
             throw new InvalidOperationException("This Windows Host capability was not granted for this tab.");
+    }
+
+    private void RequireActiveGrant(string capability)
+    {
+        RequireActive();
+        RequireGrant(capability);
     }
 
     private object? CachedFile(JsonElement input)
