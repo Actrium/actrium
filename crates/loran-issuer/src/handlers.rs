@@ -389,54 +389,36 @@ async fn check_managed_registration<'e>(
     signer: &Signer,
 ) -> Result<bool, ErrorResponse> {
     use sha2::Digest;
-    let managed: Option<(i64, String, Vec<u8>, Option<String>)> = sqlx::query_as(
-        "SELECT c.profile_sequence,c.actr_type,c.manifest_digest,p.document
-         FROM managed_service_client c LEFT JOIN realm_profile p ON p.realm = c.realm
-         WHERE c.realm = ? AND c.client_key_id = ?",
-    )
-    .bind(&signer.realm)
-    .bind(&signer.key_id)
-    .fetch_optional(db)
-    .await
-    .map_err(|error| membership_error("unavailable", error))?;
-    if let Some((sequence, actr_type, digest, document)) = managed {
+    let managed =
+        platform::realm::managed_service::Authorization::load(db, &signer.realm, &signer.key_id)
+            .await
+            .map_err(|error| membership_error("unavailable", error))?;
+    if let Some(managed) = managed {
         let error = |message: &str| membership_error("service_enrollment_mismatch", message);
-        let document = document.ok_or_else(|| error("managed Realm has no Profile"))?;
-        let profile = actr_protocol::signed_json::parse(document.as_bytes())
-            .map_err(|_| error("invalid managed Realm Profile"))?;
-        let selection = realm_package_selection(profile.clone())?;
-        let (primary, front) = selection
-            .selected()
-            .map_err(|_| error("invalid managed selection"))?;
+        let sources = managed
+            .allowed_sources(&signer.realm)
+            .map_err(|message| error(&message))?;
         let manifest = request
             .manifest_raw
             .as_deref()
             .ok_or_else(|| error("managed Service requires a signed package"))?;
-        if profile["sequence"]
-            .as_i64()
-            .is_none_or(|current| current < sequence)
-            || profile["policy"]["membership"] != "invite-only"
-            || primary.r#type != actr_type
-            || request.actr_type.to_string_repr() != actr_type
-            || sha2::Sha256::digest(manifest).as_slice() != digest
+        if request.realm != signer.realm
+            || request.actr_type.to_string_repr() != managed.actr_type
+            || sha2::Sha256::digest(manifest).as_slice() != managed.manifest_digest
             || request
                 .auth_mode
                 .is_some_and(|mode| mode != RegisterAuthMode::Package as i32)
         {
             return Err(error(
-                "managed registration does not match the authorized primary package",
+                "managed registration does not match the authorized Service package",
             ));
         }
-        let front_type = front.actr_type().map_err(|_| error("invalid Front type"))?;
-        if request
-            .acl
-            .iter()
-            .flat_map(|acl| &acl.rules)
-            .any(|rule| rule.from_type != front_type)
-        {
-            return Err(error(
-                "managed Service ACL may only refer to the selected Front",
-            ));
+        if request.acl.iter().flat_map(|acl| &acl.rules).any(|rule| {
+            !sources.contains(&rule.from_type.to_string_repr())
+                || matches!(&rule.source_realm, Some(actr_protocol::acl_rule::SourceRealm::AnyRealm(_)))
+                || matches!(&rule.source_realm, Some(actr_protocol::acl_rule::SourceRealm::Realm(realm)) if realm != &signer.realm)
+        }) {
+            return Err(error("managed Service ACL requires a same-Realm signed direct dependency edge"));
         }
         return Ok(true);
     }

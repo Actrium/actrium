@@ -906,12 +906,10 @@ fn application_services(
     selection: &actr_protocol::app_profile::AppPackageSelection,
     primary: Uuid,
     dependencies: &BTreeMap<String, Uuid>,
-    open: bool,
+    _open: bool,
 ) -> Result<Vec<ApplicationService>> {
-    anyhow::ensure!(
-        open || dependencies.is_empty(),
-        "applications with multiple managed Services require an Open Realm"
-    );
+    // Invite-only clients are independently scoped by signed package reference.
+    // Admission mode does not change the deployment graph or placement checks.
     let mut ids = dependencies.clone();
     anyhow::ensure!(
         ids.insert(selection.primary_package.clone(), primary)
@@ -1558,6 +1556,88 @@ mod tests {
         assert_eq!(admin["app_id"], stored["realm"]);
         assert_eq!(admin["id"], stored["id"]);
         assert!(admin.get("realm").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn invite_only_composition_keeps_instance_type_digest_and_dag_checks() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(&directory.path().join("asp.db"))?;
+        let capacity = crate::protocol::Capacity {
+            backend: crate::protocol::Backend::Vm,
+            architecture: "x86_64".into(),
+            cpu_millis: 16000,
+            memory_bytes: 32 * 1024 * 1024 * 1024,
+            storage_bytes: 32 * 1024 * 1024 * 1024,
+            profiles: vec!["actr.component/1".into()],
+            storage_class: None,
+            kubernetes: None,
+        };
+        store.invite("Test pool", "invitation")?;
+        let pool = store
+            .enroll("invitation", "csr", &capacity, None, |_| {
+                Ok(("certificate".into(), "fingerprint".into()))
+            })?
+            .pool_id;
+        store.enable_pool(pool, true)?;
+        store.poll(pool, "fingerprint", &capacity, &[], &[], true)?;
+        let mut packages = serde_json::Map::new();
+        let mut ids = BTreeMap::new();
+        for (name, digest) in [("api", "a"), ("worker", "b")] {
+            let actor_type = format!("acme.com/{name}@1.0.0");
+            let package = crate::protocol::Package {
+                name: name.into(),
+                profile: "actr.component/1".into(),
+                service: crate::protocol::Artifact {
+                    sha256: digest.repeat(64),
+                    actor_type: actor_type.clone(),
+                    public_key: String::new(),
+                    key_id: String::new(),
+                },
+                front: None,
+                publisher_id: None,
+            };
+            let resources = crate::protocol::Resources::for_profile(&package.profile);
+            let service = store.prepare(package, name.into(), pool, resources, name, name)?;
+            ids.insert(name.to_owned(), service.id);
+            packages.insert(name.into(),json!({"href":format!("https://acme.com/{name}.actr"),"type":actor_type,"sha256":digest.repeat(64)}));
+        }
+        packages.insert("ui".into(),json!({"href":"https://acme.com/ui.actr","type":"acme.com/ui@1.0.0","sha256":"c".repeat(64)}));
+        packages.get_mut("api").unwrap()["dependencies"] = json!({"worker":"worker"});
+        let mut selection: actr_protocol::app_profile::AppPackageSelection =
+            serde_json::from_value(
+                json!({"primary_package":"api","front_package":"ui","packages":packages}),
+            )?;
+        let primary = ids.remove("api").unwrap();
+        assert_eq!(
+            application_services(&store, &selection, primary, &ids, false)?.len(),
+            2
+        );
+        assert_eq!(
+            application_services(&store, &selection, primary, &ids, true)?.len(),
+            2
+        );
+        let mut reused = ids.clone();
+        reused.insert("worker".into(), primary);
+        assert!(application_services(&store, &selection, primary, &reused, false).is_err());
+        selection
+            .packages
+            .get_mut("worker")
+            .unwrap()
+            .dependencies
+            .insert("api".into(), "api".into());
+        assert!(application_services(&store, &selection, primary, &ids, false).is_err());
+        selection
+            .packages
+            .get_mut("worker")
+            .unwrap()
+            .dependencies
+            .clear();
+        selection.packages.get_mut("worker").unwrap().r#type = "acme.com/api@1.0.0".into();
+        assert!(application_services(&store, &selection, primary, &ids, false).is_err());
+        selection.packages.get_mut("worker").unwrap().r#type = "acme.com/worker@1.0.0".into();
+        selection.packages.get_mut("worker").unwrap().sha256 = "f".repeat(64);
+        assert!(application_services(&store, &selection, primary, &ids, false).is_err());
         Ok(())
     }
 

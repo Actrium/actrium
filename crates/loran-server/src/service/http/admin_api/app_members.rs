@@ -45,6 +45,8 @@ use uuid::Uuid;
 
 #[derive(Deserialize)]
 pub(super) struct ManagedServiceClient {
+    #[serde(default)]
+    package_ref: Option<String>,
     profile_sequence: u64,
     actor_type: String,
     package_digest: String,
@@ -73,8 +75,9 @@ pub(super) async fn enroll_managed_service(
             .and_then(|bytes| bytes.try_into().ok())
             .ok_or_else(|| invalid("expected a base64-encoded 32-byte value"))
     };
-    let key_id = membership::provision_managed_service_client(
+    let key_id = membership::provision_managed_service_client_for_package(
         &realm,
+        input.package_ref.as_deref(),
         input.profile_sequence,
         &input.actor_type,
         &input.package_digest,
@@ -84,6 +87,32 @@ pub(super) async fn enroll_managed_service(
     )
     .await?;
     Ok(reply(json!({"success": true, "key_id": key_id})))
+}
+
+#[derive(Deserialize)]
+pub(super) struct RevokeManagedServiceClient {
+    #[serde(default)]
+    package_ref: Option<String>,
+    key_id: String,
+}
+
+pub(super) async fn revoke_managed_service(
+    State(state): State<Arc<AdminApiState>>,
+    Path(realm): Path<String>,
+    Json(input): Json<RevokeManagedServiceClient>,
+) -> Result<Response> {
+    if !state.realm_writes_enabled {
+        return Ok(realm_writes_disabled_response());
+    }
+    let admin = management(&state)?;
+    if !realm.ends_with(&format!("@{}", admin.provider)) {
+        return Err(invalid(
+            "managed Service revocation requires an AFP-owned Realm",
+        ));
+    }
+    membership::revoke_managed_service_client(&realm, input.package_ref.as_deref(), &input.key_id)
+        .await?;
+    Ok(reply(json!({"success":true})))
 }
 
 pub(crate) struct AppManagement {

@@ -9,7 +9,7 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
-const LORAN_SCHEMA_VERSION: i64 = 23;
+const LORAN_SCHEMA_VERSION: i64 = 24;
 const LORAN_SCHEMA_VERSION_WITH_REALM_CLIENT_KEYS: i64 = 10;
 
 /// Database manager
@@ -62,7 +62,10 @@ impl Database {
         )
         .await?;
         let mut tx = connection.begin().await?;
-        Self::verify_schema(&mut tx).await?;
+        let version = Self::verify_schema(&mut tx).await?;
+        if version == 23 {
+            super::managed_services::preflight(&mut tx).await?;
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -86,6 +89,7 @@ impl Database {
                 | 20
                 | 21
                 | 22
+                | 23
                 | LORAN_SCHEMA_VERSION
         ) {
             // Legacy databases can still report a supported schema version.
@@ -752,6 +756,10 @@ impl Database {
         )
         .execute(&mut *tx)
         .await?;
+
+        // Rebuild under this startup transaction, rather than merely changing
+        // CREATE IF NOT EXISTS (which would retain v23's UNIQUE(realm)).
+        super::managed_services::migrate(&mut tx).await?;
 
         sqlx::query(
             "CREATE INDEX IF NOT EXISTS idx_issued_actr_identity_client_key

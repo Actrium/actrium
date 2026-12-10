@@ -201,7 +201,7 @@ impl ActrAcl {
         let db = get_database();
         let pool = db.get_pool();
 
-        let result = sqlx::query_as::<_, ActrAcl>(
+        let mut result = sqlx::query_as::<_, ActrAcl>(
             "SELECT rowid, realm, source_realm, from_type, to_type, access
              FROM actr_acl
              WHERE realm = ?
@@ -219,6 +219,31 @@ impl ActrAcl {
         .fetch_optional(pool)
         .await?;
 
+        // A Profile update or slot revocation must not leave an old managed
+        // policy usable. Historical registrations identify a rotated-out key.
+        if let Some(rule) = &mut result {
+            let managed_owner: Option<String> = sqlx::query_scalar(
+                "SELECT a.owner_key_id FROM actr_acl a WHERE a.rowid=? AND
+                 (EXISTS(SELECT 1 FROM managed_service_client c WHERE c.realm=a.realm AND c.client_key_id=a.owner_key_id)
+                  OR EXISTS(SELECT 1 FROM managed_actr_registration r WHERE r.realm=a.realm AND r.client_key_id=a.owner_key_id AND r.managed_service=1))",
+            ).bind(rule.rowid).fetch_optional(pool).await?;
+            if let Some(key_id) = managed_owner {
+                let mut conn = pool.acquire().await?;
+                let current =
+                    super::managed_service::Authorization::load(&mut *conn, target_realm, &key_id)
+                        .await?;
+                let allowed = current.is_some_and(|auth| {
+                    auth.actr_type == to_type
+                        && auth
+                            .allowed_sources(target_realm)
+                            .is_ok_and(|sources| sources.contains(from_type))
+                });
+                rule.access &= allowed
+                    && super::membership::check_key_on(&mut conn, target_realm, &key_id)
+                        .await
+                        .is_ok();
+            }
+        }
         Ok(result)
     }
 
@@ -256,17 +281,36 @@ impl ActrAcl {
         rules: &[Self],
         signer: &Signer,
     ) -> Result<(), RealmError> {
-        let managed_service: bool = sqlx::query_scalar(
-            "SELECT EXISTS(
-                SELECT 1 FROM managed_service_client c
-                JOIN realm_client_key k ON k.realm = c.realm AND k.key_id = c.client_key_id
-                WHERE c.realm = ?1 AND c.client_key_id = ?2 AND k.revoked_at IS NULL
-            )",
+        let managed = super::managed_service::Authorization::load(
+            &mut **transaction,
+            &signer.realm,
+            &signer.key_id,
         )
-        .bind(&signer.realm)
-        .bind(&signer.key_id)
-        .fetch_one(&mut **transaction)
         .await?;
+        let managed_service = managed.is_some();
+        if let Some(managed) = managed {
+            super::membership::check_key_on(transaction, &signer.realm, &signer.key_id)
+                .await
+                .map_err(|error| RealmError::ValidationError(error.to_string()))?;
+            super::Realm::validate_realm_on(&mut **transaction, &signer.realm)
+                .await
+                .map_err(|error| RealmError::ValidationError(error.to_string()))?;
+            let sources = managed
+                .allowed_sources(&signer.realm)
+                .map_err(RealmError::ValidationError)?;
+            if managed.actr_type != to_type
+                || rules.iter().any(|rule| {
+                    rule.realm != signer.realm
+                        || rule.to_type != to_type
+                        || rule.source_realm.as_deref() != Some(signer.realm.as_str())
+                        || !sources.contains(&rule.from_type)
+                })
+            {
+                return Err(RealmError::ValidationError(
+                    "managed ACL requires its own target and same-Realm signed direct edges".into(),
+                ));
+            }
+        }
         let owner_key =
             (signer.role == Role::Owner || managed_service).then_some(signer.key_id.as_str());
         Self::replace_rules(transaction, &signer.realm, to_type, rules, owner_key).await
@@ -336,7 +380,7 @@ impl ActrAcl {
                    SELECT 1 FROM managed_service_client c
                    JOIN realm_client_key k ON k.realm = c.realm AND k.key_id = c.client_key_id
                    WHERE c.realm = a.realm AND c.client_key_id = a.owner_key_id
-                     AND k.revoked_at IS NULL
+                     AND c.actr_type = a.to_type AND k.revoked_at IS NULL
                )
              ORDER BY a.to_type LIMIT 1",
         )
