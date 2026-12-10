@@ -41,11 +41,28 @@ target 'Actrium' do
   # Opt-in until upstream ships iOS binaries on npm: the published @goaskaway
   # podspecs support only macOS, so declaring these pods unconditionally breaks
   # a clean `pod install` (and the TestFlight path). The staging script
-  # ios/Scripts/install-supramark-ios-local.sh drops the marker below next to
-  # the staged packages; Metro's resolver gates the iOS renderer on the same
-  # marker, so an unstaged install keeps the previous "unavailable" behaviour.
+  # ios/Scripts/install-supramark-ios-local.sh writes a manifest marker whose
+  # sha256/directory lines are re-verified here on every install: a later
+  # dependency reinstall that replaces a staged podspec or drops an
+  # xcframework disables the pods again even if the marker file survives.
+  # Metro's resolver applies the same verification for the JS renderer.
+  require 'digest'
   supramark_ios_marker = File.join(actrium_runtime_path, 'node_modules', '.supramark-ios-staged')
-  if File.exist?(supramark_ios_marker)
+  supramark_ios_packages = File.join(actrium_runtime_path, 'node_modules', '@goaskaway')
+  supramark_ios_staged = File.file?(supramark_ios_marker) && begin
+    lines = File.readlines(supramark_ios_marker).map(&:strip).reject(&:empty?)
+    supramark_ios_valid = lines.all? do |line|
+      if line =~ /\AD\s+(.+)\z/
+        File.directory?(File.join(supramark_ios_packages, Regexp.last_match(1)))
+      else
+        hash, relative = line.split(/\s+/, 2)
+        path = relative && File.join(supramark_ios_packages, relative.strip)
+        path && File.file?(path) && Digest::SHA256.file(path).hexdigest == hash
+      end
+    end
+    !lines.empty? && supramark_ios_valid
+  end
+  if supramark_ios_staged
     ENV['REACT_NATIVE_NODE_MODULES_DIR'] ||= File.join(actrium_runtime_path, 'node_modules')
     pod 'GraphvizNative', :path => 'ActriumRuntime/node_modules/@goaskaway/graphviz-anywhere-rn'
     pod 'RNSVG', :path => 'ActriumRuntime/node_modules/react-native-svg'

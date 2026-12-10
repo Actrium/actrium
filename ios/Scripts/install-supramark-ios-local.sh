@@ -84,5 +84,17 @@ if [ "$staged_count" -ne "${#packages[@]}" ]; then
   exit 1
 fi
 
-printf 'Supramark iOS staging marker. Delete by re-running pnpm install or remove this file to opt out.\n' > "$STAGING_MARKER"
+# The marker doubles as a manifest of the staged artifacts: one sha256 line
+# per staged podspec (shasum's "<hash>  <path>" format) plus one "D  <path>"
+# line per staged xcframework, all relative to node_modules/@goaskaway. Both
+# gates (ios/Podfile and metro.config.js) re-verify every line on each use,
+# so a later pnpm install that replaces or removes a staged package disables
+# iOS Supramark again even though the marker file itself survives.
+{
+  for entry in "${packages[@]}"; do
+    IFS='|' read -r npm_name _ podspec framework <<< "$entry"
+    (cd "$NODE_MODULES" && shasum -a 256 "$npm_name/$podspec.podspec")
+    printf 'D  %s\n' "$npm_name/ios/Frameworks/$framework"
+  done
+} > "$STAGING_MARKER"
 echo "Supramark iOS frameworks staged. Next: cd ios && pod install"

@@ -113,12 +113,17 @@ final class GuestMenuModule: NSObject {
                   ),
                   let window = rootView.window,
                   let presenter = Self.presenter(in: window),
-                  presenter.view.window != nil else {
+                  presenter.view.window != nil,
+                  // During another UIKit transition the presenter still has a
+                  // window, but UIKit declines a new presentation outright.
+                  !presenter.isBeingDismissed,
+                  !presenter.isBeingPresented else {
                 reject("guest_menu_failed", "A menu is already open or the tab is unavailable.", nil)
                 return
             }
             let presentation = GuestMenuPresentation(
-                tabId: tabUUID, reloadKey: reloadKey.intValue, windowId: windowId, resolve: resolve
+                tabId: tabUUID, reloadKey: reloadKey.intValue, windowId: windowId,
+                resolve: resolve, reject: reject
             )
             presentation.onSettle = { Self.activePresentation = nil }
             Self.activePresentation = presentation
@@ -148,16 +153,19 @@ private final class GuestMenuPresentation: NSObject, UIAdaptivePresentationContr
     private let reloadKey: Int
     private let windowId: UUID?
     private let resolve: RCTPromiseResolveBlock
+    private let reject: RCTPromiseRejectBlock
     private var settled = false
     private var observers: [NSObjectProtocol] = []
     private(set) weak var alert: UIAlertController?
     var onSettle: () -> Void = {}
 
-    init(tabId: UUID, reloadKey: Int, windowId: UUID?, resolve: @escaping RCTPromiseResolveBlock) {
+    init(tabId: UUID, reloadKey: Int, windowId: UUID?,
+         resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock) {
         self.tabId = tabId
         self.reloadKey = reloadKey
         self.windowId = windowId
         self.resolve = resolve
+        self.reject = reject
     }
 
     func present(content: GuestMenuModule.Content, in rootView: UIView, presenter: UIViewController, window: UIWindow) {
@@ -206,12 +214,30 @@ private final class GuestMenuPresentation: NSObject, UIAdaptivePresentationContr
         })
 
         presenter.present(alert, animated: true) { [weak self, weak alert] in
-            // A refused presentation leaves the alert without a presenter;
-            // unblock the caller instead of hanging.
             if alert?.presentingViewController == nil {
-                self?.settle(with: nil)
+                self?.failRefused()
             }
         }
+        // UIKit declines a presentation requested during another transition
+        // even when the presenter is in a window, and the completion above
+        // gives no reliable failure signal. A normal present() establishes
+        // the presenting relationship synchronously, so check it directly:
+        // missing on the next runloop turn (with a short grace period for an
+        // in-flight transition) means refused. Settle now — waiting for the
+        // next menu request would leave the JS control pending and unable to
+        // retry the same control.
+        DispatchQueue.main.async { [weak self, weak alert] in
+            guard alert?.presentingViewController == nil else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self, weak alert] in
+                if alert?.presentingViewController == nil {
+                    self?.failRefused()
+                }
+            }
+        }
+    }
+
+    private func failRefused() {
+        fail("guest_menu_failed", "The menu could not be presented.")
     }
 
     private func choose(_ value: String) {
@@ -234,11 +260,22 @@ private final class GuestMenuPresentation: NSObject, UIAdaptivePresentationContr
     func settle(with value: String?) {
         guard !settled else { return }
         settled = true
+        tearDown()
+        resolve(value)
+    }
+
+    private func fail(_ code: String, _ message: String) {
+        guard !settled else { return }
+        settled = true
+        tearDown()
+        reject(code, message, nil)
+    }
+
+    private func tearDown() {
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         observers = []
         alert?.presentationController?.delegate = nil
         onSettle()
-        resolve(value)
     }
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {

@@ -26,13 +26,37 @@ const resolveWithDefault = (context, moduleName, platform) =>
   context.resolveRequest(context, moduleName, platform);
 
 // The native Supramark renderer and its SVG backend are linked on both Apple
-// shells. iOS is gated on the staging marker written by
+// shells. iOS is gated on the staging manifest written by
 // ios/Scripts/install-supramark-ios-local.sh: the published @goaskaway
 // packages ship no iOS binaries, so an unstaged install must keep resolving
-// to the "unavailable" fallback (the Podfile gates the pods on this marker).
+// to the "unavailable" fallback. Every manifest line is re-verified here
+// (podspec sha256, xcframework presence), so a dependency reinstall that
+// replaces a staged package disables the renderer again even when the marker
+// file itself survives. The Podfile applies the same verification.
+const crypto = require('crypto');
 const supramarkIosStagingMarker = path.join(projectNodeModules, '.supramark-ios-staged');
+const supramarkIosPackages = path.join(projectNodeModules, '@goaskaway');
+const supramarkIosStagingValid = () => {
+  let lines;
+  try {
+    lines = fs.readFileSync(supramarkIosStagingMarker, 'utf8')
+      .split('\n').map((line) => line.trim()).filter(Boolean);
+  } catch {
+    return false;
+  }
+  if (lines.length === 0) return false;
+  return lines.every((line) => {
+    if (/^D\s+/.test(line)) {
+      return fs.existsSync(path.join(supramarkIosPackages, line.replace(/^D\s+/, '')));
+    }
+    const [hash, ...rest] = line.split(/\s+/);
+    const file = path.join(supramarkIosPackages, rest.join(' '));
+    if (!hash || rest.length === 0 || !fs.existsSync(file)) return false;
+    return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') === hash;
+  });
+};
 const usesSupramarkRenderer = (platform) =>
-  platform === 'macos' || (platform === 'ios' && fs.existsSync(supramarkIosStagingMarker));
+  platform === 'macos' || (platform === 'ios' && supramarkIosStagingValid());
 
 const defaultConfig = getDefaultConfig(projectRoot);
 const customConfig = {
