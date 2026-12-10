@@ -204,6 +204,17 @@ struct ReactNativeRootRepresentable: UIViewRepresentable {
             if !tab.permissions.isEmpty {
                 dict["permissions"] = tab.permissions
             }
+            // Same local storage document injection as SingleTabRootView.
+            if let manifest = tab.capabilityManifestJSON,
+               let origin = tab.preparedLocalStorage?.origin ?? tab.localStorageOrigin {
+                dict["localStorageDocumentId"] = GuestLocalStorageManager.shared.prepare(
+                    tabId: tab.id, reloadKey: tab.reloadNonce,
+                    origin: origin,
+                    principal: tab.preparedLocalStorage?.principal ?? origin,
+                    publisherIdentity: tab.localStoragePublisherIdentity,
+                    manifest: manifest, permissions: tab.permissions
+                )
+            }
 
             // v2.0: Use Priority Single Engine Structure (unified bundle)
             if let unifiedScript = tab.unifiedScript {

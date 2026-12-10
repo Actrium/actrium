@@ -822,6 +822,7 @@ class BrowserViewModel: ObservableObject {
         realmNavigations.removeValue(forKey: id)?.task.cancel()
         RealmServiceBindings.shared.remove(id, windowId: windowId)
         capabilitySessionGrants.clear(tabId: id, windowId: windowId)
+        GuestLocalStorageManager.shared.remove(id)
         GuestFileImportModule.discardCachedFiles(forTab: id, windowId: windowId)
 
         // Cleans up caches View
@@ -1558,6 +1559,10 @@ class BrowserViewModel: ObservableObject {
             tabs[index].contractName = manifestInfo.contractName
             tabs[index].contractVersion = manifestInfo.contractVersion
             tabs[index].permissions = manifestInfo.permissions
+            tabs[index].capabilityManifestJSON = manifestInfo.capabilityManifestJSON
+            if isDirectory.boolValue {
+                tabs[index].localStorageOrigin = manifestInfo.storageOrigin(devDirectory: resolvedURL)
+            }
             tabs[index].leftPanelDefaultVisible = manifestInfo.leftPanelDefaultVisible
             tabs[index].rightPanelDefaultVisible = manifestInfo.rightPanelDefaultVisible
             leftPanelVisibility[tabs[index].id] = manifestInfo.leftPanelDefaultVisible
@@ -1758,7 +1763,10 @@ class BrowserViewModel: ObservableObject {
         recordsHistory: Bool = true,
         checkCurrent: (@MainActor () throws -> Void)? = nil,
         requireSignature: Bool = false,
-        additionalTrustedKeys: [Data] = []
+        additionalTrustedKeys: [Data] = [],
+        localStorageOrigin: String? = nil,
+        localStoragePublisherIdentity: String? = nil,
+        preparedLocalStorage: PreparedLocalStorage? = nil
     ) async throws {
         let resolvedURL = fileURL.standardizedFileURL
         guard FileManager.default.fileExists(atPath: resolvedURL.path) else {
@@ -1798,6 +1806,12 @@ class BrowserViewModel: ObservableObject {
                 additionalTrustedKeys: additionalTrustedKeys
             )
             let tabTitle = manifestInfo.name ?? resolvedURL.deletingPathExtension().lastPathComponent
+            // Realm fronts pass their signed origin explicitly; a local dev
+            // directory derives its `dev:<path>` origin here. Local .actr
+            // archives have neither a verified key nor a dev directory, so
+            // they get no storage origin.
+            let storageOrigin = localStorageOrigin
+                ?? manifestInfo.storageOrigin(devDirectory: isDirectory.boolValue ? resolvedURL : nil)
 
             let guestScript = readGuestScript(fromRoot: rootDir)
 
@@ -1833,7 +1847,10 @@ class BrowserViewModel: ObservableObject {
                         rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible,
                         replacingTabId: replacingTabId,
                         realmAddress: realmAddress,
-                        recordsHistory: recordsHistory
+                        recordsHistory: recordsHistory,
+                        localStorageOrigin: storageOrigin,
+                        localStoragePublisherIdentity: localStoragePublisherIdentity,
+                        preparedLocalStorage: preparedLocalStorage
                     )
                 } else if leftPanelScript != nil || rightPanelScript != nil {
                     self.appendRuntimeTab(
@@ -1850,7 +1867,10 @@ class BrowserViewModel: ObservableObject {
                         rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible,
                         replacingTabId: replacingTabId,
                         realmAddress: realmAddress,
-                        recordsHistory: recordsHistory
+                        recordsHistory: recordsHistory,
+                        localStorageOrigin: storageOrigin,
+                        localStoragePublisherIdentity: localStoragePublisherIdentity,
+                        preparedLocalStorage: preparedLocalStorage
                     )
                 } else if let script = guestScript {
                     self.appendRuntimeTab(
@@ -1864,7 +1884,10 @@ class BrowserViewModel: ObservableObject {
                         capabilityManifestJSON: manifestInfo.capabilityManifestJSON,
                         replacingTabId: replacingTabId,
                         realmAddress: realmAddress,
-                        recordsHistory: recordsHistory
+                        recordsHistory: recordsHistory,
+                        localStorageOrigin: storageOrigin,
+                        localStoragePublisherIdentity: localStoragePublisherIdentity,
+                        preparedLocalStorage: preparedLocalStorage
                     )
                 } else {
                     let html = self.renderACTRInfoHTML(
@@ -1913,6 +1936,7 @@ class BrowserViewModel: ObservableObject {
 
         do {
             let manifestInfo = try readPackageManifest(fromRoot: directoryURL)
+            let storageOrigin = manifestInfo.storageOrigin(devDirectory: directoryURL)
             let tabTitle = manifestInfo.name ?? directoryURL.lastPathComponent
             logger.debug("📂 [loadFromDevDirectory] Load Development Directory: \(tabTitle)")
 
@@ -1946,8 +1970,10 @@ class BrowserViewModel: ObservableObject {
                         contractName: manifestInfo.contractName,
                         contractVersion: manifestInfo.contractVersion,
                         permissions: manifestInfo.permissions,
+                        capabilityManifestJSON: manifestInfo.capabilityManifestJSON,
                         leftPanelDefaultVisible: manifestInfo.leftPanelDefaultVisible,
-                        rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible
+                        rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible,
+                        localStorageOrigin: storageOrigin
                     )
                 } else if leftPanelScript != nil || rightPanelScript != nil {
                     self?.appendRuntimeTab(
@@ -1959,8 +1985,10 @@ class BrowserViewModel: ObservableObject {
                         contractName: manifestInfo.contractName,
                         contractVersion: manifestInfo.contractVersion,
                         permissions: manifestInfo.permissions,
+                        capabilityManifestJSON: manifestInfo.capabilityManifestJSON,
                         leftPanelDefaultVisible: manifestInfo.leftPanelDefaultVisible,
-                        rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible
+                        rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible,
+                        localStorageOrigin: storageOrigin
                     )
                 } else if let script = guestScript {
                     self?.appendRuntimeTab(
@@ -1970,7 +1998,9 @@ class BrowserViewModel: ObservableObject {
                         guestScript: script,
                         contractName: manifestInfo.contractName,
                         contractVersion: manifestInfo.contractVersion,
-                        permissions: manifestInfo.permissions
+                        permissions: manifestInfo.permissions,
+                        capabilityManifestJSON: manifestInfo.capabilityManifestJSON,
+                        localStorageOrigin: storageOrigin
                     )
                 } else {
                     logger.warning(" [loadFromDevDirectory] No script file found")
@@ -2000,7 +2030,10 @@ class BrowserViewModel: ObservableObject {
         rightPanelDefaultVisible: Bool = false,
         replacingTabId: UUID? = nil,
         realmAddress: URL? = nil,
-        recordsHistory: Bool = true
+        recordsHistory: Bool = true,
+        localStorageOrigin: String? = nil,
+        localStoragePublisherIdentity: String? = nil,
+        preparedLocalStorage: PreparedLocalStorage? = nil
     ) {
         // Same-tab replace (actr:// discovery funnel): update the originating
         // tab in place so the address bar replaces instead of a second tab
@@ -2040,6 +2073,9 @@ class BrowserViewModel: ObservableObject {
             tabs[index].contractVersion = contractVersion
             tabs[index].permissions = permissions
             tabs[index].capabilityManifestJSON = capabilityManifestJSON
+            tabs[index].localStorageOrigin = localStorageOrigin
+            tabs[index].localStoragePublisherIdentity = localStoragePublisherIdentity
+            tabs[index].preparedLocalStorage = preparedLocalStorage
             tabs[index].leftPanelDefaultVisible = leftPanelDefaultVisible
             tabs[index].rightPanelDefaultVisible = rightPanelDefaultVisible
             tabs[index].status = .alive
@@ -2077,6 +2113,9 @@ class BrowserViewModel: ObservableObject {
             unifiedScript: unifiedScript,
             guestExtractedPath: guestExtractedPath,
             capabilityManifestJSON: capabilityManifestJSON,
+            localStorageOrigin: localStorageOrigin,
+            localStoragePublisherIdentity: localStoragePublisherIdentity,
+            preparedLocalStorage: preparedLocalStorage,
             guestEntry: guestEntry,
             contractName: contractName,
             contractVersion: contractVersion,
@@ -2369,6 +2408,10 @@ extension BrowserViewModel {
         tabs[index].unifiedScript = nil
         tabs[index].guestExtractedPath = nil
         tabs[index].capabilityManifestJSON = nil
+        tabs[index].localStorageOrigin = nil
+        tabs[index].localStoragePublisherIdentity = nil
+        tabs[index].preparedLocalStorage = nil
+        GuestLocalStorageManager.shared.remove(tabId)
         tabs[index].guestEntry = nil
 
         tabs[index].url = url
@@ -2780,6 +2823,9 @@ extension BrowserViewModel {
                 let publisher = try await realmPublisher(for: profile.packageType)
                 try Task.checkCancellation()
                 guard try profileIsCurrent() else { return }
+                guard let publisherIdentity = publisher.storageIdentity else {
+                    throw GuestLocalStorageError.InvalidPublisher(message: "Verified Publisher identity is missing.")
+                }
                 let publisherKeys = publisher.fixedArchiveVerificationKeys
 
                 let digest = profile.packageSha256.lowercased()
@@ -2841,6 +2887,27 @@ extension BrowserViewModel {
                 }
                 guard try profileIsCurrent() else { return }
 
+                // Guest local storage: resolve the signed origin before the
+                // front is imported. A failure here (e.g. migration consent,
+                // which iOS does not offer) only costs this tab its storage.
+                let storageOrigin = manifest.storageOrigin(
+                    devDirectory: nil, applicationTemplateId: profile.applicationTemplateId
+                )
+                let preparedStorage: PreparedLocalStorage?
+                do {
+                    preparedStorage = try await GuestLocalStorageManager.shared.prepareForActivation(
+                        origin: storageOrigin, publisherIdentity: publisherIdentity,
+                        manifest: manifest.capabilityManifestJSON, permissions: manifest.permissions
+                    )
+                } catch {
+                    logger.warning("Realm \(realmName): local storage preparation failed: \(error)")
+                    preparedStorage = nil
+                }
+                try await RealmProfileStore.requirePublisherKeys(
+                    [.init(publicKey: verified.trustedKey, domain: publisher.domain)],
+                    database: GuestStorageDatabase.shared
+                )
+
                 try await importACTRPackageAsync(
                     from: frontDirectory,
                     replacingTabId: replacingTabId,
@@ -2848,7 +2915,10 @@ extension BrowserViewModel {
                     recordsHistory: recordsHistory,
                     checkCurrent: checkCurrent,
                     requireSignature: true,
-                    additionalTrustedKeys: publisherKeys
+                    additionalTrustedKeys: publisherKeys,
+                    localStorageOrigin: storageOrigin,
+                    localStoragePublisherIdentity: publisherIdentity,
+                    preparedLocalStorage: preparedStorage
                 )
                 try checkCurrent()
                 if let binding = candidateBinding {
@@ -2940,8 +3010,8 @@ extension BrowserViewModel {
         guard let body = String(data: data, encoding: .utf8) else {
             throw RealmServiceError(message: "The Publisher information is not valid text.")
         }
-        return try RealmProfileStore.acceptPublisher(
-            body: body, domain: domain, preferences: .standard
+        return try await RealmProfileStore.acceptPublisher(
+            body: body, domain: domain, preferences: .standard, database: GuestStorageDatabase.shared
         )
     }
 
