@@ -330,6 +330,18 @@ test('reports a failed parse and keeps the last successful result while retrying
   expect(renderer.root.findByType('paragraph').props.children).toBe('Recovered');
 });
 
+test('copies toolbar selections through the Host selection surface', async () => {
+  const copied = mock();
+  const surface = { ...createDocumentSelection(), toolbar: true, writeText: copied };
+  await render({ markdown: 'First' }, surface);
+  const { selection } = renderer.root.findByType(Renderer).props;
+  expect(selection.toolbar).toBe(true);
+
+  selection.onAction({ payload: '# First', text: 'First' });
+  selection.onAction({ payload: undefined, text: 'First' });
+  expect(copied.mock.calls).toEqual([['# First'], ['First']]);
+});
+
 test('reports the new selection to the Host after error text changes', async () => {
   const surface = createDocumentSelection();
   const copy = mock();
