@@ -20,6 +20,8 @@
     <Compile Include="../../../src/ActrTabPresentation.cs" />
     <Compile Include="../../../src/ActrTabStorage.cs" />
     <Compile Include="../../../src/ActrTabSession.cs" />
+    <Compile Include="../../../src/ActrDiscoverySession.cs" />
+    <Compile Include="../../../src/NavigationPolicy.cs" />
     <None Include="$(CoreLibraryPath)" Link="actrium_core.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

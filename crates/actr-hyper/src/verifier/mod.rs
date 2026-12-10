@@ -17,7 +17,9 @@ use tokio_util::sync::CancellationToken;
 
 mod facts;
 mod view;
-pub use facts::{CATALOG_FILE, keel_host_manifest, wasm_catalog, wasm_host_manifest};
+pub use facts::{
+    CATALOG_FILE, keel_host_manifest, keel_windows_host_manifest, wasm_catalog, wasm_host_manifest,
+};
 pub(crate) use facts::{Snapshot, keel_components};
 pub use view::{ActrAssuranceDetail, AssuranceReview};
 

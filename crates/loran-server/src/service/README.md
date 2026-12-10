@@ -26,15 +26,20 @@ Generate the WASM capability catalog next to the deployed executable. Use the de
 /path/to/actr verifier host-catalog > /path/to/host-capability-catalog.json
 /path/to/actr verifier host-manifest > wasm-host.json
 /path/to/actr verifier host-manifest --actrium-app /path/to/Actrium.app > keel-host.json
+/path/to/actr verifier host-manifest --actrium-windows-dir /path/to/windows-payload > keel-windows-host.json
 /path/to/actr verifier policy-digest rules.json
 ```
+
+Generate the Windows manifest from the final installer payload or installed directory. It includes
+the Windows capability catalog, application binaries, and RNW renderer and bundle. Use the actual
+release payload so its digests match the evidence reported by the Host.
 
 Add the policy and Host manifests to the HTTPS Loran configuration. Relative paths resolve from the directory containing `loran.toml`.
 
 ```toml
 [services.verifier.realms."echo@loran.example"]
 rules_file = "verifier/rules.json"
-host_manifest_files = ["verifier/wasm-host.json", "verifier/keel-host.json"]
+host_manifest_files = ["verifier/wasm-host.json", "verifier/keel-host.json", "verifier/keel-windows-host.json"]
 ```
 
 Use `actr verifier realm-config echo@loran.example` to print the verified Profile's `[verifier]` section for an enrolled Service. The open-Service startup path obtains the section during its existing signed Profile fetch. The macOS Host projects it into each Realm Front's configuration.

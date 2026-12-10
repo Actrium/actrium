@@ -11,6 +11,8 @@ const string LegacyBookmarksAddress = "actro://bookmarks";
 
 var tests = new (string Name, Func<Task> Run)[]
 {
+    ("keeps Discovery graph and Verifier responses bound to the live Realm source", ActrDiscoverySessionTests.RunAsync),
+    ("queries every signed App Profile type once and keeps replicas and missing packages", ActrDiscoverySessionTests.FindsAllProfileInstanceTypesAsync),
     ("keeps large selected files scoped to their document and reads bounded chunks", ActrFileReferenceTests.RunAsync),
     ("persists Guest permission decisions within the verified package and Realm scope", ActrGuestPermissionTests.RunAsync),
     ("compresses the top tab strip before overflowing it", () =>
@@ -258,6 +260,16 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertTrue(NavigationPolicy.TryNormalizeAddress("about:BOOKMARKS", out var bookmarks));
         AssertEqual("about:bookmarks", bookmarks);
         AssertFalse(NavigationPolicy.IsInternalAddress("https://actrium.local/history"));
+        return Task.CompletedTask;
+    }),
+    ("routes ACTR Discovery as an internal system page", () =>
+    {
+        const string url = "about:actr-discovery";
+        AssertTrue(NavigationPolicy.TryGetSystemPageAddress(" ABOUT:ACTR-DISCOVERY ", out var canonical));
+        AssertEqual(url, canonical);
+        AssertTrue(NavigationPolicy.IsInternalAddress(url));
+        AssertFalse(NavigationPolicy.TryGetLibraryAddress(url, out _));
+        AssertFalse(NavigationPolicy.TryGetSystemPageAddress("https://example.com/about:actr-discovery", out _));
         return Task.CompletedTask;
     }),
     ("resolves address bar urls without search", () =>

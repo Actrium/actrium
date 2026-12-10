@@ -1,6 +1,8 @@
 //! Generate and inspect Verifier deployment inputs.
 use crate::core::{Command, CommandContext, CommandResult, ComponentType};
-use actr_hyper::verifier::{keel_host_manifest, wasm_catalog, wasm_host_manifest};
+use actr_hyper::verifier::{
+    keel_host_manifest, keel_windows_host_manifest, wasm_catalog, wasm_host_manifest,
+};
 use actr_protocol::verifier::{PrecheckPolicy, VerifierBinding};
 use anyhow::Context as _;
 use async_trait::async_trait;
@@ -21,6 +23,8 @@ enum VerifierCommand {
     HostManifest {
         #[arg(long)]
         actrium_app: Option<PathBuf>,
+        #[arg(long, conflicts_with = "actrium_app")]
+        actrium_windows_dir: Option<PathBuf>,
     },
     /// Compute the digest of a Realm's precheck rule file.
     PolicyDigest { rules_file: PathBuf },
@@ -39,10 +43,14 @@ impl Command for VerifierArgs {
             VerifierCommand::HostCatalog => {
                 println!("{}", serde_json::to_string_pretty(&wasm_catalog())?)
             }
-            VerifierCommand::HostManifest { actrium_app } => {
-                let manifest = match actrium_app {
-                    Some(app) => keel_host_manifest(app)?,
-                    None => wasm_host_manifest(&std::env::current_exe()?)?,
+            VerifierCommand::HostManifest {
+                actrium_app,
+                actrium_windows_dir,
+            } => {
+                let manifest = match (actrium_app, actrium_windows_dir) {
+                    (Some(app), _) => keel_host_manifest(app)?,
+                    (_, Some(directory)) => keel_windows_host_manifest(directory)?,
+                    (None, None) => wasm_host_manifest(&std::env::current_exe()?)?,
                 };
                 println!("{}", serde_json::to_string_pretty(&manifest)?);
             }

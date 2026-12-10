@@ -59,6 +59,9 @@ try {
         if ($entry.Extension -eq '.pdb' -or $entry.Name -eq 'sourcemaps') { continue }
         Copy-Item -LiteralPath $entry.FullName -Destination $helperDestination -Recurse
     }
+    $catalog = Join-Path $destination 'host-capability-catalog.json'
+    Invoke-Checked node @((Join-Path $repo 'packages/actrium/scripts/generate-host-capability-catalog.cjs'),
+        '--windows', $catalog)
     $supramarkModules = (Import-PowerShellDataFile (Join-Path $repo 'windows/rnw/SupramarkNative.psd1')).Modules
     foreach ($module in $supramarkModules) {
         $package = Join-Path $repo "packages/actrium/node_modules/@goaskaway/$($module.Package)"
@@ -66,7 +69,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $package 'LICENSE'), (Join-Path $package 'LICENSES') -Destination $notices -Recurse
     }
     $supramarkLibraries = $supramarkModules | ForEach-Object { "rnw/$($_.Provider).dll"; "rnw/$($_.Runtime)" }
-    $required = @('Actrium.exe', 'actrium_core.dll', 'actr.dll', 'rnw/ActriumRnwHelper.exe',
+    $required = @('Actrium.exe', 'actrium_core.dll', 'actr.dll', 'host-capability-catalog.json', 'rnw/ActriumRnwHelper.exe',
         'rnw/Microsoft.ReactNative.dll', 'rnw/hermes.dll', 'rnw/RNSVG.dll', 'rnw/Bundle/actrium.windows.bundle') + $supramarkLibraries
     foreach ($file in $required) {
         if (-not (Test-Path -LiteralPath (Join-Path $destination $file))) {
