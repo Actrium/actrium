@@ -289,11 +289,11 @@ Deployment settings such as Realm, signaling, and trust are supplied through `ac
 Actrium must not trust this file alone; the result of static installation analysis must agree with
 it.
 
-## 6. Realm signing key and App Profile
+## 6. App signing key and App Profile
 
-### 6.1 Realm signing key: authority descriptor extension
+### 6.1 App signing key: authority descriptor extension
 
-A domain's Realm signing key is published in that domain's descriptor:
+A domain's App signing key is published in that domain's descriptor:
 
 ```text
 https://acme.com/.well-known/actr

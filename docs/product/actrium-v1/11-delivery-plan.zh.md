@@ -70,7 +70,7 @@ flowchart LR
 - `actr://` Realm 链接的测试向量；
 - Publisher Profile schema；
 - Realm 选包和包签名验证向量。
-- Realm 签名 key（authority descriptor 的 `app_signing_keys` 成员与 core relation `apps`，已在 Actr Authority Discovery §4.3–4.4 定义）与 App Profile schema；
+- App 签名 key（authority descriptor 的 `app_signing_keys` 成员与 core relation `apps`，已在 Actr Authority Discovery §4.3–4.4 定义）与 App Profile schema；
 - persistent Actr identity lifecycle ADR；
 - Front–Service session proto；
 - ActrAssurance / ApplicationAssurance / EncGraph schema；
@@ -98,10 +98,10 @@ flowchart LR
 5. hard re-auth 保持同一 ActrId；
 6. Realm 内 Actr serial 永不复用；
 7. current endpoint/presence 与 logical ActrId 分离；
-8. Realm 签名 key、由其签名的 App Profile 和 Realm issuer key discovery；
+8. App 签名 key、由其签名的 App Profile 和 Realm issuer key discovery；
 9. Actr credential 绑定 public key，并以 transcript/SDP challenge 证明私钥持有；
 10. signaling 一次性 ticket/header；
-11. Actr Facility Provider 委派与 failover；一个 Actr Facility Provider 承载多个 Realm，Realm 创建经 Realm 签名 key 签名授权；
+11. Actr Facility Provider 委派与 failover；一个 Actr Facility Provider 承载多个 Realm，Realm 创建经 App 签名 key 签名授权；
 12. per-Realm/TURN-pool key id 与轮换；
 13. Publisher DNS 长度和规范化；
 14. Actr store namespace 接受 instance identity；
@@ -299,7 +299,7 @@ flowchart LR
 - 网络切换；
 - 移动端 suspend/kill；
 - package cache corruption；
-- Realm 签名 key 与 Realm issuer key rotation；
+- App 签名 key 与 Realm issuer key rotation；
 - 大规模 Tab/Service；
 - 长时间 lease；
 - 迁移/回滚；

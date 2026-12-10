@@ -87,17 +87,17 @@ credential、Workspace Provider credential）。Actrium 运行的实例称作 Ac
 | --- | --- |
 | authority descriptor | 每个域名在 `https://<domain>/.well-known/actr` 发布的一份公开 JSON：列出该域名的 Actr 服务，并可携带 `app_signing_keys`、`publisher`、`links`。整体由 HTTPS 保护、未签名，其中 `app_signing_keys` 与 `publisher` 各自签名。 |
 | `links` | authority descriptor 中的路径前缀数组（如 `["/i/"]`），声明本域名下哪些 https 路径是 Realm 链接；前缀由域名自选，没有默认值，Actr Host 只按声明转换。 |
-| `app_signing_keys` | authority descriptor 中的签名成员（Actr Authority Discovery §4.4）：公布 Realm 签名 key、Realm 签名 key 轮换链与 sequence。一个 Realm 域名只需发布一次。 |
-| Realm 签名 key | Realm 域名所有者在 `app_signing_keys` 中公布的 Ed25519 key，是该域名下所有 Realm 的长期信任根，签署 App Profile 与 Actr 管理信封；可有多把，只有 active key 签名，至少一把为 active。从 `keys` 中移除某 key 即吊销它签过的一切。 |
-| Realm 签名 key 持有方 | 持有某 Realm 域名 Realm 签名 key 的一方，即域名所有者；可委托某个 Actr Facility Provider 代持（受托代持对客户端不可见，属已接受的限制）。没有自己域名的个人由 Actr Facility Provider 在其域名下分配 Realm，此时该 Actr Facility Provider 即持有方与信任根。Loran 默认不持有第三方域名的 Realm 签名 key。信任根显示与授权路径见「Actr Facility Provider 域名下的 Realm」。 |
-| Realm 签名 key 轮换链（`rotations`） | 旧 key 签名 `{from, to, public_key, sequence}` 认可新 key 的记录；没有轮换链的 key 变化视为身份变化，需重新确认信任。 |
+| `app_signing_keys` | authority descriptor 中的签名成员（Actr Authority Discovery §4.4）：公布 App 签名 key、App 签名 key 轮换链与 sequence。一个 Realm 域名只需发布一次。 |
+| App 签名 key | Realm 域名所有者在 `app_signing_keys` 中公布的 Ed25519 key，是该域名下所有 Realm 的长期信任根，签署 App Profile 与 Actr 管理信封；可有多把，只有 active key 签名，至少一把为 active。从 `keys` 中移除某 key 即吊销它签过的一切。 |
+| App 签名 key 持有方 | 持有某 Realm 域名 App 签名 key 的一方，即域名所有者；可委托某个 Actr Facility Provider 代持（受托代持对客户端不可见，属已接受的限制）。没有自己域名的个人由 Actr Facility Provider 在其域名下分配 Realm，此时该 Actr Facility Provider 即持有方与信任根。Loran 默认不持有第三方域名的 App 签名 key。信任根显示与授权路径见「Actr Facility Provider 域名下的 Realm」。 |
+| App 签名 key 轮换链（`rotations`） | 旧 key 签名 `{from, to, public_key, sequence}` 认可新 key 的记录；没有轮换链的 key 变化视为身份变化，需重新确认信任。 |
 | `apps` relation | authority descriptor 中指向 App Profile 存放位置的链接。以 `GET <href>/<app_id>` 读取，其中 `<app_id>` 是完整 App ID 中 `@` 前的部分。 |
 | `realm-management` relation | Actr Facility Provider 自身 authority descriptor 中的 Realm 管理请求端点（`POST`，protocol `actr-realm-management/1`）。 |
-| App Profile（`actr.app/v1`） | 每个 Realm 一份的公开文档，由 Realm 签名 key 签名：`app.name`、`app.display_name`、`app.status`、`app.application_template_id`、实例选用的包（`packages` 记录下载地址、SHA-256 与 Actr 类型，`primary_package` 指定 Service，`front_package` 指定 Front）、Realm issuer key、Actr Facility Provider 与端点。放在哪都行（`apps` 位置、Actr Facility Provider、Realm 邀请内嵌），存放方不成为信任根，有效性只看签名；不过期，回滚保护只靠 App Profile sequence；`provider.id` 在 Realm 生命周期内不可变。签名 key 被移除后，回退到仍在 `keys` 中的 key 签署的最近一份。 |
-| 退役 App Profile | `app.status` 为 `retired` 的 App Profile，由 Realm 签名 key 签署，永久有效，Realm 名不再复用。退役只有这一条路径。 |
+| App Profile（`actr.app/v1`） | 每个 Realm 一份的公开文档，由 App 签名 key 签名：`app.name`、`app.display_name`、`app.status`、`app.application_template_id`、实例选用的包（`packages` 记录下载地址、SHA-256 与 Actr 类型，`primary_package` 指定 Service，`front_package` 指定 Front）、Realm issuer key、Actr Facility Provider 与端点。放在哪都行（`apps` 位置、Actr Facility Provider、Realm 邀请内嵌），存放方不成为信任根，有效性只看签名；不过期，回滚保护只靠 App Profile sequence；`provider.id` 在 Realm 生命周期内不可变。签名 key 被移除后，回退到仍在 `keys` 中的 key 签署的最近一份。 |
+| 退役 App Profile | `app.status` 为 `retired` 的 App Profile，由 App 签名 key 签署，永久有效，Realm 名不再复用。退役只有这一条路径。 |
 | Realm issuer key | Issuer 为每个 Realm 持有的签名 key：私钥在 Actr Facility Provider 的 Issuer Signer 中，公钥列在 App Profile。 |
 | Actr credential | Issuer 签发给 Actr 的短期凭证：issuer 字段即 Realm 名，绑定 ActrId、Actr key、Actr 类型、Realm、有效期、principal/client binding（成员 id、Realm 客户端 key id）与签发时的角色。它证明 Actr key、身份与 claims，不单独证明对端实际运行的代码。 |
-| Web PKI / pin | 首次信任 Realm 签名 key 靠 HTTPS 证书体系，或企业预置的 key（pin）。 |
+| Web PKI / pin | 首次信任 App 签名 key 靠 HTTPS 证书体系，或企业预置的 key（pin）。 |
 
 ## 6. Actr Facility Provider 与 Realm 管理
 
@@ -105,8 +105,8 @@ credential、Workspace Provider credential）。Actrium 运行的实例称作 Ac
 | --- | --- |
 | Actr Facility Provider（AFP） | Actr 生态中承担平台职责的提供方或运营方（例如一套正在运营的 Loran 部署），提供应用的创建与管理、Issuer、Signaling、STUN/TURN/Relay（ICE）等平台能力，并承载多个 Realm。与 Workspace Provider、Actr Service Provider 不是同一概念。 |
 | Actr Facility Provider ID | Actr Facility Provider 自己的 DNS authority（如 `provider.example`）。Realm 与创建时的 Actr Facility Provider 永久绑定，App Profile 中 `provider.id` 不可更改；访问 Realm 只使用其 App Profile 指定的 Actr Facility Provider，不回退到其他 Actr Facility Provider。 |
-| Realm 管理请求 | 发往 `realm-management` 端点的请求：`create_realm`、`publish_profile`、`reissue_owner_invite`、`draft_profile`（字段 `realm` 为完整 Realm 名），只用于 Actr Facility Provider 域名以外的 Realm，是 Realm 签名 key 持有方签名服务签发的 Actr 管理信封（含受托代持的 Actr Facility Provider）。 |
-| Actr 管理信封 | Realm 管理请求、`register_publisher` 与 membership 请求共用的签名请求格式（Actr management envelope）：JCS + detached Ed25519，绑定 `provider_id`、≤5 分钟有效、nonce 防重放；签名 key 分别是 active Realm 签名 key、active Publisher Profile 签名 key 与成员的 Realm 客户端 key。 |
+| Realm 管理请求 | 发往 `realm-management` 端点的请求：`create_realm`、`publish_profile`、`reissue_owner_invite`、`draft_profile`（字段 `realm` 为完整 Realm 名），只用于 Actr Facility Provider 域名以外的 Realm，是 App 签名 key 持有方签名服务签发的 Actr 管理信封（含受托代持的 Actr Facility Provider）。 |
+| Actr 管理信封 | Realm 管理请求、`register_publisher` 与 membership 请求共用的签名请求格式（Actr management envelope）：JCS + detached Ed25519，绑定 `provider_id`、≤5 分钟有效、nonce 防重放；签名 key 分别是 active App 签名 key、active Publisher Profile 签名 key 与成员的 Realm 客户端 key。 |
 | pending / active Realm | 创建过程的状态：`create_realm` 后为 pending Realm；持有方以 `publish_profile` 提交签名 App Profile 后为 active Realm（Actr Facility Provider 域名下的 Realm 由 Actr Facility Provider 自签，无需此步）。只有 active Realm 签发 Actr credential、接受 Signaling 连接和分配 TURN；过期的 pending Realm 由 Actr Facility Provider 自动清理。 |
 | owner 邀请 | 角色为 owner 的 Realm 邀请，把一个 Realm 的管理权交给其 owner：持有方首次 `publish_profile` 激活时、Actr Facility Provider 运营者创建时一次性返回；owner 丢失全部客户端时由持有方（`reissue_owner_invite`）或运营者重新签发，兑换后成为 owner 的新客户端、owner 原有客户端 key 全部撤销。新签发的使此前未用的失效，有效期 7 天。 |
 | 实例运营者 | Loran 实例唯一的系统管理根，管理 Actr Facility Provider 配置与全部 Realm 生命周期。 |
@@ -211,10 +211,10 @@ credential、Workspace Provider credential）。Actrium 运行的实例称作 Ac
 | Application / 应用 | 应用实例（Instance）、Program（混称） | 上层业务统一使用 `Application` 表达应用，`Realm` 下沉为 Actrium 内部身份与信任治理边界（v1 一一对应） |
 | App Profile | Realm Profile、Realm descriptor（`/.well-known/actr/realm.json`） | `actr.app/v1` 取代早期 `actr.realm/v1`（Realm Profile）及 2026-09 C2.2 前的 Realm descriptor，读取路径为 `GET /actr/apps/{domain}/{app_id}` |
 | Realm 名 | 数值 `realm_id`、`actr:realm:<realm_id>:authority` | 2026-09 C3 前的 Realm 标识与 credential issuer；与 RealmId（`@` 左边那段）无关 |
-| Realm 签名 key、`app_signing_keys` | 命名空间 key、`realm_namespace` | 本契约早期草稿用语 |
+| App 签名 key、`app_signing_keys` | Realm 签名 key、`realm_signing_keys`、命名空间 key、`realm_namespace` | 随 App Profile 与 `app_signing_keys` 对齐改名 |
 | RealmId（`realm_id`） | Realm label（`label`） | 改名以与 ActrId 等 *Id 风格统一 |
 | RealmId、Realm 名 | `local_name`、Realm 引用、`dns:`/`local:` 前缀 | 本契约早期草稿用语 |
-| Realm 签名 key 持有方 | 组织域名、托管域名、provider 自有命名空间、组织签名服务 | 本契约早期草稿用语（域名不再分类）；「组织签名服务」仅作为域名分类的说法退役，持有方运行签名服务签发 Actr 管理信封的机制仍在 |
+| App 签名 key 持有方 | Realm 签名 key 持有方、组织域名、托管域名、provider 自有命名空间、组织签名服务 | 随 App Profile 与 `app_signing_keys` 对齐改名（域名不再分类）；「组织签名服务」仅作为域名分类的说法退役，持有方运行签名服务签发 Actr 管理信封的机制仍在 |
 | Actr 管理信封 | 签名信封 | 本契约早期草稿用语 |
 | Realm 客户端 key | 设备 key、device private key | 本契约早期草稿用语 |
 | owner、owner 邀请 | Realm 管理员、Realm 管理 token（`rat_…`）、`reissue_admin_token` | 2026-09 membership 设计取代：管理权由 owner 用自己的 Realm 客户端 key 签名行使，丢失时以 owner 邀请恢复 |

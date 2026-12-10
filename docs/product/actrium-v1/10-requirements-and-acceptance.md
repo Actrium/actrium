@@ -99,7 +99,7 @@
 | ID | Requirement |
 |---|---|
 | FR-NET-001 | Actrium MUST embed a signaling client and support the local Realm, and MUST NOT hard-code a single global server. |
-| FR-NET-002 | A domain's Realm signing key (the `app_signing_keys` member of its authority descriptor, already defined in Actr Authority Discovery §4.4) MUST be fetched over HTTPS; the App Profile MUST be signed by a trusted Realm signing key, and its validity does not depend on where it was fetched from. |
+| FR-NET-002 | A domain's App signing key (the `app_signing_keys` member of its authority descriptor, already defined in Actr Authority Discovery §4.4) MUST be fetched over HTTPS; the App Profile MUST be signed by a trusted App signing key, and its validity does not depend on where it was fetched from. |
 | FR-NET-003 | A Realm MUST be able to delegate multiple signaling/TURN endpoints. |
 | FR-NET-004 | In v1 the Front and the Service MUST be in the same Realm, i.e. the same application instance's Realm; type discovery only happens within that Realm. |
 | FR-NET-005 | An Actr credential MUST be bound to the ActrId, the Actr key, the Actr type, the Realm and its validity period. |
@@ -111,16 +111,16 @@
 | FR-NET-011 | Service offline MUST be a distinguishable state; it must not degrade into the same-type discovery path. |
 | FR-NET-012 | In v1, multiple signaling endpoints may only serve as failover within the same Realm's control plane; implicit cross-control-plane federation is not supported. |
 | FR-NET-013 | A local Realm's ActrId MUST use the local pseudo-domain `<installation-id>.actr.alt`, which is forbidden to be copied as a cross-device link. |
-| FR-NET-015 | A Realm domain's bootstrap (`https://<domain>/.well-known/actr`) MUST be pinned to HTTPS 443, and rollback MUST be prevented by the Realm signing key rotation chain plus the App Profile's sequence number (an App Profile does not expire). |
-| FR-NET-016 | Actrium MUST provide flows for trusting a domain, joining an instance's Realm via a Realm invitation, adding a client, re-authentication, client revocation, member management (owner only), leaving, owner recovery, and handling Realm signing key changes. |
+| FR-NET-015 | A Realm domain's bootstrap (`https://<domain>/.well-known/actr`) MUST be pinned to HTTPS 443, and rollback MUST be prevented by the App signing key rotation chain plus the App Profile's sequence number (an App Profile does not expire). |
+| FR-NET-016 | Actrium MUST provide flows for trusting a domain, joining an instance's Realm via a Realm invitation, adding a client, re-authentication, client revocation, member management (owner only), leaving, owner recovery, and handling App signing key changes. |
 | FR-NET-017 | Creating an instance MUST create a new Realm under the chosen domain; the RealmId is unique within the domain, immutable after creation, and never reused after retirement. |
 | FR-NET-018 | A Service upgrade MUST publish the complete selection with the new primary archive in a higher-sequence signed Profile and create the Service in the same Realm. Migration to another Realm MUST produce a new ActrId. |
 | FR-NET-019 | When the App Profile cannot be fetched, fails verification, or is retired, Actrium MUST NOT use any Actr Facility Provider other than the one specified in the App Profile to communicate with that Realm (including services listed in the authority descriptor's `services`). |
-| FR-NET-020 | The Realm domain chosen for creating an instance MUST already be trusted, or first trust MUST be established on the creation confirmation page; no domain means no Realm is assigned (except the local Realm); creation MUST be authorized by the holder of that Realm domain's Realm signing key: for any other Realm domain, the holder's signing service signs an Actr management envelope and the confirmation page shows that Realm domain as the trust root; when the Realm domain equals or belongs to the Actr Facility Provider ID, in v1 only that Actr Facility Provider's operator creates the Realm, the user joins with the owner invite the operator hands over, and the confirmation page shows the Actr Facility Provider as the trust root. |
+| FR-NET-020 | The Realm domain chosen for creating an instance MUST already be trusted, or first trust MUST be established on the creation confirmation page; no domain means no Realm is assigned (except the local Realm); creation MUST be authorized by the holder of that Realm domain's App signing key: for any other Realm domain, the holder's signing service signs an Actr management envelope and the confirmation page shows that Realm domain as the trust root; when the Realm domain equals or belongs to the Actr Facility Provider ID, in v1 only that Actr Facility Provider's operator creates the Realm, the user joins with the owner invite the operator hands over, and the confirmation page shows the Actr Facility Provider as the trust root. |
 | FR-NET-021 | Each networked Realm MUST have exactly one owner (its creator or whoever received ownership by transfer); an ownership transfer MUST be atomic, with the previous owner becoming an editor by default; the owner MUST transfer before leaving and MUST NOT revoke its own last client; multiple owners are not part of v1. |
 | FR-NET-022 | Each client MUST register a separate Realm client key in each Realm; registering, reissuing and renewing an Actr credential MUST all prove possession with a signature by that key, and the Issuer issues only for registered, unrevoked keys of active members; a shared Realm registration secret MUST NOT be used. |
 | FR-NET-023 | Revoking a Realm client key MUST immediately refuse its new Actr credentials, revoke the unused invites it issued, disable the Actrs bound to it, and close their signaling connections and TURN allocations; removing a member and leaving a Realm MUST revoke all of that member's client keys; changing a role changes only application permissions and takes effect in the member's next Actr credential. |
-| FR-NET-024 | Creating a Realm and recovering ownership MUST deliver the management right as a one-time owner invite, with no Realm admin token; owner invites are issued by the Realm signing key holder (activation response, `reissue_owner_invite`) or the Actr Facility Provider's operator, and a new one invalidates earlier unused ones. Self-service creation with Actr Facility Provider accounts is a later capability. |
+| FR-NET-024 | Creating a Realm and recovering ownership MUST deliver the management right as a one-time owner invite, with no Realm admin token; owner invites are issued by the App signing key holder (activation response, `reissue_owner_invite`) or the Actr Facility Provider's operator, and a new one invalidates earlier unused ones. Self-service creation with Actr Facility Provider accounts is a later capability. |
 
 ### 1.7 Permissions, security and privacy
 
@@ -392,8 +392,8 @@ Any increase MUST still be bounded by the platform's cap and permission policy.
 
 ### AC-021: App Profile rollback
 
-**Given** the Realm signing key rotation chain is pinned locally, and an App Profile with sequence 31 has been accepted<br>
-**When** the endpoint returns a still-valid App Profile with sequence 30, or an App Profile signed by a new key not authorized by the old Realm signing key<br>
+**Given** the App signing key rotation chain is pinned locally, and an App Profile with sequence 31 has been accepted<br>
+**When** the endpoint returns a still-valid App Profile with sequence 30, or an App Profile signed by a new key not authorized by the old App signing key<br>
 **Then** it is rejected with a stable security error, and the Issuer/signaling endpoints are not switched.
 
 ### AC-022: An invitation is not a URL permission
@@ -578,7 +578,7 @@ Any increase MUST still be bounded by the platform's cap and permission policy.
 
 ### AC-052: A Realm is bound to its Actr Facility Provider
 
-**Given** a Realm's App Profile has already been accepted, and a later App Profile arrives with a valid Realm signing key signature and a higher `sequence` but a different `provider.id`<br>
+**Given** a Realm's App Profile has already been accepted, and a later App Profile arrives with a valid App signing key signature and a higher `sequence` but a different `provider.id`<br>
 **When** the Service and Front reconnect<br>
 **Then** that App Profile is rejected with `ACTR_FACILITY_PROVIDER_MISMATCH`, and the new Actr Facility Provider is not contacted; a higher-`sequence` App Profile that rotates the Realm issuer key within the same Actr Facility Provider takes effect normally, with the Realm name and ActrId unchanged.
 
@@ -597,7 +597,7 @@ Any increase MUST still be bounded by the platform's cap and permission policy.
 ### AC-055: Create transaction failure and retry
 
 **Given** the user confirms creating an instance under a Realm domain<br>
-**When** the Realm signing key holder is unreachable, or the Actr Facility Provider fails to activate the Realm, and the user then retries with the same `idempotency_key`<br>
+**When** the App signing key holder is unreachable, or the Actr Facility Provider fails to activate the Realm, and the user then retries with the same `idempotency_key`<br>
 **Then** no Service is produced on failure; the retry continues the same pending Realm (same RealmId; the Actr Facility Provider identifies it by `(realm, requester)`) instead of creating a new Realm; an expired pending Realm is cleaned up automatically.
 
 ### AC-056: Distinct invitation errors
@@ -615,7 +615,7 @@ Any increase MUST still be bounded by the platform's cap and permission policy.
 ### AC-058: Ownership transfer and recovery
 
 **Given** the owner has a single client, and the Realm also has editor B<br>
-**When** the owner tries to revoke its client or leave; then transfers ownership to B; later B loses all its clients and the Realm signing key holder issues a new owner invite that gets redeemed<br>
+**When** the owner tries to revoke its client or leave; then transfers ownership to B; later B loses all its clients and the App signing key holder issues a new owner invite that gets redeemed<br>
 **Then** the revocation and leaving are refused with `owner_last_client` and `owner_must_transfer`; after the transfer B is the only owner and the previous owner is an editor; the client redeeming the recovery invite becomes a new client of B, all of B's previous client keys are revoked, and earlier unused owner invites stop working.
 
 ## 4. Compatibility acceptance matrix

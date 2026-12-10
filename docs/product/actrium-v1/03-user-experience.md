@@ -126,7 +126,7 @@ sequenceDiagram
     A->>U: Confirm permissions, Realm domain and RealmId, and Workspace
     U-->>A: Confirm creation
     A->>M: Create(idempotency_key, verified_release, workspace, domain, realm_id, display_name)
-    M->>M: Obtain authorization from the Realm signing key holder
+    M->>M: Obtain authorization from the App signing key holder
     M->>M: Actr Facility Provider creates a pending Realm
     M->>M: Sign and activate the App Profile that pins the verified Service package
     M->>M: Redeem the owner invite and become the Realm's owner (obtain Realm membership)
@@ -147,7 +147,7 @@ Every new instance creates a new Realm. The confirmation page shows:
 
 - Realm domain: creates a local Realm by default; any trusted Realm domain can be chosen. Without a domain, no Realm is allocated (except the local Realm); a user without their own domain uses a Realm that an Actr Facility Provider allocates under its own domain;
 - `realm_id`: by default Actrium generates a fully random short string (e.g. `k7m2q9xh`, lowercase base32) containing no program name or user input; a readable name goes into `display_name`, shown to the user, appearing only locally and in the App Profile, never in the ActrId; the user may also explicitly choose a readable `realm_id` (e.g. `notes`), and the confirmation page warns that a readable name will be exposed in shared links;
-- Creation must be authorized by the Realm signing key holder of that Realm domain: the holder's signing service authenticates the current user under its own policy and signs the Actr management envelope and the App Profile; after activation it hands the one-time owner invite back to Actrium, which redeems it at once, so the creator is the Realm's only owner; the confirmation page shows that Realm domain as the trust root (delegated custody is invisible to the user);
+- Creation must be authorized by the App signing key holder of that Realm domain: the holder's signing service authenticates the current user under its own policy and signs the Actr management envelope and the App Profile; after activation it hands the one-time owner invite back to Actrium, which redeems it at once, so the creator is the Realm's only owner; the confirmation page shows that Realm domain as the trust root (delegated custody is invisible to the user);
 - When the Realm domain equals or belongs to the Actr Facility Provider ID, v1 offers no self-service creation: the user contacts that Actr Facility Provider's operator, who creates the Realm and hands the owner invite to the user out of band; the user chooses "Join with an invitation" on the identity page, and after redeeming it Actrium creates the Service and Front in that Realm; the confirmation page states that the trust root is that Actr Facility Provider. Self-service creation with an Actr Facility Provider account is a later capability;
 - If authorization is refused or the holder is unreachable, a clear error is shown, with no fallback to another Realm domain.
 
@@ -199,7 +199,7 @@ Creation proceeds in the order "holder authorization → pending Realm → sign 
 ### 6.1 Main flow
 
 1. Resolve the Realm link to get the Realm name;
-2. Fetch that domain's Realm signing key and App Profile and verify the signature;
+2. Fetch that domain's App signing key and App Profile and verify the signature;
 3. Fetch or reuse the selected Front archive and verify it. Check its required Service dependency against the signed Service reference.
 4. Via the Actr Facility Provider in the App Profile, find the Service in that Realm whose Actr type matches the signed reference.
 5. Complete mutual identity and challenge verification;
@@ -370,7 +370,7 @@ Error pages must distinguish:
 | Digest conflict | Different content appears for the same version | Block running, view security report |
 | Package revoked | The version has been revoked | View reason, run isolated or delete |
 | Domain untrusted | The instance's Realm domain is not yet trusted | View the Realm domain and key fingerprint, confirm trust |
-| Domain authorization failed | The Realm signing key holder refused authorization or was unreachable, so the instance cannot be created under that Realm domain | Contact that domain's admin, or use the local Realm or another Realm domain |
+| Domain authorization failed | The App signing key holder refused authorization or was unreachable, so the instance cannot be created under that Realm domain | Contact that domain's admin, or use the local Realm or another Realm domain |
 | Realm not joined | The Realm domain is trusted, but the instance's Realm has not been joined | Join with a Realm invitation, or request one |
 | Invite expired / used / revoked | The Realm invitation has expired, has been used or has been revoked (each shown separately) | Ask the owner for a new invitation |
 | Invite realm mismatch | The invitation belongs to another instance's Realm | Check which instance to join and use its invitation |
@@ -418,15 +418,15 @@ Developer mode does not change the trust rules for production addresses and prod
 
 A Realm corresponds to a single instance, so the identity page is organized in two layers: trusted Realm domains, and joined Realms (instances). It supports at least:
 
-- Trusting a Realm domain: on first encountering a Realm domain, fetch that domain's Realm signing key over HTTPS from its authority descriptor (`https://<domain>/.well-known/actr`), show the domain and key fingerprint, and pin it after confirmation by the user or organization policy;
+- Trusting a Realm domain: on first encountering a Realm domain, fetch that domain's App signing key over HTTPS from its authority descriptor (`https://<domain>/.well-known/actr`), show the domain and key fingerprint, and pin it after confirmation by the user or organization policy;
 - Joining a Realm: paste or scan a one-time Realm invitation to join an instance's Realm, completing client registration and obtaining Realm membership; Actrium performs each Realm's client registration automatically, without requiring the user to configure it per Realm; each Realm uses a separate Realm client key, never reused across Realms, so different instances cannot correlate the same client through it;
 - Re-authentication: when a credential expires or the admin requires it, pause new Attach attempts, keep local data and guide the user to recover;
 - Adding a client: on a joined client, issue an "add a client" invitation for yourself and redeem it on the new client;
 - Client revocation: list clients, last activity time and hosted Services; a member can revoke its own clients and the owner can revoke any member's clients; after revocation, that client's Realm client key registration becomes invalid, it can no longer obtain Actr credentials, and its Actrs are disconnected from signaling and TURN at once; revoking the client that hosts the Service takes the instance offline, so warn first;
 - Member management (owner only): list members and roles, issue and revoke invitations, change roles, remove members (which also revokes all their clients), and transfer ownership to another member;
 - Leaving a Realm: means losing access to that instance, and all of this member's clients are revoked with it; first explain the affected Services, Workspaces and sharing relationships, and never silently migrate to the local Realm; the owner must transfer ownership first;
-- Realm signing key change: show the signed rotation chain; without a valid rotation chain, treat it as an identity change and reconfirm trust;
-- Recovery: after a device is lost, only encrypted backups or data on a remote host can be recovered; there is no promise to recover an Actr private key that was never backed up; a member revokes the lost client from another client, or requests an "add a client" invitation from the owner; when the owner has lost all its clients, it requests a new owner invite from the Realm signing key holder or the Actr Facility Provider's operator, and redeeming it revokes all previous clients.
+- App signing key change: show the signed rotation chain; without a valid rotation chain, treat it as an identity change and reconfirm trust;
+- Recovery: after a device is lost, only encrypted backups or data on a remote host can be recovered; there is no promise to recover an Actr private key that was never backed up; a member revokes the lost client from another client, or requests an "add a client" invitation from the owner; when the owner has lost all its clients, it requests a new owner invite from the App signing key holder or the Actr Facility Provider's operator, and redeeming it revokes all previous clients.
 
 Trusting a Realm domain does not join any Realm within it; joining a Realm only establishes a Realm client identity — actual Attach is still governed by application permissions. Realm-domain-level SSO/directory is a later capability; v1 does not include it.
 

@@ -84,7 +84,7 @@ Membership 请求不带 `requester`。
 key **MUST** 是该 Realm 已登记、未撤销、属于 `active` 成员的 Realm 客户端 key。
 
 Actr Facility Provider 先检查角色，再查找目标：无权执行的请求一律 `forbidden`，不以 `not_found` 透露目标是否存在。
-其他 Realm 的更新与退役仍由 Realm 签名 key 持有方经 Realm 管理请求完成，对它们发 `update_realm` 得到 `forbidden`。
+其他 Realm 的更新与退役仍由 App 签名 key 持有方经 Realm 管理请求完成，对它们发 `update_realm` 得到 `forbidden`。
 
 `label` 是客户端名称，至多 64 个字符，供成员辨认自己的客户端。`invite_expires_at` 为 RFC 3339 时间，不超过
 签发时刻后 30 天。
@@ -96,7 +96,7 @@ Actr Facility Provider 在单个事务中兑换邀请：记录邀请已用，按
 AFP 在重试时检查请求是否由原先未撤销的 key 签名，以及成员是否仍为 `active`。
 任一条件不满足时返回 `invite_used`。通过这些检查后，Realm 可用时返回首次的结果，不可用时返回 `realm_unavailable`。
 
-- 带 `role` 的邀请建立新成员。`owner` 角色的邀请（owner 邀请）只由 Realm 签名 key 持有方或 Actr Facility Provider
+- 带 `role` 的邀请建立新成员。`owner` 角色的邀请（owner 邀请）只由 App 签名 key 持有方或 Actr Facility Provider
   运营者签发（第 5 节）：Realm 尚无 owner 时建立 owner；已有 owner 时，新 key 成为该 owner 成员的客户端，
   owner 原有的全部客户端 key 撤销。
 - 带 `member_id` 的邀请为该成员登记新客户端，目标成员 **MUST** 仍为 `active`。
@@ -138,7 +138,7 @@ Actr Facility Provider 以 JSON `{"error": "<code>", "message": "<text>"}` 返�
 
 owner 邀请是 `role = owner` 的邀请，有效期 7 天。签发新的 owner 邀请时，该 Realm 此前未用的 owner 邀请失效。
 
-- **其他域名的 Realm。** Realm 签名 key 持有方首次以 `publish_profile` 激活 Realm 时，响应一次性携带
+- **其他域名的 Realm。** App 签名 key 持有方首次以 `publish_profile` 激活 Realm 时，响应一次性携带
   `owner_invite`（文本形式）；此后以 `reissue_owner_invite`（App Profile 第 8 节）签发新的，用于 owner 丢失
   全部客户端时的恢复。
 - **Actr Facility Provider 域名下的 Realm。** v1 只由 Actr Facility Provider 运营者创建，创建时得到 owner 邀请，经带外渠道交给

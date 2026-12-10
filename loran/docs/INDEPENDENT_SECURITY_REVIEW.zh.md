@@ -6,13 +6,13 @@
 
 判断单节点、SQLite、单一 Actr Facility Provider profile 是否存在可导致以下结果的缺陷。评审对象
 须写明所评审的 commit 属于哪种 Realm 模型：当前实现是一个实例一个 Realm；目标
-契约是一个实例承载多个 Realm（Realm 名 `<realm_id>@<domain>`，以 Realm 签名 key 签名的
+契约是一个实例承载多个 Realm（Realm 名 `<realm_id>@<domain>`，以 App 签名 key 签名的
 App Profile 激活），见 `REALM_V1_ARCHITECTURE.zh.md` 第 9 节。缺陷类别：
 
 - 未授权签发或冒充 Actr；
 - 跨 Realm/Actr Facility Provider/audience 重放，或同一实例内 Realm 之间的状态、缓存、发现与管理
   权限串通；
-- 在他人域名下创建或激活 Realm、接受未经 Realm 签名 key 签名、已回滚或改换 `provider.id` 的
+- 在他人域名下创建或激活 Realm、接受未经 App 签名 key 签名、已回滚或改换 `provider.id` 的
   App Profile，或在 App Profile 不可用时回退到未委派的 Actr Facility Provider；
 - 绕过连接 ACL 发现/连接 Actr；
 - 获取 Issuer Signer 私钥、Realm/TURN/renewal/Admin secret；

@@ -113,7 +113,7 @@ Realm name = <realm_id>@<domain>                      # networked, e.g. k7m2q9xh
 ```
 
 - The Realm domain belongs to its owner and serves only as a naturally unique, ownership-verifiable name; it carries no infrastructure. A local Realm uses the pseudo-domain `<installation-id>.actr.alt` (generated at random at install time, never resolved via DNS), belonging to that Actrium installation;
-- the domain's Realm signing key is the long-term trust root for its App Profiles and signs each Application's package selection.
+- the domain's App signing key is the long-term trust root for its App Profiles and signs each Application's package selection.
 - the RealmId is unique within the domain, immutable after creation, and never reused after retirement;
 - one Actr Facility Provider (Application creation and management, Signaling, STUN/TURN/Relay, Issuer) hosts a large number of Realms; a Realm is bound to one Actr Facility Provider at creation and can never switch afterward;
 - the Actr Facility Provider records the members (`Realm Member`) of a networked Realm: a single Owner (transferable), plus Editors or Viewers; members join with a one-time Realm invitation, and each client registers one Realm client key. A local Realm has no members.
@@ -244,7 +244,7 @@ Actrium's local database may have a `record_id` for pure storage purposes, but i
 | Workspace binding | Service | Cannot be rebound by the Front |
 | Actr Package metadata | Program Catalog | Verified Actr type (`ActrType`) and digest for each archive |
 | Actr long-term private key | Secure storage | Never enters ordinary SQLite |
-| Realm domain trust (Realm signing key pin) | Actrium Realm Manager | Fixed after first confirmation; updated only via the signed rotation chain |
+| Realm domain trust (App signing key pin) | Actrium Realm Manager | Fixed after first confirmation; updated only via the signed rotation chain |
 | Realm client key | Secure storage | Independent per Realm (i.e. per instance); registering it with the Actr Facility Provider constitutes Realm membership; revocable |
 | Members and roles | Actr Facility Provider | Exactly one owner per Realm; the role is written into the Actr credential and enforced by the Service |
 | Permission grants | Actrium Permission Store | Scoped to publisher/program/major/digest/Workspace |

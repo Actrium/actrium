@@ -99,7 +99,7 @@
 | ID | 需求 |
 |---|---|
 | FR-NET-001 | Actrium 必须内置 signaling client 和本机 Realm 支持，不写死唯一全球服务器。 |
-| FR-NET-002 | 域名的 Realm 签名 key（authority descriptor 的 `app_signing_keys` 成员，已在 Actr Authority Discovery §4.4 定义）必须通过 HTTPS 获取；App Profile 必须由已信任的 Realm 签名 key 签名，其有效性不取决于获取位置。 |
+| FR-NET-002 | 域名的 App 签名 key（authority descriptor 的 `app_signing_keys` 成员，已在 Actr Authority Discovery §4.4 定义）必须通过 HTTPS 获取；App Profile 必须由已信任的 App 签名 key 签名，其有效性不取决于获取位置。 |
 | FR-NET-003 | 一个 Realm 必须可委派多个 signaling/TURN endpoint。 |
 | FR-NET-004 | v1 Front 与 Service 必须处于同一 Realm，即同一应用实例的 Realm；类型发现只在本 Realm 内进行。 |
 | FR-NET-005 | Actr credential 必须绑定 ActrId、Actr key、Actr 类型、Realm 和有效期。 |
@@ -111,16 +111,16 @@
 | FR-NET-011 | Service offline 必须是可区分状态，不能退化为同类型发现。 |
 | FR-NET-012 | v1 的多个 signaling endpoint 只能作为同一 Realm 控制面的 failover，不支持隐式跨控制面 federation。 |
 | FR-NET-013 | 本机 Realm 的 ActrId 必须使用本机伪域名 `<installation-id>.actr.alt`，禁止复制为跨设备链接。 |
-| FR-NET-015 | Realm 域名 bootstrap（`https://<domain>/.well-known/actr`）必须固定 HTTPS 443，并以 Realm 签名 key 轮换链与 App Profile 序号防回滚（App Profile 不设过期时间）。 |
-| FR-NET-016 | Actrium 必须提供域名信任、经 Realm 邀请加入实例 Realm、添加客户端、重新认证、客户端撤销、成员管理（仅 owner）、离开、owner 恢复和 Realm 签名 key 变化处置流程。 |
+| FR-NET-015 | Realm 域名 bootstrap（`https://<domain>/.well-known/actr`）必须固定 HTTPS 443，并以 App 签名 key 轮换链与 App Profile 序号防回滚（App Profile 不设过期时间）。 |
+| FR-NET-016 | Actrium 必须提供域名信任、经 Realm 邀请加入实例 Realm、添加客户端、重新认证、客户端撤销、成员管理（仅 owner）、离开、owner 恢复和 App 签名 key 变化处置流程。 |
 | FR-NET-017 | 新建实例必须在所选域名下新建一个 Realm；RealmId 在域名内唯一、创建后不可修改、退役后不复用。 |
 | FR-NET-018 | Service 升级时，须在更高 `sequence` 的签名 Profile 中发布含新主包的完整包选择，并在同一 Realm 创建 Service。迁移到其他 Realm 必须产生新 ActrId。 |
 | FR-NET-019 | 取不到、验不过或已退役的 App Profile 时，Actrium 不得使用 App Profile 以外的任何 Actr Facility Provider（包括 authority descriptor `services` 中的服务）与该 Realm 通信。 |
-| FR-NET-020 | 新建实例所选的 Realm 域名必须已受信，或在新建确认页完成首次信任；没有域名不分配 Realm（本机 Realm 除外）；创建须经该 Realm 域名的 Realm 签名 key 持有方授权：其他 Realm 域名由持有方的签名服务签署 Actr 管理信封，确认页显示信任根为该 Realm 域名；Realm 域名等于或属于 Actr Facility Provider ID 时，v1 只由该 Actr Facility Provider 的运营者创建，用户以其交付的 owner 邀请加入，确认页显示其为信任根。 |
+| FR-NET-020 | 新建实例所选的 Realm 域名必须已受信，或在新建确认页完成首次信任；没有域名不分配 Realm（本机 Realm 除外）；创建须经该 Realm 域名的 App 签名 key 持有方授权：其他 Realm 域名由持有方的签名服务签署 Actr 管理信封，确认页显示信任根为该 Realm 域名；Realm 域名等于或属于 Actr Facility Provider ID 时，v1 只由该 Actr Facility Provider 的运营者创建，用户以其交付的 owner 邀请加入，确认页显示其为信任根。 |
 | FR-NET-021 | 每个联网 Realm 必须恰好一个 owner（创建者或经转让得到者）；owner 转让必须原子完成，原 owner 默认改为 editor；owner 离开前必须先转让，且不能撤销自己最后一个客户端；多 owner 不属于 v1。 |
 | FR-NET-022 | 每个客户端必须在每个 Realm 登记独立的 Realm 客户端 key；注册、重签与续期 Actr credential 都必须以该 key 签名证明持有，Issuer 只对已登记、未撤销、属于 active 成员的 key 签发；不得使用 Realm 共享注册 secret。 |
 | FR-NET-023 | 撤销 Realm 客户端 key 必须立即拒绝其新 Actr credential、撤销它签发的未用邀请、停用绑定到它的 Actr 并关闭它们的 signaling 连接与 TURN allocation；移除成员与离开 Realm 必须撤销该成员全部客户端 key；改角色只改应用权限，在该成员下一份 Actr credential 生效。 |
-| FR-NET-024 | 创建 Realm 与 owner 恢复必须以一次性 owner 邀请交付管理权，不设 Realm 管理 token；owner 邀请由 Realm 签名 key 持有方（激活响应、`reissue_owner_invite`）或 Actr Facility Provider 运营者签发，新签发的使此前未用的失效。Actr Facility Provider 账号自助创建属于后续能力。 |
+| FR-NET-024 | 创建 Realm 与 owner 恢复必须以一次性 owner 邀请交付管理权，不设 Realm 管理 token；owner 邀请由 App 签名 key 持有方（激活响应、`reissue_owner_invite`）或 Actr Facility Provider 运营者签发，新签发的使此前未用的失效。Actr Facility Provider 账号自助创建属于后续能力。 |
 
 ### 1.7 Permission、安全与隐私
 
@@ -392,8 +392,8 @@
 
 ### AC-021：App Profile 回滚
 
-**Given** 本地已固定 Realm 签名 key 轮换链，并接受 sequence 31 的 App Profile<br>
-**When** endpoint 返回仍有效但 sequence 30 的 App Profile，或由未经旧 Realm 签名 key 授权的新 key 签名的 App Profile<br>
+**Given** 本地已固定 App 签名 key 轮换链，并接受 sequence 31 的 App Profile<br>
+**When** endpoint 返回仍有效但 sequence 30 的 App Profile，或由未经旧 App 签名 key 授权的新 key 签名的 App Profile<br>
 **Then** 以稳定安全错误拒绝，不切换 Issuer/signaling endpoint。
 
 ### AC-022：邀请不是 URL 权限
@@ -578,7 +578,7 @@
 
 ### AC-052：Realm 与 Actr Facility Provider 绑定
 
-**Given** 已接受某 Realm 的 App Profile，随后收到一份 Realm 签名 key 签名有效、`sequence` 更高但 `provider.id` 不同的 App Profile<br>
+**Given** 已接受某 Realm 的 App Profile，随后收到一份 App 签名 key 签名有效、`sequence` 更高但 `provider.id` 不同的 App Profile<br>
 **When** Service 与 Front 重连<br>
 **Then** 拒绝该 App Profile 并报 `ACTR_FACILITY_PROVIDER_MISMATCH`，不连接新 Actr Facility Provider；同一 Actr Facility Provider 内轮换 Realm issuer key 的更高 `sequence` App Profile 正常生效，Realm 名与 ActrId 不变。
 
@@ -597,7 +597,7 @@
 ### AC-055：新建事务失败与重试
 
 **Given** 用户在某个 Realm 域名下确认新建实例<br>
-**When** Realm 签名 key 持有方不可达，或 Actr Facility Provider 激活 Realm 失败，随后用户以同一 `idempotency_key` 重试<br>
+**When** App 签名 key 持有方不可达，或 Actr Facility Provider 激活 Realm 失败，随后用户以同一 `idempotency_key` 重试<br>
 **Then** 失败时不产生 Service；重试继续同一个 pending Realm（同一 RealmId，Actr Facility Provider 以 `(realm, 请求方)` 识别），不重复创建 Realm；过期的 pending Realm 被自动清理。
 
 ### AC-056：邀请错误分明
@@ -615,7 +615,7 @@
 ### AC-058：owner 转让与恢复
 
 **Given** owner 只有一个客户端，Realm 另有 editor B<br>
-**When** owner 试图撤销自己的客户端或离开；随后把 owner 转让给 B；之后 B 丢失全部客户端，Realm 签名 key 持有方签发新的 owner 邀请并被兑换<br>
+**When** owner 试图撤销自己的客户端或离开；随后把 owner 转让给 B；之后 B 丢失全部客户端，App 签名 key 持有方签发新的 owner 邀请并被兑换<br>
 **Then** 撤销与离开以 `owner_last_client`、`owner_must_transfer` 拒绝；转让后 B 为唯一 owner、原 owner 为 editor；兑换恢复邀请的客户端成为 B 的新客户端，B 原有客户端 key 全部撤销，此前未用的 owner 邀请失效。
 
 ## 4. 兼容性验收矩阵

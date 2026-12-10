@@ -10,7 +10,7 @@ Well-Known URI 登记项所引用的规范。
 ## 1. 范围
 
 每个域名在 `https://<domain>/.well-known/actr` 发布一份公开的 authority descriptor，说明
-该域名提供哪些 Actr 服务，并可携带 Realm 签名 key、Publisher Profile 和 Realm 链接前缀。
+该域名提供哪些 Actr 服务，并可携带 App 签名 key、Publisher Profile 和 Realm 链接前缀。
 它不定义运行时 Actr discovery、signaling、认证或 ICE configuration 的协议；`actr:` URI
 由 [Actr URI 规范](uri.zh.md) 定义。
 
@@ -148,7 +148,7 @@ link 在内的任何其他 Actr Facility Provider。
 `app_signing_keys` 是可选 member。存在时，该域名即 Realm 名 `<realm_id>@<domain>` 中的
 域名。
 
-该 member 公布 Realm 签名 key，即以该域名命名的所有 Realm 的长期信任根：
+该 member 公布 App 签名 key，即以该域名命名的所有 Realm 的长期信任根：
 
 ```json
 "app_signing_keys": {
@@ -166,20 +166,20 @@ link 在内的任何其他 Actr Facility Provider。
 
 - `sequence` 是不超过 2<sup>53</sup> − 1 的非负整数（JCS 能精确表示的最大整数，轮换项的 `sequence`
   同样），该 member 每次变更都递增。
-- `keys` 列出 Realm 签名 key，最多 8 项。每个 key 有 `id`、`algorithm`（版本 1 只定义 `Ed25519`）、
+- `keys` 列出 App 签名 key，最多 8 项。每个 key 有 `id`、`algorithm`（版本 1 只定义 `Ed25519`）、
   base64 `public_key` 与 `status`。`id` 在该域名的全部历史中只对应一个公钥，**MUST NOT** 复用。
   `active` key 用于签名；`retired` key 不再签名，但它此前所做的签名（如已有 App Profile 上的）
   仍然有效，且不得重新变回 `active`。由于签名不带可信时间，`retired` 不提供安全保证；吊销 key
   必须将其移除。从 `keys` 中移除某个 key 即吊销它：它签过的任何内容都不再被接受，因此域名所有者
   应移除可能泄露的 key，并重签受影响的 Profile。至少一个 key **MUST** 为 `active`。
-- `rotations` 是 Realm 签名 key 轮换链，最多 8 项。每一项由 `from` 指向的 key 对
+- `rotations` 是 App 签名 key 轮换链，最多 8 项。每一项由 `from` 指向的 key 对
   `{"from": ..., "to": ..., "public_key": ..., "sequence": ...}` 的 JCS 形式签名，
   其中 `public_key` 取自 `keys` 中 `to` 对应的 key，`sequence` 是引入它的那次 member
   `sequence`；`signature` 为该 detached 签名。
 - `signature` 是某个 `active` key 对去掉 `signature` 后的该 member 按 RFC 8785 JCS
   规范化结果所做的 detached Ed25519 签名，覆盖 `sequence`。
 
-首次接受某域名的 Realm 签名 key 依赖 HTTPS（Web PKI）或企业策略预置的 key pin。此后，
+首次接受某域名的 App 签名 key 依赖 HTTPS（Web PKI）或企业策略预置的 key pin。此后，
 客户端或 Actr Facility Provider 为该域名保存曾接受过的每个 key（`id`、公钥与最后状态：`active`、
 `retired` 或已移除）以及已接受的 member `sequence`。对新取得的 member，按以下顺序处理：
 

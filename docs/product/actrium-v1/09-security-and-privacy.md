@@ -111,9 +111,9 @@ A trusted Actr Host can still have vulnerabilities; "trusted" means it sits insi
 | A link leaking permissions | Neither the Realm link nor the ActrId is a credential; the URI contains no token |
 | Actr impersonation | Actr credential, Actr key proof, challenge |
 | Realm invitation leak | One-time, expiring, redeemed only with a signature by a new Realm client key and consumed atomically; the issuer can revoke an unused invitation and the owner can remove anyone who got in by mistake; invitations never enter URIs |
-| Lost or stolen client | A separate Realm client key per client, revocable on its own by the member or the owner; revocation immediately refuses new Actr credentials and disconnects its signaling/TURN; an owner who lost all clients recovers through an owner invite issued by the Realm signing key holder or the Actr Facility Provider's operator |
+| Lost or stolen client | A separate Realm client key per client, revocable on its own by the member or the owner; revocation immediately refuses new Actr credentials and disconnects its signaling/TURN; an owner who lost all clients recovers through an owner invite issued by the App signing key holder or the Actr Facility Provider's operator |
 | Low-privilege member impersonating the Service or rewriting its connection ACL | Actrs of the instance's program (the publisher and program name of the App Profile's `packages[primary_package].type`, in any version) are registered only from the owner's clients; the connection ACL carried by a registration applies only to the registering Actr's own type |
-| Forging or rolling back the App Profile | The App Profile must be signed by the pinned Realm signing key; first trust goes through Web PKI or an enterprise pin; a Realm signing key change requires a valid rotation chain; `sequence` is monotonic, `provider.id` is immutable, a retired Realm is rejected; the App Profile never expires and the client refreshes it periodically; when the App Profile cannot be fetched, fails verification, or is retired, no Actr Facility Provider other than the one it specifies may be used |
+| Forging or rolling back the App Profile | The App Profile must be signed by the pinned App signing key; first trust goes through Web PKI or an enterprise pin; an App signing key change requires a valid rotation chain; `sequence` is monotonic, `provider.id` is immutable, a retired Realm is rejected; the App Profile never expires and the client refreshes it periodically; when the App Profile cannot be fetched, fails verification, or is retired, no Actr Facility Provider other than the one it specifies may be used |
 | A client impersonating the official Actrium Front | The Actr credential does not prove the peer's code; the platform offers optional platform/runtime attestation |
 | A malicious Actr self-reporting "no leak" | The subject being assessed must not self-sign the final `ActrAssurance`; the effective declaration is closed by the Actr Host |
 | A Service concealing other Actrs in the Realm | The rootless graph must discover inbound edges; a missed assessment must not be green |
@@ -388,7 +388,7 @@ Excluded by default:
 
 - An Actrium Host security update may require restarting the Front;
 - Package revocation is handled by level;
-- Revoking a Realm issuer key or Realm signing key immediately affects new connections;
+- Revoking a Realm issuer key or App signing key immediately affects new connections;
 - Revoking a Realm client key or removing a member immediately refuses new Actr credentials and closes its Actrs' signaling connections and TURN allocations;
 - An established session terminates at the latest when its credential/lease expires;
 - A compromised Publisher key's historically trusted versions are judged by signing time and revocation scope;
@@ -417,7 +417,7 @@ The Realm name appearing in a shared Realm link exposes the Realm domain and Rea
 - WASM import validation;
 - archive extraction property tests;
 - session replay/lease tests;
-- Tests for the Realm signing key rotation chain, App Profile `sequence` rollback and Realm issuer key rotation;
+- Tests for the App signing key rotation chain, App Profile `sequence` rollback and Realm issuer key rotation;
 - signaling/TURN credential leakage tests;
 - capability policy differential tests;
 - Multi-Tab resource isolation fault injection;

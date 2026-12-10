@@ -155,7 +155,7 @@ enabled = false
 
 Admin UI 密码只接受 Argon2id PHC hash，明文密码字段不存在。v1 推荐只启用 Admin UI：
 系统管理员经它创建、停用/恢复、退役 Realm 并代办 Actr Facility Provider 域名下的 Realm；其他域名
-的 Realm 由经 Realm 签名 key 持有方授权的 Realm 管理请求创建。`grpc_api` 是 supervisor
+的 Realm 由经 App 签名 key 持有方授权的 Realm 管理请求创建。`grpc_api` 是 supervisor
 集成接口；启用后
 需要独立的 hex shared secret，并会改变 Realm 写入归属，不属于首版默认部署。
 
@@ -171,7 +171,7 @@ operations 分成独立 channel。secret、Actr credential、Authorization、Web
 ## Realm provision 与数据
 
 Realm 不在 TOML 中声明。一个实例承载多个 Realm，默认不限制数量；需要独占部署时可配置
-`[realm] max_realms = 1`。空 schema 启动后没有任何 Realm；Realm 经 Realm 签名 key 持有方
+`[realm] max_realms = 1`。空 schema 启动后没有任何 Realm；Realm 经 App 签名 key 持有方
 授权的创建请求（`create_realm` + `publish_profile`）与 App Profile 验证后激活，Actr Facility
 Provider 域名下的 Realm 由系统管理员经 Admin API 代办创建；收到退役 App Profile 或经
 `…/retire` 时退役，写入 Actr Facility Provider tombstone，运行时不提供硬删除。按 Realm 的连接、

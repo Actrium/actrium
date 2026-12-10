@@ -14,7 +14,7 @@ A Realm is Actrium's internal identity and trust governance boundary within the 
 for example `k7m2q9xh@acme.com` (also used as the full App ID in App Profiles and management APIs); the syntax is defined in
 [Actr URI](uri.md), Section 5.1.
 
-An App Profile is a signed public document naming the Application's Service Actr, Front Actr, any additional Actr Packages, and the Issuer and Actr Facility Provider that serve the Realm. A Realm signing key of the Realm domain signs
+An App Profile is a signed public document naming the Application's Service Actr, Front Actr, any additional Actr Packages, and the Issuer and Actr Facility Provider that serve the Realm. An App signing key of the Realm domain signs
 it, so the App Profile can be stored anywhere: on the domain's own static
 hosting, at an Actr Facility Provider, or embedded in a Realm invitation. Where it was
 fetched from does not affect its validity.
@@ -42,11 +42,11 @@ domain there is no Realm, except for local Realms (Section 2.2).
 
 ### 2.1 DNS domains
 
-A DNS Realm domain is the domain in `actr://<domain>`. Its owner is the **Realm signing key holder**: its Ed25519
-Realm signing keys are the long-term trust root of every Realm under the
+A DNS Realm domain is the domain in `actr://<domain>`. Its owner is the **App signing key holder**: its Ed25519
+App signing keys are the long-term trust root of every Realm under the
 domain. Their publication, rotation, and rollback protection are defined by
 [Actr Authority Discovery](authority-discovery.md), Section 4.4. A domain
-publishes its Realm signing keys once; creating a Realm does not change the
+publishes its App signing keys once; creating a Realm does not change the
 domain's hosting.
 
 The domain owner may hold the keys itself, typically in a signing service, or
@@ -137,7 +137,7 @@ An App Profile is a UTF-8 JSON object. Member names use snake_case.
 | `provider.ice` | STUN and TURN endpoints. TURN entries name the `credential_audience` for short-lived TURN credentials. |
 | `policy` | `membership` is `invite-only` (default) or `open`. Optional positive integers `open_joins_per_minute` and `max_members` limit admissions. See [Realm Membership](realm-membership.md#41-redemption). |
 | `issued_at` | RFC 3339 time the App Profile was signed. It is informational; App Profiles do not expire. |
-| `signature` | Detached signature by a Realm signing key. |
+| `signature` | Detached signature by an App signing key. |
 
 `app.application_template_id` **MUST** start with an ASCII letter or digit and contain at most 64 ASCII letters, digits, dots, underscores or hyphens. The ID is part of the signed Profile and Profile writers **SHOULD** retain it on later revisions. Hosts use the signed `packages` and selectors to resolve packages.
 
@@ -195,8 +195,8 @@ Existing Profiles can omit this field. Older consumers that ignore unknown membe
 ## 5. Verification
 
 `signature` is a detached Ed25519 signature over the RFC 8785 JCS canonical
-form of the App Profile with the `signature` member removed. The Realm
-signing key holder **MUST** use an `active` Realm signing key.
+form of the App Profile with the `signature` member removed. The App
+signing key holder **MUST** use an `active` App signing key.
 The signed payload covers both selectors, every entry in `packages`, and unknown members.
 Receivers retain the signed document and use its complete JCS payload for verification.
 
@@ -326,7 +326,7 @@ An Actr Facility Provider **SHOULD** rotate every 90 days. A compromised key is 
 at once, without waiting, by publishing an App Profile without it. For a Realm
 under the Actr Facility Provider's domain, the Actr Facility Provider signs these App
 Profiles itself; for any other Realm, the Actr Facility Provider returns a draft with
-the new key in its `draft_profile` response (Section 8), which the Realm
+the new key in its `draft_profile` response (Section 8), which the App
 signing key holder signs and submits with `publish_profile`. Until the holder
 publishes it, the Actr Facility Provider keeps using the old key.
 
@@ -335,13 +335,13 @@ publishes it, the Actr Facility Provider keeps using the old key.
 ### 7.1 Creation
 
 The Actr Host, the user, or the key holder's policy chooses the Actr Facility
-Provider. Every step is authorized by the Realm signing key holder
+Provider. Every step is authorized by the App signing key holder
 (Section 7.3).
 
 1. A `create_realm` request (Section 8) goes to the chosen Actr Facility Provider.
    The Actr Facility Provider creates a pending Realm, prepares its Realm issuer key
    and endpoints, and returns the unsigned first App Profile.
-2. The Realm signing key holder signs that App Profile and submits it with
+2. The App signing key holder signs that App Profile and submits it with
    a `publish_profile` request. The Actr Facility Provider verifies it (Section 5),
    activates the Realm, and returns an owner invite once, in that response
    (Actr Realm Membership, Section 5). If the Actr Facility Provider serves the `apps`
@@ -398,7 +398,7 @@ App Profile.
 ### 7.3 Authorization by the key holder
 
 Creating a Realm, publishing its App Profile, and reissuing its owner invite
-require the authorization of the Realm signing key holder. Version 1 defines
+require the authorization of the App signing key holder. Version 1 defines
 no delegated creation keys. The Actr Host tells the cases apart with the rule
 of Section 2.1:
 
@@ -410,8 +410,8 @@ of Section 2.1:
   Membership, Section 5). Self-service creation by users with Actr Facility Provider
   accounts is future work (Section 10).
 - **Any other Realm.** Each Realm management request is an Actr management
-  envelope signed by an active Realm signing key (Section 8), obtained from
-  the signing service of the Realm signing key holder, whether that is the
+  envelope signed by an active App signing key (Section 8), obtained from
+  the signing service of the App signing key holder, whether that is the
   domain owner or an Actr Facility Provider it delegated custody to. How that signing
   service authenticates the people it signs for is outside this document.
 
@@ -428,10 +428,10 @@ and can only be recreated elsewhere. For a Realm under the Actr Facility Provide
 domain, the Actr Facility Provider publishes the retired App Profile at the owner's
 `update_realm` request.
 
-### 7.5 Realm signing key loss
+### 7.5 App signing key loss
 
 If every Realm signing private key of a domain is lost, existing Realms can no
-longer receive new App Profiles. The domain owner may publish a new Realm
+longer receive new App Profiles. The domain owner may publish a new App
 signing key, which Actr Hosts treat as an identity change (Actr Authority
 Discovery, Section 4.4), and create new Realms under new RealmIds. Keeping
 the lost keys listed as `retired` lets existing Realms keep working with their
@@ -454,7 +454,7 @@ Discovery, Section 4.3):
 
 Realm management requests are used only for Realms outside the Actr Facility
 Provider's domain (Section 7.3). Each request is an Actr management envelope:
-the payload below plus a signature by an active Realm signing key of the Realm
+the payload below plus a signature by an active App signing key of the Realm
 domain.
 
 The payload of a `create_realm` request is:
@@ -513,7 +513,7 @@ Realm Membership uses it for membership requests.
   response is lost or the owner invite expires, `reissue_owner_invite` issues
   a new one.
 
-Before accepting a signed request, an Actr Facility Provider verifies the Realm signing
+Before accepting a signed request, an Actr Facility Provider verifies the App signing
 key through Actr Authority Discovery under the same rules as Actr Hosts.
 Because this fetch happens before the signature is verified, an Actr Facility Provider
 **MUST** rate-limit it per source address and per target domain and **SHOULD**
@@ -522,8 +522,8 @@ quotas per Realm domain and per Realm.
 
 ## 9. Security and privacy considerations
 
-- Realm signing keys are high-value keys. Offline or hardware storage is
-  strongly recommended. An Actr Facility Provider holds Realm signing keys only for
+- App signing keys are high-value keys. Offline or hardware storage is
+  strongly recommended. An Actr Facility Provider holds App signing keys only for
   domains whose owners delegated custody to it, including its own domains.
 - App Profiles do not expire. An Actr Host that has never seen a newer App Profile
   may accept an earlier revision delivered out of band, for example in an old
@@ -540,10 +540,10 @@ quotas per Realm domain and per Realm.
 - Realm names and ActrIds look like email addresses. Actr Hosts **MUST NOT**
   render them as `mailto:` links and should display them as instance
   addresses ([Actr URI](uri.md), Section 5.1).
-- Actr Hosts cannot see that a domain owner delegated custody of its Realm
+- Actr Hosts cannot see that a domain owner delegated custody of its App
   signing keys to an Actr Facility Provider; for such Realms they show the Realm domain
   as the trust root. This is an accepted limitation.
-- A compromised Realm signing key is revoked by removing it from `keys` and
+- A compromised App signing key is revoked by removing it from `keys` and
   re-signing the affected App Profiles (Section 6). An Actr Host that has
   not yet seen the updated `app_signing_keys` member cannot tell; this is a
   residual risk bounded by refreshing.

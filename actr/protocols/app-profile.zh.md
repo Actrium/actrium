@@ -12,7 +12,7 @@
 Realm 是 Actrium 内部用于划分 Actr 网络中身份与信任治理边界的概念；上层业务使用 Application 表达应用，v1 中一个 Application 对应一个 Realm。Realm 名写作
 `<realm_id>@<domain>`，例如 `k7m2q9xh@acme.com`（在 App Profile 与上层管理面中亦作为完整 App ID），语法见 [Actr URI](uri.zh.md) 第 5.1 节。
 
-App Profile 是一份签名的公开文档，公布 Application 选定的 Service Actr、Front Actr 和辅助包，以及服务该 Realm 的 Issuer 和 Actr Facility Provider。它由该 Realm 域名的 Realm 签名 key 签署，因此可以存放在任何地方：域名自己的静态
+App Profile 是一份签名的公开文档，公布 Application 选定的 Service Actr、Front Actr 和辅助包，以及服务该 Realm 的 Issuer 和 Actr Facility Provider。它由该 Realm 域名的 App 签名 key 签署，因此可以存放在任何地方：域名自己的静态
 托管、Actr Facility Provider，或内嵌在 Realm 邀请中。取得它的位置不影响其有效性。
 
 Realm 在整个生命周期内只由一个 Actr Facility Provider 服务。Actr Facility Provider 是由某个运营方运行的
@@ -34,9 +34,9 @@ Application（及对应 Realm）并迁移应用数据，旧 Realm 退役。
 ### 2.1 DNS 域名
 
 DNS Realm 域名即 `actr://<domain>` 中的域名。域名所有者即
-**Realm 签名 key 持有方**：其 Ed25519 Realm 签名 key 是该域名下所有 Realm 的长期信任根，
+**App 签名 key 持有方**：其 Ed25519 App 签名 key 是该域名下所有 Realm 的长期信任根，
 发布、轮换与回滚保护由 [Actr Authority Discovery](authority-discovery.zh.md) 第 4.4 节
-定义。域名只需公布一次 Realm 签名 key；创建 Realm 不改动域名托管的任何内容。
+定义。域名只需公布一次 App 签名 key；创建 Realm 不改动域名托管的任何内容。
 
 域名所有者可以自己持有 key（通常放在签名服务中），也可以委托 Actr Facility Provider 代持。没有
 自己域名的个人，在某个 Actr Facility Provider 的域名下获得 Realm；此时该 Actr Facility Provider 就是域名
@@ -112,7 +112,7 @@ App Profile 是 UTF-8 JSON object，member 名使用 snake_case。
 | `provider.ice` | STUN 与 TURN 端点。TURN 条目标明短期 TURN credential 的 `credential_audience`。 |
 | `policy` | `membership` 为 `invite-only`（默认）或 `open`。可选正整数 `open_joins_per_minute` 和 `max_members` 分别限制免邀请加入频率和成员总数。 |
 | `issued_at` | App Profile 的签署时间（RFC 3339），仅供参考；App Profile 不过期。 |
-| `signature` | Realm 签名 key 的 detached 签名。 |
+| `signature` | App 签名 key 的 detached 签名。 |
 
 `app.application_template_id` **MUST** 以 ASCII 字母或数字开头，最多 64 个字符，可包含 ASCII 字母、数字、点、下划线和连字符。该字段纳入 Profile 签名，后续重签 **SHOULD** 沿用原值。Actr Host 依据签名后的包清单和引用选择包。
 
@@ -167,7 +167,7 @@ App Profile 从 `packages` 中选定本 Application 的 Service Actr 和 Front A
 ## 5. 验证
 
 `signature` 是对去掉 `signature` member 后的 App Profile 按 RFC 8785 JCS 规范化结果所做
-的 detached Ed25519 签名。Realm 签名 key 持有方 **MUST** 使用 `active` Realm 签名 key。
+的 detached Ed25519 签名。App 签名 key 持有方 **MUST** 使用 `active` App 签名 key。
 两个包引用、`packages` 中的每一项和未知 member 均进入签名 payload。
 接收方保存收到的签名文档，并用其完整 JCS payload 验签。
 
@@ -261,19 +261,19 @@ Actr 需重新取得 credential。
 
 Actr Facility Provider **SHOULD** 每 90 天轮换一次。key 泄露时跳过等待，立即发布移除它的 App
 Profile。对 Actr Facility Provider 域名下的 Realm，Actr Facility Provider 自行签署这些 App Profile；对其他
-Realm，Actr Facility Provider 在 `draft_profile` 响应（第 8 节）中给出含新 key 的草案，由 Realm 签名
+Realm，Actr Facility Provider 在 `draft_profile` 响应（第 8 节）中给出含新 key 的草案，由 App 签名
 key 持有方签署后以 `publish_profile` 提交。持有方发布之前，Actr Facility Provider 继续使用旧 key。
 
 ## 7. 生命周期
 
 ### 7.1 创建
 
-Actr Facility Provider 由 Actr Host、用户或 key 持有方的策略选定。每一步都须经 Realm 签名 key
+Actr Facility Provider 由 Actr Host、用户或 key 持有方的策略选定。每一步都须经 App 签名 key
 持有方授权（第 7.3 节）。
 
 1. 向选定的 Actr Facility Provider 发送 `create_realm` 请求（第 8 节）。Actr Facility Provider 创建
    pending Realm，准备其 Realm issuer key 与端点，并返回未签名的首个 App Profile。
-2. Realm 签名 key 持有方签署该 App Profile，以 `publish_profile` 请求提交。Actr Facility
+2. App 签名 key 持有方签署该 App Profile，以 `publish_profile` 请求提交。Actr Facility
    Provider 验证（第 5 节）后激活 Realm，并在这次响应中一次性返回 owner 邀请（Actr Realm Membership
    第 5 节）。若 `apps` 位置由该 Actr Facility Provider 提供，它此后对外提供该 App Profile；否则
    由域名所有者发布到 `apps` 位置。
@@ -312,14 +312,14 @@ Provider 时，持有方还要把它发布到该位置。对 Actr Facility Provi
 
 ### 7.3 由 key 持有方授权
 
-创建、发布 App Profile 以及重新签发 owner 邀请，都须经 Realm 签名 key 持有方授权。版本 1
+创建、发布 App Profile 以及重新签发 owner 邀请，都须经 App 签名 key 持有方授权。版本 1
 不定义创建委派 key。Actr Host 按第 2.1 节的规则区分：
 
 - **Actr Facility Provider 域名下的 Realm。** Actr Facility Provider 就是持有方。版本 1 中这类 Realm 只由 Actr Facility
   Provider 的运营者创建，不经 Realm 管理请求，此后由 owner 以 membership 请求更新或退役；运营者在创建时得到 owner 邀请，经带外渠道交给
   用户（Actr Realm Membership 第 5 节）。由用户以 Actr Facility Provider 账号自助创建属于后续工作（第 10 节）。
-- **其他 Realm。** 每个 Realm 管理请求都是由 `active` Realm 签名 key 签名的 Actr 管理信封
-  （第 8 节），由 Realm 签名 key 持有方的签名服务签发；持有方可以是域名所有者，也可以是其
+- **其他 Realm。** 每个 Realm 管理请求都是由 `active` App 签名 key 签名的 Actr 管理信封
+  （第 8 节），由 App 签名 key 持有方的签名服务签发；持有方可以是域名所有者，也可以是其
   委托代持的 Actr Facility Provider。签名服务如何认证所代签的人，不在本文范围内。
 
 ### 7.4 退役
@@ -331,10 +331,10 @@ Actr Facility Provider tombstone 并停止服务该 Realm。该 Realm 名永不�
 域名随其一起消失：其中的 Realm 无法退役，只能在别处重新创建。Actr Facility Provider 域名下的 Realm 由 Actr Facility Provider
 按 owner 的 `update_realm` 请求发布退役 App Profile。
 
-### 7.5 Realm 签名 key 丢失
+### 7.5 App 签名 key 丢失
 
 某域名的 Realm 签名私钥全部丢失时，已有 Realm 无法再获得新 App Profile。域名所有者可以
-发布新的 Realm 签名 key（Actr Host 按身份变化处理，见 Actr Authority Discovery 第 4.4
+发布新的 App 签名 key（Actr Host 按身份变化处理，见 Actr Authority Discovery 第 4.4
 节），并以新的 RealmId 创建新的 Realm。把丢失的 key 继续以 `retired` 状态列出，已有
 Realm 就能继续使用当前 App Profile。
 
@@ -353,7 +353,7 @@ Authority Discovery 第 4.3 节）接受以下 Realm 管理请求：
 | `draft_profile` | 对 AFP 域外的 Realm，返回 `sequence` 加一的草稿。未签名草稿沿用已接受的包选择、`display_name`、`application_template_id` 和 `policy`，使用 AFP 当前的 `issuer` 和 `provider`（§6.1）。发布须单独执行。 |
 
 Realm 管理请求只用于 Actr Facility Provider 域名以外的 Realm（第 7.3 节）。每个请求都是 Actr 管理信封：
-下述 payload 加上该 Realm 域名一把 `active` Realm 签名 key 的签名。
+下述 payload 加上该 Realm 域名一把 `active` App 签名 key 的签名。
 
 `create_realm` 请求的 payload 为：
 
@@ -402,14 +402,14 @@ Authority Discovery 第 4.5 节用它登记 publisher，Actr Realm Membership �
   owner 邀请。首次激活的响应丢失或 owner 邀请过期时，用 `reissue_owner_invite` 重新签发。
 
 接受签名请求前，Actr Facility Provider 按与 Actr Host 相同的规则，通过 Actr Authority Discovery
-验证签名用的 Realm 签名 key。由于这次抓取发生在验签之前，Actr Facility Provider **MUST** 按来源
+验证签名用的 App 签名 key。由于这次抓取发生在验签之前，Actr Facility Provider **MUST** 按来源
 地址和目标域名限流，**SHOULD** 缓存结果（含失败）。Actr Facility Provider **SHOULD** 按 Realm 域名
 和按 Realm 执行配额。
 
 ## 9. 安全与隐私考虑
 
-- Realm 签名 key 价值很高，强烈建议离线或硬件保存。Actr Facility Provider 只为委托其代持的域名
-  （包括它自己的域名）持有 Realm 签名 key。
+- App 签名 key 价值很高，强烈建议离线或硬件保存。Actr Facility Provider 只为委托其代持的域名
+  （包括它自己的域名）持有 App 签名 key。
 - App Profile 不过期。从未见过较新 App Profile 的 Actr Host，可能接受带外交付的旧
   App Profile（例如旧 Realm 邀请中的）。从 `apps` 位置刷新可以缩小这一窗口；对见过较新
   App Profile 的 Actr Host，App Profile sequence 可防止回滚。
@@ -419,9 +419,9 @@ Authority Discovery 第 4.5 节用它登记 publisher，Actr Realm Membership �
   Actr Host **SHOULD** 默认生成随机 RealmId，把可读名称放在 `display_name`。
 - Realm 名与 ActrId 形似邮件地址。Actr Host **MUST NOT** 把它们渲染为 `mailto:` 链接，应
   显示为实例地址（[Actr URI](uri.zh.md) 第 5.1 节）。
-- Actr Host 看不到域名所有者已委托 Actr Facility Provider 代持 Realm 签名 key；对这类 Realm，信任根
+- Actr Host 看不到域名所有者已委托 Actr Facility Provider 代持 App 签名 key；对这类 Realm，信任根
   显示为 Realm 域名。这是已接受的限制。
-- 泄露的 Realm 签名 key 通过从 `keys` 中移除并重签受影响的 App Profile 来吊销（第 6
+- 泄露的 App 签名 key 通过从 `keys` 中移除并重签受影响的 App Profile 来吊销（第 6
   节）。尚未见到更新后 `app_signing_keys` member 的 Actr Host 无法分辨，这是残余风险，由
   刷新限定窗口。
 - 移除 key 也会使建立在其所签 App Profile 上的退役 App Profile 与 `provider.id` 基线

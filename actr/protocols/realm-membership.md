@@ -110,7 +110,7 @@ an `active` member of the Realm.
 The Actr Facility Provider checks the role before looking up the target: a request
 the sender may not make always gets `forbidden`, so `not_found` never reveals
 whether a target exists. Other Realms are still updated and retired by the
-Realm signing key holder through Realm management requests; `update_realm` for
+App signing key holder through Realm management requests; `update_realm` for
 them gets `forbidden`.
 
 `label` is a client name of at most 64 characters that lets members tell their
@@ -129,7 +129,7 @@ An authenticated retry returns the original result in an active Realm and
 `realm_unavailable` if the Realm is inactive.
 
 - An invite with a `role` creates a new member. Invites with the `owner` role
-  (owner invites) are issued only by the Realm signing key holder or the Actr Facility
+  (owner invites) are issued only by the App signing key holder or the Actr Facility
   Provider operator (section 5): if the Realm has no owner yet, redeeming one
   creates the owner; if it has one, the new key becomes a client of the owner
   member and all of the owner's previous Realm client keys are revoked.
@@ -183,7 +183,7 @@ errors.
 An owner invite is an invite with `role = owner`, valid for 7 days. Issuing a
 new owner invite invalidates the Realm's earlier unused owner invites.
 
-- **Other Realms.** When the Realm signing key holder first activates a Realm
+- **Other Realms.** When the App signing key holder first activates a Realm
   with `publish_profile`, the response carries an `owner_invite` (text form)
   once; afterwards the holder issues new ones with `reissue_owner_invite`
   (App Profile section 8) to recover when the owner has lost all its
@@ -333,7 +333,7 @@ v2 reissue clears any previous legacy target atomically with its response.
   command-line argument.
 - A Realm client key's private key stays on its client. Actr Hosts **SHOULD**
   refuse to load a key file that other local users can read.
-- The holder of the Realm signing key and the operator can recover ownership
+- The holder of the App signing key and the operator can recover ownership
   through owner invites, so they sit inside the Realm's trust boundary, which
   is consistent with their existing power to sign App Profiles or suspend the
   Realm (the Actr Facility Provider also holds the Realm issuer key).

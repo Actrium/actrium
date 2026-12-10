@@ -109,9 +109,9 @@ flowchart LR
 | 链接泄露权限 | Realm 链接与 ActrId 都不是凭证，URI 不含任何 token |
 | Actr 冒充 | Actr credential、Actr key proof、challenge |
 | Realm 邀请泄露 | 一次性、可过期，兑换时须用新 Realm 客户端 key 签名并原子消耗；签发者可撤销未用邀请，owner 可移除误入成员；邀请不进入 URI |
-| 客户端丢失或被盗 | 每个客户端独立的 Realm 客户端 key，成员或 owner 可单独撤销；撤销立即拒绝新 Actr credential 并断开其 signaling/TURN；owner 丢失全部客户端时经 Realm 签名 key 持有方或 Actr Facility Provider 运营者签发的 owner 邀请恢复 |
+| 客户端丢失或被盗 | 每个客户端独立的 Realm 客户端 key，成员或 owner 可单独撤销；撤销立即拒绝新 Actr credential 并断开其 signaling/TURN；owner 丢失全部客户端时经 App 签名 key 持有方或 Actr Facility Provider 运营者签发的 owner 邀请恢复 |
 | 低权限成员冒充 Service 或改写其连接 ACL | 该实例程序（App Profile `packages[primary_package].type` 的 publisher 与程序名，不论版本）的 Actr 只接受 owner 客户端注册；注册携带的连接 ACL 只作用于所注册 Actr 自己的类型 |
-| 伪造或回滚 App Profile | App Profile 必须由已固定的 Realm 签名 key 签名；首次信任经 Web PKI 或企业 pin；Realm 签名 key 变化须有有效轮换链；`sequence` 单调、`provider.id` 不可变、已退役 Realm 拒绝；App Profile 不过期，客户端定期刷新；取不到、验不过或已退役的 App Profile 时不得使用 App Profile 以外的任何 Actr Facility Provider |
+| 伪造或回滚 App Profile | App Profile 必须由已固定的 App 签名 key 签名；首次信任经 Web PKI 或企业 pin；App 签名 key 变化须有有效轮换链；`sequence` 单调、`provider.id` 不可变、已退役 Realm 拒绝；App Profile 不过期，客户端定期刷新；取不到、验不过或已退役的 App Profile 时不得使用 App Profile 以外的任何 Actr Facility Provider |
 | 客户端伪装成官方 Actrium Front | Actr credential 不证明对端代码；平台提供可选的 platform/runtime attestation |
 | 恶意 Actr 自报「不泄露」 | 被评估者不得自签最终 `ActrAssurance`；有效声明由 Actr Host 闭合 |
 | Service 隐瞒 Realm 内的其他 Actr | 无根图须发现入边；漏评不得绿 |
@@ -386,7 +386,7 @@ Publisher package endpoint 可使用 CDN，但 CDN URL 不自动成为 Guest net
 
 - Actrium Host 安全更新可要求重启 Front；
 - package 撤销按等级处理；
-- Realm issuer key 或 Realm 签名 key 撤销立即影响新连接；
+- Realm issuer key 或 App 签名 key 撤销立即影响新连接；
 - Realm 客户端 key 撤销或成员移除立即拒绝新 Actr credential，并关闭其 Actr 的 signaling 连接与 TURN allocation；
 - 已建立 session 最迟在 credential/lease 到期终止；
 - compromised Publisher key 的历史可信版本按签名时间和撤销范围判断；
@@ -415,7 +415,7 @@ Realm 名出现在分享的 Realm 链接中，会暴露 Realm 域名与 RealmId�
 - WASM import validation；
 - archive extraction property tests；
 - session replay/lease tests；
-- Realm 签名 key 轮换链、App Profile `sequence` 回滚与 Realm issuer key 轮换 tests；
+- App 签名 key 轮换链、App Profile `sequence` 回滚与 Realm issuer key 轮换 tests；
 - signaling/TURN credential leakage tests；
 - capability policy differential tests；
 - 多 Tab 资源隔离故障注入；

@@ -12,7 +12,7 @@ IANA `actr` Well-Known URI registration.
 
 Each domain publishes one public authority descriptor at
 `https://<domain>/.well-known/actr`. It states which Actr services the domain
-offers and may carry Realm signing keys, a Publisher Profile, and Realm link
+offers and may carry App signing keys, a Publisher Profile, and Realm link
 prefixes. It does not define runtime Actr discovery, signaling,
 authentication, or ICE configuration protocols; `actr:` URIs are defined by the
 [Actr URI specification](uri.md).
@@ -163,7 +163,7 @@ invalid, or retired.
 `app_signing_keys` is an optional member. When present, the domain is the
 domain of Realm names `<realm_id>@<domain>`.
 
-The member publishes the Realm signing keys, which are the long-term trust
+The member publishes the App signing keys, which are the long-term trust
 root of every Realm named under the domain:
 
 ```json
@@ -183,7 +183,7 @@ root of every Realm named under the domain:
 - `sequence` is a non-negative integer no greater than 2<sup>53</sup> − 1 (the
   largest integer JCS represents exactly; the same holds for rotation entry
   `sequence`s) that increases with every change to the member.
-- `keys` lists the Realm signing keys, at most 8. Each key has an `id`,
+- `keys` lists the App signing keys, at most 8. Each key has an `id`,
   `algorithm` (version 1 defines only `Ed25519`), a base64 `public_key`, and
   `status`. An `id` names one public key for the whole history of the domain
   and **MUST NOT** be reused. An `active` key signs; a `retired` key no longer
@@ -193,7 +193,7 @@ root of every Realm named under the domain:
   removing it. Removing a key from `keys` revokes it: nothing it signed is
   accepted any longer, so a domain owner removes a key that may be compromised
   and re-signs the affected Profiles. At least one key **MUST** be `active`.
-- `rotations` lists the Realm signing key rotation chain, at most 8 entries. In
+- `rotations` lists the App signing key rotation chain, at most 8 entries. In
   each entry, the key named by `from` signs the JCS form of
   `{"from": ..., "to": ..., "public_key": ..., "sequence": ...}`, where
   `public_key` is that of the `to` key in `keys` and `sequence` is the member
@@ -203,7 +203,7 @@ root of every Realm named under the domain:
   RFC 8785 JCS canonical form of the member with `signature` removed. It
   covers `sequence`.
 
-The first acceptance of a domain's Realm signing keys relies on HTTPS (Web PKI)
+The first acceptance of a domain's App signing keys relies on HTTPS (Web PKI)
 or on a key pinned by enterprise policy. After that, a client or Actr Facility Provider
 keeps, for the domain, every key it has ever accepted (`id`, public key, and
 last state: `active`, `retired`, or removed) and the accepted member

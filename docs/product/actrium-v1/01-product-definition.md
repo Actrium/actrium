@@ -69,9 +69,9 @@ Publishes `Actr Package` (`.actr`) archives through a domain name and maintains 
 
 An **Application Publisher** creates and maintains `Application Template` definitions from one or more Actr Packages, and creates `Application` instances either from a template or by directly selecting a `Front / Service` combination (which can also be saved as a template). An **Actr Service Provider** deploys, starts, and manages Actr Service instances made available to Applications (each Service instance is dedicated to a single Application).
 
-### 3.5 Realm signing key holder and Realm Owner
+### 3.5 App signing key holder and Realm Owner
 
-The owner of a Realm domain is the Realm signing key holder: it publishes `app_signing_keys` in the authority descriptor, authorizes Application / Realm creation under that domain after authenticating requesters under its own policy, decides which Actr Facility Provider to use, and is responsible for rotating the Realm signing key; it may also delegate custody of the key to an Actr Facility Provider. No domain, no Realm (except the local Realm).
+The owner of a Realm domain is the App signing key holder: it publishes `app_signing_keys` in the authority descriptor, authorizes Application / Realm creation under that domain after authenticating requesters under its own policy, decides which Actr Facility Provider to use, and is responsible for rotating the App signing key; it may also delegate custody of the key to an Actr Facility Provider. No domain, no Realm (except the local Realm).
 
 Each Realm has a single **Owner** who manages that Application's Realm membership (`Realm Member`), Actr admission, connection ACL, Realm invitations, client revocation, and audit, while also holding the in-application Owner role.
 
@@ -103,7 +103,7 @@ Provides Actr Package and Application Template discovery, categorization, review
 
 ### 4.6 Realm and network
 
-> As a user, I don't need to manually fill in signaling and TURN addresses; Actrium selects endpoints and short-lived credentials based on an App Profile signed by a trusted Realm signing key, while showing me the current instance's Realm, its domain and connection status.
+> As a user, I don't need to manually fill in signaling and TURN addresses; Actrium selects endpoints and short-lived credentials based on an App Profile signed by a trusted App signing key, while showing me the current instance's Realm, its domain and connection status.
 
 ### 4.7 Multi-Actr privacy state
 
@@ -208,7 +208,7 @@ A controlled node cannot offset another unknown or uncontrolled node; lacking ev
 - a fixed Native Front Host + Keel JS Guest;
 - local Service create, stop, start, connect, trash and permanent deletion;
 - Workspace binding;
-- the Realm signing key, per-instance Realms and their App Profiles, identity, signaling and short-lived TURN credentials;
+- the App signing key, per-instance Realms and their App Profiles, identity, signaling and short-lived TURN credentials;
 - `ActrAssurance` / `ApplicationAssurance`, the unrooted dependency graph, weakest-link aggregation and `Ready` display;
 - permissions, quotas, audit and error pages;
 - local development sources.

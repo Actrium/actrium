@@ -70,7 +70,7 @@ Turn this document's product semantics into a cross-repository, testable contrac
 - test vectors for the `actr://` Realm link;
 - Publisher Profile schema;
 - Realm selection and package signature verification vectors.
-- the Realm signing key (the authority descriptor's `app_signing_keys` member and the core `apps` relation, already defined in Actr Authority Discovery §4.3–4.4) and the App Profile schema;
+- the App signing key (the authority descriptor's `app_signing_keys` member and the core `apps` relation, already defined in Actr Authority Discovery §4.3–4.4) and the App Profile schema;
 - persistent Actr identity lifecycle ADR;
 - Front–Service session proto;
 - ActrAssurance / ApplicationAssurance / EncGraph schema;
@@ -98,10 +98,10 @@ Turn this document's product semantics into a cross-repository, testable contrac
 5. hard re-auth keeps the same ActrId;
 6. the Actr serial is never reused within a Realm;
 7. separating the current endpoint/presence from the logical ActrId;
-8. the Realm signing key, the App Profile it signs, and Realm issuer key discovery;
+8. the App signing key, the App Profile it signs, and Realm issuer key discovery;
 9. the Actr credential binds a public key, and holding the private key is proven with a transcript/SDP challenge;
 10. a one-time signaling ticket/header;
-11. Actr Facility Provider delegation and failover; one Actr Facility Provider hosts multiple Realms, and Realm creation is authorized by a Realm signing key signature;
+11. Actr Facility Provider delegation and failover; one Actr Facility Provider hosts multiple Realms, and Realm creation is authorized by an App signing key signature;
 12. per-Realm/TURN-pool key id and rotation;
 13. Publisher DNS length and normalization;
 14. the Actr store namespace accepts instance identity;
@@ -299,7 +299,7 @@ Turn this document's product semantics into a cross-repository, testable contrac
 - network switchover;
 - suspend/kill on mobile;
 - package cache corruption;
-- Realm signing key and Realm issuer key rotation;
+- App signing key and Realm issuer key rotation;
 - large-scale Tab/Service counts;
 - long-lived leases;
 - migration/rollback;

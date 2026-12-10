@@ -15,7 +15,7 @@
   `actr.credential.<base64url-protobuf>` 子协议项；服务器验证全部身份后只协商返回
   `actr.v1`，避免把凭证暴露为页面可读的已选子协议。
 - Actr Publisher 由 Publisher Profile 签名 key 持有方以 `register_publisher` 登记，Actr Publisher
-  管理（停用、撤销 key）和配置变更只允许系统管理员调用。其他域名的 Application / Realm 由 Realm 签名
+  管理（停用、撤销 key）和配置变更只允许系统管理员调用。其他域名的 Application / Realm 由 App 签名
   key 持有方以 Realm 管理请求（`create_realm`、`publish_profile`、`reissue_owner_invite`）创建、
   更新与退役，`POST` 到 Loran authority descriptor 中的 `realm-management` service link（Actr
   App Profile 第 8 节，见下文「Realm 管理请求」）；Actr Facility Provider 域名下的 Application / Realm 由
@@ -33,7 +33,7 @@ Loran 不再提供 `/.well-known/actr/realm.json`：它与 `actr/protocols/autho
 「`/.well-known/actr` 下不定义子路径」冲突，也无法表达多个 Realm。Realm 的发现走该域名的
 authority descriptor（`https://<domain>/.well-known/actr` 中的 `app_signing_keys` 成员与
 `apps` relation，Actr Authority Discovery §4.3–4.4）。将完整 App ID 中 `@` 前的部分追加到 `apps`
-链接的 `href`，即可读取由 Realm 签名 key 签名的 App Profile。Loran 仅在 `apps` relation 指向本
+链接的 `href`，即可读取由 App 签名 key 签名的 App Profile。Loran 仅在 `apps` relation 指向本
 Actr Facility Provider 时提供 App Profile。
 
 `[authority] enabled = true` 时 Loran 只为自己的 Actr Facility Provider 域名提供一份
@@ -47,7 +47,7 @@ Actr Facility Provider 时提供 App Profile。
   生成、不过期），`sequence = 1`，由该 key 对去掉 `signature` 的成员按 JCS 自签名；descriptor 的
   key id 与之相同。
 
-Realm 签名 key 尚未就绪时 descriptor 返回 `503`。`[authority] links` 配置 `links` 成员。
+App 签名 key 尚未就绪时 descriptor 返回 `503`。`[authority] links` 配置 `links` 成员。
 
 `GET /actr/apps/{domain}/{app_id}`（`HEAD` 同）原样返回应用 `<app_id>@<domain>` 已接受的
 App Profile（`application/json`，带 `Access-Control-Allow-Origin: *` 与

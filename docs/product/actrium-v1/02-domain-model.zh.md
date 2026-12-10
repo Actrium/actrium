@@ -115,7 +115,7 @@ Realm 名 = <realm_id>@<domain>                      # 联网，如 k7m2q9xh@acm
 
 - Realm 域名归域名所有者，只用作天然唯一、归属可验证的名字，不承载基础设施；本机 Realm 使用
   伪域名 `<installation-id>.actr.alt`（安装时随机生成，永不经 DNS 解析），归该 Actrium 安装；
-- 域名的 Realm 签名 key 是该域名下 App Profile 的长期信任根，签署每个 Application 的包选择。
+- 域名的 App 签名 key 是该域名下 App Profile 的长期信任根，签署每个 Application 的包选择。
 - RealmId 在域名内唯一、创建后不可修改、退役后永不复用；
 - 一个 Actr Facility Provider（应用创建与管理、信令、STUN/TURN/Relay、Issuer）承载大量 Realm；Realm 在创建时绑定一个 Actr Facility Provider，此后不可更换；
 - 联网 Realm 的成员（Realm Member）由 Actr Facility Provider 记录：只有一位 Owner（可转让），其余为 Editor 或 Viewer；成员凭一次性 Realm 邀请加入，每个客户端登记一把 Realm 客户端 key。本机 Realm 没有成员。
@@ -246,7 +246,7 @@ Actrium 本地数据库可以有纯存储用途的 `record_id`，但它不是网
 | Workspace 绑定 | Service | Front 不可重绑 |
 | Actr Package metadata | Program Catalog | 各包已验证的 Actr 类型（`ActrType`）和摘要 |
 | Actr 长期私钥 | 安全存储 | 不进入普通 SQLite |
-| Realm 域名信任（Realm 签名 key pin） | Actrium Realm Manager | 首次确认后固定，按签名轮换链更新 |
+| Realm 域名信任（App 签名 key pin） | Actrium Realm Manager | 首次确认后固定，按签名轮换链更新 |
 | Realm 客户端 key | 安全存储 | 按 Realm（即按实例）独立；在 Actr Facility Provider 注册后即为 Realm membership，可撤销 |
 | 成员与角色 | Actr Facility Provider | 每个 Realm 恰好一个 owner；角色写入 Actr credential，由 Service 执行 |
 | 权限授予 | Actrium Permission Store | 绑定 publisher/program/major/digest/Workspace 范围 |

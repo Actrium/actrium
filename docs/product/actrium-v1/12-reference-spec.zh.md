@@ -263,11 +263,11 @@ Realm、信令与信任等部署参数由 `actr.toml` 提供。
 
 Actrium 不能只信这个文件；安装分析结果必须与它一致。
 
-## 6. Realm 签名 key 与 App Profile
+## 6. App 签名 key 与 App Profile
 
-### 6.1 Realm 签名 key：authority descriptor 扩展
+### 6.1 App 签名 key：authority descriptor 扩展
 
-域名的 Realm 签名 key 发布在该域名的 descriptor 中：
+域名的 App 签名 key 发布在该域名的 descriptor 中：
 
 ```text
 https://acme.com/.well-known/actr
