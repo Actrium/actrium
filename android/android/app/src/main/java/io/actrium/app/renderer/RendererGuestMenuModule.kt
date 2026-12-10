@@ -1,6 +1,7 @@
 package io.actrium.app.renderer
 
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.view.Gravity
 import android.view.View
@@ -62,7 +63,7 @@ internal object RendererGuestMenus {
     private fun show(tabId: String, content: MenuContent, promise: Promise) {
         val root = synchronized(this) { roots[tabId]?.get() }
         if (root == null) {
-            promise.resolve(null)
+            promise.reject(GUEST_MENU_FAILED, "The Guest renderer is unavailable")
             return
         }
         root.post {
@@ -84,24 +85,30 @@ internal object RendererGuestMenus {
                         finish(current)
                     }
                 }
-                popup.showAsDropDown(
-                    root,
-                    root.dp(content.anchorX),
-                    root.dp(content.anchorY + content.anchorHeight),
-                )
-            } catch (_: Exception) {
+                showPopup(root, content, popup)
+            } catch (e: Exception) {
                 val current = request
-                if (current == null) {
-                    promise.resolve(null)
-                } else {
-                    current.result = null
-                    synchronized(this) {
-                        if (pending[tabId] === current) pending.remove(tabId)
-                        finish(current)
+                synchronized(this) {
+                    if (pending[tabId] === current) pending.remove(tabId)
+                    if (current == null) {
+                        promise.reject(GUEST_MENU_FAILED, e.message ?: "Could not present the Guest menu", e)
+                    } else {
+                        fail(current, e)
                     }
                 }
             }
         }
+    }
+
+    private fun fail(request: Pending, error: Exception) {
+        if (request.completed) return
+        request.completed = true
+        request.popup.dismiss()
+        request.promise.reject(
+            GUEST_MENU_FAILED,
+            error.message ?: "Could not present the Guest menu",
+            error,
+        )
     }
 
     private fun finish(request: Pending) {
@@ -109,6 +116,34 @@ internal object RendererGuestMenus {
         request.completed = true
         request.popup.dismiss()
         request.promise.resolve(request.result)
+    }
+
+    private fun showPopup(root: ReactRootView, content: MenuContent, popup: PopupWindow) {
+        require(root.width > 0 && root.height > 0) { "The Guest renderer has no visible bounds" }
+        val rootLocation = IntArray(2)
+        root.getLocationOnScreen(rootLocation)
+        val visible = Rect()
+        root.getWindowVisibleDisplayFrame(visible)
+        require(visible.width() > 0 && visible.height() > 0) { "The Guest window is not visible" }
+
+        val rootWidth = root.width.toDouble()
+        val rootHeight = root.height.toDouble()
+        val left = content.anchorX.coerceIn(0.0, rootWidth)
+        val top = content.anchorY.coerceIn(0.0, rootHeight)
+        val right = (content.anchorX + content.anchorWidth).coerceIn(0.0, rootWidth)
+        val bottom = (content.anchorY + content.anchorHeight).coerceIn(0.0, rootHeight)
+        val intersects = right > left && bottom > top
+        val anchorLeft = if (intersects) left else 0.0
+        val anchorTop = if (intersects) top else 0.0
+        val anchorBottom = if (intersects) bottom else rootHeight
+
+        val preferredX = rootLocation[0] + root.dp(anchorLeft)
+        val belowY = rootLocation[1] + root.dp(anchorBottom)
+        val aboveY = rootLocation[1] + root.dp(anchorTop) - popup.height
+        val preferredY = if (belowY + popup.height <= visible.bottom) belowY else aboveY
+        val x = preferredX.coerceIn(visible.left, max(visible.left, visible.right - popup.width))
+        val y = preferredY.coerceIn(visible.top, max(visible.top, visible.bottom - popup.height))
+        popup.showAtLocation(root, Gravity.NO_GRAVITY, x, y)
     }
 
     private fun createPopup(root: ReactRootView, content: MenuContent): PopupWindow {
@@ -186,7 +221,8 @@ internal object RendererGuestMenus {
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val item = getItem(position)
             val selected = item.value == content.selectedValue
-            return TextView(parent.context).apply {
+            val view = convertView as? TextView ?: TextView(parent.context)
+            return view.apply {
                 text = if (selected) "✓  ${item.label}" else item.label
                 gravity = Gravity.CENTER_VERTICAL
                 setTextColor(if (item.disabled) Color.GRAY else Color.WHITE)
@@ -263,6 +299,7 @@ internal object RendererGuestMenus {
     }
 
     private const val MAX_REQUEST_BYTES = 96 * 1024
+    private const val GUEST_MENU_FAILED = "guest_menu_failed"
 }
 
 /** Native bridge consumed by the shared createGuestMenuComponents wrapper. */
