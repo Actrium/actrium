@@ -1,5 +1,6 @@
 import SwiftUI
 import Kingfisher
+import ActriumCore
 
 /// Safari-style tab switcher — the "edit view" of the shell.
 ///
@@ -31,8 +32,10 @@ struct PhoneTabListView: View {
 
     private let controlSize: CGFloat = 54
 
-    private var bookmarkedTabs: [Tab] {
-        viewModel.tabs.filter { $0.isBookmarked }
+    /// Bookmarks are URL-keyed and live independently of open tabs, so a
+    /// favorite stays in this list after its tab is closed.
+    private var bookmarks: [AppleBrowserBookmarkItem] {
+        viewModel.bookmarks
     }
 
     var body: some View {
@@ -153,16 +156,15 @@ struct PhoneTabListView: View {
 
     private var bookmarksList: some View {
         ScrollView {
-            if bookmarkedTabs.isEmpty {
+            if bookmarks.isEmpty {
                 emptyState
             } else {
                 LazyVStack(spacing: 0) {
-                    ForEach(bookmarkedTabs) { tab in
+                    ForEach(bookmarks, id: \.id) { bookmark in
                         BookmarkRow(
-                            tab: tab,
-                            snapshotLoader: { viewModel.loadSnapshotIfNeeded(for: tab.id) },
+                            bookmark: bookmark,
                             onOpen: {
-                                viewModel.switchToTab(id: tab.id)
+                                guard let tab = viewModel.openBookmark(bookmark) else { return }
                                 onSelect(tab)
                             }
                         )
@@ -337,16 +339,7 @@ struct PhoneTabCardView: View {
     }
 
     private func toggleBookmark() {
-        let newBookmarkStatus = !tab.isBookmarked
-        if let index = viewModel.tabs.firstIndex(where: { $0.id == tab.id }) {
-            viewModel.tabs[index].isBookmarked = newBookmarkStatus
-            viewModel.scheduleSaveTabs()
-        }
-        NotificationCenter.default.post(
-            name: .tabBookmarkChangedFromNative,
-            object: nil,
-            userInfo: tab.runtimeBookmarkChangedUserInfo(isBookmarked: newBookmarkStatus)
-        )
+        viewModel.toggleBookmark(for: tab.id)
     }
 
     private func closeOtherTabs() {
@@ -381,7 +374,7 @@ struct PhoneTabCardView: View {
             viewModel.loadSnapshotIfNeeded(for: tab.id)
         }
         .contextMenu {
-            if displayTitle != TM.active.blackTab() {
+            if displayTitle != TM.active.blackTab(), tab.supportsBookmark {
                 Button {
                     toggleBookmark()
                 } label: {
@@ -489,15 +482,14 @@ struct PhoneTabCardView: View {
 // MARK: - Bookmark row
 
 private struct BookmarkRow: View {
-    let tab: Tab
-    let snapshotLoader: () -> Void
+    let bookmark: AppleBrowserBookmarkItem
     let onOpen: () -> Void
 
     var body: some View {
         Button(action: onOpen) {
             HStack(spacing: 12) {
                 ZStack(alignment: .topTrailing) {
-                    if let icon = tab.icon, let url = URL(string: icon) {
+                    if let icon = bookmark.favicon, let url = URL(string: icon) {
                         KFImage(url)
                             .resizable()
                             .scaledToFit()
@@ -505,24 +497,27 @@ private struct BookmarkRow: View {
                             .clipShape(RoundedRectangle(cornerRadius: 7))
                     } else {
                         RoundedRectangle(cornerRadius: 7)
-                            .fill(Color(hslString: tab.backgroundColor))
+                            .fill(ActriumTheme.tabContentBackground)
                             .frame(width: 32, height: 32)
+                            .overlay(
+                                Image(systemName: "globe")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(ActriumTheme.secondaryLabel)
+                            )
                     }
                 }
                 .frame(width: 32, height: 32)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(tab.title)
+                    Text(bookmark.title)
                         .font(.system(size: 16))
                         .foregroundStyle(ActriumTheme.label)
                         .lineLimit(1)
 
-                    if let url = tab.url {
-                        Text(url.absoluteString)
-                            .font(.system(size: 12))
-                            .foregroundStyle(ActriumTheme.secondaryLabel)
-                            .lineLimit(1)
-                    }
+                    Text(bookmark.address)
+                        .font(.system(size: 12))
+                        .foregroundStyle(ActriumTheme.secondaryLabel)
+                        .lineLimit(1)
                 }
 
                 Spacer(minLength: 0)
@@ -531,7 +526,6 @@ private struct BookmarkRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onAppear(perform: snapshotLoader)
     }
 }
 struct PhoneBrowserView: View {

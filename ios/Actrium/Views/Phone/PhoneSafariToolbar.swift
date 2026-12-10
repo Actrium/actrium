@@ -139,8 +139,11 @@ struct PhoneSafariToolbar: View {
             }
 
             // The bookmark affordance lives inside the address capsule; tapping
-            // the icon toggles it for the current page.
-            bookmarkIcon
+            // the icon toggles it for the current page. Only http(s) pages can
+            // be bookmarked, so the star is hidden for other schemes.
+            if tab?.supportsBookmark == true {
+                bookmarkIcon
+            }
         }
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity)
@@ -206,15 +209,7 @@ struct PhoneSafariToolbar: View {
     }
 
     private func toggleBookmark() {
-        guard let tab,
-              let index = viewModel.tabs.firstIndex(where: { $0.id == tab.id }) else { return }
-        let newStatus = !tab.isBookmarked
-        viewModel.tabs[index].isBookmarked = newStatus
-        viewModel.scheduleSaveTabs()
-        NotificationCenter.default.post(
-            name: .tabBookmarkChangedFromNative,
-            object: nil,
-            userInfo: tab.runtimeBookmarkChangedUserInfo(isBookmarked: newStatus)
-        )
+        guard let tab else { return }
+        viewModel.toggleBookmark(for: tab.id)
     }
 }
