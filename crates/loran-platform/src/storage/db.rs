@@ -206,7 +206,9 @@ impl Database {
                 dispatch_error TEXT,
                 last_attempt INTEGER NOT NULL DEFAULT 0,
                 canceled INTEGER NOT NULL DEFAULT 0,
-                creation_failure TEXT
+                creation_failure TEXT,
+                creation_endpoints TEXT,
+                signed_profile TEXT
             )",
         )
         .execute(&mut *tx)
@@ -223,6 +225,29 @@ impl Database {
             )
             .execute(&mut *tx)
             .await?;
+        }
+
+        // Nullable snapshots preserve existing pending operations and are
+        // backfilled once on replay. Never rewrite their request fingerprints.
+        for (column, ddl) in [
+            (
+                "creation_endpoints",
+                "ALTER TABLE asp_application_plan ADD COLUMN creation_endpoints TEXT",
+            ),
+            (
+                "signed_profile",
+                "ALTER TABLE asp_application_plan ADD COLUMN signed_profile TEXT",
+            ),
+        ] {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('asp_application_plan') WHERE name=?1)",
+            )
+            .bind(column)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !exists {
+                sqlx::query(ddl).execute(&mut *tx).await?;
+            }
         }
 
         let has_creation_failure: bool = sqlx::query_scalar(
@@ -962,9 +987,13 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let database = Database::new(dir.path()).await?;
         let pool = database.get_pool();
-        sqlx::query("ALTER TABLE asp_application_plan DROP COLUMN canceled")
-            .execute(pool)
-            .await?;
+        for ddl in [
+            "ALTER TABLE asp_application_plan DROP COLUMN canceled",
+            "ALTER TABLE asp_application_plan DROP COLUMN creation_endpoints",
+            "ALTER TABLE asp_application_plan DROP COLUMN signed_profile",
+        ] {
+            sqlx::query(ddl).execute(pool).await?;
+        }
         sqlx::query(
             "INSERT INTO asp_application_dispatch(operation_id, fingerprint, realm)
                      VALUES ('pending', 'original request', 'pending@example.com')",
@@ -978,12 +1007,30 @@ mod tests {
         .await?;
         pool.close().await;
         let reopened = Database::new(dir.path()).await?;
-        let plan: (String, bool) = sqlx::query_as(
-            "SELECT selection, canceled FROM asp_application_plan WHERE operation_id='pending'",
+        let plan: (String, bool, Option<String>, Option<String>, String) = sqlx::query_as(
+            "SELECT p.selection, p.canceled, p.creation_endpoints, p.signed_profile, d.fingerprint
+             FROM asp_application_plan p JOIN asp_application_dispatch d USING(operation_id)
+             WHERE operation_id='pending'",
         )
         .fetch_one(reopened.get_pool())
         .await?;
-        assert_eq!(plan, ("{}".into(), false));
+        assert_eq!(
+            plan,
+            ("{}".into(), false, None, None, "original request".into())
+        );
+        // Additive startup is idempotent and retains frozen bytes on reopen.
+        sqlx::query("UPDATE asp_application_plan SET creation_endpoints='frozen endpoints', signed_profile='signed bytes'")
+            .execute(reopened.get_pool()).await?;
+        reopened.get_pool().close().await;
+        let reopened = Database::new(dir.path()).await?;
+        let snapshots: (String, String) =
+            sqlx::query_as("SELECT creation_endpoints, signed_profile FROM asp_application_plan")
+                .fetch_one(reopened.get_pool())
+                .await?;
+        assert_eq!(
+            snapshots,
+            ("frozen endpoints".into(), "signed bytes".into())
+        );
         Ok(())
     }
 

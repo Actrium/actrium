@@ -1,0 +1,82 @@
+name: Reusable ASP Agent Release
+
+on:
+  workflow_call:
+    inputs:
+      tag: { required: true, type: string }
+      source_ref: { required: true, type: string }
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ASP Agent (${{ matrix.goarch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, goarch: amd64, arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, goarch: arm64, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      ASSET: asp-agent-linux-${{ matrix.arch }}
+      GOARCH: ${{ matrix.goarch }}
+      KUBECTL_VERSION: v1.35.0
+      RUSTUP_TOOLCHAIN: "1.99.0"
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.source_ref }}
+          persist-credentials: false
+
+      - name: Install the release Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
+      - uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ github.token }}
+          version: ${{ vars.PROTOC_VERSION || '29.3' }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: asp-agent
+
+      - name: Build independent Agent binary
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          test "$TAG" = "v$version"
+          cargo build --locked --release -p asp-agent
+          target/release/asp-agent --help
+          install -Dm755 target/release/asp-agent "assets/$ASSET"
+          (cd assets && sha256sum "$ASSET" > "$ASSET.sha256")
+
+      - name: Build and smoke test Agent image
+        run: |
+          set -euo pipefail
+          context="crates/asp-agent/deploy"
+          install -Dm755 "assets/$ASSET" "$context/dist/asp-agent"
+          (
+            cd "$context/dist"
+            url="https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/$GOARCH/kubectl"
+            curl --fail --silent --show-error --location --retry 3 "$url" --output kubectl
+            curl --fail --silent --show-error --location --retry 3 "$url.sha256" --output kubectl.sha256
+            printf '%s  kubectl\n' "$(cat kubectl.sha256)" | sha256sum --check
+          )
+          image="asp-agent:$GOARCH"
+          # Match the glibc version of the runner that built the Agent.
+          docker build --target agent --build-arg BASE_IMAGE=ubuntu:24.04 \
+            --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --tag "$image" "$context"
+          docker run --rm "$image" --help
+          docker save "$image" | gzip -1 > "assets/asp-agent-image-$GOARCH.tar.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asp-agent-release-${{ matrix.goarch }}
+          path: assets/
+          if-no-files-found: error

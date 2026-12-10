@@ -15,7 +15,9 @@ members = [
     "crates/actr-platform-native",
     "crates/actr-pack",
     "crates/actr-hlc",
-    "crates/actr-service-provider",
+    "crates/asp-agent",
+    "crates/asp-protocol",
+    "crates/loran-asp",
     # === Keel ===
     "crates/keel-native-guest",
     # === Actrium applications ===
@@ -80,6 +82,8 @@ collapsible_else_if = "allow"
 actr-protocol = { path = "crates/actr-protocol", version = "0.12.0" }
 proto-fingerprint = "0.1.0"
 actr-service-compat = { path = "crates/actr-service-compat", version = "0.12.0" }
+asp-protocol = { path = "crates/asp-protocol", version = "0.12.0" }
+loran-asp = { path = "crates/loran-asp", version = "0.12.0" }
 actr-config = { path = "crates/actr-config", version = "0.12.0" }
 actr-framework = { path = "crates/actr-framework", version = "0.12.0" }
 actr-framework-protoc-codegen = { path = "tools/actr/protoc-gen/rust", version = "0.12.0" }

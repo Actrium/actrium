@@ -50,7 +50,7 @@ def load_profile(profile: Path) -> dict:
 def verify_signature(bundle: Path, profile: dict) -> None:
     with tempfile.TemporaryDirectory() as directory:
         certificate = Path(directory) / "signer"
-        subprocess.run(["codesign", "-d", "--extract-certificates", str(certificate), str(bundle)], check=True)
+        subprocess.run(["codesign", "-d", f"--extract-certificates={certificate}", str(bundle)], check=True)
         leaf = certificate.with_name(certificate.name + "0").read_bytes()
         if leaf not in profile.get("DeveloperCertificates", []):
             raise ValueError("the provisioning profile does not authorize the app's signing certificate")

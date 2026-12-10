@@ -10,8 +10,10 @@ use serde::{Deserialize, Serialize};
 use url::Host;
 use uuid::Uuid;
 
+use asp_protocol::artifact::validate_digest;
+
 use crate::{
-    catalog::{Catalog, validate_digest, verify_front_selection},
+    catalog::{Catalog, verify_front_selection},
     protocol::{Artifact, Package, PublishedRelease},
 };
 

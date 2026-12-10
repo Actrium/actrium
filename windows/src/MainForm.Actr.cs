@@ -50,7 +50,7 @@ internal sealed partial class MainForm
         Func<JsonElement, CancellationToken, ActrFileReferences, Task<object?>>? receive = null, Func<ValueTask>? close = null,
         Action<Func<string, object, Task>>? bindPublisher = null,
         (string PublisherIdentity, string ApplicationTemplateId)? realmStorage = null,
-        Action? commitVerifiedFront = null)
+        Action? commitVerifiedFront = null, string? realmName = null)
     {
         var presentation = new ActrChildWindowPresentation();
         ActrTabSession? session = null;
@@ -60,19 +60,29 @@ internal sealed partial class MainForm
             cancellation.ThrowIfCancellationRequested();
             var root = WindowsAppPaths.GetLocalAppDataRoot();
             var profile = isPrivateWindow ? userDataFolder : root;
+            var permissions = ActrWindowsHost.CreatePermissions(
+                package, isPrivateWindow ? null : root, realmStorage?.PublisherIdentity, realmName);
             var storage = await Task.Run(() => ActrTabStorage.Prepare(
                 root, isPrivateWindow ? userDataFolder : null, package, realmStorage), cancellation);
             if (!isCurrent())
                 return;
             var windowsHost = new ActrWindowsHost(this, presentation.Content, package, profile,
-                () => activeTab == tab && session is not null && tab.ActrContent == session, UpdateTitle);
+                () => activeTab == tab && session is not null && tab.ActrContent == session, UpdateTitle, permissions);
             session = new ActrTabSession(presentation, package, address,
                 (request, token) => DispatchActrHostAsync(windowsHost, receive, request, token),
                 async () =>
                 {
                     try { windowsHost.Dispose(); }
                     finally { if (close is not null) await close(); }
-                }, storage, windowsHost.Deactivate);
+                }, storage, windowsHost.Deactivate)
+            {
+                GuestPermissions = permissions,
+            };
+            permissions.DurableDecisionsChanged += decisions =>
+            {
+                foreach (var peer in FindPeerGuestPermissions(permissions))
+                    peer.ApplyDurableDecisions(decisions);
+            };
             startingActrSessions.Add(session);
             bindPublisher?.Invoke(session.PublishAsync);
             presentation.Content.Dock = DockStyle.Fill;
@@ -164,6 +174,38 @@ internal sealed partial class MainForm
         return receive?.Invoke(request, cancellation, windowsHost.FileReferences)
             ?? Task.FromException<object?>(new InvalidOperationException("The ACTR tab has no Service session."));
     }
+
+    private void ResetGuestPermissions()
+    {
+        var current = activeTab?.ActrContent;
+        if (current?.GuestPermissions is not { CanPersist: true } permissions)
+            return;
+        var confirm = MessageBox.Show(this, BrowserStrings.Format("dialog.actr.resetGuestPermissions", current.Title),
+            BrowserStrings.Get("dialog.actr.resetGuestPermissionsTitle"),
+            MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+        if (confirm != DialogResult.Yes || activeTab?.ActrContent != current)
+            return;
+
+        try { permissions.Reset(); }
+        catch (IOException error)
+        {
+            ShowTransientStatus(error.Message);
+            return;
+        }
+
+        foreach (var peer in FindPeerGuestPermissions(permissions))
+            peer.ClearDecisions();
+        ShowTransientStatus(BrowserStrings.Get("status.actr.guestPermissionsReset"));
+    }
+
+    private static IEnumerable<ActrGuestPermissions> FindPeerGuestPermissions(ActrGuestPermissions source) =>
+        Application.OpenForms.OfType<MainForm>()
+            .SelectMany(window => window.tabs.Select(tab => tab.ActrContent).Concat(window.startingActrSessions))
+            .OfType<ActrTabSession>()
+            .Select(session => session.GuestPermissions)
+            .OfType<ActrGuestPermissions>()
+            .Where(peer => peer != source && peer.CanPersist && peer.Subject == source.Subject)
+            .Distinct();
 
     private async Task WatchActrRendererAsync(BrowserTab tab, ActrTabSession session, Task<ActrRendererFailure> stopped)
     {

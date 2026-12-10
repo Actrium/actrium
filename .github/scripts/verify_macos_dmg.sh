@@ -6,10 +6,11 @@ app_version=$2
 build_number=$3
 signed=${4-false}
 team_id=${5:-}
-if [[ "$signed" != true && "$signed" != false ]]; then
-  echo 'ERROR: Expected true or false for signed DMG verification.' >&2
-  exit 1
-fi
+notarized=${6:-$signed}
+case "$signed/$notarized" in
+  true/true|true/false|false/false) ;;
+  *) echo "ERROR: Invalid signing and notarization settings." >&2; exit 1 ;;
+esac
 if [[ "$signed" == true ]]; then
   if [[ ! "$team_id" =~ ^[A-Z0-9]{10}$ ]]; then
     echo 'ERROR: Signed DMG verification requires the expected Developer ID Team ID.' >&2
@@ -20,7 +21,7 @@ if [[ "$signed" == true ]]; then
     and certificate leaf[field.1.2.840.113635.100.6.1.13] exists
     and certificate leaf[subject.OU] = \"$team_id\""
   codesign --verify --strict -R "=$developer_id" "$asset"
-  xcrun stapler validate "$asset"
+  if [[ "$notarized" == true ]]; then xcrun stapler validate "$asset"; fi
 fi
 
 mount_dir=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/actrium-mount.XXXXXX")
@@ -63,7 +64,7 @@ if [[ "$signed" == true ]]; then
   codesign --verify --strict -R "=$developer_id" "$renderer"
   /usr/bin/python3 "$profile_tool" "$bundle" "$team_id"
   /usr/bin/python3 "$profile_tool" "$renderer" "$team_id"
-  xcrun stapler validate "$bundle"
+  if [[ "$notarized" == true ]]; then xcrun stapler validate "$bundle"; fi
 fi
 
 shasum -a 256 "$asset" > "$asset.sha256"

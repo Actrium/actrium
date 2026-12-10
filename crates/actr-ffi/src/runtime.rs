@@ -773,6 +773,22 @@ impl ActrRefWrapper {
             .map_err(ActrError::from)
     }
 
+    /// Discover Service instances with one signaling request, including an empty result.
+    pub async fn discover_service_candidates(
+        &self,
+        service_type: ActrType,
+        count: u32,
+    ) -> ActrResult<Vec<ActrId>> {
+        let proto_type: actr_protocol::ActrType = service_type.into();
+        self.inner
+            .app_context()
+            .await
+            .discover_service_candidates(&proto_type, count)
+            .await
+            .map(|ids| ids.into_iter().map(Into::into).collect())
+            .map_err(ActrError::from)
+    }
+
     /// Prepare a reliable RPC channel without invoking a business operation.
     pub async fn prepare_peer_rpc(&self, target: ActrId, timeout_ms: i64) -> ActrResult<()> {
         self.inner
@@ -1279,6 +1295,11 @@ echo = { actr_type = "acme/EchoService@1.0.0" }
                 version: "1.0.0".to_string(),
             }
         );
+        let candidates = actr_ref
+            .discover_service_candidates(resolved, 64)
+            .await
+            .expect("a Service with no live instances returns an empty candidate list");
+        assert!(candidates.is_empty());
 
         let wrong_type = actr_protocol::ActrType::from_string_repr("other/Override@9.9.9").unwrap();
         let error = match load_linked_init(manifest_path.to_str().unwrap(), &wrong_type).await {

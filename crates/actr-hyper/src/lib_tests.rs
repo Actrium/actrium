@@ -909,6 +909,7 @@ async fn linked_manifest_identity_rejects_actr_type_override() {
         tags: vec![],
         scripts: std::collections::HashMap::new(),
         binary: None,
+        wasm_fuel_per_invocation: None,
         build: None,
         config_dir: dir.path().to_path_buf(),
     };

@@ -384,6 +384,16 @@ impl Workload for DoubleActr {
     type Dispatcher = DoubleDispatcher;
 
     async fn on_start<C: Context>(&self, ctx: &C) -> ActrResult<()> {
+        if ctx.self_id().realm == "fuel-budget@example.com" {
+            // A bounded checksum needs more than the default 1M fuel and fits
+            // within the integration test's raised ceiling.
+            let mut checksum = 0u32;
+            for sample in 0..400_000 {
+                checksum = std::hint::black_box(checksum.rotate_left(5) ^ sample);
+            }
+            std::hint::black_box(checksum);
+            return Ok(());
+        }
         if ctx.request_id() == "lifecycle:on_start" {
             return Err(ActrError::Internal(
                 "fixture lifecycle on_start failed".to_string(),

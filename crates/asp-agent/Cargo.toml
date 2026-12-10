@@ -1,0 +1,45 @@
+[package]
+name = "asp-agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Resource pool agent for Actr Service Provider"
+publish = false
+
+[dependencies]
+actr-config.workspace = true
+actr-pack.workspace = true
+actr-protocol.workspace = true
+anyhow.workspace = true
+asp-protocol.workspace = true
+base64.workspace = true
+clap.workspace = true
+rcgen = "0.14"
+reqwest = { workspace = true, features = ["rustls-tls", "stream"] }
+rustls-pki-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+time = "0.3"
+tokio.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url = { workspace = true, features = ["serde"] }
+uuid.workspace = true
+x509-parser = "0.18"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+ed25519-dalek.workspace = true
+hex.workspace = true
+rustls = { version = "0.23.27", default-features = false, features = ["ring", "std", "tls12"] }
+sha2.workspace = true
+tokio-rustls = { version = "0.26.2", default-features = false, features = ["ring", "tls12"] }
+
+[lints]
+workspace = true

@@ -37,7 +37,7 @@ pub async fn build_control_router(
     metrics_store: MetricsStore,
     aid_issuer: Option<Arc<issuer::AIdIssuer>>,
     realm_profiles: Option<Arc<AppProfiles>>,
-    asp: Option<actr_service_provider::server::Server>,
+    asp: Option<loran_asp::server::Server>,
 ) -> Result<(Router, Vec<u8>)> {
     let mut router = Router::new();
     // Discard any carried-over secret that is empty or too short: an empty key
@@ -97,7 +97,7 @@ async fn build_admin_ui_router(
     metrics_store: MetricsStore,
     aid_issuer: Option<Arc<issuer::AIdIssuer>>,
     realm_profiles: Option<Arc<AppProfiles>>,
-    asp: Option<actr_service_provider::server::Server>,
+    asp: Option<loran_asp::server::Server>,
 ) -> Result<(Router, Vec<u8>)> {
     // Read raw TOML content for L1 detection
     let toml_content = tokio::fs::read_to_string(&config_path)
@@ -128,6 +128,7 @@ async fn build_admin_ui_router(
         .map(|profiles| super::realm_management::router(profiles.clone(), config.realm.clone()));
     let provider = realm_profiles.as_ref().map(|p| p.provider_id().to_owned());
     let connection_defaults = realm_profiles.as_ref().map(|p| p.connection_defaults());
+    let creation_endpoints = realm_profiles.as_ref().map(|p| p.provider_endpoints());
     let app_domain = provider.clone().unwrap_or_else(|| {
         config
             .bind
@@ -200,6 +201,7 @@ async fn build_admin_ui_router(
         domain_management,
         provider,
         connection_defaults,
+        creation_endpoints,
         app_domain,
         asp,
         package_verifier: Default::default(),

@@ -6,6 +6,15 @@ mTLS to report capacity, claim operations, and report results. Kubernetes API
 credentials stay in the Agent pod. Loran Admin authenticates ASP management
 requests using its administrator session.
 
+The release train publishes `asp-protocol` and `loran-asp` before
+`loran-server` on crates.io. The `asp-agent` crate is built separately. Its
+Linux x86_64 and arm64 binaries are attached to the GitHub release, and the
+Kubernetes Agent image is available at
+`ghcr.io/actrium/actrium/asp-agent:vX.Y.Z`. Use the same release version
+for Loran and the Agent. Grant the cluster pull access if the GHCR package is
+private. For clusters outside the published image's kubectl version skew,
+build the image with a compatible kubectl.
+
 ## Build and stage the built-in catalog
 
 From the Actrium workspace, build the Service Worker assets before building
@@ -14,7 +23,8 @@ From the Actrium workspace, build the Service Worker assets before building
 ```sh
 bash packages/actr-web/scripts/sync-cli-assets.sh --build
 cargo build --locked --release -p loran-server --bin loran
-cargo build --locked --release -p actr-service-provider --bins
+cargo build --locked --release -p loran-asp --bins
+cargo build --locked --release -p asp-agent
 cargo build --locked --release -p actr-cli --bin actr --features wasm-engine,oci-engine
 cargo build --locked --release -p actr-hyper --bin actr-oci-supervisor --features oci-engine
 ```
@@ -36,13 +46,13 @@ and runs the package verifier before publishing the catalog directory.
 ```sh
 (cd packages/keel && bun install --frozen-lockfile)
 (cd examples/actrium/echo/app && bun install)
-python3 crates/actr-service-provider/deploy/build-bundled-echo.py \
+python3 crates/loran-asp/deploy/build-bundled-echo.py \
   --publisher publisher.example.test --version 1.0.0 \
   --key /private/build/echo-signing-key.json \
   --public-key /private/build/echo-public-key.json \
   --actr target/release/actr --stage target/release/asp-stage-catalog \
   --oci-guest target/x86_64-unknown-linux-musl/release/examples/asp_echo_oci \
-  --oci-architecture amd64 --output crates/actr-service-provider/deploy/catalog
+  --oci-architecture amd64 --output crates/loran-asp/deploy/catalog
 ```
 
 The published catalog maps each release to immutable archive bytes. Preserve
@@ -77,7 +87,7 @@ Provide the same trusted AFP Realm signing keys advertised by Loran, and
 provide the Loran admin password for ASP's Realm API calls. The optional
 `loran_ca` file adds a trust root for those calls. Keep the keys and password file private to the Loran runtime user.
 
-Place the Linux binaries `asp-agent` and `actr` in `deploy/dist`. Build the Workload
+Place the Linux binaries `asp-agent` and `actr` in `crates/asp-agent/deploy/dist`. Build the Workload
 CLI on Linux with the features required by the image:
 
 ```sh
@@ -87,7 +97,7 @@ cargo build --locked -p actr-cli --bin actr --features wasm-engine,dynclib-engin
 For an OCI Workload image, also enable `oci-engine` and run `actr oci doctor`
 with the host configuration after bootstrapping the selected node. For the
 Agent image, supply a `kubectl` compatible with the managed cluster. Use
-`deploy` as the Docker build context and select the `agent` or `workload` target.
+`crates/asp-agent/deploy` as the Docker build context and select the `agent` or `workload` target.
 
 ## Enroll a resource pool
 
@@ -139,7 +149,7 @@ resource limits and runtime requirements are tracked in
   path and persistent state path as its two arguments. It must establish
   the cgroups and bounded image filesystem, then drop privileges before
   executing `asp-agent workload`. The sample in
-  `deploy/kubernetes-oci-bootstrap.sh` uses `/tmp/asp-oci/runtime` for OCI
+  `crates/asp-agent/deploy/kubernetes-oci-bootstrap.sh` uses `/tmp/asp-oci/runtime` for OCI
   state, a bounded tmpfs at `/tmp/asp-oci/images`, and a cgroup parent at
   `/sys/fs/cgroup/asp-delegate`. Set those paths in the host TOML when
   using the sample. The OCI profile is advertised while its
@@ -150,7 +160,8 @@ resource limits and runtime requirements are tracked in
 
 Use a Linux host with systemd (including `LoadCredential=` and `systemctl
 clean`) and sudo. Install the units, account definitions and lifecycle helper
-from `deploy/systemd` as root:
+from `crates/asp-agent/deploy/systemd` as root. Run these commands from
+`crates/asp-agent`:
 
 ```sh
 install -d -m 0755 /etc/sysusers.d
@@ -182,19 +193,21 @@ have separate groups. All Workloads on the VM share the `asp-service`
 account, so use this pool only for Services trusted to run alongside one
 another.
 
-For a VM Workload that needs more WASM compute, the operator can set a finite
-per-invocation fuel budget on its systemd instance. For example, add this
-drop-in to `asp-workload@<service-id>.service`:
+A Component can request a fuel budget in its signed Package manifest. The Host
+caps the request at 1,000,000 by default. To raise the ceiling for a single VM
+Workload, add a drop-in to `asp-workload@<service-id>.service`.
 
 ```ini
 [Service]
 ExecStart=
-ExecStart=/usr/local/bin/asp-agent workload --deployment %d/deployment.json --state /var/lib/asp-workloads/%i --systemd-notify --wasm-fuel-per-invocation 100000000
+ExecStart=/usr/local/bin/asp-agent workload --deployment %d/deployment.json --state /var/lib/asp-workloads/%i --systemd-notify --wasm-max-fuel-per-invocation 100000000
 ```
 
-Reload systemd and restart that Workload to apply the change. Without the
-option, the runtime retains its default fuel budget. Other resource and
-execution-time limits remain in effect.
+Reload systemd and restart that Workload to apply the change. Workloads without
+a signed request use the smaller of the default budget and the configured
+ceiling. Use `--wasm-fuel-per-invocation` in place of the ceiling flag to set
+a fixed budget. Hyper logs when it caps or replaces a Package request. Size
+the pool for the ceilings and fixed budgets you grant to concurrent Workloads.
 
 When replacing the earlier user units, stop and disable those units first.
 To retain an enrolled pool, move its Agent key, enrollment and journal to

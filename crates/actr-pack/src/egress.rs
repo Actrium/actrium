@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use semver::{Version, VersionReq};
 use serde::Deserialize;
 
-use crate::{ActrPackageManifest, PackError, util::sha256_hex};
+use crate::{ActrPackageManifest, COMPONENT_PROFILE_V1, PackError, util::sha256_hex};
 
 pub const PRIVACY_CONTRACT_PATH: &str = "contracts/privacy.toml";
 pub const HTTPS_CAPABILITY: &str = "net.https";
@@ -104,7 +104,7 @@ pub(crate) fn validate_privacy_contract<B: AsRef<[u8]>>(
         .find(|entry| entry.path == PRIVACY_CONTRACT_PATH);
     let scoped_profile = matches!(
         manifest.workload.profile.as_str(),
-        "actr.component/1" | crate::oci::CONTAINER_PROFILE
+        COMPONENT_PROFILE_V1 | crate::oci::CONTAINER_PROFILE
     );
     let mut privacy = None;
     if let Some(entry) = entry {
