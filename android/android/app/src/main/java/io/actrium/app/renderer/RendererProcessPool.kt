@@ -205,22 +205,15 @@ class RendererProcessPool(
                         // A cache-only attach never changes the renderer root,
                         // so it cannot resolve an earlier uncertain swap. Let
                         // a later acknowledged adoption decide the outcome.
-                        val message = "The renderer owner could not be confirmed"
-                        if (invalidateUncertainAttachmentIfNeeded(
-                                slot,
-                                service,
-                                pendingAttachment,
-                                attachmentId,
-                                previous,
-                                message,
-                                onComplete,
-                            )
-                        ) {
-                            return@publishAttachment
-                        }
-                        restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
-                            onComplete(RendererAttachResult.SUPERSEDED, null)
-                        }
+                        rejectAttachment(
+                            slot,
+                            service,
+                            pendingAttachment,
+                            attachmentId,
+                            previous,
+                            "The Guest renderer state is uncertain",
+                            onComplete,
+                        )
                         return@publishAttachment
                     }
                     if (adoptionError != null && invalidateUncertainAttachmentIfNeeded(
@@ -252,11 +245,49 @@ class RendererProcessPool(
                                 slot.adoptionPublicationTrackers[tabId]?.shouldPublish(sequence) == false
                             } == true
                             if (staleAdoption) {
-                                // A newer reply already published this tab.
-                                // The late root swap itself was ordered by the
-                                // renderer; only its Host completion is stale.
-                                slot.pendingAttachments.remove(attachmentId)
-                                onComplete(RendererAttachResult.SUPERSEDED, null)
+                                // A newer or uncertain adoption owns the root.
+                                // Reject this reply without confirming it; the
+                                // executor also handles the last-pending exit.
+                                execute {
+                                    rejectAttachment(
+                                        slot,
+                                        service,
+                                        pendingAttachment,
+                                        attachmentId,
+                                        previous,
+                                        "The Guest renderer state is uncertain",
+                                        onComplete,
+                                    )
+                                }
+                                return@post
+                            }
+                            val cachePublishable = packageReplaced || (
+                                previous != null && previous.slot === slot &&
+                                    previous.frontRevision == frontRevision &&
+                                    slot.tabRevisions[tabId] == frontRevision &&
+                                    slot.tabAttachments[tabId] == previous.attachmentId &&
+                                    slot.pendingAttachments.values.none {
+                                        it.tabId == tabId && it !== pendingAttachment
+                                    } &&
+                                    slot.pendingAdoptions.values.none { it.tabId == tabId } &&
+                                    slot.adoptionPublicationTrackers[tabId]
+                                        ?.shouldInvalidateFailedAttachment() != true
+                                )
+                            if (!cachePublishable) {
+                                // The initial cache check is only a fast path.
+                                // Revalidate the exact owner and all pending
+                                // adoptions at the locked publication boundary.
+                                execute {
+                                    rejectAttachment(
+                                        slot,
+                                        service,
+                                        pendingAttachment,
+                                        attachmentId,
+                                        previous,
+                                        "The Guest renderer state is uncertain",
+                                        onComplete,
+                                    )
+                                }
                                 return@post
                             }
                             if (!publishable || (!candidateAdopted && !shouldEmbed())) {
@@ -328,26 +359,15 @@ class RendererProcessPool(
                                     slot.pendingAttachments.containsKey(attachmentId)
                                 if (!publishable || !shouldEmbed()) {
                                     execute {
-                                        val message = "The renderer attachment was superseded"
-                                        val invalidated = invalidateUncertainAttachmentIfNeeded(
+                                        rejectAttachment(
                                             slot,
                                             service,
                                             pendingAttachment,
                                             attachmentId,
                                             previous,
-                                            message,
+                                            "The Guest renderer state is uncertain",
                                             onComplete,
                                         )
-                                        if (!invalidated) {
-                                            restoreSupersededAttachment(
-                                                tabId,
-                                                frontRevision,
-                                                attachmentId,
-                                                previous,
-                                            ) {
-                                                onComplete(RendererAttachResult.SUPERSEDED, null)
-                                            }
-                                        }
                                     }
                                     return@post
                                 }
@@ -397,7 +417,7 @@ class RendererProcessPool(
                                                 // this root. Preserve that
                                                 // uncertainty until the later
                                                 // attachment succeeds or fails.
-                                                tracker?.markAdoptionUncertain()
+                                                tracker?.markAdoptionUncertain(sequence)
                                             }
                                             Pair(stale, sameInstance && !hasOtherPending)
                                         }
@@ -585,6 +605,40 @@ class RendererProcessPool(
         return true
     }
 
+    /** Rejects an attachment without publishing it. The last unresolved exit
+     *  must invalidate an uncertain root; otherwise the exact pending entry is
+     *  removed and the attempt completes as superseded. Called on the executor. */
+    private fun rejectAttachment(
+        slot: Slot,
+        service: IRendererService,
+        pendingAttachment: PendingAttachment,
+        attachmentId: String,
+        previous: PreviousTabState?,
+        message: String,
+        onComplete: (RendererAttachResult, String?) -> Unit,
+    ) {
+        if (invalidateUncertainAttachmentIfNeeded(
+                slot,
+                service,
+                pendingAttachment,
+                attachmentId,
+                previous,
+                message,
+                onComplete,
+            )
+        ) {
+            return
+        }
+        restoreSupersededAttachment(
+            pendingAttachment.tabId,
+            pendingAttachment.frontRevision,
+            attachmentId,
+            previous,
+        ) {
+            onComplete(RendererAttachResult.SUPERSEDED, null)
+        }
+    }
+
     /** Invalidates a tab whose renderer root cannot be established. Called on
      *  the pool executor because invalidateTab is a blocking binder call. */
     private fun invalidateUncertainTab(
@@ -635,6 +689,7 @@ class RendererProcessPool(
         val accepted = execute {
             try {
                 val slot = previous?.slot ?: slots.firstOrNull { tabId in it.tabIds }
+                slot?.pendingAttachments?.remove(attachmentId)
                 runCatching { slot?.service?.discardPackage(tabId, attachmentId) }
                     .onFailure { AppLog.w(TAG, it) { "failed to discard superseded package $tabId" } }
                 restorePreviousTab(tabId, frontRevision, attachmentId, previous)

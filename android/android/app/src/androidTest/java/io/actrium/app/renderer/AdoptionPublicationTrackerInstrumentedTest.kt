@@ -63,8 +63,8 @@ class AdoptionPublicationTrackerInstrumentedTest {
     @Test
     fun failedReplacementAfterLostAdoptionMustInvalidateUncertainOwner() {
         val tracker = AdoptionPublicationTracker()
-        tracker.next()
-        tracker.markAdoptionUncertain()
+        val lostAdoption = tracker.next()
+        tracker.markAdoptionUncertain(lostAdoption)
 
         // The replacement starts while the prior root may already be swapped.
         tracker.next()
@@ -77,12 +77,28 @@ class AdoptionPublicationTrackerInstrumentedTest {
     @Test
     fun acknowledgedReplacementResolvesEarlierUncertainAdoption() {
         val tracker = AdoptionPublicationTracker()
-        tracker.next()
-        tracker.markAdoptionUncertain()
+        val lostAdoption = tracker.next()
+        tracker.markAdoptionUncertain(lostAdoption)
 
         val replacement = tracker.next()
         tracker.markPublished(replacement)
 
+        assertFalse(tracker.shouldInvalidateFailedAttachment())
+    }
+
+    @Test
+    fun olderAcknowledgmentCannotResolveNewerUncertainAdoption() {
+        val tracker = AdoptionPublicationTracker()
+        val acknowledged = tracker.next()
+        val uncertain = tracker.next()
+        tracker.markAdoptionUncertain(uncertain)
+
+        assertFalse(tracker.shouldPublish(acknowledged))
+        tracker.markPublished(acknowledged)
+        assertTrue(tracker.shouldInvalidateFailedAttachment())
+
+        assertTrue(tracker.shouldPublish(uncertain))
+        tracker.markPublished(uncertain)
         assertFalse(tracker.shouldInvalidateFailedAttachment())
     }
 }

@@ -471,7 +471,6 @@ class HomeActivity : AppCompatActivity() {
             active.tabId != guestSurfaceController.showingTabId -> {
                 if (active.isLoaded) {
                     val attachmentId = UUID.randomUUID().toString()
-                    frontRevisionRegistry.activate(active.tabId, active.frontRevision!!, attachmentId)
                     guestSurfaceController.showGuest(
                         tabId = active.tabId,
                         fingerprint = active.fingerprint!!,
@@ -483,6 +482,13 @@ class HomeActivity : AppCompatActivity() {
                         // survived; reuseLoaded keeps that state instead of
                         // reloading the package.
                         reuseLoaded = true,
+                        beforeCommit = {
+                            frontRevisionRegistry.activate(
+                                active.tabId,
+                                active.frontRevision!!,
+                                attachmentId,
+                            )
+                        },
                     )
                     viewModel.displayAddress(active.address)
                 } else {

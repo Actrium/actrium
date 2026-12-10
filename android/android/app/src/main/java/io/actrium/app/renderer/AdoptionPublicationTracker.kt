@@ -7,21 +7,22 @@ package io.actrium.app.renderer
 internal class AdoptionPublicationTracker {
     private var nextSequence = 0L
     private var publishedSequence = 0L
-    private var adoptionUncertain = false
+    private var uncertainSequence = 0L
 
     fun next(): Long = ++nextSequence
 
-    fun shouldPublish(sequence: Long): Boolean = sequence > publishedSequence
+    fun shouldPublish(sequence: Long): Boolean =
+        sequence > publishedSequence && sequence >= uncertainSequence
 
-    fun markAdoptionUncertain() {
-        adoptionUncertain = true
+    fun markAdoptionUncertain(sequence: Long) {
+        uncertainSequence = maxOf(uncertainSequence, sequence)
     }
 
-    fun shouldInvalidateFailedAttachment(): Boolean = adoptionUncertain
+    fun shouldInvalidateFailedAttachment(): Boolean = uncertainSequence > 0L
 
     fun markPublished(sequence: Long) {
         publishedSequence = maxOf(publishedSequence, sequence)
-        adoptionUncertain = false
+        if (sequence >= uncertainSequence) uncertainSequence = 0L
     }
 }
 
