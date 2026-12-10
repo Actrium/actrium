@@ -489,6 +489,23 @@ class HomeActivity : AppCompatActivity() {
                                 attachmentId,
                             )
                         },
+                        onComplete = { result, _, _ ->
+                            if (result == RendererAttachResult.ATTACHED ||
+                                guestSurfaceController.hasPendingGuest ||
+                                GuestTabStore.activeTabId != active.tabId ||
+                                latestGuestAttachRevision != null
+                            ) {
+                                return@showGuest
+                            }
+                            // The cache request was rejected. Reconcile the
+                            // overview selection with the surface that actually
+                            // remains visible unless a newer navigation owns it.
+                            val visibleTabId = guestSurfaceController.showingTabId
+                            if (visibleTabId != active.tabId) {
+                                GuestTabStore.setActive(visibleTabId)
+                            }
+                            viewModel.displayAddress(currentTabAddress(visibleTabId))
+                        },
                     )
                     viewModel.displayAddress(active.address)
                 } else {

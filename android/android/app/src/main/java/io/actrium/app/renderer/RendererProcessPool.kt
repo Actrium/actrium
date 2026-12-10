@@ -216,7 +216,8 @@ class RendererProcessPool(
                         )
                         return@publishAttachment
                     }
-                    if (adoptionError != null && invalidateUncertainAttachmentIfNeeded(
+                    if (adoptionError != null) {
+                        rejectAttachment(
                             slot,
                             service,
                             pendingAttachment,
@@ -224,8 +225,8 @@ class RendererProcessPool(
                             previous,
                             adoptionError,
                             onComplete,
+                            failure = true,
                         )
-                    ) {
                         return@publishAttachment
                     }
                     // A stale completion must never replace a newer one: the
@@ -293,15 +294,6 @@ class RendererProcessPool(
                             if (!publishable || (!candidateAdopted && !shouldEmbed())) {
                                 restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
                                     onComplete(RendererAttachResult.SUPERSEDED, null)
-                                }
-                                return@post
-                            }
-                            if (adoptionError != null) {
-                                // A renderer rejection must not publish the
-                                // replacement surface or close the old owner.
-                                AppLog.e(TAG) { "failed to commit tab $tabId ($fingerprint): $adoptionError" }
-                                restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
-                                    onComplete(RendererAttachResult.FAILED, adoptionError)
                                 }
                                 return@post
                             }
@@ -605,9 +597,9 @@ class RendererProcessPool(
         return true
     }
 
-    /** Rejects an attachment without publishing it. The last unresolved exit
-     *  must invalidate an uncertain root; otherwise the exact pending entry is
-     *  removed and the attempt completes as superseded. Called on the executor. */
+    /** Terminates an unpublished attachment. Removal and the last-pending
+     *  decision share this executor task and slot lock, so concurrent terminal
+     *  exits cannot both defer invalidation. Called on the pool executor. */
     private fun rejectAttachment(
         slot: Slot,
         service: IRendererService,
@@ -616,17 +608,33 @@ class RendererProcessPool(
         previous: PreviousTabState?,
         message: String,
         onComplete: (RendererAttachResult, String?) -> Unit,
+        failure: Boolean = false,
     ) {
-        if (invalidateUncertainAttachmentIfNeeded(
+        if (failure) {
+            AppLog.e(TAG) {
+                "renderer rejected tab ${pendingAttachment.tabId} ($attachmentId): $message"
+            }
+        }
+        val shouldInvalidate = synchronized(slot) {
+            val tabId = pendingAttachment.tabId
+            val removed = slot.pendingAttachments.remove(attachmentId, pendingAttachment)
+            removed && slot.service === service && tabId in slot.tabIds &&
+                slot.pendingAttachments.values.none { it.tabId == tabId } &&
+                slot.adoptionPublicationTrackers[tabId]
+                    ?.shouldInvalidateFailedAttachment() == true
+        }
+        if (shouldInvalidate) {
+            invalidateUncertainTab(
                 slot,
                 service,
-                pendingAttachment,
+                pendingAttachment.tabId,
+                pendingAttachment.frontRevision,
                 attachmentId,
                 previous,
                 message,
-                onComplete,
-            )
-        ) {
+            ) {
+                onComplete(RendererAttachResult.INVALIDATED, message)
+            }
             return
         }
         restoreSupersededAttachment(
@@ -635,7 +643,11 @@ class RendererProcessPool(
             attachmentId,
             previous,
         ) {
-            onComplete(RendererAttachResult.SUPERSEDED, null)
+            if (failure) {
+                onComplete(RendererAttachResult.FAILED, message)
+            } else {
+                onComplete(RendererAttachResult.SUPERSEDED, null)
+            }
         }
     }
 

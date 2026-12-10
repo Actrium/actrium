@@ -51,6 +51,9 @@ class GuestSurfaceController(
         surfaceView.isFocusableInTouchMode = true
     }
 
+    /** True while a newer showGuest request still owns the pending completion. */
+    val hasPendingGuest: Boolean get() = pendingGuest != null
+
     /** Shows the tab's renderer in the content area, attaching once the
      *  surface is ready (a just-created SurfaceView has no surface yet).
      *  The verified package bytes travel with the attach. Other tabs stay
