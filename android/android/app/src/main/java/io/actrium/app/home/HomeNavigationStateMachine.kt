@@ -116,6 +116,10 @@ class HomeNavigationStateMachine(
 
     fun isNavigationCurrent(navigationGeneration: Int): Boolean = generation == navigationGeneration
 
+    /** The generation of the most recently started navigation. Read on the
+     *  main thread right after [submit] to tokenize that navigation. */
+    fun currentGeneration(): Int = generation
+
     /** Prevents an in-flight verification or attach from replacing a tab that
      *  the user explicitly selected outside the address-bar navigation flow. */
     fun invalidateNavigation() {
