@@ -26,7 +26,7 @@ opentelemetry = [
 ]
 
 [dependencies]
-actr-service-provider = { path = "../actr-service-provider" }
+loran-asp.workspace = true
 uuid = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tracing = { workspace = true }

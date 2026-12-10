@@ -37,7 +37,7 @@ pub async fn build_control_router(
     metrics_store: MetricsStore,
     aid_issuer: Option<Arc<issuer::AIdIssuer>>,
     realm_profiles: Option<Arc<AppProfiles>>,
-    asp: Option<actr_service_provider::server::Server>,
+    asp: Option<loran_asp::server::Server>,
 ) -> Result<(Router, Vec<u8>)> {
     let mut router = Router::new();
     // Discard any carried-over secret that is empty or too short: an empty key
@@ -97,7 +97,7 @@ async fn build_admin_ui_router(
     metrics_store: MetricsStore,
     aid_issuer: Option<Arc<issuer::AIdIssuer>>,
     realm_profiles: Option<Arc<AppProfiles>>,
-    asp: Option<actr_service_provider::server::Server>,
+    asp: Option<loran_asp::server::Server>,
 ) -> Result<(Router, Vec<u8>)> {
     // Read raw TOML content for L1 detection
     let toml_content = tokio::fs::read_to_string(&config_path)

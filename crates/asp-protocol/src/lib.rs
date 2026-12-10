@@ -1,3 +1,7 @@
+//! Shared ASP task, deployment, and artifact verification types.
+
+pub mod artifact;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};

@@ -7,16 +7,16 @@ use actr_protocol::app_profile::{AppPackageSelection, MembershipMode};
 use issuer::app_profile::{ConnectionOverrides, ProfileChange, ProviderEndpoints};
 use loran_sdk::control::CreateRealmRequest;
 
-use actr_service_provider::protocol::{
-    Artifact, CreatePublishedApplication, DeploymentReceipt, DispatchApplication, ManagedInventory,
-    PendingApplicationDeployment, PreparePublished, PreparedService, PublishedRelease,
-    StartPublished,
-};
 use axum::{
     Json,
     extract::{Path, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
+};
+use loran_asp::protocol::{
+    Artifact, CreatePublishedApplication, DeploymentReceipt, DispatchApplication, ManagedInventory,
+    PendingApplicationDeployment, PreparePublished, PreparedService, PublishedRelease,
+    StartPublished,
 };
 use loran_publisher_registry::{PublisherRegistryManager, manager::PackageSigningKey};
 use platform::storage::db::get_database;
@@ -61,7 +61,7 @@ pub(super) async fn status(State(state): State<Arc<AdminApiState>>) -> Json<AspS
     )
 }
 
-fn hosted_asp(state: &AdminApiState) -> Result<&actr_service_provider::server::Server, ApiError> {
+fn hosted_asp(state: &AdminApiState) -> Result<&loran_asp::server::Server, ApiError> {
     let server = state
         .asp
         .as_ref()
@@ -187,7 +187,7 @@ async fn spawn_asp<T: Send + 'static>(
 }
 
 fn is_transient_store_error(error: &anyhow::Error) -> bool {
-    actr_service_provider::store::is_transient_error(error)
+    loran_asp::store::is_transient_error(error)
 }
 
 fn is_transient_creation_message(message: &str) -> bool {
@@ -683,7 +683,7 @@ async fn record_unpublished_rejection(
 async fn finish_creation_cleanup_asp(
     db: &sqlx::SqlitePool,
     operation: Uuid,
-    asp: &actr_service_provider::server::Server,
+    asp: &loran_asp::server::Server,
 ) -> Result<(), ApiError> {
     let asp_owned = asp.clone();
     spawn_asp(move || asp_owned.cancel_application(operation))
@@ -771,7 +771,7 @@ pub(super) async fn cancel_application(
 }
 
 async fn send_dispatch(
-    asp: &actr_service_provider::server::Server,
+    asp: &loran_asp::server::Server,
     dispatch: &DispatchApplication,
 ) -> Result<DeploymentReceipt, ApiError> {
     let lock = dispatch_lock(dispatch.operation_id);

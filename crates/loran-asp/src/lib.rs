@@ -1,6 +1,6 @@
 pub mod catalog;
 pub mod loran;
-pub mod protocol;
+pub use asp_protocol as protocol;
 pub mod publishers;
 pub mod server;
 pub mod store;

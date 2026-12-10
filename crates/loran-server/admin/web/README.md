@@ -94,7 +94,7 @@ local archive when opening it.
 ## Actr Service Provider
 
 Enable `[services.asp]` in the Loran configuration using the
-[ASP setup guide](../../../actr-service-provider/README.md#enable-asp-in-loran).
+[ASP setup guide](../../../loran-asp/README.md#enable-asp-in-loran).
 Loran hosts the ASP listener and serves the **Services → ASP** page. Use
 **Manage ASP** to open the ASP console for resource pool management.
 

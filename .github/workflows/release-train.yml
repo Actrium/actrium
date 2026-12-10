@@ -367,6 +367,14 @@ jobs:
           name: create-tag-artifacts
           path: release/reports
 
+      - name: Set up Node.js for packaged Loran Admin
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Verify ASP and Loran release packages before upload
+        run: python3 scripts/actr/package-release-crates.py --verify-asp --output "$RUNNER_TEMP/release-crates"
+
       - name: Run publish-rust stage
         run: |
           args=(--stage publish-rust --branch "${{ needs.context.outputs.target_branch }}" --version "${{ needs.context.outputs.version }}")
@@ -745,6 +753,7 @@ jobs:
       - build-typescript-native
       - publish-typescript-workload
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
     steps:
@@ -793,6 +802,16 @@ jobs:
             args+=(--pre-release)
           fi
           scripts/actr/release-train.sh "${args[@]}"
+
+      - name: Install and load the published Node.js bindings
+        if: needs.context.outputs.dry_run != 'true'
+        env:
+          VERSION: ${{ needs.context.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd "$(mktemp -d)"
+          npm install --registry https://registry.npmjs.org --prefer-online --no-audit --no-fund "@actrium/actr@$VERSION"
+          node -e 'require("@actrium/actr-linux-x64-gnu"); require("@actrium/actr")'
 
       - name: Upload publish-typescript artifacts
         if: always()
@@ -876,6 +895,56 @@ jobs:
       replace_assets: true
     secrets: inherit
 
+  # ── Publish ASP Agent assets ────────────────────────────────────────────
+  build-asp-agent:
+    name: Build ASP Agent assets
+    needs: context
+    uses: ./.github/workflows/_asp-agent-release.yml
+    permissions:
+      contents: read
+    with:
+      tag: v${{ needs.context.outputs.version }}
+      source_ref: ${{ needs.context.outputs.release_sha }}
+
+  publish-asp-agent:
+    name: Publish Agent assets and multi-platform image
+    if: needs.context.outputs.dry_run != 'true'
+    needs: [context, create-release, build-asp-agent]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    env:
+      TAG: v${{ needs.context.outputs.version }}
+      SOURCE_SHA: ${{ needs.context.outputs.release_sha }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: asp-agent-release-*
+          path: assets
+          merge-multiple: true
+
+      - name: Verify release and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          released_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
+          test "$released_sha" = "$SOURCE_SHA"
+          (cd assets && sha256sum --check asp-agent-linux-*.sha256)
+
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/asp-agent"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          for arch in amd64 arm64; do
+            docker load --input "assets/asp-agent-image-$arch.tar.gz"
+            docker tag "asp-agent:$arch" "$image:$TAG-$arch"
+            docker push "$image:$TAG-$arch"
+          done
+          docker buildx imagetools create --tag "$image:$TAG" "$image:$TAG-amd64" "$image:$TAG-arm64"
+          gh release upload "$TAG" assets/asp-agent-linux-* --repo "$GITHUB_REPOSITORY" --clobber
+          printf 'ASP Agent image: %s:%s\n' "$image" "$TAG" >> "$GITHUB_STEP_SUMMARY"
+
   # ── Publish Protoc Plugin Assets ─────────────────────────────────────────
   publish-protoc-plugins:
     name: Publish protoc plugin assets
@@ -911,6 +980,8 @@ jobs:
       - publish-actrium-macos
       - publish-actrium-windows
       - publish-loran
+      - build-asp-agent
+      - publish-asp-agent
       - publish-protoc-plugins
     runs-on: ubuntu-latest
     steps:
@@ -935,6 +1006,8 @@ jobs:
         env:
           MACOS_RELEASE_JOB_RESULT: ${{ needs.context.outputs.target_branch == 'main' && needs.context.outputs.pre_release == 'false' && needs.publish-actrium-macos.result || '' }}
           WINDOWS_RELEASE_JOB_RESULT: ${{ needs.context.outputs.target_branch == 'main' && needs.context.outputs.pre_release == 'false' && needs.publish-actrium-windows.result || '' }}
+          ASP_AGENT_BUILD_RESULT: ${{ needs.build-asp-agent.result }}
+          ASP_AGENT_PUBLISH_RESULT: ${{ needs.publish-asp-agent.result }}
           REGISTRY_PUBLISH_JOB_RESULTS: |
             publish-rust=${{ needs.publish-rust.result }}
             publish-web=${{ needs.publish-web.result }}

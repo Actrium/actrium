@@ -9,15 +9,12 @@ use std::{
     time::Duration,
 };
 
-use actr_service_provider::{
-    catalog::{validate_digest, verify_artifact},
-    protocol::{
-        Action, Artifact, Backend, Capacity, Deployment, Enroll, Enrollment, KubernetesCapacity,
-        NodeResources, Phase, Poll, RenewEnrollment, Report, Task, WorkloadHealth,
-        WorkloadObservation,
-    },
-};
 use anyhow::{Context, Result, anyhow, ensure};
+use asp_protocol::{
+    Action, Artifact, Backend, Capacity, Deployment, Enroll, Enrollment, KubernetesCapacity,
+    NodeResources, Phase, Poll, RenewEnrollment, Report, Task, WorkloadHealth, WorkloadObservation,
+    artifact::{validate_digest, verify_artifact},
+};
 use clap::{Parser, Subcommand};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
@@ -2243,7 +2240,7 @@ mod tests {
 
         let key = ed25519_dalek::SigningKey::from_bytes(&[17; 32]);
         let mut manifest = actr_pack::ActrPackageManifest::from_toml(include_str!(
-            "../../../actr-pack/tests/fixtures/registration-v2.toml"
+            "../tests/fixtures/registration-v2.toml"
         ))
         .unwrap();
         manifest.actr.version = version.into();
@@ -2650,7 +2647,7 @@ mod tests {
                 ice_urls: vec![],
                 service_href: "https://pub.example/s.actr".into(),
                 open_join: true,
-                package: actr_service_provider::protocol::Package {
+                package: asp_protocol::Package {
                     name: "acme/s@1".into(),
                     profile: "actr.component/1".into(),
                     service: Artifact {

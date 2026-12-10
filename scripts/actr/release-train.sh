@@ -60,6 +60,8 @@ readonly LORAN_CRATES=(
   "loran-issuer"
   "loran-admin"
   "loran-sdk"
+  "asp-protocol"
+  "loran-asp"
   "loran-server"
 )
 
@@ -239,6 +241,18 @@ generate_report() {
         cat "$stage_state" >>"$STATE_FILE"
       fi
     done
+    if [[ -n "${ASP_AGENT_BUILD_RESULT:-}" ]]; then
+      if [[ "$ASP_AGENT_BUILD_RESULT" != success ]]; then
+        append_state "ASP Agent" publish-asp-agent agent failure "build_${ASP_AGENT_BUILD_RESULT}" - "$RELEASE_SHA"
+      elif [[ "$DRY_RUN" == true ]]; then
+        append_state "ASP Agent" publish-asp-agent agent success dry_run_validated - "$RELEASE_SHA"
+      elif [[ "${ASP_AGENT_PUBLISH_RESULT:-}" == success ]]; then
+        append_state "ASP Agent" publish-asp-agent agent success published \
+          "https://github.com/Actrium/actrium/releases/tag/v${VERSION}" "$RELEASE_SHA"
+      else
+        append_state "ASP Agent" publish-asp-agent agent failure "publish_${ASP_AGENT_PUBLISH_RESULT:-unknown}" - "$RELEASE_SHA"
+      fi
+    fi
   fi
 
   python3 - "$STATE_FILE" "$REPORT_MARKDOWN" "$REPORT_JSON" "$VERSION" "$RUN_MODE" "$OVERALL_STATUS" "$FAILURE_REASON" <<'PY'
@@ -285,7 +299,7 @@ if failed_registry_jobs:
     overall_status = "failure"
     failure_reason = failure_reason or "Registry release jobs failed: " + ", ".join(failed_registry_jobs)
 
-if any(row["kind"] in {"macos_dmg", "windows_installer", "crate", "npm"} and row["status"] == "failure" for row in rows):
+if any(row["kind"] in {"macos_dmg", "windows_installer", "agent", "crate", "npm"} and row["status"] == "failure" for row in rows):
     overall_status = "failure"
 
 payload = {
@@ -1170,6 +1184,8 @@ dependency_version_names = {
 }
 
 workspace_dependency_names = {
+    "asp-protocol",
+    "loran-asp",
     "actr",
     "actr-protocol",
     "actr-service-compat",
@@ -1734,7 +1750,7 @@ publish_typescript_workload_package() {
 
 publish_typescript_package() {
   local ts_root="$WORK_REPO_ROOT/packages/actr-typescript"
-  local ts_version main_package cargo_version npm_tag
+  local ts_version main_package cargo_version
   local native_packages=(
     "@actrium/actr-darwin-x64|darwin-x64|actr.darwin-x64.node"
     "@actrium/actr-darwin-arm64|darwin-arm64|actr.darwin-arm64.node"
@@ -1844,56 +1860,13 @@ NODE
 
   log_info "Publishing TypeScript packages to npm"
 
-  # Prepare for npm Trusted Publishing (OIDC).
+  # npm Trusted Publishing uses the workflow identity.
   rm -f "${NPM_CONFIG_USERCONFIG:-}"
   unset NPM_CONFIG_USERCONFIG NODE_AUTH_TOKEN
-  npm config set registry https://registry.npmjs.org/
 
-  npm_tag="$NPM_DIST_TAG"
-
-  # Publish native platform packages first, then the main package.
-  log_info "Publishing native platform packages"
-  local publish_results=()
-  for descriptor in "${native_packages[@]}"; do
-    IFS='|' read -r package dir artifact <<<"$descriptor"
-    if npm view "${package}@${ts_version}" version >/dev/null 2>&1; then
-      log_info "${package}@${ts_version} already exists; skipping"
-      publish_results+=("$package|already_published")
-      continue
-    fi
-    (cd "$ts_root" && npm publish "./npm/$dir" --access public --tag "$npm_tag")
-    publish_results+=("$package|published")
-  done
-
-  # Publish the main @actrium/actr package.
-  log_info "Publishing @actrium/actr@${ts_version} (tag: ${npm_tag})"
-
-  if npm view "@actrium/actr@${ts_version}" version >/dev/null 2>&1; then
-    log_info "@actrium/actr@${ts_version} already exists; skipping"
-    publish_results+=("@actrium/actr|already_published")
-  else
-    (cd "$ts_root" && npm publish --access public --tag "$npm_tag" --ignore-scripts)
-    publish_results+=("@actrium/actr|published")
-  fi
-
-  # Visibility verification for all 8 packages.
-  local result pkg mode attempt
-  for result in "${publish_results[@]}"; do
-    IFS='|' read -r pkg mode <<<"$result"
-    for attempt in $(seq 1 20); do
-      if npm view "${pkg}@${ts_version}" version >/dev/null 2>&1; then
-        log_info "${pkg}@${ts_version} is visible on npm"
-        append_state "$pkg" "sdk" "npm" "success" "$mode" "$(npm_registry_url "$pkg")" "$RELEASE_SHA"
-        break
-      fi
-      if [[ "$attempt" -eq 20 ]]; then
-        append_state "$pkg" "sdk" "npm" "failure" "visibility_timeout" "$(npm_registry_url "$pkg")" "$RELEASE_SHA"
-        fail "Timed out waiting for ${pkg}@${ts_version} to become visible on npm"
-      fi
-      log_info "Waiting for ${pkg}@${ts_version} visibility (${attempt}/20)"
-      sleep 15
-    done
-  done
+  python3 "$WORK_REPO_ROOT/scripts/actr/publish-typescript.py" \
+    --directory "$ts_root" --version "$ts_version" --tag "$NPM_DIST_TAG" \
+    --sha "$RELEASE_SHA" --state "$STATE_FILE" "${native_packages[@]}"
 }
 
 publish_package_sync_repo() {

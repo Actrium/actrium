@@ -11,8 +11,10 @@ use reqwest::{Client, Response, StatusCode, Url};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use asp_protocol::artifact::validate_digest;
+
 use crate::{
-    catalog::{Catalog, validate_digest, verify_front_selection},
+    catalog::{Catalog, verify_front_selection},
     protocol::{Artifact, Deployment, Package, PublishedRelease, StartPublished},
     store::{Service, Store},
 };

@@ -1584,25 +1584,16 @@ mod tests {
 
     #[test]
     fn local_publisher_origin_matches_same_domain_regardless_of_port() {
-        let same = Url::parse("https://actrium-test.askaway.chat/").unwrap();
-        let explicit_443 = Url::parse("https://ACTRIUM-TEST.askaway.chat:443/").unwrap();
-        let different_port = Url::parse("https://actrium-test.askaway.chat:8443/").unwrap();
+        let same = Url::parse("https://asp-demo.example/").unwrap();
+        let explicit_443 = Url::parse("https://ASP-DEMO.example:443/").unwrap();
+        let different_port = Url::parse("https://asp-demo.example:8443/").unwrap();
         let other = Url::parse("https://publisher.example/").unwrap();
-        assert!(is_local_publisher_origin(
-            &same,
-            "actrium-test.askaway.chat"
-        ));
-        assert!(is_local_publisher_origin(
-            &explicit_443,
-            "actrium-test.askaway.chat"
-        ));
+        assert!(is_local_publisher_origin(&same, "asp-demo.example"));
+        assert!(is_local_publisher_origin(&explicit_443, "asp-demo.example"));
         assert!(is_local_publisher_origin(
             &different_port,
-            "actrium-test.askaway.chat"
+            "asp-demo.example"
         ));
-        assert!(!is_local_publisher_origin(
-            &other,
-            "actrium-test.askaway.chat"
-        ));
+        assert!(!is_local_publisher_origin(&other, "asp-demo.example"));
     }
 }

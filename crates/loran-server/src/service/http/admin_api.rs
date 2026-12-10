@@ -52,7 +52,7 @@ pub struct AdminApiState {
     pub(super) connection_defaults: Option<ConnectionDefaults>,
     pub(super) creation_endpoints: Option<issuer::app_profile::ProviderEndpoints>,
     pub(super) app_domain: String,
-    pub(super) asp: Option<actr_service_provider::server::Server>,
+    pub(super) asp: Option<loran_asp::server::Server>,
     pub(super) package_verifier: tokio::sync::OnceCell<Option<std::ffi::OsString>>,
     pub(super) package_uploads: Option<Arc<package_upload::PackageUploads>>,
     pub(super) package_catalog: Option<Arc<packages::PackageCatalog>>,
