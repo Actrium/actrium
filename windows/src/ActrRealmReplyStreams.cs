@@ -20,6 +20,7 @@ internal sealed class ActrRealmReplyStreams(
 {
     private const int DiscoveryLimit = 64; // The signaling server caps ranked candidates here.
     private readonly SemaphoreSlim gate = new(1, 1);
+    private readonly ReplyActivity activity = new();
     private readonly Dictionary<string, ReplyStream> streams = new(StringComparer.Ordinal);
     private CancellationTokenSource? peerMonitor;
 
@@ -35,7 +36,7 @@ internal sealed class ActrRealmReplyStreams(
             if (streams.Count >= 64 || streams.ContainsKey(streamId))
                 throw new InvalidDataException("The tab cannot register another Service reply stream with this ID.");
 
-            var stream = new ReplyStream(peer);
+            var stream = new ReplyStream(activity, peer);
             await register(streamId, peer, stream).ConfigureAwait(false);
             streams.Add(streamId, stream);
             if (cancellation.IsCancellationRequested)
@@ -109,8 +110,7 @@ internal sealed class ActrRealmReplyStreams(
         var cancellation = monitor.Token;
         try
         {
-            await WaitForPeerLossAsync(cancellation).ConfigureAwait(false);
-            await FailRepliesAsync(cancellation).ConfigureAwait(false);
+            await WatchForPeerLossAsync(cancellation).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -131,14 +131,15 @@ internal sealed class ActrRealmReplyStreams(
         }
     }
 
-    private async Task WaitForPeerLossAsync(CancellationToken cancellation)
+    private async Task WatchForPeerLossAsync(CancellationToken cancellation)
     {
-        var previousMiss = false;
+        long? previousMiss = null;
         for (var seconds = 5; ; seconds = Math.Min(seconds * 2, 30))
         {
             var delay = TimeSpan.FromSeconds(seconds);
             await (waitForCheck ?? Task.Delay)(delay, cancellation).ConfigureAwait(false);
             cancellation.ThrowIfCancellationRequested();
+            var progress = Volatile.Read(ref activity.Version);
             var missing = false;
             try
             {
@@ -149,22 +150,30 @@ internal sealed class ActrRealmReplyStreams(
             {
                 Trace.TraceWarning("Could not check the Service reply peer: {0}", error.Message);
             }
-            if (missing && previousMiss)
+            // Direct reply data can still arrive while the peer is missing from signaling.
+            if (missing && previousMiss == progress &&
+                await FailRepliesIfSilentAsync(progress, cancellation).ConfigureAwait(false))
                 return;
-            previousMiss = missing;
+            previousMiss = missing && Volatile.Read(ref activity.Version) == progress ? progress : null;
         }
     }
 
-    private async Task FailRepliesAsync(CancellationToken cancellation)
+    private async Task<bool> FailRepliesIfSilentAsync(long progress, CancellationToken cancellation)
     {
         await gate.WaitAsync(cancellation).ConfigureAwait(false);
         try
         {
             cancellation.ThrowIfCancellationRequested();
-            peerMonitor = null;
-            var active = streams.Where(entry => !entry.Value.Retired).ToArray();
-            foreach (var (_, stream) in active)
-                stream.Retire(new ActrServicePeerLostException());
+            KeyValuePair<string, ReplyStream>[] active;
+            lock (activity)
+            {
+                if (progress != activity.Version)
+                    return false;
+                peerMonitor = null;
+                active = streams.Where(entry => !entry.Value.Retired).ToArray();
+                foreach (var (_, stream) in active)
+                    stream.Retire(new ActrServicePeerLostException());
+            }
             foreach (var (streamId, _) in active)
             {
                 try
@@ -176,6 +185,7 @@ internal sealed class ActrRealmReplyStreams(
                     Trace.TraceWarning("Could not unregister the Service reply stream: {0}", error.Message);
                 }
             }
+            return true;
         }
         finally
         {
@@ -183,7 +193,12 @@ internal sealed class ActrRealmReplyStreams(
         }
     }
 
-    private sealed class ReplyStream(ActrId peer) : ServiceReplyStreamCallback
+    private sealed class ReplyActivity
+    {
+        public long Version;
+    }
+
+    private sealed class ReplyStream(ReplyActivity activity, ActrId peer) : ServiceReplyStreamCallback
     {
         private readonly Channel<DataChunk> chunks = Channel.CreateBounded<DataChunk>(new BoundedChannelOptions(32)
         {
@@ -196,8 +211,15 @@ internal sealed class ActrRealmReplyStreams(
 
         public Task OnStream(DataChunk chunk, ActrId sender)
         {
-            if (sender == peer && (chunk.Payload.Length > 1_048_576 || !chunks.Writer.TryWrite(chunk)))
-                chunks.Writer.TryComplete(new InvalidDataException("The Service reply stream exceeded the local receive limit."));
+            if (sender != peer)
+                return Task.CompletedTask;
+            lock (activity)
+            {
+                if (chunk.Payload.Length > 1_048_576 || !chunks.Writer.TryWrite(chunk))
+                    chunks.Writer.TryComplete(new InvalidDataException("The Service reply stream exceeded the local receive limit."));
+                else
+                    Interlocked.Increment(ref activity.Version);
+            }
             return Task.CompletedTask;
         }
 

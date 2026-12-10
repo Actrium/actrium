@@ -12,6 +12,7 @@ internal static class ServiceReplyStreamProbe
     public static async Task RunAsync()
     {
         await EndsRepliesWhenTheirPeerDisappearsAsync();
+        await KeepsRepliesOpenWhileThePeerStillSendsAsync();
         await StopsCheckingWhenTheLastReplyClosesAsync();
         Console.WriteLine("[ok] Service reply streams detect peer loss and release only their own registrations");
     }
@@ -92,6 +93,30 @@ internal static class ServiceReplyStreamProbe
         CoreProbe.Equal(false, fixture.NativeStreams.ContainsKey("second"));
     }
 
+    private static async Task KeepsRepliesOpenWhileThePeerStillSendsAsync()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var token = deadline.Token;
+        var fixture = new Fixture();
+        await using var streams = fixture.Streams;
+        var reply = await streams.RegisterAsync("reply", token);
+
+        await fixture.CheckAsync(5, [], token);
+        var second = await fixture.Checks.Reader.ReadAsync(token);
+        CoreProbe.Equal(TimeSpan.FromSeconds(10), second.Delay);
+        await fixture.DeliverAsync("reply");
+        CoreProbe.Equal<ulong>(1, (await reply.ReadAsync(token)).Sequence);
+        fixture.CompleteCheck(second, []);
+
+        var nextCheck = fixture.Checks.Reader.ReadAsync(token).AsTask();
+        CoreProbe.Equal(false, await Task.WhenAny(nextCheck, reply.Completion) == reply.Completion);
+        var third = await nextCheck;
+        CoreProbe.Equal(TimeSpan.FromSeconds(20), third.Delay);
+        CoreProbe.Equal(false, reply.Completion.IsCompleted);
+        fixture.CompleteCheck(third, []);
+        await ExpectPeerLostAsync(reply, token);
+    }
+
     private static async Task StopsCheckingWhenTheLastReplyClosesAsync()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -164,6 +189,11 @@ internal static class ServiceReplyStreamProbe
         {
             var check = await Checks.Reader.ReadAsync(token);
             CoreProbe.Equal(TimeSpan.FromSeconds(delaySeconds), check.Delay);
+            CompleteCheck(check, result);
+        }
+
+        public void CompleteCheck(Check check, ActrId[]? result)
+        {
             candidates = result;
             check.Ready.SetResult();
         }
