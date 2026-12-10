@@ -741,13 +741,17 @@ impl ServiceManager {
             loran_ca: asp.loran_ca.clone(),
             realm_signing_keys: asp.realm_signing_keys.clone(),
             public_https: asp.public_https.clone(),
-            realm_domain,
+            realm_domain: realm_domain.clone(),
         };
         let trust = Arc::new(super::publisher_trust::LoranPublisherTrust::new(
             platform::storage::db::get_database().get_pool().clone(),
             self.config.realm.max_publishers(),
         ));
-        Server::bind(config, trust)
+        let admission = Arc::new(super::managed_invites::ManagedInvites::new(
+            &self.config,
+            realm_domain,
+        )?);
+        Server::bind(config, trust, admission)
             .await
             .map(Some)
             .context("initialize embedded ASP")

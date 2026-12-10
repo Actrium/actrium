@@ -218,6 +218,39 @@ impl Database {
         .execute(&mut *tx)
         .await?;
 
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS asp_application_owner (
+                operation_id TEXT PRIMARY KEY REFERENCES asp_application_dispatch(operation_id),
+                public_key BLOB NOT NULL,
+                key_id TEXT NOT NULL,
+                invite_id TEXT,
+                invite_delivery TEXT,
+                expires_at INTEGER,
+                staged_dispatch TEXT,
+                authorized INTEGER NOT NULL DEFAULT 0
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS asp_service_invite (
+                service_id TEXT PRIMARY KEY,
+                application_operation TEXT NOT NULL REFERENCES asp_application_owner(operation_id),
+                pool_id TEXT NOT NULL,
+                package_ref TEXT NOT NULL,
+                task_id TEXT,
+                revision INTEGER,
+                code_hash TEXT,
+                code_delivery TEXT,
+                expires_at INTEGER,
+                used_by_key TEXT,
+                revoked INTEGER NOT NULL DEFAULT 0,
+                UNIQUE (application_operation, package_ref)
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
         let has_asp_cancellation: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('asp_application_plan') WHERE name='canceled')",
         )

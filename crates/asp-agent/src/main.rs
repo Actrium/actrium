@@ -11,8 +11,9 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, ensure};
 use asp_protocol::{
-    Action, Artifact, Backend, Capacity, Deployment, Enroll, Enrollment, KubernetesCapacity,
-    NodeResources, Phase, Poll, RenewEnrollment, Report, Task, WorkloadHealth, WorkloadObservation,
+    Action, Artifact, Backend, Capacity, DeliveredTask, Deployment, Enroll, Enrollment,
+    KubernetesCapacity, NodeResources, Phase, Poll, RenewEnrollment, Report, ServiceAdmission,
+    ServiceAdmissionReceipt, Task, WorkloadHealth, WorkloadObservation,
     artifact::{validate_digest, verify_artifact},
 };
 use clap::{Parser, Subcommand};
@@ -667,6 +668,7 @@ async fn run(config: Config) -> Result<()> {
                 reports: report.iter().cloned().collect(),
                 observations: fresh_observations(&mut observations),
                 busy: false,
+                managed_service_invite_v1: true,
             })
             .send()
             .await;
@@ -678,7 +680,7 @@ async fn run(config: Config) -> Result<()> {
                 continue;
             }
         };
-        let task: Option<Task> = match response.json().await {
+        let task: Option<DeliveredTask> = match response.json().await {
             Ok(task) => task,
             Err(error) => {
                 tracing::warn!(%error, "invalid ASP response");
@@ -689,11 +691,35 @@ async fn run(config: Config) -> Result<()> {
         if report.take().is_some() {
             fs::remove_file(&pending_path)?;
         }
-        if let Some(task) = task {
+        if let Some(DeliveredTask {
+            mut task,
+            service_admission,
+        }) = task
+        {
             ensure!(
                 task.pool_id == pool_id,
                 "task is assigned to a different resource pool"
             );
+            match admit_service(&config, client, &mut task, service_admission).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    continue;
+                }
+                Err(error) => {
+                    let result = Report {
+                        operation_id: task.operation_id,
+                        service_id: task.service_id,
+                        revision: task.revision,
+                        phase: Phase::Failed,
+                        actr_id: None,
+                        detail: error.to_string(),
+                    };
+                    private_write(&pending_path, &serde_json::to_vec(&result)?)?;
+                    report = Some(result);
+                    continue;
+                }
+            }
             let work = execute(&config, &task);
             tokio::pin!(work);
             let result = loop {
@@ -703,6 +729,7 @@ async fn run(config: Config) -> Result<()> {
                         let heartbeat = client.post(endpoint.clone()).json(&Poll {
                             capacity: capacity.clone(), reports: Vec::new(),
                             observations: fresh_observations(&mut observations), busy: true,
+                            managed_service_invite_v1: true,
                         }).send();
                         if let Ok(Err(error)) = tokio::time::timeout(Duration::from_secs(5), heartbeat).await {
                             tracing::warn!(%error, "Agent heartbeat failed while executing an operation");
@@ -714,6 +741,150 @@ async fn run(config: Config) -> Result<()> {
             report = Some(result);
         }
     }
+}
+
+async fn admit_service(
+    config: &Config,
+    client: &Client,
+    task: &mut Task,
+    admission: Option<ServiceAdmission>,
+) -> Result<bool> {
+    use actr_protocol::{
+        app_profile::{AppProfile, AppStatus, MembershipMode},
+        realm_membership::{MembershipOp, MembershipRequest, RealmClientKeyFile, body_sha256},
+    };
+
+    if !task.agent_redeems_invite || !matches!(task.action, Action::Start | Action::Restart) {
+        return Ok(true);
+    }
+    ensure!(
+        task.realm_client.is_none(),
+        "invitation task carried an unexpected Service key"
+    );
+    let admission = admission.context("Service task is missing an invitation or receipt")?;
+    let (package_ref, code, joined) = match &admission {
+        ServiceAdmission::AwaitingInvite => return Ok(false),
+        ServiceAdmission::JoinRequired {
+            package_ref,
+            service_invite,
+            ..
+        } => (package_ref, Some(service_invite), None),
+        ServiceAdmission::Joined {
+            package_ref,
+            key_id,
+        } => (package_ref, None, Some(key_id)),
+    };
+    // The ASP verifies the signed bytes before queuing this mutually authenticated task.
+    let profile: AppProfile = serde_json::from_str(
+        task.deployment
+            .realm_profile
+            .as_deref()
+            .context("missing signed App Profile")?,
+    )?;
+    let selection = profile
+        .selection
+        .as_ref()
+        .context("missing App Profile packages")?;
+    let package = selection
+        .packages
+        .get(package_ref)
+        .context("Service package is not selected")?;
+    let artifact = &task.deployment.package.service;
+    ensure!(
+        profile.app.name == task.deployment.realm
+            && profile.sequence == task.deployment.profile_sequence
+            && profile.app.status == AppStatus::Active
+            && profile.policy.membership == MembershipMode::InviteOnly
+            && package_ref != &selection.front_package
+            && package.r#type == artifact.actor_type
+            && package.fixed_digest() == Some(artifact.sha256.as_str()),
+        "Service invitation does not match the signed App Profile"
+    );
+    let directory = config.state.join("service-membership");
+    fs::create_dir_all(&directory)?;
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
+    let scope = body_sha256(format!("{}\0{package_ref}", profile.app.name).as_bytes());
+    let path = directory.join(format!("{}-{scope}.json", task.service_id));
+    if !path.try_exists()? {
+        ensure!(
+            joined.is_none(),
+            "the local key for this joined Service is missing"
+        );
+        let mut seed = [0; 32];
+        rustls::crypto::ring::default_provider()
+            .secure_random
+            .fill(&mut seed)
+            .map_err(|_| anyhow!("could not generate Service key"))?;
+        let key = ed25519_dalek::SigningKey::from_bytes(&seed);
+        let credential = RealmClientKeyFile::new(
+            &profile.app.name,
+            &profile.provider.id,
+            &profile.issuer.url,
+            &key,
+        );
+        // Another process resuming this state directory must never replace the key.
+        use std::io::Write;
+        let mut staged = tempfile::NamedTempFile::new_in(&directory)?;
+        staged.write_all(&serde_json::to_vec(&credential)?)?;
+        staged.as_file().sync_all()?;
+        if let Err(error) = staged.persist_noclobber(&path)
+            && error.error.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(error.error.into());
+        }
+        fs::File::open(&directory)?.sync_all()?;
+    }
+    let (credential, key) = RealmClientKeyFile::read(&path)?;
+    ensure!(
+        credential.realm == profile.app.name
+            && credential.provider_id == profile.provider.id
+            && credential.issuer == profile.issuer.url,
+        "stored Service key belongs to a different application"
+    );
+    if let Some(code) = code {
+        let mut proof = MembershipRequest::new(
+            MembershipOp::RedeemManagedServiceInvite,
+            &credential.realm,
+            &credential.provider_id,
+            &Uuid::new_v4().to_string(),
+        );
+        proof.managed_task = Some(task.managed_scope(package_ref));
+        proof.public_key = Some(credential.public_key.clone());
+        proof.invite = Some(code.clone());
+        let endpoint = config.asp_url.join(&format!(
+            "v1/agent/{}/services/{}/redeem",
+            task.pool_id, task.service_id,
+        ))?;
+        let response = client.post(endpoint).json(&proof.sign(&key)).send().await;
+        let response = match response.and_then(reqwest::Response::error_for_status) {
+            Ok(response) => response,
+            Err(error) => {
+                tracing::warn!(%error, service_id = %task.service_id, "Service redemption pending");
+                return Ok(false);
+            }
+        };
+        let receipt: ServiceAdmissionReceipt = match response.json().await {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                tracing::warn!(%error, service_id = %task.service_id, "Service redemption receipt unavailable");
+                return Ok(false);
+            }
+        };
+        ensure!(
+            receipt.app_id == credential.realm
+                && receipt.package_ref == *package_ref
+                && receipt.key_id == credential.key_id,
+            "Issuer returned a different Service identity"
+        );
+    } else {
+        ensure!(
+            joined == Some(&credential.key_id),
+            "joined Service key does not match local state"
+        );
+    }
+    task.realm_client = Some(credential);
+    Ok(true)
 }
 
 type ObservationBatch = Option<(tokio::time::Instant, Vec<WorkloadObservation>)>;
@@ -2640,6 +2811,7 @@ mod tests {
             revision: 4,
             action: Action::Start,
             realm_client: None,
+            agent_redeems_invite: false,
             deployment: Deployment {
                 realm: "r@example.com".into(),
                 issuer: "https://issuer.example".into(),

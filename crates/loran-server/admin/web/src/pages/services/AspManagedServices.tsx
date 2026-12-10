@@ -287,6 +287,7 @@ export function AspManagedServices({
                   </button>
                 ))}
                 {detail?.state === "running" &&
+                  !selected.agent_redeems_invite &&
                   detail.deployment?.open_join === false && (
                     <button
                       type="button"

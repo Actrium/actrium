@@ -706,6 +706,27 @@ async fn redeem_invite(
         }
         return fail(Code::InviteUsed, "the invite was used");
     }
+    if role.as_deref() == Some("owner") && target.is_none() {
+        let managed: Option<(Vec<u8>, Option<String>, bool)> = sqlx::query_as(
+            "SELECT o.public_key, o.invite_id, o.authorized
+             FROM asp_application_owner o JOIN asp_application_dispatch d USING(operation_id)
+             WHERE d.realm = ?",
+        )
+        .bind(realm)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((expected, bound_invite, authorized)) = managed
+            && (!authorized || bound_invite.as_deref() == Some(invite_id.as_str()))
+            && (!matches!(admission, Some(OwnerDevice::First))
+                || expected.as_slice() != public_key
+                || bound_invite.as_deref() != Some(invite_id.as_str()))
+        {
+            return fail(
+                Code::Conflict,
+                "this Owner invitation is bound to the creating device",
+            );
+        }
+    }
     if expires_at <= now {
         return fail(Code::InviteExpired, "the invite expired");
     }
@@ -940,16 +961,78 @@ pub async fn provision_managed_service_client_for_package(
     public_key: &[u8; 32],
     limits: Limits,
 ) -> Result<String, MembershipError> {
-    use actr_protocol::app_profile::{AppProfile, MembershipMode};
-    let ManagedServicePackage {
-        package_ref,
-        profile_sequence: expected_sequence,
-        actr_type: expected_type,
-        package_digest: expected_digest,
-        manifest_digest,
-    } = package;
     let mut tx = begin().await?;
-    let policy = check_realm_active(&mut tx, realm).await?;
+    let uses_invites: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM asp_application_owner o
+         JOIN asp_application_dispatch d USING(operation_id) WHERE d.realm = ?)",
+    )
+    .bind(realm)
+    .fetch_one(&mut *tx)
+    .await?;
+    if uses_invites {
+        return fail(
+            Code::Conflict,
+            "this application enrolls Services through an invitation",
+        );
+    }
+    let (key_id, revoked) = save_managed_client(
+        &mut tx,
+        ManagedClientEnrollment {
+            realm,
+            package_ref: package.package_ref,
+            expected_sequence: package.profile_sequence,
+            expected_type: package.actr_type,
+            expected_digest: package.package_digest,
+            manifest_digest: package.manifest_digest,
+            public_key,
+            limits,
+        },
+        true,
+    )
+    .await?;
+    tx.commit().await?;
+    announce(&revoked);
+    Ok(key_id)
+}
+
+pub struct ManagedClientEnrollment<'a> {
+    pub realm: &'a str,
+    pub package_ref: Option<&'a str>,
+    pub expected_sequence: u64,
+    pub expected_type: &'a str,
+    pub expected_digest: &'a str,
+    pub manifest_digest: &'a [u8; 32],
+    pub public_key: &'a [u8; 32],
+    pub limits: Limits,
+}
+
+/// Enroll in the same transaction that consumes the invitation.
+pub async fn redeem_managed_client(
+    tx: &mut Transaction<'_, Sqlite>,
+    enrollment: ManagedClientEnrollment<'_>,
+) -> Result<String, MembershipError> {
+    save_managed_client(tx, enrollment, false)
+        .await
+        .map(|(key_id, _)| key_id)
+}
+
+async fn save_managed_client(
+    tx: &mut Transaction<'_, Sqlite>,
+    enrollment: ManagedClientEnrollment<'_>,
+    replace_existing: bool,
+) -> Result<(String, Vec<ActrId>), MembershipError> {
+    let ManagedClientEnrollment {
+        realm,
+        package_ref,
+        expected_sequence,
+        expected_type,
+        expected_digest,
+        manifest_digest,
+        public_key,
+        limits,
+    } = enrollment;
+    use actr_protocol::app_profile::{AppProfile, MembershipMode};
+    let policy = check_realm_active(tx, realm).await?;
     if policy.membership != MembershipMode::InviteOnly {
         return fail(
             Code::InvalidRequest,
@@ -958,7 +1041,7 @@ pub async fn provision_managed_service_client_for_package(
     }
     let document: String = sqlx::query_scalar("SELECT document FROM realm_profile WHERE realm = ?")
         .bind(realm)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?
         .ok_or_else(|| {
             MembershipError::new(Code::RealmUnavailable, "Realm has no accepted Profile")
@@ -1001,7 +1084,7 @@ pub async fn provision_managed_service_client_for_package(
     .bind(&key_id)
     .bind(realm)
     .bind(package_ref)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     if reused {
         return fail(
@@ -1015,13 +1098,13 @@ pub async fn provision_managed_service_client_for_package(
     )
     .bind(realm)
     .bind(package_ref)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     let mut revoked_actrs = Vec::new();
     let mut reuse_member_id: Option<String> = None;
     if let Some((old_key_id, old_sequence, old_type, old_manifest, old_digest)) = existing {
         let old_role: String = sqlx::query_scalar("SELECT m.role FROM realm_client_key k JOIN realm_member m ON m.realm=k.realm AND m.member_id=k.member_id WHERE k.realm=? AND k.key_id=?")
-            .bind(realm).bind(&old_key_id).fetch_one(&mut *tx).await?;
+            .bind(realm).bind(&old_key_id).fetch_one(&mut **tx).await?;
         if old_role != "viewer" {
             return fail(
                 Code::Conflict,
@@ -1029,13 +1112,13 @@ pub async fn provision_managed_service_client_for_package(
             );
         }
         if old_key_id == key_id {
-            check_key_on(&mut tx, realm, &key_id).await?;
+            check_key_on(tx, realm, &key_id).await?;
             if old_sequence == expected_sequence as i64
                 && old_type == expected_type
                 && old_manifest == manifest_digest
                 && old_digest == expected_digest
             {
-                return Ok(key_id);
+                return Ok((key_id, Vec::new()));
             }
             let reset_actr_key = old_type != expected_type
                 || old_manifest != manifest_digest
@@ -1059,10 +1142,15 @@ pub async fn provision_managed_service_client_for_package(
             .bind(reset_actr_key)
             .bind(realm)
             .bind(&key_id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
-            tx.commit().await?;
-            return Ok(key_id);
+            return Ok((key_id, Vec::new()));
+        }
+        if !replace_existing {
+            return fail(
+                Code::Conflict,
+                "Service slot is already bound to a different key",
+            );
         }
         reuse_member_id = sqlx::query_scalar(
             "SELECT k.member_id
@@ -1072,21 +1160,20 @@ pub async fn provision_managed_service_client_for_package(
         )
         .bind(realm)
         .bind(&old_key_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
-        revoked_actrs =
-            revoke_keys_in(&mut tx, realm, std::slice::from_ref(&old_key_id), now).await?;
+        revoked_actrs = revoke_keys_in(tx, realm, std::slice::from_ref(&old_key_id), now).await?;
         sqlx::query("DELETE FROM managed_service_client WHERE realm = ? AND package_ref = ?")
             .bind(realm)
             .bind(package_ref)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
     }
     let member_id = match reuse_member_id {
         Some(member_id) => member_id,
         None => {
             insert_member(
-                &mut tx,
+                tx,
                 realm,
                 Role::Viewer,
                 now,
@@ -1096,7 +1183,7 @@ pub async fn provision_managed_service_client_for_package(
         }
     };
     insert_client(
-        &mut tx,
+        tx,
         realm,
         &member_id,
         public_key,
@@ -1116,11 +1203,9 @@ pub async fn provision_managed_service_client_for_package(
     .bind(manifest_digest.as_slice())
     .bind(package_ref)
     .bind(expected_digest)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    tx.commit().await?;
-    announce(&revoked_actrs);
-    Ok(key_id)
+    Ok((key_id, revoked_actrs))
 }
 
 /// Revoke one slot with a key precondition, so a delayed request cannot revoke

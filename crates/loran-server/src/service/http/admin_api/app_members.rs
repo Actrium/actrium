@@ -3,6 +3,7 @@
 //! Local invitation delivery and strict redemption use the membership store.
 
 mod invitations;
+pub(super) mod managed_owner;
 mod owner_device;
 use super::{AdminApiState, realm_writes_disabled_response};
 use actr_protocol::app_profile::{AppPackageSelection, FrontUpdate, PackageSelectionChange, jcs};
@@ -126,11 +127,12 @@ pub(crate) struct AppManagement {
     db: SqlitePool,
     schema: OnceCell<()>,
     delivery: KeyEncryptor,
+    service_invite_delivery: KeyEncryptor,
     attach_lock: Mutex<()>,
 }
 
 #[derive(Debug)]
-pub(super) struct Error(StatusCode, String);
+pub(super) struct Error(pub(super) StatusCode, pub(super) String);
 type Result<T> = std::result::Result<T, Error>;
 
 fn invalid(message: &str) -> Error {
@@ -279,6 +281,7 @@ impl AppManagement {
             db,
             schema: OnceCell::new(),
             delivery: KeyEncryptor::from_kek(&kek)?,
+            service_invite_delivery: crate::service::managed_invites::delivery_encryptor(config)?,
             attach_lock: Mutex::new(()),
         }))
     }

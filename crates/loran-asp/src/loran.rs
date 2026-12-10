@@ -264,7 +264,12 @@ impl Loran {
                 "Realm selected a different package origin"
             );
         }
-        let realm_client = if open {
+        let realm_client = if open
+            || service
+                .application
+                .as_ref()
+                .is_some_and(|app| app.agent_redeems_invite)
+        {
             None
         } else {
             if store.owner_invite(service.id)?.is_none() {

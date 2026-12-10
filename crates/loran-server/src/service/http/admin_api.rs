@@ -265,6 +265,8 @@ async fn get_admin_capabilities(State(state): State<Arc<AdminApiState>>) -> impl
             "package_verifier_available":package_verifier_available,
             "managed_application_invite_only_multi_service": state.realm_writes_enabled
                 && state.asp.is_some() && state.app_management.is_some(),
+            "managed_owner_generated_invites": state.realm_writes_enabled
+                && state.asp.is_some() && state.app_management.is_some(),
         })),
     )
         .into_response()
@@ -1284,6 +1286,14 @@ pub fn build_admin_api_router(
         .route(
             "/admin/api/services/asp/applications/{id}/cancel",
             post(asp::cancel_application),
+        )
+        .route(
+            "/admin/api/services/asp/applications/{id}/authorize",
+            post(asp::authorize_application),
+        )
+        .route(
+            "/admin/api/services/asp/expired-invites",
+            get(asp::expired_service_invites),
         )
         .route(
             "/admin/api/services/asp/services/{id}/retry",

@@ -3,12 +3,16 @@ use std::{
     time::Duration,
 };
 
-use actr_protocol::app_profile::{AppPackageSelection, MembershipMode};
+use actr_protocol::{
+    app_profile::{AppPackageSelection, MembershipMode},
+    realm_membership::{MembershipRequest, client_key_id},
+};
 use issuer::app_profile::{ConnectionOverrides, ProfileChange, ProviderEndpoints};
 use loran_sdk::control::CreateRealmRequest;
 
 use axum::{
     Json,
+    body::Bytes,
     extract::{Path, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
@@ -25,7 +29,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
-    AdminApiState, dummy_credential,
+    AdminApiState,
+    app_members::{self, managed_owner},
+    dummy_credential,
     package_upload::{PackageUploads, PublishedPackage},
 };
 
@@ -256,6 +262,7 @@ struct StoredApplicationPlan {
     signed_profile: Option<String>,
     canceled: bool,
     creation_failure: Option<String>,
+    managed_owner: bool,
 }
 
 async fn stored_application_plan(
@@ -263,10 +270,13 @@ async fn stored_application_plan(
     operation: &str,
 ) -> Result<Option<StoredApplicationPlan>, ApiError> {
     sqlx::query_as(
-        "SELECT d.fingerprint, d.realm, d.dispatch, p.selection, p.creation_endpoints,
-                p.signed_profile, COALESCE(p.canceled, 0) AS canceled, p.creation_failure
+        "SELECT d.fingerprint, d.realm, COALESCE(d.dispatch, o.staged_dispatch) AS dispatch,
+                p.selection, p.creation_endpoints, p.signed_profile,
+                COALESCE(p.canceled, 0) AS canceled, p.creation_failure,
+                o.operation_id IS NOT NULL AS managed_owner
          FROM asp_application_dispatch d
          LEFT JOIN asp_application_plan p ON p.operation_id = d.operation_id
+         LEFT JOIN asp_application_owner o ON o.operation_id = d.operation_id
          WHERE d.operation_id = ?1",
     )
     .bind(operation)
@@ -292,7 +302,7 @@ fn validate_application_replay(
 pub(super) async fn create_application(
     State(state): State<Arc<AdminApiState>>,
     Json(input): Json<CreatePublishedApplication>,
-) -> Result<(StatusCode, Json<DeploymentReceipt>), ApiError> {
+) -> Result<Response, ApiError> {
     if !state.realm_writes_enabled {
         return Err(error(
             StatusCode::FORBIDDEN,
@@ -318,6 +328,27 @@ pub(super) async fn create_application(
     let guard = CREATE_APPLICATION.lock().await;
     let existing = stored_application_plan(db, &operation).await?;
     let realm = format!("app-{}@{}", input.request_id.simple(), asp.provider());
+    if (input.open || input.use_afp_owner) && input.owner_device_public_key.is_some()
+        || input.open && input.use_afp_owner
+    {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Select one creating Owner for an invite-only application.",
+        ));
+    }
+    if existing.is_none()
+        && !input.open
+        && !input.use_afp_owner
+        && input.owner_device_public_key.is_none()
+    {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Invite-only hosting requires the creating Owner device or AFP Owner bootstrap.",
+        ));
+    }
+    let agent_redeems_invite = existing
+        .as_ref()
+        .map_or(!input.open, |plan| plan.managed_owner);
     let (dispatch, selection, creation_endpoints, signed_profile) = match existing {
         Some(saved) => {
             validate_application_replay(&saved, &fingerprint, &realm)?;
@@ -348,6 +379,19 @@ pub(super) async fn create_application(
             (saved.dispatch, selection, endpoints, saved.signed_profile)
         }
         None => {
+            let owner_key = if agent_redeems_invite {
+                Some(
+                    managed_owner::public_key(
+                        &state,
+                        &realm,
+                        input.owner_device_public_key.as_deref(),
+                    )
+                    .await
+                    .map_err(owner_error)?,
+                )
+            } else {
+                None
+            };
             let endpoints = state
                 .creation_endpoints
                 .clone()
@@ -402,6 +446,17 @@ pub(super) async fn create_application(
                 .execute(&mut *tx)
                 .await
                 .map_err(storage_error)?;
+                if let Some(key) = owner_key {
+                    sqlx::query(
+                        "INSERT INTO asp_application_owner(operation_id,public_key,key_id) VALUES (?1,?2,?3)",
+                    )
+                    .bind(&operation)
+                    .bind(key.as_slice())
+                    .bind(client_key_id(&key))
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage_error)?;
+                }
                 tx.commit().await.map_err(storage_error)?;
                 Ok(())
             }
@@ -538,10 +593,17 @@ pub(super) async fn create_application(
                         credential: dummy_credential(),
                         expires_at: 0,
                     };
-                    let outcome = state
-                        .service
-                        .create_realm_with_invite_direct(request, profile)
-                        .await;
+                    let outcome = if agent_redeems_invite {
+                        state
+                            .service
+                            .create_realm_for_owner_bootstrap(request, profile)
+                            .await
+                    } else {
+                        state
+                            .service
+                            .create_realm_with_invite_direct(request, profile)
+                            .await
+                    };
                     let (detail, rejected) = match outcome {
                         Ok((result, _)) if result.success => (None, false),
                         Ok((result, _)) => {
@@ -622,10 +684,16 @@ pub(super) async fn create_application(
                 dependency_services: input.dependency_services,
                 placements,
                 realm_profile: profile,
+                agent_redeems_invite,
             };
             let body = serde_json::to_string(&dispatch)
                 .map_err(|_| unavailable("Could not serialize Application dispatch."))?;
-            sqlx::query("UPDATE asp_application_dispatch SET dispatch=?2 WHERE operation_id=?1")
+            let statement = if agent_redeems_invite {
+                "UPDATE asp_application_owner SET staged_dispatch=?2 WHERE operation_id=?1"
+            } else {
+                "UPDATE asp_application_dispatch SET dispatch=?2 WHERE operation_id=?1"
+            };
+            sqlx::query(statement)
                 .bind(&operation)
                 .bind(body)
                 .execute(db)
@@ -634,8 +702,90 @@ pub(super) async fn create_application(
             dispatch
         }
     };
+    let dispatch = if agent_redeems_invite {
+        let receipt = managed_owner::creation_receipt(&state, input.request_id)
+            .await
+            .map_err(owner_error)?;
+        if receipt.authorized {
+            dispatch
+        } else if input.owner_device_public_key.is_some() {
+            return Ok((
+                StatusCode::ACCEPTED,
+                [(header::CACHE_CONTROL, "no-store")],
+                Json(json!({
+                    "id": dispatch.operation_id,
+                    "service_id": dispatch.service_id,
+                    "app_id": receipt.app_id,
+                    "status": "awaiting_owner",
+                    "owner_invite": receipt.owner_invite,
+                    "managed_plan": receipt.managed_plan,
+                })),
+            )
+                .into_response());
+        } else {
+            managed_owner::authorize_local(&state, input.request_id, receipt)
+                .await
+                .map_err(owner_error)?
+        }
+    } else {
+        dispatch
+    };
     drop(guard);
-    let receipt = match send_dispatch(asp, &dispatch).await {
+    dispatch_receipt(asp, &dispatch).await
+}
+
+pub(super) async fn expired_service_invites(
+    State(state): State<Arc<AdminApiState>>,
+) -> Result<Response, ApiError> {
+    if !state.realm_writes_enabled {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "Application changes are disabled on this node.",
+        ));
+    }
+    hosted_asp(&state)?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(
+            managed_owner::expired_invites(false)
+                .await
+                .map_err(owner_error)?,
+        ),
+    )
+        .into_response())
+}
+
+fn owner_error(app_members::Error(status, message): app_members::Error) -> ApiError {
+    error(status, message)
+}
+
+pub(super) async fn authorize_application(
+    State(state): State<Arc<AdminApiState>>,
+    Path(operation): Path<Uuid>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    if !state.realm_writes_enabled {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "Application changes are disabled on this node.",
+        ));
+    }
+    let asp = hosted_asp(&state)?;
+    let proof = MembershipRequest::parse(&body)
+        .map_err(|_| error(StatusCode::BAD_REQUEST, "Invalid signed Owner request."))?;
+    let guard = CREATE_APPLICATION.lock().await;
+    let dispatch = managed_owner::authorize(&state, operation, proof)
+        .await
+        .map_err(owner_error)?;
+    drop(guard);
+    dispatch_receipt(asp, &dispatch).await
+}
+
+async fn dispatch_receipt(
+    asp: &loran_asp::server::Server,
+    dispatch: &DispatchApplication,
+) -> Result<Response, ApiError> {
+    let receipt = match send_dispatch(asp, dispatch).await {
         Ok(receipt) => receipt,
         Err((status, _)) if status.is_server_error() => DeploymentReceipt {
             id: dispatch.operation_id,
@@ -643,7 +793,7 @@ pub(super) async fn create_application(
         },
         Err(error) => return Err(error),
     };
-    Ok((StatusCode::ACCEPTED, Json(receipt)))
+    Ok((StatusCode::ACCEPTED, Json(json!(receipt))).into_response())
 }
 
 async fn record_unpublished_rejection(
@@ -766,6 +916,29 @@ pub(super) async fn cancel_application(
     .execute(&mut *tx)
     .await
     .map_err(storage_error)?;
+    sqlx::query(
+        "UPDATE asp_service_invite SET revoked=1,code_delivery=NULL WHERE application_operation=?1",
+    )
+    .bind(&operation)
+    .execute(&mut *tx)
+    .await
+    .map_err(storage_error)?;
+    sqlx::query(
+        "UPDATE realm_invite SET revoked_at=unixepoch()
+         WHERE used_at IS NULL AND revoked_at IS NULL AND (realm,invite_id) = (
+             SELECT d.realm,o.invite_id FROM asp_application_owner o
+             JOIN asp_application_dispatch d USING(operation_id) WHERE o.operation_id=?1
+         )",
+    )
+    .bind(&operation)
+    .execute(&mut *tx)
+    .await
+    .map_err(storage_error)?;
+    sqlx::query("UPDATE asp_application_owner SET invite_delivery=NULL WHERE operation_id=?1")
+        .bind(&operation)
+        .execute(&mut *tx)
+        .await
+        .map_err(storage_error)?;
     tx.commit().await.map_err(storage_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -778,12 +951,13 @@ async fn send_dispatch(
     let _guard = lock.lock().await;
     let db = get_database().get_pool();
     let operation = dispatch.operation_id.to_string();
-    let (queued, active, canceled): (bool, bool, bool) = sqlx::query_as(
+    let (queued, active, canceled, authorized): (bool, bool, bool, bool) = sqlx::query_as(
         "SELECT d.queued, EXISTS(
              SELECT 1 FROM realm r WHERE r.name=d.realm AND r.status='active'
-         ), COALESCE(p.canceled, 0)
+         ), COALESCE(p.canceled, 0), COALESCE(o.authorized, 0)
          FROM asp_application_dispatch d
          LEFT JOIN asp_application_plan p ON p.operation_id=d.operation_id
+         LEFT JOIN asp_application_owner o ON o.operation_id=d.operation_id
          WHERE d.operation_id=?1",
     )
     .bind(&operation)
@@ -804,6 +978,12 @@ async fn send_dispatch(
     }
     if !active {
         return Err(error(StatusCode::CONFLICT, "The App is not active."));
+    }
+    if dispatch.agent_redeems_invite && !authorized {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Application is awaiting Owner authorization.",
+        ));
     }
     match asp.dispatch_application(dispatch).await {
         Ok(receipt) => {
@@ -861,6 +1041,11 @@ async fn retry_dispatches(state: Weak<AdminApiState>) {
         let Ok(asp) = hosted_asp(&state) else {
             break;
         };
+        if state.realm_writes_enabled && state.app_management.is_some() {
+            if let Err(error) = managed_owner::refresh_local(&state).await {
+                tracing::debug!(status=?error.0, "Could not refresh AFP-owned actr invitations");
+            }
+        }
         let rows = sqlx::query_scalar::<_, String>(
             "SELECT d.dispatch FROM asp_application_dispatch d
              JOIN realm r ON r.name=d.realm AND r.status='active'

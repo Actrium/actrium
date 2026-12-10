@@ -13,8 +13,8 @@ use uuid::Uuid;
 
 use crate::{
     protocol::{
-        Action, Artifact, Capacity, Deployment, Enrollment, Package, Phase, Report, Resources,
-        Task, WorkloadHealth, WorkloadObservation,
+        Action, Artifact, Capacity, Deployment, Enrollment, Package, Phase, Poll, Report,
+        Resources, Task, WorkloadHealth, WorkloadObservation,
     },
     publishers::{Publisher, PublisherSummary},
 };
@@ -88,6 +88,12 @@ struct ObservedWorkload {
 }
 
 impl Service {
+    pub fn agent_redeems_invite(&self) -> bool {
+        self.application
+            .as_ref()
+            .is_some_and(|app| app.agent_redeems_invite)
+    }
+
     pub fn prepared_resources(&self) -> Resources {
         self.prepared_resources
             .unwrap_or_else(|| Resources::for_profile(&self.package.profile))
@@ -130,6 +136,8 @@ pub struct Application {
     pub generate_peer_acl: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependencies: BTreeMap<String, Uuid>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_redeems_invite: bool,
 }
 
 pub struct ApplicationService {
@@ -788,6 +796,7 @@ impl Store {
                     signed_profile: Some(input.realm_profile.clone()),
                     generate_peer_acl: true,
                     dependencies: placement.dependencies,
+                    agent_redeems_invite: input.agent_redeems_invite,
                 });
                 service.realm = Some(realm.to_owned());
                 let operation_id = if service.id == input.service_id {
@@ -1081,7 +1090,8 @@ impl Store {
         self.tx(|tx| load_operation(tx, id))
     }
 
-    pub fn poll(
+    #[cfg(test)]
+    pub(crate) fn poll(
         &self,
         pool: Uuid,
         certificate: &str,
@@ -1089,6 +1099,25 @@ impl Store {
         reports: &[Report],
         observations: &[WorkloadObservation],
         busy: bool,
+    ) -> Result<Option<Task>> {
+        self.poll_agent(
+            pool,
+            certificate,
+            &Poll {
+                capacity: capacity.clone(),
+                reports: reports.to_vec(),
+                observations: observations.to_vec(),
+                busy,
+                managed_service_invite_v1: false,
+            },
+        )
+    }
+
+    pub fn poll_agent(
+        &self,
+        pool: Uuid,
+        certificate: &str,
+        request: &Poll,
     ) -> Result<Option<Task>> {
         self.tx(|tx| {
             let id = pool.to_string();
@@ -1110,27 +1139,32 @@ impl Store {
                 .context("Agent certificate is not registered for this resource pool")?;
             let prior: Capacity = serde_json::from_str(&prior)?;
             ensure!(
-                prior.backend == capacity.backend,
+                prior.backend == request.capacity.backend,
                 "resource pool backend changed"
             );
             tx.execute(
                 "UPDATE pools SET capacity=?2,last_seen=?3 WHERE id=?1",
-                params![pool.to_string(), serde_json::to_string(capacity)?, now()],
+                params![pool.to_string(), serde_json::to_string(&request.capacity)?, now()],
             )?;
-            for report in reports {
+            for report in &request.reports {
                 apply_report(tx, pool, report)?;
             }
-            for observation in observations {
+            for observation in &request.observations {
                 apply_observation(tx, pool, observation, now())?;
             }
-            if busy {
+            if request.busy {
                 return Ok(None);
             }
-            claim_next_task(tx, pool, enabled)
+            claim_next_task(tx, pool, enabled, request.managed_service_invite_v1)
         })
     }
 
-    pub fn poll_next_task(&self, pool: Uuid, certificate: &str) -> Result<Option<Task>> {
+    pub fn poll_next_task(
+        &self,
+        pool: Uuid,
+        certificate: &str,
+        invite_capable: bool,
+    ) -> Result<Option<Task>> {
         self.tx(|tx| {
             let enabled: bool = tx
                 .query_row(
@@ -1140,7 +1174,56 @@ impl Store {
                 )
                 .optional()?
                 .context("Agent certificate is not registered for this resource pool")?;
-            claim_next_task(tx, pool, enabled)
+            claim_next_task(tx, pool, enabled, invite_capable)
+        })
+    }
+
+    /// Hold the same ASP store lock used to change task revisions throughout
+    /// the in-process issuer transaction. This is a read transaction in ASP.
+    pub(crate) fn with_invite_task<T>(
+        &self,
+        pool: Uuid,
+        certificate: &str,
+        service_id: Uuid,
+        operation_id: Uuid,
+        run: impl FnOnce(Task) -> Result<T>,
+    ) -> Result<T> {
+        self.tx(|tx| {
+            let enabled: bool = tx
+                .query_row(
+                    "SELECT enabled FROM pools WHERE id=?1 AND certificate_hash=?2",
+                    params![pool.to_string(), certificate],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .context("Agent certificate is not registered for this resource pool")?;
+            let mut service = load_service(tx, service_id)?;
+            let operation = load_operation(tx, operation_id)?;
+            ensure!(
+                operation.claimed
+                    && operation.phase == Phase::Running
+                    && operation.service_id == service_id
+                    && operation.revision == service.revision
+                    && matches!(operation.action, Action::Start | Action::Restart)
+                    && service.pool_id == Some(pool)
+                    && (enabled || service.actr_id.is_some()),
+                "Service task is no longer claimable"
+            );
+            ensure!(
+                check_dependencies(tx, &mut service)?.is_some(),
+                "Service dependencies are no longer ready"
+            );
+            let task: String = tx.query_row(
+                "SELECT task FROM operations WHERE id=?1",
+                [operation_id.to_string()],
+                |row| row.get(0),
+            )?;
+            let task: Task = serde_json::from_str(&task)?;
+            ensure!(
+                task.agent_redeems_invite,
+                "Service task does not use invitations"
+            );
+            run(task)
         })
     }
 
@@ -1172,16 +1255,33 @@ impl Store {
                 service.revision == operation.revision && service.state == "retiring",
                 "stale retirement operation"
             );
-            service.state = "deleted".into();
+            if operation.cancel_deployment {
+                finish_service_cancellation(tx, &mut service)?;
+            } else {
+                service.state = "deleted".into();
+            }
             tx.execute(
                 "DELETE FROM service_credentials WHERE service_id=?1",
                 [service.id.to_string()],
             )?;
             operation.phase = Phase::Succeeded;
-            operation.detail = "Service data reclaimed and Realm retired".into();
+            operation.detail = if service.agent_redeems_invite() {
+                "Service resources cleared and identity revoked"
+            } else {
+                "Service data reclaimed and Realm retired"
+            }
+            .into();
             save_service(tx, &service)?;
             save_operation(tx, &operation)
         })
+    }
+
+    pub(crate) fn should_retire_realm(
+        &self,
+        service: &Service,
+        operation: &Operation,
+    ) -> Result<bool> {
+        self.tx(|tx| Ok(!operation.cancel_deployment && !realm_has_other_services(tx, service)?))
     }
 }
 
@@ -1439,12 +1539,18 @@ fn schedule_initialization(
     service.lease_id = None;
     service.lease_until = None;
     let mut operation = begin_operation_with_id(tx, service, Action::Start, operation_id)?;
-    let mut seed = [0u8; 32];
-    seed[..16].copy_from_slice(Uuid::new_v4().as_bytes());
-    seed[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+    let seed = (!service.agent_redeems_invite()).then(|| {
+        let mut seed = [0u8; 32];
+        seed[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+        seed[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+        seed
+    });
     tx.execute(
         "INSERT INTO service_credentials (service_id,key_seed) VALUES (?1,?2)",
-        params![service.id.to_string(), seed.as_slice()],
+        params![
+            service.id.to_string(),
+            seed.as_ref().map(|seed| seed.as_slice())
+        ],
     )?;
     operation.needs_realm = true;
     operation.detail = if open { "open" } else { "invite-only" }.into();
@@ -1460,7 +1566,12 @@ fn remember(tx: &Transaction<'_>, key: &str, fingerprint: &str, id: Uuid) -> Res
     Ok(())
 }
 
-fn claim_next_task(tx: &Transaction<'_>, pool: Uuid, enabled: bool) -> Result<Option<Task>> {
+fn claim_next_task(
+    tx: &Transaction<'_>,
+    pool: Uuid,
+    enabled: bool,
+    invite_capable: bool,
+) -> Result<Option<Task>> {
     let mut query = tx.prepare(
         "SELECT document,task FROM operations
          WHERE task IS NOT NULL
@@ -1474,7 +1585,7 @@ fn claim_next_task(tx: &Transaction<'_>, pool: Uuid, enabled: bool) -> Result<Op
         let (document, task) = row?;
         let mut operation: Operation = serde_json::from_str(&document)?;
         let task: Task = serde_json::from_str(&task)?;
-        if task.pool_id != pool {
+        if task.pool_id != pool || (task.agent_redeems_invite && !invite_capable) {
             continue;
         }
         let mut service = load_service(tx, task.service_id)?;
@@ -1616,6 +1727,7 @@ fn queue(tx: &Transaction<'_>, service: &Service, operation: &Operation) -> Resu
         realm_client: realm_client
             .map(|value| serde_json::from_str(&value))
             .transpose()?,
+        agent_redeems_invite: service.agent_redeems_invite(),
     };
     tx.execute(
         "UPDATE operations SET document=?2,task=?3 WHERE id=?1",
@@ -1888,6 +2000,13 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
             "failed"
         }
         .into();
+    } else if report.phase == Phase::Succeeded
+        && operation.action == Action::Delete
+        && service.agent_redeems_invite()
+    {
+        service.state = "retiring".into();
+        operation.phase = Phase::Running;
+        operation.detail = "Service resources cleared; revoking identity".into();
     } else if report.phase == Phase::Succeeded && operation.cancel_deployment {
         finish_service_cancellation(tx, &mut service)?;
         operation.detail = "Deployment canceled and reservation released".into();
@@ -1963,7 +2082,7 @@ mod tests {
         assert_eq!(replay.certificate, renewed.certificate);
         store.poll(pool, "certificate", &capacity, &[], &[], true)?;
         store.poll(pool, "renewed fingerprint", &capacity, &[], &[], true)?;
-        assert!(store.poll_next_task(pool, "certificate").is_err());
+        assert!(store.poll_next_task(pool, "certificate", false).is_err());
 
         store.renew_pool_certificate(pool, "renewed fingerprint", "next csr", |_| {
             Ok(("pending PEM".into(), "pending fingerprint".into()))
@@ -1997,7 +2116,11 @@ mod tests {
                 .poll(pool, "pending fingerprint", &capacity, &[], &[], true)
                 .is_err()
         );
-        assert!(store.poll_next_task(pool, "renewed fingerprint").is_err());
+        assert!(
+            store
+                .poll_next_task(pool, "renewed fingerprint", false)
+                .is_err()
+        );
         let task = store
             .poll(pool, "recovered fingerprint", &capacity, &[], &[], false)?
             .unwrap();
@@ -2240,6 +2363,7 @@ mod tests {
             dependency_services: BTreeMap::new(),
             placements: BTreeMap::from([(primary, pool)]),
             realm_profile: "signed profile".into(),
+            agent_redeems_invite: false,
         };
         let expire_reservation = |id| {
             store.tx(|tx| {
@@ -2287,6 +2411,64 @@ mod tests {
     }
 
     #[test]
+    fn invitation_tasks_require_a_capable_agent_and_keep_private_keys_off_asp() -> Result<()> {
+        use crate::protocol::DispatchApplication;
+
+        let (_directory, store, pool, [service_id, _]) = application_fixture()?;
+        let operation_id = Uuid::new_v4();
+        let request = DispatchApplication {
+            operation_id,
+            service_id,
+            dependency_services: BTreeMap::new(),
+            placements: BTreeMap::from([(service_id, pool)]),
+            realm_profile: "signed profile".into(),
+            agent_redeems_invite: true,
+        };
+        store.reserve_application(
+            operation_id,
+            &[placement(&store, service_id)?],
+            ApplicationHold::Reservation,
+        )?;
+        let operation = store.launch_application(
+            &request,
+            vec![placement(&store, service_id)?],
+            "dispatch",
+            "test@publisher.example",
+            false,
+        )?;
+        assert!(store.service_key(service_id).is_err());
+        store.provisioned(
+            operation,
+            deployment_fixture(&store.service(service_id)?),
+            None,
+        )?;
+        assert!(store.poll_next_task(pool, "certificate", false)?.is_none());
+        let task = store
+            .poll_next_task(pool, "certificate", true)?
+            .context("missing task")?;
+        assert!(task.agent_redeems_invite);
+        assert!(task.realm_client.is_none());
+        assert!(
+            store
+                .with_invite_task(pool, "wrong certificate", service_id, operation_id, |_| Ok(
+                    ()
+                ))
+                .is_err()
+        );
+        store.with_invite_task(pool, "certificate", service_id, operation_id, |claimed| {
+            assert_eq!(claimed.revision, task.revision);
+            Ok(())
+        })?;
+        store.cancel_service_deployment(service_id, Uuid::new_v4())?;
+        assert!(
+            store
+                .with_invite_task(pool, "certificate", service_id, operation_id, |_| Ok(()))
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
     fn bound_application_outlives_reservation_and_blocks_other_applications() -> Result<()> {
         let (dir, store, pool, [primary, _]) = application_fixture()?;
         let operation = Uuid::new_v4();
@@ -2318,6 +2500,7 @@ mod tests {
             dependency_services: BTreeMap::new(),
             placements: BTreeMap::from([(primary, pool)]),
             realm_profile: "signed profile".into(),
+            agent_redeems_invite: false,
         };
         assert!(
             store
@@ -2386,6 +2569,7 @@ mod tests {
                 dependency_services: BTreeMap::from([("index".into(), upstream)]),
                 placements: BTreeMap::from([(upstream, pool), (downstream, pool)]),
                 realm_profile: "signed profile".into(),
+                agent_redeems_invite: false,
             },
             vec![placement(store, upstream)?, consumer],
             "dispatch",
@@ -2551,6 +2735,7 @@ mod tests {
             dependency_services: BTreeMap::from([("index".into(), dependency)]),
             placements,
             realm_profile: "signed profile".into(),
+            agent_redeems_invite: false,
         };
         store.launch_application(&request, selected, "dispatch", "test@example.com", true)?;
         let index_operation = pending_job(&store, dependency)?;
@@ -2614,6 +2799,7 @@ mod tests {
             dependency_services: BTreeMap::new(),
             placements: BTreeMap::from([(primary, Uuid::new_v4())]),
             realm_profile: "signed profile".into(),
+            agent_redeems_invite: false,
         };
         assert!(
             store
@@ -2655,6 +2841,7 @@ mod tests {
                 dependency_services: BTreeMap::from([("other".into(), second)]),
                 placements: BTreeMap::from([(first, pool), (second, pool)]),
                 realm_profile: "signed profile".into(),
+                agent_redeems_invite: false,
             },
             vec![placement(&store, first)?, placement(&store, second)?],
             "dispatch",
