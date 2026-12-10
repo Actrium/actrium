@@ -40,6 +40,7 @@ use crate::signer_client_wrapper::SignerClientWrapper;
 
 mod connections;
 mod package_verification;
+use connections::ConnectionOverridesExt;
 pub use connections::{ConnectionDefaults, ConnectionOverrides, provider_signaling_endpoint};
 
 /// Signer key name, and descriptor key id, of a domain's Realm signing key.
@@ -125,7 +126,7 @@ pub async fn list_issuer_key(
 }
 
 /// The Actr Facility Provider endpoints a Loran-signed App Profile names.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ProviderEndpoints {
     /// Actr Facility Provider ID, also the domain whose Realm signing key Loran holds.
     pub provider_id: String,
@@ -146,6 +147,9 @@ pub struct ProfileChange {
     /// Template used at creation. Retain the signed ID on later revisions.
     pub application_template_id: Option<String>,
     pub connection_overrides: ConnectionOverrides,
+    /// Trusted, persisted endpoint snapshot for the first managed Profile only.
+    /// Never accepted as public API input; retries must not read new defaults.
+    pub creation_endpoints: Option<ProviderEndpoints>,
     pub retire: bool,
     /// The owner who requested the change. The Profile is stored only if,
     /// in the storing transaction, it still is the owner.
@@ -208,6 +212,10 @@ impl AppProfiles {
 
     pub fn connection_defaults(&self) -> ConnectionDefaults {
         self.endpoints.connection_defaults()
+    }
+
+    pub fn provider_endpoints(&self) -> ProviderEndpoints {
+        self.endpoints.clone()
     }
 
     /// Whether Loran holds the Realm signing key of `realm`'s domain.
@@ -318,7 +326,7 @@ impl AppProfiles {
             .map(|record| record.verify_for_update(keys))
             .transpose()?;
         let connection_overrides = if let Some(previous) = &previous {
-            if !change.connection_overrides.is_empty() {
+            if !change.connection_overrides.is_empty() || change.creation_endpoints.is_some() {
                 return Err(ProfileError::Invalid(
                     "connection overrides can only be set when creating an app".into(),
                 ));
@@ -380,7 +388,19 @@ impl AppProfiles {
                 change.retire,
             )
             .await?;
-        connection_overrides.apply(&mut document, &self.endpoints);
+        let endpoints = change
+            .creation_endpoints
+            .as_ref()
+            .unwrap_or(&self.endpoints);
+        if change.creation_endpoints.is_some() {
+            document["issuer"]["url"] = json!(endpoints.issuer_url);
+            document["provider"] = json!(ActrFacilityProvider {
+                id: endpoints.provider_id.clone(),
+                signaling: endpoints.signaling.clone(),
+                ice: endpoints.ice.clone(),
+            });
+        }
+        connection_overrides.apply(&mut document, endpoints);
         document["policy"] = json!(change.policy.unwrap_or(current.policy));
         let signature = self
             .signer

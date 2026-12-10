@@ -4,7 +4,7 @@ use std::{
 };
 
 use actr_protocol::app_profile::{AppPackageSelection, MembershipMode};
-use issuer::app_profile::ProfileChange;
+use issuer::app_profile::{ConnectionOverrides, ProfileChange, ProviderEndpoints};
 use loran_sdk::control::CreateRealmRequest;
 
 use actr_service_provider::protocol::{
@@ -204,14 +204,89 @@ fn storage_error(cause: sqlx::Error) -> ApiError {
     unavailable("Application dispatch storage is unavailable.")
 }
 
+fn validate_managed_connections(
+    overrides: Option<&ConnectionOverrides>,
+    endpoints: &ProviderEndpoints,
+) -> Result<(), ApiError> {
+    if let Some(overrides) = overrides {
+        overrides
+            .validate()
+            .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+        if overrides
+            .issuer_url
+            .as_ref()
+            .is_some_and(|url| url != &endpoints.issuer_url)
+        {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "Managed applications require the canonical current Issuer URL. Issuer aliases and external Authorities are not supported.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Return the first published bytes, including when publication raced a later
+/// Profile update. Legacy operations without a plan are snapshotted once.
+async fn freeze_application_profile(
+    db: &sqlx::SqlitePool,
+    operation: &str,
+    document: &str,
+) -> Result<String, ApiError> {
+    sqlx::query_scalar(
+        "INSERT INTO asp_application_plan(operation_id, signed_profile) VALUES (?1, ?2)
+         ON CONFLICT(operation_id) DO UPDATE SET
+         signed_profile=COALESCE(asp_application_plan.signed_profile, excluded.signed_profile)
+         RETURNING signed_profile",
+    )
+    .bind(operation)
+    .bind(document)
+    .fetch_one(db)
+    .await
+    .map_err(storage_error)
+}
+
 #[derive(sqlx::FromRow)]
 struct StoredApplicationPlan {
     fingerprint: String,
     realm: String,
     dispatch: Option<String>,
     selection: Option<String>,
+    creation_endpoints: Option<String>,
+    signed_profile: Option<String>,
     canceled: bool,
     creation_failure: Option<String>,
+}
+
+async fn stored_application_plan(
+    db: &sqlx::SqlitePool,
+    operation: &str,
+) -> Result<Option<StoredApplicationPlan>, ApiError> {
+    sqlx::query_as(
+        "SELECT d.fingerprint, d.realm, d.dispatch, p.selection, p.creation_endpoints,
+                p.signed_profile, COALESCE(p.canceled, 0) AS canceled, p.creation_failure
+         FROM asp_application_dispatch d
+         LEFT JOIN asp_application_plan p ON p.operation_id = d.operation_id
+         WHERE d.operation_id = ?1",
+    )
+    .bind(operation)
+    .fetch_optional(db)
+    .await
+    .map_err(storage_error)
+}
+
+fn validate_application_replay(
+    saved: &StoredApplicationPlan,
+    fingerprint: &str,
+    realm: &str,
+) -> Result<(), ApiError> {
+    if saved.fingerprint != fingerprint || saved.realm != realm {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Operation ID was used for a different Application.",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) async fn create_application(
@@ -231,30 +306,21 @@ pub(super) async fn create_application(
         return Err(error(StatusCode::BAD_REQUEST, "Invalid application name."));
     }
     let asp = hosted_asp(&state)?;
+    if let Some(overrides) = &input.connection_overrides {
+        overrides
+            .validate()
+            .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    }
     let db = get_database().get_pool();
     let operation = input.request_id.to_string();
     let fingerprint = serde_json::to_string(&input)
         .map_err(|_| error(StatusCode::BAD_REQUEST, "Invalid Application request."))?;
     let guard = CREATE_APPLICATION.lock().await;
-    let existing: Option<StoredApplicationPlan> = sqlx::query_as(
-        "SELECT d.fingerprint, d.realm, d.dispatch, p.selection, COALESCE(p.canceled, 0) AS canceled, p.creation_failure
-         FROM asp_application_dispatch d
-         LEFT JOIN asp_application_plan p ON p.operation_id = d.operation_id
-         WHERE d.operation_id = ?1",
-    )
-    .bind(&operation)
-    .fetch_optional(db)
-    .await
-    .map_err(storage_error)?;
+    let existing = stored_application_plan(db, &operation).await?;
     let realm = format!("app-{}@{}", input.request_id.simple(), asp.provider());
-    let (dispatch, selection) = match existing {
+    let (dispatch, selection, creation_endpoints, signed_profile) = match existing {
         Some(saved) => {
-            if saved.fingerprint != fingerprint || saved.realm != realm {
-                return Err(error(
-                    StatusCode::CONFLICT,
-                    "Operation ID was used for a different Application.",
-                ));
-            }
+            validate_application_replay(&saved, &fingerprint, &realm)?;
             if let Some(failure) = saved.creation_failure {
                 return Err(error(StatusCode::CONFLICT, failure));
             }
@@ -269,9 +335,24 @@ pub(super) async fn create_application(
                 .map(|json| serde_json::from_str::<AppPackageSelection>(&json))
                 .transpose()
                 .map_err(|_| unavailable("Stored Application selection is invalid."))?;
-            (saved.dispatch, selection)
+            let endpoints = saved
+                .creation_endpoints
+                .map(|json| serde_json::from_str::<ProviderEndpoints>(&json))
+                .transpose()
+                .map_err(|_| unavailable("Stored Application endpoints are invalid."))?;
+            // Validate against the frozen issuer, never a subsequently changed
+            // advertised default. Legacy requests had no overrides/snapshot.
+            if let Some(endpoints) = &endpoints {
+                validate_managed_connections(input.connection_overrides.as_ref(), endpoints)?;
+            }
+            (saved.dispatch, selection, endpoints, saved.signed_profile)
         }
         None => {
+            let endpoints = state
+                .creation_endpoints
+                .clone()
+                .ok_or_else(|| unavailable("Managed Profile signing is unavailable."))?;
+            validate_managed_connections(input.connection_overrides.as_ref(), &endpoints)?;
             let template = super::application_templates::find(db, &input.template_id).await?;
             if state
                 .service
@@ -309,13 +390,15 @@ pub(super) async fn create_application(
                     .await
                     .map_err(storage_error)?;
                 sqlx::query(
-                    "INSERT INTO asp_application_plan(operation_id, selection) VALUES (?1, ?2)",
+                    "INSERT INTO asp_application_plan(operation_id, selection, creation_endpoints) VALUES (?1, ?2, ?3)",
                 )
                 .bind(&operation)
                 .bind(
                     serde_json::to_string(&template.selection)
                         .map_err(|_| unavailable("Could not serialize the Application selection."))?,
                 )
+                .bind(serde_json::to_string(&endpoints)
+                    .map_err(|_| unavailable("Could not serialize Application endpoints."))?)
                 .execute(&mut *tx)
                 .await
                 .map_err(storage_error)?;
@@ -329,18 +412,21 @@ pub(super) async fn create_application(
                 let _ = spawn_asp(move || asp_owned.cancel_application(request_id)).await;
                 return Err(err);
             }
-            (None, Some(template.selection))
+            (None, Some(template.selection), Some(endpoints), None)
         }
     };
     let dispatch = match dispatch {
         Some(body) => serde_json::from_str::<DispatchApplication>(&body)
             .map_err(|_| unavailable("Stored Application dispatch is invalid."))?,
         None => {
-            let existing = state
-                .service
-                .get_app_profile_direct(&realm)
-                .await
-                .map_err(|_| unavailable("Could not read the App."))?;
+            let existing = match signed_profile {
+                Some(document) => Some(document),
+                None => state
+                    .service
+                    .get_app_profile_direct(&realm)
+                    .await
+                    .map_err(|_| unavailable("Could not read the App."))?,
+            };
             let profile = match existing {
                 Some(document) => document,
                 None => {
@@ -366,6 +452,31 @@ pub(super) async fn create_application(
                                 return Err((status, body));
                             }
                         },
+                    };
+                    // Old unfinished operations did not capture endpoints. Freeze
+                    // once at their first upgraded replay, before binding/signing.
+                    let endpoints = match creation_endpoints {
+                        Some(endpoints) => endpoints,
+                        None => {
+                            let endpoints = state.creation_endpoints.clone().ok_or_else(|| {
+                                unavailable("Managed Profile signing is unavailable.")
+                            })?;
+                            validate_managed_connections(
+                                input.connection_overrides.as_ref(),
+                                &endpoints,
+                            )?;
+                            sqlx::query(
+                                "INSERT INTO asp_application_plan(operation_id, selection, creation_endpoints)
+                                 VALUES (?1, ?2, ?3) ON CONFLICT(operation_id) DO UPDATE SET
+                                 selection=COALESCE(asp_application_plan.selection, excluded.selection),
+                                 creation_endpoints=COALESCE(asp_application_plan.creation_endpoints, excluded.creation_endpoints)",
+                            )
+                            .bind(&operation)
+                            .bind(serde_json::to_string(&selection).map_err(|_| unavailable("Invalid selection."))?)
+                            .bind(serde_json::to_string(&endpoints).map_err(|_| unavailable("Invalid endpoints."))?)
+                            .execute(db).await.map_err(storage_error)?;
+                            endpoints
+                        }
                     };
                     // Persist ownership before publishing the Realm. A crash
                     // between publication and dispatch cannot release the slots.
@@ -414,6 +525,11 @@ pub(super) async fn create_application(
                         selection: Some(selection),
                         display_name: Some(input.name),
                         application_template_id: Some(input.template_id.clone()),
+                        connection_overrides: input
+                            .connection_overrides
+                            .clone()
+                            .unwrap_or_default(),
+                        creation_endpoints: Some(endpoints),
                         ..Default::default()
                     };
                     let request = CreateRealmRequest {
@@ -484,6 +600,9 @@ pub(super) async fn create_application(
                         })?
                 }
             };
+            // Also backfill a legacy already-published operation. New Profiles
+            // are frozen atomically in AppProfileRecord's publication transaction.
+            let profile = freeze_application_profile(db, &operation, &profile).await?;
             let placements = {
                 let asp_owned = asp.clone();
                 let operation_id = input.request_id;
@@ -997,6 +1116,108 @@ pub(super) async fn release(
 mod tests {
     use super::*;
     use platform::storage::db::Database;
+
+    fn endpoints() -> ProviderEndpoints {
+        serde_json::from_value(json!({
+            "provider_id":"provider.example",
+            "issuer_url":"https://provider.example/issuer",
+            "signaling":[], "ice":[], "apps_base":"https://provider.example/actr/apps/"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn managed_connections_require_exact_hosted_issuer_without_probing() {
+        let endpoints = endpoints();
+        for issuer in [
+            "https://external.example/issuer",
+            "https://alias.provider.example/issuer",
+            "https://provider.example/issuer/",
+            "https://provider.example/issuer?alias=1",
+            "https://provider.example:443/issuer",
+        ] {
+            let overrides = ConnectionOverrides {
+                issuer_url: Some(issuer.into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                validate_managed_connections(Some(&overrides), &endpoints)
+                    .unwrap_err()
+                    .0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        let overrides = ConnectionOverrides {
+            issuer_url: Some(endpoints.issuer_url.clone()),
+            signaling_urls: Some(vec!["wss://signal.example/ws".into()]),
+            stun_urls: Some(vec![]),
+            turn_urls: Some(vec![]),
+        };
+        validate_managed_connections(Some(&overrides), &endpoints).unwrap();
+        validate_managed_connections(None, &endpoints).unwrap();
+    }
+
+    #[tokio::test]
+    async fn legacy_persisted_request_replays_without_rewriting_fingerprint() {
+        let dir = tempfile::tempdir().unwrap();
+        let database = Database::new(dir.path()).await.unwrap();
+        let db = database.get_pool();
+        let legacy = r#"{"request_id":"00000000-0000-0000-0000-000000000001","name":"Notes","template_id":"removed-template","service_id":"00000000-0000-0000-0000-000000000002","open":true}"#;
+        let operation = "00000000-0000-0000-0000-000000000001";
+        let realm = "app-00000000000000000000000000000001@provider.example";
+        sqlx::query("INSERT INTO asp_application_dispatch(operation_id,fingerprint,realm,dispatch) VALUES (?1,?2,?3,'legacy dispatch bytes')")
+            .bind(operation).bind(legacy).bind(realm).execute(db).await.unwrap();
+        // Old versions sometimes had no plan at all. No template/default lookup
+        // is needed to resume a persisted dispatch, even after configuration edits.
+        let saved = stored_application_plan(db, operation)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut body: Value = serde_json::from_str(legacy).unwrap();
+        body["connection_overrides"] = json!({"signaling_urls":[], "stun_urls":null});
+        let input: CreatePublishedApplication = serde_json::from_value(body.clone()).unwrap();
+        validate_application_replay(&saved, &serde_json::to_string(&input).unwrap(), realm)
+            .unwrap();
+        assert_eq!(saved.dispatch.as_deref(), Some("legacy dispatch bytes"));
+        assert!(saved.creation_endpoints.is_none());
+        for override_value in [
+            json!({"stun_urls":[]}),
+            json!({"signaling_urls":["wss://changed.example/ws"]}),
+        ] {
+            body["connection_overrides"] = override_value;
+            let changed: CreatePublishedApplication = serde_json::from_value(body.clone()).unwrap();
+            assert_eq!(
+                validate_application_replay(
+                    &saved,
+                    &serde_json::to_string(&changed).unwrap(),
+                    realm
+                )
+                .unwrap_err()
+                .0,
+                StatusCode::CONFLICT
+            );
+        }
+        assert_eq!(
+            stored_application_plan(db, operation)
+                .await
+                .unwrap()
+                .unwrap()
+                .fingerprint,
+            legacy
+        );
+        assert_eq!(
+            freeze_application_profile(db, operation, "first bytes")
+                .await
+                .unwrap(),
+            "first bytes"
+        );
+        assert_eq!(
+            freeze_application_profile(db, operation, "later bytes")
+                .await
+                .unwrap(),
+            "first bytes"
+        );
+    }
 
     #[tokio::test]
     async fn unpublished_rejection_fences_creation_before_retryable_binding_cleanup() {

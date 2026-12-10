@@ -50,6 +50,7 @@ pub struct AdminApiState {
     pub(super) access: Value,
     pub(super) provider: Option<String>,
     pub(super) connection_defaults: Option<ConnectionDefaults>,
+    pub(super) creation_endpoints: Option<issuer::app_profile::ProviderEndpoints>,
     pub(super) app_domain: String,
     pub(super) asp: Option<actr_service_provider::server::Server>,
     pub(super) package_verifier: tokio::sync::OnceCell<Option<std::ffi::OsString>>,
@@ -257,6 +258,8 @@ async fn get_admin_capabilities(State(state): State<Arc<AdminApiState>>) -> impl
             "superv_managed": !state.realm_writes_enabled,
             "provider_id":state.provider,
             "connection_defaults":state.connection_defaults,
+            "managed_application_connection_overrides": state.realm_writes_enabled
+                && state.asp.is_some() && state.creation_endpoints.is_some(),
             "wss_relay_url":state.relay["config"]["public_url"],
             "owner_device_registration":state.app_management.is_some(),
             "package_verifier_available":package_verifier_available,
