@@ -139,6 +139,10 @@ pub struct CreatePublishedApplication {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependency_services: BTreeMap<String, Uuid>,
     pub open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_device_public_key: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_afp_owner: bool,
     #[serde(default, skip_serializing_if = "no_connection_overrides")]
     pub connection_overrides: Option<actr_protocol::app_profile::ConnectionOverrides>,
 }
@@ -157,6 +161,8 @@ pub struct DispatchApplication {
     pub dependency_services: BTreeMap<String, Uuid>,
     pub placements: BTreeMap<Uuid, Uuid>,
     pub realm_profile: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_redeems_invite: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -231,6 +237,8 @@ pub struct ManagedService {
     pub service_type: String,
     pub service_digest: String,
     pub application_managed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_redeems_invite: bool,
     pub dependency_service_ids: Vec<Uuid>,
     pub profile_sequence: Option<u64>,
     pub detail: Option<String>,
@@ -316,7 +324,57 @@ pub struct Task {
     pub revision: u64,
     pub action: Action,
     pub deployment: Deployment,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub realm_client: Option<actr_protocol::realm_membership::RealmClientKeyFile>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_redeems_invite: bool,
+}
+
+impl Task {
+    pub fn managed_scope(
+        &self,
+        package_ref: &str,
+    ) -> actr_protocol::realm_membership::ManagedServiceTask {
+        actr_protocol::realm_membership::ManagedServiceTask {
+            operation_id: self.operation_id.to_string(),
+            service_id: self.service_id.to_string(),
+            pool_id: self.pool_id.to_string(),
+            revision: self.revision,
+            package_ref: package_ref.to_owned(),
+        }
+    }
+}
+
+/// The invitation lives only in the authenticated poll response.
+#[derive(Deserialize, Serialize)]
+pub struct DeliveredTask {
+    #[serde(flatten)]
+    pub task: Task,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_admission: Option<ServiceAdmission>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ServiceAdmission {
+    AwaitingInvite,
+    JoinRequired {
+        package_ref: String,
+        invite_id: String,
+        service_invite: String,
+        expires_at: String,
+    },
+    Joined {
+        package_ref: String,
+        key_id: String,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct ServiceAdmissionReceipt {
+    pub app_id: String,
+    pub package_ref: String,
+    pub key_id: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -324,6 +382,7 @@ pub struct Task {
 pub enum Phase {
     Queued,
     WaitingForAgent,
+    WaitingForInvite,
     Running,
     Succeeded,
     Failed,
@@ -349,6 +408,8 @@ pub struct Poll {
     pub observations: Vec<WorkloadObservation>,
     #[serde(default)]
     pub busy: bool,
+    #[serde(default)]
+    pub managed_service_invite_v1: bool,
 }
 
 #[cfg(test)]

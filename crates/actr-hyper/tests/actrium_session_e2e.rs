@@ -810,22 +810,21 @@ async fn certificate_rollover(heartbeat: Duration) {
     let front_channel = front_rtc.verified_channel(&service_id).await.unwrap();
     let initial_expiry = front_channel.peer_credential_expires_at_epoch_secs;
 
-    tokio::time::timeout(Duration::from_secs(15), async {
+    let rotated = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            if registry
-                .session(&session_id)
-                .await
-                .is_some_and(|current| current.channel_id != initial.channel_id)
+            // The registry switches channels before the Front receives the Resume reply.
+            if let Some(current) = registry.session(&session_id).await
+                && current.channel_id != initial.channel_id
+                && session.lease_epoch().await == current.lease_epoch
             {
-                break;
+                break current;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
     .await
-    .expect("heartbeat resumes the lease on the replacement before credential expiry");
+    .expect("both peers complete the lease migration before credential expiry");
 
-    let rotated = registry.session(&session_id).await.unwrap();
     let replacement = front_rtc.verified_channel(&service_id).await.unwrap();
     let service_replacement = service_rtc.verified_channel(&front_id).await.unwrap();
     assert!(replacement.channel_generation > front_channel.channel_generation);

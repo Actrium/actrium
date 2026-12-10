@@ -1,1 +1,1 @@
-export const advancedSettingsLabel = "高级配置";
+export const connectionSettingsLabel = "网络连接配置";

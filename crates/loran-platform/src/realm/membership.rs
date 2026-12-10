@@ -706,6 +706,27 @@ async fn redeem_invite(
         }
         return fail(Code::InviteUsed, "the invite was used");
     }
+    if role.as_deref() == Some("owner") && target.is_none() {
+        let managed: Option<(Vec<u8>, Option<String>, bool)> = sqlx::query_as(
+            "SELECT o.public_key, o.invite_id, o.authorized
+             FROM asp_application_owner o JOIN asp_application_dispatch d USING(operation_id)
+             WHERE d.realm = ?",
+        )
+        .bind(realm)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((expected, bound_invite, authorized)) = managed
+            && (!authorized || bound_invite.as_deref() == Some(invite_id.as_str()))
+            && (!matches!(admission, Some(OwnerDevice::First))
+                || expected.as_slice() != public_key
+                || bound_invite.as_deref() != Some(invite_id.as_str()))
+        {
+            return fail(
+                Code::Conflict,
+                "this Owner invitation is bound to the creating device",
+            );
+        }
+    }
     if expires_at <= now {
         return fail(Code::InviteExpired, "the invite expired");
     }
@@ -897,7 +918,7 @@ async fn insert_client(
     Ok(())
 }
 
-/// Provision a non-Owner key restricted to the signed primary selection.
+/// Legacy enrollment: absence of a reference always means the primary slot.
 /// The authenticated AFP management API is responsible for authorizing this operation.
 pub async fn provision_managed_service_client(
     realm: &str,
@@ -908,9 +929,110 @@ pub async fn provision_managed_service_client(
     public_key: &[u8; 32],
     limits: Limits,
 ) -> Result<String, MembershipError> {
-    use actr_protocol::app_profile::{AppProfile, MembershipMode};
+    provision_managed_service_client_for_package(
+        realm,
+        ManagedServicePackage {
+            package_ref: None,
+            profile_sequence: expected_sequence,
+            actr_type: expected_type,
+            package_digest: expected_digest,
+            manifest_digest,
+        },
+        public_key,
+        limits,
+    )
+    .await
+}
+
+/// Expected identity of the Service package in the signed App Profile.
+pub struct ManagedServicePackage<'a> {
+    /// Select the primary Service slot when no package reference is supplied.
+    pub package_ref: Option<&'a str>,
+    pub profile_sequence: u64,
+    pub actr_type: &'a str,
+    pub package_digest: &'a str,
+    pub manifest_digest: &'a [u8; 32],
+}
+
+/// Provision or rotate exactly one selected Service slot, without Owner powers.
+pub async fn provision_managed_service_client_for_package(
+    realm: &str,
+    package: ManagedServicePackage<'_>,
+    public_key: &[u8; 32],
+    limits: Limits,
+) -> Result<String, MembershipError> {
     let mut tx = begin().await?;
-    let policy = check_realm_active(&mut tx, realm).await?;
+    let uses_invites: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM asp_application_owner o
+         JOIN asp_application_dispatch d USING(operation_id) WHERE d.realm = ?)",
+    )
+    .bind(realm)
+    .fetch_one(&mut *tx)
+    .await?;
+    if uses_invites {
+        return fail(
+            Code::Conflict,
+            "this application enrolls Services through an invitation",
+        );
+    }
+    let (key_id, revoked) = save_managed_client(
+        &mut tx,
+        ManagedClientEnrollment {
+            realm,
+            package_ref: package.package_ref,
+            expected_sequence: package.profile_sequence,
+            expected_type: package.actr_type,
+            expected_digest: package.package_digest,
+            manifest_digest: package.manifest_digest,
+            public_key,
+            limits,
+        },
+        true,
+    )
+    .await?;
+    tx.commit().await?;
+    announce(&revoked);
+    Ok(key_id)
+}
+
+pub struct ManagedClientEnrollment<'a> {
+    pub realm: &'a str,
+    pub package_ref: Option<&'a str>,
+    pub expected_sequence: u64,
+    pub expected_type: &'a str,
+    pub expected_digest: &'a str,
+    pub manifest_digest: &'a [u8; 32],
+    pub public_key: &'a [u8; 32],
+    pub limits: Limits,
+}
+
+/// Enroll in the same transaction that consumes the invitation.
+pub async fn redeem_managed_client(
+    tx: &mut Transaction<'_, Sqlite>,
+    enrollment: ManagedClientEnrollment<'_>,
+) -> Result<String, MembershipError> {
+    save_managed_client(tx, enrollment, false)
+        .await
+        .map(|(key_id, _)| key_id)
+}
+
+async fn save_managed_client(
+    tx: &mut Transaction<'_, Sqlite>,
+    enrollment: ManagedClientEnrollment<'_>,
+    replace_existing: bool,
+) -> Result<(String, Vec<ActrId>), MembershipError> {
+    let ManagedClientEnrollment {
+        realm,
+        package_ref,
+        expected_sequence,
+        expected_type,
+        expected_digest,
+        manifest_digest,
+        public_key,
+        limits,
+    } = enrollment;
+    use actr_protocol::app_profile::{AppProfile, MembershipMode};
+    let policy = check_realm_active(tx, realm).await?;
     if policy.membership != MembershipMode::InviteOnly {
         return fail(
             Code::InvalidRequest,
@@ -919,66 +1041,116 @@ pub async fn provision_managed_service_client(
     }
     let document: String = sqlx::query_scalar("SELECT document FROM realm_profile WHERE realm = ?")
         .bind(realm)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?
         .ok_or_else(|| {
             MembershipError::new(Code::RealmUnavailable, "Realm has no accepted Profile")
         })?;
     let profile: AppProfile = serde_json::from_str(&document)
         .map_err(|error| MembershipError::new(Code::Unavailable, error.to_string()))?;
-    let selection = profile.selection.ok_or_else(|| {
-        MembershipError::new(Code::RealmUnavailable, "Realm has no package selection")
-    })?;
-    if profile.sequence != expected_sequence
-        || selection
-            .packages
-            .get(&selection.primary_package)
-            .is_none_or(|package| {
-                package.r#type != expected_type || package.fixed_digest() != Some(expected_digest)
-            })
-    {
+    let package_ref = package_ref
+        .or_else(|| {
+            profile
+                .selection
+                .as_ref()
+                .map(|s| s.primary_package.as_str())
+        })
+        .ok_or_else(|| {
+            MembershipError::new(Code::RealmUnavailable, "Realm has no package selection")
+        })?;
+    let authorization = super::managed_service::Authorization {
+        package_ref: package_ref.to_owned(),
+        package_digest: expected_digest.to_owned(),
+        profile_sequence: expected_sequence as i64,
+        actr_type: expected_type.to_owned(),
+        manifest_digest: manifest_digest.to_vec(),
+        actr_public_key: None,
+        document: document.clone(),
+        active: true,
+    };
+    if profile.sequence != expected_sequence || authorization.selection(realm).is_err() {
         return fail(
             Code::Conflict,
-            "managed client does not match the active primary package",
+            "managed client does not match the active Service package",
         );
     }
     let key_id = actr_protocol::realm_membership::client_key_id(public_key);
     let now = now_secs();
-    let existing: Option<(String, i64, String, Vec<u8>)> = sqlx::query_as(
-        "SELECT client_key_id, profile_sequence, actr_type, manifest_digest
-         FROM managed_service_client WHERE realm = ?",
+    let reused: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM realm_client_key k WHERE k.key_id=?1 AND NOT
+         (k.realm=?2 AND EXISTS(SELECT 1 FROM managed_service_client c
+          WHERE c.realm=k.realm AND c.client_key_id=k.key_id AND c.package_ref=?3)))",
+    )
+    .bind(&key_id)
+    .bind(realm)
+    .bind(package_ref)
+    .fetch_one(&mut **tx)
+    .await?;
+    if reused {
+        return fail(
+            Code::Conflict,
+            "managed Service keys cannot be shared across slots or Realms",
+        );
+    }
+    let existing: Option<(String, i64, String, Vec<u8>, String)> = sqlx::query_as(
+        "SELECT client_key_id, profile_sequence, actr_type, manifest_digest, package_digest
+         FROM managed_service_client WHERE realm = ? AND package_ref = ?",
     )
     .bind(realm)
-    .fetch_optional(&mut *tx)
+    .bind(package_ref)
+    .fetch_optional(&mut **tx)
     .await?;
     let mut revoked_actrs = Vec::new();
     let mut reuse_member_id: Option<String> = None;
-    if let Some((old_key_id, old_sequence, old_type, old_manifest)) = existing {
+    if let Some((old_key_id, old_sequence, old_type, old_manifest, old_digest)) = existing {
+        let old_role: String = sqlx::query_scalar("SELECT m.role FROM realm_client_key k JOIN realm_member m ON m.realm=k.realm AND m.member_id=k.member_id WHERE k.realm=? AND k.key_id=?")
+            .bind(realm).bind(&old_key_id).fetch_one(&mut **tx).await?;
+        if old_role != "viewer" {
+            return fail(
+                Code::Conflict,
+                "managed Service member is no longer a restricted Viewer",
+            );
+        }
         if old_key_id == key_id {
-            check_key_on(&mut tx, realm, &key_id).await?;
+            check_key_on(tx, realm, &key_id).await?;
             if old_sequence == expected_sequence as i64
                 && old_type == expected_type
                 && old_manifest == manifest_digest
+                && old_digest == expected_digest
             {
-                return Ok(key_id);
+                return Ok((key_id, Vec::new()));
             }
-            let reset_actr_key = old_type != expected_type || old_manifest != manifest_digest;
+            let reset_actr_key = old_type != expected_type
+                || old_manifest != manifest_digest
+                || old_digest != expected_digest;
+            if reset_actr_key {
+                return fail(
+                    Code::Conflict,
+                    "changed Service package requires a fresh client key",
+                );
+            }
             sqlx::query(
                 "UPDATE managed_service_client
-                 SET profile_sequence = ?, actr_type = ?, manifest_digest = ?,
+                 SET profile_sequence = ?, actr_type = ?, manifest_digest = ?, package_digest = ?,
                      actr_public_key = CASE WHEN ? THEN NULL ELSE actr_public_key END
                  WHERE realm = ? AND client_key_id = ?",
             )
             .bind(expected_sequence as i64)
             .bind(expected_type)
             .bind(manifest_digest.as_slice())
+            .bind(expected_digest)
             .bind(reset_actr_key)
             .bind(realm)
             .bind(&key_id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
-            tx.commit().await?;
-            return Ok(key_id);
+            return Ok((key_id, Vec::new()));
+        }
+        if !replace_existing {
+            return fail(
+                Code::Conflict,
+                "Service slot is already bound to a different key",
+            );
         }
         reuse_member_id = sqlx::query_scalar(
             "SELECT k.member_id
@@ -988,20 +1160,20 @@ pub async fn provision_managed_service_client(
         )
         .bind(realm)
         .bind(&old_key_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
-        revoked_actrs =
-            revoke_keys_in(&mut tx, realm, std::slice::from_ref(&old_key_id), now).await?;
-        sqlx::query("DELETE FROM managed_service_client WHERE realm = ?")
+        revoked_actrs = revoke_keys_in(tx, realm, std::slice::from_ref(&old_key_id), now).await?;
+        sqlx::query("DELETE FROM managed_service_client WHERE realm = ? AND package_ref = ?")
             .bind(realm)
-            .execute(&mut *tx)
+            .bind(package_ref)
+            .execute(&mut **tx)
             .await?;
     }
     let member_id = match reuse_member_id {
         Some(member_id) => member_id,
         None => {
             insert_member(
-                &mut tx,
+                tx,
                 realm,
                 Role::Viewer,
                 now,
@@ -1011,7 +1183,7 @@ pub async fn provision_managed_service_client(
         }
     };
     insert_client(
-        &mut tx,
+        tx,
         realm,
         &member_id,
         public_key,
@@ -1021,19 +1193,55 @@ pub async fn provision_managed_service_client(
     )
     .await?;
     sqlx::query(
-        "INSERT INTO managed_service_client (realm, client_key_id, profile_sequence, actr_type, manifest_digest)
-         VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO managed_service_client (realm, client_key_id, profile_sequence, actr_type, manifest_digest, package_ref, package_digest)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(realm)
     .bind(&key_id)
     .bind(expected_sequence as i64)
     .bind(expected_type)
     .bind(manifest_digest.as_slice())
-    .execute(&mut *tx)
+    .bind(package_ref)
+    .bind(expected_digest)
+    .execute(&mut **tx)
     .await?;
+    Ok((key_id, revoked_actrs))
+}
+
+/// Revoke one slot with a key precondition, so a delayed request cannot revoke
+/// its replacement. Keep the historical authorization and identity rows.
+pub async fn revoke_managed_service_client(
+    realm: &str,
+    package_ref: Option<&str>,
+    key_id: &str,
+) -> Result<(), MembershipError> {
+    use actr_protocol::app_profile::AppProfile;
+    let mut tx = begin().await?;
+    let reference = match package_ref {
+        Some(reference) => reference.to_owned(),
+        None => {
+            let document: String =
+                sqlx::query_scalar("SELECT document FROM realm_profile WHERE realm=?")
+                    .bind(realm)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            let profile: AppProfile = serde_json::from_str(&document)
+                .map_err(|error| MembershipError::new(Code::Unavailable, error.to_string()))?;
+            profile
+                .selection
+                .ok_or_else(|| MembershipError::new(Code::Conflict, "Realm has no selection"))?
+                .primary_package
+        }
+    };
+    let matches: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM managed_service_client c JOIN realm_client_key k ON k.realm=c.realm AND k.key_id=c.client_key_id JOIN realm_member m ON m.realm=k.realm AND m.member_id=k.member_id WHERE c.realm=? AND c.package_ref=? AND c.client_key_id=? AND m.role='viewer')")
+        .bind(realm).bind(reference).bind(key_id).fetch_one(&mut *tx).await?;
+    if !matches {
+        return fail(Code::Conflict, "managed Service slot or key changed");
+    }
+    let actrs = revoke_keys_in(&mut tx, realm, &[key_id.to_owned()], now_secs()).await?;
     tx.commit().await?;
-    announce(&revoked_actrs);
-    Ok(key_id)
+    announce(&actrs);
+    Ok(())
 }
 
 /// Managed Service keys have no member-management authority.

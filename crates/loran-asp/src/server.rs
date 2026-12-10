@@ -10,14 +10,15 @@ use crate::{
     catalog::Catalog,
     loran::Loran,
     protocol::{
-        Action, DeploymentReceipt, DispatchApplication, Enroll, Enrollment, ManagedInventory,
-        ManagedPool, ManagedService, Poll, PreparePublished, PreparedService, RenewEnrollment,
-        StartPublished, Task,
+        Action, DeliveredTask, DeploymentReceipt, DispatchApplication, Enroll, Enrollment,
+        ManagedInventory, ManagedPool, ManagedService, Poll, PreparePublished, PreparedService,
+        RenewEnrollment, ServiceAdmission, ServiceAdmissionReceipt, StartPublished, Task,
     },
     publishers::{ConsolePublishers, PublisherSummary, PublisherTrust, RegisterPublisher, Release},
     store::{ApplicationService, Operation, Pool, Service, Store, now},
     tls::{Listener, PeerCertificate, digest, new_client_certificate},
 };
+use actr_protocol::realm_membership::MembershipRequest;
 use anyhow::{Context, Result, ensure};
 use axum::{
     Extension, Json, Router,
@@ -133,6 +134,19 @@ struct App {
     dispatch_cert_fingerprint: String,
     enroll_permits: Arc<tokio::sync::Semaphore>,
     public_https: BTreeMap<String, BTreeMap<String, String>>,
+    admission: Arc<dyn ServiceInviteAuthority>,
+}
+
+#[async_trait::async_trait]
+pub trait ServiceInviteAuthority: Send + Sync {
+    async fn offer(&self, task: &Task) -> Result<ServiceAdmission>;
+    async fn redeem(
+        &self,
+        task: &Task,
+        proof: &MembershipRequest,
+        manifest_digest: &[u8; 32],
+    ) -> Result<ServiceAdmissionReceipt>;
+    async fn revoke(&self, realm: &str, service: Uuid) -> Result<()>;
 }
 
 async fn store_blocking<T: Send + 'static>(
@@ -186,7 +200,11 @@ fn dispatch_target(public_url: &Url, listen: SocketAddr) -> Result<(Url, SocketA
 }
 
 impl Server {
-    pub async fn bind(config: Config, trust: Arc<dyn PublisherTrust>) -> Result<(Self, Listener)> {
+    pub async fn bind(
+        config: Config,
+        trust: Arc<dyn PublisherTrust>,
+        admission: Arc<dyn ServiceInviteAuthority>,
+    ) -> Result<(Self, Listener)> {
         ensure!(
             config.public_url.scheme() == "https"
                 && config.public_url.path() == "/"
@@ -224,6 +242,7 @@ impl Server {
             dispatch_cert_fingerprint,
             enroll_permits: Arc::new(tokio::sync::Semaphore::new(4)),
             public_https: config.public_https,
+            admission,
         });
         let listener = Listener::bind(
             config.listen,
@@ -333,6 +352,10 @@ fn router(state: Shared) -> Router {
         .route("/v1/agent/enroll", post(enroll))
         .route("/v1/agent/{id}/renew", post(renew_enrollment))
         .route("/v1/agent/{id}/poll", post(poll))
+        .route(
+            "/v1/agent/{id}/services/{service_id}/redeem",
+            post(redeem_service_invite),
+        )
         .route("/packages/{name}", get(package_download))
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
@@ -459,7 +482,28 @@ async fn reconcile(state: Shared) {
                         continue;
                     };
                     let operation_id = operation.id;
-                    let retired = match state.loran.retire(realm).await {
+                    let retired = async {
+                        if service
+                            .application
+                            .as_ref()
+                            .is_some_and(|app| app.agent_redeems_invite)
+                        {
+                            state.admission.revoke(realm, service.id).await?;
+                            let store = state.clone();
+                            let service = service.clone();
+                            let retiring = operation.clone();
+                            if !tokio::task::spawn_blocking(move || {
+                                store.store.should_retire_realm(&service, &retiring)
+                            })
+                            .await??
+                            {
+                                return Ok(());
+                            }
+                        }
+                        state.loran.retire(realm).await
+                    }
+                    .await;
+                    let retired = match retired {
                         Ok(()) => {
                             let state = state.clone();
                             tokio::task::spawn_blocking(move || state.store.retired(operation))
@@ -557,6 +601,7 @@ impl Server {
                 }
                 let (health, health_reason, health_observed_at) = service.workload_health(now());
                 Some(ManagedService {
+                    agent_redeems_invite: service.agent_redeems_invite(),
                     id: service.id,
                     name: service.name,
                     state: service.state,
@@ -906,12 +951,10 @@ fn application_services(
     selection: &actr_protocol::app_profile::AppPackageSelection,
     primary: Uuid,
     dependencies: &BTreeMap<String, Uuid>,
-    open: bool,
+    _open: bool,
 ) -> Result<Vec<ApplicationService>> {
-    anyhow::ensure!(
-        open || dependencies.is_empty(),
-        "applications with multiple managed Services require an Open Realm"
-    );
+    // Invite-only clients are independently scoped by signed package reference.
+    // Admission mode does not change the deployment graph or placement checks.
     let mut ids = dependencies.clone();
     anyhow::ensure!(
         ids.insert(selection.primary_package.clone(), primary)
@@ -1436,56 +1479,94 @@ async fn poll(
     RoutePath(id): RoutePath<Uuid>,
     Extension(peer): Extension<PeerCertificate>,
     Json(input): Json<Poll>,
-) -> Api<Json<Option<Task>>> {
+) -> Api<Json<Option<DeliveredTask>>> {
     let certificate = peer.0.ok_or_else(|| {
         ApiError(
             StatusCode::UNAUTHORIZED,
             "Agent client certificate required".into(),
         )
     })?;
-    let map_poll_error = |error: anyhow::Error| {
-        let message = error.to_string();
-        if message == "Agent certificate is not registered for this resource pool" {
-            ApiError(StatusCode::FORBIDDEN, message)
-        } else {
-            ApiError::from(error)
-        }
-    };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    let task = {
+    let busy = input.busy;
+    let invite_capable = input.managed_service_invite_v1;
+    {
         let state = state.clone();
         let certificate = certificate.clone();
-        tokio::task::spawn_blocking(move || {
-            state.store.poll(
-                id,
-                &certificate,
-                &input.capacity,
-                &input.reports,
-                &input.observations,
-                input.busy,
-            )
-        })
-        .await
-        .map_err(anyhow::Error::from)?
-        .map_err(map_poll_error)?
-    };
-    if input.busy || task.is_some() || tokio::time::Instant::now() >= deadline {
-        return Ok(Json(task));
+        tokio::task::spawn_blocking(move || state.store.record_poll(id, &certificate, &input))
+            .await
+            .map_err(anyhow::Error::from)?
+            .map_err(agent_access_error)?;
     }
+    if busy {
+        return Ok(Json(None));
+    }
+    let runtime = tokio::runtime::Handle::current();
     loop {
-        tokio::time::sleep(Duration::from_secs(1)).await;
         let task = {
             let state = state.clone();
             let certificate = certificate.clone();
-            tokio::task::spawn_blocking(move || state.store.poll_next_task(id, &certificate))
-                .await
-                .map_err(anyhow::Error::from)?
-                .map_err(map_poll_error)?
+            let runtime = runtime.clone();
+            tokio::task::spawn_blocking(move || {
+                state
+                    .store
+                    .poll_next_task(id, &certificate, invite_capable, |task| {
+                        runtime.block_on(state.admission.offer(task))
+                    })
+            })
+            .await
+            .map_err(anyhow::Error::from)?
+            .map_err(agent_access_error)?
         };
         if task.is_some() || tokio::time::Instant::now() >= deadline {
             return Ok(Json(task));
         }
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
+}
+
+fn agent_access_error(error: anyhow::Error) -> ApiError {
+    let message = error.to_string();
+    if message == "Agent certificate is not registered for this resource pool" {
+        ApiError(StatusCode::FORBIDDEN, message)
+    } else {
+        ApiError::from(error)
+    }
+}
+
+async fn redeem_service_invite(
+    State(state): State<Shared>,
+    RoutePath((pool, service)): RoutePath<(Uuid, Uuid)>,
+    Extension(peer): Extension<PeerCertificate>,
+    body: axum::body::Bytes,
+) -> Api<Json<ServiceAdmissionReceipt>> {
+    let certificate = peer.0.ok_or_else(|| {
+        ApiError(
+            StatusCode::UNAUTHORIZED,
+            "Agent client certificate required".into(),
+        )
+    })?;
+    let request = MembershipRequest::parse(&body)
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Invalid Service proof".into()))?;
+    let operation = request
+        .managed_task
+        .as_ref()
+        .and_then(|task| Uuid::parse_str(&task.operation_id).ok())
+        .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "Missing Service task".into()))?;
+    let runtime = tokio::runtime::Handle::current();
+    let result = tokio::task::spawn_blocking(move || {
+        state
+            .store
+            .with_invite_task(pool, &certificate, service, operation, |task| {
+                let manifest = state
+                    .catalog
+                    .service_manifest_digest(&task.deployment.package)?;
+                runtime.block_on(state.admission.redeem(&task, &request, &manifest))
+            })
+    })
+    .await
+    .map_err(anyhow::Error::from)?
+    .map_err(agent_access_error)?;
+    Ok(Json(result))
 }
 
 async fn package_download(
@@ -1558,6 +1639,88 @@ mod tests {
         assert_eq!(admin["app_id"], stored["realm"]);
         assert_eq!(admin["id"], stored["id"]);
         assert!(admin.get("realm").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn invite_only_composition_keeps_instance_type_digest_and_dag_checks() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(&directory.path().join("asp.db"))?;
+        let capacity = crate::protocol::Capacity {
+            backend: crate::protocol::Backend::Vm,
+            architecture: "x86_64".into(),
+            cpu_millis: 16000,
+            memory_bytes: 32 * 1024 * 1024 * 1024,
+            storage_bytes: 32 * 1024 * 1024 * 1024,
+            profiles: vec!["actr.component/1".into()],
+            storage_class: None,
+            kubernetes: None,
+        };
+        store.invite("Test pool", "invitation")?;
+        let pool = store
+            .enroll("invitation", "csr", &capacity, None, |_| {
+                Ok(("certificate".into(), "fingerprint".into()))
+            })?
+            .pool_id;
+        store.enable_pool(pool, true)?;
+        store.poll(pool, "fingerprint", &capacity, &[], &[], true)?;
+        let mut packages = serde_json::Map::new();
+        let mut ids = BTreeMap::new();
+        for (name, digest) in [("api", "a"), ("worker", "b")] {
+            let actor_type = format!("acme.com/{name}@1.0.0");
+            let package = crate::protocol::Package {
+                name: name.into(),
+                profile: "actr.component/1".into(),
+                service: crate::protocol::Artifact {
+                    sha256: digest.repeat(64),
+                    actor_type: actor_type.clone(),
+                    public_key: String::new(),
+                    key_id: String::new(),
+                },
+                front: None,
+                publisher_id: None,
+            };
+            let resources = crate::protocol::Resources::for_profile(&package.profile);
+            let service = store.prepare(package, name.into(), pool, resources, name, name)?;
+            ids.insert(name.to_owned(), service.id);
+            packages.insert(name.into(),json!({"href":format!("https://acme.com/{name}.actr"),"type":actor_type,"sha256":digest.repeat(64)}));
+        }
+        packages.insert("ui".into(),json!({"href":"https://acme.com/ui.actr","type":"acme.com/ui@1.0.0","sha256":"c".repeat(64)}));
+        packages.get_mut("api").unwrap()["dependencies"] = json!({"worker":"worker"});
+        let mut selection: actr_protocol::app_profile::AppPackageSelection =
+            serde_json::from_value(
+                json!({"primary_package":"api","front_package":"ui","packages":packages}),
+            )?;
+        let primary = ids.remove("api").unwrap();
+        assert_eq!(
+            application_services(&store, &selection, primary, &ids, false)?.len(),
+            2
+        );
+        assert_eq!(
+            application_services(&store, &selection, primary, &ids, true)?.len(),
+            2
+        );
+        let mut reused = ids.clone();
+        reused.insert("worker".into(), primary);
+        assert!(application_services(&store, &selection, primary, &reused, false).is_err());
+        selection
+            .packages
+            .get_mut("worker")
+            .unwrap()
+            .dependencies
+            .insert("api".into(), "api".into());
+        assert!(application_services(&store, &selection, primary, &ids, false).is_err());
+        selection
+            .packages
+            .get_mut("worker")
+            .unwrap()
+            .dependencies
+            .clear();
+        selection.packages.get_mut("worker").unwrap().r#type = "acme.com/api@1.0.0".into();
+        assert!(application_services(&store, &selection, primary, &ids, false).is_err());
+        selection.packages.get_mut("worker").unwrap().r#type = "acme.com/worker@1.0.0".into();
+        selection.packages.get_mut("worker").unwrap().sha256 = "f".repeat(64);
+        assert!(application_services(&store, &selection, primary, &ids, false).is_err());
         Ok(())
     }
 

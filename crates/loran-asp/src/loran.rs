@@ -246,12 +246,11 @@ impl Loran {
             .selection
             .as_ref()
             .context("Realm Profile has no package selection")?;
-        let package = selection
+        let (package_ref, package) = selection
             .packages
             .iter()
             .filter(|(reference, _)| **reference != selection.front_package)
-            .map(|(_, package)| package)
-            .find(|package| {
+            .find(|(_, package)| {
                 package.fixed_digest() == Some(service.package.service.sha256.as_str())
                     && package.r#type == service.package.service.actor_type
             })
@@ -265,7 +264,12 @@ impl Loran {
                 "Realm selected a different package origin"
             );
         }
-        let realm_client = if open {
+        let realm_client = if open
+            || service
+                .application
+                .as_ref()
+                .is_some_and(|app| app.agent_redeems_invite)
+        {
             None
         } else {
             if store.owner_invite(service.id)?.is_none() {
@@ -312,6 +316,7 @@ impl Loran {
                 .post(self.admin_url(&["apps", realm, "managed-service-client"])?)
                 .bearer_auth(&token)
                 .json(&json!({
+                    "package_ref": package_ref,
                     "profile_sequence": profile.sequence,
                     "actor_type": package.r#type, "package_digest": package.sha256,
                     "manifest_digest": STANDARD.encode(manifest_digest),

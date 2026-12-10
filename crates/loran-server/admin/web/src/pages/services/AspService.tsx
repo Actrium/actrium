@@ -165,7 +165,7 @@ export function AspService() {
   return (
     <ServicePageLayout
       title="Actr Service Provider"
-      description="Manage Actr Services hosted by this Loran node."
+      description="Manage actrs hosted by this Loran node."
     >
       {!configured && (
         <section className="space-y-3 rounded-xl border border-gray-200 bg-white p-5 text-sm">
@@ -247,7 +247,7 @@ export function AspService() {
                     Once the pool is online, open its <strong>Details</strong>{" "}
                     in <strong>Resource pools</strong> and click{" "}
                     <strong>Enable placement</strong> to let ASP schedule
-                    Services there.
+                    actrs there.
                   </p>
                 </li>
                 <li className="space-y-1 pl-1">

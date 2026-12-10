@@ -96,6 +96,9 @@ async fn handle(
 
     match request.op {
         MembershipOp::Join => unreachable!("handled above"),
+        MembershipOp::AuthorizeManagedServices | MembershipOp::RedeemManagedServiceInvite => {
+            Err(invalid(&"use the managed application admission endpoint"))
+        }
         MembershipOp::CreateInvite => {
             let invite_expires_at = request
                 .invite_expires_at

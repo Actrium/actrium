@@ -256,10 +256,10 @@ export function PackageCombobox({
           ) : (
             <span className="text-gray-400">
               {loading
-                ? `Loading published ${label}s…`
+                ? "Loading published packages…"
                 : items.length > 0
-                  ? `Select a published .actr ${label}…`
-                  : `No published ${label}s available`}
+                  ? "Select a published package…"
+                  : "No published packages available"}
             </span>
           )}
         </div>

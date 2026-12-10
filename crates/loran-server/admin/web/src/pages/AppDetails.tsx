@@ -206,7 +206,7 @@ function DetailsPage({ id }: { id: string }) {
       ? ` Dependent Services may be blocked: ${dependents.map((item) => item.name).join(", ")}.`
       : "";
     const requestId = operationId();
-    ask("Cancel Service deployment", `Cancel deployment of ${service.name} and remove any Workload resources and data it created.${impact}`, async () => {
+    ask("Cancel actr deployment", `Cancel deployment of ${service.name} and remove any Workload resources and data it created.${impact}`, async () => {
       await api.updateAspServiceDeployment(service.id, "cancel", requestId);
     });
   }
@@ -259,7 +259,7 @@ function DetailsPage({ id }: { id: string }) {
           </section>
           {!managedService && pendingDeployment && (
             <section className={section} aria-labelledby="app-managed-service">
-              <h2 id="app-managed-service" className="font-semibold">Managed Services</h2>
+              <h2 id="app-managed-service" className="font-semibold">Managed actrs</h2>
               <p className="text-sm" role="status">
                 {pendingDeployment.canceled ? "Deployment canceled."
                   : pendingDeployment.retryable ? "App created. Waiting to queue deployment."
@@ -270,7 +270,7 @@ function DetailsPage({ id }: { id: string }) {
                 <button
                   className={button}
                   disabled={busy}
-                  onClick={() => ask("Cancel deployment", "Release the reserved Services and capacity. The Application stays available in Loran.", async () => {
+                  onClick={() => ask("Cancel deployment", "Release the reserved actrs and capacity. The Application stays available in Loran.", async () => {
                     await api.cancelAspApplicationDeployment(pendingDeployment.operation_id);
                     setPendingDeployment({ ...pendingDeployment, canceled: true, retryable: false, detail: null });
                   })}
@@ -282,9 +282,9 @@ function DetailsPage({ id }: { id: string }) {
           )}
           {managedService && (
             <section className={section} aria-labelledby="app-managed-service">
-              <h2 id="app-managed-service" className="font-semibold">Managed Services</h2>
+              <h2 id="app-managed-service" className="font-semibold">Managed actrs</h2>
               <p className="text-sm">App created</p>
-              <p className="text-sm">{canOpenManaged ? "Service ready" : managedServices.some((service) => service.state === "pending") ? "Deployment queued" : "Deployment status"}</p>
+              <p className="text-sm">{canOpenManaged ? "actr ready" : managedServices.some((service) => service.state === "pending") ? "Deployment queued" : "Deployment status"}</p>
               <ul className="space-y-2 text-sm">
                 {managedServices.map((service) => (
                   <li key={service.id}>
@@ -295,7 +295,7 @@ function DetailsPage({ id }: { id: string }) {
                       <button className={button} disabled={busy} onClick={() => void run(async () => {
                         await api.updateAspServiceDeployment(service.id, "retry", operationId());
                       })}>
-                        Retry Service
+                        Retry actr
                       </button>
                     )}
                     {data.capabilities.realm_writes_enabled && service.application_managed && service.pool_online
@@ -303,13 +303,13 @@ function DetailsPage({ id }: { id: string }) {
                         <button className={button} disabled={busy} onClick={() => void run(async () => {
                           await api.updateAspServiceDeployment(service.id, "restart", operationId());
                         })}>
-                          Restart Service
+                          Restart actr
                         </button>
                     )}
                     {data.capabilities.realm_writes_enabled && service.application_managed && !service.actr_id
                       && ["pending", "blocked", "failed", "cancel_failed"].includes(service.state) && (
                         <button className={button} disabled={busy} onClick={() => cancelService(service)}>
-                          Cancel Service deployment
+                          Cancel actr deployment
                         </button>
                     )}
                     <code>{service.actr_id ?? service.service_type}</code>
@@ -337,9 +337,9 @@ function DetailsPage({ id }: { id: string }) {
               ) : (
                 <p className="text-sm text-gray-600">
                   {!active ? "Activate the App before opening it."
-                    : !matchesDeployment ? "The current App Profile does not match the deployed Services."
-                    : managedServices.some((service) => !service.pool_online) ? "A Service resource pool is offline."
-                    : "Wait for the Services to become ready before opening the App."}
+                    : !matchesDeployment ? "The current App Profile does not match the deployed actrs."
+                    : managedServices.some((service) => !service.pool_online) ? "An actr resource pool is offline."
+                    : "Wait for the actrs to become ready before opening the App."}
                 </p>
               )}
             </section>
@@ -645,7 +645,7 @@ function DetailsPage({ id }: { id: string }) {
                     <summary className="cursor-pointer">
                       {ref}{" "}
                       {ref === data.profile?.primary_package
-                        ? "(Service)"
+                        ? "(Main actr)"
                         : ref === data.profile?.front_package
                           ? "(Front)"
                           : ""}{" "}
