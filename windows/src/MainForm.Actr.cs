@@ -81,6 +81,7 @@ internal sealed partial class MainForm
                 }, storage, windowsHost.Deactivate)
             {
                 InitialPermissions = initialPermissions,
+                GuestPermissions = permissions,
             };
             startingActrSessions.Add(session);
             bindPublisher?.Invoke(session.PublishAsync);
@@ -172,6 +173,39 @@ internal sealed partial class MainForm
             return windowsHost.ReceiveAsync(method!, request.GetProperty("payload"), cancellation);
         return receive?.Invoke(request, cancellation, windowsHost.FileReferences)
             ?? Task.FromException<object?>(new InvalidOperationException("The ACTR tab has no Service session."));
+    }
+
+    private async Task ResetGuestPermissionsAsync()
+    {
+        var current = activeTab?.ActrContent;
+        if (current?.GuestPermissions is not { CanPersist: true } permissions)
+            return;
+        var confirm = MessageBox.Show(this, BrowserStrings.Format("dialog.actr.resetGuestPermissions", current.Title),
+            BrowserStrings.Get("dialog.actr.resetGuestPermissionsTitle"),
+            MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+        if (confirm != DialogResult.Yes || activeTab?.ActrContent != current)
+            return;
+
+        try { permissions.Reset(); }
+        catch (IOException error)
+        {
+            ShowTransientStatus(error.Message);
+            return;
+        }
+
+        var sessions = Application.OpenForms.OfType<MainForm>().SelectMany(window => window.tabs)
+            .Select(tab => tab.ActrContent).OfType<ActrTabSession>()
+            .Where(session => session.GuestPermissions is { CanPersist: true } state && state.Subject == permissions.Subject);
+        try
+        {
+            await Task.WhenAll(sessions.Select(session =>
+                session.PublishAsync("guestPermissions", session.GuestPermissions!.ClearDecisions())));
+            ShowTransientStatus(BrowserStrings.Get("status.actr.guestPermissionsReset"));
+        }
+        catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException)
+        {
+            ShowTransientStatus(BrowserStrings.Get("status.actr.guestPermissionsResetReload"));
+        }
     }
 
     private async Task WatchActrRendererAsync(BrowserTab tab, ActrTabSession session, Task<ActrRendererFailure> stopped)

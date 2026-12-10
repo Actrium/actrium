@@ -1,4 +1,5 @@
 using Actrium.Windows;
+using Microsoft.Data.Sqlite;
 
 internal static class ActrGuestPermissionTests
 {
@@ -37,6 +38,8 @@ internal static class ActrGuestPermissionTests
         VerifyReopened(database);
         VerifyPrivateWindow(database);
         VerifyWriteFailure(directory.Path);
+        VerifyReset(database);
+        VerifyReadFailure(Path.Combine(directory.Path, "unavailable.db"));
     }
 
     private static void VerifyReopened(string database)
@@ -72,6 +75,51 @@ internal static class ActrGuestPermissionTests
         Throws<IOException>(() => blocked.Decide(Clipboard, ActrGuestPermissionChoice.AlwaysAllow));
         Directory.Delete(Path.Combine(parent, "blocked.db"));
         Equal(null, blocked.ReadSnapshot().Grants.GetValueOrDefault(Clipboard));
+    }
+
+    private static void VerifyReset(string database)
+    {
+        var otherSubject = Subject with { Realm = "other@realm.example" };
+        Open(database, otherSubject).Decide(Export, ActrGuestPermissionChoice.Deny);
+        var session = Open(database);
+        var before = session.Decide(Clipboard, ActrGuestPermissionChoice.AllowForSession);
+        session.Reset();
+        var reset = session.ReadSnapshot();
+        Equal(0, reset.Grants.Count);
+        Equal(true, reset.Revision > before.Revision);
+        Equal(0, Open(database).ReadSnapshot().Grants.Count);
+        Equal("denied", Open(database, otherSubject).ReadSnapshot().Grants.GetValueOrDefault(Export));
+        Equal("granted", session.Decide(Export, ActrGuestPermissionChoice.AlwaysAllow).Grants.GetValueOrDefault(Export));
+    }
+
+    private static void VerifyReadFailure(string database)
+    {
+        var session = Open(database);
+        session.Decide(Clipboard, ActrGuestPermissionChoice.AllowForSession);
+        session.Decide(Import, ActrGuestPermissionChoice.AlwaysAllow);
+        session.Decide(Export, ActrGuestPermissionChoice.Deny);
+        var savedDatabase = database + ".saved";
+        File.Move(database, savedDatabase);
+        File.WriteAllText(database, "An invalid SQLite database");
+
+        var unavailable = session.ReadForAccess();
+        Equal(true, unavailable.DatabaseError?.InnerException is SqliteException);
+        Equal("granted", unavailable.Snapshot.Grants.GetValueOrDefault(Clipboard));
+        Equal(null, unavailable.Snapshot.Grants.GetValueOrDefault(Import));
+        Equal("denied", unavailable.Snapshot.Grants.GetValueOrDefault(Export));
+        Equal("denied", session.Decide(Export, ActrGuestPermissionChoice.AllowForSession).Grants.GetValueOrDefault(Export));
+        Equal("denied", session.Decide(Import, ActrGuestPermissionChoice.DenyForSession).Grants.GetValueOrDefault(Import));
+        Throws<IOException>(() => session.Reset());
+        Equal("granted", session.ReadSnapshot().Grants.GetValueOrDefault(Clipboard));
+
+        var fresh = Open(database);
+        Equal(0, fresh.ReadForAccess().Snapshot.Grants.Count);
+        Equal("granted", fresh.Decide(Clipboard, ActrGuestPermissionChoice.AllowForSession).Grants.GetValueOrDefault(Clipboard));
+        File.Move(savedDatabase, database, overwrite: true);
+        Equal(null, fresh.ReadForAccess().DatabaseError);
+        Equal("denied", session.ReadSnapshot().Grants.GetValueOrDefault(Import));
+        Equal("granted", fresh.ReadSnapshot().Grants.GetValueOrDefault(Import));
+        Equal("denied", fresh.ReadSnapshot().Grants.GetValueOrDefault(Export));
     }
 
     private static ActrGuestPermissions Open(string? database, ActrGuestPermissionSubject? subject = null) =>

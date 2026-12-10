@@ -591,6 +591,9 @@ internal sealed partial class MainForm : Form
             case BrowserMenuCommand.ClearBrowsingData:
                 _ = ClearBrowsingDataAsync();
                 break;
+            case BrowserMenuCommand.ResetGuestPermissions:
+                _ = ResetGuestPermissionsAsync();
+                break;
         }
     }
 
@@ -3021,7 +3024,8 @@ internal sealed partial class MainForm : Form
             canOpenLastDownload: HasCompletedDownload(),
             canZoomIn: webTab && BrowserZoomPolicy.CanZoomIn(zoomFactor),
             canZoomOut: webTab && BrowserZoomPolicy.CanZoomOut(zoomFactor),
-            canResetZoom: webTab && BrowserZoomPolicy.CanReset(zoomFactor));
+            canResetZoom: webTab && BrowserZoomPolicy.CanReset(zoomFactor),
+            canResetGuestPermissions: activeTab.ActrContent?.GuestPermissions?.CanPersist == true);
         UpdateWindowTitle(activeTab.DisplayTitle);
     }
 

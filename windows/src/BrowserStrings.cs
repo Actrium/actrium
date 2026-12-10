@@ -92,6 +92,11 @@ internal static class BrowserStrings
             ["menu.syncNow"] = "Sync &Now",
             ["menu.syncStatus"] = "Show Sync &Status",
             ["menu.clearBrowsingData"] = "Clear Bro&wsing Data",
+            ["menu.resetGuestPermissions"] = "Reset &Guest Permissions…",
+            ["dialog.actr.resetGuestPermissionsTitle"] = "Reset Guest Permissions",
+            ["dialog.actr.resetGuestPermissions"] = "Clear the permission decisions for {0}? The Guest will ask again when it needs access.",
+            ["status.actr.guestPermissionsReset"] = "Guest permissions reset.",
+            ["status.actr.guestPermissionsResetReload"] = "Guest permissions reset. Reload any disconnected Guest tabs.",
             ["menu.exit"] = "E&xit",
 
             // Find bar and find results

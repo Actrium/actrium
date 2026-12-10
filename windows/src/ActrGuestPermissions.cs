@@ -8,6 +8,7 @@ internal enum ActrGuestPermissionChoice
     AllowForSession,
     AlwaysAllow,
     Deny,
+    DenyForSession,
 }
 
 internal sealed record ActrGuestPermissionSubject(string Publisher, string ActorType, string PackageDigest, string Realm);
@@ -19,11 +20,28 @@ internal sealed class ActrGuestPermissions(
         "publisher = $publisher AND actor_type = $actor_type AND package_digest = $package_digest AND realm = $realm";
 
     private readonly Dictionary<string, string> sessionGrants = new(StringComparer.Ordinal);
+    private Dictionary<string, string> persistedGrants = new(StringComparer.Ordinal);
     private ActrGuestPermissionSnapshot snapshot = ActrGuestPermissionSnapshot.Empty;
 
+    public ActrGuestPermissionSubject Subject { get; } = subject;
     public bool CanPersist => databasePath is not null;
 
-    public ActrGuestPermissionSnapshot ReadSnapshot() => UpdateSnapshot(ReadPersistedGrants());
+    public ActrGuestPermissionSnapshot ReadSnapshot() => ReadForAccess().Snapshot;
+
+    public (ActrGuestPermissionSnapshot Snapshot, IOException? DatabaseError) ReadForAccess()
+    {
+        try
+        {
+            if (CanPersist)
+                persistedGrants = UseDatabase(connection => ReadGrants(connection, null));
+            return (UpdateSnapshot(persistedGrants), null);
+        }
+        catch (IOException error)
+        {
+            // Keep known denials while the store is unavailable. Only session allows can authorize access.
+            return (UpdateSnapshot(persistedGrants.Where(grant => grant.Value == "denied")), error);
+        }
+    }
 
     public ActrGuestPermissionSnapshot Decide(string capability, ActrGuestPermissionChoice choice)
     {
@@ -32,23 +50,51 @@ internal sealed class ActrGuestPermissions(
         var effect = choice switch
         {
             ActrGuestPermissionChoice.AllowForSession or ActrGuestPermissionChoice.AlwaysAllow => "granted",
-            ActrGuestPermissionChoice.Deny => "denied",
+            ActrGuestPermissionChoice.Deny or ActrGuestPermissionChoice.DenyForSession => "denied",
             _ => throw new ArgumentOutOfRangeException(nameof(choice)),
         };
-        if (CanPersist && choice != ActrGuestPermissionChoice.AllowForSession)
-            return UpdateSnapshot(UseDatabase(connection => SaveGrant(connection, capability, effect)));
+        if (CanPersist && choice is ActrGuestPermissionChoice.AlwaysAllow or ActrGuestPermissionChoice.Deny)
+        {
+            persistedGrants = UseDatabase(connection => SaveGrant(connection, capability, effect));
+            return UpdateSnapshot(persistedGrants);
+        }
         if (choice == ActrGuestPermissionChoice.AlwaysAllow)
             throw new InvalidOperationException("This ACTR Guest session cannot persist permission decisions.");
 
-        var grants = ReadPersistedGrants();
         sessionGrants[capability] = effect;
-        return UpdateSnapshot(grants);
+        return ReadSnapshot();
     }
 
-    private ActrGuestPermissionSnapshot UpdateSnapshot(Dictionary<string, string> grants)
+    public void Reset()
     {
-        foreach (var (capability, effect) in sessionGrants)
-            grants.TryAdd(capability, effect);
+        if (CanPersist)
+        {
+            UseDatabase(connection =>
+            {
+                using var command = CreateSubjectCommand(connection, null,
+                    "DELETE FROM capability_grants WHERE " + SubjectFilter);
+                return command.ExecuteNonQuery();
+            });
+        }
+        ClearDecisions();
+    }
+
+    // The owner calls this after a successful reset for the same subject.
+    public ActrGuestPermissionSnapshot ClearDecisions()
+    {
+        sessionGrants.Clear();
+        persistedGrants.Clear();
+        return UpdateSnapshot(persistedGrants);
+    }
+
+    private ActrGuestPermissionSnapshot UpdateSnapshot(IEnumerable<KeyValuePair<string, string>> storedGrants)
+    {
+        var grants = new Dictionary<string, string>(sessionGrants, StringComparer.Ordinal);
+        foreach (var (capability, effect) in storedGrants)
+        {
+            if (effect == "denied" || grants.GetValueOrDefault(capability) != "denied")
+                grants[capability] = effect;
+        }
         if (grants.Count != snapshot.Grants.Count ||
             grants.Any(grant => snapshot.Grants.GetValueOrDefault(grant.Key) != grant.Value))
         {
@@ -56,10 +102,6 @@ internal sealed class ActrGuestPermissions(
         }
         return snapshot;
     }
-
-    private Dictionary<string, string> ReadPersistedGrants() => CanPersist
-        ? UseDatabase(connection => ReadGrants(connection, null))
-        : new Dictionary<string, string>(StringComparer.Ordinal);
 
     private Dictionary<string, string> ReadGrants(SqliteConnection connection, SqliteTransaction? transaction)
     {
@@ -99,10 +141,10 @@ internal sealed class ActrGuestPermissions(
         var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = sql;
-        command.Parameters.AddWithValue("$publisher", subject.Publisher);
-        command.Parameters.AddWithValue("$actor_type", subject.ActorType);
-        command.Parameters.AddWithValue("$package_digest", subject.PackageDigest);
-        command.Parameters.AddWithValue("$realm", subject.Realm);
+        command.Parameters.AddWithValue("$publisher", Subject.Publisher);
+        command.Parameters.AddWithValue("$actor_type", Subject.ActorType);
+        command.Parameters.AddWithValue("$package_digest", Subject.PackageDigest);
+        command.Parameters.AddWithValue("$realm", Subject.Realm);
         return command;
     }
 

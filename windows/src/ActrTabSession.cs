@@ -37,6 +37,7 @@ internal sealed class ActrTabSession : IDisposable
     public string Address { get; }
     public string Title => title;
     public ActrGuestPermissionSnapshot InitialPermissions { private get; init; } = ActrGuestPermissionSnapshot.Empty;
+    public ActrGuestPermissions? GuestPermissions { get; init; }
     public int? RendererPid => renderer?.ProcessId;
     public Task<ActrRendererFailure>? RendererStopped { get; private set; }
 

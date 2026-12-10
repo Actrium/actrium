@@ -64,18 +64,18 @@ internal sealed class ActrWindowsHost(
             case "permission.request": return RequestGrant(input, cancellation);
             case "menu.show": return ShowMenu(input, cancellation);
             case "clipboard.write":
-                RequireGrant("host:clipboard.write");
+                RequireGrant("host:clipboard.write", cancellation);
                 var text = ReadString(input, "text", 64 * 1024, allowEmpty: true);
                 if (text.Length == 0) Clipboard.Clear();
                 else Clipboard.SetText(text);
                 return null;
             case "file.pick":
-                RequireGrant("host:file-import.pick");
+                RequireGrant("host:file-import.pick", cancellation);
                 return await files.PickAsync(input, () => RequireActiveGrant("host:file-import.pick"), cancellation);
             case "file.cached":
                 return CachedFile(input);
             case "file.save":
-                RequireGrant("host:file-export.save");
+                RequireGrant("host:file-export.save", cancellation);
                 return files.Save(input, () => RequireActiveGrant("host:file-export.save"));
             default: throw new InvalidDataException("Unknown Windows Host operation.");
         }
@@ -107,15 +107,22 @@ internal sealed class ActrWindowsHost(
         RequireCapability(capability);
         if (!PermissionLabels.TryGetValue(capability, out var label))
             throw new InvalidDataException("The Windows Host cannot grant this capability.");
-        var snapshot = permissions.ReadSnapshot();
-        if (snapshot.Grants.ContainsKey(capability))
-            return snapshot;
+        var access = permissions.ReadForAccess();
+        if (access.Snapshot.Grants.ContainsKey(capability))
+            return access.Snapshot;
+        return PromptForGrant(capability, label, access.DatabaseError is not null, cancellation);
+    }
+
+    private ActrGuestPermissionSnapshot PromptForGrant(
+        string capability, string label, bool databaseUnavailable, CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
         if (prompting)
             throw new InvalidOperationException("Another ACTR permission prompt is open.");
         prompting = true;
         try
         {
-            var choice = PromptForPermission(label);
+            var choice = PromptForPermission(label, databaseUnavailable);
             RequireActive();
             cancellation.ThrowIfCancellationRequested();
             return permissions.Decide(capability, choice);
@@ -129,8 +136,9 @@ internal sealed class ActrWindowsHost(
         finally { prompting = false; }
     }
 
-    private ActrGuestPermissionChoice PromptForPermission(string label)
+    private ActrGuestPermissionChoice PromptForPermission(string label, bool databaseUnavailable)
     {
+        var canPersist = permissions.CanPersist && !databaseUnavailable;
         var allowForSession = new TaskDialogButton("Allow for This Session");
         var alwaysAllow = new TaskDialogButton("Always Allow");
         var deny = new TaskDialogButton("Deny");
@@ -138,21 +146,24 @@ internal sealed class ActrWindowsHost(
         {
             Caption = "ACTR permission",
             Heading = $"Allow {package.Title} to {label}?",
-            Text = permissions.CanPersist
-                ? "Always Allow and Deny will be remembered when you reopen this Guest."
-                : "Your decision applies to this Guest session.",
+            Text = databaseUnavailable
+                ? "Saved Guest permissions are unavailable. Your decision applies to this Guest session."
+                : canPersist
+                    ? "Always Allow and Deny will be remembered when you reopen this Guest."
+                    : "Your decision applies to this Guest session.",
             AllowCancel = true,
             DefaultButton = deny,
         };
         dialog.Buttons.Add(allowForSession);
-        if (permissions.CanPersist)
+        if (canPersist)
             dialog.Buttons.Add(alwaysAllow);
         dialog.Buttons.Add(deny);
 
         var selected = TaskDialog.ShowDialog(owner, dialog);
         if (selected == allowForSession) return ActrGuestPermissionChoice.AllowForSession;
         if (selected == alwaysAllow) return ActrGuestPermissionChoice.AlwaysAllow;
-        if (selected == deny) return ActrGuestPermissionChoice.Deny;
+        if (selected == deny)
+            return canPersist ? ActrGuestPermissionChoice.Deny : ActrGuestPermissionChoice.DenyForSession;
         throw new InvalidOperationException("The ACTR permission prompt was dismissed.");
     }
 
@@ -174,11 +185,18 @@ internal sealed class ActrWindowsHost(
         return package.Declares(capability) || (separator >= 0 && package.Declares(capability[..separator]));
     }
 
-    private void RequireGrant(string capability)
+    private void RequireGrant(string capability, CancellationToken? fallbackPromptCancellation = null)
     {
         RequireCapability(capability);
-        if (permissions.ReadSnapshot().Grants.GetValueOrDefault(capability) != "granted")
-            throw new InvalidOperationException("This Windows Host capability was not granted for this tab.");
+        var access = permissions.ReadForAccess();
+        var grant = access.Snapshot.Grants.GetValueOrDefault(capability);
+        if (grant is null && access.DatabaseError is not null && fallbackPromptCancellation is { } cancellation)
+        {
+            grant = PromptForGrant(capability, PermissionLabels[capability], databaseUnavailable: true, cancellation)
+                .Grants.GetValueOrDefault(capability);
+        }
+        if (grant != "granted")
+            throw new InvalidOperationException("This Windows Host capability was not granted for this tab.", access.DatabaseError);
     }
 
     private void RequireActiveGrant(string capability)
