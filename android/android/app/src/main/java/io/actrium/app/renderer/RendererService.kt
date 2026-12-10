@@ -13,6 +13,7 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.view.Display
 import android.view.SurfaceControlViewHost
+import android.widget.FrameLayout
 import com.facebook.react.ReactApplication
 import com.facebook.react.ReactRootView
 import io.actrium.app.BuildConfig
@@ -58,7 +59,10 @@ open class RendererService : Service() {
 
     private data class TabSurface(
         val scvh: SurfaceControlViewHost,
-        val view: ReactRootView,
+        /** Stable root installed into the SCVH; committed Guests swap in as
+        *  its child because ViewRootImpl installs an SCVH root only once. */
+        val container: FrameLayout,
+        var view: ReactRootView,
         val hostToken: IBinder?,
     )
 
@@ -86,10 +90,19 @@ open class RendererService : Service() {
                 .getDisplay(Display.DEFAULT_DISPLAY)
             val displayContext = createDisplayContext(display)
             val view = existing?.view ?: buildGuestView(displayContext, tabId, frontRevision)
+            existing?.container?.removeView(view)
             existing?.scvh?.release()
+            val container = FrameLayout(displayContext)
+            container.addView(
+                view,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
             val scvh = SurfaceControlViewHost(displayContext, display, hostToken)
-            scvh.setView(view, width, height)
-            tabs[tabId] = TabSurface(scvh, view, hostToken)
+            scvh.setView(container, width, height)
+            tabs[tabId] = TabSurface(scvh, container, view, hostToken)
             AppLog.i(TAG) { "attachTab $tabId in pid=${Process.myPid()} (${config?.getString("fingerprint")})" }
             Bundle().apply { putParcelable(KEY_SURFACE_PACKAGE, scvh.surfacePackage) }
         }
@@ -126,10 +139,21 @@ open class RendererService : Service() {
             val tab = tabs[tabId]
                 ?: return@runOnMainAndWait "The Guest renderer tab is no longer available"
             RendererGuestHolder.setGuestCode(tabId, staged.code, staged.profileJson)
-            // Keep the currently mounted Guest untouched until Home commits
-            // this navigation. Only now replace its root and initial props.
+            // Mount the committed Guest in a fresh root view. Unmounting and
+            // restarting the same ReactRootView loses the root when the RN
+            // context is still initializing, leaving the surface blank. Only
+            // the container's child swaps; the SCVH root stays attached.
+            val newView = buildGuestView(tab.view.context, tabId, staged.frontRevision)
+            tab.container.removeAllViews()
+            tab.container.addView(
+                newView,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
             tab.view.unmountReactApplication()
-            startGuestApplication(tab.view, tabId, staged.frontRevision)
+            tab.view = newView
             AppLog.i(TAG) { "guest bundle committed for $tabId (pid=${Process.myPid()})" }
             null
         }
