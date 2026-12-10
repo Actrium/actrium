@@ -1932,6 +1932,7 @@ class BrowserViewModel: ObservableObject {
 
         do {
             let manifestInfo = try readPackageManifest(fromRoot: directoryURL)
+            let storageOrigin = manifestInfo.storageOrigin(devDirectory: directoryURL)
             let tabTitle = manifestInfo.name ?? directoryURL.lastPathComponent
             logger.debug("📂 [loadFromDevDirectory] Load Development Directory: \(tabTitle)")
 
@@ -1965,8 +1966,10 @@ class BrowserViewModel: ObservableObject {
                         contractName: manifestInfo.contractName,
                         contractVersion: manifestInfo.contractVersion,
                         permissions: manifestInfo.permissions,
+                        capabilityManifestJSON: manifestInfo.capabilityManifestJSON,
                         leftPanelDefaultVisible: manifestInfo.leftPanelDefaultVisible,
-                        rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible
+                        rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible,
+                        localStorageOrigin: storageOrigin
                     )
                 } else if leftPanelScript != nil || rightPanelScript != nil {
                     self?.appendRuntimeTab(
@@ -1978,8 +1981,10 @@ class BrowserViewModel: ObservableObject {
                         contractName: manifestInfo.contractName,
                         contractVersion: manifestInfo.contractVersion,
                         permissions: manifestInfo.permissions,
+                        capabilityManifestJSON: manifestInfo.capabilityManifestJSON,
                         leftPanelDefaultVisible: manifestInfo.leftPanelDefaultVisible,
-                        rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible
+                        rightPanelDefaultVisible: manifestInfo.rightPanelDefaultVisible,
+                        localStorageOrigin: storageOrigin
                     )
                 } else if let script = guestScript {
                     self?.appendRuntimeTab(
@@ -1989,7 +1994,9 @@ class BrowserViewModel: ObservableObject {
                         guestScript: script,
                         contractName: manifestInfo.contractName,
                         contractVersion: manifestInfo.contractVersion,
-                        permissions: manifestInfo.permissions
+                        permissions: manifestInfo.permissions,
+                        capabilityManifestJSON: manifestInfo.capabilityManifestJSON,
+                        localStorageOrigin: storageOrigin
                     )
                 } else {
                     logger.warning(" [loadFromDevDirectory] No script file found")

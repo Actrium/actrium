@@ -91,4 +91,38 @@ final class GuestLocalStorageTests: XCTestCase {
         )
         XCTAssertEqual(denied.error, "Local storage access was denied.")
     }
+
+    func testConnectionAccountSurvivesContainerPathChange() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("guest-storage-move-\(UUID().uuidString)", isDirectory: true)
+        let oldContainer = root.appendingPathComponent("OldUUID/Library/Application Support/Actrium", isDirectory: true)
+        let newContainer = root.appendingPathComponent("NewUUID/Library/Application Support/Actrium", isDirectory: true)
+        try FileManager.default.createDirectory(at: oldContainer, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let keychain = InMemoryKeychain()
+        let origin = "dev:/tmp/example"
+
+        do {
+            let connection = GuestStorageConnection(keychain: keychain, profileAccount: "default")
+            let store = try connection.open(
+                at: oldContainer.appendingPathComponent("guest-storage-encrypted.sqlite"),
+                publisher: GuestLocalStorage(path: oldContainer.appendingPathComponent("publisher.sqlite").path)
+            )
+            try store.setItem(origin: origin, key: "token", value: "survives-update")
+        }
+
+        // iOS may relocate the data container on update while keeping Application Support.
+        try FileManager.default.createDirectory(
+            at: newContainer.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try FileManager.default.moveItem(at: oldContainer, to: newContainer)
+
+        let reopened = GuestStorageConnection(keychain: keychain, profileAccount: "default")
+        let store = try reopened.open(
+            at: newContainer.appendingPathComponent("guest-storage-encrypted.sqlite"),
+            publisher: GuestLocalStorage(path: newContainer.appendingPathComponent("publisher.sqlite").path)
+        )
+        XCTAssertEqual(try store.getItem(origin: origin, key: "token"), "survives-update")
+    }
 }

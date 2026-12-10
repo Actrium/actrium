@@ -39,7 +39,12 @@ final class GuestStorageDatabase {
         keychain: any GuestStorageKeychain = SystemGuestStorageKeychain()
     ) {
         injectedDatabase = database
-        guestConnection = GuestStorageConnection(keychain: keychain)
+        guestConnection = GuestStorageConnection(
+            keychain: keychain,
+            // iOS can move the data container on update while preserving
+            // Application Support, so the default profile must not key by path.
+            profileAccount: profileDirectory.map(GuestStorageConnection.account(for:)) ?? "default"
+        )
         self.pendingLimit = pendingLimit
         self.profileDirectory = profileDirectory
     }
@@ -153,25 +158,26 @@ final class GuestStorageDatabase {
 }
 
 /// The owning Guest queue serializes access to the cached connection.
-private nonisolated final class GuestStorageConnection: @unchecked Sendable {
+nonisolated final class GuestStorageConnection: @unchecked Sendable {
     private let keychain: any GuestStorageKeychain
+    private let profileAccount: String
     private var database: GuestLocalStorage?
 
-    init(keychain: any GuestStorageKeychain) {
+    init(keychain: any GuestStorageKeychain, profileAccount: String) {
         self.keychain = keychain
+        self.profileAccount = profileAccount
     }
 
     func open(at url: URL, publisher: GuestLocalStorage) throws -> GuestLocalStorage {
         if let database { return database }
-        let account = profileAccount(for: url.deletingLastPathComponent())
-        var key = try loadKey(account: account, databaseURL: url)
+        var key = try loadKey(account: profileAccount, databaseURL: url)
         defer { key.resetBytes(in: 0..<key.count) }
         let store = try GuestLocalStorage.newEncryptedSplit(path: url.path, publisher: publisher, key: key)
         database = store
         return store
     }
 
-    private func profileAccount(for folder: URL) -> String {
+    static func account(for folder: URL) -> String {
         let path = folder.resolvingSymlinksInPath().path
         return Data(SHA256.hash(data: Data(path.utf8))).base64EncodedString()
     }
