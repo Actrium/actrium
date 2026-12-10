@@ -165,8 +165,12 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
       localStorage: (operation, input) => invoke('host:local-storage', operation, input),
       pickFiles: (input) => invoke('host:file-import', 'pick', input),
       saveFile: (input) => invoke('host:file-export', 'save', input),
-      openFilePreview: async (fileId) => invoke('host:file-import', 'openPreview', { fileId }),
-      releaseCachedFile: async (fileId) => invoke('host:file-import', 'release', { fileId }),
+      openFilePreview: async (fileId, reference) =>
+        invoke('host:file-import', 'openPreview', reference === undefined ? { fileId } : { fileId, reference }),
+      releaseCachedFile: async (fileId, reference) =>
+        invoke('host:file-import', 'release', reference === undefined ? { fileId } : { fileId, reference }),
+      readFile: (input) => invoke('host:file-import', 'read', input),
+      fileThumbnail: (fileId) => invoke('host:file-import', 'thumbnail', { fileId }),
       recognizeSpeech: (input, onInterim, onState) => {
         speechSessionSequence += 1;
         const sessionId = `android-speech-${speechSessionSequence}`;

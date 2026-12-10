@@ -271,7 +271,8 @@ class RealmServiceInvoker(
         uploadId: String,
         streamId: String,
         chunkSize: Int,
-        payloadBase64: String,
+        payloadBase64: String?,
+        fileSource: KeelCapabilityBroker.FileImporter.UploadSource?,
         completion: (KeelCapabilityResult) -> Unit,
     ) {
         scope.launch {
@@ -279,31 +280,44 @@ class RealmServiceInvoker(
                 checkRequestRevision(request)
                 require(STREAM_ID.matches(streamId)) { "The Service DataStream ID is invalid" }
                 require(chunkSize in 1..65_535) { "The Service upload chunk size is invalid" }
-                val payload = Base64.decode(payloadBase64, Base64.DEFAULT)
-                require(payload.size <= MAX_FILE_BYTES) { "The Service upload exceeds 7 MiB" }
+                require((payloadBase64 != null) xor (fileSource != null)) {
+                    "The Service upload accepts one file source"
+                }
+                val payload = payloadBase64?.let { Base64.decode(it, Base64.DEFAULT) }
+                if (payload != null) require(payload.size <= MAX_FILE_BYTES) { "The Service upload exceeds 7 MiB" }
                 val upload = activeUpload(request.tabId, uploadId)
-                withTimeout(UPLOAD_SEND_TIMEOUT_MS) {
-                    var offset = 0
-                    // macOS RealmServiceUploadChunks numbers DataChunks 1-based;
-                    // the receiving stream protocol expects that convention.
-                    var sequence = 0UL
-                    while (offset < payload.size) {
-                        val end = minOf(offset + chunkSize, payload.size)
-                        sequence += 1UL
-                        val chunk = DataChunk(
-                            streamId = streamId,
-                            sequence = sequence,
-                            payload = payload.copyOfRange(offset, end),
-                            metadata = emptyList(),
-                            timestampMs = System.currentTimeMillis(),
-                        )
-                        upload.runtime.reference.sendDataChunk(
-                            upload.runtime.target,
-                            chunk,
-                            PayloadType.STREAM_RELIABLE,
-                        )
-                        offset = end
+                try {
+                    withTimeout(UPLOAD_SEND_TIMEOUT_MS) {
+                        // macOS RealmServiceUploadChunks numbers DataChunks 1-based;
+                        // the receiving stream protocol expects that convention.
+                        var sequence = 0UL
+                        var offset = 0L
+                        val size = fileSource?.size ?: payload!!.size.toLong()
+                        while (offset < size) {
+                            val end = minOf(offset + chunkSize, size)
+                            sequence += 1UL
+                            val chunkPayload = if (fileSource != null) {
+                                fileSource.read(offset, (end - offset).toInt())
+                            } else {
+                                payload!!.copyOfRange(offset.toInt(), end.toInt())
+                            }
+                            val chunk = DataChunk(
+                                streamId = streamId,
+                                sequence = sequence,
+                                payload = chunkPayload,
+                                metadata = emptyList(),
+                                timestampMs = System.currentTimeMillis(),
+                            )
+                            upload.runtime.reference.sendDataChunk(
+                                upload.runtime.target,
+                                chunk,
+                                PayloadType.STREAM_RELIABLE,
+                            )
+                            offset = end
+                        }
                     }
+                } finally {
+                    fileSource?.close()
                 }
                 completion(KeelCapabilityResult.success())
             } catch (e: Exception) {
