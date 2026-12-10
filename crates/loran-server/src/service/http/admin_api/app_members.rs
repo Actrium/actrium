@@ -77,11 +77,13 @@ pub(super) async fn enroll_managed_service(
     };
     let key_id = membership::provision_managed_service_client_for_package(
         &realm,
-        input.package_ref.as_deref(),
-        input.profile_sequence,
-        &input.actor_type,
-        &input.package_digest,
-        &decode(&input.manifest_digest)?,
+        membership::ManagedServicePackage {
+            package_ref: input.package_ref.as_deref(),
+            profile_sequence: input.profile_sequence,
+            actr_type: &input.actor_type,
+            package_digest: &input.package_digest,
+            manifest_digest: &decode(&input.manifest_digest)?,
+        },
         &decode(&input.public_key)?,
         admin.limits,
     )

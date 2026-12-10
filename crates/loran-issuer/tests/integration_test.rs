@@ -4678,11 +4678,13 @@ async fn managed_registration_reuses_identity_and_bounds_invite_only_authority()
     let worker_manifest_digest: [u8; 32] = sha2::Sha256::digest(&worker_manifest).into();
     let worker_id = membership::provision_managed_service_client_for_package(
         TEST_REALM,
-        Some("worker"),
-        1,
-        &worker_type,
-        &"ef".repeat(32),
-        &worker_manifest_digest,
+        membership::ManagedServicePackage {
+            package_ref: Some("worker"),
+            profile_sequence: 1,
+            actr_type: &worker_type,
+            package_digest: &"ef".repeat(32),
+            manifest_digest: &worker_manifest_digest,
+        },
         &worker_key,
         limits(),
     )

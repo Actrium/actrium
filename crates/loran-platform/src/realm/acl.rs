@@ -292,7 +292,7 @@ impl ActrAcl {
             super::membership::check_key_on(transaction, &signer.realm, &signer.key_id)
                 .await
                 .map_err(|error| RealmError::ValidationError(error.to_string()))?;
-            super::Realm::validate_realm_on(&mut **transaction, &signer.realm)
+            super::Realm::validate_realm_on(transaction, &signer.realm)
                 .await
                 .map_err(|error| RealmError::ValidationError(error.to_string()))?;
             let sources = managed

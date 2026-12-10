@@ -57,11 +57,13 @@ async fn enroll(
 ) -> Result<String, membership::MembershipError> {
     membership::provision_managed_service_client_for_package(
         REALM,
-        reference,
-        1,
-        actor,
-        digest,
-        &[9; 32],
+        membership::ManagedServicePackage {
+            package_ref: reference,
+            profile_sequence: 1,
+            actr_type: actor,
+            package_digest: digest,
+            manifest_digest: &[9; 32],
+        },
         &key(seed),
         limits(),
     )
@@ -181,11 +183,13 @@ async fn slots_enroll_rotate_revoke_and_profile_changes_fail_closed() {
     assert!(
         membership::provision_managed_service_client_for_package(
             other,
-            Some("api"),
-            1,
-            PRIMARY,
-            &"ab".repeat(32),
-            &[9; 32],
+            membership::ManagedServicePackage {
+                package_ref: Some("api"),
+                profile_sequence: 1,
+                actr_type: PRIMARY,
+                package_digest: &"ab".repeat(32),
+                manifest_digest: &[9; 32],
+            },
             &key(31),
             limits()
         )
@@ -196,11 +200,13 @@ async fn slots_enroll_rotate_revoke_and_profile_changes_fail_closed() {
     assert!(
         membership::provision_managed_service_client_for_package(
             other,
-            Some("api"),
-            1,
-            PRIMARY,
-            &"ab".repeat(32),
-            &[9; 32],
+            membership::ManagedServicePackage {
+                package_ref: Some("api"),
+                profile_sequence: 1,
+                actr_type: PRIMARY,
+                package_digest: &"ab".repeat(32),
+                manifest_digest: &[9; 32],
+            },
             &key(32),
             limits()
         )

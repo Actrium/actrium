@@ -910,29 +910,44 @@ pub async fn provision_managed_service_client(
 ) -> Result<String, MembershipError> {
     provision_managed_service_client_for_package(
         realm,
-        None,
-        expected_sequence,
-        expected_type,
-        expected_digest,
-        manifest_digest,
+        ManagedServicePackage {
+            package_ref: None,
+            profile_sequence: expected_sequence,
+            actr_type: expected_type,
+            package_digest: expected_digest,
+            manifest_digest,
+        },
         public_key,
         limits,
     )
     .await
 }
 
+/// Expected identity of the Service package in the signed App Profile.
+pub struct ManagedServicePackage<'a> {
+    /// Select the primary Service slot when no package reference is supplied.
+    pub package_ref: Option<&'a str>,
+    pub profile_sequence: u64,
+    pub actr_type: &'a str,
+    pub package_digest: &'a str,
+    pub manifest_digest: &'a [u8; 32],
+}
+
 /// Provision or rotate exactly one selected Service slot, without Owner powers.
 pub async fn provision_managed_service_client_for_package(
     realm: &str,
-    package_ref: Option<&str>,
-    expected_sequence: u64,
-    expected_type: &str,
-    expected_digest: &str,
-    manifest_digest: &[u8; 32],
+    package: ManagedServicePackage<'_>,
     public_key: &[u8; 32],
     limits: Limits,
 ) -> Result<String, MembershipError> {
     use actr_protocol::app_profile::{AppProfile, MembershipMode};
+    let ManagedServicePackage {
+        package_ref,
+        profile_sequence: expected_sequence,
+        actr_type: expected_type,
+        package_digest: expected_digest,
+        manifest_digest,
+    } = package;
     let mut tx = begin().await?;
     let policy = check_realm_active(&mut tx, realm).await?;
     if policy.membership != MembershipMode::InviteOnly {
