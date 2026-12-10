@@ -4,9 +4,14 @@ Third-party code retains its original licenses and copyright notices. The
 repository's Apache-2.0 license applies to first-party code unless otherwise
 noted; it does not replace the terms of third-party components.
 
-This document records the vendored React Native and QuickJS sources listed
-below. Other dependencies and components retain the licenses and notices
-included in their distributions.
+Other dependencies and components retain the licenses and notices included in
+their distributions.
+
+## OpenSSL
+
+The Windows ActriumCore library links OpenSSL from the `openssl-src` crate.
+OpenSSL is copyright The OpenSSL Project Authors and is licensed under the
+[Apache License, Version 2.0](LICENSE).
 
 ## React Native
 

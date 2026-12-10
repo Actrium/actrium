@@ -89,16 +89,16 @@ internal static class PrivateWindowStorageProbe
         void Write() => storageType.GetMethod("Perform")!.Invoke(storage, [payload]);
 
         Write();
-        var database = Path.Combine(profile, "actr", "guest-storage.db");
+        var database = Path.Combine(profile, "actr", "guest-storage-encrypted.sqlite");
         await VerifyCloseWithPendingWriteAsync(form, database, Write);
     }
 
     private static async Task VerifyCloseWithPendingWriteAsync(Form form, string database, Action write)
     {
-        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-            { DataSource = database, Pooling = false }.ToString());
-        connection.Open();
-        using var blocker = connection.BeginTransaction(deferred: false);
+        // SQLite's Windows VFS acquires RESERVED_BYTE before writing a rollback-journal database.
+        const long reservedByte = 0x40000001;
+        using var blocker = new FileStream(database, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+        blocker.Lock(reservedByte, 1);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var pending = Task.Run(() => { started.SetResult(); write(); });
         await started.Task.WaitAsync(TimeSpan.FromSeconds(2));
@@ -111,8 +111,8 @@ internal static class PrivateWindowStorageProbe
         {
             await Task.Delay(250);
             releasing.SetResult();
-            blocker.Rollback();
-            connection.Close();
+            blocker.Unlock(reservedByte, 1);
+            blocker.Close();
         });
         form.Close();
         var closedBeforeWriteWasReleased = !releasing.Task.IsCompleted;

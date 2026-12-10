@@ -24,6 +24,6 @@
     <Compile Include="$(ActrBindingsFile)" Condition="'$(ActrBindingsFile)' != ''" />
     <None Include="$(CoreLibraryPath)" CopyToOutputDirectory="Always" Link="actrium_core.dll" />
     <None Include="$(ActrLibraryPath)" CopyToOutputDirectory="Always" Link="actr.dll" Condition="'$(ActrLibraryPath)' != ''" />
-    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.*" Condition="'$(ActrBindingsFile)' != ''" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.*" />
   </ItemGroup>
 </Project>

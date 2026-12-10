@@ -5,7 +5,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use thiserror::Error;
 
-#[cfg(all(target_os = "macos", feature = "guest-storage-sqlcipher"))]
+#[cfg(all(any(target_os = "macos", windows), feature = "guest-storage-sqlcipher"))]
 mod encryption;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -150,7 +150,7 @@ impl GuestLocalStorage {
         publisher: Arc<GuestLocalStorage>,
         key: Vec<u8>,
     ) -> Result<Self, GuestLocalStorageError> {
-        #[cfg(all(target_os = "macos", feature = "guest-storage-sqlcipher"))]
+        #[cfg(all(any(target_os = "macos", windows), feature = "guest-storage-sqlcipher"))]
         {
             let mut store = Self::new_split(path, publisher);
             let connection = encryption::open(&store.path, key)?;
@@ -158,7 +158,7 @@ impl GuestLocalStorage {
             store.connection = Mutex::new(Some(connection));
             Ok(store)
         }
-        #[cfg(not(all(target_os = "macos", feature = "guest-storage-sqlcipher")))]
+        #[cfg(not(all(any(target_os = "macos", windows), feature = "guest-storage-sqlcipher")))]
         {
             let _ = (path, publisher, key);
             Err(GuestLocalStorageError::EncryptionUnavailable)
