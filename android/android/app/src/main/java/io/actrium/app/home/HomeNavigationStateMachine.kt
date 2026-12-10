@@ -27,6 +27,11 @@ sealed interface NavigationRequest {
         val path: String,
         override val generation: Int,
     ) : NavigationRequest
+
+    data class Web(
+        val url: String,
+        override val generation: Int,
+    ) : NavigationRequest
 }
 
 /** One-shot UI events; delivered once, never replayed after rotation. */
@@ -42,8 +47,6 @@ data class ErrorContent(val title: String, val message: String) {
             ErrorReason.SIGNATURE_VERIFICATION_FAILED ->
                 ErrorContent("Signature Verification Failed", detail)
             ErrorReason.REALM_LOAD_FAILED -> ErrorContent("Could Not Load Realm", detail)
-            ErrorReason.WEB_NOT_SUPPORTED ->
-                ErrorContent("Not Supported Yet", "Web page loading is not implemented yet.\n\n$detail")
             ErrorReason.UNRECOGNIZED_ADDRESS ->
                 ErrorContent("Invalid Address", "Unrecognized address:\n$detail")
         }
@@ -54,7 +57,6 @@ enum class ErrorReason {
     INVALID_ACTR_LINK,
     SIGNATURE_VERIFICATION_FAILED,
     REALM_LOAD_FAILED,
-    WEB_NOT_SUPPORTED,
     UNRECOGNIZED_ADDRESS,
 }
 
@@ -87,6 +89,7 @@ class HomeNavigationStateMachine(
     private val verifier: ActrPackageVerifier,
     private val guestLoader: GuestLoader = GuestLoader { },
     private val localGuestLoader: LocalGuestLoader = LocalGuestLoader { _, _ -> },
+    private val webLoader: WebPageLoader = WebPageLoader { },
 ) {
 
     @Volatile
@@ -129,7 +132,7 @@ class HomeNavigationStateMachine(
                 _state.update { it.copy(addressBarText = entry.path) }
                 startNavigation { NavigationRequest.LocalPackage(entry.path, it) }
             }
-            is AddressEntry.Web -> errorDialog(ErrorReason.WEB_NOT_SUPPORTED, entry.url)
+            is AddressEntry.Web -> openWeb(entry.url)
             is AddressEntry.Unsupported -> errorDialog(ErrorReason.UNRECOGNIZED_ADDRESS, entry.input)
         }
     }
@@ -149,6 +152,7 @@ class HomeNavigationStateMachine(
             when (request) {
                 is NavigationRequest.Realm -> runRealm(request, logger)
                 is NavigationRequest.LocalPackage -> runLocalPackage(request, logger)
+                is NavigationRequest.Web -> runWeb(request, logger)
             }
         } finally {
             _state.update { it.copy(loading = false) }
@@ -167,6 +171,11 @@ class HomeNavigationStateMachine(
             ?: ActrLinkInvite.invite(address)?.let { RealmJoinService.Invite.SharedLink(it) }
         _state.update { it.copy(addressBarText = stripped) }
         startNavigation { NavigationRequest.Realm(stripped, effectiveInvite, it) }
+    }
+
+    private fun openWeb(url: String) {
+        _state.update { it.copy(addressBarText = url) }
+        startNavigation { NavigationRequest.Web(url, it) }
     }
 
     private fun openStandaloneInvite(code: String) {
@@ -218,6 +227,15 @@ class HomeNavigationStateMachine(
                     errorDialog(reason, error.message ?: error.toString())
                 }
             }
+    }
+
+    private fun runWeb(request: NavigationRequest.Web, logger: (String) -> Unit) {
+        logger("loading web page ${request.url} (generation=${request.generation})")
+        if (request.generation != generation) {
+            logger("dropping stale web navigation for ${request.url} (superseded by generation $generation)")
+            return
+        }
+        webLoader.load(WebNavigation(request.url, request.generation))
     }
 
     private suspend fun runLocalPackage(request: NavigationRequest.LocalPackage, logger: (String) -> Unit) {

@@ -1,13 +1,19 @@
 package io.actrium.app.home
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.util.TypedValue
+import android.view.View
 import android.view.ViewGroup
 import android.view.SurfaceView
 import android.view.inputmethod.EditorInfo
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -49,8 +55,9 @@ import java.util.UUID
  *  - performs one-shot [HomeEffect]s as dialogs (single instance each, so a
  *    duplicate event replaces the dialog instead of stacking).
  *
- * The content area stays reserved for the guest (KeelHost step): verification
- * details go to the logs, failures go to a modal alert (macOS
+ * The content area is shared between the guest renderer surface and the
+ * WebView (http/https addresses); exactly one is visible at a time.
+ * Verification details go to the logs, failures go to a modal alert (macOS
  * presentRealmLinkError), never into the content area.
  */
 class HomeActivity : AppCompatActivity() {
@@ -111,6 +118,15 @@ class HomeActivity : AppCompatActivity() {
         )
     }
     private lateinit var guestSurfaceController: GuestSurfaceController
+    private lateinit var webView: WebView
+
+    /** The web tab currently shown in the WebView, null while a guest or a
+     *  blank tab owns the content area. */
+    private var currentWebTabId: String? = null
+
+    /** The tab owning whatever the content area currently shows, web or guest. */
+    private val displayedContentTabId: String?
+        get() = currentWebTabId ?: guestSurfaceController.showingTabId
     private val viewModel: HomeViewModel by viewModels {
         HomeViewModelFactory(
             realmResolver = RealmFrontResolver(applicationContext),
@@ -153,6 +169,19 @@ class HomeActivity : AppCompatActivity() {
         )
         guestSurfaceController = GuestSurfaceController(surfaceView, rendererPool)
 
+        // Web pages share the content area with the guest surface; exactly
+        // one of the two is visible at a time.
+        webView = WebView(this)
+        webView.visibility = View.GONE
+        binding.flGuestContent.addView(
+            webView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        configureWebView()
+
         binding.ivBack.setOnClickListener { onBackRequested() }
         binding.ivTabs.setOnClickListener {
             awaitingOverviewResult = true
@@ -194,6 +223,7 @@ class HomeActivity : AppCompatActivity() {
                 }
                 launch { viewModel.effects.collect(::performEffect) }
                 launch { viewModel.verifiedFronts.collect(::loadVerifiedFront) }
+                launch { viewModel.webNavigations.collect(::loadWebPage) }
             }
         }
 
@@ -210,6 +240,7 @@ class HomeActivity : AppCompatActivity() {
                     restoredActive.frontRevision!!,
                     attachmentId,
                 )
+                hideWebContent()
                 guestSurfaceController.showGuest(
                     tabId = restoredActive.tabId,
                     fingerprint = restoredActive.fingerprint!!,
@@ -251,6 +282,7 @@ class HomeActivity : AppCompatActivity() {
             .toString()
         val previousActive = GuestTabStore.activeTab()
         val previousRegistration = previousActive?.let { frontRevisionRegistry.registration(it.tabId) }
+        val previousWebTabId = currentWebTabId
         val frontRevision = UUID.randomUUID().toString()
         val attachmentId = UUID.randomUUID().toString()
         // Commit the tab only after its renderer attaches. A full process pool
@@ -265,6 +297,7 @@ class HomeActivity : AppCompatActivity() {
             frontRevision = frontRevision,
         )
         latestGuestAttachRevision = frontRevision
+        hideWebContent()
         guestSurfaceController.showGuest(
             tabId = tab.tabId,
             fingerprint = tab.fingerprint!!,
@@ -299,6 +332,9 @@ class HomeActivity : AppCompatActivity() {
             } else {
                 closeGuestSessionIfCurrent(tab.tabId, frontRevision, attachmentId)
                 restorePreviousRegistration(previousRegistration)
+                // A failed guest navigation must leave the previous page on
+                // screen, same as the guest-to-guest path keeps the old surface.
+                restoreWebContent(previousWebTabId)
                 viewModel.displayAddress(previousActive?.address.orEmpty())
                 presentError(
                     "Could Not Open Guest",
@@ -331,7 +367,7 @@ class HomeActivity : AppCompatActivity() {
      *  renderer draws its own view hierarchy into a PNG and ships it back.
      *  A timeout keeps the overview reachable when the renderer is stuck. */
     private fun captureSnapshotThen(next: () -> Unit) {
-        val tabId = guestSurfaceController.showingTabId
+        val tabId = displayedContentTabId
         if (tabId == null) {
             next()
             return
@@ -341,6 +377,13 @@ class HomeActivity : AppCompatActivity() {
             // Guard against the activity being gone when the delayed
             // timeout or the late renderer reply fires.
             if (proceeded.compareAndSet(false, true) && !isFinishing && !isDestroyed) next()
+        }
+        if (currentWebTabId != null) {
+            // The WebView draws in this process; no renderer round-trip and
+            // no timeout fallback are needed.
+            captureWebSnapshot(tabId)
+            proceed()
+            return
         }
         binding.root.postDelayed(proceed, SNAPSHOT_TIMEOUT_MS)
         guestSurfaceController.captureSnapshot(tabId, SNAPSHOT_MAX_WIDTH) { bytes ->
@@ -353,6 +396,107 @@ class HomeActivity : AppCompatActivity() {
             binding.root.removeCallbacks(proceed)
             proceed()
         }
+    }
+
+    /** The WebView renders in this process, so a plain software canvas
+     *  captures it (unlike the renderer's embedded surface). */
+    private fun captureWebSnapshot(tabId: String) {
+        if (webView.width <= 0 || webView.height <= 0) return
+        runCatching {
+            val bitmap = Bitmap.createBitmap(webView.width, webView.height, Bitmap.Config.ARGB_8888)
+            webView.draw(Canvas(bitmap))
+            GuestTabStore.setSnapshot(tabId, bitmap)
+        }
+    }
+
+    private fun configureWebView() {
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            // Web content must never read local files or content providers.
+            allowFileAccess = false
+            allowContentAccess = false
+        }
+        webView.webViewClient = object : WebViewClient() {
+            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                updateWebAddress(url)
+            }
+        }
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onReceivedTitle(view: WebView, title: String?) {
+                val tabId = currentWebTabId ?: return
+                if (!title.isNullOrBlank()) GuestTabStore.updateTitle(tabId, title)
+            }
+        }
+    }
+
+    private fun loadWebPage(navigation: WebNavigation) {
+        if (!viewModel.isNavigationCurrent(navigation.navigationGeneration)) return
+        val url = navigation.url
+        // Like a browser, a new address navigates the current web tab in
+        // place; a guest tab stays untouched and a fresh web tab opens instead.
+        val current = GuestTabStore.activeTab()?.takeIf { it.tabId.startsWith(WEB_TAB_PREFIX) }
+        val tabId = current?.tabId ?: WEB_TAB_PREFIX + UUID.randomUUID().toString()
+        GuestTabStore.upsert(
+            GuestTabStore.GuestTab(
+                tabId = tabId,
+                title = current?.title ?: webTabTitle(url),
+                address = url,
+                fingerprint = null,
+                packageBytes = null,
+                profileJson = null,
+            ),
+        )
+        // A web tab carries no package bytes, so it is never "loaded" in the
+        // store's sense: tab switches and session restores re-resolve its
+        // address through this same path, which reloads the page.
+        guestSurfaceController.showBlank()
+        currentWebTabId = tabId
+        webView.visibility = View.VISIBLE
+        webView.loadUrl(url)
+    }
+
+    /** Tracks redirects and in-page history (including SPA pushState) so the
+     *  bar and the tab always name the page actually on screen. */
+    private fun updateWebAddress(url: String?) {
+        val tabId = currentWebTabId ?: return
+        if (url.isNullOrEmpty()) return
+        if (!binding.etAddress.isFocused) viewModel.displayAddress(url)
+        if (GuestTabStore.activeTabId != tabId) return
+        val tab = GuestTabStore.tabs().firstOrNull { it.tabId == tabId } ?: return
+        if (tab.address == url) return
+        GuestTabStore.upsert(
+            GuestTabStore.GuestTab(
+                tabId = tabId,
+                title = tab.title,
+                address = url,
+                fingerprint = null,
+                packageBytes = null,
+                profileJson = null,
+            ),
+        )
+    }
+
+    /** Puts a previously shown web tab back on screen after a guest
+     *  navigation failed. The WebView still holds the page; only the
+     *  visibility flip is needed. */
+    private fun restoreWebContent(tabId: String?) {
+        if (tabId == null) return
+        if (GuestTabStore.activeTabId != tabId) return
+        if (GuestTabStore.tabs().none { it.tabId == tabId }) return
+        currentWebTabId = tabId
+        webView.visibility = View.VISIBLE
+    }
+
+    private fun webTabTitle(url: String): String =
+        Uri.parse(url).host?.takeIf { it.isNotEmpty() } ?: url
+
+    /** Hides the WebView when a guest or a blank tab takes over the content
+     *  area. The web tab itself stays in the store and reloads on return. */
+    private fun hideWebContent() {
+        currentWebTabId = null
+        webView.stopLoading()
+        webView.visibility = View.GONE
     }
 
     private fun saveGuestFile(
@@ -402,6 +546,7 @@ class HomeActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        webView.onResume()
         // Only reconcile after a trip to the tab overview: on a plain launch
         // the store is empty and applying it would blank the fresh tab.
         if (awaitingOverviewResult) {
@@ -436,16 +581,18 @@ class HomeActivity : AppCompatActivity() {
         val active = GuestTabStore.activeTab()
         when {
             active == null -> {
-                if (guestSurfaceController.showingTabId != null) {
+                if (displayedContentTabId != null) {
+                    hideWebContent()
                     guestSurfaceController.showBlank()
                     viewModel.displayAddress("")
                     binding.etAddress.requestFocus()
                 }
             }
-            active.tabId != guestSurfaceController.showingTabId -> {
+            active.tabId != displayedContentTabId -> {
                 if (active.isLoaded) {
                     val attachmentId = UUID.randomUUID().toString()
                     frontRevisionRegistry.activate(active.tabId, active.frontRevision!!, attachmentId)
+                    hideWebContent()
                     guestSurfaceController.showGuest(
                         tabId = active.tabId,
                         fingerprint = active.fingerprint!!,
@@ -468,8 +615,15 @@ class HomeActivity : AppCompatActivity() {
         }
     }
 
+    override fun onPause() {
+        webView.onPause()
+        super.onPause()
+    }
+
     override fun onDestroy() {
         latestGuestAttachRevision = null
+        binding.flGuestContent.removeView(webView)
+        webView.destroy()
         pendingExport?.completion?.invoke(KeelCapabilityResult.failure("The browser closed"))
         pendingExport = null
         permissionController.dispose()
@@ -674,5 +828,8 @@ class HomeActivity : AppCompatActivity() {
         private const val TAG = "HomeActivity"
         private const val SNAPSHOT_MAX_WIDTH = 540
         private const val SNAPSHOT_TIMEOUT_MS = 1000L
+
+        /** Web tab IDs can never collide with guest tabs (realm names). */
+        private const val WEB_TAB_PREFIX = "web:"
     }
 }
