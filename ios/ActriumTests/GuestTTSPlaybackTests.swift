@@ -110,6 +110,55 @@ final class GuestTTSPlaybackTests: XCTestCase {
     }
 
     @MainActor
+    func testAnotherBridgeKeepsSharedAudioSessionActive() async throws {
+        let firstSynthesizer = TestSynthesizer()
+        let secondSynthesizer = TestSynthesizer()
+        var firstDeactivations = 0
+        var secondDeactivations = 0
+        let first = GuestTTSPlayback(
+            makeSynthesizer: { firstSynthesizer },
+            deactivateAudioSession: { firstDeactivations += 1 }
+        )
+        let second = GuestTTSPlayback(
+            makeSynthesizer: { secondSynthesizer },
+            deactivateAudioSession: { secondDeactivations += 1 }
+        )
+        let firstFinished = expectation(description: "First playback finished")
+        let secondFinished = expectation(description: "Second playback finished")
+        var firstResults: [GuestTTSPlayback.Status] = []
+        var secondResults: [GuestTTSPlayback.Status] = []
+
+        try first.speak(sessionId: "first", text: "First", locale: nil, voice: .system) {
+            firstResults.append($0)
+            firstFinished.fulfill()
+        }
+        try second.speak(sessionId: "second", text: "Second", locale: nil, voice: .system) {
+            secondResults.append($0)
+            secondFinished.fulfill()
+        }
+        let firstDelegate = try XCTUnwrap(firstSynthesizer.delegate)
+        let firstUtterance = try XCTUnwrap(firstSynthesizer.utterance)
+        let secondDelegate = try XCTUnwrap(secondSynthesizer.delegate)
+        let secondUtterance = try XCTUnwrap(secondSynthesizer.utterance)
+
+        // The first bridge must not deactivate audio while the second is still speaking.
+        firstDelegate.speechSynthesizer?(firstSynthesizer, didFinish: firstUtterance)
+        await Task.yield()
+        await fulfillment(of: [firstFinished], timeout: 2)
+        XCTAssertEqual(firstResults, [.finished])
+        XCTAssertEqual(firstDeactivations, 0)
+        XCTAssertEqual(secondDeactivations, 0)
+        XCTAssertNotNil(secondSynthesizer.delegate)
+        XCTAssertEqual(secondSynthesizer.stopCount, 0)
+
+        secondDelegate.speechSynthesizer?(secondSynthesizer, didFinish: secondUtterance)
+        await fulfillment(of: [secondFinished], timeout: 2)
+        XCTAssertEqual(secondResults, [.finished])
+        XCTAssertEqual(secondDeactivations, 1)
+        XCTAssertEqual(secondSynthesizer.stopCount, 0)
+    }
+
+    @MainActor
     func testExplicitStopCancelsAndRepeatedStopIsIdempotent() async throws {
         let synthesizer = TestSynthesizer()
         let playback = GuestTTSPlayback(makeSynthesizer: { synthesizer })

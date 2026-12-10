@@ -62,15 +62,23 @@ final class GuestTTSPlayback {
         let watchdog: Task<Void, Never>
     }
 
+    // Guest bridges have separate playback instances but share one AVAudioSession.
+    private static var audioSessionOwners = Set<UUID>()
     private let stallTimeout: Duration
     private let makeSynthesizer: () -> AVSpeechSynthesizer
+    private let deactivateAudioSession: () -> Void
     private var sessions: [String: Session] = [:]
 
-    init(stallTimeout: Duration = .seconds(30), makeSynthesizer: @escaping () -> AVSpeechSynthesizer = {
-        AVSpeechSynthesizer()
-    }) {
+    init(
+        stallTimeout: Duration = .seconds(30),
+        makeSynthesizer: @escaping () -> AVSpeechSynthesizer = { AVSpeechSynthesizer() },
+        deactivateAudioSession: @escaping () -> Void = {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    ) {
         self.stallTimeout = stallTimeout
         self.makeSynthesizer = makeSynthesizer
+        self.deactivateAudioSession = deactivateAudioSession
     }
 
     func speak(
@@ -80,10 +88,10 @@ final class GuestTTSPlayback {
         stop(sessionId: sessionId)
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = try voice.select(locale: locale)
-        try activateAudioSession()
+        let token = UUID()
+        try activateAudioSession(token: token)
 
         let synthesizer = makeSynthesizer()
-        let token = UUID()
         let delegate = PlaybackDelegate { [weak self] event in
             self?.handle(event, sessionId: sessionId, token: token)
         }
@@ -101,7 +109,7 @@ final class GuestTTSPlayback {
         finish(sessionId: sessionId, token: token, status: .cancelled)
     }
 
-    private func activateAudioSession() throws {
+    private func activateAudioSession(token: UUID) throws {
         let audioSession = AVAudioSession.sharedInstance()
         do {
             try audioSession.setCategory(.playback, mode: .default, options: .duckOthers)
@@ -109,18 +117,18 @@ final class GuestTTSPlayback {
         } catch {
             throw GuestTTSError.playbackFailed
         }
+        Self.audioSessionOwners.insert(token)
     }
 
     private func finish(sessionId: String, token: UUID, status: Status) {
         guard let session = sessions[sessionId], session.token == token else { return }
         sessions.removeValue(forKey: sessionId)
+        Self.audioSessionOwners.remove(token)
         session.watchdog.cancel()
         session.synthesizer.delegate = nil
         if status != .finished { session.synthesizer.stopSpeaking(at: .immediate) }
         session.complete(status)
-        if sessions.isEmpty {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        }
+        if Self.audioSessionOwners.isEmpty { deactivateAudioSession() }
     }
 
     private func handle(_ event: Event, sessionId: String, token: UUID) {
