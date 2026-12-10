@@ -7,8 +7,9 @@ final class GuestFileExportTests: XCTestCase {
         XCTAssertTrue(GuestFileExportCall(
             reloadKey: 0, name: "report.pdf", data: Data("hello".utf8)
         ).hasValidArguments)
+        // Multi-byte UTF-8 name (emoji) exercises the byte-length limit.
         XCTAssertTrue(GuestFileExportCall(
-            reloadKey: 3, name: "多字节-файл.txt", data: Data()
+            reloadKey: 3, name: "emoji-\u{1F600}.txt", data: Data()
         ).hasValidArguments)
         XCTAssertTrue(GuestFileExportCall(
             reloadKey: 0, name: String(repeating: "a", count: 255), data: Data()
