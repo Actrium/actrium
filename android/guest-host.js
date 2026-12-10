@@ -22,6 +22,7 @@ import { DefaultComponents, EngineView } from 'keel/host/preset';
 import { createHostModules } from './actrium-runtime/src/runtime-host/host-modules';
 import { bindV1HostModules, verifyV1RuntimeGuest } from './actrium-runtime/src/runtime-host/v1-guest';
 import { createNativeServiceEventSource } from './actrium-runtime/src/runtime-host/service-events';
+import { createGuestMenuComponents } from './actrium-runtime/src/runtime-host/guest-menu';
 import { NativeServiceStreams } from './actrium-runtime/src/runtime-host/service-streams';
 import { GuestTTS } from './actrium-runtime/src/runtime-host/guest-tts';
 import { Svg } from './actrium-runtime/src/runtime-host/guest-svg-renderer.rnsvg';
@@ -192,23 +193,6 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
   };
 }
 
-// Menu and Select still need an Android popup presenter. Keeping them separate
-// from the Host RPC adapter makes that UI dependency explicit.
-function SmokeTestMenu({ children, style }) {
-  return <View style={style}>{children}</View>;
-}
-
-function SmokeTestSelect({ options = [], value, style }) {
-  const selected = Array.isArray(options)
-    ? options.find((option) => option?.value === value)
-    : null;
-  return (
-    <View style={style}>
-      <Text>{selected?.label ?? String(value ?? '')}</Text>
-    </View>
-  );
-}
-
 // Mirrors the macOS GuestButton in StandaloneGuestApp.tsx: a Pressable that
 // renders children when provided (guests nest Svg icons inside Buttons),
 // falling back to the title text. The keel preset Button wraps RN Button and
@@ -244,7 +228,14 @@ function GuestButton({
   );
 }
 
-function registeredComponents(manifest) {
+function registeredComponents(manifest, tabId) {
+  // Android ties popup validity to the committed ReactRootView, not a numeric reload key.
+  const menus = createGuestMenuComponents(
+    tabId,
+    0,
+    (menuError) => console.error('[ActriumGuestHost] Guest menu failed', menuError),
+    NativeModules.GuestMenu,
+  );
   const available = {
     View: DefaultComponents.View,
     Text: DefaultComponents.Text,
@@ -253,8 +244,8 @@ function registeredComponents(manifest) {
     Button: GuestButton,
     FlatList: DefaultComponents.FlatList,
     Switch: DefaultComponents.Switch,
-    Menu: SmokeTestMenu,
-    Select: SmokeTestSelect,
+    Menu: menus?.Menu,
+    Select: menus?.Select,
     Svg,
     Supramark,
   };
@@ -306,7 +297,7 @@ function ActriumGuestHost({ tabId, frontRevision }) {
       restrictToRegisteredComponents: true,
       textNodeRenderer: DefaultComponents.Text,
     });
-    engine.register(registeredComponents(verification.manifest));
+    engine.register(registeredComponents(verification.manifest, tabId));
     return {
       engine,
       cleanup: () => {

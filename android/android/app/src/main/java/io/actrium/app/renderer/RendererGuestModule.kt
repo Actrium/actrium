@@ -129,7 +129,10 @@ class RendererGuestModule(reactContext: ReactApplicationContext) :
 /** Registered only in `:rendererN` processes (see MainApplication). */
 class RendererGuestPackage : ReactPackage {
     override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> =
-        listOf(RendererGuestModule(reactContext))
+        listOf(
+            RendererGuestModule(reactContext),
+            RendererGuestMenuModule(reactContext),
+        )
 
     override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> =
         emptyList()
