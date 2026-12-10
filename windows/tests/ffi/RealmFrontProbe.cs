@@ -26,6 +26,7 @@ internal static class RealmFrontProbe
             await VerifyServicePlanAsync(root, realm, first);
             await ServiceEventProbe.RunAsync(root, realm, first);
             await ServiceReplyStreamProbe.CheckGuestNotificationAsync(root, realm, first);
+            await ServiceReplyStreamProbe.CheckPeerLossCleanupRetryAsync(root, realm, first);
             await ServiceUploadProbe.RunAsync(root, realm, first);
             await SelectedFileImageProbe.RunAsync(root);
             CoreProbe.Equal(1, endpoint.ArchiveDownloads);

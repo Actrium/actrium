@@ -61,6 +61,55 @@ internal static class ServiceReplyStreamProbe
         Console.WriteLine("[ok] a stalled reply sends its Guest one Service peer loss event");
     }
 
+    public static async Task CheckPeerLossCleanupRetryAsync(string root, DiscoveredRealm realm, VerifiedRealmFront front)
+    {
+        const string streamId = "reply";
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var token = deadline.Token;
+        var unregisterStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failUnregister = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var unregisterAttempts = 0;
+        var fixture = new Fixture(async _ =>
+        {
+            if (++unregisterAttempts != 1)
+                return;
+            unregisterStarted.SetResult();
+            await failUnregister.Task.WaitAsync(token);
+            throw new ActrException.Unavailable("Simulated native reply unregister failure.");
+        });
+        await using var streams = fixture.Streams;
+        await using var tab = new ActrTabService(root, realm, front);
+        var deliveries = Channel.CreateUnbounded<JsonElement>();
+        tab.BindPublisher((_, payload) => deliveries.Writer.WriteAsync(JsonSerializer.SerializeToElement(payload), token).AsTask());
+
+        var first = await streams.RegisterAsync(streamId, token);
+        var firstId = tab.SubscribeToReplies(streamId, first, stop => streams.UnregisterAsync(streamId, first, stop));
+        await fixture.DeliverAsync(streamId);
+        CoreProbe.Equal(firstId, (await deliveries.Reader.ReadAsync(token)).GetProperty("subscriptionId").GetString());
+        await fixture.CheckAsync(5, [], token);
+        await fixture.CheckAsync(10, [], token);
+        await unregisterStarted.Task.WaitAsync(token);
+
+        // The Guest observes the failure while the original native registration is still held.
+        var failure = await deliveries.Reader.ReadAsync(token);
+        CoreProbe.Equal(firstId, failure.GetProperty("subscriptionId").GetString());
+        CoreProbe.Equal("realm_service_peer_lost", failure.GetProperty("errorCode").GetString());
+        var registeringReplacement = streams.RegisterAsync(streamId, token);
+        CoreProbe.Equal(false, registeringReplacement.IsCompleted);
+        failUnregister.SetResult();
+
+        var replacement = await registeringReplacement;
+        CoreProbe.Equal(2, unregisterAttempts);
+        var replacementId = tab.SubscribeToReplies(streamId, replacement,
+            stop => streams.UnregisterAsync(streamId, replacement, stop));
+        await fixture.DeliverAsync(streamId);
+        var chunk = await deliveries.Reader.ReadAsync(token);
+        CoreProbe.Equal(replacementId, chunk.GetProperty("subscriptionId").GetString());
+        CoreProbe.Equal(false, chunk.TryGetProperty("error", out _));
+        await streams.UnregisterAsync(streamId, replacement, token);
+        Console.WriteLine("[ok] Service reply registration retries failed native cleanup after notifying the Guest");
+    }
+
     private static async Task EndsRepliesWhenTheirPeerDisappearsAsync()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -150,12 +199,17 @@ internal static class ServiceReplyStreamProbe
 
     private sealed class Fixture
     {
+        private readonly Func<string, Task>? beforeUnregister;
         private ActrId[]? candidates;
         public Channel<Check> Checks { get; } = Channel.CreateUnbounded<Check>();
         public Dictionary<string, ServiceReplyStreamCallback> NativeStreams { get; } = new();
         public ActrRealmReplyStreams Streams { get; }
 
-        public Fixture() => Streams = new(Peer, RegisterAsync, UnregisterAsync, DiscoverAsync, WaitAsync);
+        public Fixture(Func<string, Task>? beforeUnregister = null)
+        {
+            this.beforeUnregister = beforeUnregister;
+            Streams = new(Peer, RegisterAsync, UnregisterAsync, DiscoverAsync, WaitAsync);
+        }
 
         private Task RegisterAsync(string streamId, ActrId peer, ServiceReplyStreamCallback callback)
         {
@@ -164,10 +218,11 @@ internal static class ServiceReplyStreamProbe
             return Task.CompletedTask;
         }
 
-        private Task UnregisterAsync(string streamId)
+        private async Task UnregisterAsync(string streamId)
         {
+            if (beforeUnregister is not null)
+                await beforeUnregister(streamId);
             CoreProbe.Equal(true, NativeStreams.Remove(streamId));
-            return Task.CompletedTask;
         }
 
         private Task<ActrId[]> DiscoverAsync(uint limit)

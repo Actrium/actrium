@@ -10,7 +10,7 @@ namespace Actrium.Windows;
 
 internal sealed partial class ActrTabService
 {
-    private readonly ConcurrentDictionary<string, Func<CancellationToken, Task>> replyStreams = new();
+    private readonly ConcurrentDictionary<string, Func<CancellationToken, Task>> replySubscriptions = new();
     private readonly ConcurrentDictionary<string, HashSet<string>> eventSubscriptions = new();
     private HashSet<string> declaredEvents = [];
     private Func<string, object, Task>? publish;
@@ -26,7 +26,7 @@ internal sealed partial class ActrTabService
         {
             var subscription = payload.GetProperty("subscriptionId").GetString()!;
             eventSubscriptions.TryRemove(subscription, out _);
-            if (replyStreams.TryRemove(subscription, out var release))
+            if (replySubscriptions.TryRemove(subscription, out var release))
                 await release(cancellation).ConfigureAwait(false);
             return null;
         }
@@ -46,7 +46,7 @@ internal sealed partial class ActrTabService
     internal string SubscribeToReplies(string stream, ChannelReader<DataChunk> reader, Func<CancellationToken, Task> release)
     {
         var id = Guid.NewGuid().ToString("N");
-        replyStreams[id] = release;
+        replySubscriptions[id] = release;
         _ = PumpRepliesAsync(id, stream, reader);
         return id;
     }
@@ -83,7 +83,7 @@ internal sealed partial class ActrTabService
         {
             await foreach (var chunk in reader.ReadAllAsync(lifetime.Token).ConfigureAwait(false))
             {
-                if (!replyStreams.ContainsKey(id) || publish is not { } dispatcher)
+                if (!replySubscriptions.ContainsKey(id) || publish is not { } dispatcher)
                     return;
                 lastSequence = Math.Max(lastSequence, chunk.Sequence);
                 await dispatcher("realmServiceEvent", new
@@ -100,10 +100,10 @@ internal sealed partial class ActrTabService
         }
         catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException)
         {
-            if (!replyStreams.TryRemove(id, out var release) || lifetime.IsCancellationRequested)
+            if (!replySubscriptions.TryRemove(id, out var release) || lifetime.IsCancellationRequested)
                 return;
 
-            // The peer monitor owns native cleanup when it ends a stream.
+            // On peer loss, ActrRealmReplyStreams owns native cleanup and keeps failed unregisters for retry.
             var peerLost = error is ActrServicePeerLostException;
             if (!peerLost)
                 await ReleaseFailedReplyAsync(release).ConfigureAwait(false);
