@@ -39,7 +39,7 @@ struct PhoneMainView: View {
                         bookmarks: startPageBookmarks,
                         historyItems: historyVM.recentItems,
                         onOpen: { url in
-                            viewModel.submitAddress(url.absoluteString)
+                            viewModel.openHistoryEntry(url)
                         }
                     )
                     .id(tab.id)
