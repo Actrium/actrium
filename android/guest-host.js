@@ -11,6 +11,7 @@ import {
   AppRegistry,
   NativeEventEmitter,
   NativeModules,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -26,6 +27,7 @@ import { GuestTTS } from './actrium-runtime/src/runtime-host/guest-tts';
 import { Svg } from './actrium-runtime/src/runtime-host/guest-svg-renderer.rnsvg';
 
 const { RendererGuestModule, KeelSandboxNative } = NativeModules;
+const guestInitialProps = { platformOS: Platform.OS };
 
 // Android does not auto-install the sandbox JSI globals (unlike the iOS
 // constructor swizzle). Install QuickJS before constructing any Engine.
@@ -369,6 +371,7 @@ function ActriumGuestHost({ tabId, frontRevision }) {
       <EngineView
         engine={engineBundle.engine}
         source={source}
+        initialProps={guestInitialProps}
         style={styles.blank}
         onLoad={() => console.log('[ActriumGuestHost] guest loaded')}
         onError={(e) => setError(String(e))}
