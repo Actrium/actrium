@@ -1,4 +1,5 @@
 import SwiftUI
+import ActriumCore
 
 private enum PhoneTabNotificationContract {
     static let systemAppType = RuntimeBridgeContract.systemAppType
@@ -15,6 +16,9 @@ struct PhoneMainView: View {
     @ObservedObject var historyVM: HistoryViewModel
 
     @State private var isTabSwitcherPresented = false
+    /// Favorites shown on the phone start page; loaded on the page's appear so
+    /// the body itself never reads the database.
+    @State private var startPageBookmarks: [AppleBrowserBookmarkItem] = []
     @Namespace private var animation
 
     private var currentTab: Tab? {
@@ -27,9 +31,27 @@ struct PhoneMainView: View {
                 .ignoresSafeArea()
 
             if let tab = currentTab {
-                PhoneBrowserView(tab: tab, viewModel: viewModel, historyVM: historyVM)
+                // A fresh tab with no address yet renders the phone start page
+                // (Favorites / History switcher over a four-column tile grid)
+                // instead of the blank RN shell, mirroring the macOS shell.
+                if tab.isPhoneStartPage {
+                    PhoneStartPageView(
+                        bookmarks: startPageBookmarks,
+                        historyItems: historyVM.recentItems,
+                        onOpen: { url in
+                            viewModel.submitAddress(url.absoluteString)
+                        }
+                    )
                     .id(tab.id)
-                    .ignoresSafeArea()
+                    .onAppear {
+                        startPageBookmarks = BrowserDataRepository.shared.loadBookmarks(limit: 24)
+                        historyVM.loadRecent(limit: 24)
+                    }
+                } else {
+                    PhoneBrowserView(tab: tab, viewModel: viewModel, historyVM: historyVM)
+                        .id(tab.id)
+                        .ignoresSafeArea()
+                }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -56,11 +78,17 @@ struct PhoneMainView: View {
             )
         }
         .onAppear {
-            // With no tabs yet the shell has nothing to show; open the switcher
-            // so the list (and its new-tab affordance) is reachable.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            // Launching with no tab at all — nothing restored to an address —
+            // lands on the start page rather than an empty shell: open a fresh
+            // tab, which renders the start page until an address is entered.
+            // Defer one runloop tick so a cold-launch universal link can claim
+            // the launch instead: it sets currentTabId during scene connection,
+            // and this re-check then finds a tab and creates nothing — no
+            // stray blank tab next to the linked one. addNewTab already focuses
+            // and saves; no switchToTab needed.
+            DispatchQueue.main.async {
                 if viewModel.currentTab == nil {
-                    isTabSwitcherPresented = true
+                    viewModel.addNewTab()
                 }
             }
         }
@@ -126,8 +154,18 @@ struct PhoneMainView: View {
             title: TM.active.blackTab(),
             appId: appId
         )
-        viewModel.tabs.append(newTab)
-        viewModel.tabSlotPositions[newTab.id] = viewModel.tabs.count - 1
+        // A cold launch can race the deferred welcome tab: onOpenURL may find
+        // the fresh start-page tab already appended. That tab is still blank,
+        // so take its slot instead of appending a second one — otherwise the
+        // strip keeps a stray blank tab next to the linked app.
+        if let index = viewModel.tabs.firstIndex(where: { $0.id == viewModel.currentTabId }),
+           viewModel.tabs[index].isPhoneStartPage {
+            viewModel.tabs[index] = newTab
+            viewModel.tabSlotPositions[newTab.id] = index
+        } else {
+            viewModel.tabs.append(newTab)
+            viewModel.tabSlotPositions[newTab.id] = viewModel.tabs.count - 1
+        }
         viewModel.currentTabId = newTab.id
         isTabSwitcherPresented = false
     }

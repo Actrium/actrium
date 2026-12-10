@@ -26,13 +26,13 @@ cargo build --release --lib --features guest-storage-sqlcipher --target x86_64-a
 
 if [[ "$MACOS_ONLY" == "0" ]]; then
     echo "==> Building for aarch64-apple-ios..."
-    cargo build --release --lib --target aarch64-apple-ios
+    cargo build --release --lib --features guest-storage-sqlcipher --target aarch64-apple-ios
 
     echo "==> Building for aarch64-apple-ios-sim..."
-    cargo build --release --lib --target aarch64-apple-ios-sim
+    cargo build --release --lib --features guest-storage-sqlcipher --target aarch64-apple-ios-sim
 
     echo "==> Building for x86_64-apple-ios..."
-    cargo build --release --lib --target x86_64-apple-ios
+    cargo build --release --lib --features guest-storage-sqlcipher --target x86_64-apple-ios
 fi
 
 echo "==> Generating UniFFI Swift bindings..."

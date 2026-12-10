@@ -135,6 +135,15 @@ final class RealmServiceBindings {
         let subscriptionId: UUID
         let task: Task<Void, Never>
     }
+    private struct AssuranceSource {
+        let scope: RealmDiscoveryAssuranceScope
+        let snapshot: RealmDiscoverySnapshot
+        let validate: RealmDiscoveryValidation
+        var review: RealmDiscoveryAssuranceReview?
+        var pendingReview: UUID?
+    }
+    private var discoveryRequests: [UUID: UUID] = [:]
+    private var assuranceSources: [UUID: AssuranceSource] = [:]
     private var bindings: [UUID: any RealmServiceBindingHandle] = [:]
     private var replyStreams: [UUID: ReplyRegistration] = [:]
     private var replyTeardowns: [ReplyStreamKey: ReplyTeardown] = [:]
@@ -210,6 +219,8 @@ final class RealmServiceBindings {
     }
 
     func remove(_ tabId: UUID) {
+        discoveryRequests.removeValue(forKey: tabId)
+        assuranceSources = assuranceSources.filter { $0.key != tabId && $0.value.scope.sourceTabId != tabId }
         retireReplyStreams(for: tabId)
         guard let binding = bindings.removeValue(forKey: tabId) else { return }
         bindingTabs.removeValue(forKey: binding.id)
@@ -258,7 +269,7 @@ final class RealmServiceBindings {
         let request = try JSONDecoder().decode(RealmDiscoveryRequest.self, from: Data(requestJSON.utf8))
         let failure: RealmServiceFailure
         do {
-            let (payload, validate) = try await discoveryPayload(for: request.operation, from: tabId) { update, validate in
+            let (payload, validate) = try await discoveryPayload(for: request.operation, requestID: request.id, from: tabId) { update, validate in
                 try await send(Self.encodeDiscoveryReply(id: request.id, payload: .progress(update)), false, validate)
             }
             let reply = try Self.encodeDiscoveryReply(id: request.id, payload: payload)
@@ -266,6 +277,8 @@ final class RealmServiceBindings {
             return reply
         } catch let error as IPCError {
             throw error
+        } catch let error as AssuranceFailure {
+            failure = RealmServiceFailure(code: error.code, message: "Verifier details are unavailable.")
         } catch let error as RealmDiscoveryConnectionChanged {
             failure = RealmServiceFailure(code: RealmDiscoveryConnectionChanged.code, message: error.localizedDescription)
         } catch {
@@ -282,7 +295,7 @@ final class RealmServiceBindings {
     }
 
     private func discoveryPayload(
-        for operation: RealmDiscoveryRequest.Operation, from tabId: UUID,
+        for operation: RealmDiscoveryRequest.Operation, requestID: UUID, from tabId: UUID,
         publish: @escaping @MainActor (RealmDiscoveryProgress, @escaping RealmDiscoveryValidation) async throws -> Void
     ) async throws -> (RealmDiscoveryReply.Payload, RealmDiscoveryValidation) {
         let tabs = openTabs()
@@ -291,6 +304,8 @@ final class RealmServiceBindings {
         }
         switch operation {
         case .listTabs:
+            discoveryRequests.removeValue(forKey: tabId)
+            assuranceSources.removeValue(forKey: tabId)
             let sources = tabs.compactMap { tab -> RealmDiscoveryTab? in
                 guard let binding = binding(for: tab.id) else { return nil }
                 return RealmDiscoveryTab(
@@ -299,6 +314,8 @@ final class RealmServiceBindings {
             }
             return (.tabs(sources), {})
         case .discover(let sourceTabId, let sourceBindingId):
+            discoveryRequests[tabId] = requestID
+            assuranceSources.removeValue(forKey: tabId)
             guard tabs.contains(where: { $0.id == sourceTabId }), let binding = binding(for: sourceTabId) else {
                 throw RealmServiceError(message: "The source Realm tab is no longer available.")
             }
@@ -310,8 +327,90 @@ final class RealmServiceBindings {
                 try await publish(update, validate)
             }
             try validateDiscoverySource(binding, sourceTabId: sourceTabId, discoveryTabId: tabId)
-            return (.snapshot(result.snapshot), result.validate)
+            guard discoveryRequests[tabId] == requestID else { throw CancellationError() }
+            let graph = result.snapshot
+            let snapshot = RealmDiscoverySnapshot(
+                realm: graph.realm, frontType: graph.frontType, frontId: graph.frontId,
+                serviceType: graph.serviceType, serviceId: graph.serviceId,
+                dependencies: graph.dependencies, discoveryId: requestID
+            )
+            let scope = RealmDiscoveryAssuranceScope(
+                tabId: tabId, sourceTabId: sourceTabId, sourceBindingId: sourceBindingId, discoveryId: requestID
+            )
+            assuranceSources[tabId] = AssuranceSource(scope: scope, snapshot: snapshot, validate: result.validate)
+            return (.snapshot(snapshot), result.validate)
+        case .getApplicationAssurance(let scope):
+            return try await reviewAssurance(scope, requestID: requestID, tabId: tabId)
+        case .queryActrAssuranceDetail(let scope, let reviewId, let actrId, let digest):
+            return try await reviewDetail(scope, reviewId: reviewId, actrId: actrId, digest: digest, tabId: tabId)
         }
+    }
+
+    private struct AssuranceFailure: Error {
+        let code: String
+    }
+
+    private struct AssuranceResult: Decodable {
+        let application: RealmDiscoveryApplicationHealth
+        let rows: [RealmDiscoveryActrHealth]
+    }
+
+    private func assuranceSource(
+        _ scope: RealmDiscoveryAssuranceScope, tabId: UUID
+    ) throws -> (AssuranceSource, RealmServiceBinding) {
+        guard scope.tabId == tabId, let context = assuranceSources[tabId], context.scope == scope,
+              let binding = binding(for: scope.sourceTabId), binding.id == scope.sourceBindingId else {
+            throw RealmDiscoveryConnectionChanged()
+        }
+        try validateDiscoverySource(binding, sourceTabId: scope.sourceTabId, discoveryTabId: tabId)
+        try context.validate()
+        return (context, binding)
+    }
+
+    private func reviewAssurance(
+        _ scope: RealmDiscoveryAssuranceScope, requestID: UUID, tabId: UUID
+    ) async throws -> (RealmDiscoveryReply.Payload, RealmDiscoveryValidation) {
+        let (context, binding) = try assuranceSource(scope, tabId: tabId)
+        assuranceSources[tabId]?.pendingReview = requestID
+        let result = try await binding.getApplicationAssurance(in: context.snapshot, validate: context.validate)
+        _ = try assuranceSource(scope, tabId: tabId)
+        guard assuranceSources[tabId]?.pendingReview == requestID else { throw CancellationError() }
+        let payload = result.valueJson.flatMap {
+            try? JSONDecoder().decode(AssuranceResult.self, from: Data($0.utf8))
+        }
+        let review = RealmDiscoveryAssuranceReview(
+            source: scope, reviewId: requestID,
+            application: payload?.application ?? RealmDiscoveryApplicationHealth(
+                unavailableCode: result.unavailableCode ?? "ASSURANCE_INVALID"
+            ),
+            rows: payload?.rows ?? []
+        )
+        assuranceSources[tabId]?.review = review
+        return (.assurance(review), context.validate)
+    }
+
+    private func reviewDetail(
+        _ scope: RealmDiscoveryAssuranceScope, reviewId: UUID, actrId: String, digest: String, tabId: UUID
+    ) async throws -> (RealmDiscoveryReply.Payload, RealmDiscoveryValidation) {
+        let (context, binding) = try assuranceSource(scope, tabId: tabId)
+        func stillCurrent(_ review: RealmDiscoveryAssuranceReview?) -> Bool {
+            guard review?.reviewId == reviewId else { return false }
+            let now = UInt64(max(0, Date().timeIntervalSince1970 * 1000))
+            return review?.rows.contains {
+                $0.actrId == actrId && $0.stateDigestHex == digest && ($0.validUntilMs ?? 0) > now
+            } == true
+        }
+        guard stillCurrent(context.review) else { throw AssuranceFailure(code: "STATE_CHANGED") }
+        let result = try await binding.getActrAssuranceDetail(
+            in: context.snapshot, actrId: actrId, digest: digest, validate: context.validate
+        )
+        let (latest, _) = try assuranceSource(scope, tabId: tabId)
+        guard stillCurrent(latest.review) else { throw AssuranceFailure(code: "STATE_CHANGED") }
+        guard let json = result.valueJson else {
+            throw AssuranceFailure(code: result.unavailableCode ?? "ASSURANCE_INVALID")
+        }
+        let detail = try JSONDecoder().decode(RealmDiscoveryAssuranceEvidence.self, from: Data(json.utf8))
+        return (.assuranceDetail(RealmDiscoveryAssuranceDetail(reviewId: reviewId, evidence: detail)), context.validate)
     }
 
     private func validateDiscoverySource(_ binding: RealmServiceBinding, sourceTabId: UUID, discoveryTabId: UUID) throws {
@@ -704,6 +803,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         let signalingURL: String
         let stunURLs: [String]
         let turnURLs: [String]
+        let verifierProfileSequence: UInt64?
 
         init(profile: AppProfileInfo, verifiedProfileBody: Data) throws {
             let provider = try JSONDecoder().decode(ProfileDocument.self, from: verifiedProfileBody).provider
@@ -718,6 +818,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
             signalingURL = signaling.url
             stunURLs = iceURLs.filter { $0.hasPrefix("stun:") || $0.hasPrefix("stuns:") }
             turnURLs = iceURLs.filter { $0.hasPrefix("turn:") || $0.hasPrefix("turns:") }
+            verifierProfileSequence = profile.verifier.map { _ in profile.sequence }
         }
     }
 
@@ -872,7 +973,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         func literal<T: Encodable>(_ value: T) throws -> String {
             try String(decoding: encoder.encode(value), as: UTF8.self)
         }
-        self.configuration = try """
+        var configuration = try """
         edition = 1
         [signaling]
         url = \(literal(connection.signalingURL))
@@ -895,9 +996,20 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         kind = "static"
         pubkey_b64 = \(literal(trustedFrontKey.base64EncodedString()))
         """
+        if let verifier = profile.verifier {
+            configuration += try """
+
+            [verifier]
+            url = \(literal(verifier.url))
+            public_key = \(literal(verifier.publicKey))
+            policy_digest = \(literal(verifier.policyDigest))
+            profile_sequence = \(profile.sequence)
+            """
+        }
+        self.configuration = configuration
     }
 
-    func replacingConnection(_ connection: Connection) throws -> RealmServiceBinding {
+    func replacingConnection(_ connection: Connection, profile: RealmProfileInfo) throws -> RealmServiceBinding {
         guard !stopped else { throw CancellationError() }
         return try RealmServiceBinding(
             connection: connection, profile: profile, front: front, metadata: metadata, frontType: frontType,
@@ -1057,8 +1169,9 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         let snapshot = try await Self.discoverySnapshot(in: profile, publish: publish) {
             let connection = try await self.readyConnection()
             let reference = connection.reference
+            let front = reference.actrId()
             return DiscoveryConnection(
-                front: reference.actrId(), service: connection.target,
+                front: front, service: connection.target,
                 prepareService: { target in
                     // An attached session has already been verified by readyConnection().
                     if connection.session == nil {
@@ -1067,7 +1180,8 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
                 },
                 lookup: { type in try await reference.discover(targetType: type, count: 1).first },
                 validate: { [publishedRuntimeID] in
-                    guard publishedRuntimeID.withLock({ $0 }) == connection.id else {
+                    guard publishedRuntimeID.withLock({ $0 }) == connection.id,
+                          reference.actrId() == front else {
                         throw RealmDiscoveryConnectionChanged()
                     }
                 }
@@ -1075,6 +1189,36 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         }
         guard !stopped else { throw CancellationError() }
         return snapshot
+    }
+
+    func getApplicationAssurance(
+        in snapshot: RealmDiscoverySnapshot, validate: RealmDiscoveryValidation
+    ) async throws -> ActrBindings.VerifierResponse {
+        guard profile.verifier != nil else {
+            return ActrBindings.VerifierResponse(valueJson: nil, unavailableCode: "VERIFIER_NOT_CONFIGURED")
+        }
+        guard let front = snapshot.frontId else { throw RealmDiscoveryConnectionChanged() }
+        let connection = try await readyConnection()
+        try validate()
+        let response = await connection.reference.getApplicationAssurance(
+            frontId: front, serviceId: snapshot.serviceId,
+            dependencyIds: snapshot.dependencies.compactMap(\.actrId)
+        )
+        try validate()
+        return response
+    }
+
+    func getActrAssuranceDetail(
+        in snapshot: RealmDiscoverySnapshot, actrId: String, digest: String, validate: RealmDiscoveryValidation
+    ) async throws -> ActrBindings.VerifierResponse {
+        guard let front = snapshot.frontId else { throw RealmDiscoveryConnectionChanged() }
+        let connection = try await readyConnection()
+        try validate()
+        let response = await connection.reference.getActrAssuranceDetail(
+            frontId: front, actrId: actrId, expectedStateDigest: digest
+        )
+        try validate()
+        return response
     }
 
     typealias DiscoveryLookup = @Sendable (ActrBindings.ActrType) async throws -> ActrBindings.ActrId?

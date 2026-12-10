@@ -14,6 +14,10 @@ pub struct ServicesConfig {
     #[serde(default)]
     pub asp: Option<AspServiceConfig>,
 
+    /// Optional HTTPS Verifier with policies indexed by Realm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verifier: Option<super::verifier::VerifierConfig>,
+
     /// Optional content-addressed `.actr` artifact hosting.
     #[serde(default)]
     pub packages: Option<PackagesConfig>,

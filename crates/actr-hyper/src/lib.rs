@@ -164,6 +164,8 @@ pub mod dispatch;
 #[cfg(not(target_arch = "wasm32"))]
 mod package_runtime;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod verifier;
+#[cfg(not(target_arch = "wasm32"))]
 pub use package_runtime::{
     read_v2_lock as verified_package_lock, read_v2_lock_with as verified_package_lock_with,
     validate_realm_front_dependency,
@@ -482,6 +484,7 @@ struct Attachment {
     /// registration inputs.
     verified: Option<VerifiedRuntimePackage>,
     v2_service_spec: Option<ServiceSpec>,
+    precheck: Option<verifier::Snapshot>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -657,6 +660,8 @@ pub(crate) struct LoadedWorkload {
     pub v2_service_spec: Option<ServiceSpec>,
     /// Backend selected from the signed workload profile or legacy target.
     pub binary_kind: BinaryKind,
+    /// Whether the loaded WASM component runs with scoped egress active.
+    pub scoped_egress: bool,
     /// Ready-to-attach runtime workload.
     pub workload: crate::workload::Workload,
 }
@@ -987,6 +992,20 @@ impl Node<Init> {
             .link(FrontWorkload { events })
             .await?;
         let attachment = attached.attachment.as_mut().expect("attached Front");
+        if attachment.node.config.verifier.is_some() {
+            let components = verifier::keel_components(front_manifest, front.bytes());
+            let verified_components = components.is_some();
+            let mut snapshot = verifier::Snapshot::package(
+                front_manifest,
+                actr_protocol::verifier::hash_bytes(front.bytes()),
+                components,
+                false,
+            );
+            if !verified_components {
+                snapshot.capabilities.catalog_digest = None;
+            }
+            attachment.precheck = Some(snapshot);
+        }
         attachment.verified = Some(front_identity);
         Ok(attached)
     }
@@ -1094,7 +1113,16 @@ impl Node<Init> {
             runtime_config.wasi_data_access,
         );
         let loaded = load_workload_package_inner(&self.hyper, package, wasi_data_dir).await?;
-        self.finish_package_attach(loaded).await
+        let precheck = runtime_config.verifier.as_ref().map(|_| {
+            let RuntimePackageManifest::V2(manifest) = &loaded.verified.manifest;
+            verifier::Snapshot::package(
+                manifest,
+                actr_protocol::verifier::hash_bytes(package.bytes()),
+                None,
+                loaded.scoped_egress,
+            )
+        });
+        self.finish_package_attach(loaded, precheck).await
     }
 
     /// Verify a local OCI package and attach it to this Node.
@@ -1136,7 +1164,7 @@ impl Node<Init> {
         ))]
         {
             let loaded = load_oci_workload(&self.hyper, config, verified.package).await?;
-            self.finish_package_attach(loaded).await
+            self.finish_package_attach(loaded, None).await
         }
         #[cfg(not(all(
             feature = "oci-engine",
@@ -1170,7 +1198,11 @@ impl Node<Init> {
             .ok_or_else(|| HyperError::Config("OCI requires [hyper.oci] host configuration".into()))
     }
 
-    async fn finish_package_attach(self, loaded: LoadedWorkload) -> HyperResult<Node<Attached>> {
+    async fn finish_package_attach(
+        self,
+        loaded: LoadedWorkload,
+        precheck: Option<verifier::Snapshot>,
+    ) -> HyperResult<Node<Attached>> {
         let mut runtime_config = self
             .pending_runtime_config
             .expect("Node<Init> without pending runtime config");
@@ -1215,6 +1247,7 @@ impl Node<Init> {
                 node: node_inner,
                 verified: Some(loaded.verified),
                 v2_service_spec: loaded.v2_service_spec,
+                precheck,
             }),
             pending_runtime_config: None,
             pending_linked_manifest: None,
@@ -1283,6 +1316,7 @@ impl Node<Init> {
                 node: node_inner,
                 verified: None,
                 v2_service_spec: None,
+                precheck: None,
             }),
             pending_runtime_config: None,
             pending_linked_manifest: None,
@@ -1993,10 +2027,31 @@ impl Node<Registered> {
 
     /// Start the attached, registered node and return the live [`ActrRef`].
     pub async fn start(self) -> actr_protocol::ActrResult<crate::actr_ref::ActrRef> {
-        let Attachment { node, .. } = self
+        let Attachment {
+            node,
+            precheck,
+            verified,
+            ..
+        } = self
             .attachment
             .expect("Node<Registered> without attachment");
-        node.start().await
+        let binding = node.config.verifier.clone();
+        let facts = precheck.or_else(|| {
+            if binding.is_some() && verified.is_none() {
+                return verifier::Snapshot::linked(&node.config.actr_type().version).ok();
+            }
+            None
+        });
+        let reference = node.start().await?;
+        if let Some(binding) = binding {
+            verifier::start(
+                &reference,
+                binding,
+                facts,
+                self.hyper.config.storage_root.clone(),
+            );
+        }
+        Ok(reference)
     }
 
     /// Create a network event handle for platform callbacks. Must be called
@@ -2206,6 +2261,7 @@ async fn load_oci_workload(
     Ok(LoadedWorkload {
         verified: verified.verification().clone(),
         binary_kind: BinaryKind::Oci,
+        scoped_egress: false,
         workload: crate::workload::Workload::Oci(workload),
         packaged_lock: lock,
         v2_service_spec,
@@ -2222,7 +2278,7 @@ pub(crate) async fn load_workload_package_inner(
     let verified = verify_package_for_hyper(inner, bytes).await?;
     let max_bytes = inner.config.resolved_wasm_limits().max_component_bytes;
     let RuntimePackageManifest::V2(manifest) = &verified.manifest;
-    let (binary_kind, workload, packaged_lock, v2_service_spec) = {
+    let (binary_kind, has_scoped_egress, workload, packaged_lock, v2_service_spec) = {
         let privacy_contract = manifest
             .read_privacy_contract(bytes, max_bytes)
             .map_err(|error| HyperError::InvalidManifest(error.to_string()))?;
@@ -2247,6 +2303,7 @@ pub(crate) async fn load_workload_package_inner(
             ));
         }
         let native = manifest.workload.profile == "actr.native/1";
+        let has_scoped_egress = !native && scoped_egress.is_some();
         let grants = if native {
             package_runtime::validate_native_host(manifest)?;
             None
@@ -2296,11 +2353,18 @@ pub(crate) async fn load_workload_package_inner(
                 .await?,
             )
         };
-        (binary_kind, workload, packaged_lock, service_spec)
+        (
+            binary_kind,
+            has_scoped_egress,
+            workload,
+            packaged_lock,
+            service_spec,
+        )
     };
     Ok(LoadedWorkload {
         verified,
         binary_kind,
+        scoped_egress: has_scoped_egress,
         workload,
         packaged_lock,
         v2_service_spec,

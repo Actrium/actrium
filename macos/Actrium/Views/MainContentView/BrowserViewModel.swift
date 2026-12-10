@@ -5,6 +5,7 @@ import CryptoKit
 import UniformTypeIdentifiers
 import ActrBindings
 import ActriumCore  // AppleActrPackageSignatureError (15-B B8 error pages)
+import WebKit     // hasOnlySecureContent for the tab security badge
 
 private let logger = AppLogger.viewModel
 
@@ -396,6 +397,8 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         currentTabId = id
         // Ensure actrium is in focus mode when switching tabs
         actriumMode = .focus(tabId: id)
+        // The badge reflects the tab being brought forward, not the one left.
+        refreshTabSecurityState(for: id)
         persistBrowserPageSession()
     }
 
@@ -1016,6 +1019,39 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         guard let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
         tabs[index].title = title
         persistBrowserPageSession()
+    }
+
+    /// Re-read a tab's address verdict from its live web view and store it, so
+    /// the security badge matches what WebKit currently reports. Called on
+    /// navigation events and tab switches; never creates a web view.
+    ///
+    /// WebKit's mixed-content verdict describes the committed document, not
+    /// the address bar. `navigateCurrentTab` writes the destination before
+    /// WebKit swaps documents, the URL observer reports provisional
+    /// destinations, and failed navigations leave the destination address
+    /// behind — in each case reading the verdict would pair the new address
+    /// with the previous document and badge an unvalidated page `.trusted`.
+    /// The verdict is therefore only read when the tab's address is exactly
+    /// the one the committed document reports (the holder's `committedURL`,
+    /// advanced only by a finished navigation or a same-document URL change);
+    /// otherwise https resolves to `.unknown` (grey) until the navigation that
+    /// owns the address finishes and re-reports.
+    func refreshTabSecurityState(for tabId: UUID) {
+        guard let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        guard let holder = WebViewHolderManager.shared.existingHolder(for: tabId) else {
+            let state = TabSecurityState.resolve(url: tabs[index].url, hasOnlySecureContent: nil)
+            guard tabs[index].securityState != state else { return }
+            tabs[index].securityState = state
+            return
+        }
+        let state = TabSecurityState.resolve(
+            url: tabs[index].url ?? holder.currentURL,
+            hasOnlySecureContent: tabs[index].url == holder.committedURL
+                ? holder.webView.hasOnlySecureContent
+                : nil
+        )
+        guard tabs[index].securityState != state else { return }
+        tabs[index].securityState = state
     }
 
     /// Update URL for a specific tab (for web navigation)
@@ -2102,7 +2138,7 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                         if connection != activeBinding.connection {
                             bindingHandoff = activeBinding
                             try await activeBinding.suspendForLocalFrontReplacement()
-                            let replacement = try await activeBinding.replacingConnection(connection)
+                            let replacement = try await activeBinding.replacingConnection(connection, profile: profile)
                             candidateBinding = replacement
                             try await replacement.prepareForSwitch()
                             let replaced = try await bindings.replaceConnection(

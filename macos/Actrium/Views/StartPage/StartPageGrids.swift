@@ -28,6 +28,54 @@ struct FavoritesGrid: View {
     }
 }
 
+// MARK: - Site Icon
+
+/// Rounded tile holding a site's own icon, falling back to the first letter of
+/// the site name on the section's tint when the site publishes no icon.
+private struct StartPageSiteIcon: View {
+    let url: URL?
+    let fallbackText: String
+    let fallbackBackground: Color
+    let fallbackForeground: Color
+    let size: CGFloat
+    let cornerRadius: CGFloat
+
+    @State private var icon: NSImage?
+
+    /// The icon reads as the tile's subject, so it sits inset on the plate
+    /// rather than filling it: an upscaled favicon edge to edge blurs, and the
+    /// tint has to stay visible behind the letter fallback.
+    private var iconSide: CGFloat { (size * 0.62).rounded() }
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: cornerRadius)
+                .fill(fallbackBackground)
+
+            if let icon {
+                Image(nsImage: icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: iconSide, height: iconSide)
+            } else {
+                Text(fallbackText)
+                    .font(.system(size: size * 0.42, weight: .medium))
+                    .foregroundColor(fallbackForeground)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+        .task(id: url?.host) {
+            guard let url else {
+                icon = nil
+                return
+            }
+            icon = await FaviconCache.shared.image(for: url)
+        }
+    }
+}
+
 /// Single favorite item
 private struct FavoriteItem: View {
     let bookmark: Bookmark
@@ -41,15 +89,14 @@ private struct FavoriteItem: View {
         let colors = StartPageColors.colors(for: bookmark.title)
 
         VStack(spacing: 8) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(colors.background)
-                    .frame(width: iconSize, height: iconSize)
-
-                Text(firstChar)
-                    .font(.system(size: 28, weight: .medium))
-                    .foregroundColor(colors.text)
-            }
+            StartPageSiteIcon(
+                url: bookmark.appURL,
+                fallbackText: firstChar,
+                fallbackBackground: colors.background,
+                fallbackForeground: colors.text,
+                size: iconSize,
+                cornerRadius: 16
+            )
 
             Text(bookmark.title)
                 .font(.system(size: 11))
@@ -105,18 +152,17 @@ private struct HistoryGridItem: View {
         let firstChar = String(domain.prefix(1)).uppercased()
 
         VStack(spacing: 6) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(StartPageColors.historyIconBackground)
-                    .frame(width: iconSize, height: iconSize)
-
-                Text(firstChar)
-                    .font(.system(size: 24, weight: .medium))
-                    .foregroundColor(StartPageColors.historyIconText)
-            }
+            StartPageSiteIcon(
+                url: item.appURL,
+                fallbackText: firstChar,
+                fallbackBackground: StartPageColors.historyIconBackground,
+                fallbackForeground: StartPageColors.historyIconText,
+                size: iconSize,
+                cornerRadius: 14
+            )
 
             Text(domain)
-                .font(.system(size: 10))
+                .font(.system(size: 11))
                 .foregroundColor(StartPageColors.historyTitle)
                 .lineLimit(1)
                 .truncationMode(.tail)

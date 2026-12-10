@@ -96,7 +96,7 @@ $previousCargo = $env:CARGO
 Push-Location -LiteralPath $repo
 try {
     Invoke-Checked $cargo @('build', '--locked', '--release', '--lib', '--target-dir', $target,
-        '--package', 'actrium-core', '--package', 'libactr')
+        '--package', 'actrium-core', '--package', 'libactr', '--features', 'actrium-core/guest-storage-sqlcipher')
     Update-Bindings $coreGenerator $core @('--config', 'windows/tests/ffi/core-bindings.toml',
         'crates/actrium-core/src/actrium_core.udl')
     if (-not $env:CARGO) { $env:CARGO = $cargo }
