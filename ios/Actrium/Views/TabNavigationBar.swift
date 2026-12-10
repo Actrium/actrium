@@ -214,6 +214,25 @@ struct FocusModeNavigationBar: View {
                     proxy.scrollTo(newTabId, anchor: .center)
                 }
             }
+            // The macOS rest state: the overflow splits to both ends, so
+            // each end carries a pinned, narrowed Tab with its contour
+            // layers — the fold is visible without scrolling first. Sliding
+            // then trades depth between the ends.
+            .onAppear { centreTheStrip(proxy) }
+            .onChange(of: viewModel.tabs.count) { _, _ in centreTheStrip(proxy) }
+        }
+    }
+
+    /// Centres the strip's content so the overflow folds at BOTH ends — the
+    /// macOS rest state. A middle Tab centred leaves half the overflow on each
+    /// side, which the accordion solver turns into one pinned Tab (and its
+    /// contour layers) at each end.
+    private func centreTheStrip(_ proxy: ScrollViewProxy) {
+        let count = viewModel.tabs.count
+        guard count > 0 else { return }
+        let middle = viewModel.tabs[count / 2]
+        withAnimation(.easeInOut(duration: 0.2)) {
+            proxy.scrollTo(middle.id, anchor: .center)
         }
     }
 
