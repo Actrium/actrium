@@ -49,12 +49,19 @@ internal sealed class ActrSupramarkRuntime : IDisposable
         var token = deadline.Token;
         var request = new ActrSupramarkRequest(operation, source, engine, options);
         var completion = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        owner.BeginInvoke((Action)(async () =>
+        try
         {
-            try { completion.TrySetResult(await ProcessOnUiAsync(lane, request, token)); }
-            catch (OperationCanceledException error) { completion.TrySetCanceled(error.CancellationToken); }
-            catch (Exception error) { completion.TrySetException(error); }
-        }));
+            owner.BeginInvoke((Action)(async () =>
+            {
+                try { completion.TrySetResult(await ProcessOnUiAsync(lane, request, token)); }
+                catch (OperationCanceledException error) { completion.TrySetCanceled(error.CancellationToken); }
+                catch (Exception error) { completion.TrySetException(error); }
+            }));
+        }
+        catch (InvalidOperationException error) when (lifetimeToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException("The Windows SupraMark runtime is shutting down.", error, lifetimeToken);
+        }
         try
         {
             return await completion.Task.WaitAsync(token).ConfigureAwait(false);
@@ -75,6 +82,8 @@ internal sealed class ActrSupramarkRuntime : IDisposable
         }
         catch (OperationCanceledException)
         {
+            // WebView2 may still be running the cancelled script. Recreate the
+            // controller on the next request so the lane starts with an idle page.
             lane.CloseController();
             throw;
         }
