@@ -191,6 +191,58 @@ final class GuestFileExportBridgeTests: XCTestCase {
         try startExportAndCancel(next, name: "next.txt")
     }
 
+    func testExportIsCancelledWhenTabRebuildsBeforeInvalidationDelivery() throws {
+        let scene = try currentScene()
+        let tabId = UUID()
+        let fingerprint = "script.export-bridge-rebuild"
+        let session = makeSession(scene: scene, tabId: tabId, fingerprint: fingerprint)
+        defer { session.teardown() }
+        let windowId = session.viewModel.windowId
+
+        var rejection: (code: String?, message: String?)?
+        let settled = expectation(description: "promise rejected")
+
+        GuestFileExportModule().saveInWindow(
+            session.tabId.uuidString,
+            reloadKey: 0,
+            windowId: windowId.uuidString,
+            name: "report.txt",
+            base64: Data("rebuild".utf8).base64EncodedString(),
+            resolver: { _ in XCTFail("A rebuilt Guest must not resolve the old export") },
+            rejecter: { code, message, _ in rejection = (code, message); settled.fulfill() }
+        )
+
+        _ = try XCTUnwrap(pump { session.presentedPicker() }, "Picker was not presented")
+        let exported = RuntimeInstancePool.shared.instance(
+            for: tabId, windowId: windowId, fingerprint: fingerprint
+        )
+
+        // Mirror the watchdog rebuild: destroy the owning bridge while keeping
+        // the tab metadata, then immediately cache the tab's replacement root.
+        // The invalidation notification is still queued on the main queue, so a
+        // cache-based filter would see a live root and drop the signal.
+        RuntimeInstancePool.shared.destroyTab(tabId: tabId, windowId: windowId)
+        RuntimeInstancePool.shared.evictAllIdleInstances(reason: "export rebuild test")
+        let replacement = RuntimeInstancePool.shared.instance(
+            for: tabId, windowId: windowId, fingerprint: fingerprint
+        )
+        XCTAssertFalse(replacement === exported, "The rebuild must allocate a fresh instance")
+        _ = replacement.loadContent(
+            tabId: tabId, windowId: windowId, config: [:], rootViewProvider: { _ in UIView() }
+        )
+        XCTAssertNotNil(
+            RuntimeInstancePool.shared.cachedView(tabId: tabId, windowId: windowId),
+            "The replacement root must exist before the notification is delivered"
+        )
+
+        wait(for: [settled], timeout: 5)
+        XCTAssertEqual(rejection?.code, "file_export_failed")
+        XCTAssertEqual(rejection?.message, "File export is unavailable for this tab or file.")
+        _ = pump { session.presentedPicker() == nil ? true : nil }
+        XCTAssertNil(session.presentedPicker(), "Pending picker must be dismissed")
+        XCTAssertNil(session.stagedFile(named: "report.txt"), "Staging must be cleaned up")
+    }
+
     // MARK: - Save flow
 
     func testSaveResolvesSavedFalseOnCancelAndCleansStaging() throws {

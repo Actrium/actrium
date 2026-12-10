@@ -137,6 +137,11 @@ final class GuestFileExportModule: NSObject {
               )?.window
         else { return nil }
         let owningWindowId = viewModel.windowId
+        // Capture the bridge that hosted this export. The watchdog keeps the
+        // tab bound while destroying that instance, and SwiftUI may have
+        // already cached a replacement root by the time a notification is
+        // delivered, so only identity identifies our Guest session.
+        let owningInstance = RuntimeInstancePool.shared.instance(hosting: id, windowId: owningWindowId)
         let ownsTab: () -> Bool = { @MainActor in
             guard let current = BrowserViewModel.instance(
                 windowId: owningWindowId, containingTabId: id, reloadNonce: reloadKey
@@ -162,13 +167,16 @@ final class GuestFileExportModule: NSObject {
             .map { _ in () }
         // The runtime watchdog invalidates a bridge while keeping the tab array
         // untouched, so a picker could otherwise outlive the Guest that opened
-        // it. The destroyed instance drops the tab's cached root view, which
-        // scopes this signal to the tabs that bridge actually hosted.
+        // it. Match the posted instance to the bridge that hosted this session:
+        // a replacement root for the same tab may already be cached by the time
+        // the main queue delivers the notification, so asking whether the tab
+        // still has a cached view would drop the original bridge's signal.
         let runtimeInvalidation = NotificationCenter.default
             .publisher(for: .actriumRuntimeInstanceDidInvalidate)
             .receive(on: DispatchQueue.main)
-            .filter { _ in
-                RuntimeInstancePool.shared.cachedView(tabId: id, windowId: owningWindowId) == nil
+            .filter { notification in
+                guard let owningInstance else { return false }
+                return notification.object as? RuntimeInstance === owningInstance
             }
             .map { _ in () }
         let invalidation = Publishers.Merge(tabInvalidation, runtimeInvalidation)
