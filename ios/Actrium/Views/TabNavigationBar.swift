@@ -321,7 +321,10 @@ struct FocusModeNavigationBar: View {
                 }
             }
         }
-        .frame(width: regionRight - regionLeft, height: stripHeight, alignment: .leading)
+        // The strip spans the whole bar; the Tab region is the inset inside it
+        // (regionLeft … regionRight), and that is where the slots place their
+        // Tabs. The clip covers the bar, so nothing escapes the chrome.
+        .frame(width: max(availableWidth, 0), height: stripHeight, alignment: .leading)
         .clipped()
         .contentShape(Rectangle())
         .gesture(
@@ -372,7 +375,6 @@ struct FocusModeNavigationBar: View {
             // over it through a soft gradient head — no hard clip mask.
             pinnedStackStrip
         }
-        .padding(.leading, viewModel.multipleWindowMode ? 0 : 65)
         .background(barColor)
     }
 
