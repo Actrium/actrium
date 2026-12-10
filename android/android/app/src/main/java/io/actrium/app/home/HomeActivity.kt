@@ -605,11 +605,14 @@ class HomeActivity : AppCompatActivity() {
         val openAddress = GuestTabStore.takeOpenRequest()
         if (openAddress != null) {
             val openTab = GuestTabStore.tabs().firstOrNull { it.address == openAddress }
-            if (openTab != null) {
-                // Reuse the already-open tab. Activation must precede submit:
-                // web tabs are never "loaded", and loadWebPage converts the
-                // active tab in place — without this, revisiting a favorite
-                // would replace an unrelated tab and duplicate the open one.
+            if (openTab != null && AddressEntry.parse(openTab.address) is AddressEntry.Web) {
+                // Web tabs are never "loaded", so activation must precede
+                // submit: loadWebPage converts the active tab in place, and
+                // without this the reload would replace an unrelated tab and
+                // duplicate the favorite's tab. Unloaded guest tabs keep the
+                // old flow — loadVerifiedFront activates them on success, and
+                // its failure rollback needs previousActive to stay the tab
+                // actually on screen.
                 GuestTabStore.setActive(openTab.tabId)
             }
             if (openTab == null || !openTab.isLoaded) {
@@ -618,6 +621,7 @@ class HomeActivity : AppCompatActivity() {
                 viewModel.submit(openAddress)
                 return
             }
+            GuestTabStore.setActive(openTab.tabId)
         }
         val active = GuestTabStore.activeTab()
         when {
