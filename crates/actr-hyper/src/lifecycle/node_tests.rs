@@ -3585,6 +3585,65 @@ async fn incoming_guard_rechecks_a_message_queued_before_revocation() {
     );
 }
 
+fn ordinary_authorization_guard() -> Arc<dyn crate::lifecycle::IncomingGuard> {
+    let front_type = acl_client_type();
+    Arc::new(crate::actrium::ordinary::OrdinaryServiceGuard::new(
+        crate::actrium::FrontSessionMetadata {
+            service_type: ActrType {
+                name: "service".to_string(),
+                ..front_type.clone()
+            },
+            front_actr_type: front_type,
+            package_digest: vec![0; 32],
+            guest_digest: vec![0; 32],
+            protocol_fingerprint: vec![0; 32],
+            runtime: actrium_runtime::Runtime {
+                actrium_version: "1.0.0".to_string(),
+                front_host_api: "1.0".to_string(),
+                keel_api: "1.0".to_string(),
+            },
+            program_capabilities: std::collections::BTreeSet::new(),
+            routes: std::collections::BTreeMap::from([(
+                "echo".to_string(),
+                std::collections::BTreeSet::new(),
+            )]),
+        },
+    ))
+}
+
+/// Ordinary requests carry no Actrium session metadata, so the guard's policy
+/// is what binds their replies to the request's own ingress generation.
+#[test]
+fn ingress_reply_channel_binds_ordinary_replies_per_request() {
+    let guard = ordinary_authorization_guard();
+    let peer = acl_peer(7);
+    let relay = verified_peer(&peer, 1);
+    let rtc = verified_peer(&peer, 2);
+    let request = RpcEnvelope {
+        request_id: "shared-request".to_string(),
+        route_key: "echo".to_string(),
+        direction: Some(actr_protocol::Direction::Request as i32),
+        ..Default::default()
+    };
+    assert_eq!(request.metadata.len(), 0, "no session metadata involved");
+
+    assert_eq!(
+        ingress_reply_channel(&request, Some(relay.clone()), Some(&guard)),
+        Some(relay.clone())
+    );
+    // The same request id arriving on another channel keeps its own binding:
+    // Hyper's dedup key lets such requests execute independently, so a reply
+    // binding keyed by request id would cross them.
+    assert_eq!(
+        ingress_reply_channel(&request, Some(rtc.clone()), Some(&guard)),
+        Some(rtc)
+    );
+    // Without the policy an ordinary reply keeps direct-RTC promotion, and an
+    // unverified request has no channel to bind to.
+    assert_eq!(ingress_reply_channel(&request, Some(relay), None), None);
+    assert_eq!(ingress_reply_channel(&request, None, Some(&guard)), None);
+}
+
 fn verified_peer(
     peer: &ActrId,
     channel_generation: u64,

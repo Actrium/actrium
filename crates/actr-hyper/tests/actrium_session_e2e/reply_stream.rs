@@ -196,19 +196,27 @@ async fn start_ordinary_service(
     reply_ready: Arc<Notify>,
 ) -> ActrRef {
     let params = attach_params();
-    register_node(server, dir, service_type(), EchoWorkload { reply_ready })
-        .await
-        .with_ordinary_service_authorization(FrontSessionMetadata {
-            service_type: service_type(),
-            front_actr_type: front_type(),
-            package_digest: params.package_digest,
-            guest_digest: params.guest_digest,
-            protocol_fingerprint: params.protocol_fingerprint,
-            runtime: params.runtime,
-            program_capabilities: BTreeSet::from([READ.to_owned()]),
-            routes: BTreeMap::from([(ROUTE.to_owned(), BTreeSet::from([READ.to_owned()]))]),
-        })
-        .start()
-        .await
-        .unwrap()
+    register_node(
+        server,
+        dir,
+        service_type(),
+        EchoWorkload {
+            reply_ready,
+            ..EchoWorkload::default()
+        },
+    )
+    .await
+    .with_ordinary_service_authorization(FrontSessionMetadata {
+        service_type: service_type(),
+        front_actr_type: front_type(),
+        package_digest: params.package_digest,
+        guest_digest: params.guest_digest,
+        protocol_fingerprint: params.protocol_fingerprint,
+        runtime: params.runtime,
+        program_capabilities: BTreeSet::from([READ.to_owned()]),
+        routes: BTreeMap::from([(ROUTE.to_owned(), BTreeSet::from([READ.to_owned()]))]),
+    })
+    .start()
+    .await
+    .unwrap()
 }
