@@ -2580,6 +2580,8 @@ loran-publisher-registry
 loran-issuer
 loran-admin
 loran-sdk
+asp-protocol
+loran-asp
 loran-server
 EOF
 )

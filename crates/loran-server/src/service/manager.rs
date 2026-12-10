@@ -141,7 +141,7 @@ pub struct ServiceManager {
     /// live for the lifetime of the listener (which is not hot-reloaded) and
     /// are cancelled only on shutdown.
     signer_bg_cancel: Option<tokio_util::sync::CancellationToken>,
-    asp: Option<actr_service_provider::server::Server>,
+    asp: Option<loran_asp::server::Server>,
     asp_cancel: Option<tokio_util::sync::CancellationToken>,
     /// Material actually loaded by the dedicated listener, including same-path
     /// certificate/CA/KEK replacements that config comparisons cannot detect.
@@ -716,13 +716,8 @@ impl ServiceManager {
 
     async fn bind_asp(
         &self,
-    ) -> Result<
-        Option<(
-            actr_service_provider::server::Server,
-            actr_service_provider::tls::Listener,
-        )>,
-    > {
-        use actr_service_provider::server::{Config, Server};
+    ) -> Result<Option<(loran_asp::server::Server, loran_asp::tls::Listener)>> {
+        use loran_asp::server::{Config, Server};
 
         let Some(asp) = &self.config.services.asp else {
             return Ok(None);
