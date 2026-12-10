@@ -21,6 +21,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.UUID
 
 /** System file/photo picker and tab-owned attachment cache for Keel file-import. */
@@ -38,6 +39,7 @@ class GuestFileImportController(
         val tabId: String,
         val file: File,
         val name: String,
+        val thumbnail: ByteArray?,
         val canPreview: Boolean,
     )
 
@@ -103,6 +105,49 @@ class GuestFileImportController(
             } catch (e: Exception) {
                 pending = null
                 completion(KeelCapabilityResult.failure(e.message ?: "Could not open the file picker"))
+            }
+        }
+    }
+
+    override fun read(
+        request: KeelCapabilityRequest,
+        fileId: String,
+        offset: Long,
+        completion: (KeelCapabilityResult) -> Unit,
+    ) {
+        scope.launch {
+            try {
+                val cached = ownedFile(request, fileId)
+                val base64 = withContext(Dispatchers.IO) {
+                    RandomAccessFile(cached.file, "r").use { file ->
+                        require(offset in 0..file.length()) { "The selected file read offset is invalid" }
+                        file.seek(offset)
+                        val bytes = ByteArray(minOf(READ_CHUNK_BYTES.toLong(), file.length() - offset).toInt())
+                        file.readFully(bytes)
+                        Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    }
+                }
+                completion(KeelCapabilityResult.success(JSONObject.quote(base64)))
+            } catch (e: Exception) {
+                completion(KeelCapabilityResult.failure(e.message ?: "Could not read the selected file"))
+            }
+        }
+    }
+
+    override fun thumbnail(
+        request: KeelCapabilityRequest,
+        fileId: String,
+        completion: (KeelCapabilityResult) -> Unit,
+    ) {
+        activity.runOnUiThread {
+            try {
+                val thumbnail = ownedFile(request, fileId).thumbnail
+                val payload = thumbnail?.let {
+                    JSONObject.quote(Base64.encodeToString(it, Base64.NO_WRAP))
+                } ?: "null"
+                completion(KeelCapabilityResult.success(payload))
+            } catch (e: Exception) {
+                completion(KeelCapabilityResult.failure(e.message ?: "The attachment thumbnail is unavailable"))
             }
         }
     }
@@ -248,7 +293,7 @@ class GuestFileImportController(
                 val id = UUID.randomUUID().toString()
                 val file = File(directory, id)
                 file.writeBytes(selected.bytes)
-                cachedFiles[id] = CachedFile(request.tabId, file, selected.name, selected.canPreview)
+                cachedFiles[id] = CachedFile(request.tabId, file, selected.name, selected.thumbnail, selected.canPreview)
                 result.put(JSONObject()
                     .put("fileId", id)
                     .put("name", selected.name)
@@ -351,6 +396,7 @@ class GuestFileImportController(
     companion object {
         private const val MAX_FILES = 10
         private const val MAX_TOTAL_BYTES = 7 * 1024 * 1024
+        private const val READ_CHUNK_BYTES = 256 * 1024
         private const val MAX_THUMBNAIL_BYTES = 12 * 1024
         private const val MAX_ACCEPT_FILTERS = 32
         private val MIME_TYPE = Regex("[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+*-]+")
