@@ -23,6 +23,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 SUPRAMARK_SOURCE="${SUPRAMARK_SOURCE:-$(cd "$REPO_ROOT/.." && pwd)/supramark}"
 NODE_MODULES="$REPO_ROOT/packages/actrium/node_modules/@goaskaway"
+# Written once every package is staged. Both ios/Podfile and metro.config.js
+# gate iOS Supramark support on this marker, so a plain npm/pnpm install
+# without staging keeps building and rendering exactly as before.
+STAGING_MARKER="$REPO_ROOT/packages/actrium/node_modules/.supramark-ios-staged"
+rm -f "$STAGING_MARKER"
 
 if [ ! -d "$SUPRAMARK_SOURCE/crates" ]; then
   echo "ERROR: supramark source not found at: $SUPRAMARK_SOURCE" >&2
@@ -39,6 +44,7 @@ packages=(
   "graphviz-anywhere-rn|crates/graphviz-anywhere/packages/react-native|GraphvizNative|GraphvizApi.xcframework"
 )
 
+staged_count=0
 for entry in "${packages[@]}"; do
   IFS='|' read -r npm_name source_rel podspec framework <<< "$entry"
   npm_dir="$NODE_MODULES/$npm_name"
@@ -70,6 +76,13 @@ for entry in "${packages[@]}"; do
   cp "$source_dir/$podspec.podspec" "$npm_dir/$podspec.podspec"
 
   echo "staged $framework -> node_modules/@goaskaway/$npm_name"
+  staged_count=$((staged_count + 1))
 done
 
+if [ "$staged_count" -ne "${#packages[@]}" ]; then
+  echo "ERROR: only $staged_count of ${#packages[@]} packages staged; iOS Supramark stays disabled." >&2
+  exit 1
+fi
+
+printf 'Supramark iOS staging marker. Delete by re-running pnpm install or remove this file to opt out.\n' > "$STAGING_MARKER"
 echo "Supramark iOS frameworks staged. Next: cd ios && pod install"

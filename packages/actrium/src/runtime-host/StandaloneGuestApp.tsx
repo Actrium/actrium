@@ -386,7 +386,7 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     }
     const menus = createGuestMenuComponents(tab.id, tab.reloadKey ?? 0, (error) => {
       logToNative(`[StandaloneGuestApp] Guest menu failed: ${String(error)}`);
-    }, nativeModules?.GuestMenu);
+    }, nativeModules?.GuestMenu, tab.windowId);
     if (v1?.ok && !menus && guestMenuNames.some((name) => v1.manifest.components.includes(name))) {
       failMissingFeature('Native menus are unavailable.');
       return;

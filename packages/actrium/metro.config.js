@@ -26,8 +26,13 @@ const resolveWithDefault = (context, moduleName, platform) =>
   context.resolveRequest(context, moduleName, platform);
 
 // The native Supramark renderer and its SVG backend are linked on both Apple
-// shells; iOS gets the same modules that macOS consumes.
-const usesSupramarkRenderer = (platform) => platform === 'macos' || platform === 'ios';
+// shells. iOS is gated on the staging marker written by
+// ios/Scripts/install-supramark-ios-local.sh: the published @goaskaway
+// packages ship no iOS binaries, so an unstaged install must keep resolving
+// to the "unavailable" fallback (the Podfile gates the pods on this marker).
+const supramarkIosStagingMarker = path.join(projectNodeModules, '.supramark-ios-staged');
+const usesSupramarkRenderer = (platform) =>
+  platform === 'macos' || (platform === 'ios' && fs.existsSync(supramarkIosStagingMarker));
 
 const defaultConfig = getDefaultConfig(projectRoot);
 const customConfig = {

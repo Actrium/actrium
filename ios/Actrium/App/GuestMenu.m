@@ -8,4 +8,11 @@ RCT_EXTERN_METHOD(show:(NSString *)tabId
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
+RCT_EXTERN_METHOD(showInWindow:(NSString *)tabId
+                  reloadKey:(NSNumber *)reloadKey
+                  contentJSON:(NSString *)contentJSON
+                  windowId:(NSString *)windowId
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
 @end

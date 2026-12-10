@@ -38,15 +38,22 @@ target 'Actrium' do
 
   # Guest Markdown/diagram rendering (Supramark). Autolinking is disabled above,
   # so these renderer pods are linked explicitly, mirroring the macOS shell.
-  # The iOS xcframeworks are staged into node_modules by
-  # ios/Scripts/install-supramark-ios-local.sh until upstream ships them on npm.
-  ENV['REACT_NATIVE_NODE_MODULES_DIR'] ||= File.join(actrium_runtime_path, 'node_modules')
-  pod 'GraphvizNative', :path => 'ActriumRuntime/node_modules/@goaskaway/graphviz-anywhere-rn'
-  pod 'RNSVG', :path => 'ActriumRuntime/node_modules/react-native-svg'
-  pod 'SupramarkD2Native', :path => 'ActriumRuntime/node_modules/@goaskaway/supramark-d2-native-rn'
-  pod 'SupramarkMarkdownNative', :path => 'ActriumRuntime/node_modules/@goaskaway/supramark-markdown-native-rn'
-  pod 'SupramarkMermaidNative', :path => 'ActriumRuntime/node_modules/@goaskaway/supramark-mermaid-native-rn'
-  pod 'SupramarkPlantumlNative', :path => 'ActriumRuntime/node_modules/@goaskaway/supramark-plantuml-native-rn'
+  # Opt-in until upstream ships iOS binaries on npm: the published @goaskaway
+  # podspecs support only macOS, so declaring these pods unconditionally breaks
+  # a clean `pod install` (and the TestFlight path). The staging script
+  # ios/Scripts/install-supramark-ios-local.sh drops the marker below next to
+  # the staged packages; Metro's resolver gates the iOS renderer on the same
+  # marker, so an unstaged install keeps the previous "unavailable" behaviour.
+  supramark_ios_marker = File.join(actrium_runtime_path, 'node_modules', '.supramark-ios-staged')
+  if File.exist?(supramark_ios_marker)
+    ENV['REACT_NATIVE_NODE_MODULES_DIR'] ||= File.join(actrium_runtime_path, 'node_modules')
+    pod 'GraphvizNative', :path => 'ActriumRuntime/node_modules/@goaskaway/graphviz-anywhere-rn'
+    pod 'RNSVG', :path => 'ActriumRuntime/node_modules/react-native-svg'
+    pod 'SupramarkD2Native', :path => 'ActriumRuntime/node_modules/@goaskaway/supramark-d2-native-rn'
+    pod 'SupramarkMarkdownNative', :path => 'ActriumRuntime/node_modules/@goaskaway/supramark-markdown-native-rn'
+    pod 'SupramarkMermaidNative', :path => 'ActriumRuntime/node_modules/@goaskaway/supramark-mermaid-native-rn'
+    pod 'SupramarkPlantumlNative', :path => 'ActriumRuntime/node_modules/@goaskaway/supramark-plantuml-native-rn'
+  end
 
   target 'ActriumTests' do
     # Search paths only: the test bundle resolves the app's Swift/Clang module
