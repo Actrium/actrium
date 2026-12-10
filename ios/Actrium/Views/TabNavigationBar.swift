@@ -173,29 +173,45 @@ struct FocusModeNavigationBar: View {
     /// between the ends: more Tabs visible in the middle means fewer stacked.
     @State private var middleHead: Int = 0
 
-    /// How many consecutive Tabs the middle region can hold, starting at
-    /// `middleHead`. The middle keeps full Tabs and the constant 4pt gap —
-    /// it never re-spaces.
-    private var middleCapacity: Int {
+    /// Deepest peeking offset a stack can spend inside the region.
+    private static let stackSpreadLimit: CGFloat = 5
+
+    /// How many Tabs the middle window holds from a given head: full Tabs at
+    /// the constant 4pt gap, with room reserved for either end's stack slot
+    /// (its top layer plus the deepest peek) when Tabs remain outside.
+    private func capacity(head: Int) -> Int {
         let count = viewModel.tabs.count
         guard count > 0 else { return 0 }
-        let leftStackWidth = middleHead > 0 ? slotWidth(middleHead - 1) : 0
-        let rightStackWidth = middleHead < count ? slotWidth(min(count - 1, middleCapacityFloor)) : 0
-        _ = rightStackWidth
-        // Measure from the head: accumulate widths + gaps until the region
-        // (minus one stack slot at each end when those ends exist) is full.
-        var used: CGFloat = leftStackWidth + (middleHead > 0 ? ShellTheme.tabSeparation : 0)
+        let regionWidth = regionRight - regionLeft
+        let leftReserve = head > 0
+            ? slotWidth(head - 1) + Self.stackSpreadLimit + ShellTheme.tabSeparation
+            : 0
+        var used = leftReserve
         var capacity = 0
-        for index in middleHead..<count {
-            let needed = used + slotWidth(index) + (capacity > 0 ? ShellTheme.tabSeparation : 0)
-            if needed > regionRight - regionLeft { break }
-            used = needed
+        for index in head..<count {
+            let gap = capacity > 0 ? ShellTheme.tabSeparation : 0
+            // While Tabs remain after this one, the right stack slot needs its
+            // top layer and deepest peek reserved too.
+            let rightReserve = index < count - 1
+                ? slotWidth(count - 1) + Self.stackSpreadLimit + ShellTheme.tabSeparation
+                : 0
+            let needed = used + gap + slotWidth(index) + rightReserve
+            if needed > regionWidth { break }
+            used += gap + slotWidth(index)
             capacity += 1
         }
         return max(0, capacity)
     }
 
-    private var middleCapacityFloor: Int { 0 }
+    /// The window's head, clamped so the window always fits.
+    private var clampedHead: Int {
+        let count = viewModel.tabs.count
+        guard count > 0 else { return 0 }
+        let room = count - capacity(head: max(0, min(middleHead, count)))
+        return min(max(0, middleHead), max(0, room))
+    }
+
+    private var middleCapacity: Int { capacity(head: clampedHead) }
 
     /// One Tab's placement in the fixed-region layout.
     private struct RegionSlot {
@@ -215,42 +231,53 @@ struct FocusModeNavigationBar: View {
     private func regionLayout() -> [RegionSlot?] {
         let count = viewModel.tabs.count
         guard count > 0 else { return [] }
+        let head = clampedHead
         let capacity = middleCapacity
-        // Re-centre the window when tabs come and go so both ends share the
-        // overflow, unless the user has slid the window.
-        let head = min(max(0, middleHead), max(0, count - capacity))
         var slots = [RegionSlot?](repeating: nil, count: count)
 
-        // Left stack slot: Tabs [0, head).
+        // Left pile: the whole run [0, head) shares the left slot. The layer
+        // nearest the middle (head-1) is on top and fully shown; the deeper
+        // layers sit behind it, stepped inward a hairline each (macOS's stack
+        // offsets, 1pt per layer through five, compressed beyond), so their
+        // edges peek out with the pile still inside the region.
         if head > 0 {
-            let slotWidthValue = slotWidth(head - 1)
+            let topIndex = head - 1
+            let offsets = shellAccordionStackOffsets(stackDepth: head)
             for index in 0..<head {
+                let depth = topIndex - index          // 0 for the top layer
+                let peek = depth < offsets.count ? offsets[depth] : (offsets.last ?? 0)
                 slots[index] = RegionSlot(
-                    x: regionLeft,
-                    z: Double(head - index),       // nearest to the middle on top
+                    x: regionLeft + peek,
+                    z: Double(count - index),         // top layer draws highest
                     stackEdge: .leading,
-                    stackDepth: head - 1 - index   // Tabs hidden beneath this layer
+                    stackDepth: depth
                 )
             }
-            _ = slotWidthValue
         }
 
-        // Middle: Tabs [head, head + capacity).
-        var x = regionLeft + (head > 0 ? slotWidth(head - 1) + ShellTheme.tabSeparation : 0)
+        // Middle: Tabs [head, head + capacity) at full width, constant gap.
+        var x = regionLeft
+            + (head > 0 ? slotWidth(head - 1) + Self.stackSpreadLimit + ShellTheme.tabSeparation : 0)
         for index in head..<min(head + capacity, count) {
             slots[index] = RegionSlot(x: x, z: 0, stackEdge: nil)
             x += slotWidth(index) + ShellTheme.tabSeparation
         }
 
-        // Right stack slot: Tabs [head + capacity, count).
+        // Right pile: mirror of the left. The layer nearest the middle
+        // (tail) is on top, right-aligned to the region's edge; deeper
+        // layers step inward (left) behind it.
         let tail = head + capacity
         if tail < count {
+            let offsets = shellAccordionStackOffsets(stackDepth: count - tail)
+            let topWidth = slotWidth(tail)
             for index in tail..<count {
+                let depth = index - tail
+                let peek = depth < offsets.count ? offsets[depth] : (offsets.last ?? 0)
                 slots[index] = RegionSlot(
-                    x: regionRight - slotWidth(index),
-                    z: Double(index - tail + 1),   // nearest to the middle on top
+                    x: regionRight - topWidth - peek,
+                    z: Double(count - index),
                     stackEdge: .trailing,
-                    stackDepth: count - 1 - index - (index - tail) * 0
+                    stackDepth: depth
                 )
             }
         }
@@ -267,31 +294,11 @@ struct FocusModeNavigationBar: View {
         return ZStack(alignment: .leading) {
             ForEach(Array(viewModel.tabs.enumerated()), id: \.element.id) { index, tab in
                 if let slot = index < slots.count ? slots[index] : nil {
+                    // Every stack layer renders: the layers themselves, stepped
+                    // inward, are what the pile shows.
                     tabItemView(at: index, width: slotWidth(index))
                         .offset(x: slot.x)
                         .zIndex(slot.z)
-                        .overlay {
-                            // Contour lines for the Tabs stacked beneath this
-                            // slot's top Tab: one 1pt stroke per hidden layer,
-                            // offset toward the stack's outer side.
-                            if slot.stackDepth > 0 {
-                                let shape = RoundedRectangle(cornerRadius: ShellTheme.tabCornerRadius, style: .continuous)
-                                let outward = slot.stackEdge == .leading ? -1.0 : 1.0
-                                Canvas { context, size in
-                                    for offset in shellAccordionStackOffsets(stackDepth: slot.stackDepth) {
-                                        var rect = CGRect(origin: .zero, size: size)
-                                        rect.origin.x += outward * offset
-                                        context.stroke(
-                                            shape.path(in: rect),
-                                            with: .color(ShellTheme.inactiveTabPlate.dynamic.opacity(0.55)),
-                                            lineWidth: 1
-                                        )
-                                    }
-                                }
-                                .allowsHitTesting(false)
-                            }
-                        }
-                        .opacity(slot.stackDepth > 0 ? 0 : 1)
                         // Press-and-hold reordering, the same drag contract the
                         // overview grid uses.
                         .draggable(tab.id.uuidString)
