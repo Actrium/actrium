@@ -605,13 +605,19 @@ class HomeActivity : AppCompatActivity() {
         val openAddress = GuestTabStore.takeOpenRequest()
         if (openAddress != null) {
             val openTab = GuestTabStore.tabs().firstOrNull { it.address == openAddress }
+            if (openTab != null) {
+                // Reuse the already-open tab. Activation must precede submit:
+                // web tabs are never "loaded", and loadWebPage converts the
+                // active tab in place — without this, revisiting a favorite
+                // would replace an unrelated tab and duplicate the open one.
+                GuestTabStore.setActive(openTab.tabId)
+            }
             if (openTab == null || !openTab.isLoaded) {
                 // Not open yet (or content dropped): navigate like an address
                 // submission, which creates/switches the tab once resolved.
                 viewModel.submit(openAddress)
                 return
             }
-            GuestTabStore.setActive(openTab.tabId)
         }
         val active = GuestTabStore.activeTab()
         when {
