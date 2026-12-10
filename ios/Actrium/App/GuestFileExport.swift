@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import React
 import UIKit
@@ -23,6 +24,27 @@ final class GuestFileExportModule: NSObject {
         _ tabId: String, reloadKey: NSNumber, name: String, base64: String,
         resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
+        performSave(
+            tabId: tabId, windowId: nil, reloadKey: reloadKey, name: name, base64: base64,
+            resolve: resolve, reject: reject
+        )
+    }
+
+    @objc(saveInWindow:reloadKey:windowId:name:base64:resolver:rejecter:)
+    func saveInWindow(
+        _ tabId: String, reloadKey: NSNumber, windowId: String, name: String, base64: String,
+        resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        performSave(
+            tabId: tabId, windowId: windowId, reloadKey: reloadKey, name: name, base64: base64,
+            resolve: resolve, reject: reject
+        )
+    }
+
+    private func performSave(
+        tabId: String, windowId: String?, reloadKey: NSNumber, name: String, base64: String,
+        resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+    ) {
         guard base64.utf8.count <= GuestFileExportCall.maxBase64Bytes, let data = Data(base64Encoded: base64) else {
             reject("invalid_file_export", "The file data is invalid or exceeds 7 MiB.", nil)
             return
@@ -38,8 +60,10 @@ final class GuestFileExportModule: NSObject {
                 reject("file_export_failed", "A file dialog is already open.", nil)
                 return
             }
-            guard let (window, owningTab) = Self.owningTab(tabId: tabId, reloadKey: call.reloadKey),
-                  let presenter = Self.presenter(in: window) else {
+            guard let session = Self.owningSession(
+                      tabId: tabId, windowId: windowId, reloadKey: call.reloadKey
+                  ),
+                  let presenter = Self.presenter(in: session.window) else {
                 reject("file_export_failed", GuestFileExportFailure.unavailable.localizedDescription, nil)
                 return
             }
@@ -53,7 +77,8 @@ final class GuestFileExportModule: NSObject {
             let picker = GuestFileExportPicker(
                 fileURL: staged.fileURL,
                 stagingDirectory: staged.directory,
-                owningTab: owningTab,
+                owningTab: session.ownsTab,
+                invalidation: session.invalidation,
                 presenter: presenter
             ) { result in
                 Self.activeExporter = nil
@@ -69,13 +94,26 @@ final class GuestFileExportModule: NSObject {
         }
     }
 
+    private struct OwnedSession {
+        let window: UIWindow
+        let ownsTab: () -> Bool
+        let invalidation: AnyPublisher<Void, Never>
+    }
+
     @MainActor
-    private static func owningTab(
-        tabId: String, reloadKey: Int
-    ) -> (window: UIWindow, owningTab: () -> Bool)? {
+    private static func owningSession(
+        tabId: String, windowId: String?, reloadKey: Int
+    ) -> OwnedSession? {
+        let parsedWindowId: UUID?
+        if let windowId {
+            guard let id = UUID(uuidString: windowId) else { return nil }
+            parsedWindowId = id
+        } else {
+            parsedWindowId = nil
+        }
         guard let id = UUID(uuidString: tabId),
               let viewModel = BrowserViewModel.instance(
-                  windowId: nil, containingTabId: id, reloadNonce: reloadKey
+                  windowId: parsedWindowId, containingTabId: id, reloadNonce: reloadKey
               ),
               BrowserViewModel.isCapabilityPermissionRequestValid(
                   tab: viewModel.tabs.first(where: { $0.id == id }),
@@ -86,10 +124,10 @@ final class GuestFileExportModule: NSObject {
                   tabId: id, windowId: viewModel.windowId
               )?.window
         else { return nil }
-        let windowId = viewModel.windowId
-        let owningTab: () -> Bool = { @MainActor in
+        let owningWindowId = viewModel.windowId
+        let ownsTab: () -> Bool = { @MainActor in
             guard let current = BrowserViewModel.instance(
-                windowId: windowId, containingTabId: id, reloadNonce: reloadKey
+                windowId: owningWindowId, containingTabId: id, reloadNonce: reloadKey
             ) else { return false }
             return BrowserViewModel.isCapabilityPermissionRequestValid(
                 tab: current.tabs.first(where: { $0.id == id }),
@@ -97,7 +135,21 @@ final class GuestFileExportModule: NSObject {
                 capability: GuestFileExportCall.capability
             )
         }
-        return (window, owningTab)
+        // `BrowserViewModel.tabs` is the source of truth for a Guest session.
+        // Closing, reloading (reloadNonce), or replacing the tab all publish a
+        // new array, so the picker can dismiss as soon as the session is gone
+        // instead of rejecting after UIKit has already copied the file.
+        let invalidation = viewModel.$tabs
+            .filter { tabs in
+                !BrowserViewModel.isCapabilityPermissionRequestValid(
+                    tab: tabs.first(where: { $0.id == id }),
+                    expectedReloadNonce: reloadKey,
+                    capability: GuestFileExportCall.capability
+                )
+            }
+            .map { _ in () }
+            .eraseToAnyPublisher()
+        return OwnedSession(window: window, ownsTab: ownsTab, invalidation: invalidation)
     }
 
     private static func stage(_ call: GuestFileExportCall) throws -> (directory: URL, fileURL: URL) {
@@ -137,18 +189,22 @@ private final class GuestFileExportPicker: NSObject {
     private let fileURL: URL
     private let stagingDirectory: URL
     private let owningTab: () -> Bool
+    private let invalidation: AnyPublisher<Void, Never>
     private weak var presenter: UIViewController?
     private weak var documentPicker: UIDocumentPickerViewController?
     private var timeoutWorkItem: DispatchWorkItem?
+    private var invalidationCancellable: AnyCancellable?
     private var completion: ((Result<Bool, Error>) -> Void)?
 
     init(
         fileURL: URL, stagingDirectory: URL, owningTab: @escaping () -> Bool,
+        invalidation: AnyPublisher<Void, Never>,
         presenter: UIViewController, completion: @escaping (Result<Bool, Error>) -> Void
     ) {
         self.fileURL = fileURL
         self.stagingDirectory = stagingDirectory
         self.owningTab = owningTab
+        self.invalidation = invalidation
         self.presenter = presenter
         self.completion = completion
     }
@@ -157,6 +213,9 @@ private final class GuestFileExportPicker: NSObject {
         let picker = UIDocumentPickerViewController(forExporting: [fileURL], asCopy: true)
         picker.delegate = self
         documentPicker = picker
+        invalidationCancellable = invalidation.sink { [weak self] in
+            self?.finish(.failure(GuestFileExportFailure.unavailable), dismiss: true)
+        }
         let timeout = DispatchWorkItem { [weak self] in
             self?.finish(.failure(GuestFileExportFailure.timedOut), dismiss: true)
         }
@@ -172,6 +231,8 @@ private final class GuestFileExportPicker: NSObject {
         // settle the same promise twice.
         let complete = completion
         completion = nil
+        invalidationCancellable?.cancel()
+        invalidationCancellable = nil
         timeoutWorkItem?.cancel()
         timeoutWorkItem = nil
         let picker = documentPicker
