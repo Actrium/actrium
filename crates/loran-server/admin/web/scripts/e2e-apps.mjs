@@ -225,8 +225,8 @@ try {
   await step("Create suspended App with a signed three-package profile, then resume", async () => {
     await button("Create app").click();
     const capabilities = await http("/admin/api/capabilities", null, true);
-    const advanced = page.locator("details").filter({ hasText: "Advanced settings" });
-    const issuer = advanced.getByRole("textbox", { name: "Issuer URL", exact: true });
+    const advanced = page.locator("details").filter({ hasText: "Connection settings" });
+    const issuer = advanced.getByRole("textbox", { name: "Issuer", exact: true });
     assert.equal(await issuer.isVisible(), false);
     await advanced.locator("summary").click();
     assert.equal(await issuer.inputValue(), capabilities.connection_defaults.issuer_url);

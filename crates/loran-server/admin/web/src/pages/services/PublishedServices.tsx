@@ -204,7 +204,7 @@ export function PublishedServices({
       setNotice(`${selected.name} placement updated.`);
       await onRefresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not update Service placement.");
+      setError(cause instanceof Error ? cause.message : "Could not update actr placement.");
     } finally { setBusy(false); }
   }
   async function removePrepared() {
@@ -217,7 +217,7 @@ export function PublishedServices({
       setNotice(`${selected.name} was removed and its budget released.`);
       await onRefresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not remove prepared Service.");
+      setError(cause instanceof Error ? cause.message : "Could not remove prepared actr.");
     } finally { setBusy(false); }
   }
   const sourceName = (service: PreparedService) => {
@@ -234,7 +234,7 @@ export function PublishedServices({
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h2 className="font-semibold text-gray-900">Prepared Services</h2>
+          <h2 className="font-semibold text-gray-900">Prepared actrs</h2>
           <p className="mt-1 text-sm text-gray-500">
             Verified packages ready to select when creating an Application.
           </p>
@@ -250,7 +250,7 @@ export function PublishedServices({
             setDialog(true);
           }}
         >
-          <Plus size={16} /> Prepare Service
+          <Plus size={16} /> Prepare actr
         </button>
       </div>
       {notice && (
@@ -262,11 +262,11 @@ export function PublishedServices({
         </p>
       )}
       {inventory === null ? (
-        <p className="text-sm text-gray-500">Loading prepared Services…</p>
+        <p className="text-sm text-gray-500">Loading prepared actrs…</p>
       ) : (
         <>
           <label className="block max-w-sm text-sm text-gray-600">
-            Search prepared Services
+            Search prepared actrs
             <input
               className={field}
               type="search"
@@ -275,18 +275,19 @@ export function PublishedServices({
                 setQuery(event.target.value);
                 setPage(0);
               }}
-              placeholder="Name, type or profile"
+              placeholder="Search actr name or package"
             />
           </label>
           <section className={managementCard + " overflow-hidden"}>
             <ManagementTable
-              label="Prepared Services"
+              label="Prepared actrs"
               columns={[
-                "Service",
+                "actr name",
+                "actr package",
                 "Workload profile",
                 "Resource pool",
-                "Resource requirements",
-                "",
+                "Resource budget",
+                "Actions",
               ]}
             >
               {filtered
@@ -297,10 +298,8 @@ export function PublishedServices({
                       <div className="font-medium text-gray-900">
                         {service.name}
                       </div>
-                      <code className="text-xs text-gray-500">
-                        {service.service_type}
-                      </code>
                     </td>
+                    <td className={managementCell}><code className="text-xs text-gray-500">{service.service_type}</code></td>
                     <td className={managementCell}>{service.profile}</td>
                     <td className={managementCell}>{poolName(service.pool_id)}</td>
                     <td className={managementCell}>
@@ -319,10 +318,10 @@ export function PublishedServices({
                 ))}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={5} className={managementCell + " text-gray-500"}>
+                  <td colSpan={6} className={managementCell + " text-gray-500"}>
                     {query
-                      ? "No Services match your search."
-                      : "No prepared Services yet. Prepare a signed package to get started."}
+                      ? "No actrs match your search."
+                      : "No prepared actrs yet. Prepare a signed actr package to get started."}
                   </td>
                 </tr>
               )}
@@ -333,20 +332,20 @@ export function PublishedServices({
       )}
       {dialog && (
         <ManagementDialog
-          title="Prepare Service"
+          title="Prepare actr"
           busy={busy}
           onClose={() => setDialog(false)}
         >
           <p className="mb-4 text-sm text-gray-600">
-            Choose a signed Service package and resource pool. Its budget is
-            reserved until the Service is removed and cleaned up.
+            Choose a signed actr package and resource pool. Its budget is
+            reserved until the actr is removed and cleaned up.
           </p>
           <form
             className="space-y-4 text-sm"
             onSubmit={(event) => void prepare(event)}
           >
             <label className="block">
-              Service name
+              actr name
               <input
                 className={field}
                 name="name"
@@ -380,7 +379,7 @@ export function PublishedServices({
               </select>
             </label>
             <label className="block">
-              Service release
+              Published actr package
               <select
                 className={field}
                 value={release}
@@ -391,7 +390,7 @@ export function PublishedServices({
                 <option value="">
                   {loadingReleases
                     ? "Loading releases…"
-                    : "Select a published Service"}
+                    : "Select a published actr package"}
                 </option>
                 {source === "local" &&
                   localReleases
@@ -448,7 +447,7 @@ export function PublishedServices({
                 className={managementButton.primary}
                 disabled={busy || loadingReleases || !release || !poolId || !asResources(budget)}
               >
-                {busy ? "Verifying package…" : "Prepare Service"}
+                {busy ? "Verifying package…" : "Prepare actr"}
               </button>
             </div>
           </form>
@@ -462,7 +461,7 @@ export function PublishedServices({
         >
           <dl className="space-y-3 text-sm">
             <div>
-              <dt className="font-medium text-gray-500">Service type</dt>
+              <dt className="font-medium text-gray-500">actr type</dt>
               <dd className="break-all">{selected.service_type}</dd>
             </div>
             <div>
@@ -491,7 +490,7 @@ export function PublishedServices({
             </div>
           </dl>
           <p className="mt-5 text-sm text-gray-600">
-            Select this Service when creating an Application from a template.
+            Select this actr when creating an Application from a template.
           </p>
           {error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}
           {writesEnabled && <form className="mt-5 space-y-3 text-sm" onSubmit={(event) => void savePlacement(event)}>
@@ -505,8 +504,8 @@ export function PublishedServices({
             <button className={managementButton.secondary} disabled={busy || !editPoolId || !asResources(editBudget)}>Save placement</button>
           </form>}
           {writesEnabled && <div className="mt-4 text-sm">
-            {confirmDelete ? <div className="space-y-2"><p>Remove this prepared Service and release its ASP budget?</p><button type="button" className={managementButton.secondary} disabled={busy} onClick={() => void removePrepared()}>Confirm removal</button></div> :
-              <button type="button" className={managementButton.secondary} disabled={busy} onClick={() => setConfirmDelete(true)}>Remove prepared Service</button>}
+            {confirmDelete ? <div className="space-y-2"><p>Remove this prepared actr and release its ASP budget?</p><button type="button" className={managementButton.secondary} disabled={busy} onClick={() => void removePrepared()}>Confirm removal</button></div> :
+              <button type="button" className={managementButton.secondary} disabled={busy} onClick={() => setConfirmDelete(true)}>Remove prepared actr</button>}
           </div>}
           <Link to="/admin/apps" className={managementButton.primary + " mt-3"}>
             Open Applications

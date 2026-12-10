@@ -21,7 +21,7 @@ export function AppTable({ apps, services, onOpen }: { apps: AppInfo[]; services
     managed.set(service.app_id, group);
   }
   const columns = ["Application", "App ID", "Access", "Join policy", "Members", "Created"];
-  if (managed.size) columns.push("Managed Service");
+  if (managed.size) columns.push("Managed actr");
   return (
     <div className={"overflow-hidden " + managementCard}>
       <ManagementTable label="Applications" columns={columns}>

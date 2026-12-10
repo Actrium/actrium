@@ -33,8 +33,8 @@ const tabs = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
   { id: "pools", label: "Resource pools", icon: Server },
   { id: "publishers", label: "Publishers", icon: Store },
-  { id: "prepared", label: "Prepared Services", icon: PackageCheck },
-  { id: "managed", label: "Managed Services", icon: Boxes },
+  { id: "prepared", label: "Prepared actrs", icon: PackageCheck },
+  { id: "managed", label: "Managed actrs", icon: Boxes },
 ] as const;
 
 export function AspManagement({
@@ -88,7 +88,7 @@ export function AspManagement({
       setInventoryError(
         managed.reason instanceof Error
           ? managed.reason.message
-          : "Could not load Service inventory.",
+          : "Could not load ASP inventory.",
       );
     if (caps.status === "fulfilled") {
       setWritesEnabled(caps.value.realm_writes_enabled);
@@ -206,7 +206,7 @@ export function AspManagement({
           className="space-y-1 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
         >
           {dashboardError && <p>ASP management: {dashboardError}</p>}
-          {inventoryError && <p>Service inventory: {inventoryError}</p>}
+          {inventoryError && <p>ASP inventory: {inventoryError}</p>}
           <p>Previously loaded information may be out of date.</p>
         </div>
       )}

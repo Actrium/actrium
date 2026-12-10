@@ -102,13 +102,13 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
       <form className="space-y-3 text-sm" onSubmit={(event) => void submit(event)}>
         {noPreparedServices && (
           <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-950">
-            <p>No prepared Services are available in ASP yet.</p>
+            <p>No prepared actrs are available in ASP yet.</p>
             <Link
               to="/admin/services/asp?tab=prepared"
               onClick={onClose}
               className="mt-1 inline-block font-medium text-blue-700 hover:underline"
             >
-              Prepare Service in ASP →
+              Prepare actr in ASP →
             </Link>
           </div>
         )}
@@ -125,7 +125,7 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
           </label>
           {slots.map(({ ref, pkg, prepared }) => (
             <div key={ref} className="space-y-1">
-              <label className="block">Prepared Service · {pkg.type}
+              <label className="block">Prepared actr · {pkg.type}
                 <select
                   className={field}
                   value={serviceIds[ref] ?? ""}
@@ -135,7 +135,7 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
                     setServiceIds({ ...serviceIds, [ref]: event.currentTarget.value });
                   }}
                 >
-                  <option value="">{prepared.length ? "Select a prepared Service" : "No matching prepared Service"}</option>
+                  <option value="">{prepared.length ? "Select a prepared actr" : "No matching prepared actr"}</option>
                   {prepared.map((item) => {
                     const pool = servicePool(item);
                     return <option key={item.id} value={item.id} disabled={!selectable(item)}>
@@ -146,19 +146,19 @@ export function PreparedApplicationForm({ onClose, onQueued, onFailed }: {
               </label>
               {loaded && prepared.length === 0 && (
                 <p className="text-xs text-amber-800">
-                  No prepared Service matches this package.{" "}
+                  No prepared actr matches this package.{" "}
                   <Link
                     to="/admin/services/asp?tab=prepared"
                     onClick={onClose}
                     className="font-medium text-blue-700 hover:underline"
                   >
-                    Prepare Service in ASP →
+                    Prepare actr in ASP →
                   </Link>
                 </p>
               )}
             </div>
           ))}
-          <p className="text-xs text-gray-500">Each Service uses the resource pool and budget selected when it was prepared.</p>
+          <p className="text-xs text-gray-500">Each actr uses the resource pool and budget selected when it was prepared.</p>
           <label className="block">Join policy
             <select className={field} name="membership" key={String(multiService)} defaultValue={multiService ? "open" : "invite-only"}>
               {!multiService && <option value="invite-only">Invitation required</option>}

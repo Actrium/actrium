@@ -104,7 +104,7 @@ export function Applications() {
         <div className="flex flex-wrap gap-2">
           {aspConfigured && (
             <>
-              <Link to="/admin/services/asp" className={managementButton.secondary}>Managed Services</Link>
+              <Link to="/admin/services/asp" className={managementButton.secondary}>Managed actrs</Link>
               <button
                 disabled={!caps?.realm_writes_enabled}
                 onClick={() => setShowForm(true)}

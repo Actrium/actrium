@@ -101,13 +101,13 @@ export function AspManagedServices({
   return (
     <div className="space-y-4">
       <div>
-        <h2 className="font-semibold text-gray-900">Managed Services</h2>
+        <h2 className="font-semibold text-gray-900">Managed actrs</h2>
         <p className="mt-1 text-sm text-gray-500">
           Monitor deployed Services and review their operations.
         </p>
       </div>
       <label className="block max-w-sm text-sm text-gray-600">
-        Search managed Services
+        Search managed actrs
         <input
           className={field}
           type="search"
@@ -116,13 +116,13 @@ export function AspManagedServices({
             setQuery(event.target.value);
             setPage(0);
           }}
-          placeholder="Name, type, App ID or status"
+          placeholder="Search actr name, type, App ID or status"
         />
       </label>
       <section className={managementCard + " overflow-hidden"}>
         <ManagementTable
-          label="Managed Services"
-          columns={["Service", "Status", "App ID", "Resource pool", ""]}
+          label="Managed actrs"
+          columns={["actr", "Status", "Application", "Resource pool", "Actions"]}
         >
           {filtered
             .slice(currentPage * pageSize, (currentPage + 1) * pageSize)
@@ -186,15 +186,15 @@ export function AspManagedServices({
             <tr>
               <td colSpan={5} className={managementCell + " text-gray-500"}>
                 {query
-                  ? "No Services match your search."
-                  : "No managed Services yet. Create an Application with a prepared Service to get started."}
+                  ? "No actrs match your search."
+                  : "No managed actrs yet. Create an Application with a prepared actr to get started."}
               </td>
             </tr>
           )}
           {!inventory && (
             <tr>
               <td colSpan={5} className={managementCell + " text-gray-500"}>
-                Loading managed Services…
+                Loading managed actrs…
               </td>
             </tr>
           )}
@@ -228,7 +228,7 @@ export function AspManagedServices({
             </div>
             <dl className="space-y-3">
               <div>
-                <dt className="font-medium text-gray-500">Service type</dt>
+                <dt className="font-medium text-gray-500">actr type</dt>
                 <dd className="break-all">{selected.service_type}</dd>
               </div>
               <div>
@@ -350,7 +350,7 @@ export function AspManagedServices({
       )}
       <ConfirmModal
         isOpen={Boolean(confirmDelete)}
-        title="Delete managed Service"
+        title="Delete managed actr"
         message={
           confirmDelete
             ? `Delete ${confirmDelete.name} and its dedicated data?`
