@@ -248,6 +248,18 @@ ensure_keychain_for_import() {
   if [ ! -f "${KEYCHAIN_PATH}" ]; then
     security create-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
     KEYCHAIN_CREATED=1
+    # codesign only resolves identities in the user's search list, even with
+    # --keychain. Deleting this temporary keychain also removes its entry.
+    /usr/bin/python3 - "${KEYCHAIN_PATH}" <<'PYTHON'
+import shlex
+import subprocess
+import sys
+
+command = ["security", "list-keychains", "-d", "user"]
+keychains = shlex.split(subprocess.check_output(command, text=True))
+if sys.argv[1] not in keychains:
+    subprocess.run([*command, "-s", *keychains, sys.argv[1]], check=True)
+PYTHON
   fi
 
   security unlock-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
