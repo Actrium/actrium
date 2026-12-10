@@ -48,7 +48,8 @@ internal sealed partial class MainForm
     private async Task PresentActrAsync(BrowserTab tab, string address, VerifiedActrLaunch package,
         Func<bool> isCurrent, CancellationToken cancellation, bool recordVisit,
         Func<JsonElement, CancellationToken, ActrFileReferences, Task<object?>>? receive = null, Func<ValueTask>? close = null,
-        Action<Func<string, object, Task>>? bindPublisher = null, string? publisherIdentity = null,
+        Action<Func<string, object, Task>>? bindPublisher = null,
+        (string PublisherIdentity, string ApplicationTemplateId)? realmStorage = null,
         Action? commitVerifiedFront = null)
     {
         var presentation = new ActrChildWindowPresentation();
@@ -60,7 +61,7 @@ internal sealed partial class MainForm
             var root = WindowsAppPaths.GetLocalAppDataRoot();
             var profile = isPrivateWindow ? userDataFolder : root;
             var storage = await Task.Run(() => ActrTabStorage.Prepare(
-                root, isPrivateWindow ? userDataFolder : null, package, publisherIdentity), cancellation);
+                root, isPrivateWindow ? userDataFolder : null, package, realmStorage), cancellation);
             if (!isCurrent())
                 return;
             var windowsHost = new ActrWindowsHost(this, presentation.Content, package, profile,

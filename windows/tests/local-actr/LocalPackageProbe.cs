@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Actrium.Windows;
 using uniffi.actrium_core;
+using Core = uniffi.actrium_core.ActriumCoreMethods;
 
 internal static class LocalPackageProbe
 {
@@ -41,6 +42,7 @@ internal static class LocalPackageProbe
         CoreProbe.Equal(true, File.Exists(Path.Combine(launch.ContentRoot, "contracts", "echo.proto")));
         VerifyStorage(root, launch);
         await VerifyEncryptedStorageAsync(root, launch);
+        VerifyRealmStorage(root, fixtures, launch);
 
         await File.WriteAllTextAsync(source, "changed");
         await ThrowsAsync<InvalidDataException>(() => loader.OpenLocalAsync(source));
@@ -58,9 +60,6 @@ internal static class LocalPackageProbe
     {
         using var storage = ActrTabStorage.Prepare(root, null, launch, null)
             ?? throw new InvalidOperationException("The package must declare local storage.");
-
-        static string Perform(ActrTabStorage store, string operation, string inputJson) =>
-            store.Perform(JsonSerializer.SerializeToElement(new { documentId = store.DocumentId, operation, inputJson }));
 
         const string key = """{"key":"theme"}""";
         Perform(storage, "setItem", """{"key":"theme","value":"dark"}""");
@@ -83,6 +82,55 @@ internal static class LocalPackageProbe
         CoreProbe.Throws<ObjectDisposedException>(() => Perform(privateStorage, "getItem", key));
         File.Delete(Path.Combine(privateRoot, "actr", "guest-storage-encrypted.sqlite"));
     }
+
+    private static void VerifyRealmStorage(string root, string fixtures, VerifiedActrLaunch launch)
+    {
+        root = Path.Combine(root, "realm-storage");
+        var data = Directory.CreateDirectory(Path.Combine(root, "actr")).FullName;
+        string Read(string file) => File.ReadAllText(Path.Combine(fixtures, file));
+        var authority = Core.AcceptRealmAuthority(Read("authority.json"), "realm.example", null, null);
+        var archive = File.ReadAllBytes(launch.ArchivePath);
+        var signingKey = Convert.FromBase64String(launch.SigningPublicKey);
+
+        AppProfileInfo ReadProfile(string file, string realm)
+        {
+            var profile = Core.AcceptAppProfileUpdate(Read(file), $"{realm}@realm.example",
+                authority.signedKeysJson, null, authority.pinsJson, null).profile
+                ?? throw new InvalidOperationException("Expected an active Realm Profile.");
+            Core.VerifyRealmFrontPackage(archive, signingKey, profile);
+            return profile;
+        }
+
+        var first = ReadProfile("profile.json", "echo");
+        var peer = ReadProfile("profile-template-peer.json", "echo-peer");
+        var other = ReadProfile("profile-template-other.json", "echo-other");
+        using var publisher = new GuestLocalStorage(Path.Combine(data, "guest-storage.db"));
+        var identity = publisher.AcceptPublisherProfile(Read("publisher.json"), "publisher.example", null, null)
+            .profile.storageIdentity ?? throw new InvalidOperationException("Expected a verified Publisher identity.");
+
+        ActrTabStorage OpenStorage(AppProfileInfo profile, string? privateRoot) =>
+            ActrTabStorage.Prepare(root, privateRoot, launch, (identity, profile.applicationTemplateId))
+            ?? throw new InvalidOperationException($"{profile.realmName} must declare local storage.");
+
+        void VerifyTemplateScope(string? privateRoot)
+        {
+            const string key = """{"key":"theme"}""";
+            using var firstStorage = OpenStorage(first, privateRoot);
+            using var peerStorage = OpenStorage(peer, privateRoot);
+            using var otherStorage = OpenStorage(other, privateRoot);
+            CoreProbe.Equal("null", Perform(firstStorage, "getItem", key));
+            Perform(firstStorage, "setItem", """{"key":"theme","value":"dark"}""");
+            CoreProbe.Equal("\"dark\"", Perform(peerStorage, "getItem", key));
+            CoreProbe.Equal("null", Perform(otherStorage, "getItem", key));
+        }
+
+        VerifyTemplateScope(null);
+        VerifyTemplateScope(Path.Combine(root, "private-realm"));
+        Console.WriteLine("[ok] Realm Guest storage is shared by template and isolated across templates and private profiles");
+    }
+
+    private static string Perform(ActrTabStorage store, string operation, string inputJson) =>
+        store.Perform(JsonSerializer.SerializeToElement(new { documentId = store.DocumentId, operation, inputJson }));
 
     private static async Task VerifyEncryptedStorageAsync(string root, VerifiedActrLaunch launch)
     {

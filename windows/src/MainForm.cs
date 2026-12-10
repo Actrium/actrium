@@ -2828,7 +2828,8 @@ internal sealed partial class MainForm : Form
         var service = new ActrTabService(root, realm, front);
         await PresentActrAsync(tab, realm.Address, front.Launch,
             isCurrent, cancellation, recordVisit, service.ReceiveAsync, service.DisposeAsync, service.BindPublisher,
-            front.PublisherIdentity, () => loader.CommitInstalledProfile(realm, front, remember: !isPrivateWindow));
+            (front.PublisherIdentity, realm.Profile.applicationTemplateId),
+            () => loader.CommitInstalledProfile(realm, front, remember: !isPrivateWindow));
     }
 #endif
 #else

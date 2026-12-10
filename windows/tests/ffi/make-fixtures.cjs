@@ -209,6 +209,14 @@ const profile = {
   issued_at: new Date(Date.now() - 60_000).toISOString(),
 };
 write('profile.json', signed(profile, realmKey));
+write('profile-template-peer.json', signed({
+  ...profile,
+  app: { ...profile.app, name: 'echo-peer@realm.example' },
+}, realmKey));
+write('profile-template-other.json', signed({
+  ...profile,
+  app: { ...profile.app, name: 'echo-other@realm.example', application_template_id: 'echo-other' },
+}, realmKey));
 const { app, ...legacyFields } = profile;
 write('legacy-profile.json', signed({ ...legacyFields, schema: 'actr.realm/v1', realm: app }, realmKey));
 write('profile-local.json', signed({
