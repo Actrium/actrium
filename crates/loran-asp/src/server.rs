@@ -1489,32 +1489,38 @@ async fn poll(
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let busy = input.busy;
     let invite_capable = input.managed_service_invite_v1;
-    let task = {
+    {
         let state = state.clone();
         let certificate = certificate.clone();
-        tokio::task::spawn_blocking(move || state.store.poll_agent(id, &certificate, &input))
+        tokio::task::spawn_blocking(move || state.store.record_poll(id, &certificate, &input))
             .await
             .map_err(anyhow::Error::from)?
-            .map_err(agent_access_error)?
-    };
-    if busy || task.is_some() || tokio::time::Instant::now() >= deadline {
-        return deliver_task(state, certificate, task).await;
+            .map_err(agent_access_error)?;
     }
+    if busy {
+        return Ok(Json(None));
+    }
+    let runtime = tokio::runtime::Handle::current();
     loop {
-        tokio::time::sleep(Duration::from_secs(1)).await;
         let task = {
             let state = state.clone();
             let certificate = certificate.clone();
+            let runtime = runtime.clone();
             tokio::task::spawn_blocking(move || {
-                state.store.poll_next_task(id, &certificate, invite_capable)
+                state
+                    .store
+                    .poll_next_task(id, &certificate, invite_capable, |task| {
+                        runtime.block_on(state.admission.offer(task))
+                    })
             })
             .await
             .map_err(anyhow::Error::from)?
             .map_err(agent_access_error)?
         };
         if task.is_some() || tokio::time::Instant::now() >= deadline {
-            return deliver_task(state, certificate, task).await;
+            return Ok(Json(task));
         }
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 
@@ -1525,40 +1531,6 @@ fn agent_access_error(error: anyhow::Error) -> ApiError {
     } else {
         ApiError::from(error)
     }
-}
-
-async fn deliver_task(
-    state: Shared,
-    certificate: String,
-    task: Option<Task>,
-) -> Api<Json<Option<DeliveredTask>>> {
-    let Some(task) = task else {
-        return Ok(Json(None));
-    };
-    let service_admission =
-        if task.agent_redeems_invite && matches!(task.action, Action::Start | Action::Restart) {
-            let state = state.clone();
-            let runtime = tokio::runtime::Handle::current();
-            let (pool, service, operation) = (task.pool_id, task.service_id, task.operation_id);
-            Some(
-                tokio::task::spawn_blocking(move || {
-                    state
-                        .store
-                        .with_invite_task(pool, &certificate, service, operation, |task| {
-                            runtime.block_on(state.admission.offer(&task))
-                        })
-                })
-                .await
-                .map_err(anyhow::Error::from)?
-                .map_err(agent_access_error)?,
-            )
-        } else {
-            None
-        };
-    Ok(Json(Some(DeliveredTask {
-        task,
-        service_admission,
-    })))
 }
 
 async fn redeem_service_invite(

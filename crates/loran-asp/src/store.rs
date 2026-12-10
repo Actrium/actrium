@@ -13,8 +13,8 @@ use uuid::Uuid;
 
 use crate::{
     protocol::{
-        Action, Artifact, Capacity, Deployment, Enrollment, Package, Phase, Poll, Report,
-        Resources, Task, WorkloadHealth, WorkloadObservation,
+        Action, Artifact, Capacity, DeliveredTask, Deployment, Enrollment, Package, Phase, Poll,
+        Report, Resources, ServiceAdmission, Task, WorkloadHealth, WorkloadObservation,
     },
     publishers::{Publisher, PublisherSummary},
 };
@@ -1100,7 +1100,7 @@ impl Store {
         observations: &[WorkloadObservation],
         busy: bool,
     ) -> Result<Option<Task>> {
-        self.poll_agent(
+        self.record_poll(
             pool,
             certificate,
             &Poll {
@@ -1110,15 +1110,15 @@ impl Store {
                 busy,
                 managed_service_invite_v1: false,
             },
-        )
+        )?;
+        if busy {
+            return Ok(None);
+        }
+        self.poll_next_task(pool, certificate, false, |_| unreachable!())
+            .map(|task| task.map(|delivery| delivery.task))
     }
 
-    pub fn poll_agent(
-        &self,
-        pool: Uuid,
-        certificate: &str,
-        request: &Poll,
-    ) -> Result<Option<Task>> {
+    pub(crate) fn record_poll(&self, pool: Uuid, certificate: &str, request: &Poll) -> Result<()> {
         self.tx(|tx| {
             let id = pool.to_string();
             // Keep the current certificate usable until the Agent polls with its persisted replacement.
@@ -1129,11 +1129,11 @@ impl Store {
             )? == 1 {
                 tx.execute("DELETE FROM pool_certificate_renewals WHERE pool_id=?1", [&id])?;
             }
-            let (enabled, prior): (bool, String) = tx
+            let prior: String = tx
                 .query_row(
-                    "SELECT enabled,capacity FROM pools WHERE id=?1 AND certificate_hash=?2",
+                    "SELECT capacity FROM pools WHERE id=?1 AND certificate_hash=?2",
                     params![id, certificate],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| row.get(0),
                 )
                 .optional()?
                 .context("Agent certificate is not registered for this resource pool")?;
@@ -1152,19 +1152,17 @@ impl Store {
             for observation in &request.observations {
                 apply_observation(tx, pool, observation, now())?;
             }
-            if request.busy {
-                return Ok(None);
-            }
-            claim_next_task(tx, pool, enabled, request.managed_service_invite_v1)
+            Ok(())
         })
     }
 
-    pub fn poll_next_task(
+    pub(crate) fn poll_next_task(
         &self,
         pool: Uuid,
         certificate: &str,
         invite_capable: bool,
-    ) -> Result<Option<Task>> {
+        offer_invite: impl FnMut(&Task) -> Result<ServiceAdmission>,
+    ) -> Result<Option<DeliveredTask>> {
         self.tx(|tx| {
             let enabled: bool = tx
                 .query_row(
@@ -1174,7 +1172,7 @@ impl Store {
                 )
                 .optional()?
                 .context("Agent certificate is not registered for this resource pool")?;
-            claim_next_task(tx, pool, enabled, invite_capable)
+            claim_next_task(tx, pool, enabled, invite_capable, offer_invite)
         })
     }
 
@@ -1571,16 +1569,20 @@ fn claim_next_task(
     pool: Uuid,
     enabled: bool,
     invite_capable: bool,
-) -> Result<Option<Task>> {
+    mut offer_invite: impl FnMut(&Task) -> Result<ServiceAdmission>,
+) -> Result<Option<DeliveredTask>> {
     let mut query = tx.prepare(
         "SELECT document,task FROM operations
          WHERE task IS NOT NULL
-           AND json_extract(document, '$.phase') IN ('queued', 'waiting_for_agent', 'running')
+           AND json_extract(document, '$.phase') IN
+               ('queued', 'waiting_for_agent', 'waiting_for_invite', 'running')
          ORDER BY rowid",
     )?;
     let rows = query.query_map([], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
+    let mut waiting = Vec::new();
+    let mut delivery = None;
     for row in rows {
         let (document, task) = row?;
         let mut operation: Operation = serde_json::from_str(&document)?;
@@ -1589,23 +1591,57 @@ fn claim_next_task(
             continue;
         }
         let mut service = load_service(tx, task.service_id)?;
-        if service.revision != task.revision {
+        if service.pool_id != Some(pool)
+            || service.revision != task.revision
+            || operation.id != task.operation_id
+            || operation.service_id != task.service_id
+            || operation.revision != task.revision
+            || operation.action != task.action
+        {
             continue;
         }
         if !enabled && service.actr_id.is_none() && task.action != Action::Delete {
             continue;
         }
-        if matches!(task.action, Action::Start | Action::Restart)
-            && check_dependencies(tx, &mut service)?.is_none()
-        {
+        let starts_workload = matches!(task.action, Action::Start | Action::Restart);
+        if starts_workload && check_dependencies(tx, &mut service)?.is_none() {
             continue;
+        }
+
+        // Check the current invitation under the lock that protects this task
+        // revision. A parked task becomes claimable once the Owner's new code
+        // is visible here, including after an ASP restart.
+        let service_admission = if starts_workload && task.agent_redeems_invite {
+            let admission = offer_invite(&task)?;
+            if matches!(admission, ServiceAdmission::AwaitingInvite) {
+                if operation.phase != Phase::WaitingForInvite {
+                    operation.phase = Phase::WaitingForInvite;
+                    operation.detail = "Waiting for an Owner invitation".into();
+                    waiting.push(operation);
+                }
+                continue;
+            }
+            Some(admission)
+        } else {
+            None
+        };
+        if operation.phase == Phase::WaitingForInvite {
+            operation.detail = "Agent claimed the task".into();
         }
         operation.phase = Phase::Running;
         operation.claimed = true;
         save_operation(tx, &operation)?;
-        return Ok(Some(task));
+        delivery = Some(DeliveredTask {
+            task,
+            service_admission,
+        });
+        break;
     }
-    Ok(None)
+    // Persist the parks once the cursor has stopped reading operations.
+    for operation in waiting {
+        save_operation(tx, &operation)?;
+    }
+    Ok(delivery)
 }
 
 fn load_service(tx: &Transaction<'_>, id: Uuid) -> Result<Service> {
@@ -1917,6 +1953,11 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
         service.pool_id == Some(pool),
         "Agent report does not match the assigned pool"
     );
+    // A delayed report from an earlier delivery must not requeue a task
+    // that was parked before the Agent redeemed its invitation.
+    if operation.phase == Phase::WaitingForInvite {
+        return Ok(());
+    }
     ensure!(
         operation.claimed
             && operation.phase == Phase::Running
@@ -2082,7 +2123,11 @@ mod tests {
         assert_eq!(replay.certificate, renewed.certificate);
         store.poll(pool, "certificate", &capacity, &[], &[], true)?;
         store.poll(pool, "renewed fingerprint", &capacity, &[], &[], true)?;
-        assert!(store.poll_next_task(pool, "certificate", false).is_err());
+        assert!(
+            store
+                .poll_next_task(pool, "certificate", false, |_| unreachable!())
+                .is_err()
+        );
 
         store.renew_pool_certificate(pool, "renewed fingerprint", "next csr", |_| {
             Ok(("pending PEM".into(), "pending fingerprint".into()))
@@ -2118,7 +2163,7 @@ mod tests {
         );
         assert!(
             store
-                .poll_next_task(pool, "renewed fingerprint", false)
+                .poll_next_task(pool, "renewed fingerprint", false, |_| unreachable!())
                 .is_err()
         );
         let task = store
@@ -2442,10 +2487,20 @@ mod tests {
             deployment_fixture(&store.service(service_id)?),
             None,
         )?;
-        assert!(store.poll_next_task(pool, "certificate", false)?.is_none());
+        assert!(
+            store
+                .poll_next_task(pool, "certificate", false, |_| unreachable!())?
+                .is_none()
+        );
         let task = store
-            .poll_next_task(pool, "certificate", true)?
-            .context("missing task")?;
+            .poll_next_task(pool, "certificate", true, |_| {
+                Ok(ServiceAdmission::Joined {
+                    package_ref: "primary".into(),
+                    key_id: "fixture-key".into(),
+                })
+            })?
+            .context("missing task")?
+            .task;
         assert!(task.agent_redeems_invite);
         assert!(task.realm_client.is_none());
         assert!(
@@ -2465,6 +2520,122 @@ mod tests {
                 .with_invite_task(pool, "certificate", service_id, operation_id, |_| Ok(()))
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn an_expired_invite_leaves_the_pool_free_to_stop_another_service() -> Result<()> {
+        use crate::protocol::DispatchApplication;
+
+        let (directory, store, pool, [waiting_service, other_service]) = application_fixture()?;
+        let capacity = store.pools()?.remove(0).capacity;
+        let provision = |service_id, realm: &str, uses_invite| -> Result<Operation> {
+            let request = DispatchApplication {
+                operation_id: Uuid::new_v4(),
+                service_id,
+                dependency_services: BTreeMap::new(),
+                placements: BTreeMap::from([(service_id, pool)]),
+                realm_profile: "signed profile".into(),
+                agent_redeems_invite: uses_invite,
+            };
+            let operation = store.launch_application(
+                &request,
+                vec![placement(&store, service_id)?],
+                realm,
+                realm,
+                !uses_invite,
+            )?;
+            let mut deployment = deployment_fixture(&store.service(service_id)?);
+            deployment.realm = realm.into();
+            deployment.open_join = !uses_invite;
+            store.provisioned(operation.clone(), deployment, None)?;
+            Ok(operation)
+        };
+        provision(other_service, "other@example.com", false)?;
+        let start_other = store
+            .poll(pool, "certificate", &capacity, &[], &[], false)?
+            .context("other Service start")?;
+        store.poll(
+            pool,
+            "certificate",
+            &capacity,
+            &[successful_report(
+                &start_other,
+                Some("1.other@example.com".into()),
+            )],
+            &[],
+            true,
+        )?;
+
+        let start = provision(waiting_service, "waiting@example.com", true)?;
+        let offer = |id: &str| ServiceAdmission::JoinRequired {
+            package_ref: "primary".into(),
+            invite_id: id.into(),
+            service_invite: format!("{id}-fixture"),
+            expires_at: "2099-01-01T00:00:00Z".into(),
+        };
+        let initial = store
+            .poll_next_task(pool, "certificate", true, |_| Ok(offer("original")))?
+            .context("initial invitation")?;
+        assert_eq!(initial.task.operation_id, start.id);
+        let stop = store.action(other_service, Action::Stop, "stop-other")?;
+
+        let awaiting = |task: &Task| {
+            assert_eq!(task.operation_id, start.id);
+            Ok(ServiceAdmission::AwaitingInvite)
+        };
+        let delivered = store
+            .poll_next_task(pool, "certificate", true, awaiting)?
+            .context("the unrelated stop must be dispatched in the same poll")?;
+        assert_eq!(delivered.task.operation_id, stop.id);
+        assert!(delivered.service_admission.is_none());
+        assert_eq!(store.operation(start.id)?.phase, Phase::WaitingForInvite);
+
+        let mut late = successful_report(&initial.task, None);
+        late.phase = Phase::Running;
+        store.poll(
+            pool,
+            "certificate",
+            &capacity,
+            &[late, successful_report(&delivered.task, None)],
+            &[],
+            true,
+        )?;
+        assert_eq!(store.operation(stop.id)?.phase, Phase::Succeeded);
+        assert_eq!(store.service(other_service)?.state, "stopped");
+        drop(store);
+
+        let store = Store::open(&directory.path().join("asp.db"))?;
+        assert_eq!(store.operation(start.id)?.phase, Phase::WaitingForInvite);
+        assert!(
+            store
+                .poll_next_task(pool, "certificate", true, awaiting)?
+                .is_none()
+        );
+        let resumed = store
+            .poll_next_task(pool, "certificate", true, |_| Ok(offer("renewed")))?
+            .context("Owner's replacement invitation")?;
+        assert_eq!(resumed.task.operation_id, start.id);
+        assert_eq!(resumed.task.revision, start.revision);
+        assert!(matches!(
+            resumed.service_admission,
+            Some(ServiceAdmission::JoinRequired { invite_id, .. }) if invite_id == "renewed"
+        ));
+        assert_eq!(store.operation(start.id)?.phase, Phase::Running);
+
+        assert!(
+            store
+                .poll_next_task(pool, "certificate", true, awaiting)?
+                .is_none()
+        );
+        let cancellation = store.cancel_service_deployment(waiting_service, Uuid::new_v4())?;
+        let cleanup = store
+            .poll_next_task(pool, "certificate", true, |_| {
+                panic!("canceled start was offered")
+            })?
+            .context("cancellation must remain dispatchable")?;
+        assert_eq!(cleanup.task.operation_id, cancellation.id);
+        assert_eq!(cleanup.task.action, Action::Delete);
         Ok(())
     }
 

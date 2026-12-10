@@ -382,6 +382,7 @@ pub struct ServiceAdmissionReceipt {
 pub enum Phase {
     Queued,
     WaitingForAgent,
+    WaitingForInvite,
     Running,
     Succeeded,
     Failed,
