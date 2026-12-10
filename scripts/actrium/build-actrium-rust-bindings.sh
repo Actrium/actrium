@@ -93,7 +93,7 @@ build_windows() {
             ;;
     esac
 
-    cargo build -p actrium-core --release
+    cargo build --locked -p actrium-core --release --features guest-storage-sqlcipher
 
     local source_dll="$REPO_ROOT/target/release/actrium_core.dll"
     local dest_dir="$REPO_ROOT/windows/native"

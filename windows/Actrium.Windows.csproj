@@ -54,5 +54,6 @@
          The test project already flattens the same way because its glob
          lives outside that project's directory. -->
     <Content Include="native\*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\macos\Actrium\Resources\SQLCipher-License.txt" Link="SQLCipher-License.txt" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

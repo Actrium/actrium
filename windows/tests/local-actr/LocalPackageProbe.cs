@@ -1,5 +1,8 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Actrium.Windows;
+using uniffi.actrium_core;
 
 internal static class LocalPackageProbe
 {
@@ -37,6 +40,7 @@ internal static class LocalPackageProbe
             await File.ReadAllTextAsync(Path.Combine(launch.ContentRoot, "workload", "guest.js")));
         CoreProbe.Equal(true, File.Exists(Path.Combine(launch.ContentRoot, "contracts", "echo.proto")));
         VerifyStorage(root, launch);
+        await VerifyEncryptedStorageAsync(root, launch);
 
         await File.WriteAllTextAsync(source, "changed");
         await ThrowsAsync<InvalidDataException>(() => loader.OpenLocalAsync(source));
@@ -77,7 +81,60 @@ internal static class LocalPackageProbe
         CoreProbe.Equal("\"\"", Perform(storage, "getItem", key));
         privateStorage.Dispose();
         CoreProbe.Throws<ObjectDisposedException>(() => Perform(privateStorage, "getItem", key));
-        File.Delete(Path.Combine(privateRoot, "actr", "guest-storage.db"));
+        File.Delete(Path.Combine(privateRoot, "actr", "guest-storage-encrypted.sqlite"));
+    }
+
+    private static async Task VerifyEncryptedStorageAsync(string root, VerifiedActrLaunch launch)
+    {
+        root = Path.Combine(root, "encrypted");
+        var directory = Directory.CreateDirectory(Path.Combine(root, "actr")).FullName;
+        var database = Path.Combine(directory, "guest-storage-encrypted.sqlite");
+        var keyFile = Path.Combine(directory, "guest-storage.key");
+        const string marker = "plaintext-marker-for-encrypted-windows-guest-storage";
+        const string input = """{"key":"upgrade"}""";
+        var program = launch.ActorType[..launch.ActorType.LastIndexOf('@')];
+        using (var legacy = new GuestLocalStorage(Path.Combine(directory, "guest-storage.db")))
+            legacy.SetItem($"signed:{launch.SigningPublicKey}:{program}", "upgrade", "legacy");
+
+        using (var tab = ActrTabStorage.Prepare(root, null, launch, null)!)
+            CoreProbe.Equal("null", Run(tab, "getItem", input));
+
+        var simultaneousRoot = Path.Combine(root, "first-open");
+        await Task.WhenAll(Enumerable.Range(0, 4).Select(index => Task.Run(() =>
+        {
+            using var tab = ActrTabStorage.Prepare(simultaneousRoot, null, launch, null)!;
+            Run(tab, "setItem", JsonSerializer.Serialize(new { key = $"key-{index}", value = marker }));
+        })));
+        using (var tab = ActrTabStorage.Prepare(simultaneousRoot, null, launch, null)!)
+            foreach (var index in Enumerable.Range(0, 4))
+                CoreProbe.Equal(JsonSerializer.Serialize(marker), Run(tab, "getItem", JsonSerializer.Serialize(new { key = $"key-{index}" })));
+
+        using (var tab = ActrTabStorage.Prepare(root, null, launch, null)!)
+            Run(tab, "setItem", JsonSerializer.Serialize(new { key = "upgrade", value = marker }));
+        using (var tab = ActrTabStorage.Prepare(root, null, launch, null)!)
+            CoreProbe.Equal(JsonSerializer.Serialize(marker), Run(tab, "getItem", input));
+
+        var encrypted = File.ReadAllBytes(database);
+        CoreProbe.Equal(-1, encrypted.AsSpan().IndexOf(Encoding.UTF8.GetBytes(marker)));
+        using (var unkeyed = new GuestLocalStorage(database))
+            CoreProbe.Throws<GuestLocalStorageException.DatabaseFailure>(() => unkeyed.GetItem("unused", "upgrade"));
+
+        File.Delete(keyFile);
+        AssertUnlockFails(root, launch, input);
+        CoreProbe.Equal(false, File.Exists(keyFile));
+        File.WriteAllBytes(keyFile, ProtectedData.Protect(RandomNumberGenerator.GetBytes(32), null, DataProtectionScope.CurrentUser));
+        AssertUnlockFails(root, launch, input);
+        CoreProbe.Equal(true, encrypted.AsSpan().SequenceEqual(File.ReadAllBytes(database)));
+        Console.WriteLine("[ok] Windows Guest SQLCipher, DPAPI, discarded legacy values and locked database handling");
+
+        static string Run(ActrTabStorage tab, string operation, string inputJson) => tab.Perform(
+            JsonSerializer.SerializeToElement(new { documentId = tab.DocumentId, operation, inputJson }));
+
+        static void AssertUnlockFails(string profile, VerifiedActrLaunch package, string args)
+        {
+            using var tab = ActrTabStorage.Prepare(profile, null, package, null)!;
+            CoreProbe.Throws<ActrOpenException>(() => Run(tab, "getItem", args));
+        }
     }
 
     private static void VerifyWindowsPaths(string root)
