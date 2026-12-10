@@ -7,22 +7,81 @@ fn stub_config(data_dir: &str) -> HyperConfig {
 
 #[cfg(feature = "wasm-engine")]
 #[test]
-fn signed_package_fuel_obeys_explicit_host_configuration() {
-    let requested = std::num::NonZeroU64::new(100_000_000).unwrap();
+fn signed_package_fuel_obeys_host_policy_independently_of_other_limits() {
+    let requested = NonZeroU64::new(100_000_000).unwrap();
     let config = stub_config(".");
     let default_limits = config.resolved_wasm_limits();
-    let package_limits = config.wasm_limits_for_package(Some(requested));
-    assert_eq!(package_limits.fuel_per_invocation, requested.get());
     assert_eq!(
-        package_limits.max_linear_memory,
-        default_limits.max_linear_memory
+        config.wasm_limits_for_package(Some(requested)),
+        default_limits
     );
     assert_eq!(config.wasm_limits_for_package(None), default_limits);
+    assert_eq!(
+        config
+            .wasm_limits_for_package(NonZeroU64::new(500_000))
+            .fuel_per_invocation,
+        500_000
+    );
 
     let mut host_limits = default_limits;
-    host_limits.fuel_per_invocation = 2_000_000;
-    let config = config.with_wasm_limits(Some(host_limits));
-    assert_eq!(config.wasm_limits_for_package(Some(requested)), host_limits);
+    host_limits.max_linear_memory /= 2;
+    let mut expected = host_limits;
+    expected.fuel_per_invocation = requested.get();
+    let config = config
+        .with_wasm_limits(Some(host_limits))
+        .with_wasm_fuel_policy(Some(WasmFuelPolicy::PackageCapped(requested)));
+    assert_eq!(config.wasm_limits_for_package(None), host_limits);
+    let lower_ceiling = NonZeroU64::new(500_000).unwrap();
+    let capped_fallback = config
+        .clone()
+        .with_wasm_fuel_policy(Some(WasmFuelPolicy::PackageCapped(lower_ceiling)));
+    assert_eq!(
+        capped_fallback
+            .wasm_limits_for_package(None)
+            .fuel_per_invocation,
+        lower_ceiling.get()
+    );
+
+    let capped = NonZeroU64::new(2_000_000).unwrap();
+    let log_file = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(log_file.reopen().unwrap())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        assert_eq!(config.wasm_limits_for_package(Some(requested)), expected);
+        let capped_config = config
+            .clone()
+            .with_wasm_fuel_policy(Some(WasmFuelPolicy::PackageCapped(capped)));
+        expected.fuel_per_invocation = capped.get();
+        assert_eq!(
+            capped_config.wasm_limits_for_package(Some(requested)),
+            expected
+        );
+
+        let fixed_config = config.with_wasm_fuel_policy(Some(WasmFuelPolicy::Fixed(capped)));
+        assert_eq!(
+            fixed_config.wasm_limits_for_package(Some(requested)),
+            expected
+        );
+        assert_eq!(fixed_config.wasm_limits_for_package(None), expected);
+    });
+    let logs = std::fs::read_to_string(log_file.path()).unwrap();
+    assert!(
+        logs.contains("using signed package WASM fuel budget"),
+        "{logs}"
+    );
+    assert!(
+        logs.contains("Host WASM fuel ceiling caps the signed package budget"),
+        "{logs}"
+    );
+    assert!(
+        logs.contains("Host WASM fuel override replaces the signed package budget"),
+        "{logs}"
+    );
+    assert!(logs.contains("requested_fuel=100000000"), "{logs}");
+    assert!(logs.contains("effective_fuel=2000000"), "{logs}");
 }
 
 /// Minimal actr.toml body shared across tests. Callers append a
@@ -48,13 +107,17 @@ async fn node_from_config_file_dev_only_succeeds() {
         &path,
         format!(
             "{BASE_CONFIG_TOML}[hyper]\ndata_dir = \"{data_dir}\"\n\
-                 [hyper.trust]\nkind = \"dev_only\"\n"
+                 wasm_max_fuel_per_invocation = 100_000_000\n                 [hyper.trust]\nkind = \"dev_only\"\n"
         ),
     )
     .unwrap();
-    let _node = node_from_config_file(&path)
+    let node = node_from_config_file(&path)
         .await
         .expect("dev_only trust should be accepted");
+    assert_eq!(
+        node.hyper.config.wasm_fuel_policy,
+        NonZeroU64::new(100_000_000).map(WasmFuelPolicy::PackageCapped)
+    );
 }
 
 #[tokio::test]

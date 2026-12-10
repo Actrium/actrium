@@ -175,12 +175,19 @@ async fn attach_wasm_package_invokes_on_start_and_aborts_on_error() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn signed_wasm_fuel_controls_workload_instantiation() {
     let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    use actr_hyper::WasmFuelPolicy::{Fixed, PackageCapped};
+    use std::num::NonZeroU64;
+
     let mut server = TestSignalingServer::start().await.unwrap();
-    for (requested_fuel, host_override, succeeds) in [
+    let low = NonZeroU64::new(1).unwrap();
+    let high = NonZeroU64::new(100_000_000).unwrap();
+    for (requested_fuel, policy, succeeds) in [
         (1, None, false),
         (100_000_000, None, true),
-        (100_000_000, Some(1), false),
-        (1, Some(100_000_000), true),
+        (100_000_000, Some(PackageCapped(low)), false),
+        (100_000_000, Some(PackageCapped(high)), true),
+        (100_000_000, Some(Fixed(low)), false),
+        (1, Some(Fixed(high)), true),
     ] {
         let dir = TempDir::new().unwrap();
         let package = build_package(
@@ -191,12 +198,8 @@ async fn signed_wasm_fuel_controls_workload_instantiation() {
             &signing_key,
             Some(requested_fuel),
         );
-        let mut config = dev_config_with_key(&dir, &signing_key.verifying_key());
-        if let Some(fuel) = host_override {
-            let mut limits = config.resolved_wasm_limits();
-            limits.fuel_per_invocation = fuel;
-            config = config.with_wasm_limits(Some(limits));
-        }
+        let config =
+            dev_config_with_key(&dir, &signing_key.verifying_key()).with_wasm_fuel_policy(policy);
         let hyper = Hyper::new(config).await.unwrap();
         let runtime = test_runtime_config(&dir, &server, "FuelWasm");
         let result = Node::from_hyper(hyper, runtime).attach(&package).await;
@@ -204,9 +207,10 @@ async fn signed_wasm_fuel_controls_workload_instantiation() {
             (true, Err(error)) => panic!("requested fuel should allow instantiation: {error}"),
             (false, Ok(_)) => panic!("insufficient fuel should reject instantiation"),
             (false, Err(error)) => {
-                let message = error.to_string().to_ascii_lowercase();
                 assert!(
-                    message.contains("fuel"),
+                    error
+                        .to_string()
+                        .contains("all fuel consumed by WebAssembly"),
                     "expected fuel exhaustion error, got: {error}"
                 );
             }

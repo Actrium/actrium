@@ -182,20 +182,21 @@ have separate groups. All Workloads on the VM share the `asp-service`
 account, so use this pool only for Services trusted to run alongside one
 another.
 
-A Component can request a fuel budget in its signed Package manifest. The
-runtime uses that budget when no Host override is configured; Packages without
-a request use the runtime default. For a VM Workload that needs an explicit
-Host override, add a drop-in to `asp-workload@<service-id>.service`:
+A Component can request a fuel budget in its signed Package manifest. The Host
+caps the request at 1,000,000 by default. To raise the ceiling for a single VM
+Workload, add a drop-in to `asp-workload@<service-id>.service`.
 
 ```ini
 [Service]
 ExecStart=
-ExecStart=/usr/local/bin/asp-agent workload --deployment %d/deployment.json --state /var/lib/asp-workloads/%i --systemd-notify --wasm-fuel-per-invocation 100000000
+ExecStart=/usr/local/bin/asp-agent workload --deployment %d/deployment.json --state /var/lib/asp-workloads/%i --systemd-notify --wasm-max-fuel-per-invocation 100000000
 ```
 
-Reload systemd and restart that Workload to apply the change. This override
-takes precedence over the signed Package request, and the runtime logs any
-difference. Other resource and execution-time limits remain in effect.
+Reload systemd and restart that Workload to apply the change. Workloads without
+a signed request use the smaller of the default budget and the configured
+ceiling. Use `--wasm-fuel-per-invocation` in place of the ceiling flag to set
+a fixed budget. Hyper logs when it caps or replaces a Package request. Size
+the pool for the ceilings and fixed budgets you grant to concurrent Workloads.
 
 When replacing the earlier user units, stop and disable those units first.
 To retain an enrolled pool, move its Agent key, enrollment and journal to

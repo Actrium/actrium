@@ -227,7 +227,7 @@ pub use issuer_client::{
 pub mod realm_membership;
 // Conflict-key dispatch scheduling (B2).
 #[cfg(not(target_arch = "wasm32"))]
-pub use config::DispatchConcurrency;
+pub use config::{DispatchConcurrency, WasmFuelPolicy};
 #[cfg(not(target_arch = "wasm32"))]
 pub use dispatch::{
     ConflictKeyError, ConflictKeySpec, ConflictKeySpecBuilder, KeySource, PayloadFieldKind,

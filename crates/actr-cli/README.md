@@ -400,13 +400,21 @@ fuel-per-invocation = 100_000_000
 ```
 
 The build includes this value in the signed Package manifest. Hyper reads it
-only after verifying the Package and applies it when creating that workload.
-When it is absent, Hyper uses its default fuel budget (currently 1,000,000).
-An explicit Host `WasmRuntimeLimits` configuration, including the managed
-`--wasm-fuel-per-invocation` override, takes precedence over the Package
-request. Hyper logs when the two values differ. Fuel is Wasmtime execution
-accounting, not a CPU or wall-clock quota; concurrent guest entries share
-Store-level accounting. Other Host limits continue to apply.
+after verification and caps it at the Host ceiling. The default budget and
+ceiling are both 1,000,000. To allow a higher signed request, set a positive
+ceiling in the deployment's `actr.toml`.
+
+```toml
+[hyper]
+wasm_max_fuel_per_invocation = 100_000_000
+```
+
+Without a Package request, Hyper uses the smaller of the baseline budget and
+the ceiling. The managed `--wasm-fuel-per-invocation` option sets a fixed budget
+and takes precedence over the ceiling and the Package request. Embedded Hosts
+can set the fuel policy with `HyperConfig::with_wasm_fuel_policy` independently
+of other WASM limits. Hyper logs when it caps or replaces a Package request.
+Concurrent guest entries share Store-level fuel accounting.
 
 Rebuild source projects that still produce an unversioned
 package before loading or distributing their archives.

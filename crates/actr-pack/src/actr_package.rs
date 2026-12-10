@@ -23,6 +23,7 @@ pub const ACTR_PACKAGE_FORMAT_V2: &str = "actr-package/2";
 /// Superseded format identifier; rejected with a migration hint.
 const ACTR_PACKAGE_FORMAT_V1: &str = "actr-package/1";
 pub const BROWSER_PROFILE_V1: &str = "actr.browser/1";
+pub const COMPONENT_PROFILE_V1: &str = "actr.component/1";
 pub const KEEL_GUEST_PROFILE_V1: &str = "keel.guest/1";
 /// Component capability for a read-only WASI data directory.
 pub const WASI_DATA_READ_ONLY: &str = "wasi.data.read-only";
@@ -265,7 +266,7 @@ impl ActrPackageManifest {
     /// Select the signed RPC Proto exported by a native Component.
     pub fn component_rpc_contract(&self) -> Result<Option<&str>, PackError> {
         let explicit = self.workload.rpc_contract.as_deref();
-        if self.workload.profile != "actr.component/1" {
+        if self.workload.profile != COMPONENT_PROFILE_V1 {
             return if explicit.is_some() {
                 Err(PackError::InvalidPackage(
                     "workload.rpc-contract requires the actr.component/1 profile".into(),
@@ -390,7 +391,7 @@ impl ActrPackageManifest {
         }
         validate_package_path(&self.workload.entry)?;
         if let Some(wasm) = &self.workload.wasm {
-            if self.workload.profile != "actr.component/1" {
+            if self.workload.profile != COMPONENT_PROFILE_V1 {
                 return Err(PackError::InvalidPackage(
                     "[workload.wasm] requires the actr.component/1 profile".to_string(),
                 ));
@@ -422,7 +423,7 @@ impl ActrPackageManifest {
             ));
         }
 
-        if self.workload.profile == "actr.component/1" {
+        if self.workload.profile == COMPONENT_PROFILE_V1 {
             let mut seen = BTreeSet::new();
             for capability in self
                 .host
@@ -494,7 +495,7 @@ impl ActrPackageManifest {
                 workload_file.path
             )));
         }
-        if self.workload.profile == "actr.component/1"
+        if self.workload.profile == COMPONENT_PROFILE_V1
             && self
                 .files
                 .iter()
@@ -1002,6 +1003,15 @@ mod tests {
             .verify_signature(&verified.signature_raw, &key.verifying_key())
             .unwrap();
 
+        let mut altered_manifest = verified.manifest.clone();
+        altered_manifest
+            .workload
+            .wasm
+            .as_mut()
+            .unwrap()
+            .fuel_per_invocation = NonZeroU64::new(100_000_001).unwrap();
+        let altered_manifest_bytes = altered_manifest.to_toml().unwrap().into_bytes();
+
         let mut original = zip::ZipArchive::new(Cursor::new(&package)).unwrap();
         let mut altered = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
@@ -1011,18 +1021,20 @@ mod tests {
             file.read_to_end(&mut bytes).unwrap();
             let name = file.name().unwrap().into_owned();
             if name == "manifest.toml" {
-                let text = String::from_utf8(bytes).unwrap();
-                assert!(text.contains("100000000"));
-                bytes = text.replace("100000000", "100000001").into_bytes();
+                bytes.clone_from(&altered_manifest_bytes);
             }
             altered.start_file(name, options).unwrap();
             altered.write_all(&bytes).unwrap();
         }
         let altered = altered.finish().unwrap().into_inner();
-        assert!(verify_actr_package(&altered, &key.verifying_key()).is_err());
+        assert!(matches!(
+            verify_actr_package(&altered, &key.verifying_key()),
+            Err(PackError::SignatureVerificationFailed(_))
+        ));
 
-        let source = manifest.to_toml().unwrap();
-        assert!(ActrPackageManifest::from_toml(&source.replace("100000000", "0")).is_err());
+        let mut source: toml::Table = manifest.to_toml().unwrap().parse().unwrap();
+        source["workload"]["wasm"]["fuel-per-invocation"] = toml::Value::Integer(0);
+        assert!(ActrPackageManifest::from_toml(&toml::to_string(&source).unwrap()).is_err());
 
         let mut max_toml_manifest = manifest.clone();
         max_toml_manifest.workload.wasm = Some(WasmWorkloadDescriptor {

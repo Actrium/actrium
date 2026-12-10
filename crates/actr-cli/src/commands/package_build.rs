@@ -6,8 +6,9 @@ use std::{
 use actr_config::{ConfigParser, LockFile, ManifestConfig};
 use actr_pack::{
     ACTR_PACKAGE_FORMAT_V2, ActrDependency, ActrDescriptor, ActrPackOptions, ActrPackageManifest,
-    ActriumExtension, BROWSER_PROFILE_V1, HostRequirements, PackageExtensions, PackageFileEntry,
-    SignatureDescriptor, WasmWorkloadDescriptor, WorkloadDescriptor,
+    ActriumExtension, BROWSER_PROFILE_V1, COMPONENT_PROFILE_V1, HostRequirements,
+    PackageExtensions, PackageFileEntry, SignatureDescriptor, WasmWorkloadDescriptor,
+    WorkloadDescriptor,
 };
 use anyhow::{Context, Result};
 use base64::Engine;
@@ -41,7 +42,7 @@ struct ValidatedLock {
 
 fn workload_for_target(target: &str) -> Result<(&str, &str, &str)> {
     match target {
-        "wasm32-wasip2" => Ok(("actr.component/1", "bin/actr.wasm", "application/wasm")),
+        "wasm32-wasip2" => Ok((COMPONENT_PROFILE_V1, "bin/actr.wasm", "application/wasm")),
         "wasm32-unknown-unknown" => Ok((BROWSER_PROFILE_V1, "bin/actr.wasm", "application/wasm")),
         other if other.starts_with("wasm") => {
             anyhow::bail!(
@@ -283,7 +284,7 @@ pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActrPackOptio
 
     let (profile, entry, media_type) = workload_for_target(&input.target)?;
     anyhow::ensure!(
-        config.wasm_fuel_per_invocation.is_none() || profile == "actr.component/1",
+        config.wasm_fuel_per_invocation.is_none() || profile == COMPONENT_PROFILE_V1,
         "[workload.wasm] requires an actr.component/1 target (wasm32-wasip2)"
     );
     let mut files = Vec::new();
@@ -346,7 +347,7 @@ pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActrPackOptio
     }
 
     let mut rpc_contract = None;
-    if profile == "actr.component/1" {
+    if profile == COMPONENT_PROFILE_V1 {
         let mut contracts = files
             .iter()
             .filter(|file| file.role == "contract" && file.path.ends_with(".proto"));
@@ -596,7 +597,7 @@ mod tests {
     fn package_binary_kind_distinguishes_native_components_and_browser_modules() {
         assert_eq!(
             workload_for_target("wasm32-wasip2").unwrap().0,
-            "actr.component/1"
+            COMPONENT_PROFILE_V1
         );
         assert_eq!(
             workload_for_target("wasm32-unknown-unknown").unwrap().0,

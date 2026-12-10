@@ -1,4 +1,6 @@
 #[cfg(not(target_arch = "wasm32"))]
+use std::num::NonZeroU64;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
@@ -112,13 +114,12 @@ pub struct HyperConfig {
     /// [`DispatchConcurrency`].
     pub dispatch_concurrency: Option<DispatchConcurrency>,
 
-    /// WASM runtime resource limits (issue #346). `None` uses
-    /// [`WasmRuntimeLimits::default`] as the finite baseline and lets a
-    /// verified Component request its fuel budget. Passing `Some(_)` sets the
-    /// entire [`WasmRuntimeLimits`] struct—including `fuel_per_invocation`—and
-    /// overrides any signed Package fuel request, even when only other fields
-    /// (such as memory or timeouts) were customized.
+    /// Baseline WASM runtime limits. `None` uses [`WasmRuntimeLimits::default`].
     pub wasm_limits: Option<WasmRuntimeLimits>,
+
+    /// Host policy for signed Package fuel requests. Without an explicit
+    /// policy, requests are capped at the baseline fuel budget.
+    pub wasm_fuel_policy: Option<WasmFuelPolicy>,
 
     /// Override the node runtime configuration's `/data` directory grant.
     /// On macOS, the resolved directory's ancestors must be readable and
@@ -194,18 +195,25 @@ impl Default for DispatchConcurrency {
     }
 }
 
+/// How the Host sets fuel for a packaged Component.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WasmFuelPolicy {
+    /// Cap signed Package requests and the fallback budget at this amount.
+    PackageCapped(NonZeroU64),
+    /// Use this exact amount regardless of the signed Package request.
+    Fixed(NonZeroU64),
+}
+
 /// WASM runtime resource limits (issue #346: untrusted-workload DoS hardening).
 ///
 /// Bounds a single wasm actr's CPU, stack, memory, and aggregate footprint so
 /// a malicious or buggy guest cannot monopolize the host: fuel + epoch
 /// interrupt runaway compute, a store-local resource limiter caps linear memory /
 /// tables / instances, and the aggregate knobs (compile/instantiate/store
-/// semaphores) bound process-wide resource use. `None` on [`HyperConfig`]
-/// uses [`WasmRuntimeLimits::default`] as the finite baseline while honoring a
-/// verified Component's signed `[workload.wasm].fuel-per-invocation` request
-/// (still bounded by `epoch_tick`, `invocation_timeout`, and memory/store
-/// limits; hosts requiring a strict fuel ceiling should configure an explicit
-/// [`WasmRuntimeLimits`]).
+/// semaphores) bound process-wide resource use. The default Host caps a
+/// verified Component's requested fuel at 1,000,000. Set
+/// [`HyperConfig::wasm_fuel_policy`] to change how the Host applies the request.
 ///
 /// This complements [`DispatchConcurrency::dispatch_timeout`]: on the V2
 /// concurrent path a deadline discards the entire Store, because dropping an
@@ -389,6 +397,7 @@ impl std::fmt::Debug for HyperConfig {
             )
             .field("dispatch_concurrency", &self.dispatch_concurrency)
             .field("wasm_limits", &self.wasm_limits)
+            .field("wasm_fuel_policy", &self.wasm_fuel_policy)
             .field("wasi_data_dir", &self.wasi_data_dir)
             .finish()
     }
@@ -528,6 +537,10 @@ pub(crate) async fn node_from_config_file_with_package(
         authors: vec![],
         license: None,
     });
+    let wasm_max_fuel = raw_runtime
+        .hyper
+        .as_ref()
+        .and_then(|hyper| hyper.wasm_max_fuel_per_invocation);
     let runtime_config = actr_config::ConfigParser::parse_runtime(raw_runtime, path, package_info)
         .map_err(|e| HyperError::Config(format!("failed to parse runtime config: {e}")))?;
 
@@ -630,7 +643,8 @@ pub(crate) async fn node_from_config_file_with_package(
     };
 
     // Build HyperConfig with the resolved values.
-    let mut hyper_config = HyperConfig::new(&data_dir, trust);
+    let mut hyper_config = HyperConfig::new(&data_dir, trust)
+        .with_wasm_fuel_policy(wasm_max_fuel.map(WasmFuelPolicy::PackageCapped));
     if let Some(root) = &hyper_section.storage_root {
         // A relative `storage_root` resolves against the config file's directory,
         // never the process CWD at open time. `base_dir` is absolute (and any
@@ -781,6 +795,7 @@ impl HyperConfig {
             mailbox_backpressure_threshold: None,
             dispatch_concurrency: None,
             wasm_limits: None,
+            wasm_fuel_policy: None,
             wasi_data_dir: WasiDataDir::Inherit,
             #[cfg(any(
                 feature = "wasm-engine",
@@ -863,43 +878,65 @@ impl HyperConfig {
         cfg
     }
 
-    /// Set Host WASM limits. `None` uses the defaults and permits a verified
-    /// Package to request fuel. Passing `Some(_)` sets the entire
-    /// [`WasmRuntimeLimits`] struct—including `fuel_per_invocation`—and
-    /// overrides any signed Package fuel request, even when only other fields
-    /// were customized.
+    /// Set baseline Host WASM limits. `None` uses the defaults.
     pub fn with_wasm_limits(mut self, cfg: Option<WasmRuntimeLimits>) -> Self {
         self.wasm_limits = cfg;
         self
     }
 
-    /// Resolve Host WASM limits before considering a verified Package's fuel.
-    /// `None` resolves to [`WasmRuntimeLimits::default`].
+    /// Configure the Host's fuel policy independently of its other WASM limits.
+    pub fn with_wasm_fuel_policy(mut self, policy: Option<WasmFuelPolicy>) -> Self {
+        self.wasm_fuel_policy = policy;
+        self
+    }
+
+    /// Resolve Host WASM limits for a workload without a signed fuel request.
     pub fn resolved_wasm_limits(&self) -> WasmRuntimeLimits {
-        self.wasm_limits.unwrap_or_default()
+        let mut limits = self.wasm_limits.unwrap_or_default();
+        limits.fuel_per_invocation = match self.wasm_fuel_policy {
+            Some(WasmFuelPolicy::Fixed(fuel)) => fuel.get(),
+            Some(WasmFuelPolicy::PackageCapped(cap)) => limits.fuel_per_invocation.min(cap.get()),
+            None => limits.fuel_per_invocation,
+        };
+        limits
     }
 
     /// Resolve a verified Component's requested fuel against Host limits.
     #[cfg(feature = "wasm-engine")]
     pub(crate) fn wasm_limits_for_package(
         &self,
-        requested_fuel: Option<std::num::NonZeroU64>,
+        requested_fuel: Option<NonZeroU64>,
     ) -> WasmRuntimeLimits {
         let mut limits = self.resolved_wasm_limits();
-        if let Some(requested) = requested_fuel {
-            if self.wasm_limits.is_none() {
-                limits.fuel_per_invocation = requested.get();
-                tracing::info!(
-                    fuel_per_invocation = requested.get(),
-                    "using signed package WASM fuel budget"
-                );
-            } else if limits.fuel_per_invocation != requested.get() {
-                tracing::warn!(
-                    requested_fuel = requested.get(),
-                    effective_fuel = limits.fuel_per_invocation,
-                    "Host WASM limits override the signed package fuel budget"
-                );
+        let Some(requested_fuel) = requested_fuel.map(NonZeroU64::get) else {
+            return limits;
+        };
+        let ceiling = match self.wasm_fuel_policy {
+            Some(WasmFuelPolicy::Fixed(_)) => {
+                if limits.fuel_per_invocation != requested_fuel {
+                    tracing::warn!(
+                        requested_fuel,
+                        effective_fuel = limits.fuel_per_invocation,
+                        "Host WASM fuel override replaces the signed package budget"
+                    );
+                }
+                return limits;
             }
+            Some(WasmFuelPolicy::PackageCapped(cap)) => cap.get(),
+            None => limits.fuel_per_invocation,
+        };
+        limits.fuel_per_invocation = requested_fuel.min(ceiling);
+        if requested_fuel > ceiling {
+            tracing::warn!(
+                requested_fuel,
+                effective_fuel = limits.fuel_per_invocation,
+                "Host WASM fuel ceiling caps the signed package budget"
+            );
+        } else {
+            tracing::info!(
+                fuel_per_invocation = requested_fuel,
+                "using signed package WASM fuel budget"
+            );
         }
         limits
     }
