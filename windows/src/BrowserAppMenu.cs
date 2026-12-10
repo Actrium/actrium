@@ -198,7 +198,8 @@ internal sealed class BrowserAppMenu : ContextMenuStrip
         bool canOpenLastDownload,
         bool canZoomIn,
         bool canZoomOut,
-        bool canResetZoom)
+        bool canResetZoom,
+        bool canResetGuestPermissions = false)
     {
         SetEnabled(BrowserMenuCommand.CloseTab, hasActiveTab);
         SetEnabled(BrowserMenuCommand.ReopenClosedTab, canReopenClosedTab);
@@ -229,6 +230,7 @@ internal sealed class BrowserAppMenu : ContextMenuStrip
         SetEnabled(BrowserMenuCommand.OpenLastDownload, canOpenLastDownload);
         SetEnabled(BrowserMenuCommand.RevealLastDownload, canOpenLastDownload);
         SetEnabled(BrowserMenuCommand.ClearBrowsingData, hasActiveTab);
+        commandItems[BrowserMenuCommand.ResetGuestPermissions].Available = canResetGuestPermissions;
     }
 
     private ToolStripItem BuildItem(BrowserMenuItem model)
