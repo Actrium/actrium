@@ -509,7 +509,7 @@ class HomeActivity : AppCompatActivity() {
         }
         webView.webViewClient = object : WebViewClient() {
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
-                updateWebAddress(url)
+                updateWebAddress(url, isReload)
             }
         }
         webView.webChromeClient = object : WebChromeClient() {
@@ -606,6 +606,8 @@ class HomeActivity : AppCompatActivity() {
      *  the shared WebView is repurposed, so WebView-only entries (in-page
      *  links, SPA pushState) survive web/guest boundaries and tab switches. */
     private fun saveWebViewState(tabId: String) {
+        // Saving must never recreate the history of a closed tab.
+        if (GuestTabStore.tabs().none { it.tabId == tabId }) return
         val state = Bundle()
         webView.saveState(state)
         val history = historyFor(tabId)
@@ -615,12 +617,12 @@ class HomeActivity : AppCompatActivity() {
 
     /** Tracks redirects and in-page history (including SPA pushState) so the
      *  bar and the tab always name the page actually on screen. */
-    private fun updateWebAddress(url: String?) {
+    private fun updateWebAddress(url: String?, isReload: Boolean) {
         val tabId = currentWebTabId ?: return
         if (url.isNullOrEmpty()) return
-        if (!webHistoryTraversal) {
+        if (!webHistoryTraversal && !isReload) {
             // A new in-page branch (link, redirect, SPA pushState) discards
-            // the shell's forward entries; history traversals and
+            // the shell's forward entries; history traversals, reloads, and
             // shell-driven loads keep them.
             historyFor(tabId).forwardStack.clear()
         }
@@ -879,16 +881,17 @@ class HomeActivity : AppCompatActivity() {
     private fun performEffect(effect: HomeEffect) {
         when (effect) {
             is HomeEffect.ShowError -> {
-                // A failed resolution runs no attach callback; finish its
-                // restore so the arrows do not stay blocked. The stacks were
-                // never mutated, so the attempt can simply be retried.
-                if (pendingRestore?.generation == viewModel.currentGeneration()) {
+                // Only a navigation failure finishes a restore; input
+                // validation errors (null generation) leave it running.
+                if (effect.navigationGeneration != null &&
+                    pendingRestore?.generation == effect.navigationGeneration
+                ) {
                     pendingRestore = null
                 }
                 presentError(effect.content.title, effect.content.message)
             }
             is HomeEffect.ShowInvitePrompt -> {
-                inviteBelongsToRestore = pendingRestore?.generation == viewModel.currentGeneration()
+                inviteBelongsToRestore = pendingRestore?.generation == effect.navigationGeneration
                 promptInviteCode(effect.address, effect.domain)
             }
         }
@@ -1049,11 +1052,13 @@ class HomeActivity : AppCompatActivity() {
         updateNavButtons()
     }
 
-    /** Every new submission supersedes an in-flight restore up front, so a
-     *  later failure of the new navigation cannot leave the old token behind. */
+    /** Only an accepted navigation — one that advances the generation —
+     *  supersedes an in-flight restore. Rejected input (unsupported address,
+     *  blank invite) leaves the restore running. */
     private fun submitNavigation(rawInput: String) {
-        pendingRestore = null
+        val before = viewModel.currentGeneration()
         viewModel.submit(rawInput)
+        if (viewModel.currentGeneration() != before) pendingRestore = null
     }
 
     private fun navigateBack() {
