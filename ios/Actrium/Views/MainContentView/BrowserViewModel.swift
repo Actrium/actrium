@@ -242,6 +242,7 @@ class BrowserViewModel: ObservableObject {
         RealmServiceBindings.shared.removeWindow(windowId)
         CapabilitySessionGrantStore.shared.clearWindow(windowId)
         GuestFileImportModule.discardCachedFiles(forWindow: windowId)
+        GuestFileExportModule.discardPending(forWindow: windowId)
     }
 
     private func persistBrowserPageData() {

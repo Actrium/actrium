@@ -75,6 +75,7 @@ final class GuestFileExportModule: NSObject {
                 return
             }
             let picker = GuestFileExportPicker(
+                windowId: session.windowId,
                 fileURL: staged.fileURL,
                 stagingDirectory: staged.directory,
                 owningTab: session.ownsTab,
@@ -94,7 +95,18 @@ final class GuestFileExportModule: NSObject {
         }
     }
 
+    /// Window teardown (`BrowserViewModel.deinit`) removes the window's runtime
+    /// views without changing `tabs`, so the picker's tab subscription never
+    /// fires. Cancel the export before the window's resources are released so a
+    /// later export can start immediately instead of waiting for the timeout.
+    @MainActor
+    static func discardPending(forWindow windowId: UUID) {
+        guard let exporter = activeExporter, exporter.windowId == windowId else { return }
+        exporter.cancel()
+    }
+
     private struct OwnedSession {
+        let windowId: UUID
         let window: UIWindow
         let ownsTab: () -> Bool
         let invalidation: AnyPublisher<Void, Never>
@@ -139,7 +151,7 @@ final class GuestFileExportModule: NSObject {
         // Closing, reloading (reloadNonce), or replacing the tab all publish a
         // new array, so the picker can dismiss as soon as the session is gone
         // instead of rejecting after UIKit has already copied the file.
-        let invalidation = viewModel.$tabs
+        let tabInvalidation = viewModel.$tabs
             .filter { tabs in
                 !BrowserViewModel.isCapabilityPermissionRequestValid(
                     tab: tabs.first(where: { $0.id == id }),
@@ -148,8 +160,23 @@ final class GuestFileExportModule: NSObject {
                 )
             }
             .map { _ in () }
+        // The runtime watchdog invalidates a bridge while keeping the tab array
+        // untouched, so a picker could otherwise outlive the Guest that opened
+        // it. The destroyed instance drops the tab's cached root view, which
+        // scopes this signal to the tabs that bridge actually hosted.
+        let runtimeInvalidation = NotificationCenter.default
+            .publisher(for: .actriumRuntimeInstanceDidInvalidate)
+            .receive(on: DispatchQueue.main)
+            .filter { _ in
+                RuntimeInstancePool.shared.cachedView(tabId: id, windowId: owningWindowId) == nil
+            }
+            .map { _ in () }
+        let invalidation = Publishers.Merge(tabInvalidation, runtimeInvalidation)
             .eraseToAnyPublisher()
-        return OwnedSession(window: window, ownsTab: ownsTab, invalidation: invalidation)
+        return OwnedSession(
+            windowId: owningWindowId, window: window,
+            ownsTab: ownsTab, invalidation: invalidation
+        )
     }
 
     private static func stage(_ call: GuestFileExportCall) throws -> (directory: URL, fileURL: URL) {
@@ -186,6 +213,7 @@ final class GuestFileExportModule: NSObject {
 
 @MainActor
 private final class GuestFileExportPicker: NSObject {
+    fileprivate let windowId: UUID
     private let fileURL: URL
     private let stagingDirectory: URL
     private let owningTab: () -> Bool
@@ -197,10 +225,12 @@ private final class GuestFileExportPicker: NSObject {
     private var completion: ((Result<Bool, Error>) -> Void)?
 
     init(
-        fileURL: URL, stagingDirectory: URL, owningTab: @escaping () -> Bool,
+        windowId: UUID, fileURL: URL, stagingDirectory: URL,
+        owningTab: @escaping () -> Bool,
         invalidation: AnyPublisher<Void, Never>,
         presenter: UIViewController, completion: @escaping (Result<Bool, Error>) -> Void
     ) {
+        self.windowId = windowId
         self.fileURL = fileURL
         self.stagingDirectory = stagingDirectory
         self.owningTab = owningTab
@@ -224,6 +254,11 @@ private final class GuestFileExportPicker: NSObject {
             deadline: .now() + .seconds(GuestFileExportCall.dialogTimeoutSeconds), execute: timeout
         )
         presenter?.present(picker, animated: true)
+    }
+
+    /// Ends the export because its owning window or runtime bridge went away.
+    fileprivate func cancel() {
+        finish(.failure(GuestFileExportFailure.unavailable), dismiss: true)
     }
 
     private func finish(_ result: Result<Bool, Error>, dismiss: Bool = false) {

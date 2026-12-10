@@ -111,6 +111,86 @@ final class GuestFileExportBridgeTests: XCTestCase {
         XCTAssertNil(session.stagedFile(named: "report.txt"), "Staging must be cleaned up")
     }
 
+    func testExportIsCancelledWhenOwningWindowIsReleased() throws {
+        let scene = try currentScene()
+        let session = makeSession(scene: scene, tabId: UUID())
+        defer { session.teardown() }
+
+        var rejection: (code: String?, message: String?)?
+        let settled = expectation(description: "promise rejected")
+
+        GuestFileExportModule().saveInWindow(
+            session.tabId.uuidString,
+            reloadKey: 0,
+            windowId: session.viewModel.windowId.uuidString,
+            name: "report.txt",
+            base64: Data("released window".utf8).base64EncodedString(),
+            resolver: { _ in XCTFail("A released window must not resolve") },
+            rejecter: { code, message, _ in rejection = (code, message); settled.fulfill() }
+        )
+
+        _ = try XCTUnwrap(pump { session.presentedPicker() }, "Picker was not presented")
+        XCTAssertNotNil(session.stagedFile(named: "report.txt"))
+
+        // `BrowserViewModel.deinit` releases the window's runtime views and
+        // Guest resources without changing `tabs`.
+        BrowserViewModel.releaseGuestResources(windowId: session.viewModel.windowId)
+
+        wait(for: [settled], timeout: 5)
+        XCTAssertEqual(rejection?.code, "file_export_failed")
+        XCTAssertEqual(rejection?.message, "File export is unavailable for this tab or file.")
+        _ = pump { session.presentedPicker() == nil ? true : nil }
+        XCTAssertNil(session.presentedPicker(), "Pending picker must be dismissed")
+        XCTAssertNil(session.stagedFile(named: "report.txt"), "Staging must be cleaned up")
+
+        // The process-wide exporter slot must be free for the next window.
+        let next = makeSession(scene: scene, tabId: UUID(), fingerprint: "script.export-window-next")
+        defer { next.teardown() }
+        try startExportAndCancel(next, name: "next.txt")
+    }
+
+    func testExportIsCancelledWhenRuntimeBridgeInvalidated() throws {
+        let scene = try currentScene()
+        let tabId = UUID()
+        let fingerprint = "script.export-bridge-invalidate"
+        let session = makeSession(scene: scene, tabId: tabId, fingerprint: fingerprint)
+        defer { session.teardown() }
+
+        var rejection: (code: String?, message: String?)?
+        let settled = expectation(description: "promise rejected")
+
+        GuestFileExportModule().saveInWindow(
+            session.tabId.uuidString,
+            reloadKey: 0,
+            windowId: session.viewModel.windowId.uuidString,
+            name: "report.txt",
+            base64: Data("invalidated bridge".utf8).base64EncodedString(),
+            resolver: { _ in XCTFail("An invalidated bridge must not resolve") },
+            rejecter: { code, message, _ in rejection = (code, message); settled.fulfill() }
+        )
+
+        _ = try XCTUnwrap(pump { session.presentedPicker() }, "Picker was not presented")
+        XCTAssertNotNil(session.stagedFile(named: "report.txt"))
+
+        // The runtime watchdog invalidates the bridge while leaving the tab
+        // metadata untouched, so the tab-array subscription never fires.
+        let instance = RuntimeInstancePool.shared.instance(
+            for: tabId, windowId: session.viewModel.windowId, fingerprint: fingerprint
+        )
+        instance.destroy()
+
+        wait(for: [settled], timeout: 5)
+        XCTAssertEqual(rejection?.code, "file_export_failed")
+        XCTAssertEqual(rejection?.message, "File export is unavailable for this tab or file.")
+        _ = pump { session.presentedPicker() == nil ? true : nil }
+        XCTAssertNil(session.presentedPicker(), "Pending picker must be dismissed")
+        XCTAssertNil(session.stagedFile(named: "report.txt"), "Staging must be cleaned up")
+
+        let next = makeSession(scene: scene, tabId: UUID(), fingerprint: "script.export-bridge-next")
+        defer { next.teardown() }
+        try startExportAndCancel(next, name: "next.txt")
+    }
+
     // MARK: - Save flow
 
     func testSaveResolvesSavedFalseOnCancelAndCleansStaging() throws {
@@ -229,7 +309,9 @@ final class GuestFileExportBridgeTests: XCTestCase {
         )
     }
 
-    private func makeSession(scene: UIWindowScene, tabId: UUID) -> Session {
+    private func makeSession(
+        scene: UIWindowScene, tabId: UUID, fingerprint: String = "script.export-test"
+    ) -> Session {
         let viewModel = BrowserViewModel()
         let tab = Tab(
             id: tabId,
@@ -242,7 +324,7 @@ final class GuestFileExportBridgeTests: XCTestCase {
         // Register a cached root view without spinning up a Metro-backed
         // bridge; `owningSession` only needs a view attached to a window.
         let rootView = RuntimeInstancePool.shared
-            .instance(for: tabId, windowId: viewModel.windowId, fingerprint: "script.export-test")
+            .instance(for: tabId, windowId: viewModel.windowId, fingerprint: fingerprint)
             .loadContent(
                 tabId: tabId,
                 windowId: viewModel.windowId,
@@ -262,6 +344,32 @@ final class GuestFileExportBridgeTests: XCTestCase {
             rootViewController: rootViewController,
             tabId: tabId
         )
+    }
+
+    /// Starts a fresh export and cancels it, proving the process-wide exporter
+    /// slot was released by the previous teardown.
+    private func startExportAndCancel(_ session: Session, name: String) throws {
+        var resolution: [String: Any]?
+        let settled = expectation(description: "follow-up export settled")
+        GuestFileExportModule().saveInWindow(
+            session.tabId.uuidString,
+            reloadKey: 0,
+            windowId: session.viewModel.windowId.uuidString,
+            name: name,
+            base64: Data("follow up".utf8).base64EncodedString(),
+            resolver: { resolution = $0 as? [String: Any]; settled.fulfill() },
+            rejecter: { _, message, _ in
+                XCTFail("Follow-up export must start: \(message ?? "")")
+                settled.fulfill()
+            }
+        )
+        let picker = try XCTUnwrap(
+            pump { session.presentedPicker() },
+            "A later export must present after the previous session ended"
+        )
+        (picker.delegate as? UIDocumentPickerDelegate)?.documentPickerWasCancelled?(picker)
+        wait(for: [settled], timeout: 5)
+        XCTAssertEqual(resolution?["saved"] as? Bool, false)
     }
 
     private func pump<T>(timeout: TimeInterval = 5, _ body: () -> T?) -> T? {
