@@ -131,6 +131,21 @@ class HomeActivity : AppCompatActivity() {
     /** The tab owning whatever the content area currently shows, web or guest. */
     private val displayedContentTabId: String?
         get() = currentWebTabId ?: guestSurfaceController.showingTabId
+
+    /** Shell-level navigation history for browser-style back/forward. The
+     *  WebView owns in-page history within one continuous web stretch; these
+     *  stacks cover everything else — actr guests, web/actr conversions, and
+     *  cross-tab navigations (actr tab IDs are realm names, so a realm
+     *  navigation can activate a different tab). */
+    private data class NavEntry(val tabId: String, val address: String)
+
+    private val backStack = mutableListOf<NavEntry>()
+    private val forwardStack = mutableListOf<NavEntry>()
+    private var currentEntry: NavEntry? = null
+
+    /** Set while a back/forward restore is navigating so its completion
+     *  updates [currentEntry] without pushing a new history entry. */
+    private var historyRestoreInFlight = false
     private val viewModel: HomeViewModel by viewModels {
         HomeViewModelFactory(
             realmResolver = RealmFrontResolver(applicationContext),
@@ -186,7 +201,9 @@ class HomeActivity : AppCompatActivity() {
         )
         configureWebView()
 
-        binding.ivBack.setOnClickListener { onBackRequested() }
+        binding.ivBack.setOnClickListener { showNavigationButtons() }
+        binding.ivNavBack.setOnClickListener { navigateBack() }
+        binding.ivNavForward.setOnClickListener { navigateForward() }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = onBackRequested()
         })
@@ -258,6 +275,7 @@ class HomeActivity : AppCompatActivity() {
                     reuseLoaded = true,
                 )
                 viewModel.displayAddress(restoredActive.address)
+                syncCurrentEntry(restoredActive.tabId, restoredActive.address)
             }
             else -> {
                 // Persisted sessions only carry addresses. Resolve the active
@@ -336,6 +354,11 @@ class HomeActivity : AppCompatActivity() {
                 // tabId is the realm name, so navigating to the same realm
                 // refreshes that tab instead of duplicating it.
                 GuestTabStore.upsert(tab)
+                // A guest attachment ends the continuous web stretch: later
+                // back/forward must walk the shell stacks, not WebView pages
+                // from before the conversion.
+                webView.clearHistory()
+                recordNavigation(tab.tabId, tab.address)
             } else {
                 closeGuestSessionIfCurrent(tab.tabId, frontRevision, attachmentId)
                 restorePreviousRegistration(previousRegistration)
@@ -488,6 +511,13 @@ class HomeActivity : AppCompatActivity() {
         currentWebTabId = tabId
         webView.visibility = View.VISIBLE
         webView.loadUrl(url)
+        if (historyRestoreInFlight) {
+            // A restored address starts a fresh web stretch: pages from the
+            // stretch that produced the back/forward entry must not leak
+            // into this one's WebView history.
+            webView.clearHistory()
+        }
+        recordNavigation(tabId, url)
     }
 
     /** Tracks redirects and in-page history (including SPA pushState) so the
@@ -496,6 +526,10 @@ class HomeActivity : AppCompatActivity() {
         val tabId = currentWebTabId ?: return
         if (url.isNullOrEmpty()) return
         if (!binding.etAddress.isFocused) viewModel.displayAddress(url)
+        // In-page history (links, SPA pushState) moves within the current
+        // entry; it never touches the shell stacks.
+        if (currentEntry?.tabId == tabId) currentEntry = currentEntry?.copy(address = url)
+        updateNavButtons()
         if (GuestTabStore.activeTabId != tabId) return
         val tab = GuestTabStore.tabs().firstOrNull { it.tabId == tabId } ?: return
         if (tab.address == url) return
@@ -631,6 +665,9 @@ class HomeActivity : AppCompatActivity() {
                     guestSurfaceController.showBlank()
                     viewModel.displayAddress("")
                     binding.etAddress.requestFocus()
+                    currentEntry = null
+                    forwardStack.clear()
+                    updateNavButtons()
                 }
             }
             active.tabId != displayedContentTabId -> {
@@ -651,6 +688,7 @@ class HomeActivity : AppCompatActivity() {
                         reuseLoaded = true,
                     )
                     viewModel.displayAddress(active.address)
+                    syncCurrentEntry(active.tabId, active.address)
                 } else {
                     // A tab restored from disk has no package yet: re-resolve
                     // its address through the verified navigation path.
@@ -864,14 +902,115 @@ class HomeActivity : AppCompatActivity() {
         )
     }
 
-    private fun onBackRequested() {
-        // Web tabs consume in-page history before the shell exits, matching
-        // browser back on both the bar button and the system back gesture.
+    private fun onBackRequested() = navigateBack()
+
+    private fun showNavigationButtons() {
+        binding.ivBack.visibility = View.GONE
+        binding.llNavButtons.visibility = View.VISIBLE
+        updateNavButtons()
+    }
+
+    private fun navigateBack() {
+        // The WebView owns in-page history within the current web stretch.
         if (currentWebTabId != null && webView.canGoBack()) {
             webView.goBack()
+            updateNavButtons()
             return
         }
+        val entry = backStack.removeLastOrNull()
+        if (entry != null) {
+            currentEntry?.let(forwardStack::add)
+            restoreHistoryEntry(entry)
+            return
+        }
+        // The system back gesture still exits when no history remains; the
+        // on-screen back button is disabled in that state instead.
         finish()
+    }
+
+    private fun navigateForward() {
+        if (currentWebTabId != null && webView.canGoForward()) {
+            webView.goForward()
+            updateNavButtons()
+            return
+        }
+        val entry = forwardStack.removeLastOrNull() ?: return
+        currentEntry?.let(backStack::add)
+        restoreHistoryEntry(entry)
+    }
+
+    /** Re-shows a history entry without recording a new one. A still-loaded
+     *  guest reattaches in place; anything else re-resolves the address
+     *  through the normal navigation path. */
+    private fun restoreHistoryEntry(entry: NavEntry) {
+        historyRestoreInFlight = true
+        val tab = GuestTabStore.tabs().firstOrNull { it.tabId == entry.tabId }
+        if (tab == null) {
+            // The tab was closed since; reopen the address in the current tab.
+            viewModel.submit(entry.address)
+            return
+        }
+        GuestTabStore.setActive(entry.tabId)
+        val isWeb = AddressEntry.parse(entry.address) is AddressEntry.Web
+        if (tab.isLoaded && !isWeb && tab.address == entry.address) {
+            historyRestoreInFlight = false
+            hideWebContent()
+            val attachmentId = UUID.randomUUID().toString()
+            frontRevisionRegistry.activate(tab.tabId, tab.frontRevision!!, attachmentId)
+            guestSurfaceController.showGuest(
+                tabId = tab.tabId,
+                fingerprint = tab.fingerprint!!,
+                packageBytes = tab.packageBytes!!,
+                profileJson = tab.profileJson!!,
+                frontRevision = tab.frontRevision!!,
+                attachmentId = attachmentId,
+                reuseLoaded = true,
+            )
+            viewModel.displayAddress(entry.address)
+            currentEntry = entry
+            updateNavButtons()
+        } else {
+            viewModel.submit(entry.address)
+        }
+    }
+
+    /** Records an address-bar/favorite navigation. Explicit tab operations
+     *  (overview selections, session restore) use [syncCurrentEntry] instead,
+     *  which never touches the stacks. */
+    private fun recordNavigation(tabId: String, address: String) {
+        val entry = NavEntry(tabId, address)
+        if (historyRestoreInFlight) {
+            historyRestoreInFlight = false
+            currentEntry = entry
+        } else {
+            val current = currentEntry
+            // Web-to-web navigation inside one stretch is already covered by
+            // the WebView's own history; pushing it here too would make back
+            // revisit the same address twice.
+            val coveredByWebView = current != null && currentWebTabId == tabId &&
+                current.tabId == tabId && AddressEntry.parse(current.address) is AddressEntry.Web
+            if (current != null && current != entry && !coveredByWebView) backStack += current
+            forwardStack.clear()
+            currentEntry = entry
+        }
+        updateNavButtons()
+    }
+
+    /** Tracks which entry is on screen after a non-history tab switch. */
+    private fun syncCurrentEntry(tabId: String, address: String) {
+        currentEntry = NavEntry(tabId, address)
+        forwardStack.clear()
+        updateNavButtons()
+    }
+
+    private fun updateNavButtons() {
+        val web = currentWebTabId != null
+        val backEnabled = (web && webView.canGoBack()) || backStack.isNotEmpty()
+        val forwardEnabled = (web && webView.canGoForward()) || forwardStack.isNotEmpty()
+        binding.ivNavBack.isEnabled = backEnabled
+        binding.ivNavBack.imageAlpha = if (backEnabled) 255 else 77
+        binding.ivNavForward.isEnabled = forwardEnabled
+        binding.ivNavForward.imageAlpha = if (forwardEnabled) 255 else 77
     }
 
     companion object {
