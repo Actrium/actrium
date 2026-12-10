@@ -140,11 +140,11 @@ final class GuestStorageDatabase {
         if let profileDirectory {
             folder = profileDirectory
         } else {
-            // Matches the iOS DatabaseManager directory (Application Support/Actro).
+            // Matches the iOS RealmFrontTrustStore root (Application Support/Actrium).
             let support = try FileManager.default.url(
                 for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
             )
-            folder = support.appendingPathComponent("Actro", isDirectory: true)
+            folder = support.appendingPathComponent("Actrium", isDirectory: true)
         }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         resolvedProfileDirectory = folder
