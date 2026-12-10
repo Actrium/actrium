@@ -5,6 +5,15 @@ private let browserDataLogger = AppLogger.database
 private let iOSHistoryBackfillKey = "apple_ios_local_history_backfilled_v1"
 private let iOSBookmarkBackfillKey = "apple_ios_bookmarks_backfilled_from_tabs_v1"
 
+private struct BrowserBookmarkCanonicalizationBatch: Decodable {
+    struct Result: Decodable {
+        let accepted: Bool
+        let canonicalAddress: String?
+    }
+
+    let results: [Result]
+}
+
 final class BrowserDataRepository {
     static let shared = BrowserDataRepository()
 
@@ -107,13 +116,14 @@ final class BrowserDataRepository {
         database?.loadRecentBookmarks(limit: min(max(limit, 0), bookmarkReadLimit)) ?? []
     }
 
-    /// Exact stored addresses of every saved bookmark, used to decide a tab's star.
+    /// Sync-stable canonical addresses of every saved bookmark, used for stars.
     ///
     /// Deliberately unbounded while `loadBookmarks()` stays capped for the
     /// Favorites list: a bookmark outside the newest page must still light the
     /// star, otherwise the tab cannot unstar it.
-    func bookmarkedAddresses() -> Set<String> {
-        Set((database?.loadAllBookmarks() ?? []).map { $0.address })
+    func bookmarkedCanonicalAddresses() -> Set<String> {
+        let addresses = (database?.loadAllBookmarks() ?? []).map { $0.address }
+        return Set(Self.canonicalAddresses(addresses).values)
     }
 
     func loadBookmarkPayloads(limit: Int = 500) -> [[String: Any]] {
@@ -128,46 +138,71 @@ final class BrowserDataRepository {
         }
     }
 
+    /// Use the same canonical identity as browser-storage sync. In particular,
+    /// host casing and default ports collapse while path and query casing stay
+    /// intact, preventing normalized remote writes from colliding locally.
+    static func canonicalAddress(_ url: URL) -> String? {
+        canonicalAddress(url.absoluteString)
+    }
+
+    static func canonicalAddress(_ address: String) -> String? {
+        canonicalAddresses([address])[address]
+    }
+
+    static func canonicalAddresses(_ addresses: [String]) -> [String: String] {
+        var identities: [String: String] = [:]
+        // The shared API accepts bounded batches; chunking keeps the unbounded
+        // bookmark lookup intact without reimplementing its URL rules in Swift.
+        for start in stride(from: 0, to: addresses.count, by: 500) {
+            let chunk = Array(addresses[start..<min(start + 500, addresses.count)])
+            guard let inputData = try? JSONEncoder().encode(chunk),
+                  let input = String(data: inputData, encoding: .utf8),
+                  let outputData = browserStorageCanonicalizeAddressesJson(addressesJson: input)
+                      .data(using: .utf8),
+                  let batch = try? JSONDecoder().decode(
+                      BrowserBookmarkCanonicalizationBatch.self,
+                      from: outputData
+                  ),
+                  batch.results.count == chunk.count else { continue }
+            for (address, result) in zip(chunk, batch.results) {
+                guard result.accepted, let canonicalAddress = result.canonicalAddress else {
+                    continue
+                }
+                identities[address] = canonicalAddress
+            }
+        }
+        return identities
+    }
+
     @discardableResult
     func deleteBookmark(address: String) -> Bool {
-        guard let url = URL(string: address), Self.isBrowserPageURL(url) else { return false }
-        let succeeded = deleteBookmarkRows(matching: url.absoluteString)
+        guard let url = URL(string: address), Self.isBrowserPageURL(url),
+              let canonical = Self.canonicalAddress(url) else { return false }
+        let succeeded = deleteBookmarkRows(matching: canonical)
         if succeeded {
             scheduleSyncAfterLocalChange()
         }
         return succeeded
     }
 
-    /// Delete every row whose stored address exactly matches `address`.
+    /// Delete every row whose sync-canonical identity matches `canonical`.
     ///
     /// The shared storage layer deletes by `LOWER(address) = LOWER(?)`, which
     /// folds the path case as well; deleting `/Docs` would also delete `/docs`.
-    /// Resolve the rows we mean here and delete them by primary key so exact
-    /// address identity is preserved end to end.
-    ///
-    /// A store can hold duplicate rows for the same exact address under
-    /// different ids. Delete all of them; stopping at the first would leave
-    /// another row that the refresh immediately turns back into a starred page.
+    /// Resolve the rows here and delete them by primary key so path-sensitive
+    /// identity is preserved. Legacy casing duplicates may have different ids,
+    /// so every matching row must be removed in one unstar.
     @discardableResult
-    private func deleteBookmarkRows(matching address: String) -> Bool {
+    private func deleteBookmarkRows(matching canonical: String) -> Bool {
         guard let database else { return false }
         // Read the whole table, not the newest page: a duplicate outside the
         // UI's recency window would otherwise survive and re-star the page.
-        return Self.deleteBookmarkRows(matching: address, in: database.loadAllBookmarks()) {
-            database.deleteBookmark(id: $0)
-        }
-    }
-
-    @discardableResult
-    static func deleteBookmarkRows(
-        matching address: String,
-        in bookmarks: [AppleBrowserBookmarkItem],
-        delete: (String) -> Bool
-    ) -> Bool {
-        let matches = bookmarks.filter { $0.address == address }
+        let bookmarks = database.loadAllBookmarks()
+        let identities = Self.canonicalAddresses(bookmarks.map { $0.address })
+        let matches = bookmarks.filter { identities[$0.address] == canonical }
         guard !matches.isEmpty else { return false }
         var deletedAny = false
-        for match in matches where delete(match.id) {
+        for match in matches where database.deleteBookmark(id: match.id) {
             deletedAny = true
         }
         return deletedAny
@@ -177,24 +212,25 @@ final class BrowserDataRepository {
     /// deletes a bookmark; closing a tab must not call it.
     @discardableResult
     func setBookmark(title: String, address: String, favicon: String?, bookmarked: Bool) -> Bool {
-        guard let url = URL(string: address), Self.isBrowserPageURL(url), let database else {
+        guard let url = URL(string: address), Self.isBrowserPageURL(url), let database,
+              let normalizedAddress = Self.canonicalAddress(url) else {
             return false
         }
-        let exactAddress = url.absoluteString
         let succeeded: Bool
         if bookmarked {
             let now = Int64(Date().timeIntervalSince1970)
-            // Match against every row so a bookmark older than the newest page
-            // is reused instead of duplicated under a new id.
-            let existing = database.loadAllBookmarks().first {
-                $0.address == exactAddress
-            }
+            // Match against every row so a legacy bookmark older than the
+            // newest page is reused instead of duplicated under a new id.
+            let bookmarks = database.loadAllBookmarks()
+            let identities = Self.canonicalAddresses(bookmarks.map { $0.address })
+            let existing = bookmarks.first { identities[$0.address] == normalizedAddress }
             let item = AppleBrowserBookmarkItem(
                 id: existing?.id ?? UUID().uuidString,
                 title: normalizedTitle(title, url: url),
-                // Only an exact address match reuses an existing row. Scheme,
-                // host, path, and query casing all remain user-visible identity.
-                address: existing?.address ?? exactAddress,
+                // Reuse the stored address verbatim when a row already exists:
+                // rewriting its address while retaining its id would collide
+                // with the address-keyed upsert's primary key.
+                address: existing?.address ?? normalizedAddress,
                 createdAtUnixSeconds: existing?.createdAtUnixSeconds ?? now,
                 updatedAtUnixSeconds: now,
                 sortOrder: existing?.sortOrder ?? 0,
@@ -204,7 +240,7 @@ final class BrowserDataRepository {
             )
             succeeded = database.upsertBookmarkItem(item)
         } else {
-            succeeded = deleteBookmarkRows(matching: exactAddress)
+            succeeded = deleteBookmarkRows(matching: normalizedAddress)
         }
         if succeeded {
             scheduleSyncAfterLocalChange()
@@ -222,8 +258,8 @@ final class BrowserDataRepository {
     }
 
     #if DEBUG
-    /// Test seam: insert a bookmark verbatim so a test can reproduce a store
-    /// holding several rows for one exact URL.
+    /// Test seam: insert a bookmark verbatim so a test can reproduce a legacy
+    /// store holding several differently-cased rows for one canonical URL.
     @discardableResult
     func upsertBookmarkRowForTesting(_ item: AppleBrowserBookmarkItem) -> Bool {
         database?.upsertBookmarkItem(item) ?? false
@@ -244,11 +280,10 @@ final class BrowserDataRepository {
     func backfillBookmarksIfNeeded(_ tabs: [Tab]) {
         guard let database, !database.hasMetaFlag(iOSBookmarkBackfillKey) else { return }
         let now = Int64(Date().timeIntervalSince1970)
-        // Legacy rows were keyed by the tab's UUID. Reuse a row only when its
-        // stored address exactly matches the tab's absolute URL; differently
-        // cased addresses are separate bookmarks and receive fresh rows.
-        // Use the whole table so an exact match older than the newest page is
-        // reused rather than duplicated during migration.
+        // Legacy rows were keyed by the tab's UUID and stored their original
+        // address. Reuse a sync-equivalent row's id and stored address so the
+        // address-keyed upsert updates that row instead of colliding on its
+        // primary key. Read the whole table so old rows are included.
         let existing = database.loadAllBookmarks()
         let items = bookmarkBackfillPlan(for: tabs, existing: existing, now: now)
         var succeeded = true
@@ -264,25 +299,26 @@ final class BrowserDataRepository {
     }
 
     /// Builds the rows the legacy migration will upsert. Split from the write
-    /// so exact-address matching is testable without a database. Only an exact
-    /// match reuses an existing row's id and address; casing variants get a new
-    /// row. Unmatched rows get a fresh id so they cannot collide with a legacy
-    /// row keyed by `tab.id`.
+    /// so canonical collision avoidance is testable without a database. Reuse
+    /// both the matching row's id and stored address; unmatched rows receive a
+    /// fresh id so they cannot collide with a legacy row keyed by `tab.id`.
     func bookmarkBackfillPlan(
         for tabs: [Tab],
         existing: [AppleBrowserBookmarkItem],
         now: Int64
     ) -> [AppleBrowserBookmarkItem] {
-        tabs.enumerated().compactMap { index, tab in
+        let addresses = existing.map { $0.address } + tabs.compactMap { $0.url?.absoluteString }
+        let identities = Self.canonicalAddresses(addresses)
+        return tabs.enumerated().compactMap { index, tab in
             guard tab.isBookmarked,
                   let url = tab.url,
-                  Self.isBrowserPageURL(url) else { return nil }
-            let exactAddress = url.absoluteString
-            let match = existing.first { $0.address == exactAddress }
+                  Self.isBrowserPageURL(url),
+                  let normalizedAddress = identities[url.absoluteString] else { return nil }
+            let match = existing.first { identities[$0.address] == normalizedAddress }
             return AppleBrowserBookmarkItem(
                 id: match?.id ?? UUID().uuidString,
                 title: normalizedTitle(tab.title, url: url),
-                address: match?.address ?? exactAddress,
+                address: match?.address ?? normalizedAddress,
                 createdAtUnixSeconds: match?.createdAtUnixSeconds ?? now,
                 updatedAtUnixSeconds: now,
                 sortOrder: Int32(index),

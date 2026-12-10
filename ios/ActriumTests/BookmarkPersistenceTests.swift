@@ -107,7 +107,7 @@ final class BookmarkPersistenceTests: XCTestCase {
         )
     }
 
-    func testOpenBookmarkReusesOnlyExactAddressMatch() {
+    func testOpenBookmarkUsesSyncIdentityButPreservesPathCase() {
         let token = UUID().uuidString.lowercased()
         let upperHost = "https://BOOKMARK-\(token).example/Docs"
         let lowerHost = "https://bookmark-\(token).example/Docs"
@@ -117,23 +117,27 @@ final class BookmarkPersistenceTests: XCTestCase {
         viewModel.currentTabId = existing.id
         viewModel.tabSlotPositions[existing.id] = 0
 
-        let exact = AppleBrowserBookmarkItem(
-            title: "Upper host",
-            address: upperHost,
-            createdAtUnixSeconds: 0
-        )
-        XCTAssertEqual(viewModel.openBookmark(exact)?.id, existing.id)
-        XCTAssertEqual(viewModel.tabs.count, 1)
+        for address in [
+            upperHost,
+            lowerHost,
+            "https://bookmark-\(token).example:443/Docs",
+        ] {
+            let bookmark = AppleBrowserBookmarkItem(
+                title: "Docs",
+                address: address,
+                createdAtUnixSeconds: 0
+            )
+            XCTAssertEqual(viewModel.openBookmark(bookmark)?.id, existing.id)
+            XCTAssertEqual(viewModel.tabs.count, 1)
+        }
 
-        let casingVariant = AppleBrowserBookmarkItem(
-            title: "Lower host",
-            address: lowerHost,
+        let pathVariant = AppleBrowserBookmarkItem(
+            title: "Lower path",
+            address: "https://bookmark-\(token).example/docs",
             createdAtUnixSeconds: 0
         )
-        let opened = viewModel.openBookmark(casingVariant)
-        XCTAssertNotNil(opened)
+        let opened = viewModel.openBookmark(pathVariant)
         XCTAssertNotEqual(opened?.id, existing.id)
-        XCTAssertEqual(opened?.url?.absoluteString, lowerHost)
         XCTAssertEqual(viewModel.tabs.count, 2)
     }
 
@@ -200,6 +204,34 @@ final class BookmarkPersistenceTests: XCTestCase {
         )
     }
 
+    func testBookmarkIdentityMatchesSyncCanonicalization() {
+        let token = UUID().uuidString.lowercased()
+        let lower = "https://bookmark-\(token).example/Docs"
+        let upperHost = "https://BOOKMARK-\(token).example/Docs"
+        let defaultPort = "https://BOOKMARK-\(token).example:443/Docs"
+        let repository = BrowserDataRepository.shared
+        defer {
+            removeBookmark(lower)
+            removeBookmark(upperHost)
+            removeBookmark(defaultPort)
+        }
+
+        XCTAssertTrue(setBookmark(lower))
+        XCTAssertTrue(setBookmark(upperHost))
+        XCTAssertTrue(setBookmark(defaultPort))
+
+        let canonical = BrowserDataRepository.canonicalAddress(lower)
+        XCTAssertEqual(BrowserDataRepository.canonicalAddress(upperHost), canonical)
+        XCTAssertEqual(BrowserDataRepository.canonicalAddress(defaultPort), canonical)
+        XCTAssertEqual(
+            repository.loadAllBookmarksForTesting().filter {
+                sameAddress($0.address, lower)
+            }.count,
+            1,
+            "Sync-equivalent host and port variants must share one stored identity"
+        )
+    }
+
     func testUnstarringOneCaseVariantKeepsTheOther() {
         let base = uniqueBookmarkAddress()
         let lower = base + "/docs"
@@ -225,36 +257,13 @@ final class BookmarkPersistenceTests: XCTestCase {
         )
     }
 
-    func testDeleteBookmarkRowsDeletesEveryExactDuplicateByID() {
-        let token = UUID().uuidString.lowercased()
-        let target = "https://bookmark-\(token).example/page/Docs"
-        let duplicates = [legacyItem(target), legacyItem(target)]
-        let variants = [
-            legacyItem("https://BOOKMARK-\(token).example/page/Docs"),
-            legacyItem("https://bookmark-\(token).example/page/docs"),
-        ]
-        var deletedIDs: [String] = []
-
-        let succeeded = BrowserDataRepository.deleteBookmarkRows(
-            matching: target,
-            in: duplicates + variants,
-            delete: { id in
-                deletedIDs.append(id)
-                return true
-            }
-        )
-
-        XCTAssertTrue(succeeded)
-        XCTAssertEqual(deletedIDs.count, 2)
-        XCTAssertEqual(Set(deletedIDs), Set(duplicates.map { $0.id }))
-    }
-
-    func testUnstarringKeepsHostAndPathCaseVariants() {
+    func testUnstarringRemovesAllLegacyRowsForTheSameCanonicalURL() {
         let token = UUID().uuidString.lowercased()
         let host = "bookmark-\(token).example"
         let target = "https://\(host)/page/Docs"
+        // Legacy rows kept their original host casing under different ids.
         let upperHost = "https://\(host.uppercased())/page/Docs"
-        // Host-only and path-only casing variants are distinct bookmarks.
+        // A path that only differs by case is a different resource.
         let distinct = "https://\(host)/page/docs"
         let repository = BrowserDataRepository.shared
         defer {
@@ -263,13 +272,13 @@ final class BookmarkPersistenceTests: XCTestCase {
             removeBookmark(distinct)
         }
 
+        XCTAssertTrue(repository.upsertBookmarkRowForTesting(legacyItem(upperHost)))
         XCTAssertTrue(repository.upsertBookmarkRowForTesting(legacyItem(target)))
-        XCTAssertTrue(setBookmark(upperHost))
         XCTAssertTrue(setBookmark(distinct))
         XCTAssertEqual(
             repository.loadBookmarks().filter { sameAddress($0.address, target) }.count,
-            1,
-            "The exact-address row must exist before the unstar"
+            2,
+            "The two legacy rows must coexist before the unstar"
         )
 
         XCTAssertTrue(removeBookmark(target))
@@ -277,11 +286,11 @@ final class BookmarkPersistenceTests: XCTestCase {
         let stored = repository.loadBookmarks()
         XCTAssertFalse(
             stored.contains { sameAddress($0.address, target) },
-            "A single unstar must remove every row for the exact URL"
+            "A single unstar must remove every row for the canonical URL"
         )
-        XCTAssertTrue(
+        XCTAssertFalse(
             stored.contains { sameAddress($0.address, upperHost) },
-            "A host-only casing variant is another bookmark and must remain"
+            "The differently-cased host row must be removed too"
         )
         XCTAssertTrue(
             stored.contains { sameAddress($0.address, distinct) },
@@ -309,7 +318,7 @@ final class BookmarkPersistenceTests: XCTestCase {
         let oldDuplicate = AppleBrowserBookmarkItem(
             id: UUID().uuidString,
             title: "Legacy",
-            address: target,
+            address: "https://\(targetHost.uppercased())/Docs",
             createdAtUnixSeconds: now - 10_000
         )
         XCTAssertTrue(repository.upsertBookmarkRowForTesting(oldDuplicate))
@@ -340,7 +349,7 @@ final class BookmarkPersistenceTests: XCTestCase {
         )
         XCTAssertFalse(
             repository.loadAllBookmarksForTesting().contains { sameAddress($0.address, target) },
-            "No row for the exact URL may survive an unstar"
+            "No row for the canonical URL may survive an unstar"
         )
     }
 
@@ -410,18 +419,17 @@ final class BookmarkPersistenceTests: XCTestCase {
         )
     }
 
-    func testBackfillCreatesNewRowWhenAddressCasingDiffers() {
+    func testBackfillReusesLegacyRowWhenAddressCasingDiffers() {
         let tabId = UUID()
         let legacyAddress = "https://EXAMPLE.test/Docs"
-        let tabAddress = "https://example.test/Docs"
         let tab = Tab(
             id: tabId,
             title: "Docs",
-            url: URL(string: tabAddress),
+            url: URL(string: "https://example.test/Docs"),
             isBookmarked: true
         )
-        // A casing-only match is not an exact bookmark identity, so migration
-        // must create a new row instead of reusing the legacy row's id.
+        // Reuse both values so the address-keyed upsert updates the legacy row
+        // instead of conflicting on its primary key.
         let legacy = AppleBrowserBookmarkItem(
             id: tabId.uuidString,
             title: "Docs",
@@ -436,9 +444,9 @@ final class BookmarkPersistenceTests: XCTestCase {
         )
 
         XCTAssertEqual(plan.count, 1)
-        XCTAssertNotEqual(plan.first?.id, tabId.uuidString)
-        XCTAssertEqual(plan.first?.address, tabAddress)
-        XCTAssertEqual(plan.first?.createdAtUnixSeconds, 2)
+        XCTAssertEqual(plan.first?.id, tabId.uuidString)
+        XCTAssertEqual(plan.first?.address, legacyAddress)
+        XCTAssertEqual(plan.first?.createdAtUnixSeconds, 1)
     }
 
     func testUnsupportedSchemeIsNotBookmarkable() {
@@ -479,7 +487,7 @@ final class BookmarkPersistenceTests: XCTestCase {
     }
 
     private func sameAddress(_ lhs: String, _ rhs: String) -> Bool {
-        lhs == rhs
+        BrowserDataRepository.canonicalAddress(lhs) == BrowserDataRepository.canonicalAddress(rhs)
     }
 
     @discardableResult
