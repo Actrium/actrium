@@ -389,10 +389,18 @@ impl ActrPackageManifest {
             ));
         }
         validate_package_path(&self.workload.entry)?;
-        if self.workload.wasm.is_some() && self.workload.profile != "actr.component/1" {
-            return Err(PackError::InvalidPackage(
-                "[workload.wasm] requires the actr.component/1 profile".to_string(),
-            ));
+        if let Some(wasm) = &self.workload.wasm {
+            if self.workload.profile != "actr.component/1" {
+                return Err(PackError::InvalidPackage(
+                    "[workload.wasm] requires the actr.component/1 profile".to_string(),
+                ));
+            }
+            if wasm.fuel_per_invocation.get() > i64::MAX as u64 {
+                return Err(PackError::InvalidPackage(
+                    "workload.wasm.fuel-per-invocation must fit in a TOML signed 64-bit integer"
+                        .to_string(),
+                ));
+            }
         }
         if self.workload.profile == KEEL_GUEST_PROFILE_V1 {
             let keel = self.workload.keel.as_ref().ok_or_else(|| {
@@ -1015,6 +1023,27 @@ mod tests {
 
         let source = manifest.to_toml().unwrap();
         assert!(ActrPackageManifest::from_toml(&source.replace("100000000", "0")).is_err());
+
+        let mut max_toml_manifest = manifest.clone();
+        max_toml_manifest.workload.wasm = Some(WasmWorkloadDescriptor {
+            fuel_per_invocation: NonZeroU64::new(i64::MAX as u64).unwrap(),
+        });
+        assert!(max_toml_manifest.validate().is_ok());
+        let max_source = max_toml_manifest.to_toml().unwrap();
+        assert_eq!(
+            ActrPackageManifest::from_toml(&max_source)
+                .unwrap()
+                .workload
+                .wasm,
+            max_toml_manifest.workload.wasm
+        );
+
+        let mut over_max_manifest = manifest.clone();
+        over_max_manifest.workload.wasm = Some(WasmWorkloadDescriptor {
+            fuel_per_invocation: NonZeroU64::new(i64::MAX as u64 + 1).unwrap(),
+        });
+        assert!(over_max_manifest.validate().is_err());
+
         manifest.workload.profile = "actr.native/1".into();
         assert!(manifest.validate().is_err());
     }

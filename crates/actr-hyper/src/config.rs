@@ -112,9 +112,12 @@ pub struct HyperConfig {
     /// [`DispatchConcurrency`].
     pub dispatch_concurrency: Option<DispatchConcurrency>,
 
-    /// WASM runtime resource limits (issue #346). `None` uses finite defaults
-    /// and lets a verified Component request its fuel budget. An explicit
-    /// configuration takes precedence over the package's requested fuel.
+    /// WASM runtime resource limits (issue #346). `None` uses
+    /// [`WasmRuntimeLimits::default`] as the finite baseline and lets a
+    /// verified Component request its fuel budget. Passing `Some(_)` sets the
+    /// entire [`WasmRuntimeLimits`] struct—including `fuel_per_invocation`—and
+    /// overrides any signed Package fuel request, even when only other fields
+    /// (such as memory or timeouts) were customized.
     pub wasm_limits: Option<WasmRuntimeLimits>,
 
     /// Override the node runtime configuration's `/data` directory grant.
@@ -198,8 +201,11 @@ impl Default for DispatchConcurrency {
 /// interrupt runaway compute, a store-local resource limiter caps linear memory /
 /// tables / instances, and the aggregate knobs (compile/instantiate/store
 /// semaphores) bound process-wide resource use. `None` on [`HyperConfig`]
-/// resolves to [`WasmRuntimeLimits::default`], whose values are safe finite
-/// defaults (not unbounded) — the hardening is on by default.
+/// uses [`WasmRuntimeLimits::default`] as the finite baseline while honoring a
+/// verified Component's signed `[workload.wasm].fuel-per-invocation` request
+/// (still bounded by `epoch_tick`, `invocation_timeout`, and memory/store
+/// limits; hosts requiring a strict fuel ceiling should configure an explicit
+/// [`WasmRuntimeLimits`]).
 ///
 /// This complements [`DispatchConcurrency::dispatch_timeout`]: on the V2
 /// concurrent path a deadline discards the entire Store, because dropping an
@@ -858,7 +864,10 @@ impl HyperConfig {
     }
 
     /// Set Host WASM limits. `None` uses the defaults and permits a verified
-    /// Package to request fuel; an explicit configuration overrides it.
+    /// Package to request fuel. Passing `Some(_)` sets the entire
+    /// [`WasmRuntimeLimits`] struct—including `fuel_per_invocation`—and
+    /// overrides any signed Package fuel request, even when only other fields
+    /// were customized.
     pub fn with_wasm_limits(mut self, cfg: Option<WasmRuntimeLimits>) -> Self {
         self.wasm_limits = cfg;
         self

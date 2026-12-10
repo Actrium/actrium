@@ -252,7 +252,7 @@ Workload 入口必须由 `files` 列表绑定，并且其 role 必须为 `worklo
 fuel-per-invocation = 100_000_000
 ```
 
-该值必须为正整数，属于签名的 Package 内容。Host 必须在验签之后读取它；当 Host
+该值必须为正整数（不超过 TOML 有符号 64 位整数上限 `i64::MAX`），属于签名的 Package 内容。Host 必须在验签之后读取它；当 Host
 显式配置了 WASM limits 时，Host 配置优先。省略时使用 Host 默认值。Fuel 是运行时
 的执行计量，不是 CPU 或时间配额；并发执行可能共享 Store 级别的计量。
 其他 Workload Profile 不能声明 `[workload.wasm]`。

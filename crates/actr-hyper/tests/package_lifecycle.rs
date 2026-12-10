@@ -180,6 +180,7 @@ async fn signed_wasm_fuel_controls_workload_instantiation() {
         (1, None, false),
         (100_000_000, None, true),
         (100_000_000, Some(1), false),
+        (1, Some(100_000_000), true),
     ] {
         let dir = TempDir::new().unwrap();
         let package = build_package(
@@ -202,7 +203,14 @@ async fn signed_wasm_fuel_controls_workload_instantiation() {
         match (succeeds, result) {
             (true, Err(error)) => panic!("requested fuel should allow instantiation: {error}"),
             (false, Ok(_)) => panic!("insufficient fuel should reject instantiation"),
-            _ => {}
+            (false, Err(error)) => {
+                let message = error.to_string().to_ascii_lowercase();
+                assert!(
+                    message.contains("fuel"),
+                    "expected fuel exhaustion error, got: {error}"
+                );
+            }
+            (true, Ok(_)) => {}
         }
     }
     server.shutdown().await;
