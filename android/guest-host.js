@@ -25,6 +25,7 @@ import { createNativeServiceEventSource } from './actrium-runtime/src/runtime-ho
 import { NativeServiceStreams } from './actrium-runtime/src/runtime-host/service-streams';
 import { GuestTTS } from './actrium-runtime/src/runtime-host/guest-tts';
 import { Svg } from './actrium-runtime/src/runtime-host/guest-svg-renderer.rnsvg';
+import { Supramark } from './actrium-runtime/src/runtime-host/guest-markdown-renderer.supramark';
 
 const { RendererGuestModule, KeelSandboxNative } = NativeModules;
 const guestInitialProps = { platformOS: Platform.OS };
@@ -255,6 +256,7 @@ function registeredComponents(manifest) {
     Menu: SmokeTestMenu,
     Select: SmokeTestSelect,
     Svg,
+    Supramark,
   };
   const selected = {};
   for (const name of manifest.components) {
