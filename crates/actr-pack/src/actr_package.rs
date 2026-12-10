@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read, Seek, Write};
+use std::num::NonZeroU64;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,7 @@ pub const ACTR_PACKAGE_FORMAT_V2: &str = "actr-package/2";
 /// Superseded format identifier; rejected with a migration hint.
 const ACTR_PACKAGE_FORMAT_V1: &str = "actr-package/1";
 pub const BROWSER_PROFILE_V1: &str = "actr.browser/1";
+pub const COMPONENT_PROFILE_V1: &str = "actr.component/1";
 pub const KEEL_GUEST_PROFILE_V1: &str = "keel.guest/1";
 /// Component capability for a read-only WASI data directory.
 pub const WASI_DATA_READ_ONLY: &str = "wasi.data.read-only";
@@ -66,9 +68,18 @@ pub struct WorkloadDescriptor {
     )]
     pub rpc_contract: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wasm: Option<WasmWorkloadDescriptor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keel: Option<KeelGuestDescriptor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oci: Option<OciWorkloadDescriptor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WasmWorkloadDescriptor {
+    #[serde(rename = "fuel-per-invocation")]
+    pub fuel_per_invocation: NonZeroU64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,7 +266,7 @@ impl ActrPackageManifest {
     /// Select the signed RPC Proto exported by a native Component.
     pub fn component_rpc_contract(&self) -> Result<Option<&str>, PackError> {
         let explicit = self.workload.rpc_contract.as_deref();
-        if self.workload.profile != "actr.component/1" {
+        if self.workload.profile != COMPONENT_PROFILE_V1 {
             return if explicit.is_some() {
                 Err(PackError::InvalidPackage(
                     "workload.rpc-contract requires the actr.component/1 profile".into(),
@@ -379,6 +390,19 @@ impl ActrPackageManifest {
             ));
         }
         validate_package_path(&self.workload.entry)?;
+        if let Some(wasm) = &self.workload.wasm {
+            if self.workload.profile != COMPONENT_PROFILE_V1 {
+                return Err(PackError::InvalidPackage(
+                    "[workload.wasm] requires the actr.component/1 profile".to_string(),
+                ));
+            }
+            if wasm.fuel_per_invocation.get() > i64::MAX as u64 {
+                return Err(PackError::InvalidPackage(
+                    "workload.wasm.fuel-per-invocation must fit in a TOML signed 64-bit integer"
+                        .to_string(),
+                ));
+            }
+        }
         if self.workload.profile == KEEL_GUEST_PROFILE_V1 {
             let keel = self.workload.keel.as_ref().ok_or_else(|| {
                 PackError::InvalidPackage("keel.guest/1 requires [workload.keel]".to_string())
@@ -399,7 +423,7 @@ impl ActrPackageManifest {
             ));
         }
 
-        if self.workload.profile == "actr.component/1" {
+        if self.workload.profile == COMPONENT_PROFILE_V1 {
             let mut seen = BTreeSet::new();
             for capability in self
                 .host
@@ -471,7 +495,7 @@ impl ActrPackageManifest {
                 workload_file.path
             )));
         }
-        if self.workload.profile == "actr.component/1"
+        if self.workload.profile == COMPONENT_PROFILE_V1
             && self
                 .files
                 .iter()
@@ -901,6 +925,7 @@ mod tests {
                 profile: KEEL_GUEST_PROFILE_V1.to_string(),
                 entry: "workload/guest.js".to_string(),
                 rpc_contract: None,
+                wasm: None,
                 oci: None,
                 keel: Some(KeelGuestDescriptor {
                     runtime: "js".to_string(),
@@ -954,6 +979,85 @@ mod tests {
             read_actr_workload(&package, &verified).unwrap(),
             b"globalThis.echo = true;"
         );
+    }
+
+    #[test]
+    fn signed_component_fuel_is_validated_and_authenticated() {
+        let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+        let mut manifest =
+            ActrPackageManifest::from_toml(include_str!("../tests/fixtures/registration-v2.toml"))
+                .unwrap();
+        manifest.workload.wasm = Some(WasmWorkloadDescriptor {
+            fuel_per_invocation: NonZeroU64::new(100_000_000).unwrap(),
+        });
+        let package = pack_actr_package(&ActrPackOptions {
+            payloads: BTreeMap::from([(manifest.workload.entry.clone(), b"component".to_vec())]),
+            manifest: manifest.clone(),
+            signing_key: key.clone(),
+        })
+        .unwrap();
+        let verified = verify_actr_package(&package, &key.verifying_key()).unwrap();
+        assert_eq!(verified.manifest.workload.wasm, manifest.workload.wasm);
+        crate::RegistrationManifest::parse(&verified.manifest_raw)
+            .unwrap()
+            .verify_signature(&verified.signature_raw, &key.verifying_key())
+            .unwrap();
+
+        let mut altered_manifest = verified.manifest.clone();
+        altered_manifest
+            .workload
+            .wasm
+            .as_mut()
+            .unwrap()
+            .fuel_per_invocation = NonZeroU64::new(100_000_001).unwrap();
+        let altered_manifest_bytes = altered_manifest.to_toml().unwrap().into_bytes();
+
+        let mut original = zip::ZipArchive::new(Cursor::new(&package)).unwrap();
+        let mut altered = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for index in 0..original.len() {
+            let mut file = original.by_index(index).unwrap();
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).unwrap();
+            let name = file.name().unwrap().into_owned();
+            if name == "manifest.toml" {
+                bytes.clone_from(&altered_manifest_bytes);
+            }
+            altered.start_file(name, options).unwrap();
+            altered.write_all(&bytes).unwrap();
+        }
+        let altered = altered.finish().unwrap().into_inner();
+        assert!(matches!(
+            verify_actr_package(&altered, &key.verifying_key()),
+            Err(PackError::SignatureVerificationFailed(_))
+        ));
+
+        let mut source: toml::Table = manifest.to_toml().unwrap().parse().unwrap();
+        source["workload"]["wasm"]["fuel-per-invocation"] = toml::Value::Integer(0);
+        assert!(ActrPackageManifest::from_toml(&toml::to_string(&source).unwrap()).is_err());
+
+        let mut max_toml_manifest = manifest.clone();
+        max_toml_manifest.workload.wasm = Some(WasmWorkloadDescriptor {
+            fuel_per_invocation: NonZeroU64::new(i64::MAX as u64).unwrap(),
+        });
+        assert!(max_toml_manifest.validate().is_ok());
+        let max_source = max_toml_manifest.to_toml().unwrap();
+        assert_eq!(
+            ActrPackageManifest::from_toml(&max_source)
+                .unwrap()
+                .workload
+                .wasm,
+            max_toml_manifest.workload.wasm
+        );
+
+        let mut over_max_manifest = manifest.clone();
+        over_max_manifest.workload.wasm = Some(WasmWorkloadDescriptor {
+            fuel_per_invocation: NonZeroU64::new(i64::MAX as u64 + 1).unwrap(),
+        });
+        assert!(over_max_manifest.validate().is_err());
+
+        manifest.workload.profile = "actr.native/1".into();
+        assert!(manifest.validate().is_err());
     }
 
     #[test]

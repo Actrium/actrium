@@ -187,6 +187,10 @@ impl RunCommand {
 
         // 4. Load runtime configuration
         let authorization = raw_config.service_authorization.take();
+        let wasm_max_fuel = raw_config
+            .hyper
+            .as_ref()
+            .and_then(|hyper| hyper.wasm_max_fuel_per_invocation);
         let mut config =
             actr_config::ConfigParser::parse_runtime(raw_config, &config_path, package_info)?;
         if authorization.is_some() && config.actrium.is_some() {
@@ -203,7 +207,9 @@ impl RunCommand {
             ActrCliError::command_error(format!("Failed to initialize observability: {}", e))
         })?;
         let trust = self.build_trust_provider(&config, &package_path).await?;
-        let hyper = self.init_hyper(&config, &hyper_dir, trust.clone()).await?;
+        let hyper = self
+            .init_hyper(&config, &hyper_dir, trust.clone(), wasm_max_fuel)
+            .await?;
         let verified_oci = if oci {
             let settings = config.oci.as_ref().ok_or_else(|| {
                 ActrCliError::command_error("OCI requires [hyper.oci] host configuration")
@@ -450,6 +456,7 @@ impl RunCommand {
         config: &actr_config::RuntimeConfig,
         hyper_dir: &Path,
         trust: Arc<dyn actr_hyper::TrustProvider>,
+        wasm_max_fuel: Option<NonZeroU64>,
     ) -> Result<actr_hyper::Hyper> {
         use actr_hyper::{Hyper, HyperConfig};
 
@@ -482,7 +489,7 @@ impl RunCommand {
             ));
         }
         let configure_hyper = |mut cfg: HyperConfig| {
-            cfg = configure_wasm_fuel(cfg, self.wasm_fuel_per_invocation);
+            cfg = configure_wasm_fuel(cfg, self.wasm_fuel_per_invocation, wasm_max_fuel);
             #[cfg(any(
                 feature = "wasm-engine",
                 all(
@@ -673,14 +680,16 @@ impl RunCommand {
 
 fn configure_wasm_fuel(
     cfg: actr_hyper::HyperConfig,
-    fuel: Option<NonZeroU64>,
+    fuel_override: Option<NonZeroU64>,
+    fuel_ceiling: Option<NonZeroU64>,
 ) -> actr_hyper::HyperConfig {
-    let Some(fuel) = fuel else {
-        return cfg;
-    };
-    let mut limits = cfg.resolved_wasm_limits();
-    limits.fuel_per_invocation = fuel.get();
-    cfg.with_wasm_limits(Some(limits))
+    use actr_hyper::WasmFuelPolicy;
+
+    cfg.with_wasm_fuel_policy(
+        fuel_override
+            .map(WasmFuelPolicy::Fixed)
+            .or_else(|| fuel_ceiling.map(WasmFuelPolicy::PackageCapped)),
+    )
 }
 
 async fn parse_pubkey_json(path: &Path) -> Result<Vec<u8>> {

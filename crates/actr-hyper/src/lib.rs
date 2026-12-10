@@ -227,7 +227,7 @@ pub use issuer_client::{
 pub mod realm_membership;
 // Conflict-key dispatch scheduling (B2).
 #[cfg(not(target_arch = "wasm32"))]
-pub use config::DispatchConcurrency;
+pub use config::{DispatchConcurrency, WasmFuelPolicy};
 #[cfg(not(target_arch = "wasm32"))]
 pub use dispatch::{
     ConflictKeyError, ConflictKeySpec, ConflictKeySpecBuilder, KeySource, PayloadFieldKind,
@@ -2339,14 +2339,24 @@ pub(crate) async fn load_workload_package_inner(
                         packaged_lock.as_ref(),
                     ))
                 });
+            #[cfg(feature = "wasm-engine")]
+            let limits = inner.config.wasm_limits_for_package(
+                &actr_type,
+                manifest
+                    .workload
+                    .wasm
+                    .as_ref()
+                    .map(|wasm| wasm.fuel_per_invocation),
+            );
             (
                 BinaryKind::Wasm,
                 instantiate_wasm_component(
-                    inner,
                     binary,
                     &manifest.workload.entry,
                     actr_type,
                     grants,
+                    #[cfg(feature = "wasm-engine")]
+                    limits,
                     #[cfg(feature = "wasm-engine")]
                     egress,
                 )
@@ -2418,16 +2428,15 @@ fn instantiate_dynclib_workload(
 
 #[cfg(not(target_arch = "wasm32"))]
 async fn instantiate_wasm_component(
-    inner: &HyperInner,
     wasm_bytes: Vec<u8>,
     entry: &str,
     actr_type: String,
     wasi_data: Option<config::WasiDataGrant<'_>>,
+    #[cfg(feature = "wasm-engine")] limits: config::WasmRuntimeLimits,
     #[cfg(feature = "wasm-engine")] egress: Option<Arc<egress::EgressBroker>>,
 ) -> HyperResult<crate::workload::Workload> {
     #[cfg(feature = "wasm-engine")]
     {
-        let limits = inner.config.resolved_wasm_limits();
         limits.validate()?;
         // issue #346: resource limits (fuel/epoch/memory/aggregate) drive the
         // engine config + per-store limiter + per-entry re-seed; the byte cap
@@ -2466,7 +2475,7 @@ async fn instantiate_wasm_component(
 
     #[cfg(not(feature = "wasm-engine"))]
     {
-        let _ = (inner, wasm_bytes, entry, actr_type, wasi_data);
+        let _ = (wasm_bytes, entry, actr_type, wasi_data);
         Err(HyperError::Runtime(
             "package target requires the `wasm-engine` feature, but it is not enabled".to_string(),
         ))

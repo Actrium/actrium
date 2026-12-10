@@ -57,8 +57,8 @@ enum Mode {
         state: PathBuf,
         #[arg(long, default_value = "/usr/local/bin/actr")]
         actr: PathBuf,
-        #[arg(long)]
-        wasm_fuel_per_invocation: Option<NonZeroU64>,
+        #[command(flatten)]
+        fuel: WorkloadFuelArgs,
         #[arg(long)]
         systemd_notify: bool,
     },
@@ -72,6 +72,16 @@ enum Mode {
         #[arg(long)]
         ready_file: PathBuf,
     },
+}
+
+#[derive(clap::Args)]
+struct WorkloadFuelArgs {
+    /// Set a fixed fuel budget for this Workload.
+    #[arg(long)]
+    wasm_fuel_per_invocation: Option<NonZeroU64>,
+    /// Cap the fuel budget requested by this Workload's signed Package.
+    #[arg(long, conflicts_with = "wasm_fuel_per_invocation", value_parser = clap::value_parser!(i64).range(1..))]
+    wasm_max_fuel_per_invocation: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -309,7 +319,7 @@ async fn main() -> Result<()> {
             deployment,
             state,
             actr,
-            wasm_fuel_per_invocation,
+            fuel,
             systemd_notify,
         } => {
             let source = deployment
@@ -324,7 +334,7 @@ async fn main() -> Result<()> {
                 std::env::var_os("ASP_WORKLOAD_READY_FILE")
                     .map(PathBuf::from)
                     .unwrap_or_else(|| state.join("ready-actor")),
-                wasm_fuel_per_invocation,
+                fuel,
             )
             .await
         }
@@ -1871,7 +1881,7 @@ async fn workload(
     source: &Path,
     systemd_notify: bool,
     ready: PathBuf,
-    wasm_fuel_per_invocation: Option<NonZeroU64>,
+    fuel: WorkloadFuelArgs,
 ) -> Result<()> {
     let RuntimeDeployment {
         workload_revision,
@@ -2047,6 +2057,9 @@ async fn workload(
         }
         config["hyper"]["oci"] = serde_json::to_value(template)?;
     }
+    if let Some(ceiling) = fuel.wasm_max_fuel_per_invocation {
+        config["hyper"]["wasm_max_fuel_per_invocation"] = json!(ceiling);
+    }
     let config_path = state.join("actr.toml");
     private_write(&config_path, toml::to_string(&config)?.as_bytes())?;
     let mut runtime = Command::new(actr);
@@ -2061,7 +2074,7 @@ async fn workload(
         .env_remove("NOTIFY_SOCKET")
         .env_remove("CREDENTIALS_DIRECTORY")
         .kill_on_drop(true);
-    if let Some(fuel) = wasm_fuel_per_invocation {
+    if let Some(fuel) = fuel.wasm_fuel_per_invocation {
         runtime
             .arg("--wasm-fuel-per-invocation")
             .arg(fuel.to_string());
@@ -2163,7 +2176,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             cli.command,
-            Mode::Workload { wasm_fuel_per_invocation: Some(fuel), .. }
+            Mode::Workload { fuel: WorkloadFuelArgs { wasm_fuel_per_invocation: Some(fuel), .. }, .. }
                 if fuel.get() == 100_000_000
         ));
         assert!(
@@ -2177,6 +2190,49 @@ mod tests {
                 "--wasm-fuel-per-invocation",
                 "0",
             ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn workload_accepts_a_positive_fuel_ceiling_or_a_fixed_budget() {
+        let base = [
+            "asp-agent",
+            "workload",
+            "--deployment",
+            "deployment.json",
+            "--state",
+            "state",
+        ];
+        let cli = Cli::try_parse_from(
+            base.into_iter()
+                .chain(["--wasm-max-fuel-per-invocation", "100000000"]),
+        )
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Mode::Workload {
+                fuel: WorkloadFuelArgs {
+                    wasm_max_fuel_per_invocation: Some(100_000_000),
+                    ..
+                },
+                ..
+            }
+        ));
+        assert!(
+            Cli::try_parse_from(
+                base.into_iter()
+                    .chain(["--wasm-max-fuel-per-invocation", "0",])
+            )
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from(base.into_iter().chain([
+                "--wasm-max-fuel-per-invocation",
+                "100000000",
+                "--wasm-fuel-per-invocation",
+                "100000000",
+            ]))
             .is_err()
         );
     }
