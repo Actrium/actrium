@@ -92,32 +92,34 @@ internal static class LocalPackageProbe
         var archive = File.ReadAllBytes(launch.ArchivePath);
         var signingKey = Convert.FromBase64String(launch.SigningPublicKey);
 
-        AppProfileInfo ReadProfile(string file, string realm)
-        {
-            var profile = Core.AcceptAppProfileUpdate(Read(file), $"{realm}@realm.example",
+        AppProfileInfo ReadProfile(string file, string realm) =>
+            Core.AcceptAppProfileUpdate(Read(file), $"{realm}@realm.example",
                 authority.signedKeysJson, null, authority.pinsJson, null).profile
                 ?? throw new InvalidOperationException("Expected an active Realm Profile.");
-            Core.VerifyRealmFrontPackage(archive, signingKey, profile);
-            return profile;
-        }
 
         var first = ReadProfile("profile.json", "echo");
         var peer = ReadProfile("profile-template-peer.json", "echo-peer");
         var other = ReadProfile("profile-template-other.json", "echo-other");
+        Core.VerifyRealmFrontPackage(archive, signingKey, first);
+        Core.VerifyRealmFrontPackage(archive, signingKey, other);
+        var peerArchive = File.ReadAllBytes(Path.Combine(fixtures, "echo-peer-front.zip"));
+        var verifiedPeer = Core.VerifyRealmFrontPackage(peerArchive, signingKey, peer);
+        using var peerLaunch = new ActrPackageLoader(root).PrepareLaunch(peerArchive, verifiedPeer, signingKey, CancellationToken.None);
+        CoreProbe.Equal("publisher.example/echo-peer-front@1.0.0", peerLaunch.ActorType);
         using var publisher = new GuestLocalStorage(Path.Combine(data, "guest-storage.db"));
         var identity = publisher.AcceptPublisherProfile(Read("publisher.json"), "publisher.example", null, null)
             .profile.storageIdentity ?? throw new InvalidOperationException("Expected a verified Publisher identity.");
 
-        ActrTabStorage OpenStorage(AppProfileInfo profile, string? privateRoot) =>
-            ActrTabStorage.Prepare(root, privateRoot, launch, (identity, profile.applicationTemplateId))
+        ActrTabStorage OpenStorage(AppProfileInfo profile, VerifiedActrLaunch front, string? privateRoot) =>
+            ActrTabStorage.Prepare(root, privateRoot, front, (identity, profile.applicationTemplateId))
             ?? throw new InvalidOperationException($"{profile.realmName} must declare local storage.");
 
         void VerifyTemplateScope(string? privateRoot)
         {
             const string key = """{"key":"theme"}""";
-            using var firstStorage = OpenStorage(first, privateRoot);
-            using var peerStorage = OpenStorage(peer, privateRoot);
-            using var otherStorage = OpenStorage(other, privateRoot);
+            using var firstStorage = OpenStorage(first, launch, privateRoot);
+            using var peerStorage = OpenStorage(peer, peerLaunch, privateRoot);
+            using var otherStorage = OpenStorage(other, launch, privateRoot);
             CoreProbe.Equal("null", Perform(firstStorage, "getItem", key));
             Perform(firstStorage, "setItem", """{"key":"theme","value":"dark"}""");
             CoreProbe.Equal("\"dark\"", Perform(peerStorage, "getItem", key));
@@ -126,7 +128,7 @@ internal static class LocalPackageProbe
 
         VerifyTemplateScope(null);
         VerifyTemplateScope(Path.Combine(root, "private-realm"));
-        Console.WriteLine("[ok] Realm Guest storage is shared by template and isolated across templates and private profiles");
+        Console.WriteLine("[ok] Realm Guest storage follows the template across Front changes and remains isolated across templates and private profiles");
     }
 
     private static string Perform(ActrTabStorage store, string operation, string inputJson) =>

@@ -71,10 +71,10 @@ const capabilityManifest = capabilityPath ? readFileSync(capabilityPath) : Buffe
   imports: [],
   hostModules: { service: { rpc: ['echo.Echo.Ping'] } },
 }));
-const manifest = `format = "actr-package/2"
+const frontManifest = name => `format = "actr-package/2"
 [actr]
 publisher = "${publisher}"
-name = "echo-front"
+name = "${name}"
 version = "1.0.0"
 [workload]
 profile = "keel.guest/1"
@@ -118,16 +118,25 @@ size = ${capabilityManifest.length}
 sha256 = "${sha256(capabilityManifest)}"
 `;
 
-write('manifest.toml', manifest);
-write('manifest.sig', sign(null, Buffer.from(manifest), packageKey.privateKey));
 mkdirSync(join(directory, 'workload'), { recursive: true });
 mkdirSync(join(directory, 'contracts'), { recursive: true });
 write('workload/guest.js', guest);
 write('workload/capabilities.json', capabilityManifest);
 write('contracts/echo.proto', contract);
-execFileSync('tar.exe', ['-a', '--options', 'zip:compression=store', '-cf', 'echo-front.zip',
-  'manifest.toml', 'manifest.sig', 'workload/guest.js', 'contracts/echo.proto', 'workload/capabilities.json'],
-  { cwd: directory, stdio: 'inherit' });
+
+function writeFrontArchive(name) {
+  const manifest = frontManifest(name);
+  const archive = `${name}.zip`;
+  write('manifest.toml', manifest);
+  write('manifest.sig', sign(null, Buffer.from(manifest), packageKey.privateKey));
+  execFileSync('tar.exe', ['-a', '--options', 'zip:compression=store', '-cf', archive,
+    'manifest.toml', 'manifest.sig', 'workload/guest.js', 'contracts/echo.proto', 'workload/capabilities.json'],
+    { cwd: directory, stdio: 'inherit' });
+  return sha256(readFileSync(join(directory, archive)));
+}
+
+const peerFrontDigest = writeFrontArchive('echo-peer-front');
+const frontDigest = writeFrontArchive('echo-front');
 write('package-key.bin', Buffer.from(packageKey.info.public_key, 'base64'));
 write('wrong-key.bin', Buffer.from(nextPackageKey.info.public_key, 'base64'));
 write('invite.txt', 'ri_' + Buffer.from(JSON.stringify({
@@ -190,7 +199,7 @@ const profile = {
   packages: {
     service: target('echo', 'a'.repeat(64)),
     front: {
-      ...target('echo-front', sha256(readFileSync(join(directory, 'echo-front.zip')))),
+      ...target('echo-front', frontDigest),
       dependencies: { service: 'service' },
     },
   },
@@ -212,6 +221,10 @@ write('profile.json', signed(profile, realmKey));
 write('profile-template-peer.json', signed({
   ...profile,
   app: { ...profile.app, name: 'echo-peer@realm.example' },
+  packages: {
+    ...profile.packages,
+    front: { ...profile.packages.front, ...target('echo-peer-front', peerFrontDigest) },
+  },
 }, realmKey));
 write('profile-template-other.json', signed({
   ...profile,
