@@ -1,0 +1,75 @@
+#!/bin/bash
+#
+# install-supramark-ios-local.sh
+#
+# TEMPORARY local-only bridge for iOS Supramark rendering. Supramark's source
+# supports iOS, but the published @goaskaway npm packages (0.1.0-rc.5) ship no
+# iOS binaries: the d2/mermaid/plantuml podspecs are macOS-only and markdown's
+# ios/Frameworks is empty. Until upstream publishes iOS frameworks (supramark
+# issue #235), this script stages a local supramark checkout's built
+# .xcframework slices plus its iOS-capable podspecs into the installed npm
+# packages, so `pod install` can link them.
+#
+# Re-run it after every `pnpm install` / `npm install`. It only writes into
+# node_modules; the supramark checkout is treated as read-only.
+#
+# Usage:
+#   ios/Scripts/install-supramark-ios-local.sh
+#   SUPRAMARK_SOURCE=/path/to/supramark ios/Scripts/install-supramark-ios-local.sh
+#
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+SUPRAMARK_SOURCE="${SUPRAMARK_SOURCE:-$(cd "$REPO_ROOT/.." && pwd)/supramark}"
+NODE_MODULES="$REPO_ROOT/packages/actrium/node_modules/@goaskaway"
+
+if [ ! -d "$SUPRAMARK_SOURCE/crates" ]; then
+  echo "ERROR: supramark source not found at: $SUPRAMARK_SOURCE" >&2
+  echo "       Set SUPRAMARK_SOURCE to a supramark checkout with built ios/Frameworks." >&2
+  exit 1
+fi
+
+# npm package name | supramark workspace path | podspec basename | xcframework basename
+packages=(
+  "supramark-markdown-native-rn|crates/supramark-markdown/packages/react-native|SupramarkMarkdownNative|SupramarkMarkdown.xcframework"
+  "supramark-d2-native-rn|crates/d2-little/packages/react-native|SupramarkD2Native|SupramarkD2.xcframework"
+  "supramark-mermaid-native-rn|crates/mermaid-little/packages/react-native|SupramarkMermaidNative|SupramarkMermaid.xcframework"
+  "supramark-plantuml-native-rn|crates/plantuml-little/packages/react-native|SupramarkPlantumlNative|SupramarkPlantuml.xcframework"
+  "graphviz-anywhere-rn|crates/graphviz-anywhere/packages/react-native|GraphvizNative|GraphvizApi.xcframework"
+)
+
+for entry in "${packages[@]}"; do
+  IFS='|' read -r npm_name source_rel podspec framework <<< "$entry"
+  npm_dir="$NODE_MODULES/$npm_name"
+  source_dir="$SUPRAMARK_SOURCE/$source_rel"
+
+  if [ ! -d "$npm_dir" ]; then
+    echo "SKIP $npm_name: installed package not found at $npm_dir" >&2
+    continue
+  fi
+  if [ ! -f "$source_dir/$podspec.podspec" ]; then
+    echo "ERROR: $source_dir/$podspec.podspec not found" >&2
+    exit 1
+  fi
+
+  mkdir -p "$npm_dir/ios/Frameworks"
+
+  if [ ! -d "$source_dir/ios/Frameworks/$framework" ]; then
+    echo "ERROR: $source_dir/ios/Frameworks/$framework not built." >&2
+    echo "       Build the iOS xcframeworks in the supramark checkout first." >&2
+    exit 1
+  fi
+
+  rm -rf "$npm_dir/ios/Frameworks/$framework"
+  cp -R "$source_dir/ios/Frameworks/$framework" "$npm_dir/ios/Frameworks/$framework"
+
+  # The published podspec for d2/mermaid/plantuml is macOS-only, and the
+  # graphviz one references Graphviz.xcframework while the build emits
+  # GraphvizApi.xcframework. The source podspecs match the staged binaries.
+  cp "$source_dir/$podspec.podspec" "$npm_dir/$podspec.podspec"
+
+  echo "staged $framework -> node_modules/@goaskaway/$npm_name"
+done
+
+echo "Supramark iOS frameworks staged. Next: cd ios && pod install"

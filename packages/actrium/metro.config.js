@@ -25,6 +25,10 @@ const existingDirs = (paths) =>
 const resolveWithDefault = (context, moduleName, platform) =>
   context.resolveRequest(context, moduleName, platform);
 
+// The native Supramark renderer and its SVG backend are linked on both Apple
+// shells; iOS gets the same modules that macOS consumes.
+const usesSupramarkRenderer = (platform) => platform === 'macos' || platform === 'ios';
+
 const defaultConfig = getDefaultConfig(projectRoot);
 const customConfig = {
   projectRoot,
@@ -65,18 +69,18 @@ const customConfig = {
           filePath: path.join(projectRoot, 'src/runtime-host/shims/keel-native-workers.stub.js'),
         };
       }
-      if (platform === 'macos' && moduleName === './guest-svg-renderer') {
+      if (usesSupramarkRenderer(platform) && moduleName === './guest-svg-renderer') {
         return {
           type: 'sourceFile',
           filePath: path.join(projectRoot, 'src/runtime-host/guest-svg-renderer.rnsvg.js'),
         };
       }
-      if (platform === 'macos' && (
+      if (usesSupramarkRenderer(platform) && (
         moduleName === 'react-native-svg' || moduleName === 'react-native-svg/lib/commonjs/xml'
       )) {
         return { type: 'sourceFile', filePath: path.join(projectRoot, 'src/runtime-host/guest-diagram-svg.js') };
       }
-      if (platform === 'macos' && moduleName === './guest-markdown-renderer') {
+      if (usesSupramarkRenderer(platform) && moduleName === './guest-markdown-renderer') {
         return {
           type: 'sourceFile',
           filePath: path.join(projectRoot, 'src/runtime-host/guest-markdown-renderer.supramark.js'),
