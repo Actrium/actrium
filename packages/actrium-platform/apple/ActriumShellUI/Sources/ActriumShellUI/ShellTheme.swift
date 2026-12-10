@@ -50,6 +50,10 @@ public enum ShellTheme {
     public static let addressPlaceholder = "Search or enter website name"
     /// Fold peek width for a Tab pinned at the strip's end.
     public static let foldPeekWidth: CGFloat = 44
+    /// Tab widths on the iPad shell: fixed, not adaptive — an ordinary Tab
+    /// is narrow, the current Tab twice as wide.
+    public static let ordinaryTabWidth: CGFloat = 60
+    public static let currentTabWidth: CGFloat = 120
     /// Per-Tab widths (macOS `CompactToolbarLayout`): the active Tab is the
     /// wide one; inactive Tabs size to their titles.
     public static let activeTabWidth: CGFloat = 230

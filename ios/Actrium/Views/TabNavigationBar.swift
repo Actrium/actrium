@@ -184,7 +184,7 @@ struct FocusModeNavigationBar: View {
         guard count > 0 else { return 0 }
         let regionWidth = regionRight - regionLeft
         let leftReserve = head > 0
-            ? slotWidth(head - 1) + Self.stackSpreadLimit + ShellTheme.tabSeparation
+            ? slotWidth(head - 1) + ShellTheme.tabSeparation
             : 0
         var used = leftReserve
         var capacity = 0
@@ -193,7 +193,7 @@ struct FocusModeNavigationBar: View {
             // While Tabs remain after this one, the right stack slot needs its
             // top layer and deepest peek reserved too.
             let rightReserve = index < count - 1
-                ? slotWidth(count - 1) + Self.stackSpreadLimit + ShellTheme.tabSeparation
+                ? slotWidth(count - 1) + ShellTheme.tabSeparation
                 : 0
             let needed = used + gap + slotWidth(index) + rightReserve
             if needed > regionWidth { break }
@@ -235,49 +235,41 @@ struct FocusModeNavigationBar: View {
         let capacity = middleCapacity
         var slots = [RegionSlot?](repeating: nil, count: count)
 
-        // Left pile: the whole run [0, head) shares the left slot. The layer
-        // nearest the middle (head-1) is on top and fully shown; the deeper
-        // layers sit behind it, stepped inward a hairline each (macOS's stack
-        // offsets, 1pt per layer through five, compressed beyond), so their
-        // edges peek out with the pile still inside the region.
+        // Left pile: the whole run [0, head) shares the leftmost Tab position
+        // in the region, stacked with no offset — the top layer covers the
+        // ones below completely. The layer nearest the middle sits on top.
         if head > 0 {
             let topIndex = head - 1
-            let offsets = shellAccordionStackOffsets(stackDepth: head)
             for index in 0..<head {
-                let depth = topIndex - index          // 0 for the top layer
-                let peek = depth < offsets.count ? offsets[depth] : (offsets.last ?? 0)
                 slots[index] = RegionSlot(
-                    x: regionLeft + peek,
+                    x: regionLeft,
                     z: Double(count - index),         // top layer draws highest
                     stackEdge: .leading,
-                    stackDepth: depth
+                    stackDepth: topIndex - index
                 )
             }
         }
 
         // Middle: Tabs [head, head + capacity) at full width, constant gap.
         var x = regionLeft
-            + (head > 0 ? slotWidth(head - 1) + Self.stackSpreadLimit + ShellTheme.tabSeparation : 0)
+            + (head > 0 ? slotWidth(head - 1) + ShellTheme.tabSeparation : 0)
         for index in head..<min(head + capacity, count) {
             slots[index] = RegionSlot(x: x, z: 0, stackEdge: nil)
             x += slotWidth(index) + ShellTheme.tabSeparation
         }
 
-        // Right pile: mirror of the left. The layer nearest the middle
-        // (tail) is on top, right-aligned to the region's edge; deeper
-        // layers step inward (left) behind it.
+        // Right pile: mirror of the left — every remaining Tab shares the
+        // rightmost Tab position, fully overlapped, top layer nearest the
+        // middle.
         let tail = head + capacity
         if tail < count {
-            let offsets = shellAccordionStackOffsets(stackDepth: count - tail)
             let topWidth = slotWidth(tail)
             for index in tail..<count {
-                let depth = index - tail
-                let peek = depth < offsets.count ? offsets[depth] : (offsets.last ?? 0)
                 slots[index] = RegionSlot(
-                    x: regionRight - topWidth - peek,
+                    x: regionRight - topWidth,
                     z: Double(count - index),
                     stackEdge: .trailing,
-                    stackDepth: depth
+                    stackDepth: index - tail
                 )
             }
         }
