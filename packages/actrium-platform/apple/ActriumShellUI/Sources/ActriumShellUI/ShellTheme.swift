@@ -50,9 +50,15 @@ public enum ShellTheme {
     public static let addressPlaceholder = "Search or enter website name"
     /// Fold peek width for a Tab pinned at the strip's end.
     public static let foldPeekWidth: CGFloat = 44
-    /// Folding floors for the strip's middle Tabs (macOS `inactiveTabMinWidth`).
-    public static let foldMiddleFloor: CGFloat = 88
-    public static let foldMiddleCompressedFloor: CGFloat = 68
+    /// Per-Tab widths (macOS `CompactToolbarLayout`): the active Tab is the
+    /// wide one; inactive Tabs size to their titles.
+    public static let activeTabWidth: CGFloat = 230
+    public static let activeTabCompressedFloor: CGFloat = 220
+    public static let inactiveTabMinWidth: CGFloat = 88
+    public static let inactiveTabCompressedFloor: CGFloat = 68
+    public static let inactiveTabMaxWidth: CGFloat = 230
+    /// Padding around a title an inactive Tab adds (macOS: titleWidth + 46).
+    public static let inactiveTabTitlePadding: CGFloat = 46
     /// Outer corner a folded peek keeps while narrowed.
     public static let foldPeekStrokeLayers = 32
 

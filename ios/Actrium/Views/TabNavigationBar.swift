@@ -90,7 +90,8 @@ struct FocusModeNavigationBar: View {
     @ObservedObject var viewModel: BrowserViewModel
     @Binding var hoveredTabId: UUID?
     let tabHeight: CGFloat
-    let calculateTabWidth: () -> CGFloat
+    /// Per-Tab widths (the active Tab is the wide one); solved by the host.
+    let tabWidths: [CGFloat]
     let availableWidth: CGFloat
     let onBackToOverview: () -> Void
 
@@ -157,12 +158,6 @@ struct FocusModeNavigationBar: View {
         isAddressFieldFocused = false
         addressEditingTabId = nil
         addressDraft = ""
-    }
-
-    /// Secure Access tabWidth
-    private var calculateTabWidthSafe: CGFloat? {
-        let width = calculateTabWidth()
-        return width > 0 ? width : nil
     }
 
     /// The strip's scroll offset, read from a marker at the content's head;
@@ -265,7 +260,6 @@ struct FocusModeNavigationBar: View {
     /// gradient mask as it slides onto the narrowed plate — macOS's soft
     /// cover rather than a hard clip.
     private func accordionPresentations(slotCount: Int) -> [AccordionPresentation] {
-        let width = calculateTabWidth()
         let gap = ShellTheme.tabSeparation
         let stripWidth = tabAreaWidth
         let edgeInset: CGFloat = 2
@@ -274,14 +268,16 @@ struct FocusModeNavigationBar: View {
         let epsilon: CGFloat = 0.001
 
         var result = Array(repeating: AccordionPresentation(), count: slotCount)
-        guard slotCount > 0, width > 0 else { return result }
+        guard slotCount > 0, slotWidth(0) > 0 else { return result }
 
-        // Slot bounds in viewport coordinates under the current scroll.
+        // Slot bounds in viewport coordinates under the current scroll; slots
+        // accumulate each Tab's own width.
         let slotMinX: (Int) -> CGFloat = { index in
-            CGFloat(index) * (width + gap) - contentOffsetX
+            contentMinX(index) - contentOffsetX
         }
 
         for index in 0..<slotCount {
+            let width = slotWidth(index)
             let minX = slotMinX(index)
             let maxX = minX + width
             // Only a Tab that is PARTLY clipped pins to its end — the fold
@@ -309,7 +305,7 @@ struct FocusModeNavigationBar: View {
                 if coverIndex < slotCount, !result[coverIndex].isFolded {
                     let coverMinX = slotMinX(coverIndex)
                     let overlap = max(0, leadingEdge + pinned - coverMinX)
-                    let progress = min(1, overlap / max(1, min(pinned, width)))
+                    let progress = min(1, overlap / max(1, min(pinned, slotWidth(coverIndex))))
                     if progress > 0 {
                         result[coverIndex].coverEdge = .leading
                         result[coverIndex].overlapProgress = progress
@@ -327,9 +323,9 @@ struct FocusModeNavigationBar: View {
                 // The left neighbour is the incoming cover.
                 let coverIndex = index - 1
                 if coverIndex >= 0, !result[coverIndex].isFolded {
-                    let coverMaxX = slotMinX(coverIndex) + width
+                    let coverMaxX = slotMinX(coverIndex) + slotWidth(coverIndex)
                     let overlap = max(0, coverMaxX - (trailingEdge - pinned))
-                    let progress = min(1, overlap / max(1, min(pinned, width)))
+                    let progress = min(1, overlap / max(1, min(pinned, slotWidth(coverIndex))))
                     if progress > 0 {
                         result[coverIndex].coverEdge = .trailing
                         result[coverIndex].overlapProgress = progress
@@ -340,33 +336,44 @@ struct FocusModeNavigationBar: View {
         return result
     }
 
+    /// Width of one Tab's slot; falls back to a nominal width when the host
+    /// has not solved the array yet.
+    private func slotWidth(_ index: Int) -> CGFloat {
+        index < tabWidths.count ? tabWidths[index] : 120
+    }
+
+    /// Left edge of a Tab's slot in content coordinates: slots accumulate
+    /// each Tab's own width plus the constant gap.
+    private func contentMinX(_ index: Int) -> CGFloat {
+        var x: CGFloat = 0
+        for i in 0..<max(0, index) { x += slotWidth(i) + ShellTheme.tabSeparation }
+        return x
+    }
+
     /// Natural laid-out width of the whole strip.
     private var stripNaturalWidth: CGFloat {
         let count = viewModel.tabs.count
         guard count > 0 else { return 0 }
-        return CGFloat(count) * calculateTabWidth()
-            + CGFloat(count - 1) * ShellTheme.tabSeparation
+        var width: CGFloat = 0
+        for i in 0..<count { width += slotWidth(i) }
+        return width + CGFloat(count - 1) * ShellTheme.tabSeparation
     }
 
     /// How many Tabs currently overflow the leading end (all fold together).
     private func leadingStackDepth(slotCount: Int) -> Int {
-        let width = calculateTabWidth()
-        let gap = ShellTheme.tabSeparation
         var depth = 0
         for index in 0..<slotCount {
-            let minX = CGFloat(index) * (width + gap) - contentOffsetX
+            let minX = contentMinX(index) - contentOffsetX
             if minX < 2 { depth += 1 } else { break }
         }
         return max(0, depth - 1)
     }
 
     private func trailingStackDepth(slotCount: Int) -> Int {
-        let width = calculateTabWidth()
-        let gap = ShellTheme.tabSeparation
         let stripWidth = tabAreaWidth
         var depth = 0
         for index in stride(from: slotCount - 1, through: 0, by: -1) {
-            let maxX = CGFloat(index) * (width + gap) - contentOffsetX + width
+            let maxX = contentMinX(index) - contentOffsetX + slotWidth(index)
             if maxX > stripWidth - 2 { depth += 1 } else { break }
         }
         return max(0, depth - 1)
@@ -379,7 +386,7 @@ struct FocusModeNavigationBar: View {
     @ViewBuilder
     private func renderedTabItem(index: Int, presentation: AccordionPresentation) -> some View {
         let tab = viewModel.tabs[index]
-        let width = calculateTabWidth()
+        let width = slotWidth(index)
 
         tabItemView(at: index, width: width)
             .opacity(presentation.isFolded ? presentation.titleOpacity : 1)
@@ -554,7 +561,7 @@ struct FocusModeNavigationBar: View {
             tab: tab,
             isActive: isActive,
             isHovered: tab.id == hoveredTabId,
-            width: width ?? calculateTabWidth(),
+            width: width ?? slotWidth(index),
             tabHeight: stripHeight,
             isLeadingEdge: index == 0,
             isTrailingEdge: index == viewModel.tabs.count - 1,

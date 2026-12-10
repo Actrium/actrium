@@ -606,11 +606,77 @@ struct ChromeTabFocusView: View {
         return viewModel.tabs.first(where: { $0.id == initialTabId })
     }
 
-    private func calculateTabWidth() -> CGFloat {
-        let availableWidth = viewWidth - 44 - 44 - tabHeight
-        let tabCount = CGFloat(viewModel.tabs.count)
-        let calculatedWidth = availableWidth / max(tabCount, 1)
-        return min(max(calculatedWidth, minTabWidth), maxTabWidth)
+    /// Per-Tab widths, the macOS rule: the active Tab is the wide one at its
+    /// fixed width; inactive Tabs size to their titles between the floors.
+    /// When the whole strip overflows, inactive Tabs compress first (to their
+    /// compressed floor), then the active Tab gives up its extra, then every
+    /// Tab shares the remaining shortfall — the macOS adaptive ladder.
+    private func tabWidths() -> [CGFloat] {
+        let active = viewModel.currentTabId
+        let titleFont = UIFont.systemFont(ofSize: 12.5)
+        var widths = viewModel.tabs.map { tab -> CGFloat in
+            if tab.id == active { return ShellTheme.activeTabWidth }
+            let title = tab.title.isEmpty ? "New Tab" : tab.title
+            let titleWidth = ceil((title as NSString).size(withAttributes: [.font: titleFont]).width)
+            return min(
+                ShellTheme.inactiveTabMaxWidth,
+                max(ShellTheme.inactiveTabMinWidth, titleWidth + ShellTheme.inactiveTabTitlePadding)
+            )
+        }
+        let count = widths.count
+        guard count > 0 else { return widths }
+
+        let stripWidth = viewWidth - 44 - 44 - tabHeight
+        let budget = { (activeWidth: CGFloat) -> CGFloat in
+            var total = activeWidth
+            for (tab, width) in zip(viewModel.tabs, widths) where tab.id != active {
+                total += width
+            }
+            return total + CGFloat(count - 1) * ShellTheme.tabSeparation - stripWidth
+        }
+
+        // Ladder 1: inactive Tabs give up their title-driven extra, down to
+        // their compressed floor.
+        let over = budget(ShellTheme.activeTabWidth)
+        if over > 0 {
+            let inactiveIndices = viewModel.tabs.indices.filter { viewModel.tabs[$0].id != active }
+            let currentInactive = inactiveIndices.reduce(into: 0) { $0 += widths[$1] }
+            let target = max(
+                CGFloat(inactiveIndices.count) * ShellTheme.inactiveTabCompressedFloor,
+                currentInactive - over
+            )
+            if currentInactive > 0, target < currentInactive {
+                let scale = target / currentInactive
+                for index in inactiveIndices {
+                    widths[index] = max(
+                        ShellTheme.inactiveTabCompressedFloor,
+                        floor(widths[index] * scale)
+                    )
+                }
+            }
+        }
+
+        // Ladder 2: the active Tab gives up its extra down to its compressed
+        // floor.
+        if let activeIndex = viewModel.tabs.firstIndex(where: { $0.id == active }) {
+            let stillOver = budget(widths[activeIndex])
+            if stillOver > 0 {
+                widths[activeIndex] = max(
+                    ShellTheme.activeTabCompressedFloor,
+                    widths[activeIndex] - stillOver
+                )
+            }
+        }
+
+        // Ladder 3: every Tab shares any remaining shortfall equally.
+        let total = widths.reduce(0, +) + CGFloat(count - 1) * ShellTheme.tabSeparation
+        if total > stripWidth, total > 0 {
+            let scale = max(0, (stripWidth - CGFloat(count - 1) * ShellTheme.tabSeparation)) / (total - CGFloat(count - 1) * ShellTheme.tabSeparation)
+            for index in widths.indices {
+                widths[index] = max(24, floor(widths[index] * scale))
+            }
+        }
+        return widths
     }
 
     var body: some View {
@@ -620,7 +686,7 @@ struct ChromeTabFocusView: View {
                 viewModel: viewModel,
                 hoveredTabId: $hoveredTabId,
                 tabHeight: tabHeight,
-                calculateTabWidth: calculateTabWidth,
+                tabWidths: tabWidths(),
                 availableWidth: viewWidth,
                 onBackToOverview: onBackToOverview
             )
