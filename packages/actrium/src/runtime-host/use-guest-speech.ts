@@ -14,7 +14,7 @@ export function isGuestSpeechAvailable(): boolean {
 }
 
 function nativeSpeechModule(): NativeSpeechModule | undefined {
-  if (Platform.OS !== 'macos') return undefined;
+  if (Platform.OS !== 'ios' && Platform.OS !== 'macos') return undefined;
   const module = NativeModules.ExpoSpeechRecognition as NativeSpeechModule | undefined;
   return typeof module?.start === 'function' ? module : undefined;
 }
