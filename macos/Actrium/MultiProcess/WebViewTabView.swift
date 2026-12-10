@@ -171,6 +171,14 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
     private var loadedURL: URL?
     /// Tracks the last URL seen by KVO (avoids using change.oldValue which can dangle)
     private var lastKnownURL: URL?
+    /// The address of the document WebKit actually committed. Advances on
+    /// every finished navigation and on same-document URL changes
+    /// (History.pushState/replaceState); deliberately stays put while a
+    /// provisional navigation runs, because WebKit also reports the
+    /// provisional destination through the URL observer then. Comparing the
+    /// tab's address against this is what tells the security badge whether
+    /// the web view's mixed-content verdict describes that address.
+    private(set) var committedURL: URL?
 
     private struct TrustedLinkActivation {
         let url: URL
@@ -724,6 +732,17 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
                     if self.lastKnownURL != newURL {
                         NSLog("🔗 WebViewHolder: URL changed to: %@", newURL.absoluteString)
                         self.lastKnownURL = newURL
+                        // With no main-frame load in flight the change is
+                        // same-document (History.pushState/replaceState): the
+                        // committed document keeps its content, so its address
+                        // follows the URL. While a provisional navigation runs,
+                        // WebKit also reports that destination here — not
+                        // committed yet — so committedURL must keep the old
+                        // address and the verdict stays untrusted until the
+                        // navigation finishes.
+                        if !self.webView.isLoading {
+                            self.committedURL = newURL
+                        }
                         self.onURLChanged?(newURL)
                         self.dismissAutofillPopover()
                     }
@@ -995,6 +1014,10 @@ final class WebViewHolder: NSObject, WKNavigationDelegate {
             } else {
                 url = self.lastKnownURL
             }
+            // The navigation committed, so its address owns the mixed-content
+            // verdict from here; failures never advance committedURL, so their
+            // destination keeps resolving to the grey unknown badge.
+            self.committedURL = url
             self.onNavigationFinished?(title, url)
         }
 

@@ -87,6 +87,9 @@ internal sealed partial class ActrRealmService(
 {
     private readonly object stopGate = new();
     private readonly CancellationTokenSource lifetime = new();
+    private readonly ActrRealmReplyStreams replyStreams = new(target,
+        reference.RegisterServiceStream, reference.UnregisterServiceStream,
+        count => reference.DiscoverServiceCandidates(plan.Front.ServiceType, count));
     private Task? stopTask;
 
     public ChannelReader<ServiceEventBridge> Events { get; } = events.Reader;
@@ -275,11 +278,11 @@ internal sealed partial class ActrRealmService(
         events.Writer.TryComplete();
         try
         {
+            await replyStreams.DisposeAsync().ConfigureAwait(false);
             await StopAsync(reference, membership, signer, directory).ConfigureAwait(false);
         }
         finally
         {
-            await CompleteReplyStreamsAsync().ConfigureAwait(false);
             lifetime.Dispose();
         }
     }

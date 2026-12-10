@@ -166,38 +166,69 @@ class RendererProcessPool(
                         error(message)
                     }
                 }
-                mainHandler.post {
+                mainHandler.post embedCheck@{
                     // Keep the previous surface visible until its replacement
                     // is ready, and never let a stale attach replace a newer
                     // selection while this completion waits on the main queue.
-                    if (shouldEmbed()) {
-                        try {
-                            // Commit and the surface swap share Home's main-
-                            // thread boundary. A dead renderer or missing stage
-                            // must still enter the normal attach failure path.
-                            if (packageReplaced) {
-                                service.commitPackage(tabId, attachmentId)?.let { message -> error(message) }
-                            }
-                            slot.tabProfiles[tabId] = profileJson
-                            slot.tabRevisions[tabId] = frontRevision
-                            slot.tabAttachments[tabId] = attachmentId
-                            if (packageBytes != null) slot.tabPackages[tabId] = packageBytes
-                            beforeCommit()
-                            surfaceView.setChildSurfacePackage(surfacePackage)
-                            afterCommit()
-                            slot.pendingAttachments.remove(attachmentId)
-                            AppLog.i(TAG) { "embedded tab $tabId ($fingerprint) into host surface" }
-                            onComplete(RendererAttachResult.ATTACHED, null)
-                        } catch (e: Exception) {
-                            AppLog.e(TAG, e) { "failed to commit tab $tabId ($fingerprint)" }
-                            val message = e.message ?: "The Guest could not be committed"
-                            restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
-                                onComplete(RendererAttachResult.FAILED, message)
-                            }
-                        }
-                    } else {
+                    if (!shouldEmbed()) {
                         restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
                             onComplete(RendererAttachResult.SUPERSEDED, null)
+                        }
+                        return@embedCheck
+                    }
+                    // commitPackage blocks until the renderer finishes mounting
+                    // the guest (its runOnMainAndWait can take seconds), so it
+                    // must not run on Home's main thread: a slow mount would
+                    // freeze host input and the surface swap would never happen.
+                    // The binder call stays synchronous on the pool executor;
+                    // only the surface swap needs the main thread.
+                    val committed = execute {
+                        val commitError = try {
+                            // A dead renderer or missing stage must still enter
+                            // the normal attach failure path.
+                            if (packageReplaced) service.commitPackage(tabId, attachmentId) else null
+                        } catch (e: Exception) {
+                            AppLog.e(TAG, e) { "failed to commit tab $tabId ($fingerprint)" }
+                            e.message ?: "The Guest could not be committed"
+                        }
+                        mainHandler.post swap@{
+                            when {
+                                commitError != null -> {
+                                    // A renderer rejection must not publish the
+                                    // replacement surface.
+                                    restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+                                        onComplete(RendererAttachResult.FAILED, commitError)
+                                    }
+                                }
+                                !shouldEmbed() -> {
+                                    restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+                                        onComplete(RendererAttachResult.SUPERSEDED, null)
+                                    }
+                                }
+                                else -> try {
+                                    slot.tabProfiles[tabId] = profileJson
+                                    slot.tabRevisions[tabId] = frontRevision
+                                    slot.tabAttachments[tabId] = attachmentId
+                                    if (packageBytes != null) slot.tabPackages[tabId] = packageBytes
+                                    beforeCommit()
+                                    surfaceView.setChildSurfacePackage(surfacePackage)
+                                    afterCommit()
+                                    slot.pendingAttachments.remove(attachmentId)
+                                    AppLog.i(TAG) { "embedded tab $tabId ($fingerprint) into host surface" }
+                                    onComplete(RendererAttachResult.ATTACHED, null)
+                                } catch (e: Exception) {
+                                    AppLog.e(TAG, e) { "failed to embed tab $tabId ($fingerprint)" }
+                                    val message = e.message ?: "The Guest could not be committed"
+                                    restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+                                        onComplete(RendererAttachResult.FAILED, message)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (!committed) {
+                        restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+                            onComplete(RendererAttachResult.FAILED, "The renderer process pool is closed")
                         }
                     }
                 }

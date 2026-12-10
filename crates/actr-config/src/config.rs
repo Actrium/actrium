@@ -2,6 +2,7 @@
 
 use actr_protocol::{Acl, ActrType};
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use url::Url;
 
@@ -32,6 +33,9 @@ pub struct ManifestConfig {
 
     /// Final packaged binary configuration
     pub binary: Option<BinaryConfig>,
+
+    /// Requested fuel budget for each Component guest entry.
+    pub wasm_fuel_per_invocation: Option<NonZeroU64>,
 
     /// Source build configuration
     pub build: Option<BuildConfig>,
@@ -644,6 +648,7 @@ mod tests {
             tags: vec![],
             scripts: HashMap::new(),
             binary: None,
+            wasm_fuel_per_invocation: None,
             build: None,
             config_dir: PathBuf::from("."),
         };

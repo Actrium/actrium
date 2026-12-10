@@ -4,13 +4,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use actr_service_provider::{
-    catalog::{Catalog, verify_artifact},
-    protocol::{Artifact, Package},
-};
 use anyhow::{Context, Result, ensure};
+use asp_protocol::artifact::verify_artifact;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use clap::Parser;
+use loran_asp::{
+    catalog::Catalog,
+    protocol::{Artifact, Package},
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 

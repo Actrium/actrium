@@ -288,6 +288,18 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
                 ) {
                     tabDict["capabilitySnapshotJSON"] = snapshot
                 }
+                // Mint the guest's local storage document from the prepared
+                // (resolved) origin when activation produced one, else the
+                // tab's own origin (dev fronts).
+                if let origin = tab.preparedLocalStorage?.origin ?? tab.localStorageOrigin {
+                    tabDict["localStorageDocumentId"] = GuestLocalStorageManager.shared.prepare(
+                        tabId: tab.id, reloadKey: tab.reloadNonce,
+                        origin: origin,
+                        principal: tab.preparedLocalStorage?.principal ?? origin,
+                        publisherIdentity: tab.localStoragePublisherIdentity,
+                        manifest: capabilityManifestJSON, permissions: tab.permissions
+                    )
+                }
             }
 
             // v2.0: Single Engine Structure

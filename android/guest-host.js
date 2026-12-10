@@ -11,6 +11,7 @@ import {
   AppRegistry,
   NativeEventEmitter,
   NativeModules,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -24,8 +25,10 @@ import { createNativeServiceEventSource } from './actrium-runtime/src/runtime-ho
 import { NativeServiceStreams } from './actrium-runtime/src/runtime-host/service-streams';
 import { GuestTTS } from './actrium-runtime/src/runtime-host/guest-tts';
 import { Svg } from './actrium-runtime/src/runtime-host/guest-svg-renderer.rnsvg';
+import { Supramark } from './actrium-runtime/src/runtime-host/guest-markdown-renderer.supramark';
 
 const { RendererGuestModule, KeelSandboxNative } = NativeModules;
+const guestInitialProps = { platformOS: Platform.OS };
 
 // Android does not auto-install the sandbox JSI globals (unlike the iOS
 // constructor swizzle). Install QuickJS before constructing any Engine.
@@ -253,6 +256,7 @@ function registeredComponents(manifest) {
     Menu: SmokeTestMenu,
     Select: SmokeTestSelect,
     Svg,
+    Supramark,
   };
   const selected = {};
   for (const name of manifest.components) {
@@ -369,6 +373,7 @@ function ActriumGuestHost({ tabId, frontRevision }) {
       <EngineView
         engine={engineBundle.engine}
         source={source}
+        initialProps={guestInitialProps}
         style={styles.blank}
         onLoad={() => console.log('[ActriumGuestHost] guest loaded')}
         onError={(e) => setError(String(e))}

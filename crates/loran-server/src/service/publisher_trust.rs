@@ -1,8 +1,8 @@
 //! Publisher Profile verification for the embedded ASP.
 
 use actr_protocol::{AuthorityDescriptor, uri::ActrUri};
-use actr_service_provider::publishers::{PublisherTrust, TrustedKey};
 use anyhow::{Context, Result, ensure};
+use loran_asp::publishers::{PublisherTrust, TrustedKey};
 use loran_publisher_registry::{PublisherRegistryManager, manager::PackageSigningKey};
 use sqlx::SqlitePool;
 

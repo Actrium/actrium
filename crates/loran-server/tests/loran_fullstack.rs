@@ -7282,7 +7282,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         client.get(&asp_release).send().await.unwrap().status(),
         StatusCode::UNAUTHORIZED
     );
-    let descriptor: actr_service_provider::protocol::PublishedRelease = client
+    let descriptor: loran_asp::protocol::PublishedRelease = client
         .get(&asp_release)
         .bearer_auth(token)
         .send()

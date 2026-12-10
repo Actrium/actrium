@@ -3,6 +3,10 @@ name: Release Actrium macOS
 on:
   workflow_dispatch:
     inputs:
+      internal_test:
+        description: Build a signed internal DMG as an artifact. Skips notarization and overrides publish.
+        type: boolean
+        default: false
       publish:
         description: Publish a snapshot. Disable to retain a signed DMG for verification only.
         type: boolean
@@ -20,8 +24,9 @@ jobs:
     uses: ./.github/workflows/_actrium-macos-release.yml
     with:
       source_sha: ${{ github.sha }}
-      publish: ${{ inputs.publish }}
-      signed_dry_run: ${{ !inputs.publish }}
+      publish: ${{ inputs.publish && !inputs.internal_test }}
+      signed_dry_run: ${{ !inputs.publish || inputs.internal_test }}
+      internal_test: ${{ inputs.internal_test }}
     secrets:
       MACOS_SIGNING_P12_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
       MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}

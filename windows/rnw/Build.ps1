@@ -125,6 +125,30 @@ function Update-TextInputCoordinates([string] $sourceRoot) {
     if ($updated -cne $source) { [IO.File]::WriteAllText($path, $updated) }
 }
 
+function Update-ScrollViewCoordinates([string] $sourceRoot) {
+    $path = Join-Path $sourceRoot 'Microsoft.ReactNative/Fabric/Composition/ScrollViewComponentView.cpp'
+    $source = [IO.File]::ReadAllText($path)
+    $newline = if ($source.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $before = @(
+        '  m_state->updateState([scrollPosition](const facebook::react::ScrollViewShadowNode::ConcreteState::Data &data) {'
+        '    auto newData = data;'
+        '    newData.contentOffset = {scrollPosition.x, scrollPosition.y};'
+    ) -join $newline
+    $after = @(
+        '  // Scrollbars use physical pixels; Fabric layout uses logical units.'
+        '  const auto scale = m_layoutMetrics.pointScaleFactor;'
+        '  m_state->updateState([scrollPosition, scale](const facebook::react::ScrollViewShadowNode::ConcreteState::Data &data) {'
+        '    auto newData = data;'
+        '    newData.contentOffset = {scrollPosition.x / scale, scrollPosition.y / scale};'
+    ) -join $newline
+    if ($source.Contains($after)) { return }
+    $position = $source.IndexOf($before, [StringComparison]::Ordinal)
+    if ($position -lt 0 -or $position -ne $source.LastIndexOf($before, [StringComparison]::Ordinal)) {
+        throw "The ScrollView coordinate patch does not match RNW $rnwVersion."
+    }
+    [IO.File]::WriteAllText($path, $source.Replace($before, $after))
+}
+
 function Update-TextInputSubmit([string] $sourceRoot) {
     $directory = Join-Path $sourceRoot 'Microsoft.ReactNative/Fabric/Composition/TextInput'
     $headerPath = Join-Path $directory 'WindowsTextInputComponentView.h'
@@ -326,6 +350,7 @@ try {
     }
         $rnwSource = (Resolve-Path -LiteralPath 'node_modules/react-native-windows').Path
         Update-TextInputCoordinates $rnwSource
+        Update-ScrollViewCoordinates $rnwSource
         Update-TextInputSubmit $rnwSource
         Update-IslandFocus $rnwSource
         $rnw = Join-Path $rnwSource 'Microsoft.ReactNative.Cxx'
