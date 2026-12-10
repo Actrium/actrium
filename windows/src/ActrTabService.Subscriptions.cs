@@ -1,5 +1,6 @@
 #if ACTRIUM_CORE_BINDINGS && ACTRIUM_RUNTIME_BINDINGS
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -9,7 +10,7 @@ namespace Actrium.Windows;
 
 internal sealed partial class ActrTabService
 {
-    private readonly ConcurrentDictionary<string, string> replyStreams = new();
+    private readonly ConcurrentDictionary<string, Func<CancellationToken, Task>> replyStreams = new();
     private readonly ConcurrentDictionary<string, HashSet<string>> eventSubscriptions = new();
     private HashSet<string> declaredEvents = [];
     private Func<string, object, Task>? publish;
@@ -25,24 +26,29 @@ internal sealed partial class ActrTabService
         {
             var subscription = payload.GetProperty("subscriptionId").GetString()!;
             eventSubscriptions.TryRemove(subscription, out _);
-            if (replyStreams.TryRemove(subscription, out var stream))
-                await service.UnregisterReplyStreamAsync(stream, cancellation).ConfigureAwait(false);
+            if (replyStreams.TryRemove(subscription, out var release))
+                await release(cancellation).ConfigureAwait(false);
             return null;
         }
         if (method == "service.stream.register")
         {
-            var id = Guid.NewGuid().ToString("N");
             var stream = payload.GetProperty("streamId").GetString()!;
             var reader = await service.RegisterReplyStreamAsync(stream, cancellation).ConfigureAwait(false);
-            replyStreams[id] = stream;
-            _ = PumpRepliesAsync(id, stream, reader);
-            return id;
+            return SubscribeToReplies(stream, reader, token => service.UnregisterReplyStreamAsync(stream, reader, token));
         }
 
         var requested = payload.GetProperty("events").EnumerateArray().Select(item => item.GetString()!).ToHashSet();
         if (!requested.IsSubsetOf(declaredEvents))
             throw new InvalidOperationException("The signed Front does not declare the requested Service events.");
         return SubscribeToEvents(service.Events, requested);
+    }
+
+    internal string SubscribeToReplies(string stream, ChannelReader<DataChunk> reader, Func<CancellationToken, Task> release)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        replyStreams[id] = release;
+        _ = PumpRepliesAsync(id, stream, reader);
+        return id;
     }
 
     internal string SubscribeToEvents(ChannelReader<ServiceEventBridge> reader, HashSet<string> requested)
@@ -72,12 +78,14 @@ internal sealed partial class ActrTabService
 
     private async Task PumpRepliesAsync(string id, string stream, ChannelReader<DataChunk> reader)
     {
+        ulong lastSequence = 0;
         try
         {
             await foreach (var chunk in reader.ReadAllAsync(lifetime.Token).ConfigureAwait(false))
             {
                 if (!replyStreams.ContainsKey(id) || publish is not { } dispatcher)
                     return;
+                lastSequence = Math.Max(lastSequence, chunk.Sequence);
                 await dispatcher("realmServiceEvent", new
                 {
                     subscriptionId = id,
@@ -92,11 +100,40 @@ internal sealed partial class ActrTabService
         }
         catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException)
         {
-            if (publish is { } dispatcher && replyStreams.ContainsKey(id) && !lifetime.IsCancellationRequested)
-                await dispatcher("realmServiceEvent", new
-                {
-                    subscriptionId = id, streamId = stream, sequence = "0", payloadBase64 = "", error = error.Message
-                }).ConfigureAwait(false);
+            if (!replyStreams.TryRemove(id, out var release) || lifetime.IsCancellationRequested)
+                return;
+
+            // The peer monitor owns native cleanup when it ends a stream.
+            var peerLost = error is ActrServicePeerLostException;
+            if (!peerLost)
+                await ReleaseFailedReplyAsync(release).ConfigureAwait(false);
+            if (lifetime.IsCancellationRequested || publish is not { } dispatcher)
+                return;
+            var frame = new Dictionary<string, string>
+            {
+                ["subscriptionId"] = id, ["streamId"] = stream, ["sequence"] = "0",
+                ["payloadBase64"] = "", ["error"] = error.Message,
+            };
+            if (peerLost)
+            {
+                frame["errorCode"] = ActrServicePeerLostException.Code;
+                var nextSequence = lastSequence == ulong.MaxValue ? lastSequence : lastSequence + 1;
+                frame["sequence"] = nextSequence.ToString(CultureInfo.InvariantCulture);
+            }
+            await dispatcher("realmServiceEvent", frame).ConfigureAwait(false);
+        }
+    }
+
+    private async Task ReleaseFailedReplyAsync(Func<CancellationToken, Task> release)
+    {
+        try
+        {
+            await release(lifetime.Token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is ActrException or OperationCanceledException or ObjectDisposedException)
+        {
+            if (!lifetime.IsCancellationRequested)
+                Trace.TraceWarning("Could not release the failed Service reply stream: {0}", error.Message);
         }
     }
 

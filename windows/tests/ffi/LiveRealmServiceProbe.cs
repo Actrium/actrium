@@ -36,8 +36,8 @@ internal static class LiveRealmServiceProbe
         if (plan.ReplyStreamsAllowed)
         {
             var streamId = $"actrium-windows-probe-{Guid.NewGuid():N}";
-            _ = await service.RegisterReplyStreamAsync(streamId, deadline.Token);
-            await service.UnregisterReplyStreamAsync(streamId, deadline.Token);
+            var reader = await service.RegisterReplyStreamAsync(streamId, deadline.Token);
+            await service.UnregisterReplyStreamAsync(streamId, reader, deadline.Token);
             Console.WriteLine("[ok] live Service reply stream registration and teardown");
         }
         if (plan.Routes.Contains(EchoRoute))
