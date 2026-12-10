@@ -41,6 +41,9 @@ struct BrowserWindowView: View {
             .onAppear {
                 // Check for pending group transfer
                 checkPendingGroupTransfer()
+                #if DEBUG
+                importDebugPackagesFromDocuments()
+                #endif
             }
             // Handle bookmark open from RN
             .onReceive(NotificationCenter.default.publisher(for: .openBookmarkFromRN)) { notification in
@@ -63,6 +66,23 @@ struct BrowserWindowView: View {
             .onReceive(NotificationCenter.default.publisher(for: .openHistoryItemFromRN)) { notification in
                 guard let userInfo = notification.userInfo,
                       let url = userInfo["url"] as? URL else { return }
+
+                // When the bridge carried the originating window, only that
+                // window handles the tap; otherwise every mounted window would
+                // open its own copy of the page.
+                if let windowIdString = userInfo[RuntimeBridgeContract.windowId] as? String,
+                   let originatingWindowId = UUID(uuidString: windowIdString),
+                   originatingWindowId != viewModel.windowId {
+                    return
+                }
+
+                // Ordinary http(s) pages reopen in a web tab; app links and
+                // package paths keep the ACTR import path below.
+                if isOrdinaryWebHistoryEntry(url) {
+                    let tab = viewModel.addNewTab()
+                    viewModel.navigateCurrentTabToWebURL(url, tabId: tab.id)
+                    return
+                }
 
                 // Check if it's a directory or .actr file
                 var isDirectory: ObjCBool = false
@@ -122,6 +142,30 @@ struct BrowserWindowView: View {
                 }
             }
     }
+
+    #if DEBUG
+    /// Debug helper: import `.actr` packages dropped into the app's Documents
+    /// directory (e.g. copied in via `xcrun simctl get_app_container`), then
+    /// move them aside so a relaunch does not import the same package twice.
+    private func importDebugPackagesFromDocuments() {
+        let fileManager = FileManager.default
+        guard let documents = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first,
+              let entries = try? fileManager.contentsOfDirectory(
+                  at: documents, includingPropertiesForKeys: nil
+              ) else { return }
+        let packages = entries.filter { $0.pathExtension == "actr" }
+        guard !packages.isEmpty else { return }
+        let importedDirectory = documents.appendingPathComponent("imported", isDirectory: true)
+        try? fileManager.createDirectory(at: importedDirectory, withIntermediateDirectories: true)
+        for package in packages {
+            logger.notice("📦 [DebugImport] Importing local package: \(package.lastPathComponent)")
+            viewModel.importACTRPackage(from: package)
+            let destination = importedDirectory.appendingPathComponent(package.lastPathComponent)
+            try? fileManager.removeItem(at: destination)
+            try? fileManager.moveItem(at: package, to: destination)
+        }
+    }
+    #endif
 
     private func checkPendingGroupTransfer() {
         guard let groupData = UserDefaults.standard.dictionary(forKey: "pendingGroupTransfer"),
@@ -338,11 +382,26 @@ struct ActriumApp: App {
 
     private func openHistoryItem(_ item: HistoryItem) {
         guard let vm = focusedViewModel else { return }
-        if let url = item.appURL {
+        guard let url = item.appURL else { return }
+
+        if isOrdinaryWebHistoryEntry(url) {
+            let tab = vm.addNewTab()
+            vm.navigateCurrentTabToWebURL(url, tabId: tab.id)
+        } else {
             vm.importACTRPackage(from: url)
-            historyVM.recordVisit(item: item)
         }
+        historyVM.recordVisit(item: item)
     }
+}
+
+/// A history entry is an ordinary web page when it is an http(s) address.
+///
+/// iOS opens ACTR apps from `actr://` addresses or local package paths, which
+/// fail the browser-page check below. A `/with/<id>` path on an ordinary host
+/// is a normal web path, not an ACTR link, so it must render in the web view
+/// instead of being fed to the package importer.
+private func isOrdinaryWebHistoryEntry(_ url: URL) -> Bool {
+    BrowserDataRepository.isBrowserPageURL(url)
 }
 
 extension Notification.Name {

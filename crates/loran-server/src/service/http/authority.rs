@@ -1,12 +1,10 @@
 //! Public Actr authority bootstrap for the Loran service composition.
 
-use actr_protocol::app_profile::{
-    APP_PROFILE_PROTOCOL, APP_PROFILE_RELATION, IceEndpoint, SignalingEndpoint,
-};
+use actr_protocol::app_profile::{APP_PROFILE_PROTOCOL, APP_PROFILE_RELATION, IceEndpoint};
 use actr_protocol::realm_management::REALM_MANAGEMENT_PROTOCOL;
 use actr_protocol::{
     AUTHORITY_DESCRIPTOR_VERSION, AuthorityDescriptor, ICE_CONFIG_PROTOCOL, IceConfiguration,
-    IceServer, ServiceLink, parse_authority_member,
+    IceServer, PublisherProfile, ServiceLink, parse_authority_member,
 };
 use axum::{
     Json, Router,
@@ -15,7 +13,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use issuer::app_profile::{AppProfiles, ProviderEndpoints};
+use issuer::app_profile::{AppProfiles, ProviderEndpoints, provider_signaling_endpoint};
 use issuer::signer_client_wrapper::create_signer_client;
 use loran_packages::PackageDistributor;
 use platform::config::LoranConfig;
@@ -116,12 +114,7 @@ pub async fn build_realm_profiles(
 
     let mut signaling = Vec::new();
     if config.is_signaling_enabled() {
-        signaling.push(SignalingEndpoint {
-            url: signaling_href,
-            priority: 0,
-            control_plane_id: format!("{provider_id}/v1"),
-            ticket_audience: "actr.signaling".to_string(),
-        });
+        signaling.push(provider_signaling_endpoint(&provider_id, signaling_href, 0));
     }
     let ice = ice_servers(config)
         .into_iter()
@@ -250,6 +243,13 @@ async fn authority_composition(
         anyhow::bail!("an enabled authority must advertise at least one service");
     }
 
+    let publisher = if let Some(path) = &config.authority.publisher_profile {
+        let profile: PublisherProfile = serde_json::from_slice(&tokio::fs::read(path).await?)?;
+        profile.verify(parsed_authority.domain(), chrono::Utc::now())?;
+        Some(profile)
+    } else {
+        None
+    };
     let links = &config.authority.links;
     let descriptor = AuthorityDescriptor {
         version: AUTHORITY_DESCRIPTOR_VERSION,
@@ -257,7 +257,7 @@ async fn authority_composition(
         services,
         links: (!links.is_empty()).then(|| links.clone()),
         app_signing_keys: None,
-        publisher: None,
+        publisher,
     };
     descriptor
         .validate_for(&parsed_authority)
@@ -278,6 +278,12 @@ async fn authority_composition(
 
 async fn get_descriptor(State(state): State<Arc<AuthorityState>>) -> Response {
     let mut descriptor = state.descriptor.clone();
+    if let Some(profile) = descriptor.publisher.as_ref() {
+        let domain = profile.domain.clone();
+        if profile.verify(&domain, chrono::Utc::now()).is_err() {
+            descriptor.publisher = None;
+        }
+    }
     if let Some(profiles) = &state.profiles {
         // Only the background task talks to the Signer; a public request never does.
         match profiles.signing_keys() {

@@ -6,7 +6,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 usage() {
     cat <<'USAGE'
-Usage: scripts/actrium/build-actrium-rust-bindings.sh [runtime|apple|apple-macos|android|windows|all]
+Usage: scripts/actrium/build-actrium-rust-bindings.sh [runtime|apple|apple-macos|android|windows|all] [abi...]
 
 Builds generated native bindings and local binary artifacts for Actrium Rust
 client crates.
@@ -18,10 +18,17 @@ Targets:
   android  Build ActriumCore/ActriumVault Kotlin bindings and JNI libraries.
   windows  Build the ActriumCore C ABI DLL used by the Windows WebView2 shell.
   all      Build runtime, apple, and android targets. This is the default.
+
+For the android target, trailing arguments select Android ABIs
+(e.g. `... android arm64-v8a`). No ABI arguments = all supported ABIs.
 USAGE
 }
 
 target="${1:-all}"
+if [[ $# -gt 0 ]]; then
+    shift
+fi
+ANDROID_ABIS=("$@")
 
 case "$target" in
     runtime|apple|apple-macos|android|windows|all)
@@ -70,8 +77,8 @@ build_android() {
 
     cargo run -p actrium-core --bin generate-android-contracts -- \
         "$REPO_ROOT/android/android/app/src/main/java/io/actrium/app/generated/ActriumAndroidPersistenceContract.kt"
-    "$REPO_ROOT/crates/actrium-core/build-android.sh"
-    "$REPO_ROOT/crates/actrium-vault/build-android.sh"
+    "$REPO_ROOT/crates/actrium-core/build-android.sh" ${ANDROID_ABIS[@]+"${ANDROID_ABIS[@]}"}
+    "$REPO_ROOT/crates/actrium-vault/build-android.sh" ${ANDROID_ABIS[@]+"${ANDROID_ABIS[@]}"}
 }
 
 build_windows() {

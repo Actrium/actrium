@@ -1,7 +1,7 @@
 //! Authenticated Publisher signing requests and downloads of existing releases.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -38,7 +38,7 @@ mod upload;
 const RELEASES_PATH: &str = "/actr/packages/releases";
 
 pub(in crate::service::http) struct PackageCatalog {
-    staging_parent: PathBuf,
+    pub(super) staging_parent: PathBuf,
     origin: String,
     release_signers: BTreeMap<String, u32>,
     signer: Option<SignerClientWrapper>,
@@ -77,7 +77,7 @@ impl PackageCatalog {
         }))
     }
 
-    fn view(&self, release: Release) -> ReleaseView {
+    fn view(&self, release: Release, uploads: Option<&PackageUploads>) -> ReleaseView {
         let signing_available = release.has_signature
             || (self.signer.is_some() && self.release_signers.contains_key(&release.publisher));
         let package_href = release.package_sha256.as_ref().map(|_| {
@@ -86,10 +86,16 @@ impl PackageCatalog {
                 release.id
             )
         });
+        let published_href = release.package_sha256.as_deref().map(|digest| {
+            uploads
+                .map(|store| store.artifact_href(digest))
+                .unwrap_or_else(|| format!("{}{RELEASES_PATH}/{digest}", self.origin))
+        });
         ReleaseView {
             release,
             signing_available,
             package_href,
+            published_href,
         }
     }
 
@@ -107,7 +113,6 @@ struct Release {
     manifest_sha256: String,
     signing_key_id: String,
     status: String,
-    #[serde(skip)]
     package_sha256: Option<String>,
     #[serde(skip)]
     has_signature: bool,
@@ -119,6 +124,7 @@ struct ReleaseView {
     release: Release,
     signing_available: bool,
     package_href: Option<String>,
+    published_href: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -141,7 +147,7 @@ const RELEASE_PROJECTION: &str = "SELECT r.id, actr_type, publisher, runtime, ma
     FROM publisher_signing_request r
     LEFT JOIN publisher_signing_artifact a ON a.request_id = r.id";
 
-type ApiError = (StatusCode, Json<serde_json::Value>);
+pub(super) type ApiError = (StatusCode, Json<serde_json::Value>);
 
 fn error(status: StatusCode, message: impl Into<String>) -> ApiError {
     (status, Json(json!({ "error": message.into() })))
@@ -207,7 +213,7 @@ async fn list(State(state): State<Arc<AdminApiState>>) -> Result<Json<Vec<Releas
     Ok(Json(
         releases
             .into_iter()
-            .map(|release| catalog.view(release))
+            .map(|release| catalog.view(release, state.package_uploads.as_deref()))
             .collect(),
     ))
 }
@@ -260,7 +266,9 @@ async fn submit(
     } else {
         release
     };
-    Ok(Json(catalog.view(release)))
+    Ok(Json(
+        catalog.view(release, state.package_uploads.as_deref()),
+    ))
 }
 
 async fn check_manifest(document: Bytes) -> Result<Json<Vec<String>>, ApiError> {
@@ -285,7 +293,9 @@ async fn approve(
         .execute(get_database().get_pool())
         .await
         .map_err(internal)?;
-    Ok(Json(catalog.view(find(id).await?)))
+    Ok(Json(
+        catalog.view(find(id).await?, state.package_uploads.as_deref()),
+    ))
 }
 
 async fn trusted_signing_key(
@@ -325,7 +335,9 @@ async fn sign(
 ) -> Result<Json<ReleaseView>, ApiError> {
     let catalog = catalog(&state)?;
     let release = complete_package(catalog, &state, id).await?;
-    Ok(Json(catalog.view(release)))
+    Ok(Json(
+        catalog.view(release, state.package_uploads.as_deref()),
+    ))
 }
 
 async fn ready_or_reupload(id: i64) -> Result<Release, ApiError> {
@@ -392,7 +404,7 @@ async fn complete_package(
         Some(bytes) => <[u8; 64]>::try_from(bytes.as_slice()).map_err(internal)?,
         None => sign_manifest(catalog, &request).await?,
     };
-    let (file, index) = archive::finish(package, signature).await?;
+    let (file, index) = archive::finish(directory.clone(), package, signature).await?;
 
     // Reserve the signed version before publishing it. Keep the snapshot
     // until publication succeeds so a retry can reuse the same signature.
@@ -605,10 +617,10 @@ async fn download_package(
     Ok(response)
 }
 
-async fn list_published(
-    State(state): State<Arc<AdminApiState>>,
-) -> Result<Json<Vec<PublishedPackage>>, ApiError> {
-    let catalog = catalog(&state)?;
+pub(super) async fn list_local_published(
+    state: &AdminApiState,
+) -> Result<Vec<PublishedPackage>, ApiError> {
+    let catalog = catalog(state)?;
     let legacy = sqlx::query_as::<_, (String, String, String)>(
         "SELECT actr_type, runtime, published_sha256 FROM publisher_release
          WHERE status = 'published' AND published_sha256 IS NOT NULL ORDER BY actr_type",
@@ -626,6 +638,8 @@ async fn list_published(
                 runtime,
                 sha256,
                 href,
+                source_id: Some("local".to_owned()),
+                source_name: Some("Local".to_owned()),
             },
         );
     }
@@ -636,10 +650,27 @@ async fn list_published(
     }
     let mut packages: Vec<_> = packages.into_values().collect();
     packages.sort_by(|a, b| a.actr_type.cmp(&b.actr_type));
+    Ok(packages)
+}
+
+pub(super) async fn list_published(
+    State(state): State<Arc<AdminApiState>>,
+) -> Result<Json<Vec<PublishedPackage>>, ApiError> {
+    let mut packages = BTreeMap::new();
+    if state.package_catalog.is_some() {
+        for item in list_local_published(&state).await? {
+            packages.insert(item.sha256.clone(), item);
+        }
+    }
+    for item in super::actr_publishers::list_remote_published().await {
+        packages.entry(item.sha256.clone()).or_insert(item);
+    }
+    let mut packages: Vec<_> = packages.into_values().collect();
+    packages.sort_by(|a, b| a.actr_type.cmp(&b.actr_type));
     Ok(Json(packages))
 }
 
-async fn download_published(
+pub(super) async fn download_published(
     State(directory): State<PathBuf>,
     RoutePath(digest): RoutePath<String>,
 ) -> Result<Response, ApiError> {
@@ -669,10 +700,224 @@ async fn download_published(
     Ok(response)
 }
 
+#[derive(Clone)]
+struct PublicDistribution {
+    managed_dir: PathBuf,
+    store_dir: Option<PathBuf>,
+    inventory_permits: Arc<tokio::sync::Semaphore>,
+    download_permits: Arc<tokio::sync::Semaphore>,
+    legacy_key_cache: Arc<std::sync::Mutex<HashMap<String, String>>>,
+}
+
+struct PermitStream<S> {
+    inner: S,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl<S: futures::Stream + Unpin> futures::Stream for PermitStream<S> {
+    type Item = S::Item;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        std::pin::Pin::new(&mut self.inner).poll_next(cx)
+    }
+}
+
+#[derive(Serialize)]
+struct PublicRelease {
+    #[serde(rename = "type")]
+    actor_type: String,
+    sha256: String,
+    profile: String,
+    size: u64,
+    signing_key_id: String,
+}
+
+async fn public_inventory(
+    State(state): State<PublicDistribution>,
+) -> Result<Json<Vec<PublicRelease>>, ApiError> {
+    let _permit = state
+        .inventory_permits
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "Package inventory is busy. Try again." })),
+            )
+        })?;
+    let mut releases = BTreeMap::new();
+    if let Some(store_dir) = &state.store_dir {
+        for (actor_type, sha256, profile, size, signing_key_id) in
+            PackageUploads::list_public_releases(store_dir.clone()).await?
+        {
+            releases.insert(
+                sha256.clone(),
+                PublicRelease {
+                    actor_type,
+                    sha256,
+                    profile,
+                    size,
+                    signing_key_id,
+                },
+            );
+        }
+    }
+    let legacy = sqlx::query_as::<_, (String, String, String, i64)>(
+        "SELECT actr_type, runtime, published_sha256, published_size FROM publisher_release
+         WHERE status = 'published' AND published_sha256 IS NOT NULL AND published_size > 0
+         ORDER BY actr_type",
+    )
+    .fetch_all(get_database().get_pool())
+    .await
+    .map_err(internal)?;
+    for (actor_type, profile, sha256, size) in legacy {
+        if releases.contains_key(&sha256) {
+            continue;
+        }
+        let Ok(size) = u64::try_from(size) else {
+            continue;
+        };
+        if let Some(signing_key_id) = state
+            .legacy_key_cache
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&sha256).cloned())
+        {
+            releases.insert(
+                sha256.clone(),
+                PublicRelease {
+                    actor_type,
+                    sha256,
+                    profile,
+                    size,
+                    signing_key_id,
+                },
+            );
+            continue;
+        }
+        let path = state.managed_dir.join(format!("published-{sha256}.actr"));
+        let manifest = tokio::task::spawn_blocking(move || {
+            let file = std::fs::File::open(path)?;
+            actr_pack::read_actr_package_file_manifest(&file).map_err(std::io::Error::other)
+        })
+        .await
+        .map_err(internal)?;
+        let manifest = match manifest {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                tracing::warn!(%sha256, %error, "Skipping unreadable legacy published package");
+                continue;
+            }
+        };
+        if manifest.actr_type() == actor_type && manifest.workload.profile == profile {
+            if let Ok(mut cache) = state.legacy_key_cache.lock() {
+                if cache.len() >= 2048 {
+                    cache.clear();
+                }
+                cache.insert(sha256.clone(), manifest.signature.key_id.clone());
+            }
+            releases.insert(
+                sha256.clone(),
+                PublicRelease {
+                    actor_type,
+                    sha256,
+                    profile,
+                    size,
+                    signing_key_id: manifest.signature.key_id,
+                },
+            );
+        }
+    }
+    let mut releases: Vec<_> = releases.into_values().collect();
+    releases.sort_by(|a, b| {
+        a.actor_type
+            .cmp(&b.actor_type)
+            .then(a.sha256.cmp(&b.sha256))
+    });
+    Ok(Json(releases))
+}
+
+async fn public_download(
+    State(state): State<PublicDistribution>,
+    RoutePath(digest): RoutePath<String>,
+) -> Result<Response, ApiError> {
+    if !valid_digest(&digest) {
+        return Err(missing());
+    }
+    let permit = state
+        .download_permits
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "Package downloads are busy. Try again." })),
+            )
+        })?;
+    if let Some(store_dir) = &state.store_dir {
+        if let Some((file, size)) =
+            PackageUploads::open_public_archive(store_dir.clone(), digest.clone()).await?
+        {
+            return Ok((
+                [
+                    (header::CONTENT_TYPE, "application/octet-stream"),
+                    (header::CONTENT_LENGTH, &size.to_string()),
+                ],
+                Body::from_stream(PermitStream {
+                    inner: ReaderStream::new(tokio::fs::File::from_std(file)),
+                    _permit: permit,
+                }),
+            )
+                .into_response());
+        }
+    }
+    let size: i64 = sqlx::query_scalar(
+        "SELECT published_size FROM publisher_release WHERE published_sha256 = ? AND status = 'published'",
+    )
+    .bind(&digest)
+    .fetch_optional(get_database().get_pool())
+    .await
+    .map_err(internal)?
+    .ok_or_else(missing)?;
+    let file = tokio::fs::File::open(state.managed_dir.join(format!("published-{digest}.actr")))
+        .await
+        .map_err(internal)?;
+    let mut response = attachment(
+        "package.actr",
+        "application/octet-stream",
+        Body::from_stream(PermitStream {
+            inner: ReaderStream::new(file),
+            _permit: permit,
+        }),
+    );
+    response.headers_mut().insert(
+        header::CONTENT_LENGTH,
+        header::HeaderValue::from_str(&size.to_string()).map_err(internal)?,
+    );
+    Ok(response)
+}
+
 pub(in crate::service::http) fn distribution_router(config: &LoranConfig) -> Router {
+    let managed_dir = config.sqlite_path.join(Path::new("managed-packages"));
+    let public = PublicDistribution {
+        managed_dir: managed_dir.clone(),
+        store_dir: PackageUploads::store_directory(config).ok().flatten(),
+        inventory_permits: Arc::new(tokio::sync::Semaphore::new(16)),
+        download_permits: Arc::new(tokio::sync::Semaphore::new(16)),
+        legacy_key_cache: Arc::new(std::sync::Mutex::new(HashMap::new())),
+    };
     Router::new()
         .route("/actr/packages/releases/{digest}", get(download_published))
-        .with_state(config.sqlite_path.join(Path::new("managed-packages")))
+        .with_state(managed_dir)
+        .merge(
+            Router::new()
+                .route("/actr/publisher/v1/packages", get(public_inventory))
+                .route("/actr/publisher/v1/packages/{digest}", get(public_download))
+                .with_state(public),
+        )
 }
 
 pub(super) fn routes() -> Router<Arc<AdminApiState>> {

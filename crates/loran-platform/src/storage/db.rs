@@ -9,7 +9,7 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
-const LORAN_SCHEMA_VERSION: i64 = 22;
+const LORAN_SCHEMA_VERSION: i64 = 23;
 const LORAN_SCHEMA_VERSION_WITH_REALM_CLIENT_KEYS: i64 = 10;
 
 /// Database manager
@@ -85,6 +85,7 @@ impl Database {
                 | 19
                 | 20
                 | 21
+                | 22
                 | LORAN_SCHEMA_VERSION
         ) {
             // Legacy databases can still report a supported schema version.
@@ -172,6 +173,68 @@ impl Database {
         )
         .execute(&mut *tx)
         .await?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS application_actr_publisher (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                url TEXT NOT NULL UNIQUE,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS asp_application_dispatch (
+                operation_id TEXT PRIMARY KEY,
+                fingerprint TEXT NOT NULL,
+                realm TEXT NOT NULL UNIQUE,
+                dispatch TEXT,
+                queued INTEGER NOT NULL DEFAULT 0,
+                retryable INTEGER NOT NULL DEFAULT 1
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS asp_application_plan (
+                operation_id TEXT PRIMARY KEY REFERENCES asp_application_dispatch(operation_id),
+                selection TEXT,
+                dispatch_error TEXT,
+                last_attempt INTEGER NOT NULL DEFAULT 0,
+                canceled INTEGER NOT NULL DEFAULT 0,
+                creation_failure TEXT
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        let has_asp_cancellation: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('asp_application_plan') WHERE name='canceled')",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if !has_asp_cancellation {
+            sqlx::query(
+                "ALTER TABLE asp_application_plan ADD COLUMN canceled INTEGER NOT NULL DEFAULT 0",
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        let has_creation_failure: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('asp_application_plan') WHERE name='creation_failure')",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if !has_creation_failure {
+            sqlx::query("ALTER TABLE asp_application_plan ADD COLUMN creation_failure TEXT")
+                .execute(&mut *tx)
+                .await?;
+        }
 
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS publisher_release (
@@ -638,6 +701,59 @@ impl Database {
         }
 
         sqlx::query(
+            "CREATE TABLE IF NOT EXISTS managed_actr_registration (
+                realm TEXT NOT NULL,
+                client_key_id TEXT NOT NULL,
+                actr_public_key BLOB NOT NULL,
+                request_digest BLOB NOT NULL,
+                serial_number INTEGER NOT NULL,
+                managed_service INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(realm, client_key_id, actr_public_key),
+                FOREIGN KEY(realm, serial_number)
+                    REFERENCES issued_actr_identity(realm, serial_number) ON DELETE CASCADE
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        let has_managed_service_column: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('managed_actr_registration') WHERE name='managed_service')",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if !has_managed_service_column {
+            sqlx::query(
+                "ALTER TABLE managed_actr_registration ADD COLUMN managed_service INTEGER NOT NULL DEFAULT 0",
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_managed_actr_registration_serial
+             ON managed_actr_registration(realm, serial_number)",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS managed_service_client (
+                realm TEXT NOT NULL,
+                client_key_id TEXT NOT NULL,
+                profile_sequence INTEGER NOT NULL,
+                actr_type TEXT NOT NULL,
+                manifest_digest BLOB NOT NULL,
+                actr_public_key BLOB,
+                PRIMARY KEY(realm, client_key_id),
+                UNIQUE(realm),
+                FOREIGN KEY(realm, client_key_id)
+                    REFERENCES realm_client_key(realm, key_id) ON DELETE CASCADE
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
             "CREATE INDEX IF NOT EXISTS idx_issued_actr_identity_client_key
              ON issued_actr_identity(realm, client_key_id)",
         )
@@ -840,6 +956,36 @@ pub fn is_database_initialized() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn opening_database_keeps_existing_application_plans() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let database = Database::new(dir.path()).await?;
+        let pool = database.get_pool();
+        sqlx::query("ALTER TABLE asp_application_plan DROP COLUMN canceled")
+            .execute(pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO asp_application_dispatch(operation_id, fingerprint, realm)
+                     VALUES ('pending', 'original request', 'pending@example.com')",
+        )
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO asp_application_plan(operation_id, selection) VALUES ('pending', '{}')",
+        )
+        .execute(pool)
+        .await?;
+        pool.close().await;
+        let reopened = Database::new(dir.path()).await?;
+        let plan: (String, bool) = sqlx::query_as(
+            "SELECT selection, canceled FROM asp_application_plan WHERE operation_id='pending'",
+        )
+        .fetch_one(reopened.get_pool())
+        .await?;
+        assert_eq!(plan, ("{}".into(), false));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn preflight_rejects_legacy_actor_layouts() {

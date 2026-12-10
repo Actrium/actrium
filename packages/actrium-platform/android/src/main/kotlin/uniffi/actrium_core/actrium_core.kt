@@ -1309,6 +1309,8 @@ internal open class UniffiVTableCallbackInterfaceGuestLocalStorageDeadline(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is
 // rather `InterfaceTooLargeException`, caused by too many methods
@@ -1345,6 +1347,8 @@ fun uniffi_actrium_core_checksum_func_active_tab_rows_from_tabs(
 fun uniffi_actrium_core_checksum_func_active_tab_to_row(
 ): Short
 fun uniffi_actrium_core_checksum_func_actr_bridge_contract(
+): Short
+fun uniffi_actrium_core_checksum_func_actr_package_optional_capabilities(
 ): Short
 fun uniffi_actrium_core_checksum_func_app_source_type_downloaded(
 ): Short
@@ -2009,6 +2013,8 @@ fun uniffi_actrium_core_fn_func_active_tab_rows_from_tabs(`tabs`: RustBuffer.ByV
 fun uniffi_actrium_core_fn_func_active_tab_to_row(`tab`: RustBuffer.ByValue,`sortOrder`: Int,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_func_actr_bridge_contract(uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
+fun uniffi_actrium_core_fn_func_actr_package_optional_capabilities(`source`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_func_app_source_type_downloaded(uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
@@ -2687,6 +2693,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actrium_core_checksum_func_actr_bridge_contract() != 21854.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_actrium_core_checksum_func_actr_package_optional_capabilities() != 55402.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actrium_core_checksum_func_app_source_type_downloaded() != 5826.toShort()) {
@@ -9262,6 +9271,19 @@ public object FfiConverterSequenceTypeRuntimeTabInfo: FfiConverterRustBuffer<Lis
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_actr_bridge_contract(
         _status)
+}
+    )
+    }
+
+
+        /**
+         * Return the optional Host capabilities from a validated TOML manifest.
+         */
+    @Throws(CoreException::class) fun `actrPackageOptionalCapabilities`(`source`: kotlin.String): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_actr_package_optional_capabilities(
+        FfiConverterString.lower(`source`),_status)
 }
     )
     }

@@ -19,6 +19,7 @@ pub mod ice;
 pub mod manager;
 #[cfg(test)]
 mod publisher_fixture;
+mod publisher_trust;
 pub mod trace;
 
 use anyhow::Result;

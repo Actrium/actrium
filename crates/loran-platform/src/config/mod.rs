@@ -3,6 +3,7 @@
 //! This module is the "single source of truth" for Loran auxiliary service configuration.
 //! All configuration item definitions, documentation, and default values are managed here uniformly.
 
+pub mod asp;
 pub mod authority;
 pub mod bind;
 pub mod config_store;
@@ -915,6 +916,16 @@ impl LoranConfig {
 
         if self.requires_http() && self.bind.http.is_none() {
             errors.push("Enabled HTTP services or control endpoints require bind.http".to_string());
+        }
+
+        if let Some(asp) = &self.services.asp {
+            asp.validate(&mut errors);
+            if !self.is_issuer_enabled() || !self.admin_ui_enabled() || self.bind.http.is_none() {
+                errors.push("services.asp requires Issuer, Admin UI and bind.http".into());
+            }
+            if !self.authority.enabled || self.authority.provider_id().is_err() {
+                errors.push("services.asp requires an enabled authority with a valid URI".into());
+            }
         }
 
         if let Err(error) = self

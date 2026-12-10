@@ -23,6 +23,7 @@ pub use selection::{AppPackageSelection, FrontUpdate, PackageSelectionChange};
 pub const MAX_APP_PROFILE_BYTES: usize = 64 * 1024;
 
 pub const APP_PROFILE_SCHEMA: &str = "actr.app/v1";
+const LEGACY_REALM_PROFILE_SCHEMA: &str = "actr.realm/v1";
 pub const APP_PROFILE_RELATION: &str = "apps";
 pub const APP_PROFILE_PROTOCOL: &str = "actr-app-profile/1";
 
@@ -269,15 +270,29 @@ fn valid_local_front_href(href: &str) -> bool {
 // Parse the original RFC 3986 URI without repairing missing authorities (for
 // example, treating https:///path as https://path would accept an empty host).
 fn check_endpoint_url(value: &str, scheme: &str) -> Result<(), String> {
+    parse_endpoint_url(value, scheme).map(|_| ())
+}
+
+fn parse_endpoint_url<'a>(value: &'a str, scheme: &str) -> Result<Uri<&'a str>, String> {
     let uri = Uri::parse(value).map_err(|error| format!("invalid URI: {error}"))?;
     if uri.scheme().as_str() != scheme || uri.authority().is_none_or(|auth| auth.host().is_empty())
     {
         return Err(format!("must be a {scheme} URI with a nonempty host"));
     }
+    Ok(uri)
+}
+
+/// Check an Issuer or Signaling URL before publishing it in a locally signed Profile.
+pub fn check_public_endpoint_url(value: &str, scheme: &str) -> Result<(), String> {
+    let uri = parse_endpoint_url(value, scheme)?;
+    if uri.authority().is_some_and(|auth| auth.has_userinfo()) || uri.has_fragment() {
+        return Err("must not include user information or a fragment".into());
+    }
     Ok(())
 }
 
-fn check_ice_uri(value: &str) -> Result<(), String> {
+/// Check the syntax common to the STUN and TURN URIs in a Profile.
+pub fn check_ice_uri(value: &str) -> Result<(), String> {
     let invalid = || "must be a STUN/TURN URI with a nonempty host".to_string();
     let (scheme, address) = value.split_once(':').ok_or_else(invalid)?;
     if !matches!(scheme, "stun" | "stuns" | "turn" | "turns") {
@@ -470,6 +485,13 @@ pub fn app_profile_urls(
         .collect())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProfileSource {
+    Published,
+    StoredBaseline,
+    SavedSnapshot,
+}
+
 impl AppProfile {
     /// Parses and verifies an App Profile document for `realm_name`
     /// (sections 4 and 5, checks 1 and 2).
@@ -483,7 +505,7 @@ impl AppProfile {
         realm_name: &str,
         keys: &RealmSigningKeys,
     ) -> Result<Self, AppProfileError> {
-        Self::verify_document(document, realm_name, keys, false)
+        Self::verify_document(document, realm_name, keys, ProfileSource::Published)
     }
 
     /// Authenticate an already accepted database record as an update baseline only.
@@ -493,18 +515,28 @@ impl AppProfile {
         realm_name: &str,
         keys: &RealmSigningKeys,
     ) -> Result<Self, AppProfileError> {
-        Self::verify_document(document, realm_name, keys, true)
+        Self::verify_document(document, realm_name, keys, ProfileSource::StoredBaseline)
+    }
+
+    /// Authenticate an accepted snapshot for successor checks, including the
+    /// former Realm Profile format. Published Profiles still use `verify`.
+    pub fn verify_saved_snapshot(
+        document: &[u8],
+        realm_name: &str,
+        keys: &RealmSigningKeys,
+    ) -> Result<Self, AppProfileError> {
+        Self::verify_document(document, realm_name, keys, ProfileSource::SavedSnapshot)
     }
 
     fn verify_document(
         document: &[u8],
         realm_name: &str,
         keys: &RealmSigningKeys,
-        stored: bool,
+        source: ProfileSource,
     ) -> Result<Self, AppProfileError> {
         keys.validate()
             .map_err(|error| AppProfileError::KeysInvalid(error.to_string()))?;
-        Self::verify_with_listed_keys(document, realm_name, &keys.keys, stored)
+        Self::verify_with_listed_keys(document, realm_name, &keys.keys, source)
     }
 
     /// Authenticate a discarded snapshot with its historical pin. This checks
@@ -525,14 +557,15 @@ impl AppProfile {
             algorithm: SIGNATURE_ALGORITHM.into(),
             status: KeyStatus::Retired,
         };
-        Self::verify_with_listed_keys(document, realm_name, &[key], false).map(|_| ())
+        Self::verify_with_listed_keys(document, realm_name, &[key], ProfileSource::SavedSnapshot)
+            .map(|_| ())
     }
 
     fn verify_with_listed_keys(
         document: &[u8],
         realm_name: &str,
         keys: &[RealmSigningKey],
-        stored: bool,
+        source: ProfileSource,
     ) -> Result<Self, AppProfileError> {
         let invalid = AppProfileError::Invalid;
         if document.len() > MAX_APP_PROFILE_BYTES {
@@ -540,9 +573,14 @@ impl AppProfile {
         }
         let mut value = crate::signed_json::parse(document)
             .map_err(|error| invalid(format!("not valid JSON: {error}")))?;
+        let legacy_payload = if source == ProfileSource::SavedSnapshot {
+            normalize_saved_realm_profile(&mut value)?
+        } else {
+            None
+        };
         let mut profile: Self = serde_json::from_value(value.clone())
             .map_err(|error| invalid(format!("malformed document: {error}")))?;
-        if stored
+        if source == ProfileSource::StoredBaseline
             && profile.selection.is_none()
             && profile.app.status == AppStatus::Active
             && let Some(archive) = value.get("package")
@@ -558,7 +596,14 @@ impl AppProfile {
             members.remove("signature");
         }
         let signed_payload = jcs(&value);
-        verify_signature(keys, &profile.signature, signed_payload.as_bytes())?;
+        verify_signature(
+            keys,
+            &profile.signature,
+            legacy_payload
+                .as_deref()
+                .unwrap_or(&signed_payload)
+                .as_bytes(),
+        )?;
         Ok(Self {
             signed_payload,
             document: document.to_vec(),
@@ -581,7 +626,8 @@ impl AppProfile {
     }
 
     /// Checks a verified `candidate` against the accepted App Profile of the
-    /// same Realm (section 5, check 3). Both must come from [`Self::verify`].
+    /// same Realm (section 5, check 3). The candidate must be verified as a
+    /// published Profile. The baseline may come from saved, verified state.
     pub fn check_successor(&self, candidate: &Self) -> Result<(), AppProfileError> {
         if self.app.name != candidate.app.name {
             return Err(AppProfileError::Invalid(
@@ -711,6 +757,30 @@ impl AppProfile {
         }
         Ok(())
     }
+}
+
+/// Return the original signed payload while projecting a saved Realm Profile
+/// into the current shape used to compare equal-sequence documents.
+fn normalize_saved_realm_profile(value: &mut Value) -> Result<Option<String>, AppProfileError> {
+    let Value::Object(members) = value else {
+        return Ok(None);
+    };
+    if members.get("schema").and_then(Value::as_str) != Some(LEGACY_REALM_PROFILE_SCHEMA) {
+        return Ok(None);
+    }
+    if members.contains_key("app") {
+        return Err(AppProfileError::Invalid(
+            "saved Realm Profile declares both Realm and App identity".into(),
+        ));
+    }
+    let mut signed = members.clone();
+    signed.remove("signature");
+    let realm = members
+        .remove("realm")
+        .ok_or_else(|| AppProfileError::Invalid("saved Realm Profile has no realm".into()))?;
+    members.insert("schema".into(), Value::String(APP_PROFILE_SCHEMA.into()));
+    members.insert("app".into(), realm);
+    Ok(Some(jcs(&Value::Object(signed))))
 }
 
 /// Verify a detached `signature` over `payload` with the listed key it
@@ -942,6 +1012,28 @@ mod tests {
         assert_eq!(profile.sequence, 31);
         assert_eq!(profile.provider.id, "provider.example");
         assert_eq!(profile.app.status, AppStatus::Active);
+    }
+
+    #[test]
+    fn authenticates_legacy_saved_profile_before_comparing_its_successor() {
+        let key = signing_key();
+        let keys = keys(&[("rs-1", &key, KeyStatus::Active)]);
+        let mut legacy = unsigned(2);
+        let app = legacy.as_object_mut().unwrap().remove("app").unwrap();
+        legacy["realm"] = app;
+        legacy["schema"] = json!(LEGACY_REALM_PROFILE_SCHEMA);
+        let document = sign(legacy, "rs-1", &key);
+        assert!(AppProfile::verify(&document, NAME, &keys).is_err());
+        let baseline = AppProfile::verify_saved_snapshot(&document, NAME, &keys).unwrap();
+        assert_eq!(baseline.document(), document);
+        let current = AppProfile::verify(&sign(unsigned(2), "rs-1", &key), NAME, &keys).unwrap();
+        baseline.check_successor(&current).unwrap();
+        let mut tampered: Value = serde_json::from_slice(&document).unwrap();
+        tampered["sequence"] = json!(1);
+        let error =
+            AppProfile::verify_saved_snapshot(&serde_json::to_vec(&tampered).unwrap(), NAME, &keys)
+                .unwrap_err();
+        assert!(error.to_string().contains("signature verification failed"));
     }
 
     #[test]

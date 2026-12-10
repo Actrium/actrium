@@ -32,7 +32,8 @@ required_files=(
   "windows/src/BrowserBookmarkStore.cs"
   "windows/src/BrowserHistoryDocumentPolicy.cs"
   "windows/src/BrowserHistoryStore.cs"
-  "windows/src/BrowserHomeDocumentPolicy.cs"
+  "windows/src/BrowserStartPagePolicy.cs"
+  "windows/src/BrowserStartPage.cs"
   "windows/src/BrowserLocalListDocumentPolicy.cs"
   "windows/src/BrowserAppMenu.cs"
   "windows/src/BrowserEscapePolicy.cs"
@@ -59,11 +60,10 @@ required_files=(
   "windows/src/BrowserSyncProviderStatusFormatter.cs"
   "windows/src/BrowserSyncSettingsDialog.cs"
   "windows/src/BrowserWindowStateStore.cs"
-  "windows/src/BrowserSidebarLayoutPolicy.cs"
   "windows/src/BrowserTab.cs"
   "windows/src/BrowserTabOverviewPanel.cs"
   "windows/src/BrowserTabOverviewPolicy.cs"
-  "windows/src/BrowserTabSidebar.cs"
+  "windows/src/BrowserTabStrip.cs"
   "windows/src/BrowserTheme.cs"
   "windows/src/BrowserThemeManager.cs"
   "windows/src/BrowserThemeSelectionPolicy.cs"
@@ -190,11 +190,23 @@ else
   print_ok "Windows app runs through the browser application context"
 fi
 
-for app_context_symbol in BrowserApplicationContext OpenWindow FormClosed ExitThread IsPrivate restoreSession persistSession restoreWindowState persistWindowState isPrivateWindow NewPrivateWindowRequested GetPrivateUserDataFolder TryDeleteUserDataFolder; do
+for app_context_symbol in BrowserApplicationContext OpenWindow FormClosed ExitThread IsPrivate restoreSession persistSession restoreWindowState persistWindowState isPrivateWindow NewPrivateWindowRequested GetPrivateUserDataFolder; do
   if ! rg -q "$app_context_symbol" windows/src/BrowserApplicationContext.cs; then
     print_failure "Windows browser application context is missing behavior: $app_context_symbol"
   fi
 done
+
+if ! rg -q 'await window\.DeletePrivateProfileAsync\(\)' windows/src/BrowserApplicationContext.cs; then
+  print_failure "Windows application context does not wait for private profile cleanup"
+else
+  print_ok "Windows application context waits for private profile cleanup"
+fi
+
+if ! rg -q 'BrowserProfilePolicy\.TryDeleteUserDataFolder\(' windows/src/MainForm.cs; then
+  print_failure "Windows main form does not remove the private profile"
+else
+  print_ok "Windows main form removes the private profile"
+fi
 
 for startup_symbol in WindowsStartupOptions InitialAddresses InitialUrl IsPrivate FromArgs StartsWith '--private' '--private-window' '--incognito'; do
   if ! rg -Fq -- "$startup_symbol" windows/src/WindowsStartupOptions.cs; then
@@ -232,31 +244,11 @@ else
   print_ok "Windows shell no longer wires a classic menu strip"
 fi
 
-if ! rg -q 'new BrowserTabSidebar' windows/src/MainForm.cs; then
-  print_failure "Windows shell does not attach the vertical tab sidebar"
-else
-  print_ok "Windows shell attaches the vertical tab sidebar"
-fi
-
-for sidebar_shell_symbol in SplitContainer Panel1Collapsed BrowserSidebarLayoutPolicy ToggleSidebar ApplySidebarLayout FaviconChanged GetFaviconAsync UpdateTabFaviconAsync; do
-  if ! rg -q "$sidebar_shell_symbol" windows/src/MainForm.cs; then
-    print_failure "Windows shell is missing sidebar behavior: $sidebar_shell_symbol"
+for tab_shell_symbol in WireTabStrip TabStrip MoveTab CloseOtherTabsAsync FaviconChanged GetFaviconAsync UpdateTabFaviconAsync; do
+  if ! rg -q "$tab_shell_symbol" windows/src/MainForm.cs; then
+    print_failure "Windows shell is missing top tab behavior: $tab_shell_symbol"
   fi
 done
-
-for sidebar_policy_symbol in MinWidth DefaultWidth MaxWidth ClampWidth CollapseThreshold ShouldCollapse; do
-  if ! rg -q "$sidebar_policy_symbol" windows/src/BrowserSidebarLayoutPolicy.cs; then
-    print_failure "Windows sidebar layout policy is missing symbol: $sidebar_policy_symbol"
-  fi
-done
-
-if ! rg -Fq 'BrowserSidebarLayoutPolicy.cs' "$test_project"; then
-  print_failure "Windows tests do not link the sidebar layout policy"
-fi
-
-if ! rg -q 'BrowserSidebarLayoutPolicy' windows/tests/Program.cs; then
-  print_failure "Windows tests do not exercise sidebar layout policy"
-fi
 
 for menu_command in \
   NewTab \
@@ -283,7 +275,6 @@ for menu_command in \
   ZoomOut \
   ZoomReset \
   FullScreen \
-  ToggleSidebar \
   ToggleTabOverview \
   Find \
   FindNext \
@@ -348,9 +339,9 @@ do
   fi
 done
 
-for tab_sidebar_event in NewTabRequested TabSelected TabCloseRequested UpdateTabs; do
-  if ! rg -q "$tab_sidebar_event" windows/src/BrowserTabSidebar.cs; then
-    print_failure "Windows vertical tab sidebar is missing behavior: $tab_sidebar_event"
+for tab_strip_event in TabSelected TabCloseRequested OtherTabsCloseRequested TabMoveRequested UpdateTabs; do
+  if ! rg -q "$tab_strip_event" windows/src/BrowserTabStrip.cs; then
+    print_failure "Windows top tab strip is missing behavior: $tab_strip_event"
   fi
 done
 
@@ -397,7 +388,7 @@ if ! rg -q 'BrowserTabOverviewPolicy' windows/tests/Program.cs; then
   print_failure "Windows tests do not exercise tab overview policy"
 fi
 
-for tab_lifecycle_call in CreateAndActivateTabAsync CloseTabAsync ReopenClosedTab DuplicateActiveTab RequestNewWindow BrowserClosedTabStack ActivateTab SyncSidebar ActivateNextTab ActivatePreviousTab ActivateTabAtIndex; do
+for tab_lifecycle_call in CreateAndActivateTabAsync CloseTabAsync ReopenClosedTab DuplicateActiveTab RequestNewWindow BrowserClosedTabStack ActivateTab SyncTabStrip ActivateNextTab ActivatePreviousTab ActivateTabAtIndex; do
   if ! rg -q "$tab_lifecycle_call" windows/src/MainForm.cs; then
     print_failure "Windows shell is missing tab lifecycle behavior: $tab_lifecycle_call"
   fi
@@ -421,7 +412,7 @@ else
   print_ok "Windows browser toolbar exposes address navigation"
 fi
 
-for event_name in BackRequested ForwardRequested ReloadRequested NewTabRequested OverviewToggleRequested SidebarToggleRequested BookmarkRequested MenuRequested; do
+for event_name in BackRequested ForwardRequested ReloadRequested NewTabRequested OverviewToggleRequested CloseActiveTabRequested BookmarkRequested MenuRequested; do
   if ! rg -q "$event_name" windows/src/BrowserToolbar.cs; then
     print_failure "Windows browser toolbar is missing event: $event_name"
   fi
@@ -439,9 +430,8 @@ if ! rg -q 'BrowserMenuCommand.Home' windows/src/MainForm.cs; then
   print_failure "Windows shell no longer routes the home menu command"
 fi
 
-# The toolbar draws MDL2-safe glyphs and lays out its two segments through
-# the pure policy; statuses moved to the MainForm overlay.
-for toolbar_symbol in BrowserGlyphs BrowserToolbarLayoutPolicy SetSidebarLayout SetNavigationState SetBookmarkState SetOverviewActive; do
+# The toolbar draws MDL2-safe glyphs and positions the tab strip and actions.
+for toolbar_symbol in BrowserGlyphs BrowserToolbarLayoutPolicy BrowserTabStrip LayoutActiveTab SetNavigationState SetBookmarkState SetOverviewActive; do
   if ! rg -q "$toolbar_symbol" windows/src/BrowserToolbar.cs; then
     print_failure "Windows browser toolbar is missing behavior: $toolbar_symbol"
   fi
@@ -453,13 +443,13 @@ else
   print_ok "Windows browser toolbar dropped the fixed status column"
 fi
 
-for glyph_symbol in CommandGlyphs GlyphPointSize NewTab TabOverview ToggleSidebar Back Forward Reload Stop BookmarkStar BookmarkStarFilled AppMenu; do
+for glyph_symbol in CommandGlyphs GlyphPointSize NewTab TabOverview Back Forward Reload Stop BookmarkStar BookmarkStarFilled AppMenu; do
   if ! rg -q "$glyph_symbol" windows/src/BrowserGlyphs.cs; then
     print_failure "Windows browser glyph table is missing symbol: $glyph_symbol"
   fi
 done
 
-for toolbar_layout_symbol in Segments CollapsedStubWidth OverviewSlotWidth AddressMaxWidth AddressWidth ButtonWidth ButtonGap EdgePadding; do
+for toolbar_layout_symbol in TabStripWidth TabWidths RevealOffset DropIndex TabGap ButtonWidth ButtonGap EdgePadding; do
   if ! rg -q "$toolbar_layout_symbol" windows/src/BrowserToolbarLayoutPolicy.cs; then
     print_failure "Windows toolbar layout policy is missing symbol: $toolbar_layout_symbol"
   fi
@@ -524,11 +514,6 @@ for document_style_symbol in RootCss 'prefers-color-scheme: dark' ':root'; do
     print_failure "Windows document style policy is missing symbol: $document_style_symbol"
   fi
 done
-
-if ! rg -q 'BrowserDocumentStylePolicy.RootCss' \
-  windows/src/BrowserHomeDocumentPolicy.cs; then
-  print_failure "Windows home document does not embed the shared stylesheet"
-fi
 
 if ! rg -q 'BrowserDocumentStylePolicy.RootCss' \
   windows/src/BrowserLocalListDocumentPolicy.cs; then
@@ -893,22 +878,22 @@ if ! rg -q 'BrowserAddressInputPolicy.TryResolveAddressInput' windows/src/MainFo
   print_failure "Windows address bar does not resolve user input through the address input policy"
 fi
 
-for home_document_symbol in BuildDocument Title ActriumCoreStatus; do
-  if ! rg -q "$home_document_symbol" windows/src/BrowserHomeDocumentPolicy.cs; then
-    print_failure "Windows home document policy is missing symbol: $home_document_symbol"
+for start_page_symbol in Create Title BrowserBookmarkItemSnapshot BrowserHistoryItemSnapshot; do
+  if ! rg -q "$start_page_symbol" windows/src/BrowserStartPagePolicy.cs; then
+    print_failure "Windows Start Page policy is missing symbol: $start_page_symbol"
   fi
 done
 
-if ! rg -q 'BrowserHomeDocumentPolicy' "$test_project"; then
-  print_failure "Windows tests do not link the home document policy"
+if ! rg -q 'BrowserStartPagePolicy' "$test_project"; then
+  print_failure "Windows tests do not link the Start Page policy"
 fi
 
-if ! rg -q 'BrowserHomeDocumentPolicy' windows/tests/Program.cs; then
-  print_failure "Windows tests do not exercise home document policy"
+if ! rg -q 'BrowserStartPagePolicy' windows/tests/Program.cs; then
+  print_failure "Windows tests do not exercise the Start Page policy"
 fi
 
-if ! rg -q 'BrowserHomeDocumentPolicy.BuildDocument' windows/src/MainForm.cs; then
-  print_failure "Windows shell does not delegate home-page HTML generation to the home document policy"
+if ! rg -q 'BrowserStartPagePolicy.Create' windows/src/MainForm.cs; then
+  print_failure "Windows shell does not supply data to the native Start Page"
 fi
 
 if rg -q 'BuildDefaultDocument' windows/src/MainForm.cs; then
@@ -931,7 +916,7 @@ for bookmarks_document_symbol in BuildDocument Title BrowserBookmarkItemSnapshot
   fi
 done
 
-for local_list_document_symbol in BuildDocument BrowserLocalListDocumentOptions BrowserLocalListDocumentItem data-list-search data-filter removeHostMethod; do
+for local_list_document_symbol in BuildDocument BrowserLocalListDocumentOptions BrowserLocalListDocumentItem data-page-size data-page-number removeHostMethod; do
   if ! rg -q "$local_list_document_symbol" windows/src/BrowserLocalListDocumentPolicy.cs; then
     print_failure "Windows local list document policy is missing symbol: $local_list_document_symbol"
   fi
@@ -979,7 +964,7 @@ if ! rg -q 'BrowserStorageDatabase' windows/src/BrowserHistoryStore.cs; then
   print_failure "Windows browser history store does not use the shared browser storage database"
 fi
 
-for history_document_symbol in BuildDocument Title BrowserHistoryItemSnapshot data-remove-history; do
+for history_document_symbol in BuildDocument Title BrowserHistoryVisit data-remove-history; do
   if ! rg -q "$history_document_symbol" windows/src/BrowserHistoryDocumentPolicy.cs; then
     print_failure "Windows history document policy is missing symbol: $history_document_symbol"
   fi

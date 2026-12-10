@@ -256,7 +256,19 @@ impl ActrAcl {
         rules: &[Self],
         signer: &Signer,
     ) -> Result<(), RealmError> {
-        let owner_key = (signer.role == Role::Owner).then_some(signer.key_id.as_str());
+        let managed_service: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1 FROM managed_service_client c
+                JOIN realm_client_key k ON k.realm = c.realm AND k.key_id = c.client_key_id
+                WHERE c.realm = ?1 AND c.client_key_id = ?2 AND k.revoked_at IS NULL
+            )",
+        )
+        .bind(&signer.realm)
+        .bind(&signer.key_id)
+        .fetch_one(&mut **transaction)
+        .await?;
+        let owner_key =
+            (signer.role == Role::Owner || managed_service).then_some(signer.key_id.as_str());
         Self::replace_rules(transaction, &signer.realm, to_type, rules, owner_key).await
     }
 
@@ -320,6 +332,12 @@ impl ActrAcl {
                    WHERE k.realm = a.realm AND k.key_id = a.owner_key_id
                      AND k.revoked_at IS NULL AND m.status = 'active' AND m.role = 'owner'
                )
+               AND NOT EXISTS (
+                   SELECT 1 FROM managed_service_client c
+                   JOIN realm_client_key k ON k.realm = c.realm AND k.key_id = c.client_key_id
+                   WHERE c.realm = a.realm AND c.client_key_id = a.owner_key_id
+                     AND k.revoked_at IS NULL
+               )
              ORDER BY a.to_type LIMIT 1",
         )
         .bind(realm)
@@ -362,9 +380,8 @@ impl ActrAcl {
     ///
     /// # Returns
     ///
-    /// Returns true if discovery is allowed, false otherwise.
-    /// Actrs in different Realms never see each other, whatever the rules
-    /// say. Within a Realm the default is deny when no rule exists.
+    /// Only peers in the same Realm can see each other. Without an explicit
+    /// rule, a signed outbound dependency authorizes managed App discovery.
     pub async fn can_discover(
         source_realm: &str,
         target_realm: &str,
@@ -391,18 +408,36 @@ impl ActrAcl {
                 );
                 Ok(acl.access())
             }
-            None => {
-                // Default policy: deny if no rule exists
-                crate::recording::debug!(
-                    "No ACL rule found, denying discovery (default policy): source_realm={}, target_realm={}, from_type={}, to_type={}",
-                    source_realm,
-                    target_realm,
-                    from_type,
-                    to_type
-                );
-                Ok(false)
-            }
+            None => Self::managed_dependency(source_realm, from_type, to_type).await,
         }
+    }
+
+    /// Signed outbound dependencies supply the discovery default for managed Apps.
+    /// An explicit Realm or instance policy still takes precedence.
+    async fn managed_dependency(
+        realm: &str,
+        from_type: &str,
+        to_type: &str,
+    ) -> Result<bool, RealmError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1 FROM realm_profile p
+                JOIN realm r ON r.name = p.realm
+                JOIN asp_application_dispatch d ON d.realm = p.realm AND d.queued = 1
+                JOIN json_each(p.document, '$.packages') caller
+                JOIN json_each(caller.value, '$.dependencies') dependency
+                JOIN json_each(p.document, '$.packages') target ON target.key = dependency.value
+                WHERE p.realm = ?1 AND r.enabled = 1 AND r.status = 'active'
+                    AND json_extract(p.document, '$.app.status') = 'active'
+                    AND json_extract(caller.value, '$.type') = ?2
+                    AND json_extract(target.value, '$.type') = ?3
+            )",
+        )
+        .bind(realm)
+        .bind(from_type)
+        .bind(to_type)
+        .fetch_one(get_database().get_pool())
+        .await?)
     }
 
     /// Store Open Service rules under the issued instance's identity.
@@ -411,12 +446,21 @@ impl ActrAcl {
         actr: &ActrId,
         acl: &Acl,
     ) -> Result<(), RealmError> {
-        sqlx::query("INSERT INTO actr_instance_acl (realm, serial_number, acl) VALUES (?, ?, ?)")
-            .bind(&actr.realm)
-            .bind(actr.serial_number as i64)
-            .bind(acl.encode_to_vec())
-            .execute(&mut **tx)
-            .await?;
+        let saved = sqlx::query(
+            "INSERT INTO actr_instance_acl (realm, serial_number, acl) VALUES (?, ?, ?)
+             ON CONFLICT (realm, serial_number) DO UPDATE SET acl = excluded.acl
+             WHERE actr_instance_acl.acl = excluded.acl",
+        )
+        .bind(&actr.realm)
+        .bind(actr.serial_number as i64)
+        .bind(acl.encode_to_vec())
+        .execute(&mut **tx)
+        .await?;
+        if saved.rows_affected() == 0 {
+            return Err(RealmError::Conflict(
+                "Actr already has a different instance ACL".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -431,13 +475,7 @@ impl ActrAcl {
         if source_realm != target.realm {
             return Ok(false);
         }
-        let instance_acl: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT acl FROM actr_instance_acl WHERE realm = ? AND serial_number = ?",
-        )
-        .bind(&target.realm)
-        .bind(target.serial_number as i64)
-        .fetch_optional(get_database().get_pool())
-        .await?;
+        let instance_acl = Self::instance_policy(target).await?;
         let Some(instance_acl) = instance_acl else {
             return Self::can_discover(source_realm, &target.realm, from_type, to_type).await;
         };
@@ -462,6 +500,16 @@ impl ActrAcl {
                 .await?
                 .is_none_or(|acl| acl.access()),
         )
+    }
+
+    async fn instance_policy(target: &ActrId) -> Result<Option<Vec<u8>>, RealmError> {
+        Ok(sqlx::query_scalar(
+            "SELECT acl FROM actr_instance_acl WHERE realm = ? AND serial_number = ?",
+        )
+        .bind(&target.realm)
+        .bind(target.serial_number as i64)
+        .fetch_optional(get_database().get_pool())
+        .await?)
     }
 }
 
@@ -865,6 +913,176 @@ mod tests {
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].from_type, "acme:old-client");
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn managed_dependency_uses_app_status_for_discovery() -> anyhow::Result<()> {
+        setup_test_db().await?;
+
+        let realm_record = Realm::create("managed-deps@example.com".to_string()).await?;
+        let realm = realm_record.name;
+        let pool = get_database().get_pool();
+        sqlx::query("UPDATE realm SET status = 'active' WHERE name = ?")
+            .bind(&realm)
+            .execute(pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO asp_application_dispatch(operation_id, fingerprint, realm, queued)
+             VALUES ('op-1', 'fp', ?, 1)",
+        )
+        .bind(&realm)
+        .execute(pool)
+        .await?;
+
+        let mut profile = serde_json::json!({
+            "schema": "actr.app/v1",
+            "app": { "name": realm, "status": "active" },
+            "packages": {
+                "front": {
+                    "type": "acme:front@1.0.0",
+                    "dependencies": { "api": "notebook" }
+                },
+                "notebook": {
+                    "type": "acme:notebook@1.0.0",
+                    "dependencies": { "index": "indexer" }
+                },
+                "indexer": {
+                    "type": "acme:indexer@1.0.0",
+                    "dependencies": {}
+                }
+            }
+        });
+        sqlx::query(
+            "INSERT INTO realm_profile(realm, sequence, digest, document, accepted_at)
+             VALUES (?, 1, 'd1', ?, 1)",
+        )
+        .bind(&realm)
+        .bind(profile.to_string())
+        .execute(pool)
+        .await?;
+
+        let indexer_id = actr_protocol::ActrId {
+            realm: realm.clone(),
+            serial_number: 11,
+        };
+        assert!(
+            ActrAcl::can_discover_actr(
+                &realm,
+                "acme:notebook@1.0.0",
+                &indexer_id,
+                "acme:indexer@1.0.0"
+            )
+            .await?
+        );
+        assert!(
+            !ActrAcl::can_discover_actr(
+                &realm,
+                "acme:front@1.0.0",
+                &indexer_id,
+                "acme:indexer@1.0.0"
+            )
+            .await?
+        );
+
+        profile["app"]["status"] = serde_json::json!("retired");
+        sqlx::query("UPDATE realm_profile SET document = ? WHERE realm = ?")
+            .bind(profile.to_string())
+            .bind(&realm)
+            .execute(pool)
+            .await?;
+        assert!(
+            !ActrAcl::can_discover_actr(
+                &realm,
+                "acme:notebook@1.0.0",
+                &indexer_id,
+                "acme:indexer@1.0.0"
+            )
+            .await?
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn standalone_profile_requires_instance_acl_for_discovery() -> anyhow::Result<()> {
+        use actr_protocol::{AclRule, ActrType};
+
+        setup_test_db().await?;
+        let realm = Realm::create("standalone-deps@example.com".to_string())
+            .await?
+            .name;
+        let pool = get_database().get_pool();
+        sqlx::query("UPDATE realm SET status = 'active' WHERE name = ?")
+            .bind(&realm)
+            .execute(pool)
+            .await?;
+        let front_type = "acme.com/front@1.0.0";
+        let service_type = "acme.com/echo@1.0.0";
+        let profile = serde_json::json!({
+            "schema": "actr.app/v1",
+            "app": {"name": realm, "status": "active"},
+            "packages": {
+                "front": {"type": front_type, "dependencies": {"service": "echo"}},
+                "echo": {"type": service_type, "dependencies": {}}
+            }
+        });
+        sqlx::query(
+            "INSERT INTO realm_profile(realm, sequence, digest, document, accepted_at)
+             VALUES (?, 1, 'standalone', ?, 1)",
+        )
+        .bind(&realm)
+        .bind(profile.to_string())
+        .execute(pool)
+        .await?;
+        let front = ActrId {
+            realm: realm.clone(),
+            serial_number: 1,
+        };
+        let service = ActrId {
+            realm: realm.clone(),
+            serial_number: 2,
+        };
+        // A profile by itself must not grant discovery to an arbitrary instance.
+        assert!(!ActrAcl::can_discover_actr(&realm, front_type, &service, service_type).await?);
+
+        // The standalone Agent registers the Service with its profile-derived ACL.
+        let acl = Acl {
+            rules: vec![AclRule {
+                permission: acl_rule::Permission::Allow as i32,
+                from_type: ActrType::from_program_identity(front_type)?,
+                source_realm: None,
+            }],
+        };
+        let mut tx = pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO issued_actr_identity
+             (realm, serial_number, actr_type, member_id, client_key_id, issued_at)
+             VALUES (?, ?, ?, 'member', 'client', 0)",
+        )
+        .bind(&realm)
+        .bind(service.serial_number as i64)
+        .bind(service_type)
+        .execute(&mut *tx)
+        .await?;
+        ActrAcl::save_instance_policy(&mut tx, &service, &acl).await?;
+        tx.commit().await?;
+        assert!(ActrAcl::can_discover_actr(&realm, front_type, &service, service_type).await?);
+        assert!(!ActrAcl::can_discover_actr(&realm, service_type, &front, front_type).await?);
+        let unapproved = ActrId {
+            realm: realm.clone(),
+            serial_number: 3,
+        };
+        assert!(!ActrAcl::can_discover_actr(&realm, front_type, &unapproved, service_type).await?);
+
+        let mut deny_forward =
+            ActrAcl::new(realm.clone(), front_type.into(), service_type.into(), false);
+        deny_forward.save().await?;
+        assert!(!ActrAcl::can_discover_actr(&realm, front_type, &service, service_type).await?);
+        ActrAcl::delete_by_id(deny_forward.rowid.expect("saved forward deny rule")).await?;
+        assert!(ActrAcl::can_discover_actr(&realm, front_type, &service, service_type).await?);
         Ok(())
     }
 }

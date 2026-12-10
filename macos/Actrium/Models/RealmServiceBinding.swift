@@ -422,7 +422,9 @@ final class RealmServiceBindings {
         }
     }
 
-    func call(_ request: RealmServiceCall, tabId: UUID, uploadScope: RealmServiceUploadScope? = nil) async throws -> Data {
+    func call(
+        _ request: RealmServiceCall, tabId: UUID, uploadScope: RealmServiceUploadScope? = nil, file: RendererUploadFile? = nil
+    ) async throws -> Data {
         guard let binding = bindings[tabId] else {
             throw RealmServiceError(message: "The tab has no Realm Service.")
         }
@@ -430,7 +432,7 @@ final class RealmServiceBindings {
             guard let uploadScope, let binding = binding as? RealmServiceBinding else {
                 throw RealmServiceError(message: "The renderer upload scope is unavailable.")
             }
-            return try await binding.callUpload(request, upload, scope: uploadScope)
+            return try await binding.callUpload(request, upload, scope: uploadScope, file: file)
         }
         return try await binding.call(request)
     }
@@ -1049,7 +1051,7 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
     }
 
     func callUpload(
-        _ request: RealmServiceCall, _ upload: RealmServiceCall.Upload, scope: RealmServiceUploadScope
+        _ request: RealmServiceCall, _ upload: RealmServiceCall.Upload, scope: RealmServiceUploadScope, file: RendererUploadFile?
     ) async throws -> Data {
         guard uploadsAllowed, scope.isCurrent, !stopped, localFrontHandoff == nil,
               (1...300_000).contains(request.timeoutMs) else {
@@ -1067,12 +1069,13 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
         if upload.action == .send {
             guard let streamId = upload.streamId, RealmServiceEventSubscription.isValidStreamID(streamId),
                   let chunkSize = upload.chunkSize, (1...65_535).contains(chunkSize),
-                  request.payload.count <= GuestFileImportCall.maxBytes else {
+                  upload.fileId == file?.reference.fileId,
+                  file == nil ? request.payload.count <= GuestFileImportCall.maxBytes : request.payload.isEmpty else {
                 throw RealmServiceError(message: "Invalid Service upload file.")
             }
             let pin = try uploads.acquire(id, scope: scope, sending: true)
             defer { uploads.release(id) }
-            try await writeUpload(request, id: id, streamId: streamId, chunkSize: chunkSize, pin: pin)
+            try await writeUpload(request, id: id, streamId: streamId, chunkSize: chunkSize, pin: pin, file: file)
             return Data()
         }
         try validateUploadRPC(request)
@@ -1122,28 +1125,24 @@ actor RealmServiceBinding: RealmServiceReplyStreaming {
 
     private func writeUpload(
         _ request: RealmServiceCall, id: UUID, streamId: String, chunkSize: Int,
-        pin: (peer: RuntimeConnection, route: String)
+        pin: (peer: RuntimeConnection, route: String), file: RendererUploadFile?
     ) async throws {
-        try await withThrowingTaskGroup(of: Void.self) { tasks in
-            tasks.addTask {
-                try await self.writeUploadChunks(
-                    request, id: id, streamId: streamId, chunkSize: chunkSize, pin: pin
-                )
-            }
-            tasks.addTask {
-                try await Task.sleep(for: .milliseconds(request.timeoutMs))
-                throw ActrBindings.ActrError.TimedOut
-            }
-            defer { tasks.cancelAll() }
-            _ = try await tasks.next()
+        try await RealmServiceUploadDeadline.run(for: .milliseconds(request.timeoutMs)) {
+            try await self.writeUploadChunks(
+                request, id: id, streamId: streamId, chunkSize: chunkSize, pin: pin, file: file
+            )
         }
     }
 
     private func writeUploadChunks(
         _ request: RealmServiceCall, id: UUID, streamId: String, chunkSize: Int,
-        pin: (peer: RuntimeConnection, route: String)
+        pin: (peer: RuntimeConnection, route: String), file: RendererUploadFile?
     ) async throws {
-        for (sequence, payload) in RealmServiceUploadChunks(file: request.payload, chunkSize: chunkSize) {
+        let size = file?.reference.size ?? request.payload.count
+        for (sequence, range) in RealmServiceUploadChunks.ranges(end: size, chunkSize: chunkSize) {
+            try Task.checkCancellation()
+            guard uploads.isActive(id) else { throw CancellationError() }
+            let payload = try await file?.read(offset: range.lowerBound, count: range.count) ?? request.payload.subdata(in: range)
             try Task.checkCancellation()
             guard uploads.isActive(id) else { throw CancellationError() }
             let chunk = ActrBindings.DataChunk(

@@ -1,16 +1,19 @@
 import { useState, type FormEvent, useEffect } from "react";
-import { api, type ApplicationTemplate, type PackageSelection, type AppMutationResponse, type AppJoinPolicy } from "../../lib/api";
+import { api, type AppConnectionSettings, type ApplicationTemplate, type PackageSelection, type AppMutationResponse, type AppJoinPolicy } from "../../lib/api";
 import { X, Copy, Download, CheckCircle, AlertTriangle } from "lucide-react";
 
 import { copyText } from "../../lib/utils";
 import { PackageCheck } from "./PackageCheck";
-import { emptyPackageSelection, PackageSelectionFields, parseSelection, validLocalFrontPath } from "./PackageSelectionFields";
+import { emptyPackageSelection, PackageSelectionFields, parseSelection, selectionComplete, validLocalFrontPath } from "./PackageSelectionFields";
 import { RealmAdmissionFields } from "./AppAdmission";
+import { AppConnectionFields, connectionDraft, connectionOverrides } from "./AppConnectionFields";
 
 interface AppFormProps {
   onSubmit: (data: Parameters<typeof api.createApp>[0]) => Promise<AppMutationResponse>;
   onClose: () => void;
   provider?: string | null;
+  connectionDefaults?: AppConnectionSettings | null;
+  relayUrl?: string | null;
   limit: number;
   packageVerifierAvailable: boolean;
   onRefresh?: () => void;
@@ -20,7 +23,7 @@ interface AppFormProps {
  * Loran assigns the App ID and signs the first App Profile for an app under
  * the Provider domain. The Profile names its Service and Front packages.
  */
-export function AppForm({ onSubmit, onClose, onRefresh, provider, limit, packageVerifierAvailable }: AppFormProps) {
+export function AppForm({ onSubmit, onClose, onRefresh, provider, connectionDefaults, relayUrl, limit, packageVerifierAvailable }: AppFormProps) {
   const [policy, setPolicy] = useState<AppJoinPolicy>({ membership: "invite-only" });
   const [displayName, setDisplayName] = useState("");
   const [selection, setSelection] = useState<PackageSelection>(emptyPackageSelection);
@@ -37,6 +40,8 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, limit, package
     Object.values(selection.packages).some((pkg) => Object.values(pkg).some(Boolean));
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [connections, setConnections] = useState(() => connectionDefaults ? connectionDraft(connectionDefaults) : null);
+  const overrides = connections && connectionDefaults ? connectionOverrides(connections, connectionDefaults) : undefined;
 
   // Wizard state
   const [step, setStep] = useState<"input" | "success">("input");
@@ -92,7 +97,12 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, limit, package
     setLoading(true);
 
     try {
+      const trimmedDisplayName = displayName.trim();
+      if (!trimmedDisplayName) throw Error("Display Name is required.");
       if (!activeSelection) throw Error(jsonSelection?.error ?? "Invalid package selection.");
+      if (!advanced && selectingPackages && !selectionComplete(activeSelection)) {
+        throw Error("Please select all required .actr packages.");
+      }
       if (!advanced && front.local_path && !validLocalFrontPath(front.href)) {
         throw Error("Enter a safe absolute .actr path or a file name.");
       }
@@ -106,8 +116,9 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, limit, package
       const resp = await onSubmit({
         policy,
         enabled: false,
-        ...(displayName ? { display_name: displayName } : {}),
+        display_name: trimmedDisplayName,
         ...(selectedTemplateId ? { template_id: selectedTemplateId } : {}),
+        ...(overrides ? { connection_overrides: overrides } : {}),
         ...((advanced || selectingPackages) ? activeSelection : {}),
       });
       if (!resp.success || !resp.app?.app_id) throw Error(resp.error_message || "App creation failed");
@@ -267,12 +278,13 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, limit, package
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">
-              Display Name <span className="font-normal text-gray-400">(optional)</span>
+              Display Name <span className="text-red-600" aria-hidden="true">*</span>
             </label>
             <input
               type="text"
               aria-label="Display name"
               value={displayName}
+              required
               onChange={(e) => setDisplayName(e.target.value)}
               autoFocus
               className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
@@ -353,6 +365,15 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, limit, package
             <PackageCheck
               available={packageVerifierAvailable}
               selection={activeSelection ? JSON.stringify(activeSelection) : ""}
+              disabled={loading}
+            />
+          )}
+          {connections && (
+            <AppConnectionFields
+              value={connections}
+              onChange={setConnections}
+              relayUrl={relayUrl}
+              customized={Boolean(overrides)}
               disabled={loading}
             />
           )}

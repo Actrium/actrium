@@ -36,7 +36,10 @@ export type BookmarkData = {
 
 export type TabConfig = {
   id: string;
+  /** iOS window session that owns this root and receives its native view-state reports. */
+  windowId?: string;
   title: string;
+  scrollOffsets?: Record<string, { x: number; y: number }>;
   url?: string;
   /** Per-tab Service actr endpoint supplied by the Host after Attach. */
   serviceCallUrl?: string;
@@ -55,6 +58,7 @@ export type TabConfig = {
   capabilityManifestJSON?: string;
   /** Native-owned authorization snapshot consumed by the Keel Host. */
   capabilitySnapshotJSON?: string;
+  optionalPermissions?: string[];
   /** Broker-owned token for the currently loaded local storage document. */
   localStorageDocumentId?: string;
   // Legacy: Double Engine Structure

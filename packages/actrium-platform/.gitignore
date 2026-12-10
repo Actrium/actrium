@@ -1,0 +1,3 @@
+# Android native libraries are built locally by crates/*/build-android.sh
+# (or scripts/actrium/build-actrium-rust-bindings.sh android); do not commit.
+android/src/main/jniLibs/

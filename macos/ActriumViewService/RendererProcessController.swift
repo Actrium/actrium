@@ -330,6 +330,14 @@ final class RendererProcessController {
     private var serviceEventTabs: [UUID: String] = [:]
     private var cancelledServiceEventSubscriptions: Set<UUID> = []
     private var fileImports: [String: (id: UUID, reloadKey: Int, reply: (GuestFileImportReply) -> Void)] = [:]
+    private var fileAccesses: [UUID: PendingFileAccess] = [:]
+
+    private struct PendingFileAccess {
+        let tabId: String
+        let reloadKey: Int
+        let timeout: Task<Void, Never>
+        let reply: (GuestFileAccessReply) -> Void
+    }
     private lazy var fileExport = GuestFileExportClient(connection: connection)
     private var guestMenus: [String: (call: GuestMenuCall, reply: (GuestMenuReply) -> Void)] = [:]
     private let attachmentStorage: (cache: RendererAttachmentCache, lock: FileHandle)?
@@ -402,6 +410,26 @@ final class RendererProcessController {
             return
         }
         controller.fileExport.send(call, tabId: tabId, reply: reply)
+    }
+
+    static func accessFile(_ call: GuestFileAccessCall, tabId: String, reply: @escaping (GuestFileAccessReply) -> Void) {
+        guard let controller = RendererProcessLifetime.shared.controller, controller.surfaces[tabId] != nil else {
+            reply(.init(id: call.id, error: "The file's document is unavailable."))
+            return
+        }
+        do {
+            let json = String(decoding: try JSONEncoder().encode(call), as: UTF8.self)
+            try controller.connection.sendHostEvent(name: GuestFileAccessCall.requestEvent, userInfoJSON: json, tabId: tabId)
+            let id = call.id
+            let timeout = Task { [weak controller] in
+                do { try await Task.sleep(for: .seconds(GuestFileAccessCall.timeoutSeconds)) }
+                catch { return }
+                controller?.abortFileAccess(id, message: "The file request timed out.")
+            }
+            controller.fileAccesses[id] = PendingFileAccess(tabId: tabId, reloadKey: call.reloadKey, timeout: timeout, reply: reply)
+        } catch {
+            reply(.init(id: call.id, error: "Could not contact the file host: \(error.localizedDescription)"))
+        }
     }
 
     static func callRealmService(
@@ -613,6 +641,10 @@ final class RendererProcessController {
                 receiveFileImport(json, tabId: tabId)
                 return
             }
+            if name == GuestFileAccessCall.responseEvent {
+                receiveFileAccess(json, tabId: tabId)
+                return
+            }
             if name == GuestFileExportCall.responseEvent {
                 fileExport.receive(json: json, tabId: tabId)
                 return
@@ -813,6 +845,7 @@ final class RendererProcessController {
         if let pending = fileImports[tabId], pending.reloadKey != Int(request.reloadKey) {
             cancelFileImport(tabId)
         }
+        cancelFileAccess(tabId, preserving: Int(request.reloadKey))
         if let pending = guestMenus[tabId], pending.call.reloadKey != Int(request.reloadKey) {
             cancelGuestMenu(tabId)
         }
@@ -992,6 +1025,7 @@ final class RendererProcessController {
 
     private func destroyTab(_ tabId: String) {
         cancelFileImport(tabId)
+        cancelFileAccess(tabId)
         fileExport.close(tabId: tabId)
         cancelGuestMenu(tabId)
         attachmentCache?.close(tabId: tabId)
@@ -1028,6 +1062,34 @@ final class RendererProcessController {
         guard let response = try? JSONDecoder().decode(GuestFileImportReply.self, from: Data(json.utf8)),
               fileImports[tabId]?.id == response.id else { return }
         fileImports.removeValue(forKey: tabId)?.reply(response)
+    }
+
+    private func receiveFileAccess(_ json: String, tabId: String) {
+        guard let response = try? JSONDecoder().decode(GuestFileAccessReply.self, from: Data(json.utf8)),
+              fileAccesses[response.id]?.tabId == tabId,
+              let request = fileAccesses.removeValue(forKey: response.id) else { return }
+        request.timeout.cancel()
+        request.reply(response)
+    }
+
+    private func cancelFileAccess(_ tabId: String, preserving reloadKey: Int? = nil) {
+        let invalid = fileAccesses.filter { $0.value.tabId == tabId && $0.value.reloadKey != reloadKey }
+        for id in invalid.keys {
+            abortFileAccess(id, message: "The file's document changed or closed.")
+        }
+    }
+
+    private func abortFileAccess(_ id: UUID, message: String) {
+        guard let request = fileAccesses.removeValue(forKey: id) else { return }
+        request.timeout.cancel()
+        request.reply(.init(id: id, error: message))
+        let cancel = GuestFileAccessCall.Cancellation(id: id, reloadKey: request.reloadKey)
+        do {
+            let json = String(decoding: try JSONEncoder().encode(cancel), as: UTF8.self)
+            try connection.sendHostEvent(name: GuestFileAccessCall.Cancellation.event, userInfoJSON: json, tabId: request.tabId)
+        } catch {
+            NSLog("Could not cancel the selected file request: %@", error.localizedDescription)
+        }
     }
 
     private func terminate(reason: String) {
@@ -1181,6 +1243,7 @@ private final class RendererTabSurface {
     private var accessibilityObservers: [NSObjectProtocol] = []
     private var accessibilityPublishWork: DispatchWorkItem?
     private let mouseTracking = RendererMouseTracking()
+    private let scrollerTracking = RendererScrollerTracking()
     private let hoverTracking = RendererHoverTracking(tracksHover: ActriumRendererTracksHover)
     private var mousePressEventNumbers: [UInt32: Int] = [:]
     private var textInputPresses: Set<UInt32> = []
@@ -1344,6 +1407,7 @@ private final class RendererTabSurface {
         if !focused {
             ServiceReactNativeHost.shared.sendDocumentSelectionCommand("clear", tabId: tabId)
             mouseTracking.cancel()
+            scrollerTracking.cancel()
             mousePressEventNumbers.removeAll()
             textInputPresses.removeAll()
             // Reset the gesture so a stale phase cannot block anchor retirement.
@@ -1356,6 +1420,7 @@ private final class RendererTabSurface {
 
     func close() {
         mouseTracking.cancel()
+        scrollerTracking.cancel()
         mousePressEventNumbers.removeAll()
         undoHistories.removeAllObjects()
         accessibilityPublishWork?.cancel()
@@ -1498,6 +1563,9 @@ private final class RendererTabSurface {
             hoverTracking.update(hitView: hitView, windowNumber: window.windowNumber, location: location)
             if input.type == .mouseMove {
                 updateCursor(for: hitView)
+            }
+            if input.button == 0, handleScrollerPress(input.type, at: location, hitView: hitView) {
+                return
             }
             // Editable RN controls keep AppKit's native focus path; routing
             // their clicks through the JS responder revokes first responder.
@@ -1659,6 +1727,26 @@ private final class RendererTabSurface {
     private func hitTest(at location: NSPoint) -> NSView? {
         let point = container.superview?.convert(location, from: nil) ?? location
         return container.hitTest(point)
+    }
+
+    private func handleScrollerPress(_ type: Actrium_Ipc_InputEvent.EventType, at location: NSPoint, hitView: NSView?) -> Bool {
+        switch type {
+        case .mouseDown:
+            let scroller = ActriumRendererScrollerForHitView(hitView, location)
+            guard scrollerTracking.begin(at: location, hitView: scroller) else { return false }
+            mouseTracking.cancel(button: 0)
+            textInputPresses.remove(0)
+            selectionGesture.endPress()
+            multiClickStart = nil
+        case .mouseDragged:
+            guard scrollerTracking.drag(to: location) else { return false }
+        case .mouseUp:
+            return scrollerTracking.end()
+        default:
+            return false
+        }
+        commit()
+        return true
     }
 
     private func updateCursor(for hitView: NSView?, force: Bool = false) {

@@ -1,9 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { ApplicationPublisherLayout } from "../components/layout/ApplicationPublisherLayout";
-import { emptyPackageSelection, PackageSelectionFields, parseSelection } from "../components/apps/PackageSelectionFields";
+import { emptyPackageSelection, PackageSelectionFields, parseSelection, selectionComplete } from "../components/apps/PackageSelectionFields";
 import { ConfirmModal } from "../components/ui/ConfirmModal";
 import { ManagementDialog } from "../components/ui/ManagementDialog";
 import { ManagementTable, managementButton, managementCard, managementCell, managementRow } from "../components/ui/ManagementControls";
+import { TablePagination, usePagination } from "../components/ui/TablePagination";
 import { api, type ApplicationTemplate, type ApplicationTemplateInput } from "../lib/api";
 
 const field = "rounded-lg border border-gray-300 px-3 py-2 text-sm";
@@ -62,6 +63,10 @@ function TemplateEditor({ existing, onClose, onSaved }: {
   async function save(event: FormEvent) {
     event.preventDefault();
     setError("");
+    if (!editingJson && !selectionComplete(selection)) {
+      setError("Please select all required .actr packages.");
+      return;
+    }
     setSaving(true);
     try {
       const template = readTemplate(editingJson ? source : JSON.stringify({ name, selection }), existing?.id);
@@ -113,6 +118,7 @@ export function ApplicationTemplates() {
   const [editing, setEditing] = useState<ApplicationTemplate | null | undefined>();
   const [deleting, setDeleting] = useState<ApplicationTemplate | null>(null);
   const [removing, setRemoving] = useState(false);
+  const pagination = usePagination(templates ?? [], 20);
 
   useEffect(() => {
     let active = true;
@@ -154,7 +160,7 @@ export function ApplicationTemplates() {
       {templates && (
         <div className={managementCard + " overflow-hidden"}>
           <ManagementTable label="Application Templates" columns={["Template", "Service packages", "Front package", "Actions"]}>
-            {templates.map((item) => (
+            {pagination.pagedItems.map((item) => (
               <tr key={item.id} className={managementRow}>
                 <td className={managementCell}>
                   <span className="font-medium text-gray-900">{item.name}</span>
@@ -176,6 +182,15 @@ export function ApplicationTemplates() {
             ))}
             {templates.length === 0 && <tr><td colSpan={4} className={managementCell + " text-gray-500"}>No application templates yet.</td></tr>}
           </ManagementTable>
+          <TablePagination
+            label="Application Templates pagination"
+            page={pagination.page}
+            pageSize={pagination.pageSize}
+            totalItems={pagination.totalItems}
+            totalPages={pagination.totalPages}
+            onPageChange={pagination.setPage}
+            onPageSizeChange={pagination.setPageSize}
+          />
         </div>
       )}
       {editing !== undefined && <TemplateEditor existing={editing} onClose={() => setEditing(undefined)} onSaved={saved} />}

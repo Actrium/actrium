@@ -43,6 +43,15 @@ const NativeLogger = NativeModules.NativeLogger;
 const nlog = (msg: string) => { try { NativeLogger?.log?.(msg); } catch {} };
 const nerror = (msg: string) => { try { NativeLogger?.error?.(msg); } catch {} };
 
+// One heartbeat loop per iOS JS runtime. NativeModules is absent or optional
+// on other platforms, where this deliberately remains a no-op.
+const runtimeWatchdog = NativeModules.RuntimeWatchdog as { heartbeat?: () => void } | undefined;
+if (Platform.OS === 'ios' && typeof runtimeWatchdog?.heartbeat === 'function') {
+  setInterval(() => {
+    try { runtimeWatchdog.heartbeat?.(); } catch {}
+  }, 1000);
+}
+
 nlog('📱 [System Apps] Bundle loaded');
 
 // Disable LogBox on macOS to avoid CGColor crashes
@@ -95,6 +104,7 @@ interface SystemAppProps {
   singleTabMode?: boolean;
   tab?: {
     id: string;
+    windowId?: string;
     appId?: string;
     serviceCallUrl?: string;
     legacyActrBridge?: boolean;
@@ -145,7 +155,7 @@ const SystemAppContent: React.FC<{ tab: NonNullable<SystemAppProps['tab']> }> = 
         </View>
       );
     case 'history':
-      return <LibraryPage kind="history" tabId={tab.id} items={tab.historyItems ?? []} page={tab.historyPage} />;
+      return <LibraryPage kind="history" tabId={tab.id} windowId={tab.windowId} items={tab.historyItems ?? []} page={tab.historyPage} />;
     case 'bookmarks':
       return <LibraryPage kind="bookmarks" tabId={tab.id} items={tab.bookmarks ?? []} />;
     case 'bookmarkTags':

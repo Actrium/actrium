@@ -44,12 +44,27 @@ export interface PublicNodeNameResponse {
   name: string;
 }
 
+export type AspStatus =
+  | { status: "unconfigured" }
+  | { status: "configured"; url: string };
+
+export interface AppConnectionSettings {
+  issuer_url: string;
+  signaling_urls: string[];
+  stun_urls: string[];
+  turn_urls: string[];
+}
+
+export type AppConnectionOverrides = Partial<AppConnectionSettings>;
+
 export interface AdminCapabilities {
   max_members_per_realm: number;
   realm_writes_enabled: boolean;
   package_verifier_available: boolean;
   superv_managed: boolean;
   provider_id: string | null;
+  connection_defaults?: AppConnectionSettings | null;
+  wss_relay_url?: string | null;
 }
 
 export interface MetricDetail {
@@ -187,12 +202,69 @@ export interface PublisherRelease {
   signing_key_id: string;
   signing_available: boolean;
   package_href: string | null;
+  package_sha256?: string | null;
+  published_href?: string | null;
 }
 export interface PublishedPackage {
   actr_type: string;
   runtime: string;
   sha256: string;
   href: string;
+  source_id?: string | null;
+  source_name?: string | null;
+}
+export interface ActrPublisherSource {
+  id: string;
+  name: string;
+  url: string;
+  created_at: number;
+  updated_at: number;
+  package_count?: number;
+}
+export interface AspManagedService {
+  id: string;
+  name: string;
+  state: string;
+  app_id: string;
+  actr_id: string | null;
+  pool_online: boolean;
+  health: "ready" | "not_ready" | "unknown";
+  health_reason: string | null;
+  health_observed_at: number | null;
+  service_type: string;
+  service_digest: string;
+  application_managed: boolean;
+  dependency_service_ids: string[];
+  profile_sequence: number | null;
+  detail: string | null;
+}
+export interface AspResources {
+  cpu_millis: number;
+  memory_bytes: number;
+  storage_bytes: number;
+}
+export interface AspInventory {
+  provider: string;
+  pools: { id: string; name: string; profiles: string[]; backend: "kubernetes" | "vm"; storage_class: string | null; online: boolean; enabled: boolean; budget: AspResources; allocated: AspResources; available: AspResources }[];
+  services: AspManagedService[];
+  prepared_services: { id: string; name: string; profile: string; service_type: string; service_digest: string; resources: AspResources; pool_id: string | null }[];
+  pending_applications: { operation_id: string; app_id: string; retryable: boolean; canceled: boolean; app_active: boolean; creation_failed: boolean; detail: string | null }[];
+}
+export interface AspApplicationRequest {
+  request_id: string;
+  name: string;
+  template_id: string;
+  service_id: string;
+  dependency_services?: Record<string, string>;
+  open: boolean;
+}
+export interface AspDeployment {
+  request_id: string;
+  name: string;
+  pool_id: string;
+  service_digest: string;
+  front_digest: string;
+  open: boolean;
 }
 export interface AppPackageState {
   sequence: number;
@@ -325,7 +397,8 @@ export const api = {
 
   getNodeInfo: () => request<NodeInfo>("/node"),
 
-  getCapabilities: () => request<AdminCapabilities>("/capabilities"),
+  getCapabilities: (signal?: AbortSignal) =>
+    request<AdminCapabilities>("/capabilities", { signal }),
 
   getServices: () =>
     request<{ services: ServiceStatus[] }>("/node/services"),
@@ -341,6 +414,19 @@ export const api = {
   deleteApplicationTemplate: (id: string) =>
     request<{ success: boolean }>(`/application-templates/${encodeURIComponent(id)}`, { method: "DELETE" }),
   listPublishedPackages: () => request<PublishedPackage[]>("/published-packages"),
+  listActrPublishers: () => request<ActrPublisherSource[]>("/actr-publishers"),
+  createActrPublisher: (data: { name: string; url: string }) =>
+    request<ActrPublisherSource>("/actr-publishers", { method: "POST", body: JSON.stringify(data) }),
+  updateActrPublisher: (id: string, data: { name: string; url: string }) =>
+    request<ActrPublisherSource>(`/actr-publishers/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+  deleteActrPublisher: async (id: string) => {
+    await apiResponse(`/actr-publishers/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+  listActrPublisherPackages: (id: string) =>
+    request<PublishedPackage[]>(`/actr-publishers/${encodeURIComponent(id)}/packages`),
   listPublisherReleases: () => request<PublisherRelease[]>("/publisher-signing-requests"),
   checkPublisherManifest: (manifest: File) =>
     request<string[]>("/publisher-signing-requests/check-manifest", {
@@ -363,6 +449,7 @@ export const api = {
     enabled?: boolean;
     display_name?: string;
     template_id?: string;
+    connection_overrides?: AppConnectionOverrides;
     primary_package?: string;
     front_package?: string;
     packages?: Record<string, AppPackage>;
@@ -466,6 +553,59 @@ export const api = {
 
   getServiceDetail: (name: string) =>
     request<ServiceDetail>(`/services/${name}`),
+
+  getAspStatus: (signal: AbortSignal) =>
+    request<AspStatus>("/services/asp", { signal, cache: "no-store" }),
+
+  aspManagement: <T>(path: string, body?: unknown, signal?: AbortSignal) =>
+    request<T>(`/asp-management${path}`, body === undefined
+      ? { signal, cache: "no-store" }
+      : { method: "POST", body: JSON.stringify(body), signal }),
+
+  removeAspPublisher: async (id: string) => {
+    await apiResponse(`/asp-management/publishers/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+
+  getAspInventory: (signal?: AbortSignal) =>
+    request<AspInventory>("/services/asp/inventory", { signal, cache: "no-store" }),
+
+  listAspReleases: (signal?: AbortSignal) =>
+    request<PublishedPackage[]>("/services/asp/published", { signal, cache: "no-store" }),
+
+  deployAspService: (deployment: AspDeployment) =>
+    request<{ id: string; service_id: string }>("/services/asp/deployments", {
+      method: "POST",
+      body: JSON.stringify(deployment),
+    }),
+
+  prepareAspService: (service: { request_id: string; name: string; service_digest: string; pool_id: string; resources: AspResources }) =>
+    request<AspInventory["prepared_services"][number]>("/services/asp/prepared", {
+      method: "POST",
+      body: JSON.stringify(service),
+    }),
+
+  deleteAspPreparedService: async (id: string) => {
+    await apiResponse(`/asp-management/services/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+
+  createAspApplication: (application: AspApplicationRequest) =>
+    request<{ id: string; service_id: string }>("/services/asp/applications", {
+      method: "POST",
+      body: JSON.stringify(application),
+    }),
+
+  cancelAspApplicationDeployment: async (id: string) => {
+    await apiResponse(`/services/asp/applications/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+  },
+
+  updateAspServiceDeployment: (id: string, action: "retry" | "restart" | "cancel", requestId: string) =>
+    request<{ id: string; service_id: string }>(`/services/asp/services/${encodeURIComponent(id)}/${action}`, {
+      method: "POST",
+      body: JSON.stringify({ request_id: requestId }),
+    }),
+
+  aspOwnerInvite: (id: string) =>
+    request<{ invite: string }>(`/services/asp/deployments/${encodeURIComponent(id)}/owner-invite`, { cache: "no-store" }),
 
   getSignerKeys: () =>
     request<{ keys: KeyEntry[]; total_count: number }>("/services/signer/keys"),

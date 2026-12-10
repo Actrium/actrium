@@ -16,17 +16,31 @@ cargo run --bin uniffi-bindgen generate "$UDL_FILE" --language kotlin --out-dir 
 
 echo "==> Building Android native libraries for actrium-vault..."
 mkdir -p "$JNI_LIBS_DIR"
+
+# Optional positional args select ABIs (e.g. `./build-android.sh arm64-v8a`).
+# No args = build all supported ABIs.
+ABIS=("$@")
+if [[ ${#ABIS[@]} -eq 0 ]]; then
+    ABIS=(arm64-v8a x86_64)
+fi
+NDK_TARGET_ARGS=()
+for abi in "${ABIS[@]}"; do
+    case "$abi" in
+        arm64-v8a|x86_64) NDK_TARGET_ARGS+=(-t "$abi") ;;
+        *) echo "error: unsupported ABI: $abi (supported: arm64-v8a, x86_64)" >&2; exit 1 ;;
+    esac
+done
+
 cargo ndk \
     -P 26 \
-    -t arm64-v8a \
-    -t x86_64 \
+    "${NDK_TARGET_ARGS[@]}" \
     -o "$JNI_LIBS_DIR" \
     build --release
 
-for abi in arm64-v8a x86_64; do
+for abi in "${ABIS[@]}"; do
     cp "$JNI_LIBS_DIR/$abi/libactrium_vault.so" "$JNI_LIBS_DIR/$abi/libuniffi_actrium_vault.so"
 done
 
 echo "==> Done!"
 echo "  Kotlin: $KOTLIN_DIR/uniffi/actrium_vault/actrium_vault.kt"
-echo "  JNI:    $JNI_LIBS_DIR/{arm64-v8a,x86_64}/lib{actrium_vault,uniffi_actrium_vault}.so"
+echo "  JNI:    $JNI_LIBS_DIR/{${ABIS[*]// /,}}/lib{actrium_vault,uniffi_actrium_vault}.so"

@@ -14,6 +14,7 @@ type NativeUploadRequest = {
   streamId?: string;
   chunkSize?: number;
   payloadBase64?: string;
+  fileId?: string;
 };
 
 export type NativeService = {
@@ -21,6 +22,9 @@ export type NativeService = {
     Promise<{ payloadBase64: string; uploadId?: string }>;
   call?: (tabId: string, route: string, payloadBase64: string, timeoutMs: number) =>
     Promise<{ payloadBase64: string }>;
+  callInWindow?: (
+    tabId: string, windowId: string, route: string, payloadBase64: string, timeoutMs: number
+  ) => Promise<{ payloadBase64: string }>;
 };
 
 function serializeServiceError(error: unknown): string {
@@ -67,16 +71,20 @@ export async function callNativeService(
   service: NativeService | undefined,
   tabId: string,
   { route, payloadBase64, timeoutMs, upload }: ActrCallRequest,
-  reloadKey: number
+  reloadKey: number,
+  windowId?: string
 ): Promise<ServiceCallResult> {
-  if (!service?.call) {
+  const windowedCall = windowId && service?.callInWindow ? service.callInWindow : undefined;
+  if (!service?.call && !windowedCall) {
     return { success: false, message: 'The native Realm Service bridge is unavailable.' };
   }
   try {
     if (upload) return { success: true, ...await callNativeUpload(service, tabId, {
       ...upload, route, payloadBase64, timeoutMs, reloadKey,
     }) };
-    const response = await service.call(tabId, route, payloadBase64, timeoutMs);
+    const response = windowedCall && windowId
+      ? await windowedCall.call(service, tabId, windowId, route, payloadBase64, timeoutMs)
+      : await service!.call!(tabId, route, payloadBase64, timeoutMs);
     return { success: true, payloadBase64: response.payloadBase64 };
   } catch (error) {
     return { success: false, message: serializeServiceError(error) || 'Service call failed' };

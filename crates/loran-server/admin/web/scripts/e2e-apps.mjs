@@ -13,6 +13,7 @@ const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODUL
 const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_EXECUTABLE });
 const page = await browser.newPage({
   ignoreHTTPSErrors: process.env.LORAN_ADMIN_LOCAL_TLS === "1",
+  locale: "en-US",
   viewport: { width: 1280, height: 900 },
 });
 page.setDefaultTimeout(10000);
@@ -223,6 +224,17 @@ try {
   });
   await step("Create suspended App with a signed three-package profile, then resume", async () => {
     await button("Create app").click();
+    const capabilities = await http("/admin/api/capabilities", null, true);
+    const advanced = page.locator("details").filter({ hasText: "Advanced settings" });
+    const issuer = advanced.getByRole("textbox", { name: "Issuer URL", exact: true });
+    assert.equal(await issuer.isVisible(), false);
+    await advanced.locator("summary").click();
+    assert.equal(await issuer.inputValue(), capabilities.connection_defaults.issuer_url);
+    assert.equal(await advanced.getByRole("spinbutton").count(), 0);
+    assert.equal(await advanced.getByLabel("Control plane ID").count(), 0);
+    assert.equal(await advanced.getByLabel("Ticket audience").count(), 0);
+    assert.equal(await advanced.getByLabel("Credential audience").count(), 0);
+    await advanced.locator("summary").click();
     assert.equal(await page.getByLabel("App ID", { exact: true }).count(), 0);
     await page.getByLabel("Display name", { exact: true }).fill(appName);
     await page.getByLabel("Template name", { exact: true }).fill(appName);
@@ -233,6 +245,7 @@ try {
     );
     await button("Next").click();
     const creationResponse = await creation;
+    assert.equal(creationResponse.request().postDataJSON().connection_overrides, undefined);
     const created = await creationResponse.json();
     if (!creationResponse.ok()) {
       throw Error(

@@ -178,11 +178,35 @@ impl LoranHarness {
             let db = platform::storage::db::Database::new(&data_dir)
                 .await
                 .unwrap();
-            sqlx::query(
-                "INSERT INTO publisher (name, public_key, key_id, status, created_at, key_expires_at)
-                 VALUES (?, ?, ?, 'active', 1, strftime('%s','now') + 86400)",
-            ).bind(publisher).bind(key.verifying_key).bind(key_id)
-                .execute(db.get_pool()).await.unwrap();
+            let root = ed25519_dalek::SigningKey::from_bytes(&[42; 32]);
+            let now = chrono::Utc::now();
+            let mut document = json!({
+                "schema": "actr.publisher/v1",
+                "domain": publisher,
+                "sequence": 1,
+                "profile_issued_at": (now - chrono::Duration::minutes(1)).to_rfc3339(),
+                "profile_expires_at": (now + chrono::Duration::days(1)).to_rfc3339(),
+                "profile_signing_keys": [{
+                    "id": "test-profile-root",
+                    "algorithm": "Ed25519",
+                    "public_key": base64::engine::general_purpose::STANDARD.encode(root.verifying_key().as_bytes()),
+                    "status": "active",
+                }],
+                "keys": [{
+                    "id": key_id,
+                    "algorithm": "Ed25519",
+                    "public_key": key.verifying_key,
+                    "status": "active",
+                }],
+            });
+            actr_protocol::app_profile::sign_document(&mut document, "test-profile-root", &root);
+            let profile: actr_protocol::PublisherProfile =
+                serde_json::from_value(document).unwrap();
+            let profile_keys = profile.verify(publisher, now).unwrap();
+            loran_publisher_registry::PublisherRegistryManager::new(db.get_pool().clone())
+                .register_publisher(publisher, &profile, &profile_keys)
+                .await
+                .unwrap();
             let mut file = fs::OpenOptions::new()
                 .append(true)
                 .open(&config_path)
@@ -434,6 +458,8 @@ async fn admin_http_upload_serves_only_verified_packages_and_reuses_segments() {
         "runtime": "actr.native/1",
         "href": receipt["href"],
         "sha256": receipt["sha256"],
+        "source_id": "local",
+        "source_name": "Local",
     });
     assert!(packages_list.contains(&cli_package));
 
@@ -2448,6 +2474,32 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
         .await
         .expect("parse admin login response");
     let token = login["token"].as_str().expect("admin login token");
+    let capabilities = || async {
+        client
+            .get(format!("{base}/admin/api/capabilities"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .expect("capabilities")
+            .error_for_status()
+            .expect("capabilities status")
+            .json::<Value>()
+            .await
+            .expect("capabilities json")
+    };
+    let defaults = capabilities().await["connection_defaults"].clone();
+    assert!(
+        defaults["issuer_url"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://")
+    );
+    assert!(
+        defaults["signaling_urls"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("wss://")
+    );
     let create = |body: Value| {
         client
             .post(format!("{base}/admin/api/apps"))
@@ -2480,10 +2532,70 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     let foreign = create(create_body(SECOND_REALM)).await.expect("create");
     assert_eq!(foreign.status(), reqwest::StatusCode::BAD_REQUEST);
 
+    let mut invalid = create_body(name);
+    invalid["connection_overrides"] = json!({"stun_urls": ["turn:turn.example.com:3478"]});
+    let rejected = create(invalid)
+        .await
+        .expect("create with an invalid STUN address");
+    assert_eq!(rejected.status(), reqwest::StatusCode::BAD_REQUEST);
+    let rejected: Value = rejected.json().await.expect("rejection json");
+    assert!(
+        rejected["error_message"]
+            .as_str()
+            .unwrap()
+            .contains("STUN URL")
+    );
+
+    // An explicitly empty signaling override inherits the provider's advertised
+    // signaling endpoints instead of signing an empty signaling list.
+    let fallback_name = "m9p4x2qv@localhost";
+    let fallback_created = create({
+        let mut body = create_body(fallback_name);
+        body["connection_overrides"] = json!({ "signaling_urls": [] });
+        body
+    })
+    .await
+    .expect("create with empty signaling override");
+    assert_eq!(fallback_created.status(), reqwest::StatusCode::CREATED);
+    let fallback_body = client
+        .get(format!("{base}/actr/apps/localhost/m9p4x2qv"))
+        .send()
+        .await
+        .expect("fallback profile")
+        .bytes()
+        .await
+        .expect("fallback profile body");
+    let fallback_profile =
+        AppProfile::verify(&fallback_body, fallback_name, &keys).expect("verifies fallback");
+    assert_eq!(
+        fallback_profile
+            .provider
+            .signaling
+            .iter()
+            .map(|endpoint| endpoint.url.as_str())
+            .collect::<Vec<_>>(),
+        defaults["signaling_urls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|url| url.as_str().unwrap())
+            .collect::<Vec<_>>()
+    );
+
+    let issuer_url = "https://identity.example.com/issuer";
+    let signaling_urls = ["wss://signal.example.com/ws", "wss://backup.example.com/ws"];
+    let stun_url = "stun:stun.example.com:3478";
+    let turn_url = "turns:turn.example.com:5349";
     let created = create({
         let mut body = create_body(name);
         body["display_name"] = json!("Notes");
         body["application_template_id"] = json!("console-notes");
+        body["connection_overrides"] = json!({
+            "issuer_url": issuer_url,
+            "signaling_urls": signaling_urls,
+            "stun_urls": [stun_url],
+            "turn_urls": [turn_url],
+        });
         body
     })
     .await
@@ -2503,14 +2615,22 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     assert_eq!(first.app.display_name, "Notes");
     assert_eq!(first.app.application_template_id, "console-notes");
     assert_eq!(first.provider.id, "localhost");
-    assert!(first.issuer.url.starts_with("https://"));
-    assert!(
-        first
-            .provider
-            .signaling
-            .iter()
-            .all(|endpoint| endpoint.url.starts_with("wss://"))
+    assert_eq!(first.issuer.url, issuer_url);
+    assert_eq!(first.provider.signaling.len(), 2);
+    for (index, endpoint) in first.provider.signaling.iter().enumerate() {
+        assert_eq!(endpoint.url, signaling_urls[index]);
+        assert_eq!(endpoint.priority, index as u32);
+        assert_eq!(endpoint.control_plane_id, "localhost/v1");
+        assert_eq!(endpoint.ticket_audience, "actr.signaling");
+    }
+    assert_eq!(first.provider.ice.len(), 2);
+    assert_eq!(first.provider.ice[0].urls, [stun_url]);
+    assert_eq!(first.provider.ice[1].urls, [turn_url]);
+    assert_eq!(
+        first.provider.ice[1].credential_audience.as_deref(),
+        Some("actr.turn")
     );
+    assert_eq!(capabilities().await["connection_defaults"], defaults);
     assert_eq!(
         first
             .selection
@@ -2592,6 +2712,8 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
     let last = AppProfile::verify(&body, name, &keys).expect("verifies");
     first.check_successor(&last).expect("successor");
     assert_eq!(last.app.status, AppStatus::Retired);
+    assert_eq!(last.issuer.url, first.issuer.url);
+    assert_eq!(last.provider, first.provider);
     assert_eq!(
         last.app.application_template_id,
         first.app.application_template_id
@@ -3484,6 +3606,373 @@ async fn signaling_register_and_discovery_acl_allow() {
     }
 
     graceful_shutdown(child);
+}
+
+/// Exercise standalone Profile discovery and WebRTC RPC across both
+/// registration orders (Service first and Front first).
+/// The Front registers with its standard reverse `allow` ACL, and the fixture
+/// installs the instance ACL an ASP Agent would send during Service registration.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial]
+async fn standalone_profile_allows_front_discovery_and_echo_rpc() {
+    assert_standalone_profile_front_discovery_and_echo_rpc(false).await;
+    assert_standalone_profile_front_discovery_and_echo_rpc(true).await;
+}
+
+#[cfg(unix)]
+async fn assert_standalone_profile_front_discovery_and_echo_rpc(front_registers_first: bool) {
+    use actr_framework::{Bytes, Context, MessageDispatcher, Workload};
+    use actr_hyper::{Hyper, HyperConfig, Node, StaticTrust};
+    use actr_protocol::authority::{
+        DetachedSignature, KeyStatus, RealmSigningKey, RealmSigningKeys,
+    };
+    use actr_protocol::{ActrId, RpcEnvelope, RpcRequest};
+    use sha2::Digest as _;
+    use std::{collections::HashMap, os::unix::fs::PermissionsExt, sync::Arc};
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct EchoRequest {
+        #[prost(bytes = "vec", tag = "1")]
+        payload: Vec<u8>,
+    }
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct EchoResponse {
+        #[prost(bytes = "vec", tag = "1")]
+        payload: Vec<u8>,
+    }
+    impl RpcRequest for EchoRequest {
+        type Response = EchoResponse;
+        fn route_key() -> &'static str {
+            "echo"
+        }
+    }
+    struct EchoWorkload;
+    struct EchoDispatcher;
+    #[async_trait::async_trait]
+    impl Workload for EchoWorkload {
+        type Dispatcher = EchoDispatcher;
+    }
+    #[async_trait::async_trait]
+    impl MessageDispatcher for EchoDispatcher {
+        type Workload = EchoWorkload;
+        async fn dispatch<C: Context>(
+            _workload: &Self::Workload,
+            envelope: RpcEnvelope,
+            _context: &C,
+        ) -> actr_protocol::ActrResult<Bytes> {
+            Ok(envelope.payload.unwrap_or_default())
+        }
+    }
+    struct HarnessGuard(Option<LoranHarness>);
+    impl Drop for HarnessGuard {
+        fn drop(&mut self) {
+            if let Some(harness) = self.0.take() {
+                harness.shutdown();
+            }
+        }
+    }
+
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let harness = HarnessGuard(Some(LoranHarness::start(DEFAULT_TOKEN_TTL).await));
+    let harness = harness.0.as_ref().unwrap();
+    let issuer = format!("{}/issuer", harness.base_url());
+    let front_type = ActrType {
+        publisher: "acme.example".into(),
+        name: "standalone-front".into(),
+        version: "1.0.0".into(),
+    };
+    let service_type = ActrType {
+        publisher: "acme.example".into(),
+        name: "standalone-echo".into(),
+        version: "1.0.0".into(),
+    };
+    let start = |dir: &tempfile::TempDir, actor_type: ActrType, acl: Option<Acl>| {
+        let dir = dir.path().to_path_buf();
+        let issuer = issuer.clone();
+        let signaling = format!("ws://127.0.0.1:{}/signaling/ws", harness.port);
+        async move {
+            let actor_key = actr_key(&format!("{}/{}", actor_type.publisher, actor_type.name));
+            let identity = format!(
+                "{TEST_REALM}\0{}\0{}\0{}",
+                actor_type.publisher, actor_type.name, actor_type.version
+            );
+            let key_dir = dir.join("storage/actr-keys");
+            fs::create_dir_all(&key_dir).unwrap();
+            let actor_key_path = key_dir.join(format!(
+                "{}.json",
+                hex::encode(sha2::Sha256::digest(identity.as_bytes()))
+            ));
+            let actor_key_file = json!({
+                "identity": identity,
+                "public_key": base64::engine::general_purpose::STANDARD.encode(actor_key.verifying_key().to_bytes()),
+                "private_key": base64::engine::general_purpose::STANDARD.encode(actor_key.to_bytes()),
+            });
+            fs::write(
+                &actor_key_path,
+                serde_json::to_vec(&actor_key_file).unwrap(),
+            )
+            .unwrap();
+            fs::set_permissions(&actor_key_path, fs::Permissions::from_mode(0o600)).unwrap();
+
+            let package_key = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
+            let mut manifest = actr_pack::ActrPackageManifest::from_toml(include_str!(
+                "../../actr-pack/tests/fixtures/registration-v2.toml"
+            ))
+            .unwrap();
+            manifest.actr.publisher = actor_type.publisher.clone();
+            manifest.actr.name = actor_type.name.clone();
+            let package = actr_pack::pack_actr_package(&actr_pack::ActrPackOptions {
+                manifest,
+                payloads: [("workload/echo.wasm".into(), b"\0asm\x0d\0\x01\0".to_vec())].into(),
+                signing_key: package_key.clone(),
+            })
+            .unwrap();
+            let package =
+                actr_pack::verify_actr_package(&package, &package_key.verifying_key()).unwrap();
+            let mut request = RegisterRequest {
+                actr_type: actor_type.clone(),
+                realm: TEST_REALM.into(),
+                service_spec: None,
+                acl,
+                service: None,
+                ws_address: None,
+                manifest_raw: Some(package.manifest_raw.into()),
+                publisher_signature: Some(package.signature_raw.into()),
+                target: None,
+                auth_mode: Some(RegisterAuthMode::Package as i32),
+                signing_public_key: Some(package_key.verifying_key().to_bytes().to_vec().into()),
+                actr_public_key: None,
+                actr_key_proof: None,
+            };
+            sign_actr_key_proof(&mut request, ActrKeyProofOperation::Register, &actor_key);
+            let body = request.encode_to_vec();
+            let response = test_http_client()
+                .post(format!("{issuer}/register"))
+                .header(
+                    "x-actr-client-proof",
+                    client_proof(
+                        actr_protocol::realm_membership::ProofOp::Register,
+                        TEST_REALM,
+                        &body,
+                        TEST_CLIENT_KEY,
+                    ),
+                )
+                .body(body)
+                .send()
+                .await
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap();
+            let registration = match RegisterResponse::decode(response).unwrap().result.unwrap() {
+                register_response::Result::Success(ok) => ok,
+                other => panic!("package registration failed: {other:?}"),
+            };
+            let signing_key_id = registration.signing_key_id;
+            let signing_public_key = registration.signing_pubkey.clone();
+            let key_path = dir.join("realm-client.json");
+            let key = actr_protocol::realm_membership::RealmClientKeyFile::new(
+                TEST_REALM,
+                PROVIDER_ID,
+                &issuer,
+                &client_key(TEST_CLIENT_KEY),
+            );
+            fs::write(&key_path, serde_json::to_vec(&key).unwrap()).unwrap();
+            fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).unwrap();
+            let config = actr_config::RuntimeConfig {
+                package: actr_config::PackageInfo {
+                    name: actor_type.name.clone(),
+                    actr_type: actor_type,
+                    description: None,
+                    authors: vec![],
+                    license: None,
+                },
+                signaling_url: signaling.parse().unwrap(),
+                realm: TEST_REALM.into(),
+                issuer_endpoint: issuer.clone(),
+                verifier: None,
+                realm_client_key: Some(key_path),
+                visible_in_discovery: true,
+                acl: None,
+                mailbox_path: None,
+                scripts: HashMap::new(),
+                webrtc: actr_config::WebRtcConfig::default(),
+                observability: actr_config::ObservabilityConfig {
+                    filter_level: "warn".into(),
+                    tracing_enabled: false,
+                    tracing_endpoint: String::new(),
+                    tracing_service_name: "standalone-test".into(),
+                    logs_enabled: false,
+                    ca_cert_path: None,
+                },
+                config_dir: dir.clone(),
+                trust: vec![],
+                package_path: None,
+                web: None,
+                storage_root: None,
+                wasi_data_dir: None,
+                wasi_data_access: actr_config::WasiDataAccess::default(),
+                oci: None,
+                actrium: None,
+            };
+            let hyper = Hyper::new(HyperConfig::new(&dir, Arc::new(StaticTrust::dev_only())))
+                .await
+                .unwrap();
+            let node = Node::from_hyper(hyper, config)
+                .link(EchoWorkload)
+                .await
+                .unwrap()
+                .with_preregistered_credential(registration)
+                .start()
+                .await
+                .unwrap();
+            (node, signing_key_id, signing_public_key)
+        }
+    };
+    let service_dir = tempfile::tempdir().unwrap();
+    let front_dir = tempfile::tempdir().unwrap();
+    let front_acl = Acl {
+        rules: vec![AclRule {
+            permission: Permission::Allow as i32,
+            from_type: service_type.clone(),
+            source_realm: None,
+        }],
+    };
+    let (service, signing_key_id, signing_public_key, front, front_key_id, front_public_key) =
+        if front_registers_first {
+            let (front, front_key_id, front_public_key) =
+                start(&front_dir, front_type.clone(), Some(front_acl)).await;
+            let (service, signing_key_id, signing_public_key) =
+                start(&service_dir, service_type.clone(), None).await;
+            (
+                service,
+                signing_key_id,
+                signing_public_key,
+                front,
+                front_key_id,
+                front_public_key,
+            )
+        } else {
+            let (service, signing_key_id, signing_public_key) =
+                start(&service_dir, service_type.clone(), None).await;
+            let (front, front_key_id, front_public_key) =
+                start(&front_dir, front_type.clone(), Some(front_acl)).await;
+            (
+                service,
+                signing_key_id,
+                signing_public_key,
+                front,
+                front_key_id,
+                front_public_key,
+            )
+        };
+    assert_eq!(front_key_id, signing_key_id);
+    assert_eq!(front_public_key, signing_public_key);
+    let service_id = service.actr_id();
+    let front_id = front.actr_id();
+    if front_registers_first {
+        assert!(front_id.serial_number < service_id.serial_number);
+    } else {
+        assert!(service_id.serial_number < front_id.serial_number);
+    }
+
+    let signer = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let keys = RealmSigningKeys {
+        sequence: 1,
+        keys: vec![RealmSigningKey {
+            id: "rs-1".into(),
+            algorithm: "Ed25519".into(),
+            public_key: base64::engine::general_purpose::STANDARD
+                .encode(signer.verifying_key().to_bytes()),
+            status: KeyStatus::Active,
+        }],
+        rotations: None,
+        signature: DetachedSignature {
+            key_id: "rs-1".into(),
+            algorithm: "Ed25519".into(),
+            value: base64::engine::general_purpose::STANDARD.encode([0u8; 64]),
+        },
+    };
+    let mut profile = json!({
+        "schema":"actr.app/v1", "sequence":1,
+        "app":{"name":TEST_REALM,"display_name":"Echo","status":"active","application_template_id":"test"},
+        "primary_package":"echo", "front_package":"front",
+        "packages":{
+            "echo":{"type":"acme.example/standalone-echo@1.0.0","sha256":"a".repeat(64),"href":"https://packages.example/echo.actr"},
+            "front":{"type":"acme.example/standalone-front@1.0.0","sha256":"b".repeat(64),"href":"https://packages.example/front.actr","dependencies":{"service":"echo"}}
+        },
+        "issuer":{"url":"https://localhost/issuer","keys":[{"id":signing_key_id.to_string(),"algorithm":"Ed25519","public_key":base64::engine::general_purpose::STANDARD.encode(&signing_public_key),"status":"active"}]},
+        "provider":{"id":"localhost","signaling":[{"url":"wss://localhost/signaling","priority":1,"control_plane_id":"localhost/v1","ticket_audience":"signal"}],"ice":[{"urls":["stun:localhost:3478"]}]},
+        "policy":{"membership":"open"},"issued_at":"2020-01-01T00:00:00Z"
+    });
+    actr_protocol::app_profile::sign_document(&mut profile, "rs-1", &signer);
+    actr_protocol::app_profile::AppProfile::verify(
+        &serde_json::to_vec(&profile).unwrap(),
+        TEST_REALM,
+        &keys,
+    )
+    .unwrap();
+    let db = platform::storage::db::Database::new(&harness.data_dir)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO realm_profile(realm, sequence, digest, document, accepted_at) VALUES (?, 1, 'standalone', ?, 1)")
+        .bind(TEST_REALM).bind(profile.to_string()).execute(db.get_pool()).await.unwrap();
+    let acl = Acl {
+        rules: vec![AclRule {
+            permission: Permission::Allow as i32,
+            from_type: front_type.clone(),
+            source_realm: None,
+        }],
+    };
+    sqlx::query("INSERT INTO actr_instance_acl(realm, serial_number, acl) VALUES (?, ?, ?)")
+        .bind(TEST_REALM)
+        .bind(service_id.serial_number as i64)
+        .bind(acl.encode_to_vec())
+        .execute(db.get_pool())
+        .await
+        .unwrap();
+    let queued: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM asp_application_dispatch WHERE realm = ?)")
+            .bind(TEST_REALM)
+            .fetch_one(db.get_pool())
+            .await
+            .unwrap();
+    assert!(
+        !queued,
+        "standalone setup must not create an Application dispatch"
+    );
+
+    let discovered: ActrId = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Ok(id) = front.discover_service(&service_type).await {
+                break id;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("Front discovers standalone Service");
+    assert_eq!(discovered, service_id);
+    let response = tokio::time::timeout(
+        Duration::from_secs(45),
+        front.call_remote::<EchoRequest>(
+            discovered,
+            EchoRequest {
+                payload: b"standalone echo".to_vec(),
+            },
+            30_000,
+        ),
+    )
+    .await
+    .expect("echo RPC completes")
+    .expect("echo RPC succeeds");
+    assert_eq!(response.payload, b"standalone echo");
+    assert_ne!(front_id, service_id);
+    front.shutdown();
+    front.wait_for_shutdown().await;
+    service.shutdown();
+    service.wait_for_shutdown().await;
 }
 
 #[tokio::test]
@@ -6773,6 +7262,31 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         payload
     );
     let digest = hex::encode(Sha256::digest(&signed_archive));
+    let asp_release = format!("{base}/admin/api/services/asp/published/{digest}");
+    assert_eq!(
+        client.get(&asp_release).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let descriptor: actr_service_provider::protocol::PublishedRelease = client
+        .get(&asp_release)
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(descriptor.profile, manifest.workload.profile);
+    assert_eq!(descriptor.size, signed_archive.len() as u64);
+    assert_eq!(descriptor.artifact.actor_type, manifest.actr_type());
+    assert_eq!(descriptor.artifact.sha256, digest);
+    assert_eq!(descriptor.artifact.key_id, manifest.signature.key_id);
+    assert_eq!(
+        descriptor.artifact.public_key,
+        base64::engine::general_purpose::STANDARD.encode(key.as_bytes())
+    );
     let published = list_published_packages(&client, &base, token).await;
     assert_eq!(published.len(), 1);
     let selected = &published[0];
