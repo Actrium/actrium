@@ -746,6 +746,9 @@ jobs:
           if-no-files-found: warn
 
   # ── Publish TypeScript ────────────────────────────────────────────────
+  # Resume a partial npm publish with "Re-run failed jobs" on the original run
+  # while its native artifacts are retained. A new workflow_dispatch rebuilds
+  # those artifacts and may produce different tarball checksums.
   publish-typescript:
     name: Publish @actrium/actr
     needs:
@@ -809,9 +812,25 @@ jobs:
           VERSION: ${{ needs.context.outputs.version }}
         run: |
           set -euo pipefail
-          cd "$(mktemp -d)"
-          npm install --registry https://registry.npmjs.org --prefer-online --no-audit --no-fund "@actrium/actr@$VERSION"
-          node -e 'require("@actrium/actr-linux-x64-gnu"); require("@actrium/actr")'
+          smoke_root="$(mktemp -d)"
+          trap 'rm -rf -- "$smoke_root"' EXIT
+          # npm install uses packuments that can stay cached for five minutes.
+          for delay in 0 10 20 40 80 160; do
+            if (( delay > 0 )); then
+              echo "Retrying npm smoke test in ${delay}s"
+              sleep "$delay"
+            fi
+            attempt_dir="$(mktemp -d "$smoke_root/attempt.XXXXXX")"
+            if (
+              cd "$attempt_dir" &&
+              timeout 60s npm install --registry https://registry.npmjs.org --prefer-online --no-audit --no-fund "@actrium/actr@$VERSION" &&
+              timeout 15s node -e 'require("@actrium/actr-linux-x64-gnu"); require("@actrium/actr")'
+            ); then
+              exit 0
+            fi
+          done
+          echo "::error::Failed to install and load @actrium/actr@$VERSION after 6 attempts"
+          exit 1
 
       - name: Upload publish-typescript artifacts
         if: always()

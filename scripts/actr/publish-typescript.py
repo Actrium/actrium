@@ -15,6 +15,8 @@ from urllib.request import Request, urlopen
 
 REGISTRY = "https://registry.npmjs.org"
 MAIN_PACKAGE = "@actrium/actr"
+UPLOAD_CONFIRMATION_TIMEOUT = 90
+VISIBILITY_TIMEOUT = 900
 
 
 @dataclass
@@ -48,7 +50,11 @@ def is_visible(package: Package, version: str) -> bool:
     if data.get("name") != package.name or data.get("version") != version:
         raise ValueError("registry metadata did not match the requested package and version")
     if data.get("dist", {}).get("integrity") != package.integrity:
-        raise ValueError("published tarball integrity does not match this build")
+        raise ValueError(
+            "published tarball integrity does not match this build. "
+            "To resume a partial release, use 'Re-run failed jobs' on the original run "
+            "with its retained native build artifacts."
+        )
     return True
 
 
@@ -97,17 +103,28 @@ def upload(package: Package, version: str, tag: str) -> None:
     except subprocess.TimeoutExpired:
         package.mode = "upload_unconfirmed"
     if package.mode == "upload_unconfirmed":
-        print(f"{package.name}@{version}: publish did not confirm upload; checking the registry", flush=True)
+        print(
+            f"{package.name}@{version}: publish did not confirm upload; "
+            f"checking the registry for up to {UPLOAD_CONFIRMATION_TIMEOUT}s",
+            flush=True,
+        )
 
 
-def wait_for_visibility(packages: list[Package], version: str, timeout: int = 900) -> None:
-    pending = [p for p in packages if p.mode in {"awaiting_visibility", "upload_unconfirmed"}]
-    deadline = time.monotonic() + timeout
+def wait_for_visibility(packages: list[Package], version: str) -> None:
+    started = time.monotonic()
+    deadlines = {
+        "awaiting_visibility": started + VISIBILITY_TIMEOUT,
+        "upload_unconfirmed": started + UPLOAD_CONFIRMATION_TIMEOUT,
+    }
+    pending = [package for package in packages if package.mode in deadlines]
     backoff = 2
-    while pending and time.monotonic() < deadline:
+    while pending:
         for package in pending[:]:
-            if time.monotonic() >= deadline:
-                break
+            if time.monotonic() >= deadlines[package.mode]:
+                if package.mode == "awaiting_visibility":
+                    package.mode = "visibility_timeout"
+                pending.remove(package)
+                continue
             try:
                 if not is_visible(package, version):
                     print(f"{package.name}@{version}: version not visible (HTTP 404)", flush=True)
@@ -121,10 +138,9 @@ def wait_for_visibility(packages: list[Package], version: str, timeout: int = 90
                 package.mode = "registry_check_failed"
             pending.remove(package)
         if pending:
-            time.sleep(min(backoff, max(0, deadline - time.monotonic())))
+            next_deadline = min(deadlines[package.mode] for package in pending)
+            time.sleep(min(backoff, max(0, next_deadline - time.monotonic())))
             backoff = min(backoff * 2, 30)
-    for package in pending:
-        package.mode = "visibility_timeout" if package.mode == "awaiting_visibility" else "upload_unconfirmed"
 
 
 SUCCESS = {"published", "already_published", "upload_confirmed_by_registry"}

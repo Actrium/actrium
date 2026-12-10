@@ -59,7 +59,7 @@ class PublishTests(unittest.TestCase):
         command.assert_not_called()
         self.assertEqual([self.native.mode, self.main.mode], ["already_published"] * 2)
 
-    @patch.object(release.time, "monotonic", side_effect=[0, 0, 1, 2, 900])
+    @patch.object(release.time, "monotonic", side_effect=[0, 0, 1, 900])
     @patch.object(release.time, "sleep")
     @patch.object(release.subprocess, "run")
     @patch.object(release, "is_visible", return_value=False)
@@ -69,6 +69,38 @@ class PublishTests(unittest.TestCase):
         command.assert_called_once()
         self.assertEqual(self.native.mode, "visibility_timeout")
         self.assertEqual(self.main.mode, "platform_packages_unavailable")
+
+    @patch.object(release.subprocess, "run")
+    def test_unconfirmed_upload_expires_while_successful_upload_still_waits(self, command):
+        command.return_value.returncode = 1
+        self.main.mode = "awaiting_visibility"
+        elapsed = 0
+        unconfirmed_probes = []
+
+        def sleep(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+
+        def visible(package, _version):
+            if package is self.native:
+                if package.mode == "upload_unconfirmed":
+                    unconfirmed_probes.append(elapsed)
+                return False
+            return elapsed >= 120
+
+        with (
+            patch.object(release.time, "monotonic", side_effect=lambda: elapsed),
+            patch.object(release.time, "sleep", side_effect=sleep),
+            patch.object(release, "is_visible", side_effect=visible),
+        ):
+            release.upload(self.native, self.version, "latest")
+            release.wait_for_visibility([self.native, self.main], self.version)
+
+        command.assert_called_once()
+        self.assertGreater(unconfirmed_probes[-1], 0)
+        self.assertLess(unconfirmed_probes[-1], 90)
+        self.assertEqual(self.native.mode, "upload_unconfirmed")
+        self.assertEqual(self.main.mode, "published")
 
     @patch.object(release, "urlopen")
     def test_registry_distinguishes_missing_version_and_rate_limit(self, fetch):
@@ -88,7 +120,7 @@ class PublishTests(unittest.TestCase):
             "version": self.version,
             "dist": {"integrity": "sha512-different"},
         }).encode())
-        with self.assertRaisesRegex(ValueError, "integrity"):
+        with self.assertRaisesRegex(ValueError, "integrity.*Re-run failed jobs"):
             release.is_visible(self.native, self.version)
 
     @patch.object(release.time, "sleep")
