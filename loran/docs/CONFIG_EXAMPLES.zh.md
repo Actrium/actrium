@@ -92,7 +92,7 @@ LORAN_SIGNER_KEK="<64-hex-or-44-base64>" \
 - 在 authority descriptor 中的 App 签名 key 生成完成前，`GET /.well-known/actr` 返回
   503，这是正确行为；
 - 之后 Realm 由经 App 签名 key 持有方授权的创建请求建立，`publish_profile` 验证通过后
-  激活；Actr Facility Provider 域名下的 Realm 目前由管理员在 Admin UI 中经 Admin API 代办创建。
+  激活；Actr Facility Provider 域名下的 App 目前由管理员在 Admin UI 中经 Admin API 代办创建。
   实例本身不需要预先 provision 任何 Realm。
 
 ## 本地开发

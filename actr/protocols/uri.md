@@ -42,7 +42,7 @@ path        = *( "/" segment-nz )
 `domain`, `realm-id`, and `serial` are defined in Section 5; `segment-nz`, `query`, and
 `fragment` are from RFC 3986.
 
-- `domain` is the Realm domain. It has no port or userinfo and is not an IP
+- `domain` is the App domain. It has no port or userinfo and is not an IP
   literal.
 - If the first path segment contains no `.`, it is a RealmId and
   `<realm_id>@<domain>` is the Realm name; if it contains a `.`, it is
@@ -60,11 +60,11 @@ secrets.
 
 ## 3. https form
 
-A Realm link can also be written as an https address, so it can be clicked in
+An App link can also be written as an https address, so it can be clicked in
 any chat tool or web page; on a device without an Actr Host, the same address
 opens an ordinary web page.
 
-The Realm domain lists path prefixes in `links` in its authority descriptor
+The App domain lists path prefixes in `links` in its authority descriptor
 ([Actr Authority Discovery](authority-discovery.md), Section 4.6). When the
 path of an https address starts with one of these prefixes, removing the
 prefix gives the corresponding `actr:` URI:
@@ -102,7 +102,7 @@ When an Actr Host opens `actr://<domain>/<realm_id>[…]` (an instance), it:
    App Profile: there is exactly one Actr in this Realm whose Actr type
    equals the Service package's; finding none or more than one is an error, and the
    Actr Host does not choose. Connecting requires Realm membership; without
-   it, the Actr Host starts a join flow (for example a Realm invitation). Confirm the RPC contract
+   it, the Actr Host starts a join flow (for example an App invitation). Confirm the RPC contract
    with the authenticated Service during Attach before running the Guest.
 
 Opening `actr://<domain>/<serial>.<realm_id>[…]` (one Actr) follows the same
@@ -199,12 +199,12 @@ silently accept them as conforming URIs:
 
 - URIs appear in logs, history, clipboards, and messages, so they must not
   contain secrets.
-- A Realm link reveals the Realm domain and RealmId. An Actr Host
+- An App link reveals the App domain and RealmId. An Actr Host
   **SHOULD** generate a random RealmId by default and put the human-readable
   name in the App Profile's `display_name`.
 - The https form is converted only as `links` declares, so an arbitrary web
-  path cannot be taken for a Realm link.
-- Displays should emphasize the Realm domain (it is the trust root) and guard
+  path cannot be taken for an App link.
+- Displays should emphasize the App domain (it is the trust root) and guard
   against homographs in internationalized domain names.
 
 ## 9. IANA considerations

@@ -18,10 +18,10 @@
 
 1. Service ActrId 的持久身份；
 2. Publisher domain 与 package key 的正式信任链；
-3. Realm 域名与签名 key、按实例创建的 App Profile 与 Actr Facility Provider 委派；
+3. App 域名与签名 key、按实例创建的 App Profile 与 Actr Facility Provider 委派；
 4. Program/Service/Workspace 分离；
 5. 固定 Front Native Host 和受控 Keel Guest；
-6. 新建实例事务与 Realm 链接打开流程；
+6. 新建实例事务与 App 链接打开流程；
 7. Front–Service Attach/session 协议；
 8. 安全组件与 capability broker；
 9. per-instance storage；
@@ -67,7 +67,7 @@ flowchart LR
 
 ### 交付物
 
-- `actr://` Realm 链接的测试向量；
+- `actr://` App 链接的测试向量；
 - Publisher Profile schema；
 - Realm 选包和包签名验证向量。
 - App 签名 key（authority descriptor 的 `app_signing_keys` 成员与 core relation `apps`，已在 Actr Authority Discovery §4.3–4.4 定义）与 App Profile schema；
@@ -261,10 +261,10 @@ flowchart LR
 ### 交付物
 
 - 域名信任与按实例创建联网 Realm；
-- 经 Realm 邀请加入实例 Realm 并取得 Realm membership；
+- 经 App 邀请加入实例 Realm 并取得 Realm membership；
 - signaling Actr Facility Provider failover；
 - P2P/TURN；
-- 从 Realm 链接解析 Realm 名并取得 App Profile；
+- 从 App 链接解析 Realm 名并取得 App Profile；
 - Actr/peer handshake；
 - Attach challenge；
 - exclusive lease/takeover；
@@ -400,7 +400,7 @@ flowchart LR
 4. 一个与 Service 发布版本配套的独立签名 Keel JS Guest `.actr` 包。
 5. managed Workspace；
 6. 从本地包新建实例；
-7. 地址栏显示 Realm 链接；
+7. 地址栏显示 App 链接；
 8. 关闭/重启后同 ActrId恢复；
 9. fixed QuickJS；
 10. 只开放 Service RPC。

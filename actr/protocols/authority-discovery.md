@@ -12,7 +12,7 @@ IANA `actr` Well-Known URI registration.
 
 Each domain publishes one public authority descriptor at
 `https://<domain>/.well-known/actr`. It states which Actr services the domain
-offers and may carry App signing keys, a Publisher Profile, and Realm link
+offers and may carry App signing keys, a Publisher Profile, and App link
 prefixes. It does not define runtime Actr discovery, signaling,
 authentication, or ICE configuration protocols; `actr:` URIs are defined by the
 [Actr URI specification](uri.md).
@@ -142,7 +142,7 @@ Version 1 defines these core relations:
 | `ice-config` | Obtain ICE server configuration and, after authorization, short-lived TURN credentials as defined by [Actr ICE Configuration](ice-configuration.md). |
 | `contracts` | Obtain public Actr contract and interface descriptions. |
 | `apps` | Retrieve signed App Profiles for Realms named under this domain from where they are stored, as defined by [Actr App Profile](app-profile.md). The protocol value is `actr-app-profile/1`. |
-| `realm-management` | Accept Realm management requests (`POST`) for Realms this authority serves as an Actr Facility Provider, as defined by [Actr App Profile](app-profile.md), Section 8. The protocol value is `actr-realm-management/1`. |
+| `realm-management` | Accept App management requests (`POST`) for Realms this authority serves as an Actr Facility Provider, as defined by [Actr App Profile](app-profile.md), Section 8. The protocol value is `actr-realm-management/1`. |
 
 Extension relation values **MUST** be absolute URIs controlled by the extension
 author. This avoids collisions with short core relation names.
@@ -302,7 +302,7 @@ descriptor.
 `links` is an optional member: an array of path prefixes, each starting and
 ending with `/` and containing at least one segment (not just `/`), for
 example `["/i/"]`. It declares which https paths under this
-domain are Realm links: `https://<domain><prefix><realm_id>…` corresponds to
+domain are App links: `https://<domain><prefix><realm_id>…` corresponds to
 `actr://<domain>/<realm_id>…` ([Actr URI specification](uri.md), Section 3).
 
 - The domain chooses its prefixes; this specification defines no default.

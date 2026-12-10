@@ -2,7 +2,7 @@
 
 > 本文件给出可讨论的 v1 wire shape。字段名和 endpoint path 在 P0 schema 冻结前可以调整；对象边界、身份与安全语义不得改变。
 
-## 1. Realm 链接样例
+## 1. App 链接样例
 
 语法见 [Actr URI](../../../actr/protocols/uri.zh.md)。
 
@@ -89,7 +89,7 @@ https://notes.example/.well-known/actr
 Front 归档。部署 Service 时，由 Service Host 验证选定的 Service 归档。下载的每份归档都通过不带
 凭据的 HTTPS GET 获取，核对整包 SHA-256，并用选定 Actr 类型所属 Publisher 的受信公钥验证
 `manifest.sig`。客户端按签名的 Service 引用检查 Front 的依赖，并在 Attach 时与通过身份验证的
-Service 核对 RPC 契约。完整示例见 [§6.2](#62-realm-profile)。
+Service 核对 RPC 契约。完整示例见 [§6.2](#62-app-profile)。
 
 ## 4. `.actr` Manifest
 
@@ -330,7 +330,7 @@ https://acme.com/.well-known/actr
 }
 ```
 
-`app_signing_keys.keys` 是该域名下所有 Realm 的长期信任根；`rotations` 中每一项由 `from` key 对 `{from, to, public_key, sequence}` 的 JCS 形式签名，`sequence` 为引入该轮换时的成员 `sequence`；从 `keys` 移除某个 key 即吊销它签过的全部 App Profile；`app_signing_keys.signature` 由某个 `active` key 对去掉 `signature` 后的该成员 JCS 规范化结果签名，覆盖 `sequence`。descriptor 其余部分不签名，也不列出 Realm 清单。`links` 作为 descriptor 元数据保留（Actr Authority Discovery §4.6），但 Actrium 不通过它解析或分享 Realm 链接；Realm 链接的输入与分享只使用 `actr://`。`services` 中的 signaling、ice-config 等服务于该 authority 自身，与该域名下的 Realm 无关；访问 Realm 只使用其 App Profile 指定的 Actr Facility Provider，App Profile 不可用、无效或退役时不得使用任何其他 Actr Facility Provider。Actr Facility Provider 自身的 descriptor（`https://provider.example/.well-known/actr`）另以 `realm-management` link（protocol `actr-realm-management/1`）公布管理请求端点。
+`app_signing_keys.keys` 是该域名下所有 Realm 的长期信任根；`rotations` 中每一项由 `from` key 对 `{from, to, public_key, sequence}` 的 JCS 形式签名，`sequence` 为引入该轮换时的成员 `sequence`；从 `keys` 移除某个 key 即吊销它签过的全部 App Profile；`app_signing_keys.signature` 由某个 `active` key 对去掉 `signature` 后的该成员 JCS 规范化结果签名，覆盖 `sequence`。descriptor 其余部分不签名，也不列出 Realm 清单。`links` 作为 descriptor 元数据保留（Actr Authority Discovery §4.6），但 Actrium 不通过它解析或分享 App 链接；App 链接的输入与分享只使用 `actr://`。`services` 中的 signaling、ice-config 等服务于该 authority 自身，与该域名下的 Realm 无关；访问 Realm 只使用其 App Profile 指定的 Actr Facility Provider，App Profile 不可用、无效或退役时不得使用任何其他 Actr Facility Provider。Actr Facility Provider 自身的 descriptor（`https://provider.example/.well-known/actr`）另以 `realm-management` link（protocol `actr-realm-management/1`）公布管理请求端点。
 
 ### 6.2 App Profile
 

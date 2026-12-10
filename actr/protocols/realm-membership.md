@@ -4,7 +4,7 @@ Language: **English** | [简体中文](realm-membership.zh.md)
 
 Status: initial draft.
 
-This document defines how members of a Realm join with a one-time Realm
+This document defines how members of a Realm join with a one-time App
 invite, how each client registers a Realm client key, how members are
 managed, and how an Actr Host proves membership when it requests an Actr
 credential.
@@ -28,7 +28,7 @@ members and no invites.
 - **Realm membership**: the member is `active` and the Realm client key used
   for a request is registered and not revoked. There is no separate
   membership credential.
-- **Realm invite**: a one-time secret that stops working once redeemed. It
+- **App invite**: a one-time secret that stops working once redeemed. It
   either carries a role (inviting a new member) or names an existing member
   (adding a client for them).
 
@@ -49,7 +49,7 @@ are to be interpreted as described in BCP 14.
 - `member_id`: 16 lowercase hex characters assigned by the Actr Facility Provider,
   never reused within the Realm.
 
-## 3. Realm invite
+## 3. App invite
 
 An invite is a JSON object:
 
@@ -66,7 +66,7 @@ Its text form is `ri_` followed by the base64url (no padding) encoding of the
 JSON's UTF-8 bytes, suitable for a message, an email, a QR code or a file.
 
 - Invites travel only out of band. An invite **MUST NOT** appear in an
-  `actr://` URI, in the https form of a Realm link, or in a query or
+  `actr://` URI, in the https form of an App link, or in a query or
   fragment.
 - An embedded `profile` is verified per App Profile section 5, exactly like
   one fetched over HTTPS, and its `app.name` **MUST** equal `realm`; the Actr
@@ -110,7 +110,7 @@ an `active` member of the Realm.
 The Actr Facility Provider checks the role before looking up the target: a request
 the sender may not make always gets `forbidden`, so `not_found` never reveals
 whether a target exists. Other Realms are still updated and retired by the
-App signing key holder through Realm management requests; `update_realm` for
+App signing key holder through App management requests; `update_realm` for
 them gets `forbidden`.
 
 `label` is a client name of at most 64 characters that lets members tell their
@@ -125,7 +125,7 @@ the key. Of two concurrent redemptions at most one succeeds; when a quota would 
 exceeded (`quota`) the invite is not consumed. On a retry of a completed
 redemption, the AFP checks that the request uses the original unrevoked key and
 that the member is still `active`. If either check fails, it returns `invite_used`.
-An authenticated retry returns the original result in an active Realm and
+An authenticated retry returns the original result in an active App and
 `realm_unavailable` if the Realm is inactive.
 
 - An invite with a `role` creates a new member. Invites with the `owner` role

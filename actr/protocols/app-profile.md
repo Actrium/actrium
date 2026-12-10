@@ -6,7 +6,7 @@ Status: initial draft.
 
 This document defines how an Actr Host or Actr Facility Provider (AFP)
 resolves a Realm name to a verified App Profile, the `actr.app/v1` format,
-and the Realm management requests an Actr Facility Provider accepts.
+and the App management requests an Actr Facility Provider accepts.
 
 ## 1. Scope
 
@@ -14,9 +14,9 @@ A Realm is Actrium's internal identity and trust governance boundary within the 
 for example `k7m2q9xh@acme.com` (also used as the full App ID in App Profiles and management APIs); the syntax is defined in
 [Actr URI](uri.md), Section 5.1.
 
-An App Profile is a signed public document naming the Application's Service Actr, Front Actr, any additional Actr Packages, and the Issuer and Actr Facility Provider that serve the Realm. An App signing key of the Realm domain signs
+An App Profile is a signed public document naming the Application's Service Actr, Front Actr, any additional Actr Packages, and the Issuer and Actr Facility Provider that serve the Realm. An App signing key of the App domain signs
 it, so the App Profile can be stored anywhere: on the domain's own static
-hosting, at an Actr Facility Provider, or embedded in a Realm invitation. Where it was
+hosting, at an Actr Facility Provider, or embedded in an App invitation. Where it was
 fetched from does not affect its validity.
 
 A Realm is served by one Actr Facility Provider for its whole life. An Actr Facility Provider
@@ -27,22 +27,22 @@ retired.
 
 This document does not define the signaling, identity, or ICE protocols an
 Actr Facility Provider exposes, the Actr credential format, or application
-permissions inside an Application. Realm membership (Realm Members, Realm
+permissions inside an Application. Realm membership (Realm Members, App
 invites, and Realm client keys) is defined in
 [Actr Realm Membership](realm-membership.md).
 
 The keywords **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, and **MAY** are
 to be interpreted as described by BCP 14 when they appear in uppercase.
 
-## 2. Realm domains
+## 2. App domains
 
-Every Realm lives under a Realm domain, which serves only as its naming root:
+Every Realm lives under an App domain, which serves only as its naming root:
 an existing, globally unique name whose ownership can be verified. Without a
 domain there is no Realm, except for local Realms (Section 2.2).
 
 ### 2.1 DNS domains
 
-A DNS Realm domain is the domain in `actr://<domain>`. Its owner is the **App signing key holder**: its Ed25519
+A DNS App domain is the domain in `actr://<domain>`. Its owner is the **App signing key holder**: its Ed25519
 App signing keys are the long-term trust root of every Realm under the
 domain. Their publication, rotation, and rollback protection are defined by
 [Actr Authority Discovery](authority-discovery.md), Section 4.4. A domain
@@ -51,15 +51,15 @@ domain's hosting.
 
 The domain owner may hold the keys itself, typically in a signing service, or
 delegate their custody to an Actr Facility Provider. A person without a domain of their
-own obtains Realms under an Actr Facility Provider's domain; that Actr Facility Provider owns
+own obtains Apps under an Actr Facility Provider's domain; that Actr Facility Provider owns
 the domain and holds its keys. Whoever holds the keys is the trust root of the
 domain's Realms.
 
 A Realm is **under an Actr Facility Provider's domain** when, compared as normalized
-A-labels, its Realm domain equals the Actr Facility Provider ID of its App Profile or
+A-labels, its App domain equals the Actr Facility Provider ID of its App Profile or
 ends with `"."` followed by that Actr Facility Provider ID (on a label boundary). Only
 in that case do Actr Hosts show the Actr Facility Provider as the trust root; otherwise
-they show the Realm domain. A domain owner that delegated custody of its keys
+they show the App domain. A domain owner that delegated custody of its keys
 to an Actr Facility Provider is not visible to Actr Hosts (Section 9).
 
 ### 2.2 Local Realms
@@ -71,9 +71,9 @@ padding.
 
 Actr Hosts **MUST NOT** resolve `.actr.alt` names through DNS or send them to
 any Actr Facility Provider. Local Realms have no App Profile, no Actr Facility Provider, and
-no Realm management requests; the Actr Host stores the selected Service and Front locally with their exact types, sources (download URLs or local files) and archive digests.
+no App management requests; the Actr Host stores the selected Service and Front locally with their exact types, sources (download URLs or local files) and archive digests.
 A local Realm name is usable only on that installation. The rest of this
-document applies to DNS Realm domains only.
+document applies to DNS App domains only.
 
 ## 3. Locating an App Profile
 
@@ -105,7 +105,7 @@ server-side request forgery checks on every hop: reject non-public addresses,
 pin each hop to the pre-checked address, and limit the response to 64 KiB.
 
 An App Profile **MAY** also be delivered out of band, for example embedded in
-a Realm invitation. An Actr Host verifies such an App Profile exactly as one
+an App invitation. An Actr Host verifies such an App Profile exactly as one
 fetched over HTTPS.
 
 ## 4. Profile format
@@ -339,7 +339,7 @@ Provider. Every step is authorized by the App signing key holder
 (Section 7.3).
 
 1. A `create_realm` request (Section 8) goes to the chosen Actr Facility Provider.
-   The Actr Facility Provider creates a pending Realm, prepares its Realm issuer key
+   The Actr Facility Provider creates a pending App, prepares its Realm issuer key
    and endpoints, and returns the unsigned first App Profile.
 2. The App signing key holder signs that App Profile and submits it with
    a `publish_profile` request. The Actr Facility Provider verifies it (Section 5),
@@ -349,8 +349,8 @@ Provider. Every step is authorized by the App signing key holder
    owner publishes it there.
 
 For a Realm under the Actr Facility Provider's domain, the Actr Facility Provider signs the
-App Profile itself, without Realm management requests (Section 7.3). A
-pending Realm that is not activated in time expires and is removed.
+App Profile itself, without App management requests (Section 7.3). A
+pending App that is not activated in time expires and is removed.
 
 ### 7.2 Updates
 
@@ -377,7 +377,7 @@ Deployment applies the selection to the running Service.
 
 For an externally signed Realm, `publish_profile` preserves the current
 Service program. The provider can also accept a valid signed successor from
-the Realm domain's configured `apps` endpoint. When accepting a new
+the App domain's configured `apps` endpoint. When accepting a new
 primary program, including during rollback or refresh, the provider checks
 that its unrevoked Actr registrations from active members belong to the
 Realm owner. The provider checks the package selection against the stored
@@ -404,12 +404,12 @@ of Section 2.1:
 
 - **A Realm under the Actr Facility Provider's domain.** The Actr Facility Provider is the
   holder. In version 1 only the Actr Facility Provider's operator creates these Realms,
-  without Realm management requests, and the owner then updates or retires
+  without App management requests, and the owner then updates or retires
   them with membership requests; the operator receives the
   owner invite at creation and hands it to the user out of band (Actr Realm
   Membership, Section 5). Self-service creation by users with Actr Facility Provider
   accounts is future work (Section 10).
-- **Any other Realm.** Each Realm management request is an Actr management
+- **Any other Realm.** Each App management request is an Actr management
   envelope signed by an active App signing key (Section 8), obtained from
   the signing service of the App signing key holder, whether that is the
   domain owner or an Actr Facility Provider it delegated custody to. How that signing
@@ -437,24 +437,24 @@ Discovery, Section 4.4), and create new Realms under new RealmIds. Keeping
 the lost keys listed as `retired` lets existing Realms keep working with their
 current App Profiles.
 
-## 8. Realm management requests
+## 8. App management requests
 
-An Actr Facility Provider accepts these Realm management requests as HTTPS `POST`
+An Actr Facility Provider accepts these App management requests as HTTPS `POST`
 requests to the `realm-management` service link of its own authority
 descriptor, `https://<provider_id>/.well-known/actr` (Actr Authority
 Discovery, Section 4.3):
 
 | `op` | Purpose |
 | --- | --- |
-| `create_realm` | The request includes both selectors and the complete `packages` map. The optional `policy` defaults to invite-only. The AFP pins the selection and policy in the pending Realm and its first draft. |
-| `publish_profile` | Submit a signed App Profile in `profile`. The first submission activates the pending Realm and the response carries an owner invite (`owner_invite`) once; later submissions with a higher sequence are updates (including retirement). |
+| `create_realm` | The request includes both selectors and the complete `packages` map. The optional `policy` defaults to invite-only. The AFP pins the selection and policy in the pending App and its first draft. |
+| `publish_profile` | Submit a signed App Profile in `profile`. The first submission activates the pending App and the response carries an owner invite (`owner_invite`) once; later submissions with a higher sequence are updates (including retirement). |
 | `reissue_owner_invite` | Issue a new owner invite (response `owner_invite`) and invalidate the Realm's earlier unused owner invites; used to recover when the owner has lost all its clients (Actr Realm Membership, Section 5). |
 | `get_admission` | A domain-signed request for one Realm returns its policy, active-member count, effective member cap and invite-free joins per minute. |
 | `draft_profile` | For Realms outside the AFP domain, return a draft at the accepted sequence plus one. The unsigned draft retains the accepted selection, `display_name`, `application_template_id` and `policy`, and uses the AFP's current `issuer` and `provider` (Section 6.1). Publication is a separate operation. |
 
-Realm management requests are used only for Realms outside the Actr Facility
+App management requests are used only for Realms outside the Actr Facility
 Provider's domain (Section 7.3). Each request is an Actr management envelope:
-the payload below plus a signature by an active App signing key of the Realm
+the payload below plus a signature by an active App signing key of the App
 domain.
 
 The payload of a `create_realm` request is:
@@ -505,10 +505,10 @@ Realm Membership uses it for membership requests.
 - `create_realm` is idempotent on the Actr Facility Provider idempotency key
   `(realm, requester)`, where the requester is the `requester` field (absent
   means empty). A repeated request from the same requester for its own
-  pending or active Realm returns the Realm's state, without an owner invite.
-  A request that names a Realm of another requester, or a retired Realm,
+  pending or active App returns the Realm's state, without an owner invite.
+  A request that names a Realm of another requester, or a retired App,
   fails with a conflict.
-- For an active Realm, `publish_profile` accepts only a higher-sequence App Profile
+- For an active App, `publish_profile` accepts only a higher-sequence App Profile
   and no longer returns an owner invite. If the first activation
   response is lost or the owner invite expires, `reissue_owner_invite` issues
   a new one.
@@ -518,7 +518,7 @@ key through Actr Authority Discovery under the same rules as Actr Hosts.
 Because this fetch happens before the signature is verified, an Actr Facility Provider
 **MUST** rate-limit it per source address and per target domain and **SHOULD**
 cache the results, including failures. An Actr Facility Provider **SHOULD** enforce
-quotas per Realm domain and per Realm.
+quotas per App domain and per Realm.
 
 ## 9. Security and privacy considerations
 
@@ -527,21 +527,21 @@ quotas per Realm domain and per Realm.
   domains whose owners delegated custody to it, including its own domains.
 - App Profiles do not expire. An Actr Host that has never seen a newer App Profile
   may accept an earlier revision delivered out of band, for example in an old
-  Realm invitation. Refreshing from the `apps` location bounds this window,
+  App invitation. Refreshing from the `apps` location bounds this window,
   and the App Profile sequence prevents rollback for any Actr Host that has
   seen the newer App Profile.
 - Using only the Actr Facility Provider named by the App Profile prevents an
   attacker who blocks App Profile retrieval from redirecting Actr Hosts to
   an unauthorized Actr Facility Provider.
 - The authority descriptor does not list Realms, but a Realm name reveals its
-  Realm domain and RealmId wherever it is shared. Actr Hosts **SHOULD**
+  App domain and RealmId wherever it is shared. Actr Hosts **SHOULD**
   generate a random RealmId by default and keep the readable title in
   `display_name`.
 - Realm names and ActrIds look like email addresses. Actr Hosts **MUST NOT**
   render them as `mailto:` links and should display them as instance
   addresses ([Actr URI](uri.md), Section 5.1).
 - Actr Hosts cannot see that a domain owner delegated custody of its App
-  signing keys to an Actr Facility Provider; for such Realms they show the Realm domain
+  signing keys to an Actr Facility Provider; for such Realms they show the App domain
   as the trust root. This is an accepted limitation.
 - A compromised App signing key is revoked by removing it from `keys` and
   re-signing the affected App Profiles (Section 6). An Actr Host that has
@@ -561,9 +561,9 @@ quotas per Realm domain and per Realm.
 ## 10. Open work
 
 - Add package selection to the App Profile schema and interoperability vectors in [`contracts/actr`](../../contracts/actr/README.md#app-profile), and implement validation in SDKs, AFPs and the CLI.
-- Define JSON Schemas and signing test vectors for Realm management requests.
+- Define JSON Schemas and signing test vectors for App management requests.
 - Define delegated creation keys with scoped RealmId prefixes and lifetimes.
-- Let users create and manage Realms under an Actr Facility Provider's domain
+- Let users create and manage Apps under an Actr Facility Provider's domain
   themselves with Actr Facility Provider accounts (for example OAuth 2.0 authorization
   code with PKCE), with quotas per account.
 

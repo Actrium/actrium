@@ -27,7 +27,7 @@ Answers "What can I run?":
 
 Answers "What have I already created?":
 
-- Instance address (Realm link) and Realm name;
+- Instance address (App link) and Realm name;
 - Program and exact version;
 - Workspace display name;
 - Local/Remote run location;
@@ -39,11 +39,11 @@ Program and Service must be kept separate in the UI and the data model. Installi
 
 ## 2. Address bar
 
-The address bar shows the instance address (Realm link, see [04](04-uri-and-resolution.md)) and answers three questions:
+The address bar shows the instance address (App link, see [04](04-uri-and-resolution.md)) and answers three questions:
 
 | Information | Source | User question |
 |---|---|---|
-| Realm name | The address itself (`actr://<Realm domain>/<realm_id>`) | Which instance is this? Who is the trust root? |
+| Realm name | The address itself (`actr://<App domain>/<realm_id>`) | Which instance is this? Who is the trust root? |
 | Program (Publisher, program name, version) | The manifest of the package the App Profile points to | Which Publisher published which version this instance runs? |
 | Page path | The part of the address after the RealmId | Which page of the app am I on? |
 
@@ -54,7 +54,7 @@ The security control on the left of the address bar must show:
 - Current application assurance: green / yellow / red, or re-validating;
 - Publisher domain and verified/development/revoked status;
 - Short fingerprints labeled with the Service and Front package roles.
-- Realm name and its Realm domain; when the Realm domain equals or belongs to the Actr Facility Provider ID, state that the trust root is that Actr Facility Provider, otherwise the trust root is the Realm domain;
+- Realm name and its App domain; when the App domain equals or belongs to the Actr Facility Provider ID, state that the trust root is that Actr Facility Provider, otherwise the trust root is the App domain;
 - Service connection status: local, P2P, TURN relayed, offline;
 - Whether the current permissions include a high-risk grant.
 
@@ -76,11 +76,11 @@ Actrium completes the following setup on first launch:
 1. Initializes the Actrium key store in OS secure storage (used to generate each Realm's client key);
 2. Randomly generates an `installation-id`; the local Realm uses the pseudo-domain `<installation-id>.actr.alt`;
 3. Sets the default location for new instances to "this machine", i.e. new instances use the local Realm;
-4. Lets the user later trust a Realm domain, or join another instance's Realm via a Realm invitation;
+4. Lets the user later trust an App domain, or join another instance's Realm via an App invitation;
 5. Shows the difference between Program Catalog and Service Inventory;
 6. Turns off anonymous telemetry and development mode by default.
 
-First launch creates no Realm; each local instance gets its own local Realm when it is created. The local Realm lets the local Front and Service run offline, but its address can only be resolved within that Actrium installation. Cross-device connection requires first migrating the instance to a new Realm under a Realm domain, which yields a new address.
+First launch creates no Realm; each local instance gets its own local Realm when it is created. The local Realm lets the local Front and Service run offline, but its address can only be resolved within that Actrium installation. Cross-device connection requires first migrating the instance to a new Realm under an App domain, which yields a new address.
 
 ## 4. Installing programs
 
@@ -123,17 +123,17 @@ sequenceDiagram
     U->>A: Choose Service and Front packages
     A->>P: Verify both archives and check their RPC contract
     P-->>A: Verified manifests and archive digests
-    A->>U: Confirm permissions, Realm domain and RealmId, and Workspace
+    A->>U: Confirm permissions, App domain and RealmId, and Workspace
     U-->>A: Confirm creation
     A->>M: Create(idempotency_key, verified_release, workspace, domain, realm_id, display_name)
     M->>M: Obtain authorization from the App signing key holder
-    M->>M: Actr Facility Provider creates a pending Realm
+    M->>M: Actr Facility Provider creates a pending App
     M->>M: Sign and activate the App Profile that pins the verified Service package
     M->>M: Redeem the owner invite and become the Realm's owner (obtain Realm membership)
     M->>S: Persist identity within the new Realm and start the Service
     S-->>M: stable ActrId
     M-->>A: Service record + ActrId
-    A->>A: Replace the address bar with the new instance's Realm link
+    A->>A: Replace the address bar with the new instance's App link
     A->>F: Create the Front Actr from its verified manifest
     F->>S: Attach handshake
     S-->>F: session lease + contract
@@ -141,19 +141,19 @@ sequenceDiagram
     A-->>U: Show the program
 ```
 
-### 5.2 Realm domain and RealmId
+### 5.2 App domain and RealmId
 
 Every new instance creates a new Realm. The confirmation page shows:
 
-- Realm domain: creates a local Realm by default; any trusted Realm domain can be chosen. Without a domain, no Realm is allocated (except the local Realm); a user without their own domain uses a Realm that an Actr Facility Provider allocates under its own domain;
+- App domain: creates a local Realm by default; any trusted App domain can be chosen. Without a domain, no Realm is allocated (except the local Realm); a user without their own domain uses a Realm that an Actr Facility Provider allocates under its own domain;
 - `realm_id`: by default Actrium generates a fully random short string (e.g. `k7m2q9xh`, lowercase base32) containing no program name or user input; a readable name goes into `display_name`, shown to the user, appearing only locally and in the App Profile, never in the ActrId; the user may also explicitly choose a readable `realm_id` (e.g. `notes`), and the confirmation page warns that a readable name will be exposed in shared links;
-- Creation must be authorized by the App signing key holder of that Realm domain: the holder's signing service authenticates the current user under its own policy and signs the Actr management envelope and the App Profile; after activation it hands the one-time owner invite back to Actrium, which redeems it at once, so the creator is the Realm's only owner; the confirmation page shows that Realm domain as the trust root (delegated custody is invisible to the user);
-- When the Realm domain equals or belongs to the Actr Facility Provider ID, v1 offers no self-service creation: the user contacts that Actr Facility Provider's operator, who creates the Realm and hands the owner invite to the user out of band; the user chooses "Join with an invitation" on the identity page, and after redeeming it Actrium creates the Service and Front in that Realm; the confirmation page states that the trust root is that Actr Facility Provider. Self-service creation with an Actr Facility Provider account is a later capability;
-- If authorization is refused or the holder is unreachable, a clear error is shown, with no fallback to another Realm domain.
+- Creation must be authorized by the App signing key holder of that App domain: the holder's signing service authenticates the current user under its own policy and signs the Actr management envelope and the App Profile; after activation it hands the one-time owner invite back to Actrium, which redeems it at once, so the creator is the Realm's only owner; the confirmation page shows that App domain as the trust root (delegated custody is invisible to the user);
+- When the App domain equals or belongs to the Actr Facility Provider ID, v1 offers no self-service creation: the user contacts that Actr Facility Provider's operator, who creates the Realm and hands the owner invite to the user out of band; the user chooses "Join with an invitation" on the identity page, and after redeeming it Actrium creates the Service and Front in that Realm; the confirmation page states that the trust root is that Actr Facility Provider. Self-service creation with an Actr Facility Provider account is a later capability;
+- If authorization is refused or the holder is unreachable, a clear error is shown, with no fallback to another App domain.
 
-If the Realm domain is not yet trusted, first-time trust must be completed on the confirmation page.
+If the App domain is not yet trusted, first-time trust must be completed on the confirmation page.
 
-The RealmId cannot be changed after creation; a RealmId already used within the same Realm domain cannot be reused.
+The RealmId cannot be changed after creation; a RealmId already used within the same App domain cannot be reused.
 
 ### 5.3 Workspace selection
 
@@ -187,18 +187,18 @@ Every creation must carry a locally persisted `idempotency_key`:
 - Clicking "Create instance" again means a new creation, requiring reconfirmation;
 - Bulk creation triggered from an external source in a short time must be subject to quota and rate limits.
 
-Creation proceeds in the order "holder authorization → pending Realm → sign the App Profile and submit it for activation → Realm active → create Service":
+Creation proceeds in the order "holder authorization → pending App → sign the App Profile and submit it for activation → Realm active → create Service":
 
 - If any step before the Realm becomes active fails, no Service is created and no half-finished instance appears in the Inventory; the page states which step failed (authorization refused, Actr Facility Provider unreachable, App Profile publication failed) and offers a retry;
 - The default random RealmId is generated once when creation begins and persisted with it; a retry never regenerates it;
-- A retry reuses the same `idempotency_key`, continuing the same pending Realm and the same RealmId, without creating a duplicate; if the Realm was already activated but the response was lost, the retry only returns its state, and the owner invite is reissued with `reissue_owner_invite`;
-- If the user abandons it, the Actr Facility Provider automatically cleans up the pending Realm on expiry.
+- A retry reuses the same `idempotency_key`, continuing the same pending App and the same RealmId, without creating a duplicate; if the Realm was already activated but the response was lost, the retry only returns its state, and the owner invite is reissued with `reissue_owner_invite`;
+- If the user abandons it, the Actr Facility Provider automatically cleans up the pending App on expiry.
 
 ## 6. Connecting to an existing instance
 
 ### 6.1 Main flow
 
-1. Resolve the Realm link to get the Realm name;
+1. Resolve the App link to get the Realm name;
 2. Fetch that domain's App signing key and App Profile and verify the signature;
 3. Fetch or reuse the selected Front archive and verify it. Check its required Service dependency against the signed Service reference.
 4. Via the Actr Facility Provider in the App Profile, find the Service in that Realm whose Actr type matches the signed reference.
@@ -294,7 +294,7 @@ Everything favorited in the address bar is an instance; opening it returns to th
 - Only the instance's canonical address is recorded after a successful creation;
 - The creation confirmation page may be recorded as a non-persistent navigation event, not added to synced history;
 - The instance address is not a secret, but history-sync settings should let the user exclude instance addresses;
-- The URL must never record a credential, Workspace path or Realm invitation.
+- The URL must never record a credential, Workspace path or App invitation.
 
 ### 8.3 Sharing
 
@@ -302,11 +302,11 @@ Sharing an instance shares only its canonical `actr://` address; it does not aut
 
 - The recipient still needs to join that instance's Realm;
 - Application permissions must allow it;
-- The invitation is a one-time Realm invitation issued by the owner (see Section 15);
+- The invitation is a one-time App invitation issued by the owner (see Section 15);
 - The bearer token never enters the URI's query or fragment;
-- The instance address exposes the Realm domain and RealmId; warn about this before sharing a private instance, with an extra warning if the instance uses a readable RealmId.
+- The instance address exposes the App domain and RealmId; warn about this before sharing a private instance, with an extra warning if the instance uses a readable RealmId.
 
-Local Realm instances cannot be shared; "copy link" is disabled. To share, the instance must first be migrated to a new Realm under a Realm domain, yielding a new address.
+Local Realm instances cannot be shared; "copy link" is disabled. To share, the instance must first be migrated to a new Realm under an App domain, yielding a new address.
 
 ## 9. Program Catalog experience
 
@@ -369,10 +369,10 @@ Error pages must distinguish:
 | Publisher untrusted | The Publisher domain or key is not trusted | View certificate/development mode |
 | Digest conflict | Different content appears for the same version | Block running, view security report |
 | Package revoked | The version has been revoked | View reason, run isolated or delete |
-| Domain untrusted | The instance's Realm domain is not yet trusted | View the Realm domain and key fingerprint, confirm trust |
-| Domain authorization failed | The App signing key holder refused authorization or was unreachable, so the instance cannot be created under that Realm domain | Contact that domain's admin, or use the local Realm or another Realm domain |
-| Realm not joined | The Realm domain is trusted, but the instance's Realm has not been joined | Join with a Realm invitation, or request one |
-| Invite expired / used / revoked | The Realm invitation has expired, has been used or has been revoked (each shown separately) | Ask the owner for a new invitation |
+| Domain untrusted | The instance's App domain is not yet trusted | View the App domain and key fingerprint, confirm trust |
+| Domain authorization failed | The App signing key holder refused authorization or was unreachable, so the instance cannot be created under that App domain | Contact that domain's admin, or use the local Realm or another App domain |
+| Realm not joined | The App domain is trusted, but the instance's Realm has not been joined | Join with an App invitation, or request one |
+| Invite expired / used / revoked | The App invitation has expired, has been used or has been revoked (each shown separately) | Ask the owner for a new invitation |
 | Invite realm mismatch | The invitation belongs to another instance's Realm | Check which instance to join and use its invitation |
 | Client revoked / Removed from Realm | This client has been revoked, or this member has been removed from the instance's Realm | Ask the owner for a new invitation; local data is kept |
 | Realm retired | This instance's Realm has been retired | View archive information; do not create a replacement instance |
@@ -408,7 +408,7 @@ Developer mode does not change the trust rules for production addresses and prod
 ## 13. Accessibility and internationalization
 
 - No security state may rely on color alone;
-- ActrId, digest and Realm domain support copying and a short screen-reader-readable description;
+- ActrId, digest and App domain support copying and a short screen-reader-readable description;
 - IDNA domain names provide both Unicode display and ASCII A-label inspection;
 - Permission copy describes user actions, not underlying API names;
 - Keyboard navigation, dynamic font size, high contrast and Reduce Motion are MUST;
@@ -416,10 +416,10 @@ Developer mode does not change the trust rules for production addresses and prod
 
 ## 14. Realm, device and identity experience
 
-A Realm corresponds to a single instance, so the identity page is organized in two layers: trusted Realm domains, and joined Realms (instances). It supports at least:
+A Realm corresponds to a single instance, so the identity page is organized in two layers: trusted App domains, and joined Realms (instances). It supports at least:
 
-- Trusting a Realm domain: on first encountering a Realm domain, fetch that domain's App signing key over HTTPS from its authority descriptor (`https://<domain>/.well-known/actr`), show the domain and key fingerprint, and pin it after confirmation by the user or organization policy;
-- Joining a Realm: paste or scan a one-time Realm invitation to join an instance's Realm, completing client registration and obtaining Realm membership; Actrium performs each Realm's client registration automatically, without requiring the user to configure it per Realm; each Realm uses a separate Realm client key, never reused across Realms, so different instances cannot correlate the same client through it;
+- Trusting an App domain: on first encountering an App domain, fetch that domain's App signing key over HTTPS from its authority descriptor (`https://<domain>/.well-known/actr`), show the domain and key fingerprint, and pin it after confirmation by the user or organization policy;
+- Joining a Realm: paste or scan a one-time App invitation to join an instance's Realm, completing client registration and obtaining Realm membership; Actrium performs each Realm's client registration automatically, without requiring the user to configure it per Realm; each Realm uses a separate Realm client key, never reused across Realms, so different instances cannot correlate the same client through it;
 - Re-authentication: when a credential expires or the admin requires it, pause new Attach attempts, keep local data and guide the user to recover;
 - Adding a client: on a joined client, issue an "add a client" invitation for yourself and redeem it on the new client;
 - Client revocation: list clients, last activity time and hosted Services; a member can revoke its own clients and the owner can revoke any member's clients; after revocation, that client's Realm client key registration becomes invalid, it can no longer obtain Actr credentials, and its Actrs are disconnected from signaling and TURN at once; revoking the client that hosts the Service takes the instance offline, so warn first;
@@ -428,7 +428,7 @@ A Realm corresponds to a single instance, so the identity page is organized in t
 - App signing key change: show the signed rotation chain; without a valid rotation chain, treat it as an identity change and reconfirm trust;
 - Recovery: after a device is lost, only encrypted backups or data on a remote host can be recovered; there is no promise to recover an Actr private key that was never backed up; a member revokes the lost client from another client, or requests an "add a client" invitation from the owner; when the owner has lost all its clients, it requests a new owner invite from the App signing key holder or the Actr Facility Provider's operator, and redeeming it revokes all previous clients.
 
-Trusting a Realm domain does not join any Realm within it; joining a Realm only establishes a Realm client identity — actual Attach is still governed by application permissions. Realm-domain-level SSO/directory is a later capability; v1 does not include it.
+Trusting an App domain does not join any Realm within it; joining a Realm only establishes a Realm client identity — actual Attach is still governed by application permissions. Realm-domain-level SSO/directory is a later capability; v1 does not include it.
 
 ## 15. Sharing, invitations and application permissions
 
@@ -445,7 +445,7 @@ Each instance has exactly one owner, its creator; the owner can transfer ownersh
 Sharing flow:
 
 1. The owner picks a role (editor or viewer) and an expiry;
-2. That instance Realm's Issuer generates a one-time Realm invitation (text `ri_…`) carrying the Realm name, optionally embedding the App Profile;
+2. That instance Realm's Issuer generates a one-time App invitation (text `ri_…`) carrying the Realm name, optionally embedding the App Profile;
 3. The invitation travels over an independent secure channel, never written into the `actr://` URI;
 4. The recipient trusts the domain (if not yet trusted) and redeems the invitation to join the Realm as a member with that role;
 5. The invitation is immediately invalidated; the owner can revoke an unused invitation before it is redeemed;

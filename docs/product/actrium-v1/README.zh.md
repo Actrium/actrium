@@ -32,7 +32,7 @@ Tab
 - Keel Guest 是程序开发者唯一可定制的前台代码。
 - 每个实例有一个 Service，持有状态；Front 只连它。
 - Workspace 由 Service 持有，Front 不碰路径、密钥或底层存储。
-- Application 是上层业务对象，Realm 是其内部的身份与信任治理边界（v1 一一对应）；地址是 `actr://<Realm 域名>/<realm_id>`，选定的 Actr Package 写在 App Profile 里。
+- Application 是上层业务对象，Realm 是其内部的身份与信任治理边界（v1 一一对应）；地址是 `actr://<App 域名>/<realm_id>`，选定的 Actr Package 写在 App Profile 里。
 - `ActrId` 形如 `<serial>.<realm_id>@<domain>`，自带 Realm 名，不含 Actr 类型；已知 `ActrId` 时不得再负载均衡。
 - `ActrType`（`publisher/name@version`）精确标识不可变的 Actr 包版本。
 - Realm 对应一个 Application，管其身份、准入与网络入口；域名只用来给 Realm 命名；信令和 TURN/Relay 是由 AFP 提供并由 Realm 委派的共享平台能力。
@@ -55,7 +55,7 @@ Tab
 | D-006 | Actrium 提供原生 Front Host。Publisher 提供 Keel Guest 和 Service Workload，以及各自的资源和声明。 |
 | D-007 | v1 第三方 Front Guest 只开放 Keel JS Guest，并固定使用具备硬超时和堆上限的 QuickJS 后端。 |
 | D-008 | 每个 `actr-package/2` 包声明一个 Actr 类型和一个 Workload，Publisher 在包内签署清单。Front 声明必需的 Service 依赖。 |
-| D-009 | 链接只指向实例，且只使用 `actr://<Realm 域名>/<realm_id>` 形式；打开链接只连接该实例，不得失败后偷偷新建。新建实例是 Actrium 内的本地操作，不是链接。 |
+| D-009 | 链接只指向实例，且只使用 `actr://<App 域名>/<realm_id>` 形式；打开链接只连接该实例，不得失败后偷偷新建。新建实例是 Actrium 内的本地操作，不是链接。 |
 | D-010 | Publisher 身份是无端口的规范化域名。Publisher Profile 提供验证包签名的受信公钥。 |
 | D-011 | Marketplace 是发现、审核与撤销信息源，不是 Publisher 命名权威；域名与包签名才是来源链。 |
 | D-012 | v1 ActrId 必须包含可验证的 Realm 名（`<realm_id>@<domain>`，如 `notes@acme.com`），程序类型不在 ActrId 中；它是公开地址和密码学身份，不是 bearer token，知道地址不等于有权连接。 |
@@ -64,7 +64,7 @@ Tab
 | D-015 | Actr credential 证明 Actr key、身份和 claims，不证明对端实际运行的代码。应用如何据此授权属于应用写法，见[应用开发建议](app-development-guidance.zh.md)。 |
 | D-016 | Service manifest 的 `[workspace]` 声明必需性、申请的访问级别和支持的 Provider。部署或实例创建流程决定准备方式，Host 按实例保存实际绑定和授权。 |
 | D-017 | 删除分为可恢复的 Trashed 与不可恢复的 Purged/Deleted；删除 Workspace 始终是独立动作。 |
-| D-018 | Publisher 与 Realm 域名的 bootstrap 固定使用 HTTPS 443（即 `https://<domain>/.well-known/actr`）；App Profile 来自 `apps` 声明的 HTTPS 位置（可带端口），其中固定选用的包与 Actr Facility Provider 端点（可带端口）。取不到或验不过 App Profile 时不得使用 App Profile 以外的任何 Actr Facility Provider。 |
+| D-018 | Publisher 与 App 域名的 bootstrap 固定使用 HTTPS 443（即 `https://<domain>/.well-known/actr`）；App Profile 来自 `apps` 声明的 HTTPS 位置（可带端口），其中固定选用的包与 Actr Facility Provider 端点（可带端口）。取不到或验不过 App Profile 时不得使用 App Profile 以外的任何 Actr Facility Provider。 |
 | D-019 | 应用保障按无根有效依赖图汇聚；通道有效且 `Ready` 时，展示颜色取全部节点结论的最弱项。Front 只定位，不是图根。 |
 | D-020 | `ActrAssurance` 由验证者签发，`issuer ≠ subject`。Actr Host 可评 Guest、可提供证据，不得自签自己的最终结论。 |
 | D-021 | 顶层只分绿 / 黄 / 红；切面未就绪时显示无法建立，不是第四色。未知不是已确认泄漏，但绝不能显示为绿。 |
@@ -93,7 +93,7 @@ Tab
 1. [产品定义](01-product-definition.md)：为什么做、为谁做、做什么、不做什么。
 2. [领域模型](02-domain-model.zh.md)：Tab、Front Actr、Service Actr、Workspace、Actr Package、Application Template、Application 与 Realm 的关系。
 3. [用户体验](03-user-experience.zh.md)：从地址栏到程序库、实例库与错误恢复。
-4. [Realm 链接与地址栏](04-uri-and-resolution.zh.md)：应用地址怎样显示、打开、保存和分享。
+4. [App 链接与地址栏](04-uri-and-resolution.zh.md)：应用地址怎样显示、打开、保存和分享。
 5. [Actr Package 与 HTTPS 分发](05-program-package-and-distribution.zh.md)：Actr Publisher、`.actr` 包、市场与更新。
 6. [运行时与 Front–Service 协议](06-runtime-and-protocol.md)：Native Host、Keel Guest、能力边界与会话协议。
 7. [Realm、信令、TURN 与身份](07-realm-network-and-identity.md)：信任链、网络发现和端口政策。

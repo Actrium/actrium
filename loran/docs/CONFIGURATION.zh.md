@@ -154,8 +154,8 @@ enabled = false
 ```
 
 Admin UI 密码只接受 Argon2id PHC hash，明文密码字段不存在。v1 推荐只启用 Admin UI：
-系统管理员经它创建、停用/恢复、退役 Realm 并代办 Actr Facility Provider 域名下的 Realm；其他域名
-的 Realm 由经 App 签名 key 持有方授权的 Realm 管理请求创建。`grpc_api` 是 supervisor
+系统管理员经它创建、停用/恢复、退役 Realm 并代办 Actr Facility Provider 域名下的 App；其他域名
+的 Realm 由经 App 签名 key 持有方授权的 App 管理请求创建。`grpc_api` 是 supervisor
 集成接口；启用后
 需要独立的 hex shared secret，并会改变 Realm 写入归属，不属于首版默认部署。
 
@@ -178,11 +178,11 @@ Provider 域名下的 Realm 由系统管理员经 Admin API 代办创建；收�
 消息与 TURN 配额尚未实现，见架构契约第 9 节。
 
 `[realm] profile_refresh_secs`（默认 3600，限定在 60–86400）是 Loran 刷新其他域名
-`app_signing_keys` 与 App Profile 的间隔（API.zh.md「Realm discovery」），每轮同时清除过期的
-`pending` Realm。Realm 管理请求（API.zh.md「Realm 管理请求」）的 `create_realm` 另受：
+`app_signing_keys` 与 App Profile 的间隔（API.zh.md「App discovery」），每轮同时清除过期的
+`pending` Realm。App 管理请求（API.zh.md「App 管理请求」）的 `create_realm` 另受：
 
-- `max_realms_per_domain`：每个 Realm 域名的 `pending` 与 `active` Realm 数，默认不限；
-- `max_pending_per_domain`：每个 Realm 域名的 `pending` Realm 数，默认 10；
+- `max_realms_per_domain`：每个 App 域名的 `pending` 与 `active` Realm 数，默认不限；
+- `max_pending_per_domain`：每个 App 域名的 `pending` Realm 数，默认 10；
 - `pending_ttl_secs`：`pending` Realm 等待首份 App Profile 的时间，默认 3600，限定在
   60–86400；过期即删除，名字可再用（从未提供服务，不是 tombstone）。运营者创建的 `pending`
   Realm 同样受此限制。
@@ -202,7 +202,7 @@ Actr Facility Provider ID 取 `[authority] uri`（`actr://<domain>`，不带端�
 启用 Issuer、Signaling 或 TURN 时 `uri` 必填，缺失或非法即配置校验失败；它写入 Actr
 credential 与 TURN username 的 `provider`，并由 Signaling、TURN 校验。`[authority] enabled`
 控制是否提供 `/.well-known/actr`（此时域名须与 `bind.http` 一致），`[authority] links`
-是 descriptor 的 Realm 链接前缀（如 `["/i/"]`），默认不输出。
+是 descriptor 的 App 链接前缀（如 `["/i/"]`），默认不输出。
 
 SQLite schema 不是当前的 v10 时拒绝启动。不提供迁移工具：旧库需停机后重建（见「Realm
 provision 与数据」）。

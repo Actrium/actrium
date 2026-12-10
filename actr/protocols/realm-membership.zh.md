@@ -4,7 +4,7 @@
 
 状态：初始草案。
 
-本文定义一个 Realm 的成员如何凭一次性 Realm 邀请加入、如何为每个客户端登记 Realm 客户端 key、
+本文定义一个 Realm 的成员如何凭一次性 App 邀请加入、如何为每个客户端登记 Realm 客户端 key、
 如何管理成员，以及 Actr Host 申请 Actr credential 时如何证明 membership。
 
 ## 1. 范围与模型
@@ -20,7 +20,7 @@ Realm；本机 Realm 没有成员与邀请。
   多个安装），每把可单独撤销；**MUST NOT** 跨 Realm 复用。
 - **Realm membership**：成员为 `active`，且请求所用的 Realm 客户端 key 已登记、未撤销。没有单独的
   membership credential。
-- **Realm 邀请**：一次性 secret，兑换一次后失效。它或者带一个角色（邀请新成员），或者指向一个已有
+- **App 邀请**：一次性 secret，兑换一次后失效。它或者带一个角色（邀请新成员），或者指向一个已有
   成员（为其添加客户端）。
 
 v1 不定义 Actr Facility Provider 账号、多个 owner 或域名级 SSO。
@@ -34,7 +34,7 @@ v1 不定义 Actr Facility Provider 账号、多个 owner 或域名级 SSO。
   16 个小写十六进制字符。Actr Facility Provider 只保存 secret 的 SHA-256。
 - `member_id`：Actr Facility Provider 分配的 16 个小写十六进制字符，在该 Realm 内不复用。
 
-## 3. Realm 邀请
+## 3. App 邀请
 
 邀请是 JSON 对象：
 
@@ -49,7 +49,7 @@ v1 不定义 Actr Facility Provider 账号、多个 owner 或域名级 SSO。
 
 文本形式为 `ri_` 后接该 JSON 的 UTF-8 字节的 base64url（无填充）编码，可放进消息、邮件、二维码或文件。
 
-- 邀请只经带外渠道交付。它 **MUST NOT** 出现在 `actr://` URI、Realm 链接的 https 形式、query 或
+- 邀请只经带外渠道交付。它 **MUST NOT** 出现在 `actr://` URI、App 链接的 https 形式、query 或
   fragment 中。
 - 内嵌的 `profile` 按 App Profile 第 5 节验证，与经 HTTPS 取得的相同，其 `app.name` **MUST** 等于
   `realm`；Actr Host 仍 **SHOULD** 从 `apps` 位置刷新。
@@ -76,7 +76,7 @@ Membership 请求不带 `requester`。
 | `set_role` | `member_id`、`role`（`editor`/`viewer`） | owner（不能是自己） | 只改角色 |
 | `transfer_owner` | `member_id`、可选 `previous_owner_role`（缺省 `editor`） | owner | 原子地把 owner 交给另一 active 且至少有一把未撤销客户端 key 的成员，原 owner 改为指定角色 |
 | `leave` | 无 | 非 owner 成员 | 移除自己，效果同 `remove_member` |
-| `update_realm` | 按需提交完整包选择（`primary_package`、`front_package` 和 `packages`）、`display_name` 或 `status: "retired"` | owner，仅限 AFP 域名下的 Realm | AFP 校验并签署更高 sequence 的 Profile，返回 `{realm, sequence}`（App Profile §7.2、§7.4）。 |
+| `update_realm` | 按需提交完整包选择（`primary_package`、`front_package` 和 `packages`）、`display_name` 或 `status: "retired"` | owner，仅限 AFP 域名下的 App | AFP 校验并签署更高 sequence 的 Profile，返回 `{realm, sequence}`（App Profile §7.2、§7.4）。 |
 
 提交包选择后，调用方验证 AFP 签发的 Profile，并核对两个引用和完整包表。见 [App Profile §7.2](app-profile.zh.md#72-更新)。
 
@@ -84,7 +84,7 @@ Membership 请求不带 `requester`。
 key **MUST** 是该 Realm 已登记、未撤销、属于 `active` 成员的 Realm 客户端 key。
 
 Actr Facility Provider 先检查角色，再查找目标：无权执行的请求一律 `forbidden`，不以 `not_found` 透露目标是否存在。
-其他 Realm 的更新与退役仍由 App 签名 key 持有方经 Realm 管理请求完成，对它们发 `update_realm` 得到 `forbidden`。
+其他 Realm 的更新与退役仍由 App 签名 key 持有方经 App 管理请求完成，对它们发 `update_realm` 得到 `forbidden`。
 
 `label` 是客户端名称，至多 64 个字符，供成员辨认自己的客户端。`invite_expires_at` 为 RFC 3339 时间，不超过
 签发时刻后 30 天。
@@ -141,7 +141,7 @@ owner 邀请是 `role = owner` 的邀请，有效期 7 天。签发新的 owner 
 - **其他域名的 Realm。** App 签名 key 持有方首次以 `publish_profile` 激活 Realm 时，响应一次性携带
   `owner_invite`（文本形式）；此后以 `reissue_owner_invite`（App Profile 第 8 节）签发新的，用于 owner 丢失
   全部客户端时的恢复。
-- **Actr Facility Provider 域名下的 Realm。** v1 只由 Actr Facility Provider 运营者创建，创建时得到 owner 邀请，经带外渠道交给
+- **Actr Facility Provider 域名下的 App。** v1 只由 Actr Facility Provider 运营者创建，创建时得到 owner 邀请，经带外渠道交给
   用户；恢复同样由运营者签发。签发接口不属于本协议。此后 owner 以 `update_realm` 更新或退役该 Realm。
 
 ## 6. Actr credential 与 membership

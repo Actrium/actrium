@@ -16,18 +16,18 @@
   `actr.v1`，避免把凭证暴露为页面可读的已选子协议。
 - Actr Publisher 由 Publisher Profile 签名 key 持有方以 `register_publisher` 登记，Actr Publisher
   管理（停用、撤销 key）和配置变更只允许系统管理员调用。其他域名的 Application / Realm 由 App 签名
-  key 持有方以 Realm 管理请求（`create_realm`、`publish_profile`、`reissue_owner_invite`）创建、
+  key 持有方以 App 管理请求（`create_realm`、`publish_profile`、`reissue_owner_invite`）创建、
   更新与退役，`POST` 到 Loran authority descriptor 中的 `realm-management` service link（Actr
-  App Profile 第 8 节，见下文「Realm 管理请求」）；Actr Facility Provider 域名下的 Application / Realm 由
+  App Profile 第 8 节，见下文「App 管理请求」）；Actr Facility Provider 域名下的 Application / Realm 由
   Application Publisher / 系统管理员创建（支持基于 Application Template 或直接选包组合），其 Owner 以 membership 请求 `update_realm` 更新或退役。
-- Realm 成员凭一次性 Realm 邀请加入，每个客户端登记一把 Realm 客户端 key（协议
+- Realm 成员凭一次性 App 邀请加入，每个客户端登记一把 Realm 客户端 key（协议
   `actr/protocols/realm-membership`）。成员管理是 `POST /issuer/membership`（见下文「Realm
   membership」）；Actr credential 的注册、重签与续期带 `x-actr-client-proof`。没有共享的
   Realm secret，也没有 Realm 管理 token。
 - Issuer Signer 是内部信任平面；规范入口是同一 HTTP/2 监听器上的 gRPC，
   不是公开 REST 密钥下载服务。
 
-## Realm discovery
+## App discovery
 
 Loran 不再提供 `/.well-known/actr/realm.json`：它与 `actr/protocols/authority-discovery`
 「`/.well-known/actr` 下不定义子路径」冲突，也无法表达多个 Realm。Realm 的发现走该域名的
@@ -52,7 +52,7 @@ App 签名 key 尚未就绪时 descriptor 返回 `503`。`[authority] links` 配
 `GET /actr/apps/{domain}/{app_id}`（`HEAD` 同）原样返回应用 `<app_id>@<domain>` 已接受的
 App Profile（`application/json`，带 `Access-Control-Allow-Origin: *` 与
 `Cache-Control: public, max-age=300`）。`active` 与 `retired` Realm 都提供；未知、`pending`
-或尚无 App Profile 的 Realm 返回 `404`。Actr Facility Provider 域名下的 Realm 由 Loran 用
+或尚无 App Profile 的 Realm 返回 `404`。Actr Facility Provider 域名下的 App 由 Loran 用
 `realm-signing:<provider>` 签发 App Profile：`issuer.url = <origin>/issuer`，`issuer.keys`
 为该 Realm 当前列出的 issuer key（`id` 为 Signer 数字 key id 的十进制，即 credential `key_id`；
 首把是 Signer 中的 `issuer:<realm>`，轮换见下文「Admin」），`provider.signaling` 的
@@ -70,7 +70,7 @@ descriptor，按 key pin 接受 `app_signing_keys`（Actr Authority Discovery §
 位置取更高 sequence 的 App Profile；退役 App Profile 触发退役事务。已接受 App Profile
 的签名 key 被移除时丢弃该基线，改用由仍列出的 key 签名的 App Profile，取不到则停用该 Realm。
 
-## Realm 管理请求
+## App 管理请求
 
 `POST /actr/realm-management`（Loran 作为 Actr Facility Provider 时提供）接受 Actr 管理信封：JSON 对象，
 含 `op`、`realm`、`provider_id`、`nonce`、`issued_at`、`expires_at`（RFC 3339）、可选
@@ -103,7 +103,7 @@ descriptor，按 key pin 接受 `app_signing_keys`（Actr Authority Discovery §
 
 校验顺序：请求格式、`provider_id` 等于本 Actr Facility Provider ID、有效期不超过 5 分钟且包含当前时间、
 `nonce` 为 1–128 字符（`register_publisher` 之后的步骤见「Publisher Registry」）、Realm 名规范且不在 Actr Facility Provider 域名（及其子域名）下（否则 `403`，
-这些 Realm 由运营者创建）；然后经 Realm discovery 中的抓取器取
+这些 Realm 由运营者创建）；然后经 App discovery 中的抓取器取
 `https://<domain>/.well-known/actr`，按 key pin 接受其 `app_signing_keys`，要求签名 key 为其中
 `active` key；最后才记录 `nonce`（有效期内重复即 `400`）。请求按来源地址限流，抓取按目标主机
 限流并缓存 5 分钟（含失败）。`create_realm` 受 `[realm]` 配额约束：`max_realms`、
@@ -112,7 +112,7 @@ descriptor，按 key pin 接受 `app_signing_keys`（Actr Authority Discovery §
 
 错误以 `{"error": "…"}` 返回：`400` 请求无效，`403` key 或签名不被接受，`404` Realm 不存在，
 `409` 冲突（幂等键、回滚、已退役），`429` 配额，`503` 取不到 descriptor 或 Signer 不可用。
-响应带 `Cache-Control: no-store`。Realm 域签名密钥由 `actr realm keygen` 生成。应用签名请求使用
+响应带 `Cache-Control: no-store`。Realm 域签名密钥由 `actr app keygen` 生成。应用签名请求使用
 `actr app` 的 `create-request`、`sign-profile`、`retire-request`、`reissue-request` 和 `draft-request`。Publisher 用 `actr publisher register`
 以 Publisher Profile 签名 key（`keygen` 格式的 key 文件）签署 `register_publisher` 并发往
 `https://<provider_id>/.well-known/actr` 所列的 `realm-management` 端点（`--endpoint` 可指定，
@@ -127,7 +127,7 @@ descriptor，按 key pin 接受 `app_signing_keys`（Actr Authority Discovery §
 为 `register`/`reissue`/`renew`（须与路径一致），`realm` 等于请求体中的 Realm，`body_sha256` 为
 请求体字节的 SHA-256，由一把 Realm 客户端 key 签名（Actr Realm Membership 第 6 节）。
 `provider_id` 为本 Actr Facility Provider ID；Realm 没有 App Profile（开发与 e2e）时也接受请求的 `Host`
-（小写 `host[:port]`）。nonce 与 Realm 管理请求共用一张表。Realm 客户端 key 是受信 Actr Host 的
+（小写 `host[:port]`）。nonce 与 App 管理请求共用一张表。Realm 客户端 key 是受信 Actr Host 的
 能力，不得下发给 Rill Guest。
 
 证明先于一切 Realm 信息检查：缺失或格式、`op`、`realm`、`body_sha256`、`provider_id`、有效期、
@@ -262,7 +262,7 @@ Realm 分区，发现、路由候选、ServiceSpec 查询与上线通知只涉�
 `actr-pub-<16 hex>`（公钥 SHA-256 的前 16 个十六进制字符）。包注册直接验证
 manifest 与签名，不提供包发布、发布 nonce、包列表或包撤销 API。
 
-Publisher ID 是规范化 DNS 域名。Publisher 以 `register_publisher` 登记（见「Realm 管理请求」）：
+Publisher ID 是规范化 DNS 域名。Publisher 以 `register_publisher` 登记（见「App 管理请求」）：
 Loran 经同一抓取器取 `https://<publisher>/.well-known/actr`，读取其 `publisher` 成员（Publisher
 Profile，`docs/product/actrium-v1` 12 §2），要求 `domain` 等于该域名、在
 `profile_issued_at`–`profile_expires_at` 之内、由 `profile_signing_keys` 中 `active` 的 key 按 JCS
@@ -333,11 +333,11 @@ App ID 使用完整 Realm 名，路径中的 `@` 编码为 `%40`。
   是 Actr Facility Provider（启用 authority 与带 Signer 的 Issuer）时只创建其 Actr Facility Provider 域名下的
   Realm：先建为 `pending`（`pending_ttl_secs` 后过期），Loran 签发首份 App Profile 后转为
   `active`，签发失败则丢弃该 `pending` 行；其他域名的
-  Realm 由持有方以 Realm 管理请求创建。Loran 不是 Actr Facility Provider 时创建没有 App Profile 的
+  Realm 由持有方以 App 管理请求创建。Loran 不是 Actr Facility Provider 时创建没有 App Profile 的
   `active` Realm，不接受包选择、`display_name` 与 `application_template_id`；
 - `POST /admin/api/apps/{app_id}/owner-invite`：为 `active` 应用签发新的 owner 邀请（owner
   恢复），响应 `{"success", "app_id", "owner_invite", "expires_at"}`，此前未用的 owner 邀请失效。只用于
-  Actr Facility Provider 域名下的 Realm 与没有 App Profile 的 Realm，其他 Realm 由持有方
+  Actr Facility Provider 域名下的 App 与没有 App Profile 的 Realm，其他 Realm 由持有方
   `reissue_owner_invite`（`409`）；Realm 不是 `active` 时 `400`；
 - `GET /admin/api/apps/{app_id}/members`：只读的成员、客户端（key id、公钥、名称、登记 / 最近使用 /
   撤销时间）与未用邀请，供支持与滥用排查；运营者处置滥用用停用或退役，不直接改成员；
@@ -353,16 +353,16 @@ App ID 使用完整 Realm 名，路径中的 `@` 编码为 `%40`。
   `enabled = false` 即暂停应用访问、`true` 即恢复，App ID 固定；
 - `POST /admin/api/realms/{realm}/issuer-key/rotate`：开始轮换该 `active` Realm 的 issuer key
   （App Profile §6.1），响应 `{"success", "realm", "key_id"}`。新 key 先在 Signer 中生成并
-  列入 App Profile（Actr Facility Provider 域名下的 Realm 由 Loran 立即签新 App Profile；其他域名
+  列入 App Profile（Actr Facility Provider 域名下的 App 由 Loran 立即签新 App Profile；其他域名
   的 Realm 由持有方经 `draft_profile` 取得并发布），列出它的 App Profile 被接受满 24 小时后
   Loran 改用它签发，旧 key 以 `retired` 列出直到最后一个 credential 过期再过 5 分钟，然后移除并
   在 Signer 中退役。并发轮换只有一个能列出新 key，另一个（以及与 Realm 退役竞态的轮换）把刚在
   Signer 中生成的 key 当即退役（此时 Signer 不可用则只记日志，key 留在 Signer 中但不被列出、不签发）。Realm 不是 `active`、已有待切换的 key 或仍列着 3 把 key 时返回 `400`，
-  Loran 不是 Actr Facility Provider 时返回 `503`。Actr Facility Provider 域名下的 Realm 每 90 天自动轮换；
+  Loran 不是 Actr Facility Provider 时返回 `503`。Actr Facility Provider 域名下的 App 每 90 天自动轮换；
 - `POST /admin/api/apps/{app_id}/retire`：退役应用。单一事务中删除该 Realm 的连接 ACL、待连接
   注册、邀请、renewal token 与 `/renew`、`/reissue` 的 attempt 记录，保留已签发身份登记、撤销表、
   成员与 Realm 客户端 key；`realm` 行以 `retired` 状态永久保留，
-  作为 Actr Facility Provider tombstone，Realm 名不复用。没有硬删除。Actr Facility Provider 域名下的 Realm 由
+  作为 Actr Facility Provider tombstone，Realm 名不复用。没有硬删除。Actr Facility Provider 域名下的 App 由
   Loran 签发退役 App Profile 并在同一事务中退役；其他域名的 Realm 若已有 key 持有方签名的
   App Profile，运营者不能退役（只能停用），退役只由持有方发布的退役 App Profile 触发。
   事务提交后，Signaling 删除该 Realm 的 Actr Registry 记录（内存与缓存）与 presence 订阅并
@@ -373,12 +373,12 @@ gRPC `NodeAdminService` 对应 `CreateRealm`/`GetRealm`/`UpdateRealm`/`ListRealm
 `RetireRealm`，同样按 Realm 名寻址；`CreateRealm` 新建的 Realm 在响应中一次性带 `owner_invite`。
 Loran 是 Actr Facility Provider 时 `CreateRealm` 不能新建 Realm（请求缺少完整包选择），只能更新已有 Realm。
 
-Actr Facility Provider 域名下的 Realm 在 v1 只由运营者创建；由用户以 Actr Facility Provider 账号自助创建属于
+Actr Facility Provider 域名下的 App 在 v1 只由运营者创建；由用户以 Actr Facility Provider 账号自助创建属于
 后续能力。
 
 ### 身份变化的重新确认
 
-某 Realm 域名的 `app_signing_keys`、或已登记 publisher 的 Publisher Profile 签名 key 链接不到
+某 App 域名的 `app_signing_keys`、或已登记 publisher 的 Publisher Profile 签名 key 链接不到
 已 pin 的 key（或同 id 换了公钥等被 pin 拒绝）时，Loran 一律拒绝，不自动接受。运营者经以下
 admin 接口核对后手动接受（Actr Authority Discovery §4.4 第 6 步）：
 
@@ -393,7 +393,7 @@ admin 接口核对后手动接受（Actr Authority Discovery §4.4 第 6 步）�
   又变了）或 publisher 已停用时 `409`；取不到或文档本身无效时与 GET 相同 `503`；Publisher Profile
   的包签名 key 不合 `register_publisher` 规则时 `400`。响应含 `previous` 与新的
   `pinned`，并写一条审计记录（`identity.confirm`，before/after 为两组 key）。Realm 写入由 superv
-  管理时 Realm 域名的确认返回 `403`。
+  管理时 App 域名的确认返回 `403`。
 
 Admin Web 的 Applications 页与 Publisher Registry 页各有对应的核对与「Accept new identity」操作。
 

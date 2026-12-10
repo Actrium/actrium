@@ -10,7 +10,7 @@ Well-Known URI 登记项所引用的规范。
 ## 1. 范围
 
 每个域名在 `https://<domain>/.well-known/actr` 发布一份公开的 authority descriptor，说明
-该域名提供哪些 Actr 服务，并可携带 App 签名 key、Publisher Profile 和 Realm 链接前缀。
+该域名提供哪些 Actr 服务，并可携带 App 签名 key、Publisher Profile 和 App 链接前缀。
 它不定义运行时 Actr discovery、signaling、认证或 ICE configuration 的协议；`actr:` URI
 由 [Actr URI 规范](uri.zh.md) 定义。
 
@@ -129,7 +129,7 @@ request 时使用的 authority 一致。redirect 不改变此绑定关系。
 | `ice-config` | 按 [Actr ICE Configuration](ice-configuration.zh.md) 获取 ICE server 配置，并在授权后取得短期 TURN credential。 |
 | `contracts` | 获取公开的 Actr contract 和 interface description。 |
 | `apps` | 从存放位置获取以该域名命名的各 Realm 的签名 App Profile，见 [Actr App Profile](app-profile.zh.md)。protocol 值为 `actr-app-profile/1`。 |
-| `realm-management` | 接受该 authority 作为 Actr Facility Provider 所服务 Realm 的 Realm 管理请求（`POST`），见 [Actr App Profile](app-profile.zh.md) 第 8 节。protocol 值为 `actr-realm-management/1`。 |
+| `realm-management` | 接受该 authority 作为 Actr Facility Provider 所服务 Realm 的 App 管理请求（`POST`），见 [Actr App Profile](app-profile.zh.md) 第 8 节。protocol 值为 `actr-realm-management/1`。 |
 
 extension relation 值 **MUST** 是由扩展作者控制的 absolute URI，以避免与短 core
 relation name 冲突。
@@ -245,7 +245,7 @@ Publisher Profile 使用 snake_case member 名与 `"schema": "actr.publisher/v1"
 ### 4.6 `links`
 
 `links` 是可选 member：路径前缀的数组，每项以 `/` 开头并以 `/` 结尾，至少含一段（不能只是 `/`），
-例如 `["/i/"]`。它声明本域名下哪些 https 路径是 Realm 链接：`https://<domain><前缀><realm_id>…`
+例如 `["/i/"]`。它声明本域名下哪些 https 路径是 App 链接：`https://<domain><前缀><realm_id>…`
 对应 `actr://<domain>/<realm_id>…`（[Actr URI 规范](uri.zh.md) 第 3 节）。
 
 - 前缀由域名自行选择，本规范不定义默认值。

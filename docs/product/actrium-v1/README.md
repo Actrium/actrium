@@ -32,7 +32,7 @@ Its main value is not drawing fewer layers, but giving each layer exactly one re
 - Keel Guest is the only front-end code the program developer can customize.
 - Each instance has one Service, which holds state; Front only connects to it.
 - Workspace is held by the Service; Front never touches paths, keys or the underlying storage.
-- An Application is the upper-layer object and a Realm is its internal identity and trust boundary (1:1 in v1), addressed by `actr://<Realm domain>/<realm_id>`; the selected Actr Packages are recorded in the App Profile.
+- An Application is the upper-layer object and a Realm is its internal identity and trust boundary (1:1 in v1), addressed by `actr://<App domain>/<realm_id>`; the selected Actr Packages are recorded in the App Profile.
 - `ActrId` has the form `<serial>.<realm_id>@<domain>`, carries its own Realm name and contains no Actr type; once an `ActrId` is known it must not be load-balanced.
 - `ActrType` (`publisher/name@version`) exactly identifies an immutable Actr Package version.
 - A Realm backs one Application and governs its identity, admission and network entry; a domain is only used to name Realms; signaling and TURN/Relay are shared platform services provided by an AFP and delegated by the Realm.
@@ -55,7 +55,7 @@ But it depends on three foundational capabilities that must be completed first:
 | D-006 | Actrium provides the native Front Host. The Publisher supplies the Keel Guest and Service Workloads with their resources and declarations. |
 | D-007 | In v1, third-party Front Guests only support the Keel JS Guest, and it is fixed to a QuickJS backend with a hard timeout and heap cap. |
 | D-008 | Each `actr-package/2` archive declares one Actr type and Workload. Its Publisher signs the manifest inside the archive. The Front declares its required Service dependency. |
-| D-009 | A link only points to an instance and uses the `actr://<Realm domain>/<realm_id>` form; opening a link only connects to that instance and must not silently create a new one on failure. Creating an instance is a local operation inside Actrium, not a link. |
+| D-009 | A link only points to an instance and uses the `actr://<App domain>/<realm_id>` form; opening a link only connects to that instance and must not silently create a new one on failure. Creating an instance is a local operation inside Actrium, not a link. |
 | D-010 | Publisher identity is a normalized domain without a port. Its Publisher Profile supplies the trusted keys for package verification. |
 | D-011 | Marketplace is a source of discovery, review and revocation information, not a Publisher naming authority; the domain and the package signature are the provenance chain. |
 | D-012 | A v1 ActrId must contain a verifiable Realm name (`<realm_id>@<domain>`, e.g. `notes@acme.com`); the program type is not in the ActrId. It is a public address and cryptographic identity, not a bearer token: knowing the address does not grant the right to connect. |
@@ -64,7 +64,7 @@ But it depends on three foundational capabilities that must be completed first:
 | D-015 | An Actr credential proves the Actr key, identity and claims; it does not prove what code the other side is actually running. How an application authorizes on that basis is up to the application; see [Application development guidance](app-development-guidance.md). |
 | D-016 | A Service manifest's `[workspace]` declares requirement, requested access, and supported Providers. The deployment or instance-creation flow determines provisioning, and the Host stores the actual binding and grant per instance. |
 | D-017 | Deletion is split into recoverable Trashed and unrecoverable Purged/Deleted; deleting the Workspace is always a separate action. |
-| D-018 | Publisher and Realm domain bootstrap always uses HTTPS 443 (i.e. `https://<domain>/.well-known/actr`); the App Profile comes from the HTTPS location declared by `apps`, and it pins the selected packages and the Actr Facility Provider endpoints (which may carry ports). When the App Profile cannot be fetched or fails verification, no Actr Facility Provider other than the App Profile's own may be used. |
+| D-018 | Publisher and App domain bootstrap always uses HTTPS 443 (i.e. `https://<domain>/.well-known/actr`); the App Profile comes from the HTTPS location declared by `apps`, and it pins the selected packages and the Actr Facility Provider endpoints (which may carry ports). When the App Profile cannot be fetched or fails verification, no Actr Facility Provider other than the App Profile's own may be used. |
 | D-019 | Application assurance is aggregated over a rootless effective-dependency graph; when the channel is valid and `Ready`, the displayed color takes the weakest of all node conclusions. Front only locates, it is not the graph root. |
 | D-020 | `ActrAssurance` is issued by a verifier, `issuer ≠ subject`. The Actr Host may evaluate the Guest and provide evidence, but must not self-sign its own final conclusion. |
 | D-021 | The top level has only green / yellow / red; when a facet is not ready, the display shows "cannot be established," not a fourth color. Unknown is not a confirmed leak, but it must never be displayed as green. |
@@ -93,7 +93,7 @@ Recommended reading order:
 1. [Product definition](01-product-definition.md): why, for whom, what, and what not.
 2. [Domain model](02-domain-model.md): the relationships among Tab, Front Actr, Service Actr, Workspace, Actr Package, Application Template, Application and Realm.
 3. [User experience](03-user-experience.md): from the address bar to the Program Catalog, the Service Inventory and error recovery.
-4. [Realm links and the address bar](04-uri-and-resolution.md): how an Application address is shown, opened, saved and shared.
+4. [App links and the address bar](04-uri-and-resolution.md): how an Application address is shown, opened, saved and shared.
 5. [Actr Package and HTTPS distribution](05-program-package-and-distribution.md): the Actr Publisher, the `.actr` package, the marketplace and updates.
 6. [Runtime and the Front–Service protocol](06-runtime-and-protocol.md): the Native Host, the Keel Guest, capability boundaries and the session protocol.
 7. [Realm, signaling, TURN and identity](07-realm-network-and-identity.md): the trust chain, network discovery and port policy.

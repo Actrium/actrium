@@ -71,9 +71,9 @@ Application Publisher 负责将所需的 Actr Package 组合成 `Application Tem
 
 ### 3.5 App 签名 key 持有方与 Realm Owner
 
-Realm 域名的所有者即 App 签名 key 持有方：在 authority descriptor 中发布 `app_signing_keys`，按自己的策略认证请求方后授权在该域名下创建 Application / Realm，决定使用哪个 Actr Facility Provider，并负责 App 签名 key 轮换；也可以委托 Actr Facility Provider 代持 key。没有域名就不分配 Realm（本机 Realm 除外）。
+App 域名的所有者即 App 签名 key 持有方：在 authority descriptor 中发布 `app_signing_keys`，按自己的策略认证请求方后授权在该域名下创建 Application / Realm，决定使用哪个 Actr Facility Provider，并负责 App 签名 key 轮换；也可以委托 Actr Facility Provider 代持 key。没有域名就不分配 Realm（本机 Realm 除外）。
 
-Realm Owner（每个 Realm 唯一）负责管理该 Application 对应 Realm 的成员身份（Realm Member）、Actr 准入、连接 ACL、Realm 邀请、客户端撤销与审计，同时拥有应用内的 Owner 角色。
+Realm Owner（每个 Realm 唯一）负责管理该 Application 对应 Realm 的成员身份（Realm Member）、Actr 准入、连接 ACL、App 邀请、客户端撤销与审计，同时拥有应用内的 Owner 角色。
 
 ### 3.6 Marketplace 运营者
 
@@ -83,7 +83,7 @@ Realm Owner（每个 Realm 唯一）负责管理该 Application 对应 Realm 的
 
 ### 4.1 新建实例
 
-> 作为用户，我在程序库里选一个程序点「创建实例」，Actrium 应先验证程序、展示权限、Workspace 与 Realm 域名选择，在所选域名下新建一个 Realm 并在其中创建 Service（默认创建本机 Realm），然后在地址栏显示这个新实例的地址。
+> 作为用户，我在程序库里选一个程序点「创建实例」，Actrium 应先验证程序、展示权限、Workspace 与 App 域名选择，在所选域名下新建一个 Realm 并在其中创建 Service（默认创建本机 Realm），然后在地址栏显示这个新实例的地址。
 
 ### 4.2 连接已有实例
 
@@ -130,7 +130,7 @@ UI-only 程序也使用平台提供的最小 Service，而不是再创造第二�
 
 ### G-03：让地址可读、可复制、可恢复
 
-- Realm 链接 `actr://<Realm 域名>/<realm_id>` 回答「哪个实例」，也就是去哪里验证和寻址；
+- App 链接 `actr://<App 域名>/<realm_id>` 回答「哪个实例」，也就是去哪里验证和寻址；
 - 由签名 App Profile 选择本实例的 Service 与 Front。
 - 地址不携带秘密。
 
@@ -202,7 +202,7 @@ Actrium 接受 `publisher/program@version` 后，该精确 Actr 类型的整包�
 
 - macOS/Windows 桌面端完整闭环；
 - iOS/Android 前台运行与恢复闭环；
-- `actr://` Realm 链接的打开与分享；程序库中新建实例；
+- `actr://` App 链接的打开与分享；程序库中新建实例；
 - Program Catalog 与 Service Inventory；
 - 域名 Publisher、HTTPS 下载、签名和 digest 校验；
 - 固定 Native Front Host + Keel JS Guest；

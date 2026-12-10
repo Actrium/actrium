@@ -18,7 +18,7 @@ What is really missing are product-level invariants and several key semantics:
 
 1. Service ActrId's durable identity;
 2. the formal trust chain between the Publisher domain and the package key;
-3. Realm domains and signing keys, per-instance App Profiles, and Actr Facility Provider delegation;
+3. App domains and signing keys, per-instance App Profiles, and Actr Facility Provider delegation;
 4. separation of Program/Service/Workspace;
 5. a fixed Front Native Host and a controlled Keel Guest;
 6. the create-instance transaction and the Realm-link open flow;
@@ -67,7 +67,7 @@ Turn this document's product semantics into a cross-repository, testable contrac
 
 ### Deliverables
 
-- test vectors for the `actr://` Realm link;
+- test vectors for the `actr://` App link;
 - Publisher Profile schema;
 - Realm selection and package signature verification vectors.
 - the App signing key (the authority descriptor's `app_signing_keys` member and the core `apps` relation, already defined in Actr Authority Discovery §4.3–4.4) and the App Profile schema;
@@ -261,10 +261,10 @@ Turn this document's product semantics into a cross-repository, testable contrac
 ### Deliverables
 
 - domain trust and creating a networked Realm per instance;
-- joining an instance's Realm via a Realm invitation and obtaining Realm membership;
+- joining an instance's Realm via an App invitation and obtaining Realm membership;
 - signaling Actr Facility Provider failover;
 - P2P/TURN;
-- resolving the Realm name from the Realm link and obtaining the App Profile;
+- resolving the Realm name from the App link and obtaining the App Profile;
 - Actr/peer handshake;
 - Attach challenge;
 - exclusive lease/takeover;
@@ -400,7 +400,7 @@ The first demonstrable vertical slice does only:
 4. one separately signed `.actr` Keel JS Guest paired with the Service release.
 5. managed Workspace;
 6. creating an instance from a local package;
-7. the address bar shows the Realm link;
+7. the address bar shows the App link;
 8. the same ActrId recovers after close/restart;
 9. fixed QuickJS;
 10. only the Service RPC is exposed.

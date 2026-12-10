@@ -19,15 +19,15 @@
 
 | ID | Requirement |
 |---|---|
-| FR-URI-001 | Realm links of the form `actr://<Realm domain>/<realm_id>[/<page path>][?…][#…]` MUST be supported; everything after the RealmId is passed to the application as-is. |
+| FR-URI-001 | App links of the form `actr://<App domain>/<realm_id>[/<page path>][?…][#…]` MUST be supported; everything after the RealmId is passed to the application as-is. |
 | FR-URI-002 | When opening an existing Realm, Actrium MUST verify the signed Profile and fetch only the selected Front archive. It MUST verify that archive, match its required Service dependency to the signed Service reference, and confirm the RPC contract during Attach to the authenticated Service. |
 | FR-URI-003 | An Attach failure MUST NOT trigger load balancing, downgrading to another version, switching Realm, or creating a substitute instance. |
 | FR-URI-004 | The Service Actr type MUST match the primary package's manifest. |
-| FR-URI-005 | A Realm link MUST NOT contain a credential, session secret, Workspace secret or bearer invite. |
-| FR-URI-006 | A Realm link MUST NOT contain a port; development origins are distinguished only through the package address (localhost, loopback addresses or a private CA). |
+| FR-URI-005 | An App link MUST NOT contain a credential, session secret, Workspace secret or bearer invite. |
+| FR-URI-006 | An App link MUST NOT contain a port; development origins are distinguished only through the package address (localhost, loopback addresses or a private CA). |
 | FR-URI-007 | Realm-link input and sharing MUST use `actr://` only; an `https://` input MUST be rejected with `URI_SCHEME_INVALID`, not converted via `links`. |
 | FR-URI-008 | The parser MUST implement IDNA, illegal-encoding and control-character checks. |
-| FR-URI-009 | Creating an instance is a local Actrium operation and is not triggered by a link; on success the address bar shows that instance's Realm link. |
+| FR-URI-009 | Creating an instance is a local Actrium operation and is not triggered by a link; on success the address bar shows that instance's App link. |
 
 ### 1.3 Program Catalog and distribution
 
@@ -111,12 +111,12 @@
 | FR-NET-011 | Service offline MUST be a distinguishable state; it must not degrade into the same-type discovery path. |
 | FR-NET-012 | In v1, multiple signaling endpoints may only serve as failover within the same Realm's control plane; implicit cross-control-plane federation is not supported. |
 | FR-NET-013 | A local Realm's ActrId MUST use the local pseudo-domain `<installation-id>.actr.alt`, which is forbidden to be copied as a cross-device link. |
-| FR-NET-015 | A Realm domain's bootstrap (`https://<domain>/.well-known/actr`) MUST be pinned to HTTPS 443, and rollback MUST be prevented by the App signing key rotation chain plus the App Profile's sequence number (an App Profile does not expire). |
-| FR-NET-016 | Actrium MUST provide flows for trusting a domain, joining an instance's Realm via a Realm invitation, adding a client, re-authentication, client revocation, member management (owner only), leaving, owner recovery, and handling App signing key changes. |
+| FR-NET-015 | An App domain's bootstrap (`https://<domain>/.well-known/actr`) MUST be pinned to HTTPS 443, and rollback MUST be prevented by the App signing key rotation chain plus the App Profile's sequence number (an App Profile does not expire). |
+| FR-NET-016 | Actrium MUST provide flows for trusting a domain, joining an instance's Realm via an App invitation, adding a client, re-authentication, client revocation, member management (owner only), leaving, owner recovery, and handling App signing key changes. |
 | FR-NET-017 | Creating an instance MUST create a new Realm under the chosen domain; the RealmId is unique within the domain, immutable after creation, and never reused after retirement. |
 | FR-NET-018 | A Service upgrade MUST publish the complete selection with the new primary archive in a higher-sequence signed Profile and create the Service in the same Realm. Migration to another Realm MUST produce a new ActrId. |
 | FR-NET-019 | When the App Profile cannot be fetched, fails verification, or is retired, Actrium MUST NOT use any Actr Facility Provider other than the one specified in the App Profile to communicate with that Realm (including services listed in the authority descriptor's `services`). |
-| FR-NET-020 | The Realm domain chosen for creating an instance MUST already be trusted, or first trust MUST be established on the creation confirmation page; no domain means no Realm is assigned (except the local Realm); creation MUST be authorized by the holder of that Realm domain's App signing key: for any other Realm domain, the holder's signing service signs an Actr management envelope and the confirmation page shows that Realm domain as the trust root; when the Realm domain equals or belongs to the Actr Facility Provider ID, in v1 only that Actr Facility Provider's operator creates the Realm, the user joins with the owner invite the operator hands over, and the confirmation page shows the Actr Facility Provider as the trust root. |
+| FR-NET-020 | The App domain chosen for creating an instance MUST already be trusted, or first trust MUST be established on the creation confirmation page; no domain means no Realm is assigned (except the local Realm); creation MUST be authorized by the holder of that App domain's App signing key: for any other App domain, the holder's signing service signs an Actr management envelope and the confirmation page shows that App domain as the trust root; when the App domain equals or belongs to the Actr Facility Provider ID, in v1 only that Actr Facility Provider's operator creates the Realm, the user joins with the owner invite the operator hands over, and the confirmation page shows the Actr Facility Provider as the trust root. |
 | FR-NET-021 | Each networked Realm MUST have exactly one owner (its creator or whoever received ownership by transfer); an ownership transfer MUST be atomic, with the previous owner becoming an editor by default; the owner MUST transfer before leaving and MUST NOT revoke its own last client; multiple owners are not part of v1. |
 | FR-NET-022 | Each client MUST register a separate Realm client key in each Realm; registering, reissuing and renewing an Actr credential MUST all prove possession with a signature by that key, and the Issuer issues only for registered, unrevoked keys of active members; a shared Realm registration secret MUST NOT be used. |
 | FR-NET-023 | Revoking a Realm client key MUST immediately refuse its new Actr credentials, revoke the unused invites it issued, disable the Actrs bound to it, and close their signaling connections and TURN allocations; removing a member and leaving a Realm MUST revoke all of that member's client keys; changing a role changes only application permissions and takes effect in the member's next Actr credential. |
@@ -137,7 +137,7 @@
 | FR-SEC-009 | Trashing, quarantining or purging a Service MUST NOT automatically delete the Workspace. |
 | FR-SEC-010 | Telemetry MUST default to off; once a user or administrator enables it, sensitive identifiers MUST still be minimized. |
 | FR-SEC-011 | Revoking a grant MUST immediately invalidate the corresponding capability handle, and terminate or downgrade active sessions. |
-| FR-SEC-012 | A Realm invitation MUST be one-time, expirable and revocable, redeemed with a signature by a new Realm client key and consumed atomically, and MUST NOT enter an instance's URI as a bearer secret; expired, used, revoked and Realm-mismatched invitations MUST be distinct errors. |
+| FR-SEC-012 | An App invitation MUST be one-time, expirable and revocable, redeemed with a signature by a new Realm client key and consumed atomically, and MUST NOT enter an instance's URI as a bearer secret; expired, used, revoked and Realm-mismatched invitations MUST be distinct errors. |
 | FR-SEC-013 | Application permissions MUST support at least owner/editor/viewer roles, and MUST keep Realm membership separate from instance authorization: membership only decides whether one can enter that instance's network (a prerequisite for obtaining an Actr credential, connecting to signaling and doing the Attach handshake); roles and permissions inside the instance are still decided by application permissions and session authorization; the member role is kept by the Actr Facility Provider, written into the Actr credential and enforced by the Service, and a session never outlives the Front credential. |
 | FR-SEC-014 | The application color MUST be expressed as separate fields for lifecycle, reachability, health and enforcement. |
 | FR-SEC-015 | The application graph MUST be a rootless connected component of effective dependencies and MUST include every effective `Transfer(ActrId)` member. |
@@ -280,7 +280,7 @@ Any increase MUST still be bounded by the platform's cap and permission policy.
 
 **Given** a user selects the uninstalled `notes.example/team-notes@1.4.2` in the Program Catalog<br>
 **When** they create an instance and confirm permissions/Workspace<br>
-**Then** Actrium verifies the separate Service and Front packages, creates exactly one Realm and one Service, obtains a persistent ActrId, shows that instance's Realm link in the address bar, Attaches, and displays the verified Guest.
+**Then** Actrium verifies the separate Service and Front packages, creates exactly one Realm and one Service, obtains a persistent ActrId, shows that instance's App link in the address bar, Attaches, and displays the verified Guest.
 
 ### AC-002: Refresh does not duplicate creation
 
@@ -290,7 +290,7 @@ Any increase MUST still be bounded by the platform's cap and permission policy.
 
 ### AC-003: A specific instance is offline
 
-**Given** the Service that a Realm link points to is offline<br>
+**Given** the Service that an App link points to is offline<br>
 **When** the link is opened<br>
 **Then** if the local Inventory knows it is stopped, a start entry point is shown; if there is no remote host-state proof, offline/unreachable is shown; neither path creates a same-type instance or invokes type discovery.
 
@@ -328,7 +328,7 @@ Any increase MUST still be bounded by the platform's cap and permission policy.
 
 **Given** a local Service has been created<br>
 **When** Actrium fully quits and restarts<br>
-**Then** the Service recovers with the same ActrId; Realm links in favorites and history still connect.
+**Then** the Service recovers with the same ActrId; App links in favorites and history still connect.
 
 ### AC-010: Exclusive session
 
@@ -384,9 +384,9 @@ Any increase MUST still be bounded by the platform's cap and permission policy.
 **When** the user opens an existing instance<br>
 **Then** the Guest/Service does not load, while Workspace export and the security explanation remain available.
 
-### AC-019: Local Realm link
+### AC-019: Local App link
 
-**Given** a Realm link uses another installation's local pseudo-domain `<installation-id>.actr.alt`<br>
+**Given** an App link uses another installation's local pseudo-domain `<installation-id>.actr.alt`<br>
 **When** the current device opens it or tries to share it<br>
 **Then** the connection is rejected with `URI_LOCAL_REALM_FOREIGN` and sharing is disabled; it must not be interpreted as a Realm under some DNS domain.
 
@@ -399,8 +399,8 @@ Any increase MUST still be bounded by the platform's cap and permission policy.
 ### AC-022: An invitation is not a URL permission
 
 **Given** an owner issues a one-time editor invitation to a member<br>
-**When** the member reuses the invitation after accepting it, or a third party obtains only the same Realm link<br>
-**Then** replaying the invitation fails; the third party still has no application permission; the Realm link contains no invitation secret.
+**When** the member reuses the invitation after accepting it, or a third party obtains only the same App link<br>
+**Then** replaying the invitation fails; the third party still has no application permission; the App link contains no invitation secret.
 
 ### AC-023: Remote management boundary
 
@@ -573,7 +573,7 @@ Any increase MUST still be bounded by the platform's cap and permission policy.
 ### AC-051: Creating an instance creates a new Realm
 
 **Given** the user has already trusted the domain `team.example`<br>
-**When** they select `notes.example/team-notes@1.4.2`, create an instance with `team.example` as the Realm domain, and confirm<br>
+**When** they select `notes.example/team-notes@1.4.2`, create an instance with `team.example` as the App domain, and confirm<br>
 **Then** a new Realm is created under `team.example` (e.g. `k7m2q9xh@team.example`) whose App Profile names the selected Service and Front in `packages`, and the address bar shows `actr://team.example/k7m2q9xh`; creating again yields another Realm rather than reusing the first.
 
 ### AC-052: A Realm is bound to its Actr Facility Provider
@@ -582,23 +582,23 @@ Any increase MUST still be bounded by the platform's cap and permission policy.
 **When** the Service and Front reconnect<br>
 **Then** that App Profile is rejected with `ACTR_FACILITY_PROVIDER_MISMATCH`, and the new Actr Facility Provider is not contacted; a higher-`sequence` App Profile that rotates the Realm issuer key within the same Actr Facility Provider takes effect normally, with the Realm name and ActrId unchanged.
 
-### AC-053: A retired Realm
+### AC-053: A retired App
 
 **Given** the domain owner has published an App Profile with `status = retired`<br>
-**When** that Realm's Realm link is opened<br>
+**When** that Realm's App link is opened<br>
 **Then** the connection is rejected with a stable error, and the same RealmId cannot be reused for a new Realm.
 
 ### AC-054: No fallback when the App Profile is unavailable
 
 **Given** the instance Realm's App Profile cannot be fetched or fails signature verification, while that domain's authority descriptor declares services such as signaling in `services`<br>
-**When** the user opens that instance's Realm link<br>
+**When** the user opens that instance's App link<br>
 **Then** a Realm-unreachable or security error is shown; neither those services nor any other Actr Facility Provider is contacted, and no substitute instance is created.
 
 ### AC-055: Create transaction failure and retry
 
-**Given** the user confirms creating an instance under a Realm domain<br>
+**Given** the user confirms creating an instance under an App domain<br>
 **When** the App signing key holder is unreachable, or the Actr Facility Provider fails to activate the Realm, and the user then retries with the same `idempotency_key`<br>
-**Then** no Service is produced on failure; the retry continues the same pending Realm (same RealmId; the Actr Facility Provider identifies it by `(realm, requester)`) instead of creating a new Realm; an expired pending Realm is cleaned up automatically.
+**Then** no Service is produced on failure; the retry continues the same pending App (same RealmId; the Actr Facility Provider identifies it by `(realm, requester)`) instead of creating a new Realm; an expired pending App is cleaned up automatically.
 
 ### AC-056: Distinct invitation errors
 

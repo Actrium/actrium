@@ -306,7 +306,7 @@ realm
 
 An instance uses the Realm name as its business primary key (unchanged across upgrades); the current Service's ActrId is recorded as a field; `actr_id_hash` is only used for indexing and directories.
 
-`realm_domain` records each trusted Realm domain and its App signing keys (the `app_signing_keys` member from `https://<domain>/.well-known/actr`, defined in Actr Authority Discovery §4.4; `signing_keys` holds every key the domain has ever had accepted with its last state — `id`, public key and `active`, `retired` or removed; removed keys are kept too, so an `id` cannot change its public key and a removed key is never accepted again; `signing_keys_sequence` is the accepted `sequence` and `signing_keys_digest` the digest of the accepted member, which tells whether a member with the same `sequence` has the same content; after the user re-confirms an identity change these records are cleared and the new member becomes the baseline), refreshed together with the App Profile so that removing a key invalidates the App Profiles it signed; `realm` records each instance Realm, with `profile_sequence` and `provider_id` used to reject a rolled-back App Profile or one whose `provider.id` has changed (a local Realm has no App Profile, so both are empty), and `client_key_ref` points at that Realm's own Realm client key (never reused across Realms). Both are keyed by the full Realm name.
+`realm_domain` records each trusted App domain and its App signing keys (the `app_signing_keys` member from `https://<domain>/.well-known/actr`, defined in Actr Authority Discovery §4.4; `signing_keys` holds every key the domain has ever had accepted with its last state — `id`, public key and `active`, `retired` or removed; removed keys are kept too, so an `id` cannot change its public key and a removed key is never accepted again; `signing_keys_sequence` is the accepted `sequence` and `signing_keys_digest` the digest of the accepted member, which tells whether a member with the same `sequence` has the same content; after the user re-confirms an identity change these records are cleared and the new member becomes the baseline), refreshed together with the App Profile so that removing a key invalidates the App Profiles it signed; `realm` records each instance Realm, with `profile_sequence` and `provider_id` used to reject a rolled-back App Profile or one whose `provider.id` has changed (a local Realm has no App Profile, so both are empty), and `client_key_ref` points at that Realm's own Realm client key (never reused across Realms). Both are keyed by the full Realm name.
 
 `ApplicationAssurance` is a derived conclusion for the current facet, not a permanent property of the Service. It must be recomputed after cache expiry, Tab recreation, or a state or graph change; display also requires `Ready`. Raw attestation tokens and the full remote topology are preferably kept in a short-lived encrypted cache or in memory, and must not be persisted to disk in plaintext long-term just for the UI's convenience.
 
@@ -426,7 +426,7 @@ Advantages:
 - the old and new contracts can coexist;
 - the old ActrId is never said to have become the new type.
 
-The upgrade changes the Service's ActrId and carries over the Realm link, membership, and
+The upgrade changes the Service's ActrId and carries over the App link, membership, and
 application permissions. On another device, the Host verifies the updated Profile and selected Front before attaching to the new Service.
 
 To change any package selection, submit both references and the complete map, increase `sequence` and sign again. Identity and Workspace migration,
@@ -443,7 +443,7 @@ Migrating the host within the same Realm and the same Actr Type can keep the Act
 5. the Realm's presence is updated;
 6. the new host starts;
 7. the old host destroys its copy of the key;
-8. Front reconnects using the original Realm link.
+8. Front reconnects using the original App link.
 
 If the Workspace was originally a local directory on the old device, it must be migrated separately or kept remotely accessible. That the ActrId can migrate does not mean the Workspace automatically can.
 

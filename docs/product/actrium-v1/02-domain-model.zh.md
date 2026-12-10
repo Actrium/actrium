@@ -76,7 +76,7 @@ Service 不是「程序类型」，也不是可随意替换的负载均衡候选
 Actrium Shell 中的用户交互容器。Tab 保存本地浏览状态，例如：
 
 - 本地 `tab_id`；
-- 当前规范化 Realm 链接（`actr://` URI）；
+- 当前规范化 App 链接（`actr://` URI）；
 - 页面内 route；
 - 后退/前进栈；
 - 显示标题、图标；
@@ -84,7 +84,7 @@ Actrium Shell 中的用户交互容器。Tab 保存本地浏览状态，例如�
 
 Tab 不保存 Workspace 密钥，不拥有业务数据。
 
-Tab record 可以在内存回收后继续存在。此时它是 dormant Tab，没有 live Front Actr；再次激活时由同一 Realm 链接重建新的 Front Actr。
+Tab record 可以在内存回收后继续存在。此时它是 dormant Tab，没有 live Front Actr；再次激活时由同一 App 链接重建新的 Front Actr。
 
 ### 2.6 Workspace
 
@@ -105,7 +105,7 @@ WorkspaceBinding
 
 ### 2.7 Realm
 
-Actrium 内部用于划分 Actr 网络中身份与信任治理边界的概念；上层业务使用 Application 表达应用，v1 中一个 Application 对应一个 Realm。创建 Application 时，在所选 Realm 域名下对应创建一个 Realm；该 Application 的
+Actrium 内部用于划分 Actr 网络中身份与信任治理边界的概念；上层业务使用 Application 表达应用，v1 中一个 Application 对应一个 Realm。创建 Application 时，在所选 App 域名下对应创建一个 Realm；该 Application 的
 Service Actr、它编排的其他 Actr，以及 Attach 到它的 Front Actr 都属于这个 Realm。Realm 不跟单个 Actr Package 或 Application Template 走，也不是组织级成员域。
 
 ```text
@@ -113,14 +113,14 @@ Realm 名 = <realm_id>@<domain>                      # 联网，如 k7m2q9xh@acm
          | <realm_id>@<installation-id>.actr.alt    # 本机
 ```
 
-- Realm 域名归域名所有者，只用作天然唯一、归属可验证的名字，不承载基础设施；本机 Realm 使用
+- App 域名归域名所有者，只用作天然唯一、归属可验证的名字，不承载基础设施；本机 Realm 使用
   伪域名 `<installation-id>.actr.alt`（安装时随机生成，永不经 DNS 解析），归该 Actrium 安装；
 - 域名的 App 签名 key 是该域名下 App Profile 的长期信任根，签署每个 Application 的包选择。
 - RealmId 在域名内唯一、创建后不可修改、退役后永不复用；
 - 一个 Actr Facility Provider（应用创建与管理、信令、STUN/TURN/Relay、Issuer）承载大量 Realm；Realm 在创建时绑定一个 Actr Facility Provider，此后不可更换；
-- 联网 Realm 的成员（Realm Member）由 Actr Facility Provider 记录：只有一位 Owner（可转让），其余为 Editor 或 Viewer；成员凭一次性 Realm 邀请加入，每个客户端登记一把 Realm 客户端 key。本机 Realm 没有成员。
+- 联网 Realm 的成员（Realm Member）由 Actr Facility Provider 记录：只有一位 Owner（可转让），其余为 Editor 或 Viewer；成员凭一次性 App 邀请加入，每个客户端登记一把 Realm 客户端 key。本机 Realm 没有成员。
 
-Actr Publisher 域名命名包与 Actr 类型（谁发布），Realm 域名命名 Application / Realm 部署（谁运营）；同一组 Actr Package 或同一 Application Template 可以用于 `notes@acme.com`，也可以用于 `notes@foo.org`。
+Actr Publisher 域名命名包与 Actr 类型（谁发布），App 域名命名 Application / Realm 部署（谁运营）；同一组 Actr Package 或同一 Application Template 可以用于 `notes@acme.com`，也可以用于 `notes@foo.org`。
 
 Realm 用 `primary_package` 和 `front_package` 从 `packages` 中选择 Service 和 Front。获授权的部署配置决定运行哪些 Actr。见 [App Profile §4](../../../actr/protocols/app-profile.zh.md#4-app-profile-格式)。
 
@@ -166,7 +166,7 @@ Service 1 ── 0..1 Workspace
 
 Actrium v1 的会话策略为 `exclusive`。
 
-- 本机已打开同一 Service 时，打开相同 Realm 链接聚焦已有 Tab；
+- 本机已打开同一 Service 时，打开相同 App 链接聚焦已有 Tab；
 - 另一设备请求连接时，Service 可拒绝、等待租约到期或触发用户确认的接管；
 - 网络中断后有有限 lease grace period，防止瞬时断线被误判为释放。
 
@@ -216,7 +216,7 @@ ActrId 只含 Actr serial 与 Realm 名，Realm 可从 ActrId 本身解析：
 
 ### 4.3 ActrId 不是秘密
 
-ActrId 与 Realm 链接都不是秘密，不能单独授予访问权。连接还必须验证：
+ActrId 与 App 链接都不是秘密，不能单独授予访问权。连接还必须验证：
 
 - Realm 签发的 Actr credential；
 - Service 所有者/成员的应用权限；
@@ -240,13 +240,13 @@ Actrium 本地数据库可以有纯存储用途的 `record_id`，但它不是网
 |---|---|---|
 | Tab 排列、前进/后退 | Actrium Shell | 可同步，丢失不应破坏业务状态 |
 | Guest UI 临时状态 | Front Actr / Keel Guest | suspend 可快照，崩溃后允许重建 |
-| 当前实例（Realm 名） | Tab Session | 来自规范化 Realm 链接 |
+| 当前实例（Realm 名） | Tab Session | 来自规范化 App 链接 |
 | 业务状态 | Service | 不放在 Front |
 | Workspace 内容 | Workspace Provider | 由 Service capability 访问 |
 | Workspace 绑定 | Service | Front 不可重绑 |
 | Actr Package metadata | Program Catalog | 各包已验证的 Actr 类型（`ActrType`）和摘要 |
 | Actr 长期私钥 | 安全存储 | 不进入普通 SQLite |
-| Realm 域名信任（App 签名 key pin） | Actrium Realm Manager | 首次确认后固定，按签名轮换链更新 |
+| App 域名信任（App 签名 key pin） | Actrium Realm Manager | 首次确认后固定，按签名轮换链更新 |
 | Realm 客户端 key | 安全存储 | 按 Realm（即按实例）独立；在 Actr Facility Provider 注册后即为 Realm membership，可撤销 |
 | 成员与角色 | Actr Facility Provider | 每个 Realm 恰好一个 owner；角色写入 Actr credential，由 Service 执行 |
 | 权限授予 | Actrium Permission Store | 绑定 publisher/program/major/digest/Workspace 范围 |
@@ -262,25 +262,25 @@ Actrium 本地数据库可以有纯存储用途的 `record_id`，但它不是网
 新建实例是 Actrium 的本地操作，不由链接触发：
 
 1. 从目录或本地文件选择 Service 和 Front，由 Actrium 验证两个包。
-2. 选择 Realm 域名（默认创建本机 Realm）、生成随机 RealmId（用户可显式改为可读名）并选择 Workspace；
+2. 选择 App 域名（默认创建本机 Realm）、生成随机 RealmId（用户可显式改为可读名）并选择 Workspace；
 3. 在所选域名下创建 Realm。本机 Realm 在设备上保存选包结果。联网 Realm 由签名 key 持有方授权创建并签署包含两个包引用的 Profile。
 4. 在该 Realm 内创建 Service，获得持久 ActrId；
-5. 用它创建 Front 会话，地址栏显示该实例的 Realm 链接。
+5. 用它创建 Front 会话，地址栏显示该实例的 App 链接。
 
-第 3–4 步是一个以 `idempotency_key` 为幂等键的事务，严格按序执行：取得持有方授权 → Actr Facility Provider 创建 pending Realm → 签名 App Profile 并以 `publish_profile` 提交 → Realm 变为 active → 兑换 owner 邀请，成为 owner → 创建 Service 并取得 ActrId。Actr Facility Provider 域名下的 Realm 在 v1 由其运营者代建，Actrium 从兑换 owner 邀请开始。任一步失败都不创建 Service；pending Realm 过期由 Actr Facility Provider 自动清理；随机 RealmId 只生成一次，用同一 `idempotency_key` 重试时沿用它；Actr Facility Provider 幂等键为 `(realm, 请求方)`，继续同一个 pending Realm，不重复创建；不同请求方同名或命中已有 active Realm 或 Actr Facility Provider tombstone 时返回冲突。本机 Realm 只有本地 record 与 Service 两步。
+第 3–4 步是一个以 `idempotency_key` 为幂等键的事务，严格按序执行：取得持有方授权 → Actr Facility Provider 创建 pending App → 签名 App Profile 并以 `publish_profile` 提交 → Realm 变为 active → 兑换 owner 邀请，成为 owner → 创建 Service 并取得 ActrId。Actr Facility Provider 域名下的 App 在 v1 由其运营者代建，Actrium 从兑换 owner 邀请开始。任一步失败都不创建 Service；pending App 过期由 Actr Facility Provider 自动清理；随机 RealmId 只生成一次，用同一 `idempotency_key` 重试时沿用它；Actr Facility Provider 幂等键为 `(realm, 请求方)`，继续同一个 pending App，不重复创建；不同请求方同名或命中已有 active App 或 Actr Facility Provider tombstone 时返回冲突。本机 Realm 只有本地 record 与 Service 两步。
 
 新 Application 总是新 Realm。Service Actr 升级为新 Actr Type 版本时，在同一 Realm 创建新 Service Actr，成员与应用权限延续，
 ActrId 按迁移规则变化。确认切换后，Realm 在更高 `sequence` 的签名 Profile 中发布完整包选择，主包条目指向升级后的 Service 包。
 
 ### 6.2 打开实例
 
-打开 Realm 链接时，验证 Profile，获取并验证选定的 Front 归档。按已签名的 Service 引用中的 Actr 类型在该 Realm 内找到实例，由 Front Attach。
+打开 App 链接时，验证 Profile，获取并验证选定的 Front 归档。按已签名的 Service 引用中的 Actr 类型在该 Realm 内找到实例，由 Front Attach。
 
 - 不做 LB，不换到其他 Realm；
 - 不因为 offline 而创建新实例；
 - 该 Realm 内与 Service 包同类型的 Actr 必须恰好一个，零个或多个都是错误，不做选择；
 - Actr 链接直接连接所指 Actr，其类型与 Service 包不一致时拒绝；
-- Realm 域名尚未信任时，请求用户确认；尚未加入该 Realm 时，走 Realm 邀请/加入流程。
+- App 域名尚未信任时，请求用户确认；尚未加入该 Realm 时，走 App 邀请/加入流程。
 
 按 Actr 类型发现只限本 Realm；v1 不做跨 Realm 发现。
 

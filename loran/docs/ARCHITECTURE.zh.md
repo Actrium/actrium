@@ -5,9 +5,9 @@
 
 ## 边界
 
-一个 Loran 实例是共享 Actr Facility Provider（AFP），承担应用的创建与管理及平台基础设施职责，承载来自多个 Realm 域名的多个 Realm；Realm 是内部身份与信任治理边界，v1 中与上层 Application 一一对应，以 Realm 名 `<realm_id>@<domain>`（如 `k7m2q9xh@acme.com`，上层亦作 App ID）标识，以
-该 Realm 域名的 App 签名 key 为长期信任根。v1 是单节点、SQLite、单一 Actr Facility Provider，
-不提供 HA 或跨 Realm federation。管理权限分实例运营者、App 签名 key 持有方发起的 Realm
+一个 Loran 实例是共享 Actr Facility Provider（AFP），承担应用的创建与管理及平台基础设施职责，承载来自多个 App 域名的多个 Realm；Realm 是内部身份与信任治理边界，v1 中与上层 Application 一一对应，以 Realm 名 `<realm_id>@<domain>`（如 `k7m2q9xh@acme.com`，上层亦作 App ID）标识，以
+该 App 域名的 App 签名 key 为长期信任根。v1 是单节点、SQLite、单一 Actr Facility Provider，
+不提供 HA 或跨 Realm federation。管理权限分实例运营者、App 签名 key 持有方发起的 App
 管理请求、成员用 Realm 客户端 key 签名的 membership 请求（按角色，owner 管理成员）三类；尚未
 落地的部分见
 [`REALM_V1_ARCHITECTURE.zh.md`](REALM_V1_ARCHITECTURE.zh.md) 第 9 节。
@@ -23,7 +23,7 @@
 │       ├────────► Rendezvous: Signaling                   │
 │       └────────► Relay: STUN / TURN                      │
 │ Publisher identity: Publisher Registry                         │
-│ Management: Admin UI/API + Realm 管理请求 + Realm 生命周期 │
+│ Management: Admin UI/API + App 管理请求 + Realm 生命周期 │
 └────────────────────────┬─────────────────────────────────┘
                          ▼
                     SQLite schema v10
@@ -76,7 +76,7 @@ Workspace 不属于 Loran。一个 Service 至多绑定一个 Workspace，同一
    issuer key，返回待签 App Profile payload。
 3. 调用方签名 App Profile，以 `publish_profile` 提交；Loran 验证 App Profile 指向自己
    后转为 `active`，在响应中一次性返回 owner 邀请，此后才签发 Actr credential。
-   Actr Facility Provider 域名下的 Realm 由 Loran 自签、首份 App Profile 在 `create_realm` 响应中
+   Actr Facility Provider 域名下的 App 由 Loran 自签、首份 App Profile 在 `create_realm` 响应中
    直接返回，无需 `publish_profile` 这一步；v1 只由实例运营者经 Admin API 创建（Actr Facility Provider
    账号自助创建属后续能力），owner 邀请同样在创建响应中一次性返回。
    非 Actr Facility Provider 部署（未启用 authority 或 Issuer 无 Signer）仍允许运营者直接创建任意

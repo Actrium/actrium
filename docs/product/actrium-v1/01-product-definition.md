@@ -71,9 +71,9 @@ An **Application Publisher** creates and maintains `Application Template` defini
 
 ### 3.5 App signing key holder and Realm Owner
 
-The owner of a Realm domain is the App signing key holder: it publishes `app_signing_keys` in the authority descriptor, authorizes Application / Realm creation under that domain after authenticating requesters under its own policy, decides which Actr Facility Provider to use, and is responsible for rotating the App signing key; it may also delegate custody of the key to an Actr Facility Provider. No domain, no Realm (except the local Realm).
+The owner of an App domain is the App signing key holder: it publishes `app_signing_keys` in the authority descriptor, authorizes Application / Realm creation under that domain after authenticating requesters under its own policy, decides which Actr Facility Provider to use, and is responsible for rotating the App signing key; it may also delegate custody of the key to an Actr Facility Provider. No domain, no Realm (except the local Realm).
 
-Each Realm has a single **Owner** who manages that Application's Realm membership (`Realm Member`), Actr admission, connection ACL, Realm invitations, client revocation, and audit, while also holding the in-application Owner role.
+Each Realm has a single **Owner** who manages that Application's Realm membership (`Realm Member`), Actr admission, connection ACL, App invitations, client revocation, and audit, while also holding the in-application Owner role.
 
 ### 3.6 Marketplace operator
 
@@ -83,7 +83,7 @@ Provides Actr Package and Application Template discovery, categorization, review
 
 ### 4.1 Create an instance
 
-> As a user, I pick a program in the program library and click "Create instance". Actrium should first verify the program and show its permissions, then let me choose a Workspace and a Realm domain, create a new Realm under the chosen domain (a local Realm by default) with a Service inside it, and then show the new instance's address in the address bar.
+> As a user, I pick a program in the program library and click "Create instance". Actrium should first verify the program and show its permissions, then let me choose a Workspace and an App domain, create a new Realm under the chosen domain (a local Realm by default) with a Service inside it, and then show the new instance's address in the address bar.
 
 ### 4.2 Connect to an existing instance
 
@@ -130,7 +130,7 @@ UI-only programs also use the minimal Service the platform provides, instead of 
 
 ### G-03: Make addresses readable, copyable and recoverable
 
-- The Realm link `actr://<Realm domain>/<realm_id>` answers "which instance", i.e. where to verify and address it;
+- The App link `actr://<App domain>/<realm_id>` answers "which instance", i.e. where to verify and address it;
 - the signed App Profile selects the Service and Front for this instance.
 - the address carries no secrets.
 
@@ -202,7 +202,7 @@ A controlled node cannot offset another unknown or uncontrolled node; lacking ev
 
 - a complete closed loop on macOS/Windows desktop;
 - a foreground run-and-restore closed loop on iOS/Android;
-- opening and sharing `actr://` Realm links; creating instances from the program library;
+- opening and sharing `actr://` App links; creating instances from the program library;
 - the Program Catalog and the Service Inventory;
 - domain-based Publishers, HTTPS download, signature and digest verification;
 - a fixed Native Front Host + Keel JS Guest;

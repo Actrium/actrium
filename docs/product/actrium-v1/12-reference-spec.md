@@ -4,7 +4,7 @@
 > adjusted before the P0 schema freezes; object boundaries, identity, and security semantics must
 > not change.
 
-## 1. Realm link samples
+## 1. App link samples
 
 Syntax: see [Actr URI](../../../actr/protocols/uri.md).
 
@@ -112,7 +112,7 @@ existing Realm fetches only the Front archive. The Service Host verifies the sel
 archive for deployment. For each archive fetched, use a credential-free HTTPS GET, verify the
 whole-archive SHA-256, and verify `manifest.sig` with the trusted Publisher key for the selected
 Actr type. The client checks the Front's Service dependency against the signed Service reference
-and confirms the RPC contract with the authenticated Service during Attach. See [§6.2](#62-realm-profile)
+and confirms the RPC contract with the authenticated Service during Attach. See [§6.2](#62-app-profile)
 for the complete example.
 
 ## 4. `.actr` Manifest
@@ -364,7 +364,7 @@ rotation was introduced. Removing a key from `keys` revokes every App Profile it
 `app_signing_keys.signature` is signed by some `active` key over the JCS-normalized result of
 that member with `signature` removed, covering `sequence`. The rest of the descriptor is unsigned
 and does not list a Realm inventory. The optional `links` member is retained as descriptor metadata
-(Actr Authority Discovery §4.6), but Actrium does not use it to parse or share Realm links; Realm-link
+(Actr Authority Discovery §4.6), but Actrium does not use it to parse or share App links; Realm-link
 input and sharing use `actr://` only. The signaling, ice-config, and similar entries under `services` serve that
 authority itself and have nothing to do with the Realms under that domain; accessing a Realm only
 ever uses the Actr Facility Provider named in its own App Profile, and no other Actr Facility Provider may be
