@@ -21,8 +21,9 @@ internal static class SelectedFileCapabilityProbe
         using var package = (IDisposable)Activator.CreateInstance(packageType,
             ["probe", "File capability probe", "", "", "", "", "", "", capabilities, null, "", null, ""])!;
         var hostType = assembly.GetType("Actrium.Windows.ActrWindowsHost", throwOnError: true)!;
+        var permissions = hostType.GetMethod("CreatePermissions")!.Invoke(null, [package, null, null, null]);
         using var host = (IDisposable)Activator.CreateInstance(hostType,
-            [form, form, package, profile, (Func<bool>)(() => true), (Action<string>)(_ => { })])!;
+            [form, form, package, profile, (Func<bool>)(() => true), (Action<string>)(_ => { }), permissions])!;
         var references = hostType.GetProperty("FileReferences")!.GetValue(host)!;
         var files = (IEnumerable)references.GetType().GetMethod("Select")!.Invoke(references, [new[] { path }])!;
         var file = files.Cast<object>().Single();

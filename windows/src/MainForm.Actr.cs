@@ -50,7 +50,7 @@ internal sealed partial class MainForm
         Func<JsonElement, CancellationToken, ActrFileReferences, Task<object?>>? receive = null, Func<ValueTask>? close = null,
         Action<Func<string, object, Task>>? bindPublisher = null,
         (string PublisherIdentity, string ApplicationTemplateId)? realmStorage = null,
-        Action? commitVerifiedFront = null)
+        Action? commitVerifiedFront = null, string? realmName = null)
     {
         var presentation = new ActrChildWindowPresentation();
         ActrTabSession? session = null;
@@ -60,19 +60,28 @@ internal sealed partial class MainForm
             cancellation.ThrowIfCancellationRequested();
             var root = WindowsAppPaths.GetLocalAppDataRoot();
             var profile = isPrivateWindow ? userDataFolder : root;
-            var storage = await Task.Run(() => ActrTabStorage.Prepare(
-                root, isPrivateWindow ? userDataFolder : null, package, realmStorage), cancellation);
+            var permissions = ActrWindowsHost.CreatePermissions(
+                package, isPrivateWindow ? null : root, realmStorage?.PublisherIdentity, realmName);
+            var (initialPermissions, storage) = await Task.Run(() =>
+            {
+                var initial = permissions.ReadSnapshot();
+                return (initial, ActrTabStorage.Prepare(
+                    root, isPrivateWindow ? userDataFolder : null, package, realmStorage));
+            }, cancellation);
             if (!isCurrent())
                 return;
             var windowsHost = new ActrWindowsHost(this, presentation.Content, package, profile,
-                () => activeTab == tab && session is not null && tab.ActrContent == session, UpdateTitle);
+                () => activeTab == tab && session is not null && tab.ActrContent == session, UpdateTitle, permissions);
             session = new ActrTabSession(presentation, package, address,
                 (request, token) => DispatchActrHostAsync(windowsHost, receive, request, token),
                 async () =>
                 {
                     try { windowsHost.Dispose(); }
                     finally { if (close is not null) await close(); }
-                }, storage, windowsHost.Deactivate);
+                }, storage, windowsHost.Deactivate)
+            {
+                InitialPermissions = initialPermissions,
+            };
             startingActrSessions.Add(session);
             bindPublisher?.Invoke(session.PublishAsync);
             presentation.Content.Dock = DockStyle.Fill;

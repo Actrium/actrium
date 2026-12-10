@@ -36,6 +36,7 @@ internal sealed class ActrTabSession : IDisposable
     public VerifiedActrLaunch Package { get; }
     public string Address { get; }
     public string Title => title;
+    public ActrGuestPermissionSnapshot InitialPermissions { private get; init; } = ActrGuestPermissionSnapshot.Empty;
     public int? RendererPid => renderer?.ProcessId;
     public Task<ActrRendererFailure>? RendererStopped { get; private set; }
 
@@ -103,11 +104,11 @@ internal sealed class ActrTabSession : IDisposable
         var snapshot = JsonSerializer.Serialize(new
         {
             schemaVersion = 1,
-            revision = 1,
+            revision = InitialPermissions.Revision,
             subject = new { publisher = type[..slash], program = type[(slash + 1)..at], majorVersion, packageDigest = Package.Digest },
             audience = "third_party",
             declaredCapabilities = declarations,
-            grants = new Dictionary<string, string>(),
+            grants = InitialPermissions.Grants,
             platform = new Dictionary<string, string>(),
             session = new { generation, state = "active", allowedCapabilities = declarations },
         });
