@@ -1,4 +1,5 @@
 import ActriumCore
+import CryptoKit
 import XCTest
 @testable import Actrium
 
@@ -124,5 +125,161 @@ final class GuestLocalStorageTests: XCTestCase {
             publisher: GuestLocalStorage(path: newContainer.appendingPathComponent("publisher.sqlite").path)
         )
         XCTAssertEqual(try store.getItem(origin: origin, key: "token"), "survives-update")
+    }
+
+    @MainActor
+    func testDevDirectoryReloadRefreshesCapabilityManifestAndStorageMethods() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("guest-storage-reload-\(UUID().uuidString)", isDirectory: true)
+        let packageDir = root.appendingPathComponent("package", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: packageDir.appendingPathComponent("workload", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        func writePackage(marker: String, rpc: [String], requiredCapabilities: [String]) throws {
+            let guestData = Data("globalThis.marker = \"\(marker)\";\n".utf8)
+            let rpcJSON = rpc.map { "\"\($0)\"" }.joined(separator: ",")
+            let capabilitiesJSON = """
+                {"schemaVersion":1,"guestEntry":"workload/guest.js","keelApi":"1.0","imports":[],"hostModules":{"local-storage":{"rpc":[\(rpcJSON)]}}}
+                """
+            let capabilitiesData = Data(capabilitiesJSON.utf8)
+            try guestData.write(to: packageDir.appendingPathComponent("workload/guest.js"))
+            try capabilitiesData.write(to: packageDir.appendingPathComponent("workload/capabilities.json"))
+
+            func sha256Hex(_ data: Data) -> String {
+                SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            }
+            let required = requiredCapabilities.map { "\"\($0)\"" }.joined(separator: ", ")
+            let manifestToml = """
+                format = "actr-package/2"
+
+                [actr]
+                publisher = "dev"
+                name = "reload-front"
+                version = "1.0.0"
+
+                [workload]
+                profile = "keel.guest/1"
+                entry = "workload/guest.js"
+
+                [workload.keel]
+                runtime = "js"
+                guest-api = "keel.guest/1"
+                capabilities = "workload/capabilities.json"
+
+                [host]
+                profile = "actr.host/1"
+                api = "^1"
+                required-capabilities = [\(required)]
+
+                [signature]
+                algorithm = "ed25519"
+                key-id = "actr-pub-0000000000000000"
+
+                [[files]]
+                path = "workload/guest.js"
+                role = "workload"
+                media-type = "text/javascript"
+                size = \(guestData.count)
+                sha256 = "\(sha256Hex(guestData))"
+
+                [[files]]
+                path = "workload/capabilities.json"
+                role = "profile"
+                media-type = "application/json"
+                size = \(capabilitiesData.count)
+                sha256 = "\(sha256Hex(capabilitiesData))"
+
+                """
+            try manifestToml.write(
+                to: packageDir.appendingPathComponent("manifest.toml"),
+                atomically: true,
+                encoding: .utf8
+            )
+        }
+
+        func rpcMethods(in manifestJSON: String?) throws -> [String] {
+            let json = try XCTUnwrap(manifestJSON)
+            let object = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+            )
+            let hostModules = try XCTUnwrap(object["hostModules"] as? [String: Any])
+            let module = try XCTUnwrap(hostModules["local-storage"] as? [String: Any])
+            return try XCTUnwrap(module["rpc"] as? [String])
+        }
+
+        try writePackage(
+            marker: "v1",
+            rpc: ["getItem"],
+            requiredCapabilities: ["host:local-storage.getItem"]
+        )
+
+        let viewModel = BrowserViewModel()
+        viewModel.loadFromDevDirectory(packageDir)
+        // loadFromDevDirectory appends the tab on the next main-queue turn.
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+
+        let tabId = try XCTUnwrap(viewModel.currentTabId)
+        let initialTab = try XCTUnwrap(viewModel.tabs.first { $0.id == tabId })
+        XCTAssertEqual(try rpcMethods(in: initialTab.capabilityManifestJSON), ["getItem"])
+        XCTAssertEqual(
+            initialTab.localStorageOrigin,
+            "dev:\(packageDir.resolvingSymlinksInPath().standardizedFileURL.path)"
+        )
+
+        let database = GuestStorageDatabase(
+            profileDirectory: root.appendingPathComponent("storage", isDirectory: true),
+            keychain: InMemoryKeychain()
+        )
+        let manager = GuestLocalStorageManager(database: database)
+
+        func prepare(for tab: Tab) throws -> UUID {
+            let documentId = try XCTUnwrap(manager.prepare(
+                tabId: tab.id, reloadKey: tab.reloadNonce,
+                origin: tab.localStorageOrigin, principal: nil, publisherIdentity: nil,
+                manifest: tab.capabilityManifestJSON, permissions: tab.permissions
+            ))
+            return try XCTUnwrap(UUID(uuidString: documentId))
+        }
+
+        func perform(_ operation: GuestLocalStorageCall.Operation, documentId: UUID, value: String? = nil) async -> GuestLocalStorageReply {
+            await manager.perform(
+                GuestLocalStorageCall(id: UUID(), documentId: documentId, operation: operation, key: "theme", value: value),
+                tabId: tabId
+            )
+        }
+
+        let initialDocumentId = try prepare(for: initialTab)
+        let denied = await perform(.setItem, documentId: initialDocumentId, value: "dark")
+        XCTAssertEqual(denied.error, "Local storage access was denied.")
+
+        // Expand the guest's storage capability and reload the development tab.
+        try writePackage(
+            marker: "v2",
+            rpc: ["getItem", "setItem"],
+            requiredCapabilities: ["host:local-storage.getItem", "host:local-storage.setItem"]
+        )
+        viewModel.reloadCurrentTab()
+
+        let reloadedTab = try XCTUnwrap(viewModel.tabs.first { $0.id == tabId })
+        XCTAssertEqual(reloadedTab.reloadNonce, initialTab.reloadNonce + 1)
+        XCTAssertEqual(reloadedTab.unifiedScript, "globalThis.marker = \"v2\";\n")
+        XCTAssertTrue(reloadedTab.permissions.contains("host:local-storage.setItem"))
+        XCTAssertEqual(try rpcMethods(in: reloadedTab.capabilityManifestJSON), ["getItem", "setItem"])
+
+        let reloadedDocumentId = try prepare(for: reloadedTab)
+        XCTAssertNotEqual(reloadedDocumentId, initialDocumentId)
+        let staleReply = await perform(.getItem, documentId: initialDocumentId)
+        XCTAssertEqual(staleReply.error, "Local storage access was denied.")
+
+        let write = await perform(.setItem, documentId: reloadedDocumentId, value: "dark")
+        XCTAssertNil(write.error)
+        let read = await perform(.getItem, documentId: reloadedDocumentId)
+        XCTAssertNil(read.error)
+        XCTAssertEqual(read.value, "dark")
     }
 }

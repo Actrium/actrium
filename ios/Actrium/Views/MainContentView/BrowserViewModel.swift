@@ -1559,6 +1559,10 @@ class BrowserViewModel: ObservableObject {
             tabs[index].contractName = manifestInfo.contractName
             tabs[index].contractVersion = manifestInfo.contractVersion
             tabs[index].permissions = manifestInfo.permissions
+            tabs[index].capabilityManifestJSON = manifestInfo.capabilityManifestJSON
+            if isDirectory.boolValue {
+                tabs[index].localStorageOrigin = manifestInfo.storageOrigin(devDirectory: resolvedURL)
+            }
             tabs[index].leftPanelDefaultVisible = manifestInfo.leftPanelDefaultVisible
             tabs[index].rightPanelDefaultVisible = manifestInfo.rightPanelDefaultVisible
             leftPanelVisibility[tabs[index].id] = manifestInfo.leftPanelDefaultVisible
