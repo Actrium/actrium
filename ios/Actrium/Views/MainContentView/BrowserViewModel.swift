@@ -165,12 +165,21 @@ class BrowserViewModel: ObservableObject {
     private var inviteRedemptionTail: Task<RealmJoinService.VerifiedProfile, Error>?
     private var inviteRedemptionId: UUID?
 
+    /// Shared local history; Guest and ACTR visits are recorded after load.
+    weak var historyVM: HistoryViewModel?
+    private let historyVisitRecorder: ((Tab) -> Void)?
+
     var currentTab: Tab? {
         guard let currentTabId = currentTabId else { return nil }
         return tabs.first(where: { $0.id == currentTabId })
     }
 
-    init() {
+    init(
+        historyVM: HistoryViewModel? = nil,
+        historyVisitRecorder: ((Tab) -> Void)? = nil
+    ) {
+        self.historyVM = historyVM
+        self.historyVisitRecorder = historyVisitRecorder
         BrowserViewModel.active = self
         BrowserViewModel.liveInstances.add(self)
 
@@ -264,11 +273,10 @@ class BrowserViewModel: ObservableObject {
         // The list stays capped for rendering, but star membership must see
         // every bookmark, including rows outside the newest page.
         bookmarks = browserDataRepository.loadBookmarks()
-        let addresses = browserDataRepository.bookmarkedCanonicalAddresses()
+        let addresses = browserDataRepository.bookmarkedAddresses()
         for index in tabs.indices {
             let marked = tabs[index].url
-                .map(BrowserDataRepository.canonicalAddress)
-                .map { addresses.contains($0) } ?? false
+                .map { addresses.contains($0.absoluteString) } ?? false
             if tabs[index].isBookmarked != marked {
                 tabs[index].isBookmarked = marked
             }
@@ -282,8 +290,7 @@ class BrowserViewModel: ObservableObject {
         guard tabs.indices.contains(index) else { return }
         let marked: Bool
         if let url = tabs[index].url {
-            let key = BrowserDataRepository.canonicalAddress(url)
-            marked = browserDataRepository.bookmarkedCanonicalAddresses().contains(key)
+            marked = browserDataRepository.bookmarkedAddresses().contains(url.absoluteString)
         } else {
             marked = false
         }
@@ -335,14 +342,13 @@ class BrowserViewModel: ObservableObject {
         return true
     }
 
-    /// Open a URL-keyed bookmark, reusing an existing tab when one already
-    /// shows the address, otherwise creating a fresh web tab.
+    /// Open a URL-keyed bookmark, reusing an existing tab only when its exact
+    /// absolute URL matches, otherwise creating a fresh web tab.
     @discardableResult
     func openBookmark(_ bookmark: AppleBrowserBookmarkItem) -> Tab? {
         guard let url = URL(string: bookmark.address) else { return nil }
-        let key = BrowserDataRepository.canonicalAddress(url)
         if let existing = tabs.first(where: {
-            $0.url.map(BrowserDataRepository.canonicalAddress) == key
+            $0.url?.absoluteString == url.absoluteString
         }) {
             switchToTab(id: existing.id)
             if let index = tabs.firstIndex(where: { $0.id == existing.id }) {
@@ -2011,6 +2017,15 @@ class BrowserViewModel: ObservableObject {
         }
     }
 
+    private func recordVisit(_ tab: Tab, when shouldRecord: Bool = true) {
+        guard shouldRecord else { return }
+        if let historyVisitRecorder {
+            historyVisitRecorder(tab)
+        } else {
+            historyVM?.recordVisit(tab: tab)
+        }
+    }
+
     private func appendRuntimeTab(
         title: String,
         sourceURL: URL,
@@ -2098,6 +2113,8 @@ class BrowserViewModel: ObservableObject {
             if let realmAddress, recordsHistory {
                 recordVisitedURL(realmAddress, for: replacingTabId)
             }
+            // Realm visits wait until activation has installed the final title.
+            recordVisit(tabs[index], when: recordsHistory && realmAddress == nil)
             logger.notice(" Loaded .actr (replaced tab): \(title)")
             return
         }
@@ -2150,6 +2167,8 @@ class BrowserViewModel: ObservableObject {
             object: nil,
             userInfo: tabOpenedUserInfo(for: newTab)
         )
+        // Realm visits are recorded once, after their final activation below.
+        recordVisit(newTab, when: recordsHistory && realmAddress == nil)
     }
 
     private func unzipActrPackage(archive: URL, to destination: URL) throws {
@@ -2929,6 +2948,7 @@ extension BrowserViewModel {
                 }
                 if let index = tabs.firstIndex(where: { $0.id == replacingTabId }) {
                     tabs[index].title = instanceTitle
+                    recordVisit(tabs[index], when: recordsHistory)
                     if recordsHistory {
                         recordVisitedURL(address, for: replacingTabId)
                     }

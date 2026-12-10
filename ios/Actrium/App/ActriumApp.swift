@@ -25,9 +25,14 @@ extension FocusedValues {
 
 struct BrowserWindowView: View {
     @StateObject private var themeManager = ThemeManager.shared
-    @StateObject private var viewModel = BrowserViewModel()
+    @StateObject private var viewModel: BrowserViewModel
     @ObservedObject var historyVM: HistoryViewModel
-    
+
+    init(historyVM: HistoryViewModel) {
+        self.historyVM = historyVM
+        _viewModel = StateObject(wrappedValue: BrowserViewModel(historyVM: historyVM))
+    }
+
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -387,10 +392,11 @@ struct ActriumApp: App {
         if isOrdinaryWebHistoryEntry(url) {
             let tab = vm.addNewTab()
             vm.navigateCurrentTabToWebURL(url, tabId: tab.id)
+            historyVM.recordVisit(item: item)
         } else {
+            // The successful import/activation path records Guest history.
             vm.importACTRPackage(from: url)
         }
-        historyVM.recordVisit(item: item)
     }
 }
 
