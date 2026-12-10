@@ -156,13 +156,21 @@ class HomeActivity : AppCompatActivity() {
      *  navigation completes (matched by [generation]) is the mutation
      *  committed. Failure, cancellation, or a superseding navigation simply
      *  drops the token, leaving the stacks untouched. */
-    private class PendingRestore(
+    private data class PendingRestore(
         val tabId: String,
         val isBack: Boolean,
         val generation: Int,
     )
 
     private var pendingRestore: PendingRestore? = null
+
+    /** True while the invite sheet on screen belongs to a pending restore;
+     *  redeeming transfers the token, dismissing abandons it. */
+    private var inviteBelongsToRestore = false
+
+    /** Generation of a submit that merely reloads an already-selected tab
+     *  (overview/favorites/session restore), not a new navigation. */
+    private var tabReloadGeneration: Int? = null
 
     private fun historyFor(tabId: String): TabHistory = histories.getOrPut(tabId) { TabHistory() }
     private val viewModel: HomeViewModel by viewModels {
@@ -537,19 +545,27 @@ class HomeActivity : AppCompatActivity() {
         val previousWebTabId = currentWebTabId
         val history = historyFor(tabId)
         val isRestore = pendingRestore?.generation == navigation.navigationGeneration
-        val savedState = history.webViewState
         // Returning to a saved web stretch restores its full back/forward
         // list (including WebView-only entries) instead of a bare reload.
-        val canRestoreState = savedState != null && history.webViewStateUrl == url &&
-            (isRestore || previousWebTabId != tabId)
-        if (!canRestoreState && previousWebTabId != null && previousWebTabId != tabId) {
+        val stateToRestore = history.webViewState?.takeIf {
+            history.webViewStateUrl == url && (isRestore || previousWebTabId != tabId)
+        }
+        // Save the outgoing tab independently of the incoming tab's snapshot,
+        // or the outgoing tab's in-page history is lost.
+        if (previousWebTabId != null && previousWebTabId != tabId) {
             saveWebViewState(previousWebTabId)
         }
         guestSurfaceController.showBlank()
         currentWebTabId = tabId
-        webView.visibility = View.VISIBLE
-        if (canRestoreState) {
-            webView.restoreState(savedState!!)
+        if (stateToRestore != null) {
+            // Chromium appends a snapshot to an already-used WebView and
+            // applies its index without an offset, selecting the wrong page.
+            // Restore into a fresh WebView instead.
+            recreateWebView()
+            if (webView.restoreState(stateToRestore) == null) {
+                // The snapshot was unusable; fall back to a plain load.
+                webView.loadUrl(url)
+            }
             history.webViewState = null
             history.webViewStateUrl = null
         } else {
@@ -561,7 +577,24 @@ class HomeActivity : AppCompatActivity() {
                 webView.clearHistory()
             }
         }
+        webView.visibility = View.VISIBLE
         recordNavigation(tabId, url, navigation.navigationGeneration)
+    }
+
+    /** Replaces the shared WebView with a fresh instance, the only reliable
+     *  target for [WebView.restoreState]. */
+    private fun recreateWebView() {
+        binding.flGuestContent.removeView(webView)
+        webView.destroy()
+        webView = WebView(this)
+        binding.flGuestContent.addView(
+            webView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        configureWebView()
     }
 
     /** Snapshots the WebView's back/forward list into a tab's history before
@@ -686,6 +719,8 @@ class HomeActivity : AppCompatActivity() {
     private fun applyOverviewChanges() {
         if (GuestTabStore.selectionVersion == overviewSelectionVersion) return
         viewModel.invalidateNavigation()
+        // A tab selection supersedes any in-flight history restore.
+        pendingRestore = null
         latestGuestAttachRevision = null
         GuestTabStore.pendingRendererClose.toList().forEach { tabId ->
             GuestTabStore.pendingRendererClose.remove(tabId)
@@ -709,6 +744,11 @@ class HomeActivity : AppCompatActivity() {
                 // Not open yet (or content dropped): navigate like an address
                 // submission, which creates/switches the tab once resolved.
                 viewModel.submit(openAddress)
+                if (openTab != null) {
+                    // Reloading an already-open tab is a tab selection, not a
+                    // new navigation: keep its back/forward stacks intact.
+                    tabReloadGeneration = viewModel.currentGeneration()
+                }
                 return
             }
             GuestTabStore.setActive(openTab.tabId)
@@ -747,6 +787,7 @@ class HomeActivity : AppCompatActivity() {
                     // A tab restored from disk has no package yet: re-resolve
                     // its address through the verified navigation path.
                     viewModel.submit(active.address)
+                    tabReloadGeneration = viewModel.currentGeneration()
                 }
             }
         }
@@ -820,8 +861,19 @@ class HomeActivity : AppCompatActivity() {
 
     private fun performEffect(effect: HomeEffect) {
         when (effect) {
-            is HomeEffect.ShowError -> presentError(effect.content.title, effect.content.message)
-            is HomeEffect.ShowInvitePrompt -> promptInviteCode(effect.address, effect.domain)
+            is HomeEffect.ShowError -> {
+                // A failed resolution runs no attach callback; finish its
+                // restore so the arrows do not stay blocked. The stacks were
+                // never mutated, so the attempt can simply be retried.
+                if (pendingRestore?.generation == viewModel.currentGeneration()) {
+                    pendingRestore = null
+                }
+                presentError(effect.content.title, effect.content.message)
+            }
+            is HomeEffect.ShowInvitePrompt -> {
+                inviteBelongsToRestore = pendingRestore?.generation == viewModel.currentGeneration()
+                promptInviteCode(effect.address, effect.domain)
+            }
         }
     }
 
@@ -898,11 +950,27 @@ class HomeActivity : AppCompatActivity() {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val code = input.text.toString().trim()
                 if (code.isEmpty()) return@setOnClickListener
+                val wasRestore = inviteBelongsToRestore
+                inviteBelongsToRestore = false
                 dialog.dismiss()
                 viewModel.redeemInvite(address, code)
+                if (wasRestore) {
+                    // The redemption re-runs the restore's navigation under a
+                    // new generation; transfer the token so completion still
+                    // commits the restore instead of a fresh navigation.
+                    pendingRestore = pendingRestore?.copy(generation = viewModel.currentGeneration())
+                }
             }
         }
-        dialog.setOnDismissListener { inviteDialog = null }
+        dialog.setOnDismissListener {
+            if (inviteBelongsToRestore) {
+                // The invite was dismissed without redeeming: the restore
+                // failed, so abandon its token and leave the stacks untouched.
+                pendingRestore = null
+            }
+            inviteBelongsToRestore = false
+            inviteDialog = null
+        }
         inviteDialog = dialog
         dialog.show()
     }
@@ -1046,33 +1114,41 @@ class HomeActivity : AppCompatActivity() {
     private fun recordNavigation(tabId: String, address: String, generation: Int) {
         val history = historyFor(tabId)
         val pending = pendingRestore
-        if (pending != null && pending.generation == generation) {
-            pendingRestore = null
-            commitRestore(pending.tabId, address, pending.isBack)
-        } else {
-            // A newer navigation supersedes any restore that never completed.
-            // Its stacks were never mutated, so there is nothing to roll back.
-            pendingRestore = null
-            val current = history.currentAddress
-            // Web-to-web navigation inside one stretch is already covered by
-            // the WebView's own history; pushing it here too would make back
-            // revisit the same address twice.
-            val coveredByWebView = current != null && currentWebTabId == tabId &&
-                AddressEntry.parse(current) is AddressEntry.Web
-            if (current != null && current != address && !coveredByWebView) {
-                history.backStack += current
+        when {
+            tabReloadGeneration == generation -> {
+                // A tab selection reloaded existing content; keep both stacks.
+                tabReloadGeneration = null
+                history.currentAddress = address
             }
-            history.forwardStack.clear()
-            history.currentAddress = address
+            pending != null && pending.generation == generation -> {
+                pendingRestore = null
+                commitRestore(pending.tabId, address, pending.isBack)
+            }
+            else -> {
+                // A newer navigation supersedes any restore that never completed.
+                // Its stacks were never mutated, so there is nothing to roll back.
+                pendingRestore = null
+                val current = history.currentAddress
+                // Web-to-web navigation inside one stretch is already covered by
+                // the WebView's own history; pushing it here too would make back
+                // revisit the same address twice.
+                val coveredByWebView = current != null && currentWebTabId == tabId &&
+                    AddressEntry.parse(current) is AddressEntry.Web
+                if (current != null && current != address && !coveredByWebView) {
+                    history.backStack += current
+                }
+                history.forwardStack.clear()
+                history.currentAddress = address
+            }
         }
         updateNavButtons()
     }
 
-    /** Tracks which address is on screen after a non-history tab switch. */
+    /** Tracks which address is on screen after a non-history tab switch.
+     *  Selection is not a navigation: both stacks, including forward
+     *  entries, stay intact. */
     private fun syncCurrentEntry(tabId: String, address: String) {
-        val history = historyFor(tabId)
-        history.currentAddress = address
-        history.forwardStack.clear()
+        historyFor(tabId).currentAddress = address
         updateNavButtons()
     }
 
