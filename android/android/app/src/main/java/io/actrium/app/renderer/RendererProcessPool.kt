@@ -18,6 +18,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -42,6 +43,8 @@ enum class RendererAttachResult {
     ATTACHED,
     SUPERSEDED,
     FAILED,
+    /** The renderer state was uncertain, so the tab surface was invalidated. */
+    INVALIDATED,
 }
 
 class RendererProcessPool(
@@ -49,6 +52,7 @@ class RendererProcessPool(
     private val onRendererCrashed: (fingerprint: String, attachments: Set<RendererTabAttachment>) -> Unit,
     private val capabilityHandler: KeelCapabilityHandler,
     private val onTabClosed: (tabId: String) -> Unit = {},
+    private val onTabInvalidated: (owner: RendererTabAttachment) -> Unit = {},
 ) {
 
     private val appContext = context.applicationContext
@@ -58,10 +62,24 @@ class RendererProcessPool(
      *  every attach/close/viewport behind it would stall. A stuck capture
      *  only occupies this sacrificial thread. */
     private val snapshotExecutor = Executors.newSingleThreadExecutor()
+    /** Fails renderer commits that never answer (e.g. the process died) so
+     *  a silent renderer cannot leave an attach hanging forever. */
+    private val commitTimeoutExecutor = ScheduledThreadPoolExecutor(1)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val closed = AtomicBoolean(false)
 
-    private data class PendingAttachment(val tabId: String, val frontRevision: String)
+    private class PendingAttachment(
+        val tabId: String,
+        val frontRevision: String,
+        val profileJson: String?,
+        val packageBytes: ByteArray?,
+    )
+
+    private class PendingAdoption(
+        val tabId: String,
+        val cancel: () -> Unit,
+        val terminate: (message: String, rendererDied: Boolean) -> Unit,
+    )
 
     private class Slot(val serviceClass: Class<out RendererService>) {
         @Volatile
@@ -76,6 +94,8 @@ class RendererProcessPool(
         val tabRevisions = ConcurrentHashMap<String, String>()
         val tabAttachments = ConcurrentHashMap<String, String>()
         val pendingAttachments = ConcurrentHashMap<String, PendingAttachment>()
+        val pendingAdoptions = ConcurrentHashMap<String, PendingAdoption>()
+        val adoptionPublicationTrackers = mutableMapOf<String, AdoptionPublicationTracker>()
     }
 
     private data class PreviousTabState(
@@ -114,6 +134,7 @@ class RendererProcessPool(
         reuseLoaded: Boolean = false,
         shouldEmbed: () -> Boolean = { true },
         beforeCommit: () -> Unit = {},
+        afterPublication: () -> Unit = {},
         afterCommit: () -> Unit = {},
         onComplete: (result: RendererAttachResult, errorMessage: String?) -> Unit = { _, _ -> },
     ) {
@@ -140,7 +161,8 @@ class RendererProcessPool(
                             it.tabRevisions[tabId] == frontRevision
                     }
                 val slot = acquireSlot(tabId, fingerprint)
-                slot.pendingAttachments[attachmentId] = PendingAttachment(tabId, frontRevision)
+                val pendingAttachment = PendingAttachment(tabId, frontRevision, profileJson, packageBytes)
+                slot.pendingAttachments[attachmentId] = pendingAttachment
                 val service = slot.service ?: error("renderer slot unavailable")
                 val width = surfaceView.width.takeIf { it > 0 } ?: surfaceView.holder.surfaceFrame.width()
                 val height = surfaceView.height.takeIf { it > 0 } ?: surfaceView.holder.surfaceFrame.height()
@@ -166,45 +188,368 @@ class RendererProcessPool(
                         error(message)
                     }
                 }
-                mainHandler.post {
-                    // Keep the previous surface visible until its replacement
-                    // is ready, and never let a stale attach replace a newer
-                    // selection while this completion waits on the main queue.
-                    if (shouldEmbed()) {
-                        try {
-                            // Commit and the surface swap share Home's main-
-                            // thread boundary. A dead renderer or missing stage
-                            // must still enter the normal attach failure path.
-                            if (packageReplaced) {
-                                service.commitPackage(tabId, attachmentId)?.let { message -> error(message) }
+
+                var adoptionSequence: Long? = null
+
+                // Final publication happens only after a required adoption has
+                // been acknowledged. Until then the previous revision remains
+                // the slot owner and its sessions stay active.
+                val publishAttachment: (adoptionError: String?) -> Unit = publishAttachment@{ adoptionError ->
+                    val cacheOnlyUncertain = !packageReplaced && synchronized(slot) {
+                        slot.service === service && tabId in slot.tabIds &&
+                            slot.pendingAttachments[attachmentId] === pendingAttachment &&
+                            slot.adoptionPublicationTrackers[tabId]
+                                ?.shouldInvalidateFailedAttachment() == true
+                    }
+                    if (cacheOnlyUncertain) {
+                        // A cache-only attach never changes the renderer root,
+                        // so it cannot resolve an earlier uncertain swap. Let
+                        // a later acknowledged adoption decide the outcome.
+                        rejectAttachment(
+                            slot,
+                            service,
+                            pendingAttachment,
+                            attachmentId,
+                            previous,
+                            "The Guest renderer state is uncertain",
+                            onComplete,
+                        )
+                        return@publishAttachment
+                    }
+                    if (adoptionError != null) {
+                        rejectAttachment(
+                            slot,
+                            service,
+                            pendingAttachment,
+                            attachmentId,
+                            previous,
+                            adoptionError,
+                            onComplete,
+                            failure = true,
+                        )
+                        return@publishAttachment
+                    }
+                    // A stale completion must never replace a newer one: the
+                    // attempt may have been released, the tab closed, or the
+                    // slot rebound after a process death. This is only a fast
+                    // path — the main-thread block re-checks under the slot
+                    // lock, which is what invalidation serializes on.
+                    val stillCurrent = slot.service === service && tabId in slot.tabIds &&
+                        slot.pendingAttachments.containsKey(attachmentId)
+                    mainHandler.post {
+                        synchronized(slot) {
+                            val publishable = stillCurrent &&
+                                slot.service === service && tabId in slot.tabIds &&
+                                slot.pendingAttachments.containsKey(attachmentId)
+                            val candidateAdopted = packageReplaced && adoptionError == null
+                            val staleAdoption = candidateAdopted && adoptionSequence?.let { sequence ->
+                                slot.adoptionPublicationTrackers[tabId]?.shouldPublish(sequence) == false
+                            } == true
+                            if (staleAdoption) {
+                                // A newer or uncertain adoption owns the root.
+                                // Reject this reply without confirming it; the
+                                // executor also handles the last-pending exit.
+                                execute {
+                                    rejectAttachment(
+                                        slot,
+                                        service,
+                                        pendingAttachment,
+                                        attachmentId,
+                                        previous,
+                                        "The Guest renderer state is uncertain",
+                                        onComplete,
+                                    )
+                                }
+                                return@post
                             }
-                            slot.tabProfiles[tabId] = profileJson
-                            slot.tabRevisions[tabId] = frontRevision
-                            slot.tabAttachments[tabId] = attachmentId
-                            if (packageBytes != null) slot.tabPackages[tabId] = packageBytes
-                            beforeCommit()
-                            surfaceView.setChildSurfacePackage(surfacePackage)
-                            afterCommit()
-                            slot.pendingAttachments.remove(attachmentId)
-                            AppLog.i(TAG) { "embedded tab $tabId ($fingerprint) into host surface" }
-                            onComplete(RendererAttachResult.ATTACHED, null)
-                        } catch (e: Exception) {
-                            AppLog.e(TAG, e) { "failed to commit tab $tabId ($fingerprint)" }
-                            val message = e.message ?: "The Guest could not be committed"
-                            restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
-                                onComplete(RendererAttachResult.FAILED, message)
+                            val cachePublishable = packageReplaced || (
+                                previous != null && previous.slot === slot &&
+                                    previous.frontRevision == frontRevision &&
+                                    slot.tabRevisions[tabId] == frontRevision &&
+                                    slot.tabAttachments[tabId] == previous.attachmentId &&
+                                    slot.pendingAttachments.values.none {
+                                        it.tabId == tabId && it !== pendingAttachment
+                                    } &&
+                                    slot.pendingAdoptions.values.none { it.tabId == tabId } &&
+                                    slot.adoptionPublicationTrackers[tabId]
+                                        ?.shouldInvalidateFailedAttachment() != true
+                                )
+                            if (!cachePublishable) {
+                                // The initial cache check is only a fast path.
+                                // Revalidate the exact owner and all pending
+                                // adoptions at the locked publication boundary.
+                                execute {
+                                    rejectAttachment(
+                                        slot,
+                                        service,
+                                        pendingAttachment,
+                                        attachmentId,
+                                        previous,
+                                        "The Guest renderer state is uncertain",
+                                        onComplete,
+                                    )
+                                }
+                                return@post
+                            }
+                            if (!publishable || (!candidateAdopted && !shouldEmbed())) {
+                                restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+                                    onComplete(RendererAttachResult.SUPERSEDED, null)
+                                }
+                                return@post
+                            }
+                            try {
+                                slot.tabProfiles[tabId] = profileJson
+                                slot.tabRevisions[tabId] = frontRevision
+                                slot.tabAttachments[tabId] = attachmentId
+                                if (packageBytes != null) slot.tabPackages[tabId] = packageBytes
+                                beforeCommit()
+                                // Adoption is the point of no return: the old
+                                // root is already unmounted. If a newer
+                                // navigation arrived while the reply was in
+                                // flight, keep this revision as the owner but
+                                // let that newer navigation own the embedding.
+                                if (shouldEmbed()) {
+                                    surfaceView.setChildSurfacePackage(surfacePackage)
+                                    afterCommit()
+                                }
+                                // An in-place adoption can replace the root
+                                // inside an already embedded surface without
+                                // running afterCommit. Advance that surface's
+                                // owner and any pending fallback regardless.
+                                afterPublication()
+                                slot.pendingAttachments.remove(attachmentId)
+                                adoptionSequence?.let { sequence ->
+                                    slot.adoptionPublicationTrackers[tabId]?.markPublished(sequence)
+                                }
+                                AppLog.i(TAG) { "published tab $tabId ($fingerprint) after renderer adoption" }
+                                onComplete(RendererAttachResult.ATTACHED, null)
+                            } catch (e: Exception) {
+                                AppLog.e(TAG, e) { "failed to commit tab $tabId ($fingerprint)" }
+                                val message = e.message ?: "The Guest could not be committed"
+                                restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+                                    onComplete(RendererAttachResult.FAILED, message)
+                                }
                             }
                         }
+                    }
+                }
+
+                // The commit has mounted a separate candidate. Validate the
+                // attachment again, then ask the renderer to display it. A
+                // oneway binder return only proves that adoption was queued;
+                // publishAttachment runs after the attachment-scoped reply.
+                val requestAdoption: (commitError: String?) -> Unit = { commitError ->
+                    if (commitError != null) {
+                        publishAttachment(commitError)
                     } else {
-                        restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
-                            onComplete(RendererAttachResult.SUPERSEDED, null)
+                        val stillCurrent = slot.service === service && tabId in slot.tabIds &&
+                            slot.pendingAttachments.containsKey(attachmentId)
+                        mainHandler.post {
+                            synchronized(slot) {
+                                val publishable = stillCurrent &&
+                                    slot.service === service && tabId in slot.tabIds &&
+                                    slot.pendingAttachments.containsKey(attachmentId)
+                                if (!publishable || !shouldEmbed()) {
+                                    execute {
+                                        rejectAttachment(
+                                            slot,
+                                            service,
+                                            pendingAttachment,
+                                            attachmentId,
+                                            previous,
+                                            "The Guest renderer state is uncertain",
+                                            onComplete,
+                                        )
+                                    }
+                                    return@post
+                                }
+                                val adoptionCompleted = AtomicBoolean(false)
+                                var adoptionWatchdog: java.util.concurrent.ScheduledFuture<*>? = null
+                                var adoptionFinalizer: java.util.concurrent.ScheduledFuture<*>? = null
+                                val sequence = slot.adoptionPublicationTrackers
+                                    .getOrPut(tabId) { AdoptionPublicationTracker() }
+                                    .next()
+                                adoptionSequence = sequence
+                                val cancelAdoption = {
+                                    if (adoptionCompleted.compareAndSet(false, true)) {
+                                        adoptionWatchdog?.cancel(false)
+                                        adoptionFinalizer?.cancel(false)
+                                        slot.pendingAdoptions.remove(attachmentId)
+                                        mainHandler.post {
+                                            onComplete(RendererAttachResult.SUPERSEDED, null)
+                                        }
+                                    }
+                                }
+                                val terminateAdoption: (String, Boolean) -> Unit = { message, rendererDied ->
+                                    if (adoptionCompleted.compareAndSet(false, true)) {
+                                        adoptionWatchdog?.cancel(false)
+                                        adoptionFinalizer?.cancel(false)
+                                        slot.pendingAdoptions.remove(attachmentId)
+                                        val (stale, current) = synchronized(slot) {
+                                            val tracker = slot.adoptionPublicationTrackers[tabId]
+                                            val stale = tracker?.shouldPublish(sequence) == false
+                                            val hasOtherPending = slot.pendingAttachments.values.any {
+                                                it.tabId == tabId && it !== pendingAttachment
+                                            }
+                                            // A close and reopen may reuse the
+                                            // renderer and restart sequences.
+                                            // Only the exact, sole remaining
+                                            // attachment may invalidate that
+                                            // tab instance. A newer pending
+                                            // navigation owns the outcome and
+                                            // must not be killed by this timer.
+                                            val sameInstance = slot.service === service &&
+                                                tabId in slot.tabIds &&
+                                                isCurrentAdoptionAttachment(
+                                                    pendingAttachment,
+                                                    slot.pendingAttachments[attachmentId],
+                                                )
+                                            if (!stale && sameInstance && hasOtherPending && !rendererDied) {
+                                                // The renderer may already show
+                                                // this root. Preserve that
+                                                // uncertainty until the later
+                                                // attachment succeeds or fails.
+                                                tracker?.markAdoptionUncertain(sequence)
+                                            }
+                                            Pair(stale, sameInstance && !hasOtherPending)
+                                        }
+                                        if (stale || (!current && !rendererDied)) {
+                                            // A newer adoption or tab instance
+                                            // owns the renderer; the old timer
+                                            // must not invalidate its surface.
+                                            slot.pendingAttachments.remove(attachmentId)
+                                            mainHandler.post {
+                                                onComplete(RendererAttachResult.SUPERSEDED, null)
+                                            }
+                                        } else {
+                                            invalidateUncertainTab(
+                                                slot,
+                                                service,
+                                                tabId,
+                                                frontRevision,
+                                                attachmentId,
+                                                previous,
+                                                message,
+                                            ) {
+                                                onComplete(RendererAttachResult.INVALIDATED, message)
+                                            }
+                                        }
+                                    }
+                                }
+                                slot.pendingAdoptions[attachmentId] = PendingAdoption(
+                                    tabId,
+                                    cancelAdoption,
+                                    terminateAdoption,
+                                )
+                                try {
+                                    adoptionWatchdog = commitTimeoutExecutor.schedule({
+                                        execute {
+                                            AppLog.w(TAG) { "renderer adoption timed out; discarding $tabId ($attachmentId)" }
+                                            runCatching { service.discardPackage(tabId, attachmentId) }
+                                                .onFailure {
+                                                    AppLog.w(TAG, it) { "failed to discard timed-out adoption $tabId" }
+                                                }
+                                        }
+                                    }, COMMIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                                    adoptionFinalizer = commitTimeoutExecutor.schedule({
+                                        execute {
+                                            terminateAdoption("The renderer adoption did not finish", false)
+                                        }
+                                    }, ADOPTION_FINAL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                                    service.adoptCommittedPackage(
+                                        tabId,
+                                        attachmentId,
+                                        object : IRendererAdoptionCallback.Stub() {
+                                            override fun onAdoptionComplete(errorMessage: String?) {
+                                                adoptionWatchdog?.cancel(false)
+                                                adoptionFinalizer?.cancel(false)
+                                                slot.pendingAdoptions.remove(attachmentId)
+                                                if (adoptionCompleted.compareAndSet(false, true)) {
+                                                    execute { publishAttachment(errorMessage) }
+                                                }
+                                            }
+                                        },
+                                    )
+                                } catch (e: Exception) {
+                                    adoptionWatchdog?.cancel(false)
+                                    adoptionFinalizer?.cancel(false)
+                                    slot.pendingAdoptions.remove(attachmentId)
+                                    if (adoptionCompleted.compareAndSet(false, true)) {
+                                        AppLog.e(TAG, e) { "failed to adopt tab $tabId ($fingerprint)" }
+                                        val message = e.message ?: "The renderer adoption failed"
+                                        execute { publishAttachment(message) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!packageReplaced) {
+                    // The slot already runs this tab's package; nothing to
+                    // commit or adopt, so embed immediately.
+                    publishAttachment(null)
+                } else {
+                    // The commit is asynchronous: the renderer answers only
+                    // after its main thread has mounted the Guest, which can
+                    // take seconds and must never block the Host main thread
+                    // (five-second input-dispatch ANR threshold). The result
+                    // arrives on a binder thread and is relayed to the pool
+                    // executor; a commit that never answers (dead process) is
+                    // failed by the watchdog below.
+                    val completed = AtomicBoolean(false)
+                    val watchdog = commitTimeoutExecutor.schedule({
+                        if (completed.compareAndSet(false, true)) {
+                            execute {
+                                AppLog.w(TAG) { "renderer commit timed out for $tabId ($attachmentId)" }
+                                requestAdoption("The renderer commit timed out")
+                            }
+                        }
+                    }, COMMIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    val commitCallback = object : IRendererCommitCallback.Stub() {
+                        override fun onCommitComplete(errorMessage: String?) {
+                            watchdog.cancel(false)
+                            if (completed.compareAndSet(false, true)) {
+                                execute { requestAdoption(errorMessage) }
+                            }
+                        }
+                    }
+                    try {
+                        service.commitPackage(tabId, attachmentId, commitCallback)
+                    } catch (e: Exception) {
+                        watchdog.cancel(false)
+                        if (completed.compareAndSet(false, true)) {
+                            requestAdoption(e.message ?: "The renderer commit failed")
                         }
                     }
                 }
             } catch (e: Exception) {
-                restorePreviousTab(tabId, frontRevision, attachmentId, previous)
                 AppLog.e(TAG, e) { "failed to attach tab $tabId ($fingerprint)" }
                 val message = e.message ?: "The Guest could not be attached"
+                val failedSlot = slots.firstOrNull {
+                    it.pendingAttachments[attachmentId]?.tabId == tabId
+                }
+                val failedService = failedSlot?.service
+                val failedPending = failedSlot?.pendingAttachments?.get(attachmentId)
+                val invalidated = if (failedSlot != null && failedService != null && failedPending != null) {
+                    invalidateUncertainAttachmentIfNeeded(
+                        failedSlot,
+                        failedService,
+                        failedPending,
+                        attachmentId,
+                        previous,
+                        message,
+                        onComplete,
+                    )
+                } else {
+                    false
+                }
+                if (invalidated) return@execute
+
+                // The attach never reached a completion, so its pending stage
+                // would otherwise linger until Home happened to clean it up.
+                slots.forEach { it.pendingAttachments.remove(attachmentId) }
+                restorePreviousTab(tabId, frontRevision, attachmentId, previous)
                 mainHandler.post { onComplete(RendererAttachResult.FAILED, message) }
             }
         }
@@ -212,6 +557,134 @@ class RendererProcessPool(
             mainHandler.post {
                 onComplete(RendererAttachResult.FAILED, "The renderer process pool is closed")
             }
+        }
+    }
+
+    /** Resolves a tab whose last pending attachment exits without an adoption
+     *  acknowledgment after an earlier uncertain swap. Returns true when this
+     *  method owns the terminal completion. Called on the pool executor. */
+    private fun invalidateUncertainAttachmentIfNeeded(
+        slot: Slot,
+        service: IRendererService,
+        pendingAttachment: PendingAttachment,
+        attachmentId: String,
+        previous: PreviousTabState?,
+        message: String,
+        onComplete: (RendererAttachResult, String?) -> Unit,
+    ): Boolean {
+        val shouldInvalidate = synchronized(slot) {
+            val tabId = pendingAttachment.tabId
+            slot.service === service && tabId in slot.tabIds &&
+                slot.pendingAttachments[attachmentId] === pendingAttachment &&
+                slot.pendingAttachments.values.none {
+                    it.tabId == tabId && it !== pendingAttachment
+                } &&
+                slot.adoptionPublicationTrackers[tabId]
+                    ?.shouldInvalidateFailedAttachment() == true
+        }
+        if (!shouldInvalidate) return false
+        invalidateUncertainTab(
+            slot,
+            service,
+            pendingAttachment.tabId,
+            pendingAttachment.frontRevision,
+            attachmentId,
+            previous,
+            message,
+        ) {
+            onComplete(RendererAttachResult.INVALIDATED, message)
+        }
+        return true
+    }
+
+    /** Terminates an unpublished attachment. Removal and the last-pending
+     *  decision share this executor task and slot lock, so concurrent terminal
+     *  exits cannot both defer invalidation. Called on the pool executor. */
+    private fun rejectAttachment(
+        slot: Slot,
+        service: IRendererService,
+        pendingAttachment: PendingAttachment,
+        attachmentId: String,
+        previous: PreviousTabState?,
+        message: String,
+        onComplete: (RendererAttachResult, String?) -> Unit,
+        failure: Boolean = false,
+    ) {
+        if (failure) {
+            AppLog.e(TAG) {
+                "renderer rejected tab ${pendingAttachment.tabId} ($attachmentId): $message"
+            }
+        }
+        val shouldInvalidate = synchronized(slot) {
+            val tabId = pendingAttachment.tabId
+            val removed = slot.pendingAttachments.remove(attachmentId, pendingAttachment)
+            removed && slot.service === service && tabId in slot.tabIds &&
+                slot.pendingAttachments.values.none { it.tabId == tabId } &&
+                slot.adoptionPublicationTrackers[tabId]
+                    ?.shouldInvalidateFailedAttachment() == true
+        }
+        if (shouldInvalidate) {
+            invalidateUncertainTab(
+                slot,
+                service,
+                pendingAttachment.tabId,
+                pendingAttachment.frontRevision,
+                attachmentId,
+                previous,
+                message,
+            ) {
+                onComplete(RendererAttachResult.INVALIDATED, message)
+            }
+            return
+        }
+        restoreSupersededAttachment(
+            pendingAttachment.tabId,
+            pendingAttachment.frontRevision,
+            attachmentId,
+            previous,
+        ) {
+            if (failure) {
+                onComplete(RendererAttachResult.FAILED, message)
+            } else {
+                onComplete(RendererAttachResult.SUPERSEDED, null)
+            }
+        }
+    }
+
+    /** Invalidates a tab whose renderer root cannot be established. Called on
+     *  the pool executor because invalidateTab is a blocking binder call. */
+    private fun invalidateUncertainTab(
+        slot: Slot,
+        service: IRendererService,
+        tabId: String,
+        frontRevision: String,
+        attachmentId: String,
+        previous: PreviousTabState?,
+        message: String,
+        completion: () -> Unit,
+    ) {
+        AppLog.e(TAG) { "invalidating tab $tabId after adoption failure: $message" }
+        runCatching { service.invalidateTab(tabId) }
+            .onFailure { AppLog.w(TAG, it) { "failed to invalidate renderer tab $tabId" } }
+        var invalidatedOwner: RendererTabAttachment? = null
+        synchronized(slot) {
+            if (slot.service === service) {
+                val revision = slot.tabRevisions[tabId]
+                val ownerAttachment = slot.tabAttachments[tabId]
+                if (revision != null && ownerAttachment != null) {
+                    invalidatedOwner = RendererTabAttachment(tabId, revision, ownerAttachment)
+                }
+                clearCommittedTab(slot, tabId, keepMembership = false)
+                slot.pendingAttachments.entries.removeIf { it.value.tabId == tabId }
+                slot.adoptionPublicationTrackers.remove(tabId)
+            }
+        }
+        cancelPendingAdoptions(slot, tabId)
+        invalidatedOwner?.let { owner ->
+            mainHandler.post { onTabInvalidated(owner) }
+        }
+        restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+            completion()
         }
     }
 
@@ -228,6 +701,7 @@ class RendererProcessPool(
         val accepted = execute {
             try {
                 val slot = previous?.slot ?: slots.firstOrNull { tabId in it.tabIds }
+                slot?.pendingAttachments?.remove(attachmentId)
                 runCatching { slot?.service?.discardPackage(tabId, attachmentId) }
                     .onFailure { AppLog.w(TAG, it) { "failed to discard superseded package $tabId" } }
                 restorePreviousTab(tabId, frontRevision, attachmentId, previous)
@@ -289,6 +763,16 @@ class RendererProcessPool(
         }
     }
 
+    /** Non-blocking ownership check used before restoring a previous tab after
+     *  a failed navigation. Invalidated or dead renderer owners are not live. */
+    fun isCommittedOwner(tabId: String, frontRevision: String, attachmentId: String): Boolean =
+        slots.any { slot ->
+            synchronized(slot) {
+                slot.tabRevisions[tabId] == frontRevision &&
+                    slot.tabAttachments[tabId] == attachmentId
+            }
+        }
+
     fun setViewport(tabId: String, width: Int, height: Int) {
         execute {
             val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
@@ -324,44 +808,79 @@ class RendererProcessPool(
     fun closeTabIfAttachment(tabId: String, frontRevision: String, attachmentId: String) {
         execute {
             val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
-            slot.pendingAttachments.remove(attachmentId)
-            runCatching { slot.service?.discardPackage(tabId, attachmentId) }
-                .onFailure { AppLog.w(TAG, it) { "failed to discard attachment $attachmentId" } }
-
-            val hasPendingReplacement = slot.pendingAttachments.values.any { it.tabId == tabId }
-            val activeMatches = slot.tabRevisions[tabId] == frontRevision &&
-                slot.tabAttachments[tabId] == attachmentId
-            val hasCommittedOwner = slot.tabAttachments.containsKey(tabId)
-            if (hasPendingReplacement) {
-                if (activeMatches) clearCommittedTab(slot, tabId, keepMembership = true)
+            val service = slot.service
+            val pending = slot.pendingAttachments[attachmentId]
+            if (service != null && pending != null && invalidateUncertainAttachmentIfNeeded(
+                    slot,
+                    service,
+                    pending,
+                    attachmentId,
+                    previous = null,
+                    message = "The uncertain renderer attachment was closed",
+                    onComplete = { _, _ -> },
+                )
+            ) {
                 return@execute
             }
-            if (!activeMatches && hasCommittedOwner) return@execute
+            // The slot lock serializes membership clearing with the
+            // main-thread publication block, so a close cannot interleave
+            // between the publication check and the surface swap.
+            synchronized(slot) {
+                slot.pendingAdoptions[attachmentId]?.cancel()
+                slot.pendingAttachments.remove(attachmentId)
+                runCatching { slot.service?.discardPackage(tabId, attachmentId) }
+                    .onFailure { AppLog.w(TAG, it) { "failed to discard attachment $attachmentId" } }
 
-            runCatching { slot.service?.closeTab(tabId) }
-                .onFailure { AppLog.w(TAG, it) { "failed to release superseded tab $tabId" } }
-            clearCommittedTab(slot, tabId, keepMembership = false)
+                val hasPendingReplacement = slot.pendingAttachments.values.any { it.tabId == tabId }
+                val activeMatches = slot.tabRevisions[tabId] == frontRevision &&
+                    slot.tabAttachments[tabId] == attachmentId
+                val hasCommittedOwner = slot.tabAttachments.containsKey(tabId)
+                if (hasPendingReplacement) {
+                    if (activeMatches) clearCommittedTab(slot, tabId, keepMembership = true)
+                    return@execute
+                }
+                if (!activeMatches && hasCommittedOwner) return@execute
+
+                runCatching { slot.service?.closeTab(tabId) }
+                    .onFailure { AppLog.w(TAG, it) { "failed to release superseded tab $tabId" } }
+                clearCommittedTab(slot, tabId, keepMembership = false)
+            }
         }
     }
 
     private fun clearCommittedTab(slot: Slot, tabId: String, keepMembership: Boolean) {
-        if (!keepMembership) slot.tabIds.remove(tabId)
+        if (!keepMembership) {
+            slot.tabIds.remove(tabId)
+            slot.adoptionPublicationTrackers.remove(tabId)
+        }
         slot.tabProfiles.remove(tabId)
         slot.tabPackages.remove(tabId)
         slot.tabRevisions.remove(tabId)
         slot.tabAttachments.remove(tabId)
     }
 
+    private fun cancelPendingAdoptions(slot: Slot, tabId: String) {
+        slot.pendingAdoptions.values
+            .filter { it.tabId == tabId }
+            .forEach { it.cancel() }
+    }
+
     fun closeTab(tabId: String) {
         execute {
             val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
+            // Same lock as the publication block: the membership clear must
+            // not interleave between the publication check and the swap.
+            synchronized(slot) {
+                cancelPendingAdoptions(slot, tabId)
+                slot.tabIds.remove(tabId)
+                slot.tabProfiles.remove(tabId)
+                slot.tabPackages.remove(tabId)
+                slot.tabRevisions.remove(tabId)
+                slot.tabAttachments.remove(tabId)
+                slot.pendingAttachments.entries.removeIf { it.value.tabId == tabId }
+                slot.adoptionPublicationTrackers.remove(tabId)
+            }
             runCatching { slot.service?.closeTab(tabId) }
-            slot.tabIds.remove(tabId)
-            slot.tabProfiles.remove(tabId)
-            slot.tabPackages.remove(tabId)
-            slot.tabRevisions.remove(tabId)
-            slot.tabAttachments.remove(tabId)
-            slot.pendingAttachments.entries.removeIf { it.value.tabId == tabId }
             onTabClosed(tabId)
         }
     }
@@ -370,9 +889,13 @@ class RendererProcessPool(
         execute {
             val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
             val service = slot.service ?: return@execute
+            // Scope the broadcast to the displayed revision: while a commit is
+            // in flight the old guest is still on screen and a candidate root
+            // is running off it — both must not react to the same event.
+            val frontRevision = slot.tabRevisions[tabId].orEmpty()
             runCatching {
                 CapabilityPayloadIO.write(appContext.cacheDir, payloadJson).use { fd ->
-                    service.emitGuestEvent(tabId, eventName, fd)
+                    service.emitGuestEvent(tabId, frontRevision, eventName, fd)
                 }
             }.onFailure { AppLog.e(TAG, it) { "failed to emit $eventName for $tabId" } }
         }
@@ -382,20 +905,25 @@ class RendererProcessPool(
         if (!closed.compareAndSet(false, true)) return
         execute {
             slots.forEach { slot ->
-                slot.connection?.let { runCatching { appContext.unbindService(it) } }
-                slot.connection = null
-                slot.service = null
-                slot.fingerprint = null
-                slot.tabIds.clear()
-                slot.tabProfiles.clear()
-                slot.tabPackages.clear()
-                slot.tabRevisions.clear()
-                slot.tabAttachments.clear()
-                slot.pendingAttachments.clear()
+                synchronized(slot) {
+                    slot.connection?.let { runCatching { appContext.unbindService(it) } }
+                    slot.connection = null
+                    slot.service = null
+                    slot.fingerprint = null
+                    slot.tabIds.clear()
+                    slot.tabProfiles.clear()
+                    slot.tabPackages.clear()
+                    slot.tabRevisions.clear()
+                    slot.tabAttachments.clear()
+                    slot.pendingAttachments.clear()
+                    slot.pendingAdoptions.clear()
+                    slot.adoptionPublicationTrackers.clear()
+                }
             }
         }
         executor.shutdown()
         snapshotExecutor.shutdown()
+        commitTimeoutExecutor.shutdown()
     }
 
     private fun execute(block: () -> Unit): Boolean {
@@ -430,15 +958,19 @@ class RendererProcessPool(
         val idle = slots.firstOrNull { it.tabIds.isEmpty() && it.service != null }
             ?: throw IllegalStateException("Renderer process pool is full (all slots host tabs)")
         AppLog.i(TAG) { "evicting idle renderer ${idle.fingerprint} for $fingerprint" }
-        idle.connection?.let { runCatching { appContext.unbindService(it) } }
-        idle.connection = null
-        idle.service = null
-        idle.fingerprint = null
-        idle.tabProfiles.clear()
-        idle.tabPackages.clear()
-        idle.tabRevisions.clear()
-        idle.tabAttachments.clear()
-        idle.pendingAttachments.clear()
+        synchronized(idle) {
+            idle.connection?.let { runCatching { appContext.unbindService(it) } }
+            idle.connection = null
+            idle.service = null
+            idle.fingerprint = null
+            idle.tabProfiles.clear()
+            idle.tabPackages.clear()
+            idle.tabRevisions.clear()
+            idle.tabAttachments.clear()
+            idle.pendingAttachments.clear()
+            idle.pendingAdoptions.clear()
+            idle.adoptionPublicationTrackers.clear()
+        }
         return idle
     }
 
@@ -460,7 +992,7 @@ class RendererProcessPool(
                     slot.fingerprint = fingerprint
                 } catch (e: Exception) {
                     AppLog.e(TAG, e) { "failed to initialize renderer callback ${slot.serviceClass.simpleName}" }
-                    slot.service = null
+                    synchronized(slot) { slot.service = null }
                 } finally {
                     latch.countDown()
                 }
@@ -489,9 +1021,11 @@ class RendererProcessPool(
             }
             check(slot.service != null) { "renderer returned a null binding" }
         } catch (e: Exception) {
-            if (slot.connection === connection) slot.connection = null
-            slot.service = null
-            slot.fingerprint = null
+            synchronized(slot) {
+                if (slot.connection === connection) slot.connection = null
+                slot.service = null
+                slot.fingerprint = null
+            }
             runCatching { appContext.unbindService(connection) }
             throw e
         }
@@ -523,8 +1057,15 @@ class RendererProcessPool(
             }
             val accepted = execute request@{
                 val fingerprint = slot.fingerprint
+                // A committed candidate starts its Guest as soon as the
+                // renderer commits, before the Host adopts it, so the request
+                // may legitimately carry a pending attachment's revision.
+                val pending = slot.pendingAttachments.values.firstOrNull {
+                    it.tabId == tabId && it.frontRevision == requestRevision
+                }
                 if (payloadFd == null || fingerprint == null || tabId !in slot.tabIds ||
-                    requestRevision.isEmpty() || slot.tabRevisions[tabId] != requestRevision
+                    requestRevision.isEmpty() ||
+                    (slot.tabRevisions[tabId] != requestRevision && pending == null)
                 ) {
                     payloadFd?.close()
                     completion(KeelCapabilityResult.failure("The renderer origin is unavailable"))
@@ -535,8 +1076,8 @@ class RendererProcessPool(
                         tabId = tabId,
                         frontRevision = requestRevision,
                         fingerprint = fingerprint,
-                        profileJson = slot.tabProfiles[tabId],
-                        packageBytes = slot.tabPackages[tabId],
+                        profileJson = pending?.profileJson ?: slot.tabProfiles[tabId],
+                        packageBytes = pending?.packageBytes ?: slot.tabPackages[tabId],
                         moduleId = moduleId,
                         method = method,
                         payloadJson = CapabilityPayloadIO.read(payloadFd),
@@ -575,16 +1116,27 @@ class RendererProcessPool(
                 RendererTabAttachment(tabId, revision, attachment)
             }.toSet()
             AppLog.e(TAG) { "renderer process died: $fingerprint, tabs=${affectedTabs.map { it.tabId }}" }
-            slot.connection = null
-            slot.service = null
-            slot.fingerprint = null
-            slot.tabIds.clear()
-            slot.tabProfiles.clear()
-            slot.tabPackages.clear()
-            slot.tabRevisions.clear()
-            slot.tabAttachments.clear()
-            slot.pendingAttachments.clear()
+            val pendingAdoptions = slot.pendingAdoptions.values.toList()
+            // The slot lock serializes invalidation with the main-thread
+            // publication block, so a queued completion cannot publish into
+            // a slot that process-death cleanup has already cleared.
+            synchronized(slot) {
+                slot.connection = null
+                slot.service = null
+                slot.fingerprint = null
+                slot.tabIds.clear()
+                slot.tabProfiles.clear()
+                slot.tabPackages.clear()
+                slot.tabRevisions.clear()
+                slot.tabAttachments.clear()
+                slot.pendingAttachments.clear()
+                slot.pendingAdoptions.clear()
+                slot.adoptionPublicationTrackers.clear()
+            }
             runCatching { appContext.unbindService(connection) }
+            pendingAdoptions.forEach {
+                it.terminate("The renderer disconnected during adoption", true)
+            }
             mainHandler.post { onRendererCrashed(fingerprint, affectedTabs) }
         }
     }
@@ -592,5 +1144,11 @@ class RendererProcessPool(
     companion object {
         private const val TAG = "RendererProcessPool"
         private const val BIND_TIMEOUT_SECONDS = 15L
+        // The renderer answers its own attach timeout in 15s; add margin so
+        // the watchdog only fires when the renderer fell silent (dead process).
+        private const val COMMIT_TIMEOUT_SECONDS = 20L
+        // Give the cancellation transaction time to reach the renderer before
+        // invalidating the uncertain tab and completing the pending attach.
+        private const val ADOPTION_FINAL_TIMEOUT_SECONDS = COMMIT_TIMEOUT_SECONDS + 5L
     }
 }

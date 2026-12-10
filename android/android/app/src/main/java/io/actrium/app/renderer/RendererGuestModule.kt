@@ -1,6 +1,7 @@
 package io.actrium.app.renderer
 
 import com.facebook.react.ReactPackage
+import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.NativeModule
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -11,29 +12,44 @@ import com.facebook.react.uimanager.ViewManager
 import java.lang.ref.WeakReference
 
 /**
- * Holds the verified guest bundle source per tab in this renderer process.
- * The renderer loads each package from the verified .actr bytes; the JS guest
- * host pulls its own tab's bundle once its RN instance is up (which may be
- * after loadPackage). Keyed by tabId because one process hosts multiple tabs
- * of the same fingerprint — a single slot would let a later tab's package
- * overwrite a not-yet-started tab's code and capability declarations.
+ * Holds the verified guest bundle source per (tab, front revision) in this
+ * renderer process. The renderer loads each package from the verified .actr
+ * bytes; the JS guest host pulls its own revision's bundle once its RN
+ * instance is up (which may be after loadPackage). One process hosts multiple
+ * tabs and concurrent revisions of the same tab — per-tab slots would let a
+ * newer commit overwrite the code an in-flight candidate is about to read.
  */
 object RendererGuestHolder {
     data class GuestPackage(val code: String, val profileJson: String)
 
-    private val packages = mutableMapOf<String, GuestPackage>()
+    private data class GuestKey(val tabId: String, val frontRevision: String)
 
+    private val packages = mutableMapOf<GuestKey, GuestPackage>()
+
+    // Keyed by (tabId, frontRevision): concurrent commits of different
+    // revisions mount candidates whose JS pulls code at its own pace, and a
+    // per-tab slot would let a newer commit overwrite the code an older
+    // candidate is about to read.
     @Synchronized
-    fun setGuestCode(tabId: String, code: String, profileJson: String) {
-        packages[tabId] = GuestPackage(code, profileJson)
+    fun setGuestCode(tabId: String, frontRevision: String, code: String, profileJson: String) {
+        packages[GuestKey(tabId, frontRevision)] = GuestPackage(code, profileJson)
     }
 
     @Synchronized
-    fun guestPackage(tabId: String): GuestPackage? = packages[tabId]
+    fun guestPackage(tabId: String, frontRevision: String): GuestPackage? =
+        packages[GuestKey(tabId, frontRevision)]
 
     @Synchronized
     fun remove(tabId: String) {
-        packages.remove(tabId)
+        packages.keys.removeIf { it.tabId == tabId }
+    }
+
+    /** Drops the tab's revisions outside [keepFrontRevisions] — entries that
+     *  are neither on display nor mounted in a live candidate only accumulate
+     *  bundle strings until the tab closes. */
+    @Synchronized
+    fun removeRevisionsExcept(tabId: String, keepFrontRevisions: Collection<String>) {
+        packages.keys.removeIf { it.tabId == tabId && it.frontRevision !in keepFrontRevisions }
     }
 }
 
@@ -51,12 +67,20 @@ internal object RendererGuestEventEmitter {
         if (context.get() === value) context.clear()
     }
 
-    fun emit(eventName: String, payloadJson: String) {
+    /** Emits a host broadcast scoped to [frontRevision]. Each root's JS
+     *  filters by its own revision, so a committed candidate and the
+     *  still-displayed guest cannot both react to the same event; an empty
+     *  revision predates any commit and reaches every root. */
+    fun emit(eventName: String, frontRevision: String, payloadJson: String) {
         val reactContext = synchronized(this) { context.get() } ?: return
         reactContext.runOnJSQueueThread {
             if (reactContext.hasActiveReactInstance()) {
+                val event = Arguments.createMap().apply {
+                    putString("frontRevision", frontRevision)
+                    putString("payload", payloadJson)
+                }
                 reactContext.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
-                    .emit(eventName, payloadJson)
+                    .emit(eventName, event)
             }
         }
     }
@@ -84,22 +108,22 @@ class RendererGuestModule(reactContext: ReactApplicationContext) :
     fun removeListeners(count: Int) = Unit
 
     @ReactMethod
-    fun getGuestCode(tabId: String, promise: Promise) {
-        val code = RendererGuestHolder.guestPackage(tabId)?.code
+    fun getGuestCode(tabId: String, frontRevision: String, promise: Promise) {
+        val code = RendererGuestHolder.guestPackage(tabId, frontRevision)?.code
         if (code != null) {
             promise.resolve(code)
         } else {
-            promise.reject("NO_GUEST", "No verified guest bundle for tab $tabId in this renderer yet")
+            promise.reject("NO_GUEST", "No verified guest bundle for tab $tabId revision $frontRevision in this renderer yet")
         }
     }
 
     @ReactMethod
-    fun getGuestProfile(tabId: String, promise: Promise) {
-        val profile = RendererGuestHolder.guestPackage(tabId)?.profileJson
+    fun getGuestProfile(tabId: String, frontRevision: String, promise: Promise) {
+        val profile = RendererGuestHolder.guestPackage(tabId, frontRevision)?.profileJson
         if (profile != null) {
             promise.resolve(profile)
         } else {
-            promise.reject("NO_GUEST", "No verified guest metadata for tab $tabId in this renderer yet")
+            promise.reject("NO_GUEST", "No verified guest metadata for tab $tabId revision $frontRevision in this renderer yet")
         }
     }
 

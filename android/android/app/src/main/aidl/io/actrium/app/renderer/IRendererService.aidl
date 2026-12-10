@@ -1,6 +1,8 @@
 package io.actrium.app.renderer;
 
 import io.actrium.app.renderer.IRendererHost;
+import io.actrium.app.renderer.IRendererCommitCallback;
+import io.actrium.app.renderer.IRendererAdoptionCallback;
 
 /**
  * Host -> renderer channel. One instance per renderer process slot.
@@ -32,8 +34,19 @@ interface IRendererService {
     String loadPackage(String tabId, in ParcelFileDescriptor packageFd, String profileJson, String frontRevision, String attachmentId);
 
     /** Commits only this attachment's staged package on the renderer main
-     *  thread. Returns null on success or an error before the Host commits. */
-    String commitPackage(String tabId, String attachmentId);
+     *  thread: the candidate Guest mounts in its own root view while the
+     *  displayed view keeps running, so a superseded commit never disturbs
+     *  the live Guest. Asynchronous: the result (null on success or an
+     *  error) arrives through [callback], so the Host never blocks its own
+     *  main thread on the renderer's mount work. */
+    oneway void commitPackage(String tabId, String attachmentId, IRendererCommitCallback callback);
+
+    /** Swaps the committed candidate into the tab's stable surface container
+     *  and releases the previous view. The Host calls this only after the
+     *  attachment has been validated as current. Asynchronous: [callback]
+     *  confirms that this attachment's candidate is displayed, or reports the
+     *  adoption error; the Host must keep the old owner until that reply. */
+    oneway void adoptCommittedPackage(String tabId, String attachmentId, IRendererAdoptionCallback callback);
 
     /** Discards a staged replacement whose navigation was superseded. */
     oneway void discardPackage(String tabId, String attachmentId);
@@ -51,12 +64,21 @@ interface IRendererService {
 
     void closeTab(String tabId);
 
+    /** Synchronously closes a tab whose adoption outcome is uncertain. The
+     *  Host calls this off its main thread before reporting INVALIDATED. */
+    void invalidateTab(String tabId);
+
     void registerHost(IRendererHost host);
 
     /** Resolves a pending renderer Promise. The fd contains UTF-8 JSON on
      *  success or a UTF-8 error message on failure and is closed by renderer. */
     void resolveCapability(String requestId, boolean success, in ParcelFileDescriptor payloadFd);
 
-    /** Emits an origin-scoped asynchronous event to renderer JS. */
-    void emitGuestEvent(String tabId, String eventName, in ParcelFileDescriptor payloadFd);
+    /** Emits an origin-scoped asynchronous event to renderer JS. The
+     *  [frontRevision] scope is the host's currently committed revision for
+     *  the tab; roots running another revision ignore the event, so a
+     *  committed candidate and the still-displayed guest cannot both react
+     *  to one broadcast. Empty when no revision committed yet (reaches every
+     *  root). */
+    void emitGuestEvent(String tabId, String frontRevision, String eventName, in ParcelFileDescriptor payloadFd);
 }

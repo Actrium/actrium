@@ -99,7 +99,7 @@ class HomeActivity : AppCompatActivity() {
         RendererProcessPool(
             context = applicationContext,
             onRendererCrashed = { fingerprint, attachments ->
-                attachments.forEach(::closeCrashedGuestSession)
+                attachments.forEach(::closeInvalidatedGuestSession)
                 presentError(
                     "Renderer Crashed",
                     "The renderer process for $fingerprint exited unexpectedly " +
@@ -108,6 +108,7 @@ class HomeActivity : AppCompatActivity() {
             },
             capabilityHandler = capabilityBroker,
             onTabClosed = { tabId -> closeGuestSessions(setOf(tabId)) },
+            onTabInvalidated = ::closeInvalidatedGuestSession,
         )
     }
     private lateinit var guestSurfaceController: GuestSurfaceController
@@ -282,7 +283,36 @@ class HomeActivity : AppCompatActivity() {
                 closeGuestSessions(setOf(resolved.realmName))
                 frontRevisionRegistry.activate(resolved.realmName, frontRevision, attachmentId)
             },
-        ) { result, errorMessage ->
+        ) { result, errorMessage, embedded ->
+            if (result == RendererAttachResult.ATTACHED) {
+                // A confirmed background adoption updates the tab's contents,
+                // but only an actual embed may replace the user's selection.
+                if (latestGuestAttachRevision == frontRevision) latestGuestAttachRevision = null
+                GuestTabStore.upsert(tab, activate = embedded)
+                return@showGuest
+            }
+            if (result == RendererAttachResult.INVALIDATED) {
+                val isCurrent = latestGuestAttachRevision == frontRevision &&
+                    viewModel.isNavigationCurrent(front.navigationGeneration)
+                val retainedPreviousTab = !embedded && previousActive != null &&
+                    previousActive.tabId != tab.tabId &&
+                    hasLiveCommittedRegistration(previousActive.tabId)
+                if (latestGuestAttachRevision == frontRevision) latestGuestAttachRevision = null
+                // A stale invalidated attempt must not close a newer
+                // navigation's registration or sessions for the same tab.
+                if (!isCurrent) return@showGuest
+                // Only the failed tab's sessions are unreliable. A different
+                // displayed tab remains healthy when this attempt never embedded.
+                closeGuestSessions(setOf(tab.tabId))
+                viewModel.displayAddress(
+                    if (retainedPreviousTab) currentTabAddress(previousActive?.tabId) else "",
+                )
+                presentError(
+                    "Could Not Open Guest",
+                    errorMessage ?: "The Guest renderer was invalidated",
+                )
+                return@showGuest
+            }
             if (result == RendererAttachResult.SUPERSEDED || latestGuestAttachRevision != frontRevision ||
                 !viewModel.isNavigationCurrent(front.navigationGeneration)
             ) {
@@ -292,19 +322,15 @@ class HomeActivity : AppCompatActivity() {
                 return@showGuest
             }
             latestGuestAttachRevision = null
-            if (result == RendererAttachResult.ATTACHED) {
-                // tabId is the realm name, so navigating to the same realm
-                // refreshes that tab instead of duplicating it.
-                GuestTabStore.upsert(tab)
-            } else {
-                closeGuestSessionIfCurrent(tab.tabId, frontRevision, attachmentId)
-                restorePreviousRegistration(previousRegistration)
-                viewModel.displayAddress(previousActive?.address.orEmpty())
-                presentError(
-                    "Could Not Open Guest",
-                    errorMessage ?: "The Guest could not be attached",
-                )
-            }
+            closeGuestSessionIfCurrent(tab.tabId, frontRevision, attachmentId)
+            val previousRestored = restorePreviousRegistration(previousRegistration)
+            viewModel.displayAddress(
+                if (previousRestored) currentTabAddress(previousActive?.tabId) else "",
+            )
+            presentError(
+                "Could Not Open Guest",
+                errorMessage ?: "The Guest could not be attached",
+            )
         }
     }
 
@@ -445,7 +471,6 @@ class HomeActivity : AppCompatActivity() {
             active.tabId != guestSurfaceController.showingTabId -> {
                 if (active.isLoaded) {
                     val attachmentId = UUID.randomUUID().toString()
-                    frontRevisionRegistry.activate(active.tabId, active.frontRevision!!, attachmentId)
                     guestSurfaceController.showGuest(
                         tabId = active.tabId,
                         fingerprint = active.fingerprint!!,
@@ -457,6 +482,30 @@ class HomeActivity : AppCompatActivity() {
                         // survived; reuseLoaded keeps that state instead of
                         // reloading the package.
                         reuseLoaded = true,
+                        beforeCommit = {
+                            frontRevisionRegistry.activate(
+                                active.tabId,
+                                active.frontRevision!!,
+                                attachmentId,
+                            )
+                        },
+                        onComplete = { result, _, _ ->
+                            if (result == RendererAttachResult.ATTACHED ||
+                                guestSurfaceController.hasPendingGuest ||
+                                GuestTabStore.activeTabId != active.tabId ||
+                                latestGuestAttachRevision != null
+                            ) {
+                                return@showGuest
+                            }
+                            // The cache request was rejected. Reconcile the
+                            // overview selection with the surface that actually
+                            // remains visible unless a newer navigation owns it.
+                            val visibleTabId = guestSurfaceController.showingTabId
+                            if (visibleTabId != active.tabId) {
+                                GuestTabStore.setActive(visibleTabId)
+                            }
+                            viewModel.displayAddress(currentTabAddress(visibleTabId))
+                        },
                     )
                     viewModel.displayAddress(active.address)
                 } else {
@@ -487,16 +536,44 @@ class HomeActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun restorePreviousRegistration(registration: FrontRevisionRegistry.Registration?) {
-        registration ?: return
-        if (GuestTabStore.tabs().none { it.tabId == registration.tabId }) return
-        frontRevisionRegistry.restoreIfAbsent(registration)
+    private fun hasLiveCommittedRegistration(tabId: String): Boolean {
+        val current = frontRevisionRegistry.registration(tabId) ?: return false
+        return rendererPool.isCommittedOwner(tabId, current.frontRevision, current.attachmentId)
     }
 
-    private fun closeCrashedGuestSession(attachment: RendererTabAttachment) {
-        // The dead process has already been removed from the pool. Only its
-        // exact registration may be cleared; a cached reattach can reuse the
-        // same Front revision with a different renderer attachment ID.
+    private fun currentTabAddress(tabId: String?): String =
+        GuestTabStore.tabs().firstOrNull { it.tabId == tabId }?.address.orEmpty()
+
+    private fun restorePreviousRegistration(registration: FrontRevisionRegistry.Registration?): Boolean {
+        registration ?: return false
+        if (GuestTabStore.tabs().none { it.tabId == registration.tabId }) return false
+        if (hasLiveCommittedRegistration(registration.tabId)) {
+            // An in-place adoption may have advanced the previous tab's owner
+            // while this navigation was pending. That live revision is valid.
+            return true
+        }
+        if (!rendererPool.isCommittedOwner(
+                registration.tabId,
+                registration.frontRevision,
+                registration.attachmentId,
+            )
+        ) {
+            return false
+        }
+        frontRevisionRegistry.restoreIfAbsent(registration)
+        return frontRevisionRegistry.registration(registration.tabId) == registration
+    }
+
+    private fun closeInvalidatedGuestSession(attachment: RendererTabAttachment) {
+        if (::guestSurfaceController.isInitialized) {
+            guestSurfaceController.invalidateOwner(
+                attachment.tabId,
+                attachment.frontRevision,
+                attachment.attachmentId,
+            )
+        }
+        // The renderer owner is gone. Only its exact registration may be
+        // cleared; a newer navigation or cached reattach must stay intact.
         if (!frontRevisionRegistry.closeAttachmentIfCurrent(
                 attachment.tabId,
                 attachment.frontRevision,
