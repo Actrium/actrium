@@ -317,10 +317,10 @@ final class RealmServiceBindings {
             discoveryRequests[tabId] = requestID
             assuranceSources.removeValue(forKey: tabId)
             guard tabs.contains(where: { $0.id == sourceTabId }), let binding = binding(for: sourceTabId) else {
-                throw RealmServiceError(message: "The source Realm tab is no longer available.")
+                throw RealmServiceError(message: "The source Application tab is no longer available.")
             }
             guard binding.id == sourceBindingId else {
-                throw RealmServiceError(message: "The selected Realm Front changed. Return to Realm Tabs and select it again.")
+                throw RealmServiceError(message: "The selected Application Front changed. Return to App Tabs and select it again.")
             }
             let result = try await binding.discover { @MainActor update, validate in
                 try self.validateDiscoverySource(binding, sourceTabId: sourceTabId, discoveryTabId: tabId)
@@ -418,7 +418,7 @@ final class RealmServiceBindings {
         guard tabs.contains(where: { $0.id == discoveryTabId && $0.systemTabType == .actrDiscovery }),
               tabs.contains(where: { $0.id == sourceTabId }),
               self.binding(for: sourceTabId) === binding else {
-            throw RealmServiceError(message: "The selected Realm tab or Discovery page is no longer available.")
+            throw RealmServiceError(message: "The selected Application tab or Discovery page is no longer available.")
         }
     }
 
@@ -426,7 +426,7 @@ final class RealmServiceBindings {
         _ request: RealmServiceCall, tabId: UUID, uploadScope: RealmServiceUploadScope? = nil, file: RendererUploadFile? = nil
     ) async throws -> Data {
         guard let binding = bindings[tabId] else {
-            throw RealmServiceError(message: "The tab has no Realm Service.")
+            throw RealmServiceError(message: "The tab has no Application Service.")
         }
         if let upload = request.upload {
             guard let uploadScope, let binding = binding as? RealmServiceBinding else {
@@ -446,7 +446,7 @@ final class RealmServiceBindings {
             return
         }
         guard let binding = bindings[tabId] else {
-            throw RealmServiceError(message: "The tab has no Realm Service.")
+            throw RealmServiceError(message: "The tab has no Application Service.")
         }
         pendingSubscriptions[request.id] = tabId
         eventGeneration &+= 1
@@ -541,7 +541,7 @@ final class RealmServiceBindings {
     private func subscribeReplyStream(_ streamId: String, subscriptionId: UUID, tabId: UUID) async throws {
         guard let binding = bindings[tabId] as? any RealmServiceReplyStreaming,
               replyStreams[subscriptionId] == nil else {
-            throw RealmServiceError(message: "The tab has no available Realm Service DataStream binding.")
+            throw RealmServiceError(message: "The tab has no available Application Service DataStream binding.")
         }
         let key = ReplyStreamKey(bindingId: binding.id, streamId: streamId)
         guard !replyStreams.values.contains(where: { $0.key == key }) else {

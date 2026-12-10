@@ -114,7 +114,7 @@ enum RealmJoinService {
 
     static func joinOpen(_ profile: VerifiedProfile, label: String, preferences: UserDefaults = .standard) async throws {
         guard profile.isOpen else {
-            throw joinError("This Realm requires an invite.")
+            throw joinError("This Application requires an invite.")
         }
         _ = try await join(profile.info, inviteText: "", label: label, allowInsecureDevelopment: false, preferences: preferences)
     }
@@ -177,17 +177,17 @@ enum RealmJoinService {
         let realmName = invite.realmName
 
         guard let at = realmName.firstIndex(of: "@") else {
-            throw joinError("The invite names a malformed Realm.")
+            throw joinError("The invite names a malformed Application.")
         }
         let realmId = String(realmName[..<at])
         let domain = String(realmName[realmName.index(after: at)...])
         guard !realmId.isEmpty, !domain.isEmpty else {
-            throw joinError("The invite names a malformed Realm.")
+            throw joinError("The invite names a malformed Application.")
         }
 
         // 2. Realm discovery: the authority descriptor for the Realm domain.
         guard let discoveryURL = URL(string: "https://\(domain)/.well-known/actr") else {
-            throw joinError("The Realm domain in the invite is invalid.")
+            throw joinError("The App domain in the invite is invalid.")
         }
         let descriptorBody = try await fetch(discoveryURL)
         try checkCurrent()
@@ -222,7 +222,7 @@ enum RealmJoinService {
     static func address(forInvite code: String) throws -> String {
         let realm = try inviteRealm(code)
         let parts = realm.split(separator: "@", maxSplits: 1)
-        guard parts.count == 2 else { throw joinError("The invite names a malformed Realm.") }
+        guard parts.count == 2 else { throw joinError("The invite names a malformed Application.") }
         return "actr://\(parts[1])/\(parts[0])"
     }
 
@@ -234,7 +234,7 @@ enum RealmJoinService {
         beforeExchange: @MainActor () -> Void
     ) async throws -> InviteAdmission {
         guard try inviteRealm(invite.code) == admission.info.realmName else {
-            throw joinError("This invite belongs to another Realm.")
+            throw joinError("This invite belongs to another Application.")
         }
 
         var current = admission
@@ -416,7 +416,7 @@ enum RealmJoinService {
             throw NSError(
                 domain: "ActrJoin", code: 3,
                 userInfo: [NSLocalizedDescriptionKey: NSLocalizedString(
-                    "The Realm information was served over an insecure connection.",
+                    "The Application information was served over an insecure connection.",
                     comment: "Actr join insecure transport error")])
         }
     }
@@ -432,7 +432,7 @@ enum RealmJoinService {
             throw NSError(
                 domain: "ActrJoin", code: 4,
                 userInfo: [NSLocalizedDescriptionKey: NSLocalizedString(
-                    "The Realm information exceeds the size limit.",
+                    "The Application information exceeds the size limit.",
                     comment: "Actr join document size error")])
         }
         return data

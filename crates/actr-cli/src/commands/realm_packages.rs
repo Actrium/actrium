@@ -413,7 +413,7 @@ impl Cache {
         path: &Path,
     ) -> Result<()> {
         if let Some(old) = &self.app_profile_v1 {
-            // Removing a Realm signing key also removes the baseline it signed.
+            // Removing an App signing key also removes the baseline it signed.
             let value = actr_protocol::signed_json::parse(old.as_bytes())?;
             if keys
                 .keys

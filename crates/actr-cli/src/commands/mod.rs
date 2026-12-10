@@ -68,7 +68,6 @@ pub use logs::LogsCommand;
 pub use pkg::PkgArgs;
 pub use ps::PsCommand;
 pub use publisher::PublisherArgs;
-pub use realm::RealmArgs;
 pub use registry::RegistryArgs;
 pub use registry::RegistryCommand;
 pub use restart::RestartCommand;

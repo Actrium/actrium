@@ -22,7 +22,7 @@ use crate::commands::discovery::StandaloneDiscoverConfig;
 use crate::commands::oci::OciArgs;
 use crate::commands::{
     AppArgs, BuildCommand, CheckCommand, CompletionCommand, ConfigCommand, DepsArgs, DlqArgs,
-    DocCommand, GenCommand, InitCommand, LogsCommand, PkgArgs, PsCommand, PublisherArgs, RealmArgs,
+    DocCommand, GenCommand, InitCommand, LogsCommand, PkgArgs, PsCommand, PublisherArgs,
     RegistryArgs, RegistryCommand, RestartCommand, RmCommand, RunCommand, StartCommand,
     StopCommand, VersionCommand,
 };
@@ -42,7 +42,7 @@ use crate::core::{
         Commands are grouped by audience:\n  \
         development:  init / gen / build / check / doc\n  \
         runtime:      run / ps / logs / start / stop / restart / rm\n  \
-        resources:    deps / pkg / oci / registry / dlq / app / realm / publisher\n  \
+        resources:    deps / pkg / oci / registry / dlq / app / publisher\n  \
         meta:         config / version / completion",
     version,
     disable_version_flag = true
@@ -97,10 +97,8 @@ pub enum Commands {
     Registry(RegistryArgs),
     /// Dead Letter Queue inspection and remediation
     Dlq(DlqArgs),
-    /// Manage applications, members, packages and signed App Profiles
+    /// Manage applications, signing keys, members, packages and signed App Profiles
     App(AppArgs),
-    /// Manage Realm signing keys
-    Realm(RealmArgs),
     /// Publisher Profile keys and signed domain metadata
     Publisher(PublisherArgs),
     /// Generate Realm Verifier deployment inputs
@@ -137,7 +135,6 @@ impl Commands {
             Commands::Registry(c) => c,
             Commands::Dlq(c) => c,
             Commands::App(c) => c,
-            Commands::Realm(c) => c,
             Commands::Publisher(c) => c,
             Commands::Verifier(c) => c,
             Commands::Config(c) => c,

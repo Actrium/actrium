@@ -47,7 +47,7 @@ pub enum PublisherCommand {
 #[derive(Args, Debug)]
 pub struct RegisterPublisherArgs {
     /// Active Actr Publisher Profile key from `actr publisher profile keygen`
-    /// (also accepts the realm keygen format)
+    /// (also accepts the app keygen format)
     #[arg(long, value_name = "FILE")]
     pub key: PathBuf,
     /// Actr Publisher ID: the normalized domain whose `/.well-known/actr` carries

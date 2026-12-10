@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Actr Realm membership",
-  "description": "Realm invites, membership requests (actr-realm-membership/1), their responses and the x-actr-client-proof envelope (actr/protocols/realm-membership.md).",
+  "description": "App invites, membership requests (actr-realm-membership/1), their responses and the x-actr-client-proof envelope (actr/protocols/realm-membership.md).",
   "oneOf": [
     {
       "$ref": "#/$defs/invite"
@@ -68,7 +68,7 @@
         },
         "profile": {
           "type": "object",
-          "description": "Embedded Realm Profile"
+          "description": "Embedded App Profile"
         }
       },
       "additionalProperties": true
