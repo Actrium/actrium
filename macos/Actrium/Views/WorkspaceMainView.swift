@@ -288,6 +288,7 @@ struct WorkspaceMainView: View {
                                         historyVM.recordVisit(tab: tab)
                                     }
                                 }
+                                viewModel.refreshTabSecurityState(for: focusedTabId)
                                 // Update snapshot for Overview mode (delayed to allow rendering)
                                 Task {
                                     try? await Task.sleep(nanoseconds: 500_000_000) // 0.5s delay
@@ -299,6 +300,14 @@ struct WorkspaceMainView: View {
                                 if let newURL = newURL {
                                     NSLog("🔗 WorkspaceMainView: Updating tab \(focusedTabId) URL to: \(newURL.absoluteString)")
                                     viewModel.updateTabURL(for: focusedTabId, url: newURL)
+                                    // Same-document changes keep the committed
+                                    // document, so its verdict still applies;
+                                    // provisional destinations the observer
+                                    // also reports stay grey until their
+                                    // navigation finishes — the refresh tells
+                                    // the two apart via the holder's
+                                    // committedURL.
+                                    viewModel.refreshTabSecurityState(for: focusedTabId)
 
                                     // The page content changed (SPA navigation).
                                     // Refresh the latest snapshot so the next
@@ -315,6 +324,14 @@ struct WorkspaceMainView: View {
                             onLoadingStateChanged: { loading in
                                 isWebLoading = loading
                                 viewModel.isCurrentTabLoading = loading
+                                // Safe on start, finish, and failure alike:
+                                // the refresh reads WebKit's mixed-content
+                                // verdict only when the tab's address matches
+                                // the committed document, so a provisional
+                                // destination or a failed navigation keeps
+                                // https grey until the navigation that owns
+                                // the address finishes.
+                                viewModel.refreshTabSecurityState(for: focusedTabId)
                             },
                             onOpenNewWindow: { newURL in
                                 // Open target="_blank" links in a new tab (don't focus address bar)
