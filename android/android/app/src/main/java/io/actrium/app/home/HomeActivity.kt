@@ -164,6 +164,10 @@ class HomeActivity : AppCompatActivity() {
 
     private var pendingRestore: PendingRestore? = null
 
+    /** True while the WebView's next history callback comes from a shell
+     *  navigation or a back/forward traversal, not a new in-page branch. */
+    private var webHistoryTraversal = false
+
     /** True while the invite sheet on screen belongs to a pending restore;
      *  redeeming transfers the token, dismissing abandons it. */
     private var inviteBelongsToRestore = false
@@ -244,7 +248,7 @@ class HomeActivity : AppCompatActivity() {
         binding.ivStar.setOnClickListener { toggleFavorite() }
         binding.etAddress.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO) {
-                viewModel.submit(binding.etAddress.text.toString())
+                submitNavigation(binding.etAddress.text.toString())
                 true
             } else {
                 false
@@ -300,6 +304,9 @@ class HomeActivity : AppCompatActivity() {
                     frontRevision = restoredActive.frontRevision!!,
                     attachmentId = attachmentId,
                     reuseLoaded = true,
+                    // The displayed tab is only published when the attach
+                    // commits; refresh the arrows against that final state.
+                    onComplete = { _, _ -> updateNavButtons() },
                 )
                 viewModel.displayAddress(restoredActive.address)
                 syncCurrentEntry(restoredActive.tabId, restoredActive.address)
@@ -307,7 +314,7 @@ class HomeActivity : AppCompatActivity() {
             else -> {
                 // Persisted sessions only carry addresses. Resolve the active
                 // address through verification; other tabs resolve lazily.
-                viewModel.submit(restoredActive.address)
+                submitNavigation(restoredActive.address)
             }
         }
     }
@@ -388,11 +395,9 @@ class HomeActivity : AppCompatActivity() {
                 // tabId is the realm name, so navigating to the same realm
                 // refreshes that tab instead of duplicating it.
                 GuestTabStore.upsert(tab)
-                // A guest attachment ends the continuous web stretch: save
-                // its WebView-only entries first, then clear so later
-                // back/forward walks the shell stacks, not stale pages.
-                previousWebTabId?.let(::saveWebViewState)
-                webView.clearHistory()
+                // hideWebContent already saved the outgoing stretch; the next
+                // web navigation recreates the WebView, so nothing else is
+                // needed here.
                 recordNavigation(tab.tabId, tab.address, front.navigationGeneration)
             } else {
                 closeGuestSessionIfCurrent(tab.tabId, frontRevision, attachmentId)
@@ -557,11 +562,17 @@ class HomeActivity : AppCompatActivity() {
         }
         guestSurfaceController.showBlank()
         currentWebTabId = tabId
-        if (stateToRestore != null) {
-            // Chromium appends a snapshot to an already-used WebView and
-            // applies its index without an offset, selecting the wrong page.
-            // Restore into a fresh WebView instead.
+        // This WebView change is shell-driven, not an in-page branch.
+        webHistoryTraversal = true
+        if (stateToRestore != null || isRestore || previousWebTabId != tabId) {
+            // Every history-owner change starts from a fresh WebView:
+            // clearHistory() keeps the last committed entry, which would
+            // otherwise leak the previous tab's page into this tab's back
+            // stack. Restoring into a fresh WebView also keeps the snapshot
+            // index correct.
             recreateWebView()
+        }
+        if (stateToRestore != null) {
             if (webView.restoreState(stateToRestore) == null) {
                 // The snapshot was unusable; fall back to a plain load.
                 webView.loadUrl(url)
@@ -570,12 +581,6 @@ class HomeActivity : AppCompatActivity() {
             history.webViewStateUrl = null
         } else {
             webView.loadUrl(url)
-            if (isRestore || previousWebTabId != tabId) {
-                // The shared WebView must never leak pages across tabs or
-                // across a restored stretch. Same-tab web submissions keep
-                // their history so in-page back/forward still works.
-                webView.clearHistory()
-            }
         }
         webView.visibility = View.VISIBLE
         recordNavigation(tabId, url, navigation.navigationGeneration)
@@ -613,6 +618,13 @@ class HomeActivity : AppCompatActivity() {
     private fun updateWebAddress(url: String?) {
         val tabId = currentWebTabId ?: return
         if (url.isNullOrEmpty()) return
+        if (!webHistoryTraversal) {
+            // A new in-page branch (link, redirect, SPA pushState) discards
+            // the shell's forward entries; history traversals and
+            // shell-driven loads keep them.
+            historyFor(tabId).forwardStack.clear()
+        }
+        webHistoryTraversal = false
         if (!binding.etAddress.isFocused) viewModel.displayAddress(url)
         // In-page history (links, SPA pushState) moves within the tab's
         // current entry; it never touches the tab's stacks.
@@ -642,6 +654,7 @@ class HomeActivity : AppCompatActivity() {
         if (GuestTabStore.tabs().none { it.tabId == tabId }) return
         currentWebTabId = tabId
         webView.visibility = View.VISIBLE
+        updateNavButtons()
     }
 
     private fun webTabTitle(url: String): String =
@@ -649,9 +662,11 @@ class HomeActivity : AppCompatActivity() {
 
     /** Hides the WebView when a guest or a blank tab takes over the content
      *  area. Loading deliberately continues in the background so a page that
-     *  is restored by [restoreWebContent] is never left half-loaded. The web
-     *  tab itself stays in the store and reloads on return. */
+     *  is restored by [restoreWebContent] is never left half-loaded. Hiding
+     *  never discards the outgoing stretch: its WebView history is saved
+     *  first so returning to this tab can restore it. */
     private fun hideWebContent() {
+        currentWebTabId?.let(::saveWebViewState)
         currentWebTabId = null
         webView.visibility = View.GONE
     }
@@ -743,7 +758,7 @@ class HomeActivity : AppCompatActivity() {
             if (openTab == null || !openTab.isLoaded) {
                 // Not open yet (or content dropped): navigate like an address
                 // submission, which creates/switches the tab once resolved.
-                viewModel.submit(openAddress)
+                submitNavigation(openAddress)
                 if (openTab != null) {
                     // Reloading an already-open tab is a tab selection, not a
                     // new navigation: keep its back/forward stacks intact.
@@ -780,13 +795,15 @@ class HomeActivity : AppCompatActivity() {
                         // survived; reuseLoaded keeps that state instead of
                         // reloading the package.
                         reuseLoaded = true,
+                        // Refresh Forward once the attach publishes the tab.
+                        onComplete = { _, _ -> updateNavButtons() },
                     )
                     viewModel.displayAddress(active.address)
                     syncCurrentEntry(active.tabId, active.address)
                 } else {
                     // A tab restored from disk has no package yet: re-resolve
                     // its address through the verified navigation path.
-                    viewModel.submit(active.address)
+                    submitNavigation(active.address)
                     tabReloadGeneration = viewModel.currentGeneration()
                 }
             }
@@ -1032,11 +1049,19 @@ class HomeActivity : AppCompatActivity() {
         updateNavButtons()
     }
 
+    /** Every new submission supersedes an in-flight restore up front, so a
+     *  later failure of the new navigation cannot leave the old token behind. */
+    private fun submitNavigation(rawInput: String) {
+        pendingRestore = null
+        viewModel.submit(rawInput)
+    }
+
     private fun navigateBack() {
         // A restore in flight owns the next completion; ignore extra taps.
         if (pendingRestore != null) return
         // The WebView owns in-page history within the current web stretch.
         if (currentWebTabId != null && webView.canGoBack()) {
+            webHistoryTraversal = true
             webView.goBack()
             updateNavButtons()
             return
@@ -1055,6 +1080,7 @@ class HomeActivity : AppCompatActivity() {
     private fun navigateForward() {
         if (pendingRestore != null) return
         if (currentWebTabId != null && webView.canGoForward()) {
+            webHistoryTraversal = true
             webView.goForward()
             updateNavButtons()
             return
@@ -1084,12 +1110,13 @@ class HomeActivity : AppCompatActivity() {
                 frontRevision = tab.frontRevision!!,
                 attachmentId = attachmentId,
                 reuseLoaded = true,
+                onComplete = { _, _ -> updateNavButtons() },
             )
             viewModel.displayAddress(address)
             updateNavButtons()
             return
         }
-        viewModel.submit(address)
+        submitNavigation(address)
         // submit() synchronously bumps the generation, so this token names
         // exactly the navigation it started.
         pendingRestore = PendingRestore(tabId, isBack, viewModel.currentGeneration())
