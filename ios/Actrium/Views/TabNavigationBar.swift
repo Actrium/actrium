@@ -265,6 +265,12 @@ struct FocusModeNavigationBar: View {
         for index in 0..<slotCount {
             let minX = slotMinX(index)
             let maxX = minX + width
+            // Only a Tab that is PARTLY clipped pins to its end — the fold
+            // starts with the first clipped pixel. Tabs that have scrolled
+            // fully past an edge stay in the content and leave the viewport
+            // naturally: pinning them too would pile every overflowed Tab
+            // onto the same edge point instead of one pinned Tab per end.
+            if maxX <= leadingEdge || minX >= trailingEdge { continue }
             let leadingOverflow = max(0, leadingEdge - minX - epsilon)
             let trailingOverflow = max(0, maxX - trailingEdge - epsilon)
             guard leadingOverflow > 0 || trailingOverflow > 0 else { continue }
@@ -408,7 +414,9 @@ struct FocusModeNavigationBar: View {
                     .allowsHitTesting(false)
                 }
             }
-            .zIndex(presentation.isFolded ? 2 : 1)
+            // The incoming cover draws above the pinned Tab (macOS rule);
+            // flow Tabs sit below both.
+            .zIndex(presentation.coverEdge != nil ? 3 : (presentation.isFolded ? 2 : 1))
             // Press-and-hold reordering, the same drag contract the overview
             // grid uses.
             .draggable(tab.id.uuidString)
