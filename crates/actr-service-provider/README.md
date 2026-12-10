@@ -182,9 +182,10 @@ have separate groups. All Workloads on the VM share the `asp-service`
 account, so use this pool only for Services trusted to run alongside one
 another.
 
-For a VM Workload that needs more WASM compute, the operator can set a finite
-per-invocation fuel budget on its systemd instance. For example, add this
-drop-in to `asp-workload@<service-id>.service`:
+A Component can request a fuel budget in its signed Package manifest. The
+runtime uses that budget when no Host override is configured; Packages without
+a request use the runtime default. For a VM Workload that needs an explicit
+Host override, add a drop-in to `asp-workload@<service-id>.service`:
 
 ```ini
 [Service]
@@ -192,9 +193,9 @@ ExecStart=
 ExecStart=/usr/local/bin/asp-agent workload --deployment %d/deployment.json --state /var/lib/asp-workloads/%i --systemd-notify --wasm-fuel-per-invocation 100000000
 ```
 
-Reload systemd and restart that Workload to apply the change. Without the
-option, the runtime retains its default fuel budget. Other resource and
-execution-time limits remain in effect.
+Reload systemd and restart that Workload to apply the change. This override
+takes precedence over the signed Package request, and the runtime logs any
+difference. Other resource and execution-time limits remain in effect.
 
 When replacing the earlier user units, stop and disable those units first.
 To retain an enrolled pool, move its Agent key, enrollment and journal to

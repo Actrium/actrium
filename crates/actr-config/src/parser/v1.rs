@@ -96,6 +96,10 @@ impl ParserV1 {
             tags: raw.package.tags,
             scripts: raw.scripts,
             binary,
+            wasm_fuel_per_invocation: raw
+                .workload
+                .and_then(|workload| workload.wasm)
+                .map(|wasm| wasm.fuel_per_invocation),
             build,
             config_dir,
         })
@@ -699,6 +703,7 @@ impl ParserV1 {
                 s
             },
             binary: child.binary.or(parent.binary),
+            workload: child.workload.or(parent.workload),
             build: child.build.or(parent.build),
         })
     }

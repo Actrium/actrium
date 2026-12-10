@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read, Seek, Write};
+use std::num::NonZeroU64;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -66,9 +67,18 @@ pub struct WorkloadDescriptor {
     )]
     pub rpc_contract: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wasm: Option<WasmWorkloadDescriptor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keel: Option<KeelGuestDescriptor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oci: Option<OciWorkloadDescriptor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WasmWorkloadDescriptor {
+    #[serde(rename = "fuel-per-invocation")]
+    pub fuel_per_invocation: NonZeroU64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -379,6 +389,11 @@ impl ActrPackageManifest {
             ));
         }
         validate_package_path(&self.workload.entry)?;
+        if self.workload.wasm.is_some() && self.workload.profile != "actr.component/1" {
+            return Err(PackError::InvalidPackage(
+                "[workload.wasm] requires the actr.component/1 profile".to_string(),
+            ));
+        }
         if self.workload.profile == KEEL_GUEST_PROFILE_V1 {
             let keel = self.workload.keel.as_ref().ok_or_else(|| {
                 PackError::InvalidPackage("keel.guest/1 requires [workload.keel]".to_string())
@@ -901,6 +916,7 @@ mod tests {
                 profile: KEEL_GUEST_PROFILE_V1.to_string(),
                 entry: "workload/guest.js".to_string(),
                 rpc_contract: None,
+                wasm: None,
                 oci: None,
                 keel: Some(KeelGuestDescriptor {
                     runtime: "js".to_string(),
@@ -954,6 +970,53 @@ mod tests {
             read_actr_workload(&package, &verified).unwrap(),
             b"globalThis.echo = true;"
         );
+    }
+
+    #[test]
+    fn signed_component_fuel_is_validated_and_authenticated() {
+        let key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+        let mut manifest =
+            ActrPackageManifest::from_toml(include_str!("../tests/fixtures/registration-v2.toml"))
+                .unwrap();
+        manifest.workload.wasm = Some(WasmWorkloadDescriptor {
+            fuel_per_invocation: NonZeroU64::new(100_000_000).unwrap(),
+        });
+        let package = pack_actr_package(&ActrPackOptions {
+            payloads: BTreeMap::from([(manifest.workload.entry.clone(), b"component".to_vec())]),
+            manifest: manifest.clone(),
+            signing_key: key.clone(),
+        })
+        .unwrap();
+        let verified = verify_actr_package(&package, &key.verifying_key()).unwrap();
+        assert_eq!(verified.manifest.workload.wasm, manifest.workload.wasm);
+        crate::RegistrationManifest::parse(&verified.manifest_raw)
+            .unwrap()
+            .verify_signature(&verified.signature_raw, &key.verifying_key())
+            .unwrap();
+
+        let mut original = zip::ZipArchive::new(Cursor::new(&package)).unwrap();
+        let mut altered = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for index in 0..original.len() {
+            let mut file = original.by_index(index).unwrap();
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).unwrap();
+            let name = file.name().unwrap().into_owned();
+            if name == "manifest.toml" {
+                let text = String::from_utf8(bytes).unwrap();
+                assert!(text.contains("100000000"));
+                bytes = text.replace("100000000", "100000001").into_bytes();
+            }
+            altered.start_file(name, options).unwrap();
+            altered.write_all(&bytes).unwrap();
+        }
+        let altered = altered.finish().unwrap().into_inner();
+        assert!(verify_actr_package(&altered, &key.verifying_key()).is_err());
+
+        let source = manifest.to_toml().unwrap();
+        assert!(ActrPackageManifest::from_toml(&source.replace("100000000", "0")).is_err());
+        manifest.workload.profile = "actr.native/1".into();
+        assert!(manifest.validate().is_err());
     }
 
     #[test]

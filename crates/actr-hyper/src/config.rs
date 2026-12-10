@@ -112,9 +112,9 @@ pub struct HyperConfig {
     /// [`DispatchConcurrency`].
     pub dispatch_concurrency: Option<DispatchConcurrency>,
 
-    /// WASM runtime resource limits (issue #346). `None` resolves to
-    /// [`WasmRuntimeLimits::default`] (safe finite defaults — hardening on by
-    /// default). See [`WasmRuntimeLimits`].
+    /// WASM runtime resource limits (issue #346). `None` uses finite defaults
+    /// and lets a verified Component request its fuel budget. An explicit
+    /// configuration takes precedence over the package's requested fuel.
     pub wasm_limits: Option<WasmRuntimeLimits>,
 
     /// Override the node runtime configuration's `/data` directory grant.
@@ -857,18 +857,42 @@ impl HyperConfig {
         cfg
     }
 
-    /// Set the WASM runtime resource limits (issue #346). `None` falls back to
-    /// [`WasmRuntimeLimits::default`] (safe finite defaults).
+    /// Set Host WASM limits. `None` uses the defaults and permits a verified
+    /// Package to request fuel; an explicit configuration overrides it.
     pub fn with_wasm_limits(mut self, cfg: Option<WasmRuntimeLimits>) -> Self {
         self.wasm_limits = cfg;
         self
     }
 
-    /// Resolve the effective WASM runtime limits. `None` resolves to
-    /// [`WasmRuntimeLimits::default`]; no env escape hatch yet (fuel/epoch are
-    /// safety-critical, not a tuning surface).
+    /// Resolve Host WASM limits before considering a verified Package's fuel.
+    /// `None` resolves to [`WasmRuntimeLimits::default`].
     pub fn resolved_wasm_limits(&self) -> WasmRuntimeLimits {
         self.wasm_limits.unwrap_or_default()
+    }
+
+    /// Resolve a verified Component's requested fuel against Host limits.
+    #[cfg(feature = "wasm-engine")]
+    pub(crate) fn wasm_limits_for_package(
+        &self,
+        requested_fuel: Option<std::num::NonZeroU64>,
+    ) -> WasmRuntimeLimits {
+        let mut limits = self.resolved_wasm_limits();
+        if let Some(requested) = requested_fuel {
+            if self.wasm_limits.is_none() {
+                limits.fuel_per_invocation = requested.get();
+                tracing::info!(
+                    fuel_per_invocation = requested.get(),
+                    "using signed package WASM fuel budget"
+                );
+            } else if limits.fuel_per_invocation != requested.get() {
+                tracing::warn!(
+                    requested_fuel = requested.get(),
+                    effective_fuel = limits.fuel_per_invocation,
+                    "Host WASM limits override the signed package fuel budget"
+                );
+            }
+        }
+        limits
     }
 }
 

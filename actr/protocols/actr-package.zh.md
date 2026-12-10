@@ -245,6 +245,18 @@ STUN/TURN credential、用户 credential 或安装设备信息。
 Profile 可以定义额外的 `[workload.<profile-section>]` 字段，但不能改变基础字段含义。
 Workload 入口必须由 `files` 列表绑定，并且其 role 必须为 `workload`。
 
+`actr.component/1` 可通过可选的 `[workload.wasm]` 请求每次 guest 入口执行的 fuel：
+
+```toml
+[workload.wasm]
+fuel-per-invocation = 100_000_000
+```
+
+该值必须为正整数，属于签名的 Package 内容。Host 必须在验签之后读取它；当 Host
+显式配置了 WASM limits 时，Host 配置优先。省略时使用 Host 默认值。Fuel 是运行时
+的执行计量，不是 CPU 或时间配额；并发执行可能共享 Store 级别的计量。
+其他 Workload Profile 不能声明 `[workload.wasm]`。
+
 `actr.component/1` 可通过 `workload.rpc-contract` 指定对外发布的自包含 RPC Proto。
 该路径必须在签名的 `files` 中声明为 role `contract`，并以 `.proto` 结尾。
 依赖与本地导出可以引用同一文件。省略 `rpc-contract` 时，Host 从未被依赖引用的

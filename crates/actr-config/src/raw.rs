@@ -3,6 +3,7 @@
 use crate::error::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -44,9 +45,27 @@ pub struct ManifestRawConfig {
     #[serde(default)]
     pub binary: Option<RawBinaryConfig>,
 
+    /// Profile-specific requirements for the packaged workload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workload: Option<RawWorkloadConfig>,
+
     /// Source build configuration
     #[serde(default)]
     pub build: Option<RawBuildConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawWorkloadConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wasm: Option<RawWasmWorkloadConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawWasmWorkloadConfig {
+    #[serde(rename = "fuel-per-invocation")]
+    pub fuel_per_invocation: NonZeroU64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

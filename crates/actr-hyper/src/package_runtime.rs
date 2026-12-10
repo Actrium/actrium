@@ -399,6 +399,7 @@ files = [{{ path = "echo/echo.proto", fingerprint = "{}" }}]
                 profile: "actr.component/1".into(),
                 entry: "workload/main.wasm".into(),
                 rpc_contract: rpc_contract.map(str::to_owned),
+                wasm: None,
                 keel: None,
                 oci: None,
             },

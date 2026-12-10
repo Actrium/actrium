@@ -82,6 +82,7 @@ fn build_package(
     target: &str,
     path: String,
     signing_key: &SigningKey,
+    requested_fuel: Option<u64>,
 ) -> WorkloadPackage {
     let mut manifest = actr_pack::ActrPackageManifest::from_toml(include_str!(
         "../../actr-pack/tests/fixtures/registration-v2.toml"
@@ -96,6 +97,9 @@ fn build_package(
     }
     .into();
     manifest.workload.entry = path.clone();
+    manifest.workload.wasm = requested_fuel.map(|fuel| actr_pack::WasmWorkloadDescriptor {
+        fuel_per_invocation: std::num::NonZeroU64::new(fuel).unwrap(),
+    });
     manifest.files[0].path = path.clone();
     if !target.starts_with("wasm") {
         manifest.files[0].media_type = "application/octet-stream".into();
@@ -161,9 +165,47 @@ async fn attach_wasm_package_invokes_on_start_and_aborts_on_error() {
         "wasm32-wasip2",
         "bin/actr.wasm".to_string(),
         &signing_key,
+        None,
     );
 
     assert_package_on_start_failure(package, signing_key.verifying_key(), "LifecycleWasm").await;
+}
+
+#[cfg(all(feature = "wasm-engine", actr_wasm_fixture_available))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signed_wasm_fuel_controls_workload_instantiation() {
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let mut server = TestSignalingServer::start().await.unwrap();
+    for (requested_fuel, host_override, succeeds) in [
+        (1, None, false),
+        (100_000_000, None, true),
+        (100_000_000, Some(1), false),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let package = build_package(
+            wasm_actr_fixture::WASM_ACTR_FIXTURE,
+            "FuelWasm",
+            "wasm32-wasip2",
+            "bin/actr.wasm".into(),
+            &signing_key,
+            Some(requested_fuel),
+        );
+        let mut config = dev_config_with_key(&dir, &signing_key.verifying_key());
+        if let Some(fuel) = host_override {
+            let mut limits = config.resolved_wasm_limits();
+            limits.fuel_per_invocation = fuel;
+            config = config.with_wasm_limits(Some(limits));
+        }
+        let hyper = Hyper::new(config).await.unwrap();
+        let runtime = test_runtime_config(&dir, &server, "FuelWasm");
+        let result = Node::from_hyper(hyper, runtime).attach(&package).await;
+        match (succeeds, result) {
+            (true, Err(error)) => panic!("requested fuel should allow instantiation: {error}"),
+            (false, Ok(_)) => panic!("insufficient fuel should reject instantiation"),
+            _ => {}
+        }
+    }
+    server.shutdown().await;
 }
 
 #[cfg(feature = "dynclib-engine")]
@@ -225,6 +267,7 @@ async fn attach_dynclib_package_invokes_on_start_and_aborts_on_error() {
         &current_native_target(),
         format!("bin/actr{}", dynclib_suffix()),
         &signing_key,
+        None,
     );
 
     assert_package_on_start_failure(package, signing_key.verifying_key(), "LifecycleDynClib").await;

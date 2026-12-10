@@ -7,7 +7,7 @@ use actr_config::{ConfigParser, LockFile, ManifestConfig};
 use actr_pack::{
     ACTR_PACKAGE_FORMAT_V2, ActrDependency, ActrDescriptor, ActrPackOptions, ActrPackageManifest,
     ActriumExtension, BROWSER_PROFILE_V1, HostRequirements, PackageExtensions, PackageFileEntry,
-    SignatureDescriptor, WorkloadDescriptor,
+    SignatureDescriptor, WasmWorkloadDescriptor, WorkloadDescriptor,
 };
 use anyhow::{Context, Result};
 use base64::Engine;
@@ -282,6 +282,10 @@ pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActrPackOptio
     validate_packaged_dependencies(&config, lock.as_ref())?;
 
     let (profile, entry, media_type) = workload_for_target(&input.target)?;
+    anyhow::ensure!(
+        config.wasm_fuel_per_invocation.is_none() || profile == "actr.component/1",
+        "[workload.wasm] requires an actr.component/1 target (wasm32-wasip2)"
+    );
     let mut files = Vec::new();
     let mut payloads = BTreeMap::new();
     let mut add_file = |path: &str, role: &str, media_type: &str, bytes: Vec<u8>| -> Result<()> {
@@ -375,6 +379,11 @@ pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActrPackOptio
             profile: profile.into(),
             entry: entry.into(),
             rpc_contract,
+            wasm: config.wasm_fuel_per_invocation.map(|fuel_per_invocation| {
+                WasmWorkloadDescriptor {
+                    fuel_per_invocation,
+                }
+            }),
             keel: None,
             oci: None,
         },
@@ -593,6 +602,56 @@ mod tests {
             workload_for_target("wasm32-unknown-unknown").unwrap().0,
             BROWSER_PROFILE_V1
         );
+    }
+
+    #[test]
+    fn project_wasm_fuel_is_written_into_the_signed_component_manifest() {
+        let dir = TempDir::new().unwrap();
+        let config_path = write_manifest(&dir, "1.0.0");
+        let source = fs::read_to_string(&config_path).unwrap();
+        fs::write(
+            &config_path,
+            format!("{source}\n[workload.wasm]\nfuel-per-invocation = 100_000_000\n"),
+        )
+        .unwrap();
+        let binary_path = dir.path().join("actr.wasm");
+        fs::write(&binary_path, b"component").unwrap();
+        let key_path = dir.path().join("key.json");
+        let signing_key = write_keychain(&key_path, Some("acme"));
+        let mut input = PackageBuildInput {
+            config_path,
+            binary_path,
+            key_path,
+            output_path: dir.path().join("component.actr"),
+            target: "wasm32-wasip2".into(),
+            resources: vec![],
+        };
+        let options = prepare_package(&input).unwrap();
+        let package = actr_pack::pack_actr_package(&options).unwrap();
+        let verified =
+            actr_pack::verify_actr_package(&package, &signing_key.verifying_key()).unwrap();
+        assert_eq!(
+            verified
+                .manifest
+                .workload
+                .wasm
+                .unwrap()
+                .fuel_per_invocation
+                .get(),
+            100_000_000
+        );
+
+        input.target = "aarch64-apple-darwin".into();
+        let error = match prepare_package(&input) {
+            Ok(_) => panic!("native package must reject WASM fuel"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("[workload.wasm] requires"), "{error}");
+
+        let source = fs::read_to_string(&input.config_path).unwrap();
+        fs::write(&input.config_path, source.replace("100_000_000", "0")).unwrap();
+        input.target = "wasm32-wasip2".into();
+        assert!(prepare_package(&input).is_err());
     }
 
     #[test]

@@ -5,6 +5,26 @@ fn stub_config(data_dir: &str) -> HyperConfig {
     HyperConfig::new(data_dir, Arc::new(StaticTrust::dev_only()))
 }
 
+#[cfg(feature = "wasm-engine")]
+#[test]
+fn signed_package_fuel_obeys_explicit_host_configuration() {
+    let requested = std::num::NonZeroU64::new(100_000_000).unwrap();
+    let config = stub_config(".");
+    let default_limits = config.resolved_wasm_limits();
+    let package_limits = config.wasm_limits_for_package(Some(requested));
+    assert_eq!(package_limits.fuel_per_invocation, requested.get());
+    assert_eq!(
+        package_limits.max_linear_memory,
+        default_limits.max_linear_memory
+    );
+    assert_eq!(config.wasm_limits_for_package(None), default_limits);
+
+    let mut host_limits = default_limits;
+    host_limits.fuel_per_invocation = 2_000_000;
+    let config = config.with_wasm_limits(Some(host_limits));
+    assert_eq!(config.wasm_limits_for_package(Some(requested)), host_limits);
+}
+
 /// Minimal actr.toml body shared across tests. Callers append a
 /// `[hyper]` section (with an escaped `data_dir` pointing into the
 /// test's tempdir) so `node_from_config_file` never writes into the

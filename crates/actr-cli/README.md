@@ -391,5 +391,22 @@ and payload inventory. Use `wasm32-wasip2` for Components and
 When a Component exports multiple Proto files, set `[binary].rpc_contract`
 to the filename of the exported Proto that the Component publishes.
 
+For a `wasm32-wasip2` Component, the project manifest may request a nonzero
+fuel budget for each guest entry:
+
+```toml
+[workload.wasm]
+fuel-per-invocation = 100_000_000
+```
+
+The build includes this value in the signed Package manifest. Hyper reads it
+only after verifying the Package and applies it when creating that workload.
+When it is absent, Hyper uses its default fuel budget (currently 1,000,000).
+An explicit Host `WasmRuntimeLimits` configuration, including the managed
+`--wasm-fuel-per-invocation` override, takes precedence over the Package
+request. Hyper logs when the two values differ. Fuel is Wasmtime execution
+accounting, not a CPU or wall-clock quota; concurrent guest entries share
+Store-level accounting. Other Host limits continue to apply.
+
 Rebuild source projects that still produce an unversioned
 package before loading or distributing their archives.
