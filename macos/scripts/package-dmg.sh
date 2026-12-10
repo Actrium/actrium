@@ -352,11 +352,12 @@ if [ "${SKIP_DMG}" -eq 0 ]; then
   [ -f "${DMG_PATH}" ] || die "DMG creation failed: ${DMG_PATH}"
   echo "==> DMG created: ${DMG_PATH}"
 
-  if [ "${SKIP_NOTARY_DMG}" -eq 0 ]; then
-    [ "${SKIP_SIGNING}" -eq 0 ] || die "DMG notarization requires signing."
-
+  if [ "${SKIP_SIGNING}" -eq 0 ]; then
     codesign --force --timestamp --sign "${IDENTITY_NAME}" \
       ${NOTARY_KEYCHAIN_ARGS[@]+"${NOTARY_KEYCHAIN_ARGS[@]}"} "${DMG_PATH}"
+  fi
+
+  if [ "${SKIP_NOTARY_DMG}" -eq 0 ]; then
     echo "==> Notarizing the DMG"
     xcrun notarytool submit "${DMG_PATH}" \
       --keychain-profile "${NOTARY_PROFILE}" \
