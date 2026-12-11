@@ -1,4 +1,5 @@
 use actr_protocol::verifier::*;
+use anyhow::Context as _;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -123,15 +124,7 @@ fn installed_host(profile: &str) -> Option<&'static HostManifest> {
             );
             wasm_host_manifest(&exe)
         }),
-        KEEL_PROFILE => (&KEEL, || {
-            let exe = std::env::current_exe()?;
-            let app = exe
-                .ancestors()
-                .nth(3)
-                .filter(|root| root.extension().is_some_and(|ext| ext == "app"))
-                .ok_or_else(|| anyhow::anyhow!("Keel Host does not run within an app bundle"))?;
-            keel_host_manifest(app)
-        }),
+        KEEL_PROFILE => (&KEEL, installed_keel_host_manifest),
         _ => return None,
     };
     slot.get_or_init(|| match load() {
@@ -142,6 +135,39 @@ fn installed_host(profile: &str) -> Option<&'static HostManifest> {
         }
     })
     .as_ref()
+}
+
+#[cfg(not(windows))]
+fn installed_keel_host_manifest() -> anyhow::Result<HostManifest> {
+    let exe = std::env::current_exe()?;
+    let app = exe
+        .ancestors()
+        .nth(3)
+        .filter(|root| root.extension().is_some_and(|ext| ext == "app"))
+        .ok_or_else(|| anyhow::anyhow!("Keel Host does not run within an app bundle"))?;
+    keel_host_manifest(app)
+}
+
+#[cfg(windows)]
+fn installed_keel_host_manifest() -> anyhow::Result<HostManifest> {
+    let exe = std::env::current_exe()?;
+    let directory = exe
+        .parent()
+        .context("Keel Host has no installation directory")?;
+    anyhow::ensure!(
+        exe.file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("Actrium.exe")),
+        "Keel Host is not running from the Windows Actrium executable"
+    );
+    if let Some(renderer) = std::env::var_os("ACTRIUM_WINDOWS_RNW_HELPER")
+        .filter(|path| !path.to_string_lossy().trim().is_empty())
+    {
+        anyhow::ensure!(
+            fs::canonicalize(renderer)? == fs::canonicalize(directory.join(WINDOWS_RENDERER))?,
+            "Keel Host is using a renderer outside the Windows Actrium installation"
+        );
+    }
+    keel_windows_host_manifest(directory)
 }
 
 pub fn wasm_catalog() -> HostCapabilityCatalog {
@@ -170,6 +196,32 @@ pub fn keel_host_manifest(app: &Path) -> anyhow::Result<HostManifest> {
     .map_err(anyhow::Error::msg)?;
     let mut artifacts = BTreeMap::new();
     visit_artifacts(app, app, &mut artifacts)?;
+    let manifest = HostManifest {
+        workload_profile: KEEL_PROFILE.into(),
+        artifacts,
+        catalog,
+    };
+    manifest.validate().map_err(anyhow::Error::msg)?;
+    Ok(manifest)
+}
+
+#[cfg(windows)]
+const WINDOWS_RENDERER: &str = "rnw/ActriumRnwHelper.exe";
+const WINDOWS_HOST_ARTIFACTS: &str = include_str!("windows-host-artifacts.txt");
+
+/// Calculate the identity of the installed Windows Host and its renderer.
+pub fn keel_windows_host_manifest(directory: &Path) -> anyhow::Result<HostManifest> {
+    let catalog =
+        parse_catalog(&fs::read(directory.join(CATALOG_FILE))?).map_err(anyhow::Error::msg)?;
+    let artifacts = WINDOWS_HOST_ARTIFACTS
+        .lines()
+        .map(|name| {
+            let path = directory.join(name);
+            let record =
+                file_record(&path).with_context(|| format!("read Host artifact {name}"))?;
+            Ok((name.to_owned(), record))
+        })
+        .collect::<anyhow::Result<BTreeMap<_, _>>>()?;
     let manifest = HostManifest {
         workload_profile: KEEL_PROFILE.into(),
         artifacts,
@@ -233,4 +285,47 @@ pub(crate) fn keel_components(
     let path = manifest.workload.keel.as_ref()?.capabilities.as_deref()?;
     let raw = manifest.read_declared_file(archive, path, 64 * 1024).ok()?;
     parse_keel_components(&raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_keel_manifest_tracks_the_application_and_renderer() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::write(
+            root.join(CATALOG_FILE),
+            br#"{"capabilities":{"service.call":true},"aliases":{},"components":["View"]}"#,
+        )
+        .unwrap();
+        for file in WINDOWS_HOST_ARTIFACTS.lines() {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, file).unwrap();
+        }
+
+        let provider = root.join("rnw/RNSVG.dll");
+        fs::write(&provider, "renderer provider").unwrap();
+        let released = keel_windows_host_manifest(root).unwrap();
+        fs::write(root.join("unins000.exe"), "installer metadata").unwrap();
+        let installed = keel_windows_host_manifest(root).unwrap();
+        assert_eq!(released.build_digest(), installed.build_digest());
+        assert_eq!(released.catalog_digest(), installed.catalog_digest());
+
+        fs::write(root.join("rnw/Bundle/actrium.windows.bundle"), "changed").unwrap();
+        let altered = keel_windows_host_manifest(root).unwrap();
+        assert_ne!(released.build_digest(), altered.build_digest());
+
+        fs::write(&provider, "updated renderer provider").unwrap();
+        let updated = keel_windows_host_manifest(root).unwrap();
+        assert_ne!(altered.build_digest(), updated.build_digest());
+        fs::remove_file(&provider).unwrap();
+        assert!(keel_windows_host_manifest(root).is_err());
+
+        fs::write(&provider, "renderer provider").unwrap();
+        fs::remove_file(root.join("rnw/ActriumRnwHelper.exe")).unwrap();
+        assert!(keel_windows_host_manifest(root).is_err());
+    }
 }

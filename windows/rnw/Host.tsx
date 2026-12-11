@@ -1,6 +1,7 @@
 import React from 'react';
 import { AppRegistry, DeviceEventEmitter, NativeModules, Text, TurboModuleRegistry, View, type TurboModule } from 'react-native';
 import { ActrErrorPage } from '../../packages/actrium/src/runtime-host/ActrErrorPage';
+import { ActrDiscoveryPage, type DiscoveryProgressEvent, type RealmDiscoveryBridge } from '../../packages/actrium/src/system-apps/ActrDiscoveryPage';
 import { StandaloneGuestApp } from '../../packages/actrium/src/runtime-host/StandaloneGuestApp';
 import type { TabConfig } from '../../packages/actrium/src/runtime-host/types';
 import { GuestSelectionSurface } from './GuestSelection';
@@ -158,4 +159,40 @@ function RuntimeApp({ view, tab }: Props) {
   );
 }
 
-AppRegistry.registerComponent('RuntimeApp', () => RuntimeApp);
+function DiscoveryApp({ view, tab }: Props) {
+  const [transportError, setTransportError] = React.useState(false);
+  const bridge = React.useMemo<RealmDiscoveryBridge>(() => {
+    async function request(method: string, payload: object) {
+      if (!renderer) throw new Error('The ACTR renderer transport is unavailable.');
+      const result = JSON.parse(await renderer.request(JSON.stringify({ view, method, payload })));
+      if (result?.error) throw Object.assign(new Error(result.error.message), { code: result.error.code });
+      return result;
+    }
+    return {
+      listDiscoveryTabs: tabId => request('discovery.list', { tabId }),
+      discover: (tabId, sourceTabId, sourceBindingId, requestId) =>
+        request('discovery.graph', { tabId, sourceTabId, sourceBindingId, requestId }),
+      getApplicationAssurance: scope => request('discovery.assurance', scope),
+      queryActrAssuranceDetail: scope => request('discovery.detail', scope),
+      subscribeToProgress: listener => DeviceEventEmitter.addListener('actriumWindowsEvent', (raw: string) => {
+        const event = JSON.parse(raw);
+        if (event.view === view && event.kind === 'realmDiscoveryProgress') {
+          listener(event.value as DiscoveryProgressEvent);
+        }
+      }),
+    };
+  }, [view]);
+  React.useEffect(() => {
+    void renderer?.request(JSON.stringify({ view, method: 'loaded' })).catch(() => setTransportError(true));
+  }, [view]);
+  if (!renderer || transportError)
+    return <Text>The ACTR renderer transport could not complete the request.</Text>;
+
+  return <ActrDiscoveryPage tabId={tab.id} bridge={bridge} />;
+}
+
+function RendererApp(props: Props) {
+  return props.tab.systemAppType === 'actrDiscovery' ? <DiscoveryApp {...props} /> : <RuntimeApp {...props} />;
+}
+
+AppRegistry.registerComponent('RuntimeApp', () => RendererApp);

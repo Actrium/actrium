@@ -6,7 +6,7 @@ using uniffi.actr;
 namespace Actrium.Windows;
 
 internal sealed partial class ActrTabService(string root, DiscoveredRealm realm, VerifiedRealmFront front,
-    Func<string, byte[], long, CancellationToken, Task<IActrRealmUpload>>? openUpload = null) : IAsyncDisposable
+    Func<string, byte[], long, CancellationToken, Task<IActrRealmUpload>>? openUpload = null) : IAsyncDisposable, IActrDiscoverySource
 {
     private readonly object gate = new();
     private readonly CancellationTokenSource lifetime = new();

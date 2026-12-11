@@ -33,6 +33,7 @@
     <Compile Remove="ffi\**\*.cs;local-actr\**\*.cs;rnw\**\*.cs" />
     <Compile Include="$(CoreBindingsFile)" Condition="'$(CoreBindingsFile)' != ''" />
     <Compile Include="..\src\ActriumCore.cs" Link="ActriumCore.cs" />
+    <Compile Include="..\src\ActrDiscoverySession.cs" Link="ActrDiscoverySession.cs" />
     <Compile Include="..\src\ActrRealmAddress.cs" Link="ActrRealmAddress.cs" />
     <Compile Include="..\src\ActrOpenFailure.cs" Link="ActrOpenFailure.cs" />
     <Compile Include="..\src\BrowserActrErrorPolicy.cs" Link="BrowserActrErrorPolicy.cs" />

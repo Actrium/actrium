@@ -100,13 +100,37 @@ internal static class RealmFrontProbe
         RejectServiceCall(() => withStreams.ValidateReplyStream("outside/path"));
         RejectServiceCall(() => withStreams.ValidateUpload("probe_stream-1", 7 * 1024 * 1024 + 1, 1, 10));
         var path = Path.Combine(root, "probe-service.toml");
-        await File.WriteAllTextAsync(path, plan.BuildConfiguration(root));
+        var configuration = plan.BuildConfiguration(root);
+        CoreProbe.Equal(false, configuration.Contains("[verifier]", StringComparison.Ordinal));
+        await File.WriteAllTextAsync(path, configuration);
         var parsed = uniffi.actr.ActrMethods.ReadRealmRuntimeConfiguration(path);
         CoreProbe.Equal(realm.Profile.realmName, parsed.Realm);
         CoreProbe.Equal(realm.Profile.issuerUrl, parsed.Issuer);
         CoreProbe.Equal<ActrRealmServicePlan?>(null, await ActrRealmService.ReadPlanAsync(realm,
             front with { Launch = front.Launch with { CapabilityManifest = null } }));
-        Console.WriteLine("[ok] Service session metadata, verified endpoints and declared RPC limits");
+        await VerifyVerifierConfigurationAsync(path, root, plan);
+        Console.WriteLine("[ok] Service session metadata, verified endpoints, Verifier binding and declared RPC limits");
+    }
+
+    private static async Task VerifyVerifierConfigurationAsync(string path, string root, ActrRealmServicePlan plan)
+    {
+        const string url = "https://realm.example/verifier";
+        var publicKey = Convert.ToHexString(Convert.FromBase64String(plan.Front.SigningKey.publicKeyBase64)).ToLowerInvariant();
+        var policy = new string('a', 64);
+        var profile = plan.Realm.Profile with
+        {
+            verifier = new uniffi.actrium_core.RealmVerifierInfo(url, publicKey, policy),
+        };
+        var configured = plan with { Realm = plan.Realm with { Profile = profile } };
+        var configuration = configured.BuildConfiguration(root);
+        foreach (var line in new[]
+        {
+            "[verifier]", $"url = \"{url}\"", $"public_key = \"{publicKey}\"",
+            $"policy_digest = \"{policy}\"", $"profile_sequence = {profile.sequence}",
+        })
+            CoreProbe.Equal(true, configuration.Split('\n').Any(candidate => candidate.Trim() == line));
+        await File.WriteAllTextAsync(path, configuration);
+        CoreProbe.Equal(profile.realmName, uniffi.actr.ActrMethods.ReadRealmRuntimeConfiguration(path).Realm);
     }
 
     private static void RejectServiceCall(Action call)
