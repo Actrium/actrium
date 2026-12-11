@@ -37,6 +37,9 @@ import io.actrium.app.BuildConfig
 import io.actrium.app.core.actr.RealmFrontResolver
 import io.actrium.app.core.actr.RealmJoinService
 import io.actrium.app.core.log.AppLog
+import io.actrium.app.data.database.BrowserHistoryItem
+import io.actrium.app.data.repository.BrowserDataRepository
+import io.actrium.app.data.sync.BrowserSyncStack
 import io.actrium.app.databinding.ActivityHomeBinding
 import io.actrium.app.renderer.RendererAttachResult
 import io.actrium.app.renderer.RendererProcessPool
@@ -46,6 +49,7 @@ import io.actrium.app.renderer.KeelCapabilityResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
@@ -73,6 +77,10 @@ class HomeActivity : AppCompatActivity() {
     }
     private val guestTts = GuestTtsController(this)
     private val guestStorage: GuestLocalStorage by lazy { GuestLocalStorage(applicationContext) }
+    private val browserDataRepository: BrowserDataRepository by lazy {
+        BrowserSyncStack.getInstance(applicationContext).repository
+    }
+    private val favoritesListener: () -> Unit = { updateStar() }
     private val permissionController: GuestPermissionController by lazy {
         GuestPermissionController(this, frontRevisionRegistry::isCurrent)
     }
@@ -112,6 +120,7 @@ class HomeActivity : AppCompatActivity() {
                     completion(KeelCapabilityResult.success())
                 }
             },
+            systemPageHandler = systemPageHandler,
             isFrontRevisionCurrent = frontRevisionRegistry::isCurrent,
         )
     }
@@ -214,10 +223,63 @@ class HomeActivity : AppCompatActivity() {
         val completion: (KeelCapabilityResult) -> Unit,
     )
 
+    private val historyPageIndices = mutableMapOf<String, Int>()
+
+    private val systemPageHandler = object : KeelCapabilityBroker.SystemPageHandler {
+        override fun open(tabId: String, id: String, completion: (KeelCapabilityResult) -> Unit) {
+            lifecycleScope.launch {
+                val address = when (tabId) {
+                    SystemPage.History.tabId -> browserDataRepository.loadRecentHistory(HISTORY_FETCH_LIMIT)
+                        .firstOrNull { it.address == id }?.address
+                    SystemPage.Bookmarks.tabId -> browserDataRepository.loadBookmarks()
+                        .firstOrNull { it.id == id }?.address
+                    else -> null
+                }
+                if (address != null && AddressEntry.parse(address) is AddressEntry.Web) {
+                    submitNavigation(address)
+                    completion(KeelCapabilityResult.success())
+                } else {
+                    completion(KeelCapabilityResult.failure("The item is no longer in the library"))
+                }
+            }
+        }
+
+        override fun remove(tabId: String, id: String, completion: (KeelCapabilityResult) -> Unit) {
+            lifecycleScope.launch {
+                val removed = when (tabId) {
+                    SystemPage.History.tabId -> browserDataRepository.deleteHistory(id)
+                    SystemPage.Bookmarks.tabId -> {
+                        val bookmark = browserDataRepository.loadBookmarks().firstOrNull { it.id == id }
+                        bookmark?.let { browserDataRepository.deleteBookmark(it.address) } ?: false
+                    }
+                    else -> false
+                }
+                if (removed) refreshSystemPage(tabId)
+                completion(
+                    if (removed) KeelCapabilityResult.success()
+                    else KeelCapabilityResult.failure("The item is no longer in the library"),
+                )
+            }
+        }
+
+        override fun setPage(tabId: String, index: Int, completion: (KeelCapabilityResult) -> Unit) {
+            if (tabId != SystemPage.History.tabId || index < 0) {
+                completion(KeelCapabilityResult.failure("Invalid history page"))
+                return
+            }
+            historyPageIndices[tabId] = index
+            lifecycleScope.launch {
+                refreshSystemPage(tabId)
+                completion(KeelCapabilityResult.success())
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         GuestTabStore.init(applicationContext)
         FavoriteStore.init(applicationContext)
+        FavoriteStore.addListener(favoritesListener)
         binding = ActivityHomeBinding.inflate(layoutInflater)
         setContentView(binding.root)
         configureKeyboardAvoidance()
@@ -293,6 +355,7 @@ class HomeActivity : AppCompatActivity() {
                 launch { viewModel.effects.collect(::performEffect) }
                 launch { viewModel.verifiedFronts.collect(::loadVerifiedFront) }
                 launch { viewModel.webNavigations.collect(::loadWebPage) }
+                launch { viewModel.systemPageNavigations.collect(::loadSystemPage) }
             }
         }
 
@@ -539,7 +602,14 @@ class HomeActivity : AppCompatActivity() {
         webView.webChromeClient = object : WebChromeClient() {
             override fun onReceivedTitle(view: WebView, title: String?) {
                 val tabId = currentWebTabId ?: return
-                if (!title.isNullOrBlank()) GuestTabStore.updateTitle(tabId, title)
+                if (title.isNullOrBlank()) return
+                GuestTabStore.updateTitle(tabId, title)
+                // The visit was already recorded in doUpdateVisitedHistory;
+                // only refresh the history page title, without inserting
+                // another browser_history_visits event.
+                view.url?.let { url ->
+                    lifecycleScope.launch { browserDataRepository.updateHistoryTitle(title, url) }
+                }
             }
         }
     }
@@ -610,6 +680,155 @@ class HomeActivity : AppCompatActivity() {
         recordNavigation(tabId, url, navigation.navigationGeneration)
     }
 
+    /** Routes built-in about: pages. StartPage shows a fresh blank tab (empty
+     *  address bar, matching Windows/macOS New Tab); library pages mount the
+     *  shared RN LibraryPage inside the :rendererN process. */
+    private fun loadSystemPage(navigation: SystemPageNavigation) {
+        if (!viewModel.isNavigationCurrent(navigation.navigationGeneration)) return
+        val page = navigation.page
+        if (page == SystemPage.StartPage) {
+            pendingRestore = null
+            hideWebContent()
+            guestSurfaceController.showBlank()
+            GuestTabStore.setActive(null)
+            viewModel.displayAddress("")
+            binding.etAddress.requestFocus()
+            updateNavButtons()
+            return
+        }
+        lifecycleScope.launch {
+            val profileJson = try {
+                buildSystemPageProfile(page)
+            } catch (e: Exception) {
+                AppLog.e(TAG, e) { "failed to load system page data for ${page.aboutUrl}" }
+                if (viewModel.isNavigationCurrent(navigation.navigationGeneration)) {
+                    presentError("Could Not Load Page", e.message ?: "The system page could not be loaded.")
+                }
+                return@launch
+            }
+            attachSystemPage(page, profileJson, navigation.navigationGeneration)
+        }
+    }
+
+    private fun attachSystemPage(
+        page: SystemPage,
+        profileJson: String,
+        navigationGeneration: Int,
+    ) {
+        if (!viewModel.isNavigationCurrent(navigationGeneration)) return
+        val tabId = page.tabId
+        val previousRegistration = frontRevisionRegistry.registration(tabId)
+        hideWebContent()
+        val frontRevision = UUID.randomUUID().toString()
+        val attachmentId = UUID.randomUUID().toString()
+        latestGuestAttachRevision = frontRevision
+        guestSurfaceController.showGuest(
+            tabId = tabId,
+            fingerprint = SystemPage.SYSTEM_PAGE_FINGERPRINT,
+            packageBytes = null,
+            profileJson = profileJson,
+            frontRevision = frontRevision,
+            attachmentId = attachmentId,
+            reuseLoaded = false,
+            isSystemPage = true,
+            shouldEmbed = {
+                latestGuestAttachRevision == frontRevision &&
+                    viewModel.isNavigationCurrent(navigationGeneration)
+            },
+            beforeCommit = {
+                frontRevisionRegistry.activate(tabId, frontRevision, attachmentId)
+            },
+        ) { result, errorMessage ->
+            if (result != RendererAttachResult.ATTACHED && latestGuestAttachRevision == frontRevision) {
+                latestGuestAttachRevision = null
+            }
+            if (result == RendererAttachResult.SUPERSEDED ||
+                !viewModel.isNavigationCurrent(navigationGeneration)
+            ) {
+                if (latestGuestAttachRevision == frontRevision) latestGuestAttachRevision = null
+                frontRevisionRegistry.closeAttachmentIfCurrent(tabId, frontRevision, attachmentId)
+                return@showGuest
+            }
+            latestGuestAttachRevision = null
+            if (result == RendererAttachResult.ATTACHED) {
+                GuestTabStore.upsert(
+                    GuestTabStore.GuestTab(
+                        tabId = tabId,
+                        title = page.title,
+                        address = page.aboutUrl,
+                        fingerprint = SystemPage.SYSTEM_PAGE_FINGERPRINT,
+                        packageBytes = null,
+                        profileJson = null,
+                        frontRevision = frontRevision,
+                    ),
+                )
+                recordNavigation(tabId, page.aboutUrl, navigationGeneration)
+            } else {
+                frontRevisionRegistry.closeAttachmentIfCurrent(tabId, frontRevision, attachmentId)
+                restorePreviousRegistration(previousRegistration)
+                presentError("Could Not Open Page", errorMessage ?: "The system page could not be displayed.")
+            }
+        }
+    }
+
+    private suspend fun refreshSystemPage(tabId: String) {
+        if (GuestTabStore.activeTabId != tabId || guestSurfaceController.showingTabId != tabId) return
+        val page = SystemPage.entries.firstOrNull { it.tabId == tabId } ?: return
+        val profileJson = buildSystemPageProfile(page)
+        attachSystemPage(page, profileJson, viewModel.currentGeneration())
+    }
+
+    /** Mirrors macOS LibraryTabData.configuration: timestamps in milliseconds,
+     *  history item IDs keyed by address, and 200-item pages. */
+    private suspend fun buildSystemPageProfile(page: SystemPage): String {
+        val root = JSONObject()
+            .put("systemAppType", page.appType)
+            .put("address", page.aboutUrl)
+        when (page) {
+            SystemPage.History -> {
+                val all = browserDataRepository.loadRecentHistory(HISTORY_FETCH_LIMIT)
+                val pageCount = maxOf(1, (all.size + HISTORY_PAGE_SIZE - 1) / HISTORY_PAGE_SIZE)
+                val index = (historyPageIndices[page.tabId] ?: 0).coerceIn(0, pageCount - 1)
+                historyPageIndices[page.tabId] = index
+                val slice = all.drop(index * HISTORY_PAGE_SIZE).take(HISTORY_PAGE_SIZE)
+                root.put(
+                    "historyItems",
+                    JSONArray().apply {
+                        slice.forEach { item: BrowserHistoryItem ->
+                            put(
+                                JSONObject()
+                                    .put("id", item.address)
+                                    .put("title", item.title)
+                                    .put("appURL", item.address)
+                                    .put("visitTime", item.visitedAtUnixSeconds * 1000),
+                            )
+                        }
+                    },
+                )
+                root.put("historyPage", JSONObject().put("index", index).put("count", pageCount))
+            }
+            SystemPage.Bookmarks -> {
+                val items = browserDataRepository.loadBookmarks()
+                root.put(
+                    "bookmarks",
+                    JSONArray().apply {
+                        items.forEach { item ->
+                            put(
+                                JSONObject()
+                                    .put("id", item.id)
+                                    .put("title", item.title)
+                                    .put("appURL", item.address)
+                                    .put("createdAt", item.createdAtUnixSeconds * 1000),
+                            )
+                        }
+                    },
+                )
+            }
+            else -> Unit
+        }
+        return root.toString()
+    }
+
     /** Replaces the shared WebView with a fresh instance, the only reliable
      *  target for [WebView.restoreState]. */
     private fun recreateWebView() {
@@ -640,10 +859,18 @@ class HomeActivity : AppCompatActivity() {
     }
 
     /** Tracks redirects and in-page history (including SPA pushState) so the
-     *  bar and the tab always name the page actually on screen. */
+     *  bar and the tab always name the page actually on screen. Records one
+     *  visit per navigation here, covering same-document pushState changes
+     *  that never reach onPageFinished; onReceivedTitle later refreshes the
+     *  history page title in place. */
     private fun updateWebAddress(url: String?, isReload: Boolean) {
         val tabId = currentWebTabId ?: return
         if (url.isNullOrEmpty()) return
+        if (!isReload) {
+            val title = GuestTabStore.tabs().firstOrNull { it.tabId == tabId }?.title
+                ?.takeIf { it.isNotBlank() } ?: webTabTitle(url)
+            lifecycleScope.launch { browserDataRepository.recordVisit(title, url) }
+        }
         if (!webHistoryTraversal && !isReload) {
             // A new in-page branch (link, redirect, SPA pushState) discards
             // the shell's forward entries; history traversals, reloads, and
@@ -842,6 +1069,7 @@ class HomeActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        FavoriteStore.removeListener(favoritesListener)
         latestGuestAttachRevision = null
         binding.flGuestContent.removeView(webView)
         webView.destroy()
@@ -1224,6 +1452,8 @@ class HomeActivity : AppCompatActivity() {
         private const val TAG = "HomeActivity"
         private const val SNAPSHOT_MAX_WIDTH = 540
         private const val SNAPSHOT_TIMEOUT_MS = 1000L
+        private const val HISTORY_PAGE_SIZE = 200
+        private const val HISTORY_FETCH_LIMIT = 500
 
         /** Fresh tabs opened from the blank state get this prefix. A web
          *  address submitted inside an existing tab converts that tab in

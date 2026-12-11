@@ -31,6 +31,13 @@ interface IRendererService {
      */
     String loadPackage(String tabId, in ParcelFileDescriptor packageFd, String profileJson, String frontRevision, String attachmentId);
 
+    /**
+     * Stages a built-in system page (about:history, about:bookmarks, ...)
+     * without a Guest package. The next commitPackage mounts ActriumGuestHost
+     * with this profileJson so it can render the shared RN system component.
+     */
+    String stageSystemPage(String tabId, String profileJson, String frontRevision, String attachmentId);
+
     /** Commits only this attachment's staged package on the renderer main
      *  thread. Returns null on success or an error before the Host commits. */
     String commitPackage(String tabId, String attachmentId);

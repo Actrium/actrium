@@ -18,8 +18,15 @@ class KeelCapabilityBroker(
     private val speechRecognizer: SpeechRecognizer,
     private val textToSpeech: TextToSpeech,
     private val viewStateReporter: ViewStateReporter,
+    private val systemPageHandler: SystemPageHandler,
     private val isFrontRevisionCurrent: (tabId: String, frontRevision: String) -> Boolean,
 ) : KeelCapabilityHandler {
+
+    interface SystemPageHandler {
+        fun open(tabId: String, id: String, completion: (KeelCapabilityResult) -> Unit)
+        fun remove(tabId: String, id: String, completion: (KeelCapabilityResult) -> Unit)
+        fun setPage(tabId: String, index: Int, completion: (KeelCapabilityResult) -> Unit)
+    }
 
     fun interface ViewStateReporter {
         fun report(tabId: String, offsets: Map<String, Pair<Double, Double>>, completion: (KeelCapabilityResult) -> Unit)
@@ -181,6 +188,20 @@ class KeelCapabilityBroker(
                 viewStateReporter.report(request.tabId, parseScrollOffsets(input.value), completion)
             } catch (e: Exception) {
                 completion(KeelCapabilityResult.failure(e.message ?: "Invalid view state input"))
+            }
+            return
+        }
+        // Host-internal system-page actions (about:history / about:bookmarks).
+        // Only package-less system tabs on the dedicated system origin qualify.
+        if (request.moduleId == "host:system-page") {
+            if (!isSystemPageRequest(request)) {
+                completion(KeelCapabilityResult.failure("The tab is not a system page"))
+                return
+            }
+            try {
+                dispatchSystemPage(request, input.value, completion)
+            } catch (e: Exception) {
+                completion(KeelCapabilityResult.failure(e.message ?: "Invalid system page input"))
             }
             return
         }
@@ -390,6 +411,28 @@ class KeelCapabilityBroker(
                 KeelCapabilityResult.failure(
                     "The Android host method is not available yet: ${request.moduleId}.${request.method}",
                 ),
+            )
+        }
+    }
+
+    private fun isSystemPageRequest(request: KeelCapabilityRequest): Boolean {
+        if (request.fingerprint != SystemPage.SYSTEM_PAGE_FINGERPRINT || request.packageBytes != null) return false
+        return runCatching {
+            JSONObject(request.profileJson ?: "{}").has("systemAppType")
+        }.getOrDefault(false)
+    }
+
+    private fun dispatchSystemPage(
+        request: KeelCapabilityRequest,
+        input: JSONObject,
+        completion: (KeelCapabilityResult) -> Unit,
+    ) {
+        when (request.method) {
+            "open" -> systemPageHandler.open(request.tabId, input.getString("id"), completion)
+            "remove" -> systemPageHandler.remove(request.tabId, input.getString("id"), completion)
+            "setPage" -> systemPageHandler.setPage(request.tabId, input.getInt("index"), completion)
+            else -> completion(
+                KeelCapabilityResult.failure("Unsupported system page method: ${request.method}"),
             )
         }
     }

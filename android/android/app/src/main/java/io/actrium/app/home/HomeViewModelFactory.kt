@@ -19,6 +19,7 @@ class HomeViewModelFactory(
         require(modelClass.isAssignableFrom(HomeViewModel::class.java))
         val verifiedFronts = Channel<VerifiedRealmFront>(Channel.UNLIMITED)
         val webNavigations = Channel<WebNavigation>(Channel.UNLIMITED)
+        val systemPageNavigations = Channel<SystemPageNavigation>(Channel.UNLIMITED)
         return HomeViewModel(
             stateMachine = HomeNavigationStateMachine(
                 realmResolver = realmResolver,
@@ -26,9 +27,11 @@ class HomeViewModelFactory(
                 verifier = verifier,
                 guestLoader = GuestLoader { resolved -> verifiedFronts.trySend(resolved) },
                 webLoader = WebPageLoader { navigation -> webNavigations.trySend(navigation) },
+                systemPageLoader = SystemPageLoader { navigation -> systemPageNavigations.trySend(navigation) },
             ),
             verifiedFronts = verifiedFronts,
             webNavigations = webNavigations,
+            systemPageNavigations = systemPageNavigations,
         ) as T
     }
 }
