@@ -2,6 +2,10 @@ param(
     [string] $Workspace,
     [string] $Cmake = 'cmake',
     [string] $WindowsSdkVersion = '10.0.26100.0',
+    # VS 2022 (v143) is the toolchain the RNW README documents; VS 2026
+    # (v145) is opt-in for newer environments.
+    [ValidateSet('2022', '2026')]
+    [string] $VisualStudio = '2022',
     [switch] $Incremental,
     [switch] $Force
 )
@@ -11,6 +15,8 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 # RNW 0.81.4 provides TextInput TSF support. Build from source to fix its DPI conversion.
 $rnwVersion = '0.81.4'
 $reactNativeVersion = '0.81.5'
+$platformToolset = if ($VisualStudio -eq '2026') { 'v145' } else { 'v143' }
+$cmakeGenerator = if ($VisualStudio -eq '2026') { 'Visual Studio 18 2026' } else { 'Visual Studio 17 2022' }
 if (-not $Workspace) { $Workspace = Join-Path $repo "target/windows-rnw-helper-$rnwVersion" }
 $work = (New-Item -Path $Workspace -ItemType Directory -Force).FullName
 $name = 'ActriumRnwHelper'
@@ -48,7 +54,7 @@ if ($Incremental) {
     $bundleInputs = @('windows/rnw', 'windows/tests/rnw/metro.config.cjs', 'package.json', 'pnpm-lock.yaml',
         'pnpm-workspace.yaml', 'packages/actrium', 'packages/actrium-app-sdk', 'packages/actrium-runtime-host',
         'packages/actrium-browser-model', 'packages/actrium-platform', 'packages/keel')
-    $nativeFingerprint = "${WindowsSdkVersion}:$(Get-SourceFingerprint $nativeInputs)"
+    $nativeFingerprint = "${VisualStudio}:${WindowsSdkVersion}:$(Get-SourceFingerprint $nativeInputs)"
     $bundleFingerprint = Get-SourceFingerprint $bundleInputs
     $buildNative = $Force -or -not (Test-CurrentOutput $helper $nativeStamp $nativeFingerprint)
     $buildBundle = $Force -or -not (Test-CurrentOutput $bundle $bundleStamp $bundleFingerprint)
@@ -166,7 +172,7 @@ try {
         $buildArgs = @($solution, '-restore', '-p:RestorePackagesConfig=true', '-p:UseExperimentalNuget=false',
             "-t:$name", '-p:Configuration=Release', '-p:Platform=x64',
             '-p:ShouldUnsetParentConfigurationAndPlatform=false',
-            '-p:PlatformToolset=v145', "-p:WindowsTargetPlatformVersion=$WindowsSdkVersion",
+            "-p:PlatformToolset=$platformToolset", "-p:WindowsTargetPlatformVersion=$WindowsSdkVersion",
             "-p:TargetPlatformVersion=$WindowsSdkVersion", '-p:UseBundle=false',
             '-p:WindowsPackageType=None', '-p:AppxPackage=false', '-p:AppxGeneratePriEnabled=false',
             '-p:SkipAppxManifestValidation=true', '-p:AppxGeneratePackageRecipeEnabled=false',
@@ -175,7 +181,7 @@ try {
             '-p:WindowsAppSDKSelfContained=true', '-m:3', '-nologo', '-verbosity:minimal')
         $quick = Join-Path $work 'quickjs'
         Invoke-Checked $Cmake @('-S', (Join-Path $repo 'examples/keel/windows-demo/windows/KeelSandboxNative'),
-            '-B', $quick, '-G', 'Visual Studio 18 2026', '-A', 'x64', "-DRNW_CXX_DIR=$($rnw.Replace('\','/'))")
+            '-B', $quick, '-G', $cmakeGenerator, '-A', 'x64', "-DRNW_CXX_DIR=$($rnw.Replace('\','/'))")
         Invoke-Checked $Cmake @('--build', $quick, '--config', 'Release', '--parallel', '4')
 
         $native = Join-Path $PSScriptRoot 'native'

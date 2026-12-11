@@ -96,17 +96,24 @@ internal static class BrowserToolbarLayoutPolicy
     public readonly record struct FoldEdge(bool Leading, int Index, int OffsetX, int StackDepth);
 
     /// <summary>The tab crossing the leading edge (or null), with how many tabs it stacks.</summary>
+    /// <remarks>
+    /// A fold exists only while a tab is actually clipped by the viewport.
+    /// The first slot sits at x = 0 at the start of the scroll range, so the
+    /// edge inset must not be used as the clipping boundary: it would mark a
+    /// fully visible first tab as folded (and its click as a reveal) even when
+    /// the whole strip fits.
+    /// </remarks>
     public static FoldEdge? LeadingFold(IReadOnlyList<Rectangle> visibleSlots, int dpi)
     {
         var inset = EdgeInset(dpi);
         for (var index = 0; index < visibleSlots.Count; index++)
         {
             var slot = visibleSlots[index];
-            if (slot.Right <= inset)
+            if (slot.Right <= 0)
             {
                 continue; // fully hidden to the left
             }
-            if (slot.Left < inset)
+            if (slot.Left < 0)
             {
                 return new FoldEdge(Leading: true, index, inset - slot.Left, StackDepth: index + 1);
             }
@@ -116,19 +123,22 @@ internal static class BrowserToolbarLayoutPolicy
     }
 
     /// <summary>The tab crossing the trailing edge (or null), with how many tabs it stacks.</summary>
+    /// <remarks>Same clipping rule as <see cref="LeadingFold"/>: at the end of
+    /// the scroll range the last slot's right edge sits exactly on the
+    /// viewport edge and must not fold.</remarks>
     public static FoldEdge? TrailingFold(IReadOnlyList<Rectangle> visibleSlots, int viewportWidth, int dpi)
     {
-        var edge = viewportWidth - EdgeInset(dpi);
+        var inset = EdgeInset(dpi);
         for (var index = visibleSlots.Count - 1; index >= 0; index--)
         {
             var slot = visibleSlots[index];
-            if (slot.Left >= edge)
+            if (slot.Left >= viewportWidth)
             {
                 continue; // fully hidden to the right
             }
-            if (slot.Right > edge)
+            if (slot.Right > viewportWidth)
             {
-                return new FoldEdge(Leading: false, index, edge - slot.Right, visibleSlots.Count - index);
+                return new FoldEdge(Leading: false, index, viewportWidth - inset - slot.Right, visibleSlots.Count - index);
             }
             break; // first fully visible tab
         }

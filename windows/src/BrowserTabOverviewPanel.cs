@@ -20,9 +20,10 @@ internal sealed class BrowserTabOverviewPanel : UserControl
     private const int CardCornerRadiusBase = 10;
 
     // Card plates are white in both appearances (macOS design decision), so
-    // title/close/plus use fixed dark inks that read on white either way.
+    // the inks that draw inside a card stay fixed and dark. The floating
+    // title sits above the card on the overview's window background, so it
+    // follows the theme's foreground instead.
     private static readonly Color CardFill = Color.White;
-    private static readonly Color TitleInk = Color.FromArgb(235, 36, 36, 36);
     private static readonly Color CloseInk = Color.FromArgb(160, 110, 114, 120);
     private static readonly Color PlusInk = Color.FromArgb(36, 36, 36);
 
@@ -217,7 +218,7 @@ internal sealed class BrowserTabOverviewPanel : UserControl
             card.Title,
             titleFont,
             titleBounds,
-            TitleInk,
+            theme.BarForeground,
             TextFormatFlags.Left
             | TextFormatFlags.VerticalCenter
             | TextFormatFlags.EndEllipsis

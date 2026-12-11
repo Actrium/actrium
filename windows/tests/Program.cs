@@ -36,6 +36,46 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual(2, BrowserToolbarLayoutPolicy.DropIndex(slots, 0, 420));
         return Task.CompletedTask;
     }),
+    ("folds the strip only while a tab is clipped at an edge", () =>
+    {
+        // The whole strip fits: the first slot starts at x = 0 and the last
+        // ends inside the viewport, so neither edge folds and every tab stays
+        // clickable instead of taking the reveal path.
+        var fitting = new[] { new Rectangle(0, 0, 120, 32), new Rectangle(124, 0, 120, 32) };
+        AssertTrue(BrowserToolbarLayoutPolicy.LeadingFold(fitting, 96) is null);
+        AssertTrue(BrowserToolbarLayoutPolicy.TrailingFold(fitting, 244, 96) is null);
+
+        // At the ends of an overflowing strip the edge tab is fully visible
+        // and must not fold: offset 0 puts the first slot at x = 0, and the
+        // maximum offset puts the last slot's right edge on the viewport edge.
+        var leadingEnd = new[] { new Rectangle(0, 0, 120, 32), new Rectangle(124, 0, 120, 32),
+            new Rectangle(248, 0, 120, 32) };
+        AssertTrue(BrowserToolbarLayoutPolicy.LeadingFold(leadingEnd, 96) is null);
+        var leadingEndTrailing = BrowserToolbarLayoutPolicy.TrailingFold(leadingEnd, 240, 96);
+        AssertTrue(leadingEndTrailing is not null);
+        AssertEqual(1, leadingEndTrailing.GetValueOrDefault().Index);
+        var trailingEnd = new[] { new Rectangle(-128, 0, 120, 32), new Rectangle(-4, 0, 120, 32),
+            new Rectangle(120, 0, 120, 32) };
+        AssertTrue(BrowserToolbarLayoutPolicy.TrailingFold(trailingEnd, 240, 96) is null);
+
+        // Mid-scroll both edge tabs are clipped and report their stack depth.
+        var scrolled = new[] { new Rectangle(-64, 0, 120, 32), new Rectangle(60, 0, 120, 32),
+            new Rectangle(184, 0, 120, 32) };
+        var leading = BrowserToolbarLayoutPolicy.LeadingFold(scrolled, 96);
+        AssertTrue(leading is not null);
+        var leadingEdge = leading.GetValueOrDefault();
+        AssertEqual(0, leadingEdge.Index);
+        AssertTrue(leadingEdge.Leading);
+        AssertEqual(1, leadingEdge.StackDepth);
+        AssertEqual(66, leadingEdge.OffsetX); // pins the clipped edge at the 2px inset
+        var trailing = BrowserToolbarLayoutPolicy.TrailingFold(scrolled, 240, 96);
+        AssertTrue(trailing is not null);
+        var trailingEdge = trailing.GetValueOrDefault();
+        AssertEqual(2, trailingEdge.Index);
+        AssertTrue(!trailingEdge.Leading);
+        AssertEqual(1, trailingEdge.StackDepth);
+        return Task.CompletedTask;
+    }),
     ("round trips a bounded renderer message and detects EOF", async () =>
     {
         const string utf8Text = "\u4F60\u597D\nACTR";
@@ -4643,6 +4683,34 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual(0, BrowserTabOverviewPolicy.Columns(1280, 800, 0, 96));
         AssertEqual(0, BrowserTabOverviewPolicy.CardRects(1280, 800, 0, 96).Count);
         AssertEqual(0, BrowserTabOverviewPolicy.ContentHeight(1280, 800, 0, 96));
+        return Task.CompletedTask;
+    }),
+    ("keeps every overview card inside the viewport", () =>
+    {
+        // The column search must account for the minimum card width: with
+        // many tabs at a compact viewport the fitted width fell below it, and
+        // widening the cards without dropping columns pushed the last cards
+        // and the "+" tile past the right edge (the panel only scrolls
+        // vertically). 944 x 526 with 39 tabs plus "+" used to pick eight
+        // columns starting at x = 1064 in a 944px viewport.
+        foreach (var (width, height, cells, dpi) in new[]
+        {
+            (944, 526, 40, 96),
+            (944, 526, 7, 96),
+            (640, 480, 40, 96),
+            (1280, 800, 40, 96),
+            (3840, 2000, 40, 96),
+            (2560, 1440, 40, 192),
+        })
+        {
+            var rects = BrowserTabOverviewPolicy.CardRects(width, height, cells, dpi);
+            AssertEqual(cells, rects.Count);
+            foreach (var rect in rects)
+            {
+                AssertTrue(rect.Left >= 0);
+                AssertTrue(rect.Right <= width);
+            }
+        }
         return Task.CompletedTask;
     }),
     ("scales overview card grid metrics with DPI", () =>

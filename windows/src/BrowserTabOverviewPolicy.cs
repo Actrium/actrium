@@ -78,6 +78,7 @@ internal static class BrowserTabOverviewPolicy
 
         var minColumns = forced2x2 ? 2 : 1;
         var maxColumns = forced2x2 ? 2 : cellCount;
+        var hSpacingPx = (int)Math.Round(hSpacing);
         var bestColumns = minColumns;
         var bestWidth = 0.0;
         for (var columns = minColumns; columns <= maxColumns; columns++)
@@ -88,6 +89,18 @@ internal static class BrowserTabOverviewPolicy
             var cardHeightFromV = (availableHeight - ((candidateRows - 1) * vSpacing)) / candidateRows;
             var cardWidthFromV = cardHeightFromV * aspect;
             var candidate = Math.Min(cardWidthFromH, cardWidthFromV);
+
+            // Cards never render narrower than minCardWidth, so a column count
+            // whose minimum-width grid exceeds the viewport is not viable: the
+            // panel scrolls vertically only, and the overflow would push the
+            // right-hand cards (and the "+" tile) outside the viewport.
+            var renderedWidth = Math.Max(Math.Ceiling(candidate), minCardWidth);
+            var gridWidth = (renderedWidth * columns) + ((columns - 1) * hSpacingPx);
+            if (gridWidth > viewportWidth)
+            {
+                continue;
+            }
+
             if (candidate > bestWidth)
             {
                 bestWidth = candidate;
@@ -99,7 +112,6 @@ internal static class BrowserTabOverviewPolicy
         var cardHeight = Math.Max(1, (int)Math.Round(cardWidth / aspect));
         var rows = forced2x2 ? 2 : (int)Math.Ceiling(cellCount / (double)bestColumns);
 
-        var hSpacingPx = (int)Math.Round(hSpacing);
         var vSpacingPx = (int)Math.Round(vSpacing);
         var verticalMarginPx = (int)Math.Round(verticalMargin);
         var gridWidth = (bestColumns * cardWidth) + ((bestColumns - 1) * hSpacingPx);

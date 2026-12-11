@@ -65,6 +65,13 @@ internal sealed partial class MainForm : Form
     private readonly Dictionary<Guid, CancellationTokenSource> snapshotCaptureSchedules = [];
     private CancellationTokenSource? startPageSnapshotSchedule;
     private CancellationTokenSource? resizeSnapshotSchedule;
+    /// <summary>
+    /// The single window-owned Start Page image every start-page card
+    /// borrows, mirroring macOS's one shared native snapshot. Replaced as a
+    /// whole on each capture and disposed with the window; never handed to a
+    /// <see cref="BrowserTab.Snapshot"/> slot, whose ownership is per tab.
+    /// </summary>
+    private Bitmap? startPageSnapshot;
 
     public MainForm(WindowsStartupOptions startupOptions)
         : this(
@@ -340,6 +347,10 @@ internal sealed partial class MainForm : Form
             tab.Dispose();
 
         browserSyncScheduler.Dispose();
+        // The overview panel only borrows the shared start-page image; this
+        // window owns it, so it is released here with the other resources.
+        startPageSnapshot?.Dispose();
+        startPageSnapshot = null;
     }
 
     private void OnPrivateBrowserExited(object? sender, CoreWebView2BrowserProcessExitedEventArgs args) =>
@@ -846,7 +857,7 @@ internal sealed partial class MainForm : Form
             _ = OpenNewWindowRequestAsync(args.Uri);
         };
 
-        coreWebView.SourceChanged += (_, _) =>
+        coreWebView.SourceChanged += (_, args) =>
         {
             if (tab.IsShowingStartPage || tab.ActrContent is not null || tab.PendingRealmAddress is not null)
                 return;
@@ -857,9 +868,16 @@ internal sealed partial class MainForm : Form
             }
 
             SyncActiveTabUi();
-            // Same-document (SPA) URL changes refresh the snapshot on a
-            // shorter debounce; a following NavigationCompleted supersedes it.
-            ScheduleSnapshotCapture(tab, 300);
+            // SourceChanged also fires for full navigations, before
+            // ContentLoading, while the outgoing document still shows. Only a
+            // same-document (SPA) change is final here and gets the short
+            // debounce; a full navigation is captured by its
+            // NavigationCompleted instead, so the preview can never capture
+            // the previous page.
+            if (!args.IsNewDocument)
+            {
+                ScheduleSnapshotCapture(tab, 300);
+            }
         };
 
         coreWebView.StatusBarTextChanged += (_, _) =>
@@ -1052,9 +1070,9 @@ internal sealed partial class MainForm : Form
     }
 
     /// <summary>
-    /// Captures the Start Page (one shared image for every start-page tab), so
-    /// its cards match macOS's single shared native snapshot instead of
-    /// per-tab captures of an identical surface.
+    /// Captures the Start Page once into the window-owned bitmap every
+    /// start-page card borrows, so its cards match macOS's single shared
+    /// native snapshot instead of a full viewport copy per start-page tab.
     /// </summary>
     private void CaptureStartPageSnapshot()
     {
@@ -1063,17 +1081,11 @@ internal sealed partial class MainForm : Form
             return;
         }
 
+        Bitmap captured;
         try
         {
-            using var bitmap = new Bitmap(startPage.Width, startPage.Height);
-            startPage.DrawToBitmap(bitmap, new Rectangle(0, 0, bitmap.Width, bitmap.Height));
-            foreach (var startTab in tabs)
-            {
-                if (startTab.IsShowingStartPage)
-                {
-                    startTab.Snapshot = new Bitmap(bitmap);
-                }
-            }
+            captured = new Bitmap(startPage.Width, startPage.Height);
+            startPage.DrawToBitmap(captured, new Rectangle(0, 0, captured.Width, captured.Height));
         }
         catch (ArgumentException)
         {
@@ -1088,10 +1100,13 @@ internal sealed partial class MainForm : Form
             return;
         }
 
+        var previous = startPageSnapshot;
+        startPageSnapshot = captured;
         if (overviewPanel.Visible)
         {
             SyncOverview();
         }
+        previous?.Dispose();
     }
 
     private void ScheduleStartPageSnapshot()
@@ -1714,7 +1729,7 @@ internal sealed partial class MainForm : Form
             ShowStartPage();
             // macOS captures the Start Page once when a native tab first gains
             // focus, then shares that image across every start-page tab.
-            if (tabs.Any(candidate => candidate.IsShowingStartPage && candidate.Snapshot is null))
+            if (startPageSnapshot is null)
             {
                 ScheduleStartPageSnapshot();
             }
@@ -3273,8 +3288,9 @@ internal sealed partial class MainForm : Form
 
     /// <summary>
     /// Pushes the current tab set into the overview grid: titles, cached
-    /// snapshots and the active flag. Snapshot bitmaps stay owned (and
-    /// disposed) by their BrowserTab; the panel only borrows them.
+    /// snapshots and the active flag. Web tab snapshots stay owned (and
+    /// disposed) by their BrowserTab, and start-page cards borrow the single
+    /// window-owned bitmap; the panel only borrows either.
     /// </summary>
     private void SyncOverview()
     {
@@ -3282,7 +3298,7 @@ internal sealed partial class MainForm : Form
             tabs.Select(tab => new BrowserTabOverviewCard(
                 tab.Id,
                 tab.DisplayTitle,
-                tab.Snapshot,
+                tab.IsShowingStartPage ? startPageSnapshot : tab.Snapshot,
                 tab == activeTab)).ToList());
     }
 
