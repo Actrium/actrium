@@ -39,6 +39,7 @@ libc = "0.2"
 [dev-dependencies]
 hex.workspace = true
 sha2.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls = { version = "0.26.2", default-features = false, features = ["ring", "tls12"] }
 
 [lints]
