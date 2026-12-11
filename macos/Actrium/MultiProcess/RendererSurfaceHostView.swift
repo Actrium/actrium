@@ -629,7 +629,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         let message: String
         if let poolError = error as? RendererProcessPoolError, case .poolExhausted = poolError {
             message = NSLocalizedString(
-                "Close all tabs for another Front, then reload this tab (⌘R).",
+                "Wait for a background task to finish or close all tabs for another Front, then reload this tab (⌘R).",
                 comment: "No renderer is available for this Front"
             )
         } else {

@@ -34,7 +34,6 @@ program
   .option('--metafile <path>', 'Output build metadata to file')
   .option('--contract <path>', 'Contract module path exporting `contract` or default contract')
   .option('--v1-capability-manifest <path>', 'Output the linked Product v1 capability manifest')
-  .option('--reload-safe', 'Declare that a background v1 Guest may restart without losing user state or work')
   .option('--capability-manifest <path>', 'Output host capability manifest to file')
   .option('--no-strict', 'Disable strict post-build dependency guard (not recommended)')
   .option(
@@ -64,7 +63,6 @@ program
       if (options.v1CapabilityManifest !== undefined) {
         buildOpts.v1CapabilityManifest = options.v1CapabilityManifest;
       }
-      if (options.reloadSafe) buildOpts.reloadSafe = true;
       if (options.capabilityManifest !== undefined) {
         buildOpts.capabilityManifest = options.capabilityManifest;
       }

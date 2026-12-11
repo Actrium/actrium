@@ -4,21 +4,43 @@ import os
 
 nonisolated final class RealmServiceUploadScope: Sendable {
     let reloadKey: Int
-    private let active = OSAllocatedUnfairLock(initialState: true)
+    private struct State {
+        var current = true
+        var deadlines: [ObjectIdentifier: ContinuousClock.Instant] = [:]
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
     init(reloadKey: Int = 0) { self.reloadKey = reloadKey }
 
-    var isCurrent: Bool { active.withLock { $0 } }
+    var isCurrent: Bool { state.withLock { $0.current } }
 
-    func invalidate() { active.withLock { $0 = false } }
+    var hasActiveUploads: Bool {
+        state.withLock { $0.current && $0.deadlines.values.contains { $0 > .now } }
+    }
+
+    func invalidate() { state.withLock { $0.current = false } }
+
+    /// The binding owns this pin across individual RPCs. Removing it through any
+    /// close, failure or disconnect path also releases its residency protection.
+    fileprivate final class Pin: Sendable {
+        let scope: RealmServiceUploadScope
+        let expires: ContinuousClock.Instant
+
+        init(scope: RealmServiceUploadScope, expires: ContinuousClock.Instant) {
+            self.scope = scope
+            self.expires = expires
+            scope.state.withLock { $0.deadlines[ObjectIdentifier(self)] = expires }
+        }
+
+        deinit { scope.state.withLock { $0.deadlines[ObjectIdentifier(self)] = nil } }
+    }
 }
 
 /// Upload transactions are scoped to one renderer of a verified Front binding.
 nonisolated struct RealmServiceUploadPins<Peer: Sendable> {
-    struct Entry {
+    private struct Entry {
         let route: String
-        let expires: ContinuousClock.Instant
-        let scope: RealmServiceUploadScope
+        let pin: RealmServiceUploadScope.Pin
         var peer: Peer?
         var busy = true
         var submitted = false
@@ -30,11 +52,11 @@ nonisolated struct RealmServiceUploadPins<Peer: Sendable> {
         _ id: UUID, route: String, scope: RealmServiceUploadScope, now: ContinuousClock.Instant = .now
     ) throws {
         guard scope.isCurrent else { throw unavailable() }
-        entries = entries.filter { $0.value.scope.isCurrent && ($0.value.busy || $0.value.expires > now) }
+        entries = entries.filter { $0.value.pin.scope.isCurrent && ($0.value.busy || $0.value.pin.expires > now) }
         guard entries[id] == nil, entries.count < 8 else {
             throw RealmServiceError(message: "Too many active Service uploads.")
         }
-        entries[id] = Entry(route: route, expires: now + .seconds(300), scope: scope)
+        entries[id] = Entry(route: route, pin: .init(scope: scope, expires: now + .seconds(300)))
     }
 
     mutating func pin(_ id: UUID, peer: Peer) throws {
@@ -43,7 +65,7 @@ nonisolated struct RealmServiceUploadPins<Peer: Sendable> {
     }
 
     mutating func acquire(_ id: UUID, scope: RealmServiceUploadScope, sending: Bool) throws -> (peer: Peer, route: String) {
-        guard let entry = entries[id], entry.scope === scope, isActive(id), !entry.busy, let peer = entry.peer else {
+        guard let entry = entries[id], entry.pin.scope === scope, isActive(id), !entry.busy, let peer = entry.peer else {
             throw unavailable()
         }
         guard !sending || !entry.submitted else {
@@ -61,11 +83,11 @@ nonisolated struct RealmServiceUploadPins<Peer: Sendable> {
     }
 
     func isActive(_ id: UUID) -> Bool {
-        entries[id].map { $0.scope.isCurrent && $0.expires > .now } ?? false
+        entries[id].map { $0.pin.scope.isCurrent && $0.pin.expires > .now } ?? false
     }
 
     mutating func close(_ id: UUID, scope: RealmServiceUploadScope) {
-        guard entries[id]?.scope === scope else { return }
+        guard entries[id]?.pin.scope === scope else { return }
         entries.removeValue(forKey: id)
     }
 

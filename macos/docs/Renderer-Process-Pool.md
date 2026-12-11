@@ -54,7 +54,7 @@ with the same fingerprint can share one Renderer.
 The pool uses matching, prewarmed and idle Renderers before unloading open tabs.
 A memory warning stops prewarming, reclaims idle ordinary processes and permits growth
 only below 10 ordinary Renderers. Critical pressure permits only reuse or replacement.
-When a slot is needed, the pool ranks safe-to-reload background Renderers by the most
+When a slot is needed, the pool ranks eligible background Renderers by the most
 recent use of any tab in each process, then unloads the oldest eligible group. Every
 tab in that group stays in the tab strip and automatically reloads when selected. If
 all candidates are protected, release capacity and use the existing reload command (⌘R).
@@ -118,11 +118,11 @@ Complete NSView semantics; this is the least available AX Proxy, not complete re
 
 ## 6. Life cycle and failure recovery
 
-### Front opt-in for background unloading
+### Background Front lifetime
 
-For a stateless Product v1 Front, pass `--reload-safe` to the existing `keel build` invocation that produces its v1 capability manifest. This is a promise by the publisher that restarting the Guest from its entry point at any time while in the background preserves user-visible work. A static reference page is a typical example. A Front with an unsaved draft or a background task that cannot resume must omit the flag.
+Ordinary Fronts in existing and new packages are eligible by default after they have loaded. A visible tab or an outstanding Host operation protects the entire Renderer. The Host tracks actual work such as Service requests, subscriptions and uploads. An upload stays protected between chunks until it closes or expires, and other concurrent operations keep their own protection.
 
-The declaration is carried in the signed Guest bundle's v1 linkage header. The capability manifest stays unchanged, so older Hosts can run the Guest and ignore the hint. macOS currently considers only opted-in Guests with no Host operations or native menus. Guests that declare service calls, subscriptions, transfers, or other Host capabilities stay resident even while those operations are idle. The Host keeps the tab and navigation history, and re-creates the Guest on selection.
+Switching back to an unloaded tab starts its Front again with the original tab identity and navigation history. Guest-only state has the same lifetime as on a manual refresh. A Front that needs to restore a draft should persist it during editing.
 
 Renderer Status:
 

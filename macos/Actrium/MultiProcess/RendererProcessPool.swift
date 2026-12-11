@@ -131,6 +131,8 @@ final class RendererProcessPool: ObservableObject {
         let process: Process
         var fingerprint: String?
         var tabs: Set<UUID> = []
+        let hostRequests = RendererHostRequests()
+        var nativeActivities: [UUID: Set<UUID>] = [:]
         var reloadStates: [UUID: ReloadState] = [:]
         var surfaces: [UUID: UInt32] = [:]
         var isReady = false
@@ -314,16 +316,14 @@ final class RendererProcessPool: ObservableObject {
         }
         let reloadKey = resolvedConfig["reloadKey"] as? Int ?? 0
         if uploadScopes[tabId]?.reloadKey != reloadKey {
+            worker.nativeActivities.removeValue(forKey: tabId)
             uploadScopes.updateValue(.init(reloadKey: reloadKey), forKey: tabId)?.invalidate()
         }
         guestMenu.update(tabId: tabId, reloadKey: reloadKey)
         fileImport.update(tabId: tabId, reloadKey: reloadKey)
         fileExport.update(tabId: tabId, reloadKey: reloadKey)
 
-        var config = localStorage.prepare(tabId: tabId, config: resolvedConfig)
-        let allowsUnloading = RendererReloadSafety.allowsUnloading(config: config)
-        // For a reloadable document, run the exact script validated by the Host.
-        if allowsUnloading { config.removeValue(forKey: "guestExtractedPath") }
+        let config = localStorage.prepare(tabId: tabId, config: resolvedConfig)
         try await loadTabContent(config, tabId: tabId, worker: worker)
 
         let surface: UInt32
@@ -337,7 +337,7 @@ final class RendererProcessPool: ObservableObject {
             throw RendererProcessPoolError.rendererExited("Tab changed during configuration")
         }
         worker.surfaces[tabId] = surface
-        if allowsUnloading { worker.reloadStates[tabId] = .reloadable }
+        worker.reloadStates[tabId] = .reloadable
         return surface
     }
 
@@ -681,6 +681,7 @@ final class RendererProcessPool: ObservableObject {
             return worker.id == self.systemWorkerId && self.worker(for: tabId) === worker
         } otherwise: { [weak self, weak worker] name, userInfoJSON, tab in
             guard let sender = worker, self?.workers[sender.id] === sender, !sender.isTerminating else { return }
+            if self?.handleNativeActivity(name, json: userInfoJSON, tab: tab, worker: sender) == true { return }
             if name == "com.actrium.rendererCursor" {
                 guard let self, let worker, let id = UUID(uuidString: tab), self.worker(for: id) === worker,
                       let payload = try? JSONDecoder().decode([String: String].self, from: Data(userInfoJSON.utf8)),
@@ -703,7 +704,7 @@ final class RendererProcessPool: ObservableObject {
                 guard let self, let worker, let tabId = UUID(uuidString: tab),
                       self.worker(for: tabId) === worker else { return }
                 let connection = worker.connection
-                Task {
+                worker.hostRequests.enqueue(for: tabId) {
                     guard self.worker(for: tabId) === worker else { return }
                     do {
                         if let reply = try await self.localStorage.reply(to: userInfoJSON, tabId: tabId),
@@ -721,7 +722,7 @@ final class RendererProcessPool: ObservableObject {
             if name == GuestFileImportCall.requestEvent {
                 guard let self, let worker, let tabId = UUID(uuidString: tab),
                       self.worker(for: tabId) === worker else { return }
-                Task { await self.handleFileImport(userInfoJSON, tabId: tabId, worker: worker) }
+                worker.hostRequests.enqueue(for: tabId) { await self.handleFileImport(userInfoJSON, tabId: tabId, worker: worker) }
                 return
             }
             if name == GuestFileAccessCall.requestEvent || name == GuestFileAccessCall.Cancellation.event {
@@ -739,14 +740,17 @@ final class RendererProcessPool: ObservableObject {
             if name == GuestFileExportCall.requestEvent {
                 guard let self, let worker, let tabId = UUID(uuidString: tab),
                       self.worker(for: tabId) === worker else { return }
-                Task { await self.handleFileExport(userInfoJSON, tabId: tabId, worker: worker) }
+                worker.hostRequests.enqueue(for: tabId) { await self.handleFileExport(userInfoJSON, tabId: tabId, worker: worker) }
                 return
             }
             if name == GuestMenuCall.requestEvent {
-                guard let self, let worker, let tabId = UUID(uuidString: tab) else { return }
+                guard let self, let worker, let tabId = UUID(uuidString: tab),
+                      self.worker(for: tabId) === worker else { return }
+                let finish = worker.hostRequests.begin(for: tabId)
                 // Start tracking outside the main dispatch queue so renderer events can cancel the menu.
                 RunLoop.main.perform {
                     MainActor.assumeIsolated {
+                        defer { finish() }
                         self.handleGuestMenu(userInfoJSON, tabId: tabId, worker: worker)
                     }
                 }
@@ -792,7 +796,11 @@ final class RendererProcessPool: ObservableObject {
                     }
                     uploadScope = scope
                 }
-                Task { [weak self, weak worker, uploadScope] in
+                let requestEpoch = self.rendererEpoch[tabId] ?? 0
+                worker.hostRequests.enqueue(for: tabId) { [weak self, weak worker, uploadScope] in
+                    guard let self, let worker, self.worker(for: tabId) === worker,
+                          Self.rendererEpochIsCurrent(capturedEpoch: requestEpoch, currentEpoch: self.rendererEpoch[tabId])
+                    else { return }
                     let response: RealmServiceReply
                     do {
                         let file: RendererUploadFile?
@@ -800,8 +808,7 @@ final class RendererProcessPool: ObservableObject {
                             guard upload.action == .send, request.payload.isEmpty else {
                                 throw RealmServiceError(message: "Invalid Service upload file reference.")
                             }
-                            file = try self?.fileImport.uploadFile(fileId, tabId: tabId, reloadKey: upload.reloadKey)
-                            guard file != nil else { throw RendererLocalFile.Failure.unavailable }
+                            file = try self.fileImport.uploadFile(fileId, tabId: tabId, reloadKey: upload.reloadKey)
                         } else {
                             file = nil
                         }
@@ -816,7 +823,9 @@ final class RendererProcessPool: ObservableObject {
                         AppLogger.reactNative.warning("Realm Service call failed: \(error.localizedDescription)")
                         response = RealmServiceReply(id: request.id, failure: RealmServiceFailure(serviceError: error))
                     }
-                    guard let self, let worker, self.worker(for: tabId) === worker else { return }
+                    guard self.worker(for: tabId) === worker,
+                          Self.rendererEpochIsCurrent(capturedEpoch: requestEpoch, currentEpoch: self.rendererEpoch[tabId])
+                    else { return }
                     let result = uploadScope?.isCurrent == false ? Self.staleUploadReply(id: request.id) : response
                     self.sendRealmServiceReply(result, tabId: tab, to: worker.connection)
                 }
@@ -829,7 +838,7 @@ final class RendererProcessPool: ObservableObject {
                           RealmServiceEventSubscription.self, from: Data(userInfoJSON.utf8)
                       ) else { return }
                 let requestEpoch = self.rendererEpoch[tabId] ?? 0
-                Task { [weak self, weak worker] in
+                worker.hostRequests.enqueue(for: tabId) { [weak self, weak worker] in
                     // The IPC ownership check happened before this task was
                     // queued. Re-check both worker and epoch before creating
                     // state; the same worker can later host a new renderer
@@ -912,6 +921,9 @@ final class RendererProcessPool: ObservableObject {
                       var scopedInfo = userInfo else { return }
                 scopedInfo["tabId"] = tabId
                 userInfo = scopedInfo
+            case XPCNotificationBridge.capabilityPermissionRequest:
+                guard let id = userInfo?["tabId"] as? String, let tabId = UUID(uuidString: id),
+                      self?.worker(for: tabId) === sender else { return }
             default:
                 break
             }
@@ -1046,6 +1058,16 @@ final class RendererProcessPool: ObservableObject {
         } catch {
             AppLogger.reactNative.warning("Could not return a Realm Service reply: \(error.localizedDescription)")
         }
+    }
+
+    func matchesDocument(_ tabId: UUID, reloadKey: Int) -> Bool {
+        uploadScopes[tabId]?.reloadKey == reloadKey
+    }
+
+    func hasOutstandingWork(for tabId: UUID, in worker: Worker) -> Bool {
+        worker.hostRequests.isBusy(tabId) || worker.nativeActivities[tabId]?.isEmpty == false
+            || fileImport.hasPendingAccess(tabId) || uploadScopes[tabId]?.hasActiveUploads == true
+            || RealmServiceBindings.shared.hasActiveRendererWork(for: tabId)
     }
 
     func invalidateTabOperations(_ tabId: UUID) {

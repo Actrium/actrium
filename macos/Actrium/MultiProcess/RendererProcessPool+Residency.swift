@@ -57,6 +57,7 @@ extension RendererProcessPool {
 
         worker.connection.destroyTab(tabId.uuidString)
         worker.tabs.remove(tabId)
+        worker.nativeActivities.removeValue(forKey: tabId)
         worker.reloadStates.removeValue(forKey: tabId)
         worker.surfaces.removeValue(forKey: tabId)
         worker.lastUsedAt = Date()
@@ -190,7 +191,7 @@ extension RendererProcessPool {
         if residencyPolicy.canGrow(ordinaryCount: ordinaryWorkerCount, pressure: pressure) { return .launch }
         let ranked = ordinary.compactMap { worker -> (Worker, Date)? in
             guard worker.isReady, let lastUse = RendererResidencyPolicy.lastUse(of: worker.tabs, lookup: { tabId in
-                guard worker.reloadStates[tabId] == .reloadable else { return nil }
+                guard worker.reloadStates[tabId] == .reloadable, !hasOutstandingWork(for: tabId, in: worker) else { return nil }
                 return reloadableBackgroundTabLastUse?(tabId)
             }) else { return nil }
             return (worker, lastUse)

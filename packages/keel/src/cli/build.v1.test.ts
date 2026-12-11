@@ -35,7 +35,7 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-async function buildGuest(source: string, minify: boolean, reloadSafe = false) {
+async function buildGuest(source: string, minify: boolean) {
   await Bun.write('guest.tsx', source);
   await build({
     entry: 'guest.tsx',
@@ -43,19 +43,8 @@ async function buildGuest(source: string, minify: boolean, reloadSafe = false) {
     v1CapabilityManifest: './workload/capabilities.json',
     contract,
     minify,
-    reloadSafe,
   });
 }
-
-test('an explicitly reload-safe Front carries its promise without changing its capability manifest', async () => {
-  const source = "import { Text } from 'keel/guest'; export default function App() { return <Text>Guide</Text>; }";
-  await buildGuest(source, true);
-  const original = await Bun.file('workload/capabilities.json').text();
-  expect(readV1Linkage(await Bun.file('workload/guest.js').text()).reloadSafe).toBeUndefined();
-  await buildGuest(source, true, true);
-  expect(readV1Linkage(await Bun.file('workload/guest.js').text()).reloadSafe).toBe(true);
-  expect(await Bun.file('workload/capabilities.json').text()).toBe(original);
-});
 
 test.each([false, true])('builds a v1 linkage and manifest (minify=%s)', async (minify) => {
   await buildGuest(
