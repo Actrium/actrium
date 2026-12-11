@@ -14,9 +14,6 @@ internal sealed class HostBridgeDispatcher
     public const string NavigateMethod = "actro.host.navigate";
     public const string GetTabsMethod = "actro.host.getTabs";
     public const string GetActiveTabMethod = "actro.host.getActiveTab";
-    public const string RemoveBookmarkMethod = "actro.host.removeBookmark";
-    public const string RemoveHistoryEntryMethod = "actro.host.removeHistoryEntry";
-    public const string SetHistoryPageMethod = "actrium.host.setHistoryPage";
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -80,17 +77,6 @@ internal sealed class HostBridgeDispatcher
                         DeserializeParams(request.Params, new HostNavigateRequest()))),
                 GetTabsMethod => SerializeSuccess(request.Id, actions.GetTabs()),
                 GetActiveTabMethod => SerializeSuccess(request.Id, actions.GetActiveTab()),
-                RemoveBookmarkMethod => SerializeSuccess(
-                    request.Id,
-                    await actions.RemoveBookmarkAsync(
-                        DeserializeParams(request.Params, new HostRemoveBookmarkRequest()))),
-                RemoveHistoryEntryMethod => SerializeSuccess(
-                    request.Id,
-                    await actions.RemoveHistoryEntryAsync(
-                        DeserializeParams(request.Params, new HostRemoveHistoryEntryRequest()))),
-                SetHistoryPageMethod => SerializeSuccess(
-                    request.Id,
-                    actions.SetHistoryPage(ownerTabId, DeserializeParams(request.Params, new HostHistoryPageRequest()).Index)),
                 _ => SerializeError(request.Id, "unknown_method", "Unsupported Actrium host bridge method."),
             };
         }
@@ -229,15 +215,7 @@ internal sealed record HostBridgeActions(
     Func<HostSelectTabRequest, Task<bool>> SelectTabAsync,
     Func<Guid, HostNavigateRequest, Task<HostTabPayload>> NavigateAsync,
     Func<HostTabsPayload> GetTabs,
-    Func<HostTabPayload?> GetActiveTab,
-    Func<HostRemoveBookmarkRequest, Task<bool>> RemoveBookmarkAsync,
-    Func<HostRemoveHistoryEntryRequest, Task<bool>> RemoveHistoryEntryAsync,
-    Func<Guid, int, bool> SetHistoryPage);
-
-internal sealed record HostHistoryPageRequest
-{
-    public int Index { get; init; } = -1;
-}
+    Func<HostTabPayload?> GetActiveTab);
 
 internal sealed record HostOpenTabRequest
 {
@@ -269,22 +247,6 @@ internal sealed record HostNavigateRequest
     public string? Url { get; init; }
 
     public string? Address { get; init; }
-}
-
-internal sealed record HostRemoveBookmarkRequest
-{
-    public string? Url { get; init; }
-
-    public string? Address { get; init; }
-}
-
-internal sealed record HostRemoveHistoryEntryRequest
-{
-    public string? Url { get; init; }
-
-    public string? Address { get; init; }
-
-    public string? VisitId { get; init; }
 }
 
 internal sealed record HostOpenTabPayload(string TabId, HostTabPayload Tab);

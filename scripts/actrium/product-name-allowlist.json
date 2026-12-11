@@ -155,10 +155,6 @@
     "docs/migration/actrium/windows-client.md": {
       "%LOCALAPPDATA%\\Actrium\\Actro\\Windows": 1,
       "actro.host.": 1,
-      "actro://bookmarks": 1,
-      "actro://bookmarks.": 1,
-      "actro://history": 1,
-      "actro://history.": 1,
       "actro://home": 1
     },
     "examples/actrium/echo/run-macos.sh": {
@@ -501,8 +497,6 @@
       "actro\\.host\\.getTabs": 1,
       "actro\\.host\\.navigate": 1,
       "actro\\.host\\.openTab": 1,
-      "actro\\.host\\.removeBookmark": 1,
-      "actro\\.host\\.removeHistoryEntry": 1,
       "actro\\.host\\.selectTab": 1
     },
     "scripts/actrium/package-windows.ps1": {
@@ -522,8 +516,6 @@
       "actro\\.host\\.getTabs": 1,
       "actro\\.host\\.navigate": 1,
       "actro\\.host\\.openTab": 1,
-      "actro\\.host\\.removeBookmark": 1,
-      "actro\\.host\\.removeHistoryEntry": 1,
       "actro\\.host\\.selectTab": 1
     },
     "windows/README.md": {
@@ -533,13 +525,10 @@
       "actro://bookmarks": 1,
       "actro://history": 1,
       "actro://home": 1,
-      "actro_browser.db": 4
+      "actro_browser.db": 3
     },
     "windows/packaging/actrium-installer.iss": {
       "%LOCALAPPDATA%\\Actrium\\Actro\\Windows:": 1
-    },
-    "windows/src/BrowserDocumentStylePolicy.cs": {
-      "actro://": 1
     },
     "windows/src/BrowserExternalProtocolPolicy.cs": {
       "actro": 1
@@ -551,8 +540,6 @@
       "actro.host.getTabs": 1,
       "actro.host.navigate": 1,
       "actro.host.openTab": 1,
-      "actro.host.removeBookmark": 1,
-      "actro.host.removeHistoryEntry": 1,
       "actro.host.request": 1,
       "actro.host.response": 1,
       "actro.host.selectTab": 1
@@ -564,8 +551,6 @@
       "actro.host.getTabs": 1,
       "actro.host.navigate": 1,
       "actro.host.openTab": 1,
-      "actro.host.removeBookmark": 1,
-      "actro.host.removeHistoryEntry": 1,
       "actro.host.request": 1,
       "actro.host.response": 1,
       "actro.host.selectTab": 1

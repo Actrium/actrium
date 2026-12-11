@@ -4,6 +4,7 @@ import { ActrErrorPage } from '../../packages/actrium/src/runtime-host/ActrError
 import { ActrDiscoveryPage, type DiscoveryProgressEvent, type RealmDiscoveryBridge } from '../../packages/actrium/src/system-apps/ActrDiscoveryPage';
 import { StandaloneGuestApp } from '../../packages/actrium/src/runtime-host/StandaloneGuestApp';
 import type { TabConfig } from '../../packages/actrium/src/runtime-host/types';
+import { LibraryTab, type LibraryTabConfig } from './LibraryTab';
 import { GuestSelectionSurface } from './GuestSelection';
 import './supramark-runtime';
 
@@ -16,6 +17,11 @@ type Props = { view: string; tab: TabConfig };
 type GuestPermissions = { revision: number; grants: Record<string, string> };
 
 const renderer = TurboModuleRegistry.get<RendererModule>('ActriumRenderer');
+
+function requestLibrary(message: string) {
+  if (!renderer) throw new Error('The Windows renderer transport is unavailable.');
+  return renderer.request(message);
+}
 
 function copySelectedText(text: string) {
   NativeModules.Clipboard.setString(text);
@@ -39,7 +45,7 @@ class GuestErrorBoundary extends React.Component<
   }
 }
 
-function RuntimeApp({ view, tab }: Props) {
+function GuestRuntimeApp({ view, tab }: Props) {
   const [bounds, setBounds] = React.useState<{ width: number; height: number }>();
   const [installed] = React.useState(() => renderer?.installSandbox() === true);
   const [bridgeError, setBridgeError] = React.useState(false);
@@ -191,8 +197,9 @@ function DiscoveryApp({ view, tab }: Props) {
   return <ActrDiscoveryPage tabId={tab.id} bridge={bridge} />;
 }
 
-function RendererApp(props: Props) {
-  return props.tab.systemAppType === 'actrDiscovery' ? <DiscoveryApp {...props} /> : <RuntimeApp {...props} />;
+function RendererApp(props: Props | { view: string; library: LibraryTabConfig }) {
+  if ('library' in props) return <LibraryTab {...props} request={requestLibrary} />;
+  return props.tab.systemAppType === 'actrDiscovery' ? <DiscoveryApp {...props} /> : <GuestRuntimeApp {...props} />;
 }
 
 AppRegistry.registerComponent('RuntimeApp', () => RendererApp);

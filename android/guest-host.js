@@ -293,18 +293,19 @@ function SystemPageView({ tabId, frontRevision, profile }) {
     return (
       <LibraryPage
         kind={appType}
-        tabId={tabId}
         items={appType === 'history' ? (profile.historyItems ?? []) : (profile.bookmarks ?? [])}
         page={profile.historyPage}
-        onOpenItem={(id) => {
-          void invoke('open', { id }).catch((e) => console.warn('[SystemPageView] open failed', e));
+        actions={{
+          open: (id) => {
+            void invoke('open', { id }).catch((e) => console.warn('[SystemPageView] open failed', e));
+          },
+          remove: (id) => {
+            void invoke('remove', { id }).catch((e) => console.warn('[SystemPageView] remove failed', e));
+          },
+          setPage: appType === 'history' ? (index) => {
+            void invoke('setPage', { index }).catch((e) => console.warn('[SystemPageView] setPage failed', e));
+          } : undefined,
         }}
-        onRemoveItem={(id) => {
-          void invoke('remove', { id }).catch((e) => console.warn('[SystemPageView] remove failed', e));
-        }}
-        onSetPage={appType === 'history' ? (index) => {
-          void invoke('setPage', { index }).catch((e) => console.warn('[SystemPageView] setPage failed', e));
-        } : undefined}
       />
     );
   }

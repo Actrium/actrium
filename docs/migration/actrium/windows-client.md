@@ -47,23 +47,15 @@ windows/src/BrowserContentBlockingStore.cs
                               Persisted Windows-local content blocking toggle
                               state.
 windows/src/BrowserBookmarkStore.cs
-                              Windows-local browser bookmark JSON snapshots for
+                              Windows-local browser bookmark storage for
                               explicit page bookmarks.
-windows/src/BrowserBookmarksDocumentPolicy.cs
-                              Safe generated bookmarks-page document and
-                              in-page filter/remove controls for
-                              actro://bookmarks.
-windows/src/BrowserLocalListDocumentPolicy.cs
-                              Shared generated-list chrome for Windows-local
-                              pages with safe rows, filtering, and remove
-                              controls.
 windows/src/BrowserHistoryStore.cs
-                              Windows-local browser history JSON snapshots for
+                              Windows-local browser history storage for
                               successful non-private external navigations.
-windows/src/BrowserHistoryDocumentPolicy.cs
-                              Safe generated history-page document and
-                              in-page filter/remove controls for
-                              actro://history.
+windows/src/BrowserLibrarySnapshot.cs
+                              History and bookmark data for the shared RN page.
+windows/src/MainForm.Library.cs
+                              RNW system tab lifecycle and library actions.
 windows/src/BrowserMenuCommand.cs
                               Command enum shared by the compact app menu and
                               the keyboard shortcut router.
@@ -409,25 +401,14 @@ is not a Rust boundary yet: it is shell startup state. Shared Rust persistence
 schemas can be introduced later if Windows gains history/bookmark/session
 database surfaces that need cross-platform parity.
 
-`BrowserHistoryStore.cs` and `BrowserHistoryDocumentPolicy.cs` add the first
-Windows-local history slice. `MainForm.cs` records successful non-private
-external navigations, stores a compact JSON history list under local app data,
-serves it through the generated `actro://history` document with local filtering
-via `BrowserLocalListDocumentPolicy`, removes individual entries through the
-local host bridge, and clears that store when normal-window browsing data is
-cleared. Private windows do not write, remove, or clear the normal history store.
-This should stay Windows-owned until there is a real shared
-history/bookmark/session database schema worth moving into Rust.
+`MainForm.cs` records successful non-private external navigations, handles
+bookmark commands, and clears history when browsing data is cleared in a normal
+window. The Windows stores persist the data in the shared browser SQLite schema.
+Private windows restrict history mutations.
 
-`BrowserBookmarkStore.cs` and `BrowserBookmarksDocumentPolicy.cs` add the first
-Windows-local bookmark slice. `MainForm.cs` handles explicit bookmark/unbookmark
-commands, stores a compact JSON bookmark list under local app data, tracks the
-active page's checked state in the Bookmarks menu, and serves the list through
-the generated `actro://bookmarks` document with local filtering via
-`BrowserLocalListDocumentPolicy`. The generated page can remove a bookmark
-through the local host bridge; `MainForm.cs` still owns the store write and
-active-tab UI synchronization. This should stay Windows-owned until there is a
-real shared bookmarks/history database schema worth moving into Rust.
+`about:history` and `about:bookmarks` render the shared RN library page. The tabs
+share one RNW Helper per browser profile. The shell sends per-tab list data and
+handles opening, removing, and paging through entries.
 
 `BrowserWindowStateStore.cs` adds Windows-local primary-window geometry restore.
 It persists a compact JSON snapshot for the first normal window's bounds and

@@ -1,1 +1,2 @@
 scripts/actrium/run-windows.sh text eol=lf
+windows/rnw/patches/*.patch text eol=lf
