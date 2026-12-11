@@ -44,10 +44,36 @@ class KeelCapabilityBroker(
 
     interface FileImporter {
         fun pick(request: KeelCapabilityRequest, input: JSONObject, completion: (KeelCapabilityResult) -> Unit)
+        fun openPreview(request: KeelCapabilityRequest, fileId: String, reference: Boolean, completion: (KeelCapabilityResult) -> Unit)
+        fun release(request: KeelCapabilityRequest, fileId: String, reference: Boolean, completion: (KeelCapabilityResult) -> Unit)
         fun read(request: KeelCapabilityRequest, fileId: String, offset: Long, completion: (KeelCapabilityResult) -> Unit)
         fun thumbnail(request: KeelCapabilityRequest, fileId: String, completion: (KeelCapabilityResult) -> Unit)
-        fun openPreview(request: KeelCapabilityRequest, fileId: String, completion: (KeelCapabilityResult) -> Unit)
-        fun release(request: KeelCapabilityRequest, fileId: String, completion: (KeelCapabilityResult) -> Unit)
+
+        /** Open an attachment for host-driven upload streaming. Caller must close. */
+        fun openUpload(request: KeelCapabilityRequest, fileId: String): UploadSource
+
+        class UploadSource(
+            val size: Long,
+            val name: String,
+            private val descriptor: android.os.ParcelFileDescriptor,
+            private val expectedStat: android.system.StructStat? = null,
+        ) : java.io.Closeable {
+            @Throws(java.io.IOException::class)
+            fun read(offset: Long, count: Int): ByteArray {
+                expectedStat?.let { GuestSelectedFile.checkUnchanged(descriptor.fileDescriptor, it) }
+                val data = GuestSelectedFile.readAt(descriptor.fileDescriptor, offset, size, count)
+                expectedStat?.let { GuestSelectedFile.checkUnchanged(descriptor.fileDescriptor, it) }
+                return data
+            }
+
+            /** Bounded stream for BitmapFactory bounds probing and downsampling. */
+            fun openStream(): java.io.InputStream =
+                GuestSelectedFile.stream(descriptor.fileDescriptor, size)
+
+            override fun close() {
+                descriptor.close()
+            }
+        }
     }
 
     interface SpeechRecognizer {
@@ -115,7 +141,8 @@ class KeelCapabilityBroker(
             uploadId: String,
             streamId: String,
             chunkSize: Int,
-            payloadBase64: String,
+            payloadBase64: String?,
+            fileSource: FileImporter.UploadSource?,
             completion: (KeelCapabilityResult) -> Unit,
         )
 
@@ -233,10 +260,31 @@ class KeelCapabilityBroker(
                 fileImporter.thumbnail(request, input.getString("fileId"), completion)
             }
             request.moduleId == "host:file-import" && request.method == "openPreview" -> {
-                fileImporter.openPreview(request, input.getString("fileId"), completion)
+                fileImporter.openPreview(
+                    request,
+                    input.getString("fileId"),
+                    input.optBoolean("reference", false),
+                    completion,
+                )
             }
             request.moduleId == "host:file-import" && request.method == "release" -> {
-                fileImporter.release(request, input.getString("fileId"), completion)
+                fileImporter.release(
+                    request,
+                    input.getString("fileId"),
+                    input.optBoolean("reference", false),
+                    completion,
+                )
+            }
+            request.moduleId == "host:file-import" && request.method == "read" -> {
+                fileImporter.read(
+                    request,
+                    input.getString("fileId"),
+                    input.getLong("offset"),
+                    completion,
+                )
+            }
+            request.moduleId == "host:file-import" && request.method == "thumbnail" -> {
+                fileImporter.thumbnail(request, input.getString("fileId"), completion)
             }
             request.moduleId == "host:speech" && request.method == "recognize" -> {
                 speechRecognizer.recognize(
@@ -278,14 +326,26 @@ class KeelCapabilityBroker(
                 serviceInvoker.unregisterStream(request, input.getString("streamId"), completion)
             }
             request.moduleId == "host:service-stream" && request.method == "send" -> {
-                serviceInvoker.sendUpload(
-                    request,
-                    input.getString("uploadId"),
-                    input.getString("streamId"),
-                    input.getInt("chunkSize"),
-                    input.getString("payloadBase64"),
-                    completion,
-                )
+                val hasPayload = input.has("payloadBase64") && !input.isNull("payloadBase64")
+                val hasFile = input.has("fileId") && !input.isNull("fileId")
+                require(hasPayload xor hasFile) { "The Service upload accepts one file source" }
+                val fileSource = if (hasFile) {
+                    fileImporter.openUpload(request, input.getString("fileId"))
+                } else null
+                try {
+                    serviceInvoker.sendUpload(
+                        request,
+                        input.getString("uploadId"),
+                        input.getString("streamId"),
+                        input.getInt("chunkSize"),
+                        if (hasPayload) input.getString("payloadBase64") else null,
+                        fileSource,
+                        completion,
+                    )
+                } catch (e: Exception) {
+                    fileSource?.close()
+                    throw e
+                }
             }
             request.moduleId == "host:service-stream" && request.method == "closeUpload" -> {
                 serviceInvoker.closeUpload(request, input.getString("uploadId"), completion)

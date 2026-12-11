@@ -180,8 +180,10 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
       readFile: (input) => invoke('host:file-import', 'read', input),
       fileThumbnail: (fileId) => invoke('host:file-import', 'thumbnail', { fileId }),
       saveFile: (input) => invoke('host:file-export', 'save', input),
-      openFilePreview: async (fileId) => invoke('host:file-import', 'openPreview', { fileId }),
-      releaseCachedFile: async (fileId) => invoke('host:file-import', 'release', { fileId }),
+      openFilePreview: async (fileId, reference) =>
+        invoke('host:file-import', 'openPreview', reference === undefined ? { fileId } : { fileId, reference }),
+      releaseCachedFile: async (fileId, reference) =>
+        invoke('host:file-import', 'release', reference === undefined ? { fileId } : { fileId, reference }),
       recognizeSpeech: (input, onInterim, onState) => {
         speechSessionSequence += 1;
         const sessionId = `android-speech-${speechSessionSequence}`;
@@ -293,11 +295,11 @@ function ActriumGuestHost({ tabId, frontRevision }) {
     const subscriptions = new Set();
     const hostModules = createHostModules({
       ...native.adapters,
-      openFilePreview: async (fileId) => {
+      openFilePreview: async (fileId, reference) => {
         await previewRequests.open(
           fileId,
           async () => {
-            const uri = await native.adapters.openFilePreview(fileId);
+            const uri = await native.adapters.openFilePreview(fileId, reference);
             if (typeof uri !== 'string' || !uri.startsWith('data:image/')) {
               throw new Error('The attachment preview is unavailable.');
             }
@@ -306,8 +308,8 @@ function ActriumGuestHost({ tabId, frontRevision }) {
           (uri) => setPreview({ fileId, uri }),
         );
       },
-      releaseCachedFile: async (fileId) => {
-        await native.adapters.releaseCachedFile(fileId);
+      releaseCachedFile: async (fileId, reference) => {
+        await native.adapters.releaseCachedFile(fileId, reference);
         previewRequests.invalidate(fileId);
         setPreview((current) => current?.fileId === fileId ? null : current);
       },
