@@ -279,6 +279,7 @@ impl ParserV1 {
                 runtime_wasm_url: w.runtime_wasm_url,
             }),
             storage_root,
+            workload_config: hyper.workload_config,
             wasi_data_dir,
             wasi_data_access: hyper.wasi_data_access,
             oci: hyper.oci.map(|oci| oci.resolve_paths(&self.base_dir)),

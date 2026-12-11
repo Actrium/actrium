@@ -23,6 +23,9 @@ pub struct AspServiceConfig {
     /// Exact Service digest to allowed public HTTPS aliases and URLs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub public_https: BTreeMap<String, BTreeMap<String, String>>,
+    pub workload_config_key_file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub http_terminals: actr_protocol::managed_egress::ManagedHttpGrants,
 }
 
 impl AspServiceConfig {

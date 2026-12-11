@@ -221,6 +221,17 @@ pub struct RawCapabilitiesConfig {
     pub tags: Option<HashMap<String, String>>,
 }
 
+/// Instance configuration may contain credentials.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct WorkloadValues(pub std::collections::BTreeMap<String, toml::Value>);
+
+impl std::fmt::Debug for WorkloadValues {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("WorkloadValues(<redacted>)")
+    }
+}
+
 /// Hyper-layer settings (`[hyper]` section) consumed by `actr run`.
 ///
 /// Actr storage uses a fixed hashed layout under `storage_root`
@@ -247,6 +258,9 @@ pub struct RawHyperConfig {
     /// config file's directory; a leading `~` is expanded.
     #[serde(default)]
     pub storage_root: Option<std::path::PathBuf>,
+
+    #[serde(default)]
+    pub workload_config: WorkloadValues,
 
     /// Existing host directory exposed to a WASM workload at `/data`.
     /// Relative paths resolve against the config file's directory.

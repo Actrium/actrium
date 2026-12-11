@@ -217,6 +217,7 @@ impl Nodes {
                 package_path: None,
                 web: None,
                 storage_root: None,
+                workload_config: Default::default(),
                 wasi_data_dir: None,
                 wasi_data_access: actr_config::WasiDataAccess::default(),
                 oci: None,

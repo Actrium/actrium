@@ -133,6 +133,14 @@ impl Permissions {
         }
     }
 
+    pub(super) fn with_http(
+        mut self,
+        bindings: std::collections::BTreeMap<String, actr_pack::deployment::ResolvedHttp>,
+    ) -> Self {
+        self.https = self.https.with_http(bindings);
+        self
+    }
+
     pub async fn handle(
         &self,
         request: HostRequest,
@@ -153,6 +161,18 @@ impl Permissions {
                 return self
                     .https
                     .https_request(
+                        &invocation,
+                        &request.alias,
+                        request.payload,
+                        Some(&scope),
+                        Arc::new(OnceLock::new()),
+                    )
+                    .await;
+            }
+            HostOperation::Http => {
+                return self
+                    .https
+                    .http_request(
                         &invocation,
                         &request.alias,
                         request.payload,
@@ -358,6 +378,17 @@ impl EgressPolicy for FilePolicy {
                     },
                 )
             }
+            EgressOperation::BoundHttp { url, method, .. } => {
+                matching_https_grant(
+                    &self.0,
+                    request.alias,
+                    url,
+                    method,
+                    request.data_classes,
+                    false,
+                )?;
+                (None, EGRESS_TIMEOUT)
+            }
             EgressOperation::Actr { .. } => (
                 Some(matching_actr_grant(&self.0, request, None)?.1),
                 EGRESS_TIMEOUT,
@@ -493,6 +524,8 @@ package-sha256 = "source-digest"
     fn required_sse_terminal_uses_the_same_deployment_grant_as_open() {
         let mut settings = settings();
         let rule = HttpsPermission {
+            destination: None,
+            scheme: None,
             url: "https://example.org/events".into(),
             method: "POST".into(),
             required: true,

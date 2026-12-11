@@ -377,6 +377,8 @@ pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActrPackOptio
             version: actr.version.clone(),
         },
         workload: WorkloadDescriptor {
+            config: Default::default(),
+            http: Default::default(),
             profile: profile.into(),
             entry: entry.into(),
             rpc_contract,

@@ -119,6 +119,8 @@ pub struct RuntimeConfig {
     /// under this root (CWE-22 / CWE-73).
     pub storage_root: Option<PathBuf>,
 
+    pub workload_config: crate::actr_raw::WorkloadValues,
+
     /// Absolute host directory exposed to a WASM workload at `/data`.
     pub wasi_data_dir: Option<PathBuf>,
 
@@ -704,6 +706,7 @@ mod tests {
             package_path: None,
             web: None,
             storage_root: None,
+            workload_config: Default::default(),
             wasi_data_dir: None,
             wasi_data_access: WasiDataAccess::default(),
             oci: None,

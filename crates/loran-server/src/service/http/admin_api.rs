@@ -1280,6 +1280,14 @@ pub fn build_admin_api_router(
         .route("/admin/api/services/asp/deployments", post(asp::deploy))
         .route("/admin/api/services/asp/prepared", post(asp::prepare))
         .route(
+            "/admin/api/services/asp/profile-keys",
+            get(asp::profile_keys),
+        )
+        .route(
+            "/admin/api/services/asp/package-profile",
+            get(asp::deployment_profile),
+        )
+        .route(
             "/admin/api/services/asp/applications",
             post(asp::create_application),
         )

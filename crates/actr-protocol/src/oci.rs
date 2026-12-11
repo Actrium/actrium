@@ -225,6 +225,8 @@ pub enum HostOperation {
     HttpsStreamOpen = 9,
     HttpsStreamRead = 10,
     HttpsStreamClose = 11,
+    WorkloadConfig = 12,
+    Http = 13,
 }
 
 /// An empty nonterminal batch means the upstream has not produced data yet.

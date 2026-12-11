@@ -55,3 +55,5 @@ pub use config::{ManifestConfig, RuntimeConfig};
 /// Re-export commonly used types
 pub use serde::{Deserialize, Serialize};
 pub use url::Url;
+
+pub use actr_raw::WorkloadValues;

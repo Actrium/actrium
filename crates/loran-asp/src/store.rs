@@ -46,7 +46,11 @@ pub fn is_transient_error(error: &anyhow::Error) -> bool {
         || error.downcast_ref::<std::io::Error>().is_some()
 }
 
-pub struct Store(Mutex<Connection>);
+pub struct Store(
+    Mutex<Connection>,
+    Option<crate::workload_config::ConfigKey>,
+    actr_protocol::managed_egress::ManagedHttpGrants,
+);
 
 #[derive(Serialize)]
 pub struct Pool {
@@ -73,6 +77,10 @@ pub struct Service {
     pub realm: Option<String>,
     pub revision: u64,
     pub deployment: Option<Deployment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) workload_config: Option<crate::workload_config::SealedConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) http_terminals: BTreeMap<String, actr_protocol::managed_egress::ManagedHttpTerminal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dependency_detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -237,7 +245,7 @@ impl Store {
                 std::fs::set_permissions(&sidecar_path, std::fs::Permissions::from_mode(0o600))?;
             }
         }
-        Ok(Self(Mutex::new(connection)))
+        Ok(Self(Mutex::new(connection), None, Default::default()))
     }
 
     fn tx<T>(&self, run: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
@@ -498,6 +506,24 @@ impl Store {
         })
     }
 
+    pub(crate) fn with_workload_config(
+        mut self,
+        path: Option<&Path>,
+        grants: actr_protocol::managed_egress::ManagedHttpGrants,
+    ) -> Result<Self> {
+        self.1 = path
+            .map(crate::workload_config::ConfigKey::read)
+            .transpose()?;
+        self.2 = grants;
+        Ok(self)
+    }
+
+    pub(crate) fn workload_key(&self) -> Result<&crate::workload_config::ConfigKey> {
+        self.1
+            .as_ref()
+            .context("ASP workload configuration encryption is not configured")
+    }
+
     pub fn prepared(&self, key: &str, fingerprint: &str) -> Result<Option<Service>> {
         self.tx(|tx| {
             request(tx, key, fingerprint)?
@@ -506,6 +532,7 @@ impl Store {
         })
     }
 
+    #[cfg(test)]
     pub fn prepare(
         &self,
         package: Package,
@@ -515,12 +542,40 @@ impl Store {
         key: &str,
         fingerprint: &str,
     ) -> Result<Service> {
+        self.prepare_configured(
+            package,
+            name,
+            pool,
+            resources,
+            (key, fingerprint),
+            Default::default(),
+        )
+    }
+
+    pub(crate) fn prepare_configured(
+        &self,
+        package: Package,
+        name: String,
+        pool: Uuid,
+        resources: Resources,
+        (key, fingerprint): (&str, &str),
+        configuration: crate::workload_config::PreparedConfig,
+    ) -> Result<Service> {
         self.placement_tx(|tx| {
             if let Some(id) = request(tx, key, fingerprint)? {
                 return load_service(tx, id.parse()?);
             }
             validate_resources(resources)?;
             let mut service = insert_service(tx, package, name)?;
+            let crate::workload_config::PreparedConfig { values, terminals } = configuration;
+            if !values.is_empty() {
+                service.workload_config = Some(self.workload_key()?.seal(
+                    service.id,
+                    &service.package.service.sha256,
+                    &values,
+                )?);
+            }
+            service.http_terminals = terminals;
             service.prepared_resources = Some(resources);
             check_pool(tx, pool, &service)?;
             service.pool_id = Some(pool);
@@ -560,6 +615,8 @@ impl Store {
                     && service.deployment.is_none(),
                 "only an available prepared Service can be deleted"
             );
+            service.workload_config = None;
+            service.http_terminals.clear();
             service.state = "deleted".into();
             service.pool_id = None;
             save_service(tx, &service)
@@ -978,6 +1035,8 @@ impl Store {
                         operation.phase = Phase::Running;
                         operation.detail = "Retiring Realm".into();
                     } else {
+                        service.workload_config = None;
+                        service.http_terminals.clear();
                         service.state = "deleted".into();
                         operation.phase = Phase::Succeeded;
                         operation.detail = "Deleted failed unprovisioned Service".into();
@@ -1172,7 +1231,31 @@ impl Store {
                 )
                 .optional()?
                 .context("Agent certificate is not registered for this resource pool")?;
-            claim_next_task(tx, pool, enabled, invite_capable, offer_invite)
+            let mut delivery = claim_next_task(tx, pool, enabled, invite_capable, offer_invite)?;
+            if let Some(delivery) = &mut delivery
+                && matches!(delivery.task.action, Action::Start | Action::Restart)
+            {
+                let service = load_service(tx, delivery.task.service_id)?;
+                let grants = self
+                    .2
+                    .get(&pool)
+                    .and_then(|packages| packages.get(&service.package.service.sha256));
+                ensure!(
+                    service.http_terminals.iter().all(|(alias, grant)| {
+                        grants.and_then(|grants| grants.get(alias)) == Some(grant)
+                    }),
+                    "resource pool HTTP grant changed before dispatch"
+                );
+                if let Some(config) = &service.workload_config {
+                    delivery.task.deployment.workload_config = self.workload_key()?.open(
+                        service.id,
+                        &service.package.service.sha256,
+                        config,
+                    )?;
+                }
+                delivery.task.deployment.http_terminals = service.http_terminals;
+            }
+            Ok(delivery)
         })
     }
 
@@ -1256,6 +1339,8 @@ impl Store {
             if operation.cancel_deployment {
                 finish_service_cancellation(tx, &mut service)?;
             } else {
+                service.workload_config = None;
+                service.http_terminals.clear();
                 service.state = "deleted".into();
             }
             tx.execute(
@@ -1488,6 +1573,8 @@ fn insert_service(tx: &Transaction<'_>, package: Package, name: String) -> Resul
         id: Uuid::new_v4(),
         name,
         prepared_resources: Some(Resources::for_profile(&package.profile)),
+        workload_config: None,
+        http_terminals: Default::default(),
         package,
         state: "available".into(),
         pool_id: None,
@@ -2704,6 +2791,8 @@ mod tests {
             service_href: String::new(),
             dependencies: BTreeMap::new(),
             public_https: BTreeMap::new(),
+            http_terminals: Default::default(),
+            workload_config: Default::default(),
             generate_peer_acl: false,
             open_join: true,
             profile_sequence: 1,
@@ -3671,6 +3760,8 @@ mod tests {
                 publisher_id: None,
             },
             prepared_resources: None,
+            workload_config: None,
+            http_terminals: Default::default(),
             state: state.into(),
             pool_id,
             lease_id: None,
@@ -3701,6 +3792,8 @@ mod tests {
                 generate_peer_acl: false,
                 dependencies: BTreeMap::new(),
                 public_https: BTreeMap::new(),
+                http_terminals: Default::default(),
+                workload_config: Default::default(),
                 cpu_millis: 500,
                 memory_bytes: 512 * 1024 * 1024,
                 storage_bytes: 1024 * 1024 * 1024,
@@ -3783,6 +3876,8 @@ mod tests {
                 publisher_id: None,
             },
             prepared_resources: None,
+            workload_config: None,
+            http_terminals: Default::default(),
             state: "failed".into(),
             pool_id: Some(pool),
             lease_id: None,

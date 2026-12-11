@@ -65,8 +65,13 @@ pub(crate) fn resolve_component_host_grants<'a>(
             WASI_DATA_READ_ONLY => WasiDataAccess::ReadOnly,
             WASI_DATA_READ_WRITE => WasiDataAccess::ReadWrite,
             actr_pack::oci::ACTR_RECEIVE if scoped_egress.is_some() => continue,
-            actr_pack::egress::HTTPS_CAPABILITY
-                if scoped_egress.is_some_and(|scope| !scope.https.is_empty()) =>
+            actr_pack::egress::HTTPS_CAPABILITY | actr_pack::egress::HTTP_CAPABILITY
+                if scoped_egress.is_some_and(|scope| {
+                    scope
+                        .https
+                        .values()
+                        .any(|rule| rule.http_scheme().capability() == capability)
+                }) =>
             {
                 continue;
             }
@@ -396,6 +401,8 @@ files = [{{ path = "echo/echo.proto", fingerprint = "{}" }}]
                 version: "1.0.0".into(),
             },
             workload: WorkloadDescriptor {
+                config: Default::default(),
+                http: Default::default(),
                 profile: "actr.component/1".into(),
                 entry: "workload/main.wasm".into(),
                 rpc_contract: rpc_contract.map(str::to_owned),

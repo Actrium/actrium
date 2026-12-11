@@ -1,0 +1,63 @@
+# ACTR deployment profiles and managed workload configuration
+
+An ACTR deployment profile is a small signed JSON document that the Admin UI
+uses to render the Prepare Service form. It identifies the final .actr by
+archive SHA-256 and records the manifest SHA-256. The browser verifies the Loran
+Ed25519 signature and compares the package digest with the selected release.
+
+Loran generates the profile after verifying the final archive. Publisher
+signing and signed archive uploads use the same publishing step. ASP uses
+its existing Publisher origin and key verification to generate a profile
+for an external release. The first request can prepare the profile in the
+background. ASP verifies the selected archive before accepting instance values.
+
+## Publisher declarations
+
+The signed manifest declares scalar configuration fields under
+`[workload.config]`. A `[workload.http.<alias>]` table identifies URL and
+credential parameters by name. The host broker uses those fields. Other
+fields reach the Component or OCI Guest through `Context::workload_config()`
+as a JSON object. Use `Context::http_request()` to call a terminal alias.
+
+Add `net.http` or `net.https` to the required capabilities according to the
+terminal schemes. Include `contracts/privacy.toml` as a signed contract.
+Privacy Contract schema version 2 supports deployment destinations. A
+terminal can declare a fixed `url` or use `destination = "deployment"` with
+an explicit `scheme`. Each terminal declares its method, allowed data classes
+and Bearer authentication requirement.
+
+## Loran and ASP configuration
+
+Set `services.packages.deployment_profile_signer` to a dedicated Ed25519 key
+ID in the configured Loran Signer. The authenticated Admin interface
+supplies the corresponding public key to the browser.
+
+Set `services.asp.workload_config_key_file` to a private file containing a
+32-byte key encoded as hex. Keep the key available for prepared and running
+instances. ASP encrypts instance configuration before storing it and uses a
+separate, derived HMAC key for idempotency.
+
+Grant each outbound terminal by resource pool, package digest and alias:
+
+```toml
+[services.asp.http_terminals."<pool-uuid>"."<package-sha256>".model]
+url = "https://model.example.com/v1/generate"
+method = "POST"
+data_classes = ["model_input"]
+bearer = true
+
+[services.asp.http_terminals."<pool-uuid>"."<package-sha256>".search]
+url = "http://search.example.com/v1/query"
+method = "POST"
+data_classes = ["search_query"]
+```
+
+The broker checks exact grants, resolves the public destination, rejects
+private addresses and redirects, and permits port 80 for HTTP and 443 for
+HTTPS. Bearer credentials are only sent over HTTPS. OCI Hosts must also allow
+the requested network capabilities in the resource pool’s OCI host template.
+
+The Prepare Service form submits the fields with the selected release, pool
+and resource budget. ASP preserves these values per Service instance.
+Creating the Application dispatches the Service to its Agent, which writes
+the private `actr.toml` and managed egress file used by Hyper.

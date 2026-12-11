@@ -830,6 +830,7 @@ impl Hyper {
                 .config
                 .wasi_data_dir
                 .resolve(None, actr_config::WasiDataAccess::default()),
+            Default::default(),
         )
         .await
     }
@@ -1112,7 +1113,13 @@ impl Node<Init> {
             runtime_config.wasi_data_dir.as_deref(),
             runtime_config.wasi_data_access,
         );
-        let loaded = load_workload_package_inner(&self.hyper, package, wasi_data_dir).await?;
+        let loaded = load_workload_package_inner(
+            &self.hyper,
+            package,
+            wasi_data_dir,
+            runtime_config.workload_config.clone(),
+        )
+        .await?;
         let precheck = runtime_config.verifier.as_ref().map(|_| {
             let RuntimePackageManifest::V2(manifest) = &loaded.verified.manifest;
             verifier::Snapshot::package(
@@ -1163,7 +1170,13 @@ impl Node<Init> {
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
         {
-            let loaded = load_oci_workload(&self.hyper, config, verified.package).await?;
+            let values = self
+                .pending_runtime_config
+                .as_ref()
+                .expect("Node<Init> without pending runtime config")
+                .workload_config
+                .clone();
+            let loaded = load_oci_workload(&self.hyper, config, verified.package, values).await?;
             self.finish_package_attach(loaded, None).await
         }
         #[cfg(not(all(
@@ -2225,6 +2238,7 @@ async fn load_oci_workload(
     inner: &HyperInner,
     config: actr_config::OciRuntimeConfig,
     verified: actr_pack::oci::VerifiedOciPackage,
+    values: actr_config::WorkloadValues,
 ) -> HyperResult<LoadedWorkload> {
     let verified = Arc::new(verified);
     let manifest = verified.manifest();
@@ -2255,6 +2269,7 @@ async fn load_oci_workload(
         lock.as_ref(),
         routes,
         inner.config.egress_policy.clone(),
+        values,
     )
     .await
     .map_err(|error| HyperError::Runtime(error.to_string()))?;
@@ -2273,6 +2288,7 @@ pub(crate) async fn load_workload_package_inner(
     inner: &HyperInner,
     package: &WorkloadPackage,
     configured_wasi_data: Option<config::WasiDataGrant<'_>>,
+    values: actr_config::WorkloadValues,
 ) -> HyperResult<LoadedWorkload> {
     let bytes = package.bytes();
     let verified = verify_package_for_hyper(inner, bytes).await?;
@@ -2282,6 +2298,12 @@ pub(crate) async fn load_workload_package_inner(
         let privacy_contract = manifest
             .read_privacy_contract(bytes, max_bytes)
             .map_err(|error| HyperError::InvalidManifest(error.to_string()))?;
+        let configured = actr_pack::deployment::resolve(
+            manifest,
+            privacy_contract.as_ref().map(|contract| &contract.egress),
+            values.0,
+        )
+        .map_err(|error| HyperError::Config(error.to_string()))?;
         let inbound = manifest
             .host
             .required_capabilities
@@ -2332,12 +2354,15 @@ pub(crate) async fn load_workload_package_inner(
                 .zip(inner.config.egress_policy.clone())
                 .map(|(contract, policy)| {
                     use sha2::{Digest, Sha256};
-                    Arc::new(egress::EgressBroker::new(
-                        policy,
-                        hex::encode(Sha256::digest(bytes)),
-                        contract,
-                        packaged_lock.as_ref(),
-                    ))
+                    Arc::new(
+                        egress::EgressBroker::new(
+                            policy,
+                            hex::encode(Sha256::digest(bytes)),
+                            contract,
+                            packaged_lock.as_ref(),
+                        )
+                        .with_http(configured.http),
+                    )
                 });
             #[cfg(feature = "wasm-engine")]
             let limits = inner.config.wasm_limits_for_package(
@@ -2355,6 +2380,7 @@ pub(crate) async fn load_workload_package_inner(
                     &manifest.workload.entry,
                     actr_type,
                     grants,
+                    configured.guest,
                     #[cfg(feature = "wasm-engine")]
                     limits,
                     #[cfg(feature = "wasm-engine")]
@@ -2432,6 +2458,7 @@ async fn instantiate_wasm_component(
     entry: &str,
     actr_type: String,
     wasi_data: Option<config::WasiDataGrant<'_>>,
+    guest_config: std::collections::BTreeMap<String, toml::Value>,
     #[cfg(feature = "wasm-engine")] limits: config::WasmRuntimeLimits,
     #[cfg(feature = "wasm-engine")] egress: Option<Arc<egress::EgressBroker>>,
 ) -> HyperResult<crate::workload::Workload> {
@@ -2449,8 +2476,10 @@ async fn instantiate_wasm_component(
         .map_err(|e| {
             HyperError::Runtime(format!("failed to compile WASM component `{entry}`: {e}"))
         })?;
+        let guest_config = serde_json::to_vec(&guest_config)
+            .map_err(|_| HyperError::Config("serialize workload configuration".into()))?;
         let mut instance = host
-            .instantiate_scoped(wasi_data, egress)
+            .instantiate_configured(wasi_data, egress, guest_config.into())
             .await
             .map_err(|e| {
                 HyperError::Runtime(format!(
@@ -2475,7 +2504,7 @@ async fn instantiate_wasm_component(
 
     #[cfg(not(feature = "wasm-engine"))]
     {
-        let _ = (wasm_bytes, entry, actr_type, wasi_data);
+        let _ = (wasm_bytes, entry, actr_type, wasi_data, guest_config);
         Err(HyperError::Runtime(
             "package target requires the `wasm-engine` feature, but it is not enabled".to_string(),
         ))

@@ -384,6 +384,15 @@ impl Workload for DoubleActr {
     type Dispatcher = DoubleDispatcher;
 
     async fn on_start<C: Context>(&self, ctx: &C) -> ActrResult<()> {
+        if ctx.request_id() == "fixture-workload-config" {
+            let values = ctx.workload_config().await?;
+            if values.as_ref() != br#"{"enabled":false,"max_tokens":1024}"# {
+                return Err(ActrError::Internal(
+                    "unexpected workload configuration".into(),
+                ));
+            }
+            return Ok(());
+        }
         if ctx.self_id().realm == "fuel-budget@example.com" {
             // A bounded checksum needs more than the default 1M fuel and fits
             // within the integration test's raised ceiling.

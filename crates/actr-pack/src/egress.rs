@@ -4,12 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(not(target_arch = "wasm32"))]
 use semver::{Version, VersionReq};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{ActrPackageManifest, COMPONENT_PROFILE_V1, PackError, util::sha256_hex};
 
 pub const PRIVACY_CONTRACT_PATH: &str = "contracts/privacy.toml";
 pub const HTTPS_CAPABILITY: &str = "net.https";
+pub const HTTP_CAPABILITY: &str = "net.http";
 pub const ACTR_CALL_CAPABILITY: &str = "actr.call";
 
 /// Validated rules for the Actr release that owns the signed package.
@@ -34,7 +35,12 @@ impl EgressPermissions {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct HttpsPermission {
+    #[serde(default)]
     pub url: String,
+    #[serde(default)]
+    pub destination: Option<DestinationMode>,
+    #[serde(default)]
+    pub scheme: Option<HttpScheme>,
     pub method: String,
     pub required: bool,
     pub data_classes: Vec<String>,
@@ -42,6 +48,54 @@ pub struct HttpsPermission {
     pub streaming: bool,
     #[serde(default)]
     pub bearer: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HttpScheme {
+    Http,
+    Https,
+}
+
+impl HttpScheme {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Https => "https",
+        }
+    }
+
+    pub fn port(self) -> u16 {
+        match self {
+            Self::Http => 80,
+            Self::Https => 443,
+        }
+    }
+
+    pub fn capability(self) -> &'static str {
+        match self {
+            Self::Http => HTTP_CAPABILITY,
+            Self::Https => HTTPS_CAPABILITY,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DestinationMode {
+    Deployment,
+}
+
+impl HttpsPermission {
+    pub fn http_scheme(&self) -> HttpScheme {
+        self.scheme.unwrap_or_else(|| {
+            if self.url.starts_with("http://") {
+                HttpScheme::Http
+            } else {
+                HttpScheme::Https
+            }
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -122,8 +176,20 @@ pub(crate) fn validate_privacy_contract<B: AsRef<[u8]>>(
         let doc: ContractDocument = toml::from_str(source)
             .map_err(|error| invalid(format!("invalid Privacy Contract: {error}")))?;
         let contract = doc.privacy_contract;
-        if contract.schema_version != 1 || contract.release_id != manifest.actr_type() {
+        if !matches!(contract.schema_version, 1 | 2) || contract.release_id != manifest.actr_type()
+        {
             return Err(invalid("Privacy Contract does not match selected Service"));
+        }
+        if contract.schema_version == 1
+            && contract.terminals.iter().any(|terminal| {
+                terminal.permission.destination.is_some()
+                    || terminal.permission.http_scheme() == HttpScheme::Http
+                    || (terminal.permission.bearer && !terminal.permission.streaming)
+            })
+        {
+            return Err(invalid(
+                "deployment destinations, HTTP and unary Bearer require Privacy Contract schema_version 2",
+            ));
         }
         let egress = contract.into_permissions()?;
         if !egress.is_empty() && !scoped_profile {
@@ -158,6 +224,10 @@ pub(crate) fn validate_privacy_contract<B: AsRef<[u8]>>(
             dependency_digests,
         });
     }
+    crate::deployment::validate_terminals(
+        &manifest.workload,
+        privacy.as_ref().map(|contract| &contract.egress),
+    )?;
     if scoped_profile {
         for (capability, rules_present) in [
             (
@@ -168,9 +238,23 @@ pub(crate) fn validate_privacy_contract<B: AsRef<[u8]>>(
             ),
             (
                 HTTPS_CAPABILITY,
-                privacy
-                    .as_ref()
-                    .is_some_and(|contract| !contract.egress.https.is_empty()),
+                privacy.as_ref().is_some_and(|contract| {
+                    contract
+                        .egress
+                        .https
+                        .values()
+                        .any(|rule| rule.http_scheme() == HttpScheme::Https)
+                }),
+            ),
+            (
+                HTTP_CAPABILITY,
+                privacy.as_ref().is_some_and(|contract| {
+                    contract
+                        .egress
+                        .https
+                        .values()
+                        .any(|rule| rule.http_scheme() == HttpScheme::Http)
+                }),
             ),
         ] {
             let declared = manifest
@@ -297,36 +381,47 @@ fn valid_data_classes(classes: &[String]) -> bool {
 }
 
 fn validate_https(alias: &str, rule: &HttpsPermission) -> Result<(), PackError> {
-    if rule.bearer && !rule.streaming {
-        return Err(invalid(
-            "HTTPS bearer authentication requires a streaming terminal",
-        ));
-    }
-    let url = url::Url::parse(&rule.url)
-        .map_err(|error| invalid(format!("invalid HTTPS URL for {alias}: {error}")))?;
-    let authority = rule
-        .url
-        .strip_prefix("https://")
-        .and_then(|value| value.split(['/', '?', '#']).next());
     if !valid_alias(alias)
         || !valid_data_classes(&rule.data_classes)
-        || !authority.is_some_and(|value| !value.is_empty() && !value.contains('@'))
-        || !matches!(url.host(), Some(url::Host::Domain(_)))
-        || url.port_or_known_default() != Some(443)
-        || url.fragment().is_some()
-        || rule.url.contains(['*', '\\'])
-        || rule
-            .url
-            .chars()
-            .any(|value| value.is_whitespace() || value.is_control())
         || !matches!(
             rule.method.as_str(),
             "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"
         )
+        || (rule.http_scheme() == HttpScheme::Http && (rule.bearer || rule.streaming))
     {
-        return Err(invalid(format!("invalid HTTPS terminal {alias}")));
+        return Err(invalid(format!("invalid HTTP terminal {alias}")));
+    }
+    if rule.destination.is_some() {
+        if !rule.url.is_empty() || rule.scheme.is_none() {
+            return Err(invalid(format!(
+                "deployment terminal {alias} requires scheme and no fixed URL"
+            )));
+        }
+    } else {
+        validate_destination(&rule.url, rule.http_scheme())
+            .map_err(|_| invalid(format!("invalid HTTP URL for {alias}")))?;
     }
     Ok(())
+}
+
+pub fn validate_destination(source: &str, scheme: HttpScheme) -> Result<url::Url, PackError> {
+    let url = url::Url::parse(source).map_err(|_| invalid("invalid HTTP terminal URL"))?;
+    let authority = source
+        .strip_prefix(scheme.as_str())
+        .and_then(|rest| rest.strip_prefix("://"))
+        .and_then(|rest| rest.split(['/', '?', '#']).next());
+    if !authority.is_some_and(|value| !value.is_empty() && !value.contains('@'))
+        || !matches!(url.host(), Some(url::Host::Domain(_)))
+        || url.port_or_known_default() != Some(scheme.port())
+        || url.fragment().is_some()
+        || source.contains(['*', '\\'])
+        || source
+            .chars()
+            .any(|value| value.is_whitespace() || value.is_control())
+    {
+        return Err(invalid("invalid HTTP terminal URL or scheme"));
+    }
+    Ok(url)
 }
 
 /// Validate the signed Unary routes at both signing and verification boundaries.
