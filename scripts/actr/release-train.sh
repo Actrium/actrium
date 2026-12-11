@@ -2397,19 +2397,22 @@ stage_notify_wechat() {
   local report_json="$REPORT_DIR/release-train-v${VERSION}.json"
 
   if [[ ! -f "$report_json" ]]; then
-    log_warn "Report JSON not found at ${report_json}; skipping WeChat notification"
-    return
+    log_error "Report JSON not found at ${report_json}; cannot send WeChat notification"
+    return 1
   fi
 
   local webhook_url="${RELEASE_WEBHOOK_URL:?RELEASE_WEBHOOK_URL must be set for WeChat notification}"
 
-  python3 - "$report_json" "$webhook_url" "$VERSION" "$DRY_RUN" "$PRE_RELEASE" <<'PY'
+  python3 - "$report_json" "$webhook_url" "$VERSION" "$DRY_RUN" "$PRE_RELEASE" <<'PY' || return
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 report_path = Path(sys.argv[1])
 webhook_url = sys.argv[2]
@@ -2423,8 +2426,9 @@ with report_path.open() as f:
 components = report.get("components", [])
 overall_status = report.get("overall_status", "unknown")
 
-# Filter successful and failed components.
-successful = [c for c in components if c["status"] == "success"]
+publication_components = [
+    item for item in components if item["kind"] != "cli_binary" or item["name"] == "actr-cli-release"
+]
 failed = [c for c in components if c["status"] == "failure"]
 skipped = [c for c in components if c["status"] == "skipped"]
 
@@ -2443,8 +2447,8 @@ else:
     status_icon = "❌"
     status_color = "warning"
 
-total = len(components)
-success_count = len(successful)
+total = len(publication_components)
+success_count = sum(item["status"] == "success" for item in publication_components)
 
 lines = [
     f'{status_icon} Actr Release Train <font color="{status_color}">{overall_status}</font>',
@@ -2458,47 +2462,77 @@ if failed:
 if skipped:
     lines.append(f"> Skipped: <font color=\"comment\">{len(skipped)}</font>")
 
-lines.append("")
-
-# Group successful components by kind for a readable summary.
+# Summarize each kind instead of listing every successful package.
 kind_order = [
     ("crate", "Rust Crates"),
     ("python", "Python"),
-    ("npm", "npm Packages"),
-    ("nuget", "NuGet Packages"),
+    ("npm", "npm"),
+    ("nuget", "NuGet"),
     ("package_sync", "Package Sync"),
-    ("cli_binary", "CLI Binaries (GitHub Release)"),
-    ("macos_dmg", "Actrium macOS DMG (GitHub Release)"),
-    ("windows_installer", "Actrium Windows Installer (GitHub Release)"),
+    ("cli_binary", "CLI"),
+    ("macos_dmg", "Actrium macOS DMG"),
+    ("windows_installer", "Actrium Windows Installer"),
+    ("agent", "ASP Agent"),
 ]
-
-by_kind = {}
-for c in successful:
-    kind = c["kind"]
-    by_kind.setdefault(kind, []).append(c)
-
+known_kinds = {kind for kind, _ in kind_order}
+other = [item for item in components if item["kind"] not in known_kinds]
+lines.extend(["", "**Components**"])
 for kind_key, kind_label in kind_order:
-    items = by_kind.get(kind_key)
+    items = [item for item in components if item["kind"] == kind_key]
     if not items:
         continue
-    lines.append(f"**{kind_label}**")
-    for item in items:
-        url = item.get("registry_url", "")
-        if url and url != "-":
-            lines.append(f"> [{item['name']}]({url}) `v{version}`")
+    if kind_key == "cli_binary":
+        upload_mode = next(
+            (item["mode"] for item in items if item["name"] == "actr-cli-release" and item["status"] == "success"),
+            "",
+        )
+        upload = re.fullmatch(r"uploaded_([0-9]+)_assets_for_([0-9]+)_targets", upload_mode)
+        if upload:
+            asset_count, target_count = upload.groups()
+            lines.append(f"> CLI: {target_count} platform targets · {asset_count} assets")
         else:
-            lines.append(f"> {item['name']} `v{version}`")
-    lines.append("")
+            builds = [item for item in items if item["name"] != "actr-cli-release"]
+            if builds:
+                completed = sum(item["status"] == "success" for item in builds)
+                lines.append(f"> CLI: {completed}/{len(builds)} platform targets succeeded")
+            elif upload_mode == "dry_run_validated":
+                lines.append("> CLI: Dry run validated")
+        continue
+    completed = sum(item["status"] == "success" for item in items)
+    lines.append(f"> {kind_label}: {completed}/{len(items)} succeeded")
+if other:
+    completed = sum(item["status"] == "success" for item in other)
+    lines.append(f"> Other components: {completed}/{len(other)} succeeded")
 
-# List failures if any.
+# Keep failure details visible while bounding dynamically supplied text.
 if failed:
-    lines.append("**Failed**")
-    for item in failed:
-        reason = item.get("mode", "unknown")
-        lines.append(f"> {item['name']}: <font color=\"warning\">{reason}</font>")
-    lines.append("")
+    def short_text(value: object) -> str:
+        text = " ".join(str(value).split()).replace("<", "").replace(">", "")
+        return text.encode("utf-8")[:100].decode("utf-8", errors="ignore")
+
+    lines.extend(["", "**Failed**"])
+    for item in failed[:10]:
+        name = short_text(item["name"])
+        reason = short_text(item.get("mode", "unknown"))
+        lines.append(f"> {name}: <font color=\"warning\">{reason}</font>")
+    if len(failed) > 10:
+        lines.append(f"> {len(failed) - 10} more failures")
+
+links = []
+if not is_dry_run and os.environ.get("RELEASE_CREATE_JOB_RESULT", "success") == "success":
+    repository = os.environ.get("GITHUB_REPOSITORY", "Actrium/actrium")
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+    release_url = f"{server}/{repository}/releases/tag/{quote('v' + version, safe='')}"
+    links.append(f"[Release details]({release_url})")
+report_url = os.environ.get("RELEASE_REPORT_URL")
+if report_url:
+    links.append(f"[Release report]({report_url})")
+if links:
+    lines.extend(["", " | ".join(links)])
 
 content = "\n".join(lines)
+if len(content.encode("utf-8")) > 4096:
+    sys.exit("WeChat notification exceeds the 4096-byte limit")
 
 payload = {
     "msgtype": "markdown",
@@ -2510,7 +2544,8 @@ payload = {
 result = subprocess.run(
     [
         "curl",
-        "-s",
+        "-fsS",
+        "--max-time", "30",
         "-X", "POST",
         webhook_url,
         "-H", "Content-Type: application/json",
@@ -2520,10 +2555,21 @@ result = subprocess.run(
     text=True,
 )
 
-print(f"WeChat webhook response: {result.stdout}")
 if result.returncode != 0:
     print(f"WeChat webhook error: {result.stderr}", file=sys.stderr)
     sys.exit(1)
+try:
+    response = json.loads(result.stdout)
+    error_code = response["errcode"]
+    if type(error_code) is not int:
+        raise ValueError("errcode must be an integer")
+except (ValueError, KeyError, TypeError) as error:
+    print(f"Invalid WeChat webhook response: {error}", file=sys.stderr)
+    sys.exit(1)
+if error_code != 0:
+    print(f"WeChat webhook rejected the notification (errcode={error_code})", file=sys.stderr)
+    sys.exit(1)
+print("WeChat notification delivered")
 PY
 
   log_info "Stage notify-wechat complete"
