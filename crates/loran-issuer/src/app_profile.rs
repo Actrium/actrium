@@ -22,13 +22,15 @@ use actr_protocol::{
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use platform::config::verifier::RealmPolicyLookup;
 use platform::net::FetchError;
 use platform::realm::domain::member_from_descriptor;
 use platform::realm::membership::Signer;
 use platform::realm::{
     AppPackageReleaseRecord, AppProfileRecord, IssuerKeyState, PackageRelease, Realm, RealmDomain,
-    RealmError, RealmIssuerKey, RealmStatus,
+    RealmError, RealmIssuerKey, RealmStatus, VerifierPolicyBinding,
 };
+use platform::storage::db::get_database;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -220,6 +222,24 @@ impl AppProfiles {
         self.verifier.as_ref()
     }
 
+    /// Select the instance default for a new Realm. Existing Realms read
+    /// their stored binding or their original per-Realm configuration.
+    pub fn creation_verifier_binding(&self) -> Result<Option<VerifierPolicyBinding>, ProfileError> {
+        let Some((version, policy)) = self.verifier.as_ref().and_then(|p| p.default_policy())
+        else {
+            return Ok(None);
+        };
+        let policy = policy.ok_or_else(|| {
+            ProfileError::Unavailable(format!(
+                "Default Verifier policy version {version} is unavailable"
+            ))
+        })?;
+        Ok(Some(VerifierPolicyBinding {
+            policy_version: version.to_owned(),
+            policy_digest: policy.digest.to_vec(),
+        }))
+    }
+
     async fn ensure_verifier_key(&self, realm: &str) -> Result<(u32, [u8; 32]), ProfileError> {
         self.signer
             .ensure_named_key(&format!("realm-verifier:{realm}"))
@@ -248,10 +268,20 @@ impl AppProfiles {
         &self,
         realm: &str,
     ) -> Result<Option<actr_protocol::verifier::RealmVerifier>, ProfileError> {
-        let Some(settings) = &self.verifier else {
-            return Ok(None);
-        };
-        let Some(Some(policy)) = settings.realms.get(realm) else {
+        let binding = VerifierPolicyBinding::get(realm, get_database().get_pool())
+            .await
+            .map_err(RealmError::from)?;
+        let policy = self
+            .verifier
+            .as_ref()
+            .map(|settings| (settings, settings.for_realm(realm, binding.as_ref())));
+        let Some((settings, RealmPolicyLookup::Loaded(policy))) = policy else {
+            if let Some(binding) = binding {
+                return Err(ProfileError::Unavailable(format!(
+                    "Bound Verifier policy version {} is unavailable for {realm}",
+                    binding.policy_version
+                )));
+            }
             return Ok(None);
         };
         let (_, key) = self.ensure_verifier_key(realm).await?;
@@ -528,6 +558,36 @@ impl AppProfiles {
         Ok(realm)
     }
 
+    /// These members are also checked on publication by an external domain.
+    /// The Verifier member can be offered in its draft independently.
+    pub(crate) async fn issuer_and_provider(
+        &self,
+        realm: &str,
+    ) -> Result<(RealmIssuer, ActrFacilityProvider), ProfileError> {
+        current_issuer_key(&self.signer, realm).await?;
+        let keys = RealmIssuerKey::list(realm)
+            .await?
+            .into_iter()
+            .map(|key| IssuerKey {
+                id: key.key_id.to_string(),
+                algorithm: SIGNATURE_ALGORITHM.to_string(),
+                status: key.profile_status(),
+                public_key: key.public_key,
+            })
+            .collect();
+        Ok((
+            RealmIssuer {
+                url: self.endpoints.issuer_url.clone(),
+                keys,
+            },
+            ActrFacilityProvider {
+                id: self.endpoints.provider_id.clone(),
+                signaling: self.endpoints.signaling.clone(),
+                ice: self.endpoints.ice.clone(),
+            },
+        ))
+    }
+
     /// An unsigned App Profile of `realm` that names this Actr Facility Provider:
     /// its Issuer with the Realm's issuer key (generated in the Signer the
     /// first time) and its endpoints. A published active Profile requires a complete selection.
@@ -540,18 +600,7 @@ impl AppProfiles {
         selection: Option<AppPackageSelection>,
         retire: bool,
     ) -> Result<Value, ProfileError> {
-        current_issuer_key(&self.signer, realm).await?;
-        let issuer_keys = RealmIssuerKey::list(realm)
-            .await?
-            .into_iter()
-            .map(|key| IssuerKey {
-                id: key.key_id.to_string(),
-                algorithm: SIGNATURE_ALGORITHM.to_string(),
-                status: key.profile_status(),
-                public_key: key.public_key,
-            })
-            .collect();
-
+        let (issuer, provider) = self.issuer_and_provider(realm).await?;
         let mut document = json!({
             "schema": actr_protocol::app_profile::APP_PROFILE_SCHEMA,
             "sequence": sequence,
@@ -560,15 +609,8 @@ impl AppProfiles {
                 "display_name": display_name,
                 "status": if retire { "retired" } else { "active" },
             },
-            "issuer": RealmIssuer {
-                url: self.endpoints.issuer_url.clone(),
-                keys: issuer_keys,
-            },
-            "provider": ActrFacilityProvider {
-                id: self.endpoints.provider_id.clone(),
-                signaling: self.endpoints.signaling.clone(),
-                ice: self.endpoints.ice.clone(),
-            },
+            "issuer": issuer,
+            "provider": provider,
             "policy": Realm::get(realm).await?.ok_or(RealmError::NotFound)?.policy,
             "issued_at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         });

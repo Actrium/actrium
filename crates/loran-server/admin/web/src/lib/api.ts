@@ -48,6 +48,29 @@ export type AspStatus =
   | { status: "unconfigured" }
   | { status: "configured"; url: string };
 
+export interface VerifierStatus {
+  configured: boolean;
+  ready: boolean;
+  url: string | null;
+  content_type: string;
+  endpoints: {
+    operation: "submit_actr_state" | "query_actr_assurance" | "query_application_assurance";
+    method: "POST";
+    url: string;
+  }[];
+  default_policy: { version: string; digest: string | null } | null;
+  enabled_realm_count: number;
+  realms: {
+    realm: string;
+    enabled: boolean;
+    policy_loaded: boolean;
+    policy_version: string | null;
+    policy_digest: string | null;
+    profile_status: "missing_profile" | "unverified" | "inactive" | "missing_verifier" | "out_of_date" | "published";
+    profile_sequence: number | null;
+  }[];
+}
+
 export interface AppConnectionSettings {
   issuer_url: string;
   signaling_urls: string[];
@@ -553,6 +576,7 @@ export const api = {
   getPlatformDetail: () =>
     request<PlatformDetail>("/platform"),
 
+  getVerifierStatus: () => request<VerifierStatus>("/services/verifier"),
   getServiceDetail: (name: string) =>
     request<ServiceDetail>(`/services/${name}`),
 

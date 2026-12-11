@@ -31,6 +31,7 @@ mod package_release;
 pub(super) mod package_upload;
 pub(super) mod packages;
 mod service_access;
+pub(super) mod verifier_status;
 pub(super) use app_members::AppManagement;
 pub(super) use service_access::service_access;
 
@@ -48,6 +49,7 @@ pub struct AdminApiState {
     pub(super) app_management: Option<Arc<AppManagement>>,
     pub(super) relay: Value,
     pub(super) access: Value,
+    pub(super) verifier: verifier_status::VerifierAdmin,
     pub(super) provider: Option<String>,
     pub(super) connection_defaults: Option<ConnectionDefaults>,
     pub(super) creation_endpoints: Option<issuer::app_profile::ProviderEndpoints>,
@@ -1317,6 +1319,7 @@ pub fn build_admin_api_router(
             get(asp::release),
         )
         .route("/admin/api/services/signer/keys", get(get_signer_keys))
+        .route("/admin/api/services/verifier", get(verifier_status::status))
         .route("/admin/api/services/{name}", get(get_service_detail))
         .route("/admin/api/network/probe/{port}", get(probe_port))
         .route("/admin/api/metrics/timeseries", get(get_metrics_timeseries));
