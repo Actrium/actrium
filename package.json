@@ -36,5 +36,17 @@
     "patchedDependencies": {
       "@goaskaway/supramark-rn@0.1.0-rc.6": "patches/@goaskaway__supramark-rn@0.1.0-rc.6.patch"
     }
+  },
+  "dependencies": {
+    "@goaskaway/graphviz-anywhere-rn": "0.2.1-rc.6",
+    "@goaskaway/supramark-core": "0.1.0-rc.6",
+    "@goaskaway/supramark-d2-native-rn": "0.1.0-rc.6",
+    "@goaskaway/supramark-engines": "0.1.0-rc.6",
+    "@goaskaway/supramark-markdown-native-rn": "0.1.0-rc.6",
+    "@goaskaway/supramark-mermaid-native-rn": "0.1.0-rc.6",
+    "@goaskaway/supramark-plantuml-native-rn": "0.1.0-rc.6",
+    "@goaskaway/supramark-rn": "0.1.0-rc.6",
+    "@goaskaway/supramark-rn-selection": "0.1.0-rc.6",
+    "@ungap/structured-clone": "1.4.0"
   }
 }

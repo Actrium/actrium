@@ -76,7 +76,8 @@ async function parseMarkdownRevisions(worker, setResult) {
       if (worker.latest?.startsWith(markdown)) {
         setResult({ document: { markdown, ast }, failedMarkdown: null });
       }
-    } catch {
+    } catch (parseError) {
+      console.warn('[Supramark] Failed to parse Markdown', parseError);
       if (worker.latest === markdown) {
         setResult((previous) => ({ ...previous, failedMarkdown: markdown }));
       }
