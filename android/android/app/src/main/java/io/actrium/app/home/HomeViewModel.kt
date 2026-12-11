@@ -75,6 +75,8 @@ class HomeViewModel(
 
     fun isNavigationCurrent(generation: Int): Boolean = stateMachine.isNavigationCurrent(generation)
 
+    fun currentGeneration(): Int = stateMachine.currentGeneration()
+
     fun invalidateNavigation() = stateMachine.invalidateNavigation()
 
     fun redeemInvite(address: String, code: String) = stateMachine.redeemInvite(address, code)
