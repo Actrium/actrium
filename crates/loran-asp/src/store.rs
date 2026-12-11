@@ -597,6 +597,7 @@ impl Store {
             validate_resources(resources)?;
             service.prepared_resources = Some(resources);
             check_pool(tx, pool, &service)?;
+            self.check_http_grants(pool, &service)?;
             service.pool_id = Some(pool);
             save_service(tx, &service)?;
             Ok(service)
@@ -1242,6 +1243,15 @@ impl Store {
         pool: Uuid,
         service: &Service,
     ) -> Result<crate::protocol::WorkloadConfig> {
+        self.check_http_grants(pool, service)?;
+        let Some(config) = &service.workload_config else {
+            return Ok(Default::default());
+        };
+        self.workload_key()?
+            .open(service.id, &service.package.service.sha256, config)
+    }
+
+    fn check_http_grants(&self, pool: Uuid, service: &Service) -> Result<()> {
         let grants = self
             .2
             .get(&pool)
@@ -1250,13 +1260,9 @@ impl Store {
             service.http_terminals.iter().all(|(alias, grant)| {
                 grants.and_then(|grants| grants.get(alias)) == Some(grant)
             }),
-            "resource pool HTTP grant changed before dispatch"
+            "resource pool HTTP grant does not match the prepared Service"
         );
-        let Some(config) = &service.workload_config else {
-            return Ok(Default::default());
-        };
-        self.workload_key()?
-            .open(service.id, &service.package.service.sha256, config)
+        Ok(())
     }
 
     /// Hold the same ASP store lock used to change task revisions throughout
@@ -2879,6 +2885,70 @@ mod tests {
     }
 
     #[test]
+    fn moving_prepared_service_requires_matching_http_grants() -> Result<()> {
+        use actr_protocol::managed_egress::ManagedHttpTerminal;
+
+        let (_dir, mut store, original_pool, [service_id, _]) = application_fixture()?;
+        let capacity = store.pools()?.remove(0).capacity;
+        let target_pool = Uuid::new_v4();
+        store.tx(|tx| {
+            tx.execute(
+                "INSERT INTO pools VALUES (?1,'Other pool','other-certificate',1,?2,?3)",
+                params![
+                    target_pool.to_string(),
+                    serde_json::to_string(&capacity)?,
+                    now()
+                ],
+            )?;
+            let mut service = load_service(tx, service_id)?;
+            service.http_terminals.insert(
+                "search".into(),
+                ManagedHttpTerminal {
+                    url: "http://search.example.com/".into(),
+                    method: "GET".into(),
+                    data_classes: vec!["public".into()],
+                    bearer: false,
+                },
+            );
+            save_service(tx, &service)
+        })?;
+
+        let original = store.service(service_id)?;
+        let resources = original.prepared_resources();
+        assert!(
+            store
+                .place_prepared(service_id, target_pool, resources)
+                .is_err()
+        );
+        assert_eq!(store.service(service_id)?.pool_id, Some(original_pool));
+
+        let mut different = original.http_terminals.clone();
+        different.get_mut("search").unwrap().method = "POST".into();
+        store.2.insert(
+            target_pool,
+            BTreeMap::from([(original.package.service.sha256.clone(), different)]),
+        );
+        assert!(
+            store
+                .place_prepared(service_id, target_pool, resources)
+                .is_err()
+        );
+        assert_eq!(store.service(service_id)?.pool_id, Some(original_pool));
+
+        store.2.insert(
+            target_pool,
+            BTreeMap::from([(
+                original.package.service.sha256.clone(),
+                original.http_terminals.clone(),
+            )]),
+        );
+        let moved = store.place_prepared(service_id, target_pool, resources)?;
+        assert_eq!(moved.pool_id, Some(target_pool));
+        assert_eq!(moved.http_terminals, original.http_terminals);
+        Ok(())
+    }
+
+    #[test]
     fn prepared_budget_survives_cancellation_and_moves_atomically() -> Result<()> {
         let (dir, store, first_pool, [first, second]) = application_fixture()?;
         let capacity = store.pools()?.remove(0).capacity;
@@ -3283,7 +3353,7 @@ mod tests {
             assert_eq!(operation.phase, Phase::Failed);
             assert!(!operation.claimed);
             let reason = if revoked_grant {
-                "resource pool HTTP grant changed before dispatch"
+                "resource pool HTTP grant does not match the prepared Service"
             } else {
                 "could not decrypt workload configuration"
             };

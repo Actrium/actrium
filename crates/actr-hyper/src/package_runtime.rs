@@ -35,6 +35,7 @@ pub(crate) const COMPONENT_HOST_CAPABILITIES: &[&str] = &[
     WASI_DATA_READ_ONLY,
     WASI_DATA_READ_WRITE,
     actr_pack::oci::ACTR_RECEIVE,
+    actr_pack::egress::HTTP_CAPABILITY,
     actr_pack::egress::HTTPS_CAPABILITY,
     actr_pack::egress::ACTR_CALL_CAPABILITY,
     actr_protocol::verifier::WASM_LEGACY_RPC_CAPABILITY,
