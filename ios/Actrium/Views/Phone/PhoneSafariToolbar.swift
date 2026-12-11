@@ -27,9 +27,17 @@ struct PhoneSafariToolbar: View {
 
     var body: some View {
         HStack(spacing: ActriumTheme.Metrics.iosControlSpacing) {
-            navigationControl
+            // While the address field is being edited the keyboard is up and
+            // the navigation pair steps aside, leaving the editor the room.
+            if !isEditingAddress {
+                navigationControl
+            }
             addressCapsule
-            viewSwitchingButton
+            if isEditingAddress {
+                closeEditingButton
+            } else {
+                viewSwitchingButton
+            }
         }
         .padding(.horizontal, 14)
         .padding(.bottom, ActriumTheme.Metrics.iosControlBottomPadding)
@@ -107,9 +115,11 @@ struct PhoneSafariToolbar: View {
 
     private var addressCapsule: some View {
         HStack(spacing: 8) {
-            Image(systemName: "globe")
-                .font(ActriumTheme.Typography.iosControlGlyph)
-                .foregroundStyle(ActriumTheme.secondaryLabel)
+            // The menu stays hidden while editing; closing the editor is the
+            // trailing control's job then.
+            if !isEditingAddress {
+                menuButton
+            }
 
             if isEditingAddress {
                 TextField("", text: $draftAddress, prompt: Text(Self.addressPlaceholder))
@@ -139,11 +149,24 @@ struct PhoneSafariToolbar: View {
                     .frame(maxWidth: .infinity, alignment: .center)
             }
 
-            // The bookmark affordance lives inside the address capsule; tapping
-            // the icon toggles it for the current page. Only http(s) pages can
-            // be bookmarked, so the star is hidden for other schemes.
-            if tab?.supportsBookmark == true {
-                bookmarkIcon
+            if isEditingAddress {
+                // Editing: the trailing slot clears the draft, keeping the
+                // keyboard up. It only appears when there is something to
+                // clear.
+                if !draftAddress.isEmpty {
+                    Button {
+                        draftAddress = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(ActriumTheme.Typography.iosControlGlyph)
+                            .foregroundStyle(ActriumTheme.secondaryLabel)
+                            .frame(width: 30, height: 30)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Clear address")
+                }
+            } else {
+                refreshButton
             }
         }
         .padding(.horizontal, 12)
@@ -154,22 +177,90 @@ struct PhoneSafariToolbar: View {
         .onTapGesture(perform: beginEditingAddress)
     }
 
-    private var bookmarkIcon: some View {
-        let isBookmarked = tab?.isBookmarked ?? false
-        return Button {
-            toggleBookmark()
+    /// The capsule's leading control: a menu holding the page actions the
+    /// capsule used to spread out, bookmarking among them.
+    private var menuButton: some View {
+        Menu {
+            if tab?.supportsBookmark == true {
+                Button {
+                    toggleBookmark()
+                } label: {
+                    let isBookmarked = tab?.isBookmarked ?? false
+                    Label(
+                        isBookmarked ? TM.tabContextMenu.unbookmark() : TM.tabContextMenu.bookmark(),
+                        systemImage: isBookmarked ? "star.slash" : "star"
+                    )
+                }
+            }
+
+            Button {
+                viewModel.reloadCurrentTab()
+            } label: {
+                Label("Reload", systemImage: "arrow.clockwise")
+            }
+
+            Divider()
+
+            Button {
+                _ = viewModel.addNewTab()
+            } label: {
+                Label("New Tab", systemImage: "plus")
+            }
+            Button {
+                _ = viewModel.openSystemTab(.history)
+            } label: {
+                Label(SystemTabType.history.title, systemImage: SystemTabType.history.icon)
+            }
+            Button {
+                _ = viewModel.openSystemTab(.bookmarks)
+            } label: {
+                Label(SystemTabType.bookmarks.title, systemImage: SystemTabType.bookmarks.icon)
+            }
+            Button {
+                _ = viewModel.openSystemTab(.settings)
+            } label: {
+                Label(SystemTabType.settings.title, systemImage: SystemTabType.settings.icon)
+            }
         } label: {
-            Image(systemName: isBookmarked ? "star.fill" : "star")
+            Image(systemName: "ellipsis")
                 .font(ActriumTheme.Typography.iosControlGlyph)
-                .foregroundStyle(isBookmarked ? Color(hex: "#EAC15B") : ActriumTheme.secondaryLabel)
+                .foregroundStyle(ActriumTheme.secondaryLabel)
                 .frame(width: 30, height: 30)
                 .contentShape(Rectangle())
         }
         .disabled(tab == nil)
-        .accessibilityLabel(isBookmarked ? TM.tabContextMenu.unbookmark() : TM.tabContextMenu.bookmark())
+        .accessibilityLabel("Page menu")
+    }
+
+    /// The capsule's trailing control at rest: reload the current page.
+    private var refreshButton: some View {
+        Button {
+            viewModel.reloadCurrentTab()
+        } label: {
+            Image(systemName: "arrow.clockwise")
+                .font(ActriumTheme.Typography.iosControlGlyph)
+                .foregroundStyle(ActriumTheme.secondaryLabel)
+                .frame(width: 30, height: 30)
+                .contentShape(Rectangle())
+        }
+        .disabled(tab == nil)
+        .accessibilityLabel("Reload")
     }
 
     // MARK: - View switching
+
+    /// While editing, the view switcher's slot closes the editor instead, so
+    /// the keyboard-up layout keeps one obvious way out.
+    private var closeEditingButton: some View {
+        Button(action: exitEditingAddress) {
+            Image(systemName: "xmark")
+                .font(ActriumTheme.Typography.iosControlGlyph)
+                .foregroundStyle(ActriumTheme.label)
+                .frame(width: controlHeight, height: controlHeight)
+        }
+        .asGlassEffect(in: Circle(), interactive: true)
+        .accessibilityLabel("Close address editing")
+    }
 
     private var viewSwitchingButton: some View {
         Button(action: onTabs) {
@@ -195,7 +286,7 @@ struct PhoneSafariToolbar: View {
     }
 
     private func beginEditingAddress() {
-        guard let tab else { return }
+        guard !isEditingAddress, let tab else { return }
         // A page with no address starts from an empty field so the placeholder shows.
         draftAddress = tab.url?.absoluteString ?? ""
         isEditingAddress = true
@@ -206,8 +297,14 @@ struct PhoneSafariToolbar: View {
 
     private func commitAddress() {
         viewModel.submitAddress(draftAddress)
-        isEditingAddress = false
+        exitEditingAddress()
+    }
+
+    /// Leaves the editor without navigating, restoring the resting capsule.
+    private func exitEditingAddress() {
         isAddressFocused = false
+        isEditingAddress = false
+        draftAddress = ""
     }
 
     private func toggleBookmark() {
