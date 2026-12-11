@@ -211,7 +211,7 @@ async fn build_admin_ui_router(
             .map(Arc::new),
         access: super::admin_api::service_access(config, relay_endpoint.as_deref()),
         verifier: super::admin_api::verifier_status::VerifierAdmin::new(
-            config.services.verifier.is_some(),
+            config.services.verifier.as_ref(),
             realm_profiles,
             aid_issuer,
         ),

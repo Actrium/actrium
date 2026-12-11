@@ -9,7 +9,7 @@ use std::str::FromStr;
 use strum::{Display, EnumString};
 
 use super::changes;
-use super::error::RealmError;
+use super::{VerifierPolicyBinding, error::RealmError};
 use crate::config::RealmConfig;
 use crate::storage::db::get_database;
 
@@ -121,21 +121,31 @@ impl Realm {
     /// `max_realms` bounds the number of pending and active Realms. A name that
     /// exists, retired or not, is rejected: Realm names are never reused.
     pub async fn insert(self, max_realms: Option<u32>) -> Result<Self, RealmError> {
-        self.insert_within(max_realms, None, None).await
+        self.insert_with_verifier(max_realms, None).await
+    }
+
+    pub async fn insert_with_verifier(
+        self,
+        max_realms: Option<u32>,
+        verifier: Option<&VerifierPolicyBinding>,
+    ) -> Result<Self, RealmError> {
+        self.insert_within(max_realms, None, None, verifier).await
     }
 
     /// Insert this realm as a pending Realm asked for by a Realm management
     /// request, within all `[realm]` limits: the instance total, and the
     /// Realms and pending Realms of its domain.
     pub async fn insert_requested(self, config: &RealmConfig) -> Result<Self, RealmError> {
-        self.insert_requested_with_selection(config, None).await
+        self.insert_requested_with_selection(config, None, None)
+            .await
     }
 
-    /// Atomically pins the selection for the first signed Profile.
+    /// Atomically pins the selection and Verifier policy for the first signed Profile.
     pub async fn insert_requested_with_selection(
         self,
         config: &RealmConfig,
         selection: Option<&AppPackageSelection>,
+        verifier: Option<&VerifierPolicyBinding>,
     ) -> Result<Self, RealmError> {
         self.insert_within(
             config.max_realms,
@@ -144,6 +154,7 @@ impl Realm {
                 config.max_pending_per_domain(),
             )),
             selection,
+            verifier,
         )
         .await
     }
@@ -153,6 +164,7 @@ impl Realm {
         max_realms: Option<u32>,
         per_domain: Option<(Option<u32>, u32)>,
         selection: Option<&AppPackageSelection>,
+        verifier: Option<&VerifierPolicyBinding>,
     ) -> Result<Self, RealmError> {
         validate_name(&self.name)?;
         if self.status == RealmStatus::Retired {
@@ -214,6 +226,9 @@ impl Realm {
             }
             Ok(_) => {
                 Self::store_policy(&mut tx, &self.name, self.policy).await?;
+                if let Some(verifier) = verifier {
+                    verifier.insert(&mut tx, &self.name).await?;
+                }
                 if let Some(selection) = selection {
                     sqlx::query(
                         "INSERT INTO realm_creation_selection (realm, selection) VALUES (?, ?)",

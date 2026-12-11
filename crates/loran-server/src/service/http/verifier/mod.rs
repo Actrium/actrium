@@ -18,6 +18,8 @@ use loran_packages::PackageDistributor;
 use nonce_auth::{NonceError, storage::NonceStorage};
 use platform::{
     aid::credential::AIdCredentialValidator,
+    config::verifier::RealmPolicyLookup,
+    realm::VerifierPolicyBinding,
     storage::{db::get_database, nonce::SqliteNonceStorage},
 };
 use sqlx::{SqliteConnection, SqlitePool};
@@ -285,14 +287,12 @@ impl Verifier {
         {
             return Err(Error::Unauthenticated);
         }
-        let policy = self
-            .policies
-            .realms
-            .get(&caller.id.realm)
-            .ok_or(Error::NotConfigured)?
-            .as_ref()
-            .ok_or(Error::Policy)?
-            .clone();
+        let binding = VerifierPolicyBinding::get(&caller.id.realm, &mut *conn).await?;
+        let policy = match self.policies.for_realm(&caller.id.realm, binding.as_ref()) {
+            RealmPolicyLookup::Unconfigured => return Err(Error::NotConfigured),
+            RealmPolicyLookup::Unavailable => return Err(Error::Policy),
+            RealmPolicyLookup::Loaded(policy) => policy.clone(),
+        };
         let document: String =
             sqlx::query_scalar("SELECT document FROM realm_profile WHERE realm = ?")
                 .bind(&caller.id.realm)

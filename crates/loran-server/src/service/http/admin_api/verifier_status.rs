@@ -3,7 +3,7 @@
 use super::AdminApiState;
 use actr_protocol::{
     app_profile::AppStatus,
-    verifier::{APPLICATION_PATH, ASSURANCE_PATH, CONTENT_TYPE, LoadedPolicy, STATE_PATH},
+    verifier::{APPLICATION_PATH, ASSURANCE_PATH, CONTENT_TYPE, STATE_PATH},
 };
 use axum::{
     Json,
@@ -12,25 +12,31 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use issuer::{AIdIssuer, app_profile::AppProfiles};
-use platform::realm::{AppProfileRecord, RealmDomain, RealmError};
+use platform::{
+    config::verifier::{RealmPolicyLookup, VerifierConfig},
+    realm::{AppProfileRecord, RealmDomain, RealmError, VerifierPolicyBinding},
+    storage::db::get_database,
+};
 use serde::Serialize;
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 #[derive(Clone)]
 pub(in crate::service::http) struct VerifierAdmin {
     configured: bool,
+    default_version: Option<String>,
     profiles: Option<Arc<AppProfiles>>,
     issuer: Option<Arc<AIdIssuer>>,
 }
 
 impl VerifierAdmin {
     pub(in crate::service::http) fn new(
-        configured: bool,
+        config: Option<&VerifierConfig>,
         profiles: Option<Arc<AppProfiles>>,
         issuer: Option<Arc<AIdIssuer>>,
     ) -> Self {
         Self {
-            configured,
+            configured: config.is_some(),
+            default_version: config.and_then(|config| config.default_policy.clone()),
             profiles,
             issuer,
         }
@@ -43,6 +49,13 @@ impl VerifierAdmin {
             url: None,
             content_type: CONTENT_TYPE,
             endpoints: Vec::new(),
+            default_policy: self
+                .default_version
+                .as_deref()
+                .map(|version| DefaultPolicyStatus {
+                    version,
+                    digest: None,
+                }),
             enabled_realm_count: 0,
             realms: Vec::new(),
         };
@@ -57,6 +70,11 @@ impl VerifierAdmin {
         // The HTTP worker serves this admin route after the authority router,
         // including the Verifier database and nonce storage, has initialized.
         status.url = Some(&policies.url);
+        if let Some((_, Some(policy))) = policies.default_policy()
+            && let Some(default) = &mut status.default_policy
+        {
+            default.digest = Some(hex::encode(policy.digest));
+        }
         status.endpoints = [
             (Operation::SubmitActrState, STATE_PATH),
             (Operation::QueryActrAssurance, ASSURANCE_PATH),
@@ -80,13 +98,41 @@ impl VerifierAdmin {
             .is_ok_and(|checks| checks.is_ok());
         }
 
-        for (realm, policy) in &policies.realms {
+        let db = get_database().get_pool();
+        let bindings = VerifierPolicyBinding::list(db).await?;
+        let active = sqlx::query_scalar::<_, String>(
+            "SELECT name FROM realm WHERE enabled AND status = 'active'",
+        )
+        .fetch_all(db)
+        .await?
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+        let realms = policies
+            .realms
+            .keys()
+            .chain(bindings.keys())
+            .collect::<BTreeSet<_>>();
+        for realm in realms {
+            let binding = bindings.get(realm);
+            let loaded = match policies.for_realm(realm, binding) {
+                RealmPolicyLookup::Loaded(policy) => Some(policy),
+                _ => None,
+            };
+            let expected_digest = binding
+                .map(|binding| binding.policy_digest.as_slice())
+                .or_else(|| loaded.map(|policy| policy.digest.as_slice()));
             let (profile_status, profile_sequence) =
-                profile_status(profiles, realm, &policies.url, policy.as_deref()).await?;
-            status.enabled_realm_count += usize::from(policy.is_some());
+                profile_status(profiles, realm, &policies.url, expected_digest).await?;
+            let enabled = loaded.is_some()
+                && active.contains(realm)
+                && profile_status == ProfileStatus::Published;
+            status.enabled_realm_count += usize::from(enabled);
             status.realms.push(RealmStatus {
-                realm,
-                policy_loaded: policy.is_some(),
+                realm: realm.clone(),
+                enabled,
+                policy_loaded: loaded.is_some(),
+                policy_version: binding.map(|binding| binding.policy_version.clone()),
+                policy_digest: expected_digest.map(hex::encode),
                 profile_status,
                 profile_sequence,
             });
@@ -102,8 +148,15 @@ struct ServiceStatus<'a> {
     url: Option<&'a str>,
     content_type: &'static str,
     endpoints: Vec<Endpoint>,
+    default_policy: Option<DefaultPolicyStatus<'a>>,
     enabled_realm_count: usize,
-    realms: Vec<RealmStatus<'a>>,
+    realms: Vec<RealmStatus>,
+}
+
+#[derive(Serialize)]
+struct DefaultPolicyStatus<'a> {
+    version: &'a str,
+    digest: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -122,14 +175,17 @@ enum Operation {
 }
 
 #[derive(Serialize)]
-struct RealmStatus<'a> {
-    realm: &'a str,
+struct RealmStatus {
+    realm: String,
+    enabled: bool,
     policy_loaded: bool,
+    policy_version: Option<String>,
+    policy_digest: Option<String>,
     profile_status: ProfileStatus,
     profile_sequence: Option<u64>,
 }
 
-#[derive(Serialize)]
+#[derive(PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ProfileStatus {
     MissingProfile,
@@ -144,7 +200,7 @@ async fn profile_status(
     profiles: &AppProfiles,
     realm: &str,
     endpoint: &str,
-    policy: Option<&LoadedPolicy>,
+    expected_digest: Option<&[u8]>,
 ) -> Result<(ProfileStatus, Option<u64>), RealmError> {
     let Some(record) = AppProfileRecord::get(realm).await? else {
         return Ok((ProfileStatus::MissingProfile, None));
@@ -165,7 +221,11 @@ async fn profile_status(
         Some(verifier)
             if verifier.url != endpoint
                 || profile.provider.id != profiles.provider_id()
-                || policy.is_some_and(|policy| verifier.policy_bytes() != Ok(policy.digest)) =>
+                || expected_digest.is_some_and(|expected| {
+                    !verifier
+                        .policy_bytes()
+                        .is_ok_and(|digest| digest == expected)
+                }) =>
         {
             ProfileStatus::OutOfDate
         }

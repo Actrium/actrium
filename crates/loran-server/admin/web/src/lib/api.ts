@@ -58,10 +58,14 @@ export interface VerifierStatus {
     method: "POST";
     url: string;
   }[];
+  default_policy: { version: string; digest: string | null } | null;
   enabled_realm_count: number;
   realms: {
     realm: string;
+    enabled: boolean;
     policy_loaded: boolean;
+    policy_version: string | null;
+    policy_digest: string | null;
     profile_status: "missing_profile" | "unverified" | "inactive" | "missing_verifier" | "out_of_date" | "published";
     profile_sequence: number | null;
   }[];

@@ -29,9 +29,22 @@ Generate the WASM capability catalog next to the deployed executable. Use the de
 /path/to/actr verifier policy-digest rules.json
 ```
 
-On an HTTPS Loran with the Authority and Issuer enabled and a reachable Signer, add an empty `[services.verifier]` table to start the Verifier with zero enabled Realms. The admin Verifier page reports the HTTPS routes, readiness and the signed App Profile publication status for configured Realms.
+On an HTTPS Loran with the Authority and Issuer enabled and a reachable Signer, add `[services.verifier]` to start the Verifier. It can be ready with zero enabled Realms. Configure a versioned default once for the deployment. Each version needs a rules file and the matching manifest of every Host named by those rules. Relative paths resolve from the directory containing `loran.toml`.
 
-To enable a Realm, add its policy and Host manifests to the same configuration and restart Loran. Relative paths resolve from the directory containing `loran.toml`.
+```toml
+[services.verifier]
+default_policy = "v1"
+
+[services.verifier.policies.v1]
+rules_file = "verifier/v1/rules.json"
+host_manifest_files = ["verifier/v1/wasm-host.json", "verifier/v1/keel-host.json"]
+```
+
+ASP and AFP Admin bind the default version and policy digest when they create a Realm. The first signed App Profile advertises the HTTPS URL, the bound policy digest and the Realm-specific public key. The running service can accept evidence as soon as the App Profile is published and the Actr has valid credentials. Realm creation can be retried if the selected default or Signer is unavailable. The Verifier admin page shows the loaded default separately from the HTTPS service readiness, Realm bindings and signed Profile publication.
+
+To change the default, add a new version, select it and retain the files and configuration entries for versions used by existing bindings. The new default applies to later creation. A Realm's binding is unavailable if its version is removed or its digest changes. For external domains, Loran can include the default in the unsigned creation draft. The domain key holder still signs and publishes the App Profile under the existing protocol.
+
+Existing Realms and signed Profiles keep their configuration. Legacy per-Realm entries still work for Realms without a versioned binding. Without a selected default, only explicit per-Realm policies are used.
 
 ```toml
 [services.verifier.realms."echo@loran.example"]

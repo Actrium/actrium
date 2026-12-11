@@ -1,3 +1,6 @@
+#[path = "verifier_provisioning.rs"]
+mod provisioning;
+
 use super::*;
 use actr_pack::{ActrPackOptions, ActrPackageManifest, pack_actr_package};
 use actr_protocol::{IdentityClaims, app_profile::AppProfile, verifier::*};
@@ -577,6 +580,7 @@ async fn verifier_admin_reports_zero_realms_and_on_demand_enablement() {
     assert_eq!(status["ready"], true, "{status}");
     assert_eq!(status["url"], endpoint);
     assert_eq!(status["content_type"], CONTENT_TYPE);
+    assert!(status["default_policy"].is_null());
     assert_eq!(status["enabled_realm_count"], 0);
     assert_eq!(status["realms"], json!([]));
     let routes = status["endpoints"].as_array().unwrap();
@@ -674,12 +678,41 @@ async fn verifier_admin_reports_zero_realms_and_on_demand_enablement() {
     let old = AppProfile::verify(&old, REALM, &keys).unwrap();
     assert!(old.verifier.is_none());
 
+    // Reopen an older schema without the additive binding table. A new
+    // default applies only to creation, even when an existing Realm gets an
+    // explicit policy on the same restart.
     let config = harness.tmp.path().join("config.toml");
-    writeln!(fs::OpenOptions::new().append(true).open(&config).unwrap(),
-        "\n[services.verifier.realms.\"{REALM}\"]\nrules_file = \"rules.json\"\nhost_manifest_files = [\"keel.json\"]"
-    ).unwrap();
+    let mut toml: toml::Value = fs::read_to_string(&config).unwrap().parse().unwrap();
+    let verifier = toml["services"]["verifier"].as_table_mut().unwrap();
+    verifier.insert("default_policy".into(), "new-default".into());
+    let files: toml::Value = toml::from_str(
+        r#"rules_file = "rules.json"
+host_manifest_files = ["keel.json"]"#,
+    )
+    .unwrap();
+    verifier.insert(
+        "policies".into(),
+        toml::Value::Table(
+            [("new-default".into(), files.clone())]
+                .into_iter()
+                .collect(),
+        ),
+    );
+    verifier.insert(
+        "realms".into(),
+        toml::Value::Table([(REALM.into(), files)].into_iter().collect()),
+    );
+    fs::write(&config, toml::to_string(&toml).unwrap()).unwrap();
     harness.child.kill().unwrap();
     harness.child.wait().unwrap();
+    let db = platform::storage::db::Database::new(&harness.data_dir)
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE realm_verifier_policy")
+        .execute(db.get_pool())
+        .await
+        .unwrap();
+    db.get_pool().close().await;
     harness.child = spawn_loran(&config, &harness.log_path);
     wait_for_signer_ready(
         &format!("http://127.0.0.1:{}", harness.signer_port),
@@ -711,8 +744,9 @@ async fn verifier_admin_reports_zero_realms_and_on_demand_enablement() {
     assert_eq!(
         status["realms"],
         json!([{
-            "realm": REALM, "policy_loaded": true, "profile_status": "published",
-            "profile_sequence": published.sequence
+            "realm": REALM, "enabled": true, "policy_loaded": true,
+            "policy_version": null, "policy_digest": hex::encode(rules.digest()),
+            "profile_status": "published", "profile_sequence": published.sequence
         }])
     );
     let config = published.verifier.unwrap();

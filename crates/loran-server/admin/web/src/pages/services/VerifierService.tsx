@@ -108,10 +108,34 @@ export function VerifierService() {
             </section>
           )}
 
+          {status.configured && (
+            <section aria-label="Default policy" className={card}>
+              <h2 className="font-semibold text-gray-800">Default policy</h2>
+              {status.default_policy ? (
+                <div className="space-y-2 text-sm text-gray-600">
+                  <p className="font-medium text-gray-800">
+                    Version <code className="break-all">{status.default_policy.version}</code>
+                    {" · "}{status.default_policy.digest ? "Loaded" : "Unavailable"}
+                  </p>
+                  {status.default_policy.digest ? (
+                    <>
+                      <code className="select-all break-all">{status.default_policy.digest}</code>
+                      <p>New Realms are assigned this version when they are created.</p>
+                    </>
+                  ) : (
+                    <p>New Realm creation requires this policy. Check the deployment configuration and the Host manifests.</p>
+                  )}
+                </div>
+              ) : (
+                <p className="text-sm text-gray-600">No default policy is configured for new Realms.</p>
+              )}
+            </section>
+          )}
+
           <section aria-label="Realm policies" className={card}>
             <h2 className="font-semibold text-gray-800">Realm policies</h2>
             {status.realms.length === 0 ? (
-              <p className="text-sm text-gray-600">Realm policies can be added to the Loran configuration as needed.</p>
+              <p className="text-sm text-gray-600">No Realm policies to display.</p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm">
@@ -126,7 +150,15 @@ export function VerifierService() {
                     {status.realms.map((realm) => (
                       <tr key={realm.realm}>
                         <th scope="row" className="break-all py-3 pr-4 font-medium text-gray-900">{realm.realm}</th>
-                        <td className="py-3 pr-4 text-gray-700">{realm.policy_loaded ? "Loaded" : "Failed to load"}</td>
+                        <td className="space-y-1 py-3 pr-4 text-gray-700">
+                          <div>{realm.policy_version ? `Version ${realm.policy_version}` : "Per-Realm configuration"}</div>
+                          <div className="text-xs text-gray-500">
+                            {realm.enabled ? "Enabled" : realm.policy_loaded ? "Loaded · Not enabled" : "Unavailable"}
+                          </div>
+                          {realm.policy_digest && (
+                            <code className="block select-all break-all text-xs text-gray-500">{realm.policy_digest}</code>
+                          )}
+                        </td>
                         <td className="py-3 text-gray-700">
                           {profileLabels[realm.profile_status]}
                           {realm.profile_sequence !== null && <div className="text-xs text-gray-500">Sequence {realm.profile_sequence}</div>}
