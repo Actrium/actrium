@@ -23,6 +23,9 @@ struct PhoneTabListView: View {
     var onDone: () -> Void
 
     @State private var segment: Segment = .recentlyVisited
+    /// The new-group alert's draft name.
+    @State private var isNewGroupAlertPresented = false
+    @State private var groupNameDraft = ""
     @State private var isSearchActive = false
     @State private var searchText = ""
     @FocusState private var isSearchFieldFocused: Bool
@@ -70,6 +73,14 @@ struct PhoneTabListView: View {
             }
         }
         .background(ActriumTheme.workspaceBackground)
+        .alert("New Tab Group", isPresented: $isNewGroupAlertPresented) {
+            TextField("Group name", text: $groupNameDraft)
+            Button("Cancel", role: .cancel) {}
+            Button("Create") {
+                let name = groupNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                _ = viewModel.createGroup(name: name)
+            }
+        }
     }
 
     // MARK: - Top bar
@@ -90,9 +101,31 @@ struct PhoneTabListView: View {
 
                 Menu {
                     Button {
-                        addTab()
+                        groupNameDraft = ""
+                        isNewGroupAlertPresented = true
                     } label: {
-                        Label("New Tab", systemImage: "plus.square")
+                        Label("New Tab Group", systemImage: "folder.badge.plus")
+                    }
+
+                    Divider()
+
+                    Button {
+                        copyAllTabURLs()
+                    } label: {
+                        Label("Copy All URLs", systemImage: "doc.on.doc")
+                    }
+                    Button {
+                        bookmarkAllTabs()
+                    } label: {
+                        Label("Bookmark All Tabs", systemImage: "star")
+                    }
+
+                    Divider()
+
+                    Button {
+                        openSystemTab(.bookmarks)
+                    } label: {
+                        Label(SystemTabType.bookmarks.title, systemImage: SystemTabType.bookmarks.icon)
                     }
                     Button {
                         openSystemTab(.history)
@@ -100,22 +133,9 @@ struct PhoneTabListView: View {
                         Label(SystemTabType.history.title, systemImage: SystemTabType.history.icon)
                     }
                     Button {
-                        openSystemTab(.bookmarks)
-                    } label: {
-                        Label(SystemTabType.bookmarks.title, systemImage: SystemTabType.bookmarks.icon)
-                    }
-                    Button {
                         openSystemTab(.settings)
                     } label: {
                         Label(SystemTabType.settings.title, systemImage: SystemTabType.settings.icon)
-                    }
-                    if !viewModel.tabs.isEmpty {
-                        Divider()
-                        Button(role: .destructive) {
-                            closeAllTabs()
-                        } label: {
-                            Label(TM.tabContextMenu.closeOtherTabs(), systemImage: "xmark")
-                        }
                     }
                 } label: {
                     circleControlLabel("ellipsis")
@@ -392,6 +412,27 @@ struct PhoneTabListView: View {
         onDone()
     }
 
+    /// Copies every Tab's address, one per line.
+    private func copyAllTabURLs() {
+        let urls = viewModel.tabs.compactMap { $0.url?.absoluteString }
+        guard !urls.isEmpty else { return }
+        UIPasteboard.general.string = urls.joined(separator: "\n")
+    }
+
+    /// Bookmarks every Tab that can be bookmarked.
+    private func bookmarkAllTabs() {
+        for tab in viewModel.tabs where tab.supportsBookmark {
+            guard let url = tab.url else { continue }
+            _ = BrowserDataRepository.shared.setBookmark(
+                title: tab.title,
+                address: url.absoluteString,
+                favicon: nil,
+                bookmarked: true
+            )
+        }
+        viewModel.refreshBookmarks()
+    }
+
     private func closeAllTabs() {
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
             for tab in viewModel.tabs where tab.id != viewModel.currentTabId {
@@ -434,6 +475,11 @@ struct PhoneTabCardView: View {
         viewModel.toggleBookmark(for: tab.id)
     }
 
+    private func openInNewTab() {
+        guard let url = tab.url else { return }
+        viewModel.openHistoryEntry(url, inNewTab: true)
+    }
+
     private func closeOtherTabs() {
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
             viewModel.closeOtherTabs(keepTabId: tab.id)
@@ -466,14 +512,28 @@ struct PhoneTabCardView: View {
             viewModel.loadSnapshotIfNeeded(for: tab.id)
         }
         .contextMenu {
-            if displayTitle != TM.active.blackTab(), tab.supportsBookmark {
-                Button {
-                    toggleBookmark()
-                } label: {
-                    Label(tab.isBookmarked ? TM.tabContextMenu.unbookmark() : TM.tabContextMenu.bookmark(),
-                          systemImage: tab.isBookmarked ? "star.slash" : "star")
+            Button {
+                if let url = tab.url {
+                    UIPasteboard.general.string = url.absoluteString
                 }
+            } label: {
+                Label("Copy URL", systemImage: "doc.on.doc")
             }
+            .disabled(tab.url == nil)
+
+            Button {
+                openInNewTab()
+            } label: {
+                Label("Open in New Tab", systemImage: "plus.square.on.square")
+            }
+            .disabled(tab.url == nil)
+
+            Button {
+                openInNewTab()
+            } label: {
+                Label("Copy Tab", systemImage: "square.on.square")
+            }
+            .disabled(tab.url == nil)
 
             Button(role: .destructive) {
                 onClose()
@@ -481,12 +541,23 @@ struct PhoneTabCardView: View {
                 Label(TM.tabContextMenu.closeTab(), systemImage: "xmark")
             }
 
-            if viewModel.tabs.count > 1 {
-                Divider()
-                Button(role: .destructive) {
-                    closeOtherTabs()
+            Divider()
+
+            Button {
+                let group = viewModel.createGroup(name: "")
+                viewModel.addTabToGroup(tabId: tab.id, groupId: group.id)
+            } label: {
+                Label("Add to New Tab Group", systemImage: "folder.badge.plus")
+            }
+
+            ForEach(viewModel.tabGroups.filter { $0.id != tab.groupId }) { group in
+                Button {
+                    viewModel.addTabToGroup(tabId: tab.id, groupId: group.id)
                 } label: {
-                    Label(TM.tabContextMenu.closeOtherTabs(), systemImage: "xmark")
+                    Label(
+                        "Add to \(group.name.isEmpty ? "Tab Group" : group.name)",
+                        systemImage: "folder"
+                    )
                 }
             }
         }
