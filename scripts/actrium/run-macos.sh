@@ -15,7 +15,7 @@ Quit Actrium normally, rebuild and sign the macOS Debug app, and launch it.
 The Xcode renderer build phase regenerates the RN bundle.
 
 --init             Install runtime npm dependencies and CocoaPods before building.
-IDENTITY_NAME       Signing identity. Defaults to the signed Debug app or the last successful identity.
+IDENTITY_NAME       Full signing certificate name. Defaults to the signed Debug app or the last successful identity.
 ACTRIUM_LOG_ROOT   Directory for startup logs. Defaults to /tmp.
 
 Press Ctrl+C to stop collecting logs. Actrium stays open.
@@ -43,13 +43,19 @@ resolve_signing_identity() {
     die "No previous Actrium signing identity is available. Set IDENTITY_NAME to the Apple Development or Developer ID identity previously used for Actrium."
 
   if [[ -n "${KEYCHAIN_PATH:-}" ]]; then
-    identities=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH")
+    identities=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH") ||
+      die "Could not query signing identities in KEYCHAIN_PATH: $KEYCHAIN_PATH"
   else
-    identities=$(security find-identity -v -p codesigning)
+    identities=$(security find-identity -v -p codesigning) ||
+      die "Could not query signing identities in the default keychain search list."
   fi
   [[ "$identities" == *"\"$identity\""* ]] ||
     die "The Actrium signing identity is unavailable in the selected keychain."
   printf '%s\n' "$identity"
+}
+
+quit_actrium() {
+  swift "$repo_root/scripts/actrium/macos-app-instance.swift" quit io.actrium.actro
 }
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
@@ -73,7 +79,7 @@ if (( initialize_dependencies )); then
   pod install --project-directory=macos
 fi
 
-swift "$repo_root/scripts/actrium/macos-app-instance.swift" quit io.actrium.actro
+quit_actrium
 printf 'Building and signing Actrium Debug...\n'
 build_started="$log_dir/build.started"
 : > "$build_started"
@@ -101,10 +107,12 @@ trap 'kill "$log_pid" 2>/dev/null || true' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-open -n --stdout "$log_dir/stdout.log" --stderr "$log_dir/stderr.log" \
+quit_actrium
+open --stdout "$log_dir/stdout.log" --stderr "$log_dir/stderr.log" \
   --env 'RUST_LOG=warn,actr_hyper::wire::relay=debug,actr_hyper::transport::wire_pool=debug,actr_hyper::actrium=debug,actr_hyper::lifecycle::hooks=info' \
   -a "$app"
 swift "$repo_root/scripts/actrium/macos-app-instance.swift" wait "$app" ||
   die "Could not confirm startup of $app. Check $log_dir/stderr.log."
+kill -0 "$log_pid" 2>/dev/null || die "Log collection stopped during startup. Check $log_dir/unified.log."
 printf 'Actrium is running. Press Ctrl+C to stop collecting logs.\n'
-wait "$log_pid"
+wait "$log_pid" || die "Log collection failed. Check $log_dir/unified.log."
