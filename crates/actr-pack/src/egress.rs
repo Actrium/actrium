@@ -31,6 +31,18 @@ impl EgressPermissions {
     pub fn is_empty(&self) -> bool {
         self.https.is_empty() && self.actr.is_empty()
     }
+
+    fn required_capabilities(&self) -> BTreeSet<&'static str> {
+        let mut capabilities = self
+            .https
+            .values()
+            .map(|rule| rule.http_scheme().capability())
+            .collect::<BTreeSet<_>>();
+        if !self.actr.is_empty() {
+            capabilities.insert(ACTR_CALL_CAPABILITY);
+        }
+        capabilities
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -171,27 +183,7 @@ pub(crate) fn validate_privacy_contract<B: AsRef<[u8]>>(
         if raw.len() as u64 != entry.size || sha256 != entry.sha256 {
             return Err(invalid("Privacy Contract size or digest mismatch"));
         }
-        let source = std::str::from_utf8(raw)
-            .map_err(|error| invalid(format!("invalid Privacy Contract: {error}")))?;
-        let doc: ContractDocument = toml::from_str(source)
-            .map_err(|error| invalid(format!("invalid Privacy Contract: {error}")))?;
-        let contract = doc.privacy_contract;
-        if !matches!(contract.schema_version, 1 | 2) || contract.release_id != manifest.actr_type()
-        {
-            return Err(invalid("Privacy Contract does not match selected Service"));
-        }
-        if contract.schema_version == 1
-            && contract.terminals.iter().any(|terminal| {
-                terminal.permission.destination.is_some()
-                    || terminal.permission.http_scheme() == HttpScheme::Http
-                    || (terminal.permission.bearer && !terminal.permission.streaming)
-            })
-        {
-            return Err(invalid(
-                "deployment destinations, HTTP and unary Bearer require Privacy Contract schema_version 2",
-            ));
-        }
-        let egress = contract.into_permissions()?;
+        let egress = parse_privacy_contract(raw, &manifest.actr_type())?;
         if !egress.is_empty() && !scoped_profile {
             return Err(invalid(
                 "scoped egress requires actr.component/1 or actr.container/1",
@@ -229,40 +221,17 @@ pub(crate) fn validate_privacy_contract<B: AsRef<[u8]>>(
         privacy.as_ref().map(|contract| &contract.egress),
     )?;
     if scoped_profile {
-        for (capability, rules_present) in [
-            (
-                ACTR_CALL_CAPABILITY,
-                privacy
-                    .as_ref()
-                    .is_some_and(|contract| !contract.egress.actr.is_empty()),
-            ),
-            (
-                HTTPS_CAPABILITY,
-                privacy.as_ref().is_some_and(|contract| {
-                    contract
-                        .egress
-                        .https
-                        .values()
-                        .any(|rule| rule.http_scheme() == HttpScheme::Https)
-                }),
-            ),
-            (
-                HTTP_CAPABILITY,
-                privacy.as_ref().is_some_and(|contract| {
-                    contract
-                        .egress
-                        .https
-                        .values()
-                        .any(|rule| rule.http_scheme() == HttpScheme::Http)
-                }),
-            ),
-        ] {
+        let required = privacy
+            .as_ref()
+            .map(|contract| contract.egress.required_capabilities())
+            .unwrap_or_default();
+        for capability in [ACTR_CALL_CAPABILITY, HTTPS_CAPABILITY, HTTP_CAPABILITY] {
             let declared = manifest
                 .host
                 .required_capabilities
                 .iter()
                 .any(|id| id == capability);
-            if declared != rules_present {
+            if declared != required.contains(capability) {
                 return Err(invalid(format!(
                     "host capability {capability} and its local Privacy Contract rules must be declared together"
                 )));
@@ -270,6 +239,41 @@ pub(crate) fn validate_privacy_contract<B: AsRef<[u8]>>(
         }
     }
     Ok(privacy)
+}
+
+/// Derive the packaged Host requirements from the project's Privacy Contract.
+pub fn privacy_contract_capabilities(
+    raw: &[u8],
+    actr_type: &str,
+) -> Result<Vec<String>, PackError> {
+    Ok(parse_privacy_contract(raw, actr_type)?
+        .required_capabilities()
+        .into_iter()
+        .map(str::to_owned)
+        .collect())
+}
+
+fn parse_privacy_contract(raw: &[u8], actr_type: &str) -> Result<EgressPermissions, PackError> {
+    let source = std::str::from_utf8(raw)
+        .map_err(|error| invalid(format!("invalid Privacy Contract: {error}")))?;
+    let doc: ContractDocument = toml::from_str(source)
+        .map_err(|error| invalid(format!("invalid Privacy Contract: {error}")))?;
+    let contract = doc.privacy_contract;
+    if !matches!(contract.schema_version, 1 | 2) || contract.release_id != actr_type {
+        return Err(invalid("Privacy Contract does not match selected Service"));
+    }
+    if contract.schema_version == 1
+        && contract.terminals.iter().any(|terminal| {
+            terminal.permission.destination.is_some()
+                || terminal.permission.http_scheme() == HttpScheme::Http
+                || (terminal.permission.bearer && !terminal.permission.streaming)
+        })
+    {
+        return Err(invalid(
+            "deployment destinations, HTTP and unary Bearer require Privacy Contract schema_version 2",
+        ));
+    }
+    contract.into_permissions()
 }
 
 impl Contract {

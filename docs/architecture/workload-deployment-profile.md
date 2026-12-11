@@ -24,6 +24,12 @@ input for its own credential. The workload can still read that field in its
 instance configuration. For TypeScript Components, use `workloadConfig(ctx)`
 and `httpRequest(alias, body, ctx)` from `@actrium/actr-workload`.
 
+The project manifest accepted by `actr build` and `actr pkg sign` supports
+these same tables. Keep `contracts/privacy.toml` under the directory containing
+the project manifest when it declares HTTP bindings. The CLI includes the
+contract in the signed file table and derives the capability requests from
+the service's terminal rules.
+
 Native packages use the same form and signed parameter declarations. Build the
 dynamic library with an SDK that exports `actr_init_with_config_v1` when
 delivering instance values. Managed HTTP terminal bindings require a Component

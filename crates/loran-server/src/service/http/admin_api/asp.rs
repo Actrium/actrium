@@ -153,10 +153,13 @@ pub(super) struct ProfileQuery {
     publisher_id: Option<Uuid>,
 }
 
-pub(super) async fn profile_keys(
-    State(state): State<Arc<AdminApiState>>,
-) -> Result<Json<Value>, ApiError> {
-    Ok(Json(package_store(&state)?.profile_keys()))
+pub(super) async fn profile_keys(State(state): State<Arc<AdminApiState>>) -> Json<Value> {
+    Json(
+        state
+            .package_uploads
+            .as_ref()
+            .map_or_else(|| json!({ "keys": [] }), |store| store.profile_keys()),
+    )
 }
 
 pub(super) async fn deployment_profile(

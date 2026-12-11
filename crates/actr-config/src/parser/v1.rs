@@ -90,6 +90,8 @@ impl ParserV1 {
             ));
         }
 
+        let workload = raw.workload.unwrap_or_default();
+
         // 7. Build manifest config — runtime fields are NOT included
         Ok(ManifestConfig {
             package,
@@ -99,10 +101,9 @@ impl ParserV1 {
             tags: raw.package.tags,
             scripts: raw.scripts,
             binary,
-            wasm_fuel_per_invocation: raw
-                .workload
-                .and_then(|workload| workload.wasm)
-                .map(|wasm| wasm.fuel_per_invocation),
+            wasm_fuel_per_invocation: workload.wasm.map(|wasm| wasm.fuel_per_invocation),
+            workload_config: workload.config,
+            workload_http: workload.http,
             build,
             config_dir,
         })
@@ -710,6 +711,16 @@ impl ParserV1 {
             workload: match (parent.workload, child.workload) {
                 (Some(parent), Some(child)) => Some(RawWorkloadConfig {
                     wasm: child.wasm.or(parent.wasm),
+                    config: {
+                        let mut config = parent.config;
+                        config.extend(child.config);
+                        config
+                    },
+                    http: {
+                        let mut http = parent.http;
+                        http.extend(child.http);
+                        http
+                    },
                 }),
                 (parent, child) => child.or(parent),
             },

@@ -37,6 +37,12 @@ pub struct ManifestConfig {
     /// Requested fuel budget for each Component guest entry.
     pub wasm_fuel_per_invocation: Option<NonZeroU64>,
 
+    /// Workload parameter declarations validated by the package manifest schema.
+    pub workload_config: toml::Table,
+
+    /// Workload HTTP bindings validated by the package manifest schema.
+    pub workload_http: toml::Table,
+
     /// Source build configuration
     pub build: Option<BuildConfig>,
 
@@ -651,6 +657,8 @@ mod tests {
             scripts: HashMap::new(),
             binary: None,
             wasm_fuel_per_invocation: None,
+            workload_config: Default::default(),
+            workload_http: Default::default(),
             build: None,
             config_dir: PathBuf::from("."),
         };
