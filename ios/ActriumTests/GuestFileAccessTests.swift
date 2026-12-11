@@ -202,6 +202,54 @@ final class GuestFileAccessTests: XCTestCase {
         XCTAssertEqual(resolved, total - 1)
     }
 
+    func testCachedThumbnailIsServedWhileRenderQueueIsFull() throws {
+        let tabId = UUID()
+        let windowId = UUID()
+        let cachedThumbnail = Data(repeating: 0xAB, count: 48)
+        let fileId = try seed(
+            jpegData(), name: "photo.jpg", thumbnail: cachedThumbnail, tabId: tabId,
+            windowId: windowId
+        )
+        defer { GuestFileImportModule.discardCachedFiles(forTab: tabId, windowId: windowId) }
+        let module = GuestFileImportModule()
+        let fillers = GuestFileImportModule.maxRendersInFlight
+
+        // Fill every render slot with `.image` work, then request the cached
+        // thumbnail in the same burst before the main queue can release a slot.
+        var imageResolved = 0
+        var resolvedThumbnail: Data?
+        var rejections: [String] = []
+        let settled = expectation(description: "access settles")
+        settled.expectedFulfillmentCount = fillers + 1
+
+        for _ in 0..<fillers {
+            module.accessFileInWindow(
+                tabId.uuidString, reloadKey: NSNumber(value: 7), windowId: windowId.uuidString,
+                operation: "image", fileId: fileId, offset: NSNumber(value: 0),
+                resolver: { _ in imageResolved += 1; settled.fulfill() },
+                rejecter: { code, _, _ in rejections.append(code ?? "nil"); settled.fulfill() }
+            )
+        }
+        module.accessFileInWindow(
+            tabId.uuidString, reloadKey: NSNumber(value: 7), windowId: windowId.uuidString,
+            operation: "thumbnail", fileId: fileId, offset: NSNumber(value: 0),
+            resolver: { value in
+                resolvedThumbnail = Data(base64Encoded: value as? String ?? "")
+                settled.fulfill()
+            },
+            rejecter: { code, _, _ in rejections.append(code ?? "nil"); settled.fulfill() }
+        )
+
+        wait(for: [settled], timeout: 10)
+
+        XCTAssertEqual(imageResolved, fillers)
+        XCTAssertEqual(
+            resolvedThumbnail, cachedThumbnail,
+            "A cached thumbnail must be returned without a render slot."
+        )
+        XCTAssertTrue(rejections.isEmpty, "No request may be rejected: \(rejections)")
+    }
+
     func testImageReturnsNilForNonRasterAttachment() throws {
         let tabId = UUID()
         let windowId = UUID()
@@ -272,11 +320,11 @@ final class GuestFileAccessTests: XCTestCase {
     }
 
     private func seed(
-        _ data: Data, name: String = "report.bin", tabId: UUID, reloadKey: Int = 7,
-        windowId: UUID
+        _ data: Data, name: String = "report.bin", thumbnail: Data? = nil, tabId: UUID,
+        reloadKey: Int = 7, windowId: UUID
     ) throws -> String {
         let files = [
-            GuestImportedFile(name: name, data: data, thumbnail: nil, canPreview: false),
+            GuestImportedFile(name: name, data: data, thumbnail: thumbnail, canPreview: false),
         ]
         let stored = try GuestFileImportModule.cache(
             files, tabId: tabId.uuidString, reloadKey: reloadKey, windowId: windowId.uuidString

@@ -252,6 +252,13 @@ final class GuestFileImportModule: NSObject {
                     }
                     return
                 }
+                // A thumbnail that is already cached needs no ImageIO work, so
+                // serve it without reserving a render slot; otherwise a burst of
+                // requests for generated thumbnails could be rejected as busy.
+                if action == .thumbnail, let thumbnail = file.thumbnail {
+                    resolve(thumbnail.base64EncodedString())
+                    return
+                }
                 // Decoding and resizing a preview can take long enough to stall
                 // input, so snapshot the bytes on the main actor and render them
                 // off the main thread.
@@ -264,11 +271,9 @@ final class GuestFileImportModule: NSObject {
                 }
                 Self.rendersInFlight += 1
                 let snapshot = file.data
-                let cachedThumbnail = file.thumbnail
                 let isThumbnail = action == .thumbnail
                 Self.renderQueue.async {
-                    let rendered = (isThumbnail ? cachedThumbnail : nil)
-                        ?? GuestFileAccess.image(snapshot, thumbnail: isThumbnail)
+                    let rendered = GuestFileAccess.image(snapshot, thumbnail: isThumbnail)
                     DispatchQueue.main.async {
                         Self.rendersInFlight -= 1
                         // The attachment may have been released or replaced while
