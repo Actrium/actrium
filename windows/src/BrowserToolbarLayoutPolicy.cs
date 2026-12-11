@@ -75,4 +75,96 @@ internal static class BrowserToolbarLayoutPolicy
         }
         return target;
     }
+
+    // ---- macOS #589 accordion fold model ---------------------------------
+    // Overflowing tabs are pinned at a strip edge and the tabs accumulated
+    // behind them are indicated by 1px-spaced "C" side contours (up to a 5px
+    // span), mirroring the macOS overview accordion.
+
+    public static int EdgeInset(int dpi) => BrowserTheme.Metrics.Scale(2, dpi);
+
+    public static int StackCapWidth(int dpi) => BrowserTheme.Metrics.Scale(18, dpi);
+
+    /// <summary>Offset that centers a tab in the viewport, clamped to the content.</summary>
+    public static int CenterOffset(int contentWidth, int viewportWidth, Rectangle tab)
+    {
+        var centered = tab.Left + (tab.Width / 2) - (viewportWidth / 2);
+        return Math.Clamp(centered, 0, Math.Max(0, contentWidth - viewportWidth));
+    }
+
+    /// <summary>A folded tab pinned at the strip edge; <see cref="Index"/> is its slot.</summary>
+    public readonly record struct FoldEdge(bool Leading, int Index, int OffsetX, int StackDepth);
+
+    /// <summary>The tab crossing the leading edge (or null), with how many tabs it stacks.</summary>
+    /// <remarks>
+    /// A fold exists only while a tab is actually clipped by the viewport.
+    /// The first slot sits at x = 0 at the start of the scroll range, so the
+    /// edge inset must not be used as the clipping boundary: it would mark a
+    /// fully visible first tab as folded (and its click as a reveal) even when
+    /// the whole strip fits.
+    /// </remarks>
+    public static FoldEdge? LeadingFold(IReadOnlyList<Rectangle> visibleSlots, int dpi)
+    {
+        var inset = EdgeInset(dpi);
+        for (var index = 0; index < visibleSlots.Count; index++)
+        {
+            var slot = visibleSlots[index];
+            if (slot.Right <= 0)
+            {
+                continue; // fully hidden to the left
+            }
+            if (slot.Left < 0)
+            {
+                return new FoldEdge(Leading: true, index, inset - slot.Left, StackDepth: index + 1);
+            }
+            break; // first fully visible tab
+        }
+        return null;
+    }
+
+    /// <summary>The tab crossing the trailing edge (or null), with how many tabs it stacks.</summary>
+    /// <remarks>Same clipping rule as <see cref="LeadingFold"/>: at the end of
+    /// the scroll range the last slot's right edge sits exactly on the
+    /// viewport edge and must not fold.</remarks>
+    public static FoldEdge? TrailingFold(IReadOnlyList<Rectangle> visibleSlots, int viewportWidth, int dpi)
+    {
+        var inset = EdgeInset(dpi);
+        for (var index = visibleSlots.Count - 1; index >= 0; index--)
+        {
+            var slot = visibleSlots[index];
+            if (slot.Left >= viewportWidth)
+            {
+                continue; // fully hidden to the right
+            }
+            if (slot.Right > viewportWidth)
+            {
+                return new FoldEdge(Leading: false, index, viewportWidth - inset - slot.Right, visibleSlots.Count - index);
+            }
+            break; // first fully visible tab
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// One point per accumulated layer up to a five-point span, then even
+    /// subpixel steps inside the same span for deeper stacks.
+    /// </summary>
+    public static double[] StackOffsets(int stackDepth, int dpi)
+    {
+        var depth = Math.Max(0, stackDepth);
+        var rendered = Math.Min(depth, 32);
+        if (rendered == 0)
+        {
+            return [];
+        }
+
+        var spread = Math.Min(depth, BrowserTheme.Metrics.Scale(5, dpi));
+        var step = (double)spread / rendered;
+        var offsets = new double[rendered];
+        for (var index = 0; index < rendered; index++)
+        {
+            offsets[index] = step * (index + 1);
+        }
+        return offsets;
+    }
 }

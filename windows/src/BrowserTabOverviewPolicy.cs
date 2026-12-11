@@ -3,156 +3,174 @@ using System.Drawing;
 namespace Actrium.Windows;
 
 /// <summary>
-/// Pure grid geometry for the tab overview surface: how many card columns
-/// fit a viewport, each card's rectangle (16:10 thumbnail over a
-/// fixed-height title strip) and the total scrollable grid height. Cells
-/// flow left to right, top to bottom in tab order, with the trailing "+"
-/// card as the last cell. Card widths clamp between the scaled minimum and
-/// maximum, and the grid centers horizontally once the maximum caps the
-/// cards. All inputs and outputs are pixels at the caller's DPI; the 96-DPI
-/// base values resolve through <see cref="BrowserTheme.Metrics.Scale"/> so
-/// the overview shares the single chrome metrics source.
+/// Pure grid geometry for the macOS-style tab overview canvas: each card
+/// keeps the browsing viewport's aspect ratio, a floating title bar lives in
+/// the gap above the card, and four cells or fewer collapse to a fixed 2x2
+/// grid. Spacing scales with the viewport width the way the macOS overview
+/// computes it. All inputs and outputs are device pixels at the caller's DPI;
+/// base sizes resolve through <see cref="BrowserTheme.Metrics.Scale"/>.
 /// Harness-linked: this file must stay WinForms-free.
 /// </summary>
 internal static class BrowserTabOverviewPolicy
 {
-    /// <summary>Outer grid margin at 96 DPI.</summary>
-    public const int OuterPaddingBase = 24;
+    /// <summary>Floating title-bar height above each card at 96 DPI.</summary>
+    public const int TitleBarHeightBase = 24;
 
-    /// <summary>Gap between adjacent cards at 96 DPI.</summary>
-    public const int CardGapBase = 16;
+    /// <summary>Gap between the floating title bar and the card top at 96 DPI.</summary>
+    public const int TitleBarGapBase = 4;
 
-    /// <summary>Narrowest useful card at 96 DPI; fewer columns win below it.</summary>
-    public const int CardMinWidthBase = 200;
+    /// <summary>Floor for card width so degenerate viewports stay drawable at 96 DPI.</summary>
+    public const int MinCardWidthBase = 120;
 
-    /// <summary>Card width cap at 96 DPI; wider viewports center the grid.</summary>
-    public const int CardMaxWidthBase = 320;
+    // Four cells or fewer use a fixed 2x2 grid so a lone tab keeps a
+    // thumbnail-sized card instead of filling the whole canvas.
+    private const int InitialCapacity = 4;
 
-    /// <summary>Title strip height under the thumbnail at 96 DPI.</summary>
-    public const int CardTitleHeightBase = 36;
+    private const double FallbackAspect = 16.0 / 9.0;
 
-    /// <summary>Thumbnail aspect ratio (16:10, close to a typical page viewport).</summary>
-    public const int ThumbnailAspectWidth = 16;
+    public static int TitleBarHeight(int dpi) => BrowserTheme.Metrics.Scale(TitleBarHeightBase, dpi);
 
-    public const int ThumbnailAspectHeight = 10;
+    public static int TitleBarGap(int dpi) => BrowserTheme.Metrics.Scale(TitleBarGapBase, dpi);
 
-    public static int OuterPadding(int dpi)
-    {
-        return BrowserTheme.Metrics.Scale(OuterPaddingBase, dpi);
-    }
+    public static int MinCardWidth(int dpi) => BrowserTheme.Metrics.Scale(MinCardWidthBase, dpi);
 
-    public static int CardGap(int dpi)
-    {
-        return BrowserTheme.Metrics.Scale(CardGapBase, dpi);
-    }
+    /// <summary>Default card height at the 16:9 fallback aspect (invalid viewport).</summary>
+    public static int ThumbnailHeight(int cardWidth) =>
+        Math.Max(1, (int)Math.Round(cardWidth / FallbackAspect));
 
-    public static int CardMinWidth(int dpi)
-    {
-        return BrowserTheme.Metrics.Scale(CardMinWidthBase, dpi);
-    }
+    private readonly record struct Grid(
+        int Columns,
+        int Rows,
+        int CardWidth,
+        int CardHeight,
+        int HorizontalMargin,
+        int VerticalMargin,
+        int HSpacing,
+        int VSpacing);
 
-    public static int CardMaxWidth(int dpi)
-    {
-        return BrowserTheme.Metrics.Scale(CardMaxWidthBase, dpi);
-    }
-
-    public static int CardTitleHeight(int dpi)
-    {
-        return BrowserTheme.Metrics.Scale(CardTitleHeightBase, dpi);
-    }
-
-    /// <summary>
-    /// Columns for a viewport: as many minimum-width cards as fit the
-    /// padded content band, at least one, never more than the cell count.
-    /// </summary>
-    public static int Columns(int viewportWidth, int cellCount, int dpi)
+    private static Grid Compute(int viewportWidth, int viewportHeight, int cellCount, int dpi)
     {
         if (cellCount <= 0)
         {
-            return 0;
+            return default;
         }
 
-        var contentWidth = viewportWidth - (2 * OuterPadding(dpi));
-        var stride = CardMinWidth(dpi) + CardGap(dpi);
-        var fittingColumns = (contentWidth + CardGap(dpi)) / stride;
-        return Math.Clamp(fittingColumns, 1, cellCount);
-    }
-
-    /// <summary>
-    /// Card width for a column count: the padded content width split across
-    /// the columns, capped at the scaled maximum and floored at one pixel so
-    /// transient mid-layout viewports cannot produce degenerate rectangles.
-    /// </summary>
-    public static int CardWidth(int viewportWidth, int columns, int dpi)
-    {
-        if (columns <= 0)
+        var aspect = viewportHeight > 0
+            ? (double)viewportWidth / viewportHeight
+            : FallbackAspect;
+        if (!double.IsFinite(aspect) || aspect <= 0)
         {
-            return 0;
+            aspect = FallbackAspect;
         }
 
-        var contentWidth = viewportWidth - (2 * OuterPadding(dpi));
-        var width = (contentWidth - ((columns - 1) * CardGap(dpi))) / columns;
-        return Math.Clamp(width, 1, CardMaxWidth(dpi));
+        var titleBarHeight = TitleBarHeight(dpi);
+        var minCardWidth = MinCardWidth(dpi);
+        var forced2x2 = cellCount <= InitialCapacity;
+        var effectiveCards = Math.Max(cellCount, InitialCapacity);
+
+        // macOS spacing model: a base step scales with the viewport width,
+        // the horizontal gap is the larger of it and 25, and the vertical
+        // stride keeps room for the floating title bar above each card.
+        var baseSpacing = Math.Max(BrowserTheme.Metrics.Scale(16, dpi), viewportWidth / (effectiveCards * 7.0));
+        var hSpacing = Math.Max(BrowserTheme.Metrics.Scale(25, dpi), baseSpacing * 2.0);
+        var vSpacing = baseSpacing + titleBarHeight;
+        var verticalMargin = (baseSpacing * 1.25) + titleBarHeight + BrowserTheme.Metrics.Scale(15, dpi);
+
+        var minColumns = forced2x2 ? 2 : 1;
+        var maxColumns = forced2x2 ? 2 : cellCount;
+        var hSpacingPx = (int)Math.Round(hSpacing);
+        var bestColumns = minColumns;
+        var bestWidth = 0.0;
+        for (var columns = minColumns; columns <= maxColumns; columns++)
+        {
+            var candidateRows = forced2x2 ? 2 : (int)Math.Ceiling(cellCount / (double)columns);
+            var cardWidthFromH = (viewportWidth - ((columns + 1) * hSpacing) - (0.5 * hSpacing)) / columns;
+            var availableHeight = viewportHeight - (verticalMargin * 2);
+            var cardHeightFromV = (availableHeight - ((candidateRows - 1) * vSpacing)) / candidateRows;
+            var cardWidthFromV = cardHeightFromV * aspect;
+            var candidate = Math.Min(cardWidthFromH, cardWidthFromV);
+
+            // Cards never render narrower than minCardWidth, so a column count
+            // whose minimum-width grid exceeds the viewport is not viable: the
+            // panel scrolls vertically only, and the overflow would push the
+            // right-hand cards (and the "+" tile) outside the viewport.
+            var renderedWidth = Math.Max(Math.Ceiling(candidate), minCardWidth);
+            var gridWidth = (renderedWidth * columns) + ((columns - 1) * hSpacingPx);
+            if (gridWidth > viewportWidth)
+            {
+                continue;
+            }
+
+            if (candidate > bestWidth)
+            {
+                bestWidth = candidate;
+                bestColumns = columns;
+            }
+        }
+
+        var cardWidth = Math.Max((int)Math.Round(bestWidth), minCardWidth);
+        var cardHeight = Math.Max(1, (int)Math.Round(cardWidth / aspect));
+        var rows = forced2x2 ? 2 : (int)Math.Ceiling(cellCount / (double)bestColumns);
+
+        var vSpacingPx = (int)Math.Round(vSpacing);
+        var verticalMarginPx = (int)Math.Round(verticalMargin);
+        var gridWidth = (bestColumns * cardWidth) + ((bestColumns - 1) * hSpacingPx);
+        var horizontalMargin = Math.Max((viewportWidth - gridWidth) / 2, 0);
+
+        return new Grid(bestColumns, rows, cardWidth, cardHeight,
+            horizontalMargin, verticalMarginPx, hSpacingPx, vSpacingPx);
     }
 
-    /// <summary>Snapshot area height for a card width under the 16:10 aspect.</summary>
-    public static int ThumbnailHeight(int cardWidth)
-    {
-        return cardWidth * ThumbnailAspectHeight / ThumbnailAspectWidth;
-    }
+    /// <summary>Columns for a viewport, accepting the viewport height for the aspect fit.</summary>
+    public static int Columns(int viewportWidth, int viewportHeight, int cellCount, int dpi) =>
+        Compute(viewportWidth, viewportHeight, cellCount, dpi).Columns;
 
-    /// <summary>Full card height: thumbnail plus the scaled title strip.</summary>
-    public static int CardHeight(int cardWidth, int dpi)
-    {
-        return ThumbnailHeight(cardWidth) + CardTitleHeight(dpi);
-    }
+    /// <summary>Card content width for the fitted layout.</summary>
+    public static int CardWidth(int viewportWidth, int viewportHeight, int cellCount, int dpi) =>
+        Compute(viewportWidth, viewportHeight, cellCount, dpi).CardWidth;
+
+    /// <summary>Card content height for the fitted layout (width divided by the viewport aspect).</summary>
+    public static int CardHeight(int viewportWidth, int viewportHeight, int cellCount, int dpi) =>
+        Compute(viewportWidth, viewportHeight, cellCount, dpi).CardHeight;
 
     /// <summary>
     /// One rectangle per cell (tabs in order, then the "+" card), flowing
-    /// left to right, top to bottom from the padded top-left corner. The
-    /// grid centers horizontally when the card width cap leaves space over.
+    /// left to right, top to bottom. Rectangles are card bodies; the floating
+    /// title bar sits above each at <see cref="TitleBarHeight"/> +
+    /// <see cref="TitleBarGap"/>.
     /// </summary>
-    public static IReadOnlyList<Rectangle> CardRects(int viewportWidth, int cellCount, int dpi)
+    public static IReadOnlyList<Rectangle> CardRects(int viewportWidth, int viewportHeight, int cellCount, int dpi)
     {
-        if (cellCount <= 0)
+        var grid = Compute(viewportWidth, viewportHeight, cellCount, dpi);
+        if (cellCount <= 0 || grid.Columns <= 0)
         {
             return [];
         }
 
-        var columns = Columns(viewportWidth, cellCount, dpi);
-        var cardWidth = CardWidth(viewportWidth, columns, dpi);
-        var cardHeight = CardHeight(cardWidth, dpi);
-        var gap = CardGap(dpi);
-        var padding = OuterPadding(dpi);
-        var gridWidth = (columns * cardWidth) + ((columns - 1) * gap);
-        var originX = padding + Math.Max(0, (viewportWidth - (2 * padding) - gridWidth) / 2);
-
         var cardRects = new Rectangle[cellCount];
         for (var cellIndex = 0; cellIndex < cellCount; cellIndex++)
         {
-            var column = cellIndex % columns;
-            var row = cellIndex / columns;
+            var column = cellIndex % grid.Columns;
+            var row = cellIndex / grid.Columns;
             cardRects[cellIndex] = new Rectangle(
-                originX + (column * (cardWidth + gap)),
-                padding + (row * (cardHeight + gap)),
-                cardWidth,
-                cardHeight);
+                grid.HorizontalMargin + (column * (grid.CardWidth + grid.HSpacing)),
+                grid.VerticalMargin + (row * (grid.CardHeight + grid.VSpacing)),
+                grid.CardWidth,
+                grid.CardHeight);
         }
 
         return cardRects;
     }
 
-    /// <summary>Scrollable grid height: card rows plus the outer padding.</summary>
-    public static int ContentHeight(int viewportWidth, int cellCount, int dpi)
+    /// <summary>Scrollable grid height including the top and bottom title-bar margins.</summary>
+    public static int ContentHeight(int viewportWidth, int viewportHeight, int cellCount, int dpi)
     {
-        if (cellCount <= 0)
+        var grid = Compute(viewportWidth, viewportHeight, cellCount, dpi);
+        if (cellCount <= 0 || grid.Rows <= 0)
         {
             return 0;
         }
 
-        var columns = Columns(viewportWidth, cellCount, dpi);
-        var rows = (cellCount + columns - 1) / columns;
-        var cardHeight = CardHeight(CardWidth(viewportWidth, columns, dpi), dpi);
-        return (2 * OuterPadding(dpi)) + (rows * cardHeight) + ((rows - 1) * CardGap(dpi));
+        return (grid.VerticalMargin * 2) + (grid.Rows * grid.CardHeight) + ((grid.Rows - 1) * grid.VSpacing);
     }
 }

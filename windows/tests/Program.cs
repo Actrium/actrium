@@ -37,6 +37,46 @@ var tests = new (string Name, Func<Task> Run)[]
         AssertEqual(2, BrowserToolbarLayoutPolicy.DropIndex(slots, 0, 420));
         return Task.CompletedTask;
     }),
+    ("folds the strip only while a tab is clipped at an edge", () =>
+    {
+        // The whole strip fits: the first slot starts at x = 0 and the last
+        // ends inside the viewport, so neither edge folds and every tab stays
+        // clickable instead of taking the reveal path.
+        var fitting = new[] { new Rectangle(0, 0, 120, 32), new Rectangle(124, 0, 120, 32) };
+        AssertTrue(BrowserToolbarLayoutPolicy.LeadingFold(fitting, 96) is null);
+        AssertTrue(BrowserToolbarLayoutPolicy.TrailingFold(fitting, 244, 96) is null);
+
+        // At the ends of an overflowing strip the edge tab is fully visible
+        // and must not fold: offset 0 puts the first slot at x = 0, and the
+        // maximum offset puts the last slot's right edge on the viewport edge.
+        var leadingEnd = new[] { new Rectangle(0, 0, 120, 32), new Rectangle(124, 0, 120, 32),
+            new Rectangle(248, 0, 120, 32) };
+        AssertTrue(BrowserToolbarLayoutPolicy.LeadingFold(leadingEnd, 96) is null);
+        var leadingEndTrailing = BrowserToolbarLayoutPolicy.TrailingFold(leadingEnd, 240, 96);
+        AssertTrue(leadingEndTrailing is not null);
+        AssertEqual(1, leadingEndTrailing.GetValueOrDefault().Index);
+        var trailingEnd = new[] { new Rectangle(-128, 0, 120, 32), new Rectangle(-4, 0, 120, 32),
+            new Rectangle(120, 0, 120, 32) };
+        AssertTrue(BrowserToolbarLayoutPolicy.TrailingFold(trailingEnd, 240, 96) is null);
+
+        // Mid-scroll both edge tabs are clipped and report their stack depth.
+        var scrolled = new[] { new Rectangle(-64, 0, 120, 32), new Rectangle(60, 0, 120, 32),
+            new Rectangle(184, 0, 120, 32) };
+        var leading = BrowserToolbarLayoutPolicy.LeadingFold(scrolled, 96);
+        AssertTrue(leading is not null);
+        var leadingEdge = leading.GetValueOrDefault();
+        AssertEqual(0, leadingEdge.Index);
+        AssertTrue(leadingEdge.Leading);
+        AssertEqual(1, leadingEdge.StackDepth);
+        AssertEqual(66, leadingEdge.OffsetX); // pins the clipped edge at the 2px inset
+        var trailing = BrowserToolbarLayoutPolicy.TrailingFold(scrolled, 240, 96);
+        AssertTrue(trailing is not null);
+        var trailingEdge = trailing.GetValueOrDefault();
+        AssertEqual(2, trailingEdge.Index);
+        AssertTrue(!trailingEdge.Leading);
+        AssertEqual(1, trailingEdge.StackDepth);
+        return Task.CompletedTask;
+    }),
     ("round trips a bounded renderer message and detects EOF", async () =>
     {
         const string utf8Text = "\u4F60\u597D\nACTR";
@@ -4613,32 +4653,27 @@ var tests = new (string Name, Func<Task> Run)[]
     }),
     ("computes overview card grid columns and rectangles", () =>
     {
-        // 1280 px viewport, 4 cells at 96 DPI: four 296 px cards fill one
-        // row from the padded origin (content 1232 = 4*296 + 3*16).
-        AssertEqual(4, BrowserTabOverviewPolicy.Columns(1280, 4, 96));
-        var fullRow = BrowserTabOverviewPolicy.CardRects(1280, 4, 96);
-        AssertEqual(4, fullRow.Count);
-        AssertEqual(new Rectangle(24, 24, 296, 221), fullRow[0]);
-        AssertEqual(new Rectangle(336, 24, 296, 221), fullRow[1]);
-        AssertEqual(new Rectangle(960, 24, 296, 221), fullRow[3]);
+        // Four cells or fewer collapse to a fixed 2x2 grid.
+        AssertEqual(2, BrowserTabOverviewPolicy.Columns(1280, 800, 4, 96));
+        var four = BrowserTabOverviewPolicy.CardRects(1280, 800, 4, 96);
+        AssertEqual(4, four.Count);
+        AssertEqual(four[0].Y, four[1].Y);          // first row shares a top edge
+        AssertTrue(four[0].X < four[1].X);          // second card sits to the right
+        AssertEqual(four[0].X, four[2].X);          // second row stays in the left column
+        AssertTrue(four[2].Y > four[0].Y);          // second row sits lower
+        AssertEqual(2, BrowserTabOverviewPolicy.Columns(1280, 800, 2, 96));
 
-        // Two cells cap at the 320 px maximum and the grid centers in the
-        // leftover width (content 1232, grid 656 -> origin 312).
-        AssertEqual(2, BrowserTabOverviewPolicy.Columns(1280, 2, 96));
-        var centered = BrowserTabOverviewPolicy.CardRects(1280, 2, 96);
-        AssertEqual(new Rectangle(312, 24, 320, 236), centered[0]);
-        AssertEqual(new Rectangle(648, 24, 320, 236), centered[1]);
+        // Over four cells the grid opens up columns; every cell is placed.
+        AssertTrue(BrowserTabOverviewPolicy.Columns(1280, 800, 8, 96) >= 1);
+        AssertEqual(8, BrowserTabOverviewPolicy.CardRects(1280, 800, 8, 96).Count);
 
-        // A narrow viewport still yields one full-width column, and card
-        // height follows the 16:10 thumbnail plus the title strip.
-        AssertEqual(1, BrowserTabOverviewPolicy.Columns(300, 1, 96));
-        AssertEqual(new Rectangle(24, 24, 252, 193), BrowserTabOverviewPolicy.CardRects(300, 1, 96)[0]);
-        AssertEqual(185, BrowserTabOverviewPolicy.ThumbnailHeight(296));
-        AssertEqual(221, BrowserTabOverviewPolicy.CardHeight(296, 96));
+        // A card keeps the browsing viewport aspect ratio (within rounding).
+        var rect = BrowserTabOverviewPolicy.CardRects(1280, 800, 8, 96)[0];
+        AssertTrue(rect.Width >= 1 && rect.Height >= 1);
+        AssertTrue(Math.Abs(((double)rect.Width / rect.Height) - (1280.0 / 800.0)) < 0.05);
 
-        // Degenerate widths clamp to 1 px cards, never negative; an empty
-        // cell list resolves to an empty grid.
-        var degenerate = BrowserTabOverviewPolicy.CardRects(0, 3, 96);
+        // Degenerate widths still produce drawable 1px cards; empty cells empty.
+        var degenerate = BrowserTabOverviewPolicy.CardRects(0, 800, 3, 96);
         AssertEqual(3, degenerate.Count);
         foreach (var cardRect in degenerate)
         {
@@ -4646,31 +4681,49 @@ var tests = new (string Name, Func<Task> Run)[]
             AssertTrue(cardRect.Height >= 1);
         }
 
-        AssertEqual(0, BrowserTabOverviewPolicy.Columns(1280, 0, 96));
-        AssertEqual(0, BrowserTabOverviewPolicy.CardRects(1280, 0, 96).Count);
-        AssertEqual(0, BrowserTabOverviewPolicy.ContentHeight(1280, 0, 96));
+        AssertEqual(0, BrowserTabOverviewPolicy.Columns(1280, 800, 0, 96));
+        AssertEqual(0, BrowserTabOverviewPolicy.CardRects(1280, 800, 0, 96).Count);
+        AssertEqual(0, BrowserTabOverviewPolicy.ContentHeight(1280, 800, 0, 96));
+        return Task.CompletedTask;
+    }),
+    ("keeps every overview card inside the viewport", () =>
+    {
+        // The column search must account for the minimum card width: with
+        // many tabs at a compact viewport the fitted width fell below it, and
+        // widening the cards without dropping columns pushed the last cards
+        // and the "+" tile past the right edge (the panel only scrolls
+        // vertically). 944 x 526 with 39 tabs plus "+" used to pick eight
+        // columns starting at x = 1064 in a 944px viewport.
+        foreach (var (width, height, cells, dpi) in new[]
+        {
+            (944, 526, 40, 96),
+            (944, 526, 7, 96),
+            (640, 480, 40, 96),
+            (1280, 800, 40, 96),
+            (3840, 2000, 40, 96),
+            (2560, 1440, 40, 192),
+        })
+        {
+            var rects = BrowserTabOverviewPolicy.CardRects(width, height, cells, dpi);
+            AssertEqual(cells, rects.Count);
+            foreach (var rect in rects)
+            {
+                AssertTrue(rect.Left >= 0);
+                AssertTrue(rect.Right <= width);
+            }
+        }
         return Task.CompletedTask;
     }),
     ("scales overview card grid metrics with DPI", () =>
     {
-        AssertEqual(30, BrowserTabOverviewPolicy.OuterPadding(120));
-        AssertEqual(48, BrowserTabOverviewPolicy.OuterPadding(192));
-        AssertEqual(32, BrowserTabOverviewPolicy.CardGap(192));
-        AssertEqual(400, BrowserTabOverviewPolicy.CardMinWidth(192));
-        AssertEqual(640, BrowserTabOverviewPolicy.CardMaxWidth(192));
-        AssertEqual(72, BrowserTabOverviewPolicy.CardTitleHeight(192));
+        AssertEqual(48, BrowserTabOverviewPolicy.TitleBarHeight(192));
+        AssertEqual(8, BrowserTabOverviewPolicy.TitleBarGap(192));
+        AssertEqual(240, BrowserTabOverviewPolicy.MinCardWidth(192));
+        AssertEqual(90, BrowserTabOverviewPolicy.ThumbnailHeight(160));
 
-        // 2560 px viewport, 8 cells at 192 DPI: five 467 px columns and a
-        // second row (content 2464; 5 fit at the 400 px scaled minimum).
-        AssertEqual(5, BrowserTabOverviewPolicy.Columns(2560, 8, 192));
-        var scaledGrid = BrowserTabOverviewPolicy.CardRects(2560, 8, 192);
-        AssertEqual(8, scaledGrid.Count);
-        AssertEqual(new Rectangle(48, 48, 467, 363), scaledGrid[0]);
-        AssertEqual(new Rectangle(48, 443, 467, 363), scaledGrid[5]);
-
-        // Scrollable height: outer padding + rows + inter-row gaps.
-        AssertEqual(854, BrowserTabOverviewPolicy.ContentHeight(2560, 8, 192));
-        AssertEqual(269, BrowserTabOverviewPolicy.ContentHeight(1280, 4, 96));
+        AssertEqual(8, BrowserTabOverviewPolicy.CardRects(2560, 1440, 8, 192).Count);
+        AssertTrue(BrowserTabOverviewPolicy.ContentHeight(2560, 1440, 8, 192) > 0);
+        AssertTrue(BrowserTabOverviewPolicy.ContentHeight(1280, 800, 4, 96) > 0);
         return Task.CompletedTask;
     }),
 };
