@@ -51,7 +51,7 @@ final class GuestFileImportReferencedTests: XCTestCase {
         XCTAssertEqual(reference["type"] as? String, "")
     }
 
-    func testUnscopedReferenceCacheIsReadableWithNilWindow() throws {
+    func testUnscopedReferenceCacheRoundTripsThroughAccessFile() throws {
         let tabId = UUID().uuidString
         let payload = Data([0x25, 0x50, 0x44, 0x46])
         let stored = try GuestFileImportModule.cache(
@@ -63,21 +63,22 @@ final class GuestFileImportReferencedTests: XCTestCase {
         }
 
         let fileId = try XCTUnwrap(stored.first?["fileId"] as? String)
-        let id = try XCTUnwrap(UUID(uuidString: fileId))
         let reference = GuestFileImportModule.referenceItem(try XCTUnwrap(stored.first))
         XCTAssertEqual(reference["type"] as? String, "application/pdf")
 
-        // Unscoped picks keep a nil window id so the unscoped `accessFile`
-        // lookup (which matches the window id exactly) can find them.
-        let file = try GuestFileImportModule.cachedFile(id, tabId: tabId, reloadKey: 3, windowId: nil)
-        XCTAssertEqual(file.data, payload)
+        let module = GuestFileImportModule()
+        // Unscoped picks keep a nil window id, so the unscoped `accessFile`
+        // exact-window lookup must resolve them.
+        let read = access(module, tabId: tabId, reloadKey: 3, operation: "read", fileId: fileId)
+        XCTAssertNil(read.rejected)
+        XCTAssertEqual(Data(base64Encoded: try XCTUnwrap(read.value as? String)), payload)
 
-        // A windowed lookup must not see an unscoped entry.
-        XCTAssertThrowsError(
-            try GuestFileImportModule.cachedFile(
-                id, tabId: tabId, reloadKey: 3, windowId: UUID().uuidString
-            )
+        // A windowed lookup must not see the unscoped entry.
+        let wrongWindow = accessInWindow(
+            module, tabId: tabId, reloadKey: 3, windowId: UUID().uuidString,
+            operation: "read", fileId: fileId
         )
+        XCTAssertEqual(wrongWindow.rejected?.0, "file_access_failed")
     }
 
     func testPickReferencedRejectsInvalidArguments() {
@@ -134,5 +135,44 @@ final class GuestFileImportReferencedTests: XCTestCase {
         )
         wait(for: [settled], timeout: 5)
         return rejection.map { (code: $0.0, message: $0.1) }
+    }
+
+    private struct Outcome {
+        let value: Any?
+        let rejected: (String?, String?)?
+    }
+
+    private func access(
+        _ module: GuestFileImportModule, tabId: String, reloadKey: Int,
+        operation: String, fileId: String, offset: Int = 0
+    ) -> Outcome {
+        var value: Any?
+        var rejection: (String?, String?)?
+        let settled = expectation(description: "access \(operation)")
+        module.accessFile(
+            tabId, reloadKey: NSNumber(value: reloadKey), operation: operation,
+            fileId: fileId, offset: NSNumber(value: offset),
+            resolver: { value = $0; settled.fulfill() },
+            rejecter: { code, message, _ in rejection = (code, message); settled.fulfill() }
+        )
+        wait(for: [settled], timeout: 5)
+        return Outcome(value: value, rejected: rejection)
+    }
+
+    private func accessInWindow(
+        _ module: GuestFileImportModule, tabId: String, reloadKey: Int, windowId: String,
+        operation: String, fileId: String, offset: Int = 0
+    ) -> Outcome {
+        var value: Any?
+        var rejection: (String?, String?)?
+        let settled = expectation(description: "access \(operation)")
+        module.accessFileInWindow(
+            tabId, reloadKey: NSNumber(value: reloadKey), windowId: windowId,
+            operation: operation, fileId: fileId, offset: NSNumber(value: offset),
+            resolver: { value = $0; settled.fulfill() },
+            rejecter: { code, message, _ in rejection = (code, message); settled.fulfill() }
+        )
+        wait(for: [settled], timeout: 5)
+        return Outcome(value: value, rejected: rejection)
     }
 }

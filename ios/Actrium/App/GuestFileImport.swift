@@ -49,9 +49,7 @@ private enum GuestFileImportFailure: LocalizedError {
 
 @objc(GuestFileImport)
 final class GuestFileImportModule: NSObject {
-    /// Visible to tests so reference-cache lookups can be exercised without a
-    /// picker or the `accessFile` bridge.
-    struct CachedFile {
+    private struct CachedFile {
         let tabId: String
         /// Restored tabs can share a UUID across windows; attachments belong to
         /// the window that picked them.
@@ -455,7 +453,7 @@ final class GuestFileImportModule: NSObject {
     }
 
     @MainActor
-    static func cachedFile(
+    private static func cachedFile(
         _ id: UUID, tabId: String, reloadKey: Int, windowId: String?
     ) throws -> CachedFile {
         guard let file = cachedFiles[id],
