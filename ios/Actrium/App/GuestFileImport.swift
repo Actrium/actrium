@@ -9,7 +9,9 @@ private let guestFileImportMaxBytes = 7 * 1024 * 1024
 private let guestFileImportMaxThumbnailBytes = 12 * 1024
 private let guestFileImportMaxCount = 10
 
-private struct GuestImportedFile {
+/// Visible to tests so the attachment cache can be seeded without presenting a
+/// picker.
+struct GuestImportedFile {
     let name: String
     let data: Data
     let thumbnail: Data?
@@ -160,6 +162,48 @@ final class GuestFileImportModule: NSObject {
         }
     }
 
+    /// Serves the shared `host:file-import.read` / `.thumbnail` contract.
+    ///
+    /// macOS routes this through its renderer process, which owns referenced
+    /// file handles. iOS keeps picked bytes in `cachedFiles`, so the UUID alone
+    /// identifies the snapshot; `tabId`/`reloadKey` still scope it to the live
+    /// Guest. `image` and `thumbnail` return nil for non-raster data, matching
+    /// the macOS reply.
+    @objc(accessFile:reloadKey:operation:fileId:offset:resolver:rejecter:)
+    func accessFile(
+        _ tabId: String, reloadKey: NSNumber, operation: String, fileId: String, offset: NSNumber,
+        resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        guard !tabId.isEmpty, reloadKey.intValue >= 0,
+              let id = UUID(uuidString: fileId),
+              let action = GuestFileAccess.Operation(rawValue: operation),
+              offset.int64Value >= 0 else {
+            reject("invalid_file_access", "Invalid selected file request.", nil)
+            return
+        }
+        let revision = reloadKey.intValue
+        let start = offset.intValue
+        DispatchQueue.main.async {
+            do {
+                switch action {
+                case .read:
+                    let data = try Self.accessiblyCachedFile(
+                        id, tabId: tabId, reloadKey: revision
+                    ).data
+                    resolve(try GuestFileAccess.read(data, offset: start).base64EncodedString())
+                case .image, .thumbnail:
+                    let file = try Self.accessiblyCachedFile(id, tabId: tabId, reloadKey: revision)
+                    resolve(Self.image(for: file, thumbnail: action == .thumbnail)?.base64EncodedString())
+                case .release:
+                    try Self.releaseAccess(id, tabId: tabId, reloadKey: revision)
+                    resolve(nil)
+                }
+            } catch {
+                reject("file_access_failed", error.localizedDescription, error as NSError)
+            }
+        }
+    }
+
     @objc(cachedAttachment:reloadKey:action:fileId:resolver:rejecter:)
     func cachedAttachment(
         _ tabId: String, reloadKey: NSNumber, action: String, fileId: String,
@@ -257,7 +301,7 @@ final class GuestFileImportModule: NSObject {
     }
 
     @MainActor
-    private static func cache(
+    static func cache(
         _ files: [GuestImportedFile], tabId: String, reloadKey: Int, windowId: String?
     ) throws -> [[String: Any]] {
         let stale = cachedFiles.compactMap { id, file in
@@ -297,6 +341,32 @@ final class GuestFileImportModule: NSObject {
             throw GuestFileImportFailure.unavailable
         }
         return file
+    }
+
+    /// `accessFile` carries no window id, and a UUID uniquely identifies the
+    /// snapshot, so the lookup only verifies the owning tab and reload nonce.
+    @MainActor
+    private static func accessiblyCachedFile(
+        _ id: UUID, tabId: String, reloadKey: Int
+    ) throws -> CachedFile {
+        guard let file = cachedFiles[id], file.tabId == tabId, file.reloadKey == reloadKey else {
+            throw GuestFileImportFailure.unavailable
+        }
+        return file
+    }
+
+    @MainActor
+    private static func releaseAccess(_ id: UUID, tabId: String, reloadKey: Int) throws {
+        guard let file = cachedFiles[id] else { return }
+        guard file.tabId == tabId, file.reloadKey == reloadKey else {
+            throw GuestFileImportFailure.unavailable
+        }
+        discard(id)
+    }
+
+    private static func image(for file: CachedFile, thumbnail: Bool) -> Data? {
+        if thumbnail, let thumbnail = file.thumbnail { return thumbnail }
+        return GuestFileAccess.image(file.data, thumbnail: thumbnail)
     }
 
     @MainActor
