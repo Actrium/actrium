@@ -9277,7 +9277,8 @@ public object FfiConverterSequenceTypeRuntimeTabInfo: FfiConverterRustBuffer<Lis
 
 
         /**
-         * Return the optional Host capabilities from a validated TOML manifest.
+         * Return optional Host capabilities after parsing and validating the TOML manifest.
+         * Verify the package archive before trusting these declarations.
          */
     @Throws(CoreException::class) fun `actrPackageOptionalCapabilities`(`source`: kotlin.String): List<kotlin.String> {
             return FfiConverterSequenceString.lift(

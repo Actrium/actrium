@@ -63,6 +63,7 @@ class RealmFrontResolver(context: Context) {
         val displayName: String,
         val profile: AppProfileInfo,
         val publisherDomain: String,
+        val publisherStorageIdentity: String,
         val verified: VerifiedActrPackageInfo,
         val capabilitiesJson: String,
         val trustedKeyId: String,
@@ -205,17 +206,21 @@ class RealmFrontResolver(context: Context) {
         val publisherUrl = "https://$publisherDomain/.well-known/actr"
         onProgress("Fetching the Publisher Profile…\n$publisherUrl")
         val publisherBody = fetchText(publisherUrl, "the Publisher profile")
+        val previousPublisher = trust.readPublisher(publisherDomain)
         val publisher = try {
-            ActriumCore.acceptRealmPackagePublisher(
+            CoreGuestStorage.publisherStore(appContext).acceptPublisherProfile(
                 body = publisherBody,
                 domain = publisherDomain,
-                previousPinsJson = trust.readPublisher(publisherDomain)?.pins,
+                previousPinsJson = previousPublisher?.pins,
+                previousProfileBody = previousPublisher?.body,
             ).also { accepted ->
                 trust.savePublisher(publisherDomain, publisherBody, accepted.pinsJson)
             }.profile
         } catch (e: Exception) {
             throw PackageVerificationException("Publisher verification failed: ${e.message}", e)
         }
+        val publisherStorageIdentity = publisher.storageIdentity
+            ?: throw PackageVerificationException("Publisher storage identity is unavailable")
 
         // Layer 4: package download + digest pin + signature verification.
         val digest = profile.packageSha256.lowercase()
@@ -262,6 +267,7 @@ class RealmFrontResolver(context: Context) {
             displayName = profile.displayName,
             profile = profile,
             publisherDomain = publisher.domain,
+            publisherStorageIdentity = publisherStorageIdentity,
             verified = verified,
             capabilitiesJson = readCapabilities(archive, verified.manifest.capabilities),
             trustedKeyId = trustedKeyId ?: "",

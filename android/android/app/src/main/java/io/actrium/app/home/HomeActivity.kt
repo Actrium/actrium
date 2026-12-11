@@ -330,6 +330,8 @@ class HomeActivity : AppCompatActivity() {
             .put("issuerUrl", resolved.profile.issuerUrl)
             .put("providerId", resolved.profile.providerId)
             .put("frontType", resolved.profile.packageType)
+            .put("applicationTemplateId", resolved.profile.applicationTemplateId)
+            .put("publisherStorageIdentity", resolved.publisherStorageIdentity)
             .put("serviceType", resolved.profile.serviceType)
             .put("verifiedProfileBody", resolved.verifiedProfileBody)
             .put(
