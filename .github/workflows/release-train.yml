@@ -1003,6 +1003,8 @@ jobs:
       - publish-asp-agent
       - publish-protoc-plugins
     runs-on: ubuntu-latest
+    outputs:
+      report_url: ${{ steps.upload_report.outputs.artifact-url }}
     steps:
       - name: Checkout release commit
         uses: actions/checkout@v5
@@ -1044,6 +1046,7 @@ jobs:
           scripts/actr/release-train.sh "${args[@]}"
 
       - name: Upload consolidated release report
+        id: upload_report
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -1060,11 +1063,14 @@ jobs:
     name: Notify WeChat
     needs:
       - context
+      - create-release
       - collect-report
     runs-on: ubuntu-latest
     if: always() && needs.context.result == 'success' && needs.collect-report.result == 'success'
     env:
       RELEASE_WEBHOOK_URL: ${{ secrets.WECHAT_WEBHOOK_URL }}
+      RELEASE_REPORT_URL: ${{ needs.collect-report.outputs.report_url }}
+      RELEASE_CREATE_JOB_RESULT: ${{ needs.create-release.result }}
     steps:
       - name: Checkout release commit
         uses: actions/checkout@v5
