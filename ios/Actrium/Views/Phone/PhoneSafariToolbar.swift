@@ -177,52 +177,22 @@ struct PhoneSafariToolbar: View {
         .onTapGesture(perform: beginEditingAddress)
     }
 
-    /// The capsule's leading control: a menu holding the page actions the
-    /// capsule used to spread out, bookmarking among them.
+    /// The capsule's leading control: a three-line menu that holds the page's
+    /// bookmark action and nothing else.
     private var menuButton: some View {
         Menu {
-            if tab?.supportsBookmark == true {
-                Button {
-                    toggleBookmark()
-                } label: {
-                    let isBookmarked = tab?.isBookmarked ?? false
-                    Label(
-                        isBookmarked ? TM.tabContextMenu.unbookmark() : TM.tabContextMenu.bookmark(),
-                        systemImage: isBookmarked ? "star.slash" : "star"
-                    )
-                }
-            }
-
+            let isBookmarked = tab?.isBookmarked ?? false
             Button {
-                viewModel.reloadCurrentTab()
+                toggleBookmark()
             } label: {
-                Label("Reload", systemImage: "arrow.clockwise")
+                Label(
+                    isBookmarked ? TM.tabContextMenu.unbookmark() : TM.tabContextMenu.bookmark(),
+                    systemImage: isBookmarked ? "star.slash" : "star"
+                )
             }
-
-            Divider()
-
-            Button {
-                _ = viewModel.addNewTab()
-            } label: {
-                Label("New Tab", systemImage: "plus")
-            }
-            Button {
-                _ = viewModel.openSystemTab(.history)
-            } label: {
-                Label(SystemTabType.history.title, systemImage: SystemTabType.history.icon)
-            }
-            Button {
-                _ = viewModel.openSystemTab(.bookmarks)
-            } label: {
-                Label(SystemTabType.bookmarks.title, systemImage: SystemTabType.bookmarks.icon)
-            }
-            Button {
-                _ = viewModel.openSystemTab(.settings)
-            } label: {
-                Label(SystemTabType.settings.title, systemImage: SystemTabType.settings.icon)
-            }
+            .disabled(tab?.supportsBookmark != true)
         } label: {
-            Image(systemName: "ellipsis")
+            Image(systemName: "line.3.horizontal")
                 .font(ActriumTheme.Typography.iosControlGlyph)
                 .foregroundStyle(ActriumTheme.secondaryLabel)
                 .frame(width: 30, height: 30)
