@@ -34,9 +34,23 @@ test('reads an empty chunk at EOF when the image size is chunk-aligned', async (
   expect(reader.offsets).toEqual([0, FILE_READ_CHUNK_BYTES]);
 });
 
+function isoBaseMediaSignature(brand) {
+  return [
+    0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70,
+    ...Array.from(brand, (character) => character.charCodeAt(0)),
+    0, 0, 0, 0,
+  ];
+}
+
 test.each([
   ['image/gif', [0x47, 0x49, 0x46, 0x38, 0x39, 0x61]],
   ['image/webp', [0x52, 0x49, 0x46, 0x46, 4, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]],
+  ['image/bmp', [0x42, 0x4d, 0x36, 0, 0, 0]],
+  ['image/tiff', [0x49, 0x49, 0x2a, 0x00, 0x08, 0, 0, 0]],
+  ['image/tiff', [0x4d, 0x4d, 0x00, 0x2a, 0, 0, 0, 0x08]],
+  ['image/heic', isoBaseMediaSignature('heic')],
+  ['image/heif', isoBaseMediaSignature('mif1')],
+  ['image/avif', isoBaseMediaSignature('avif')],
 ])('detects %s from the file signature', async (mediaType, signature) => {
   const reader = chunkReader(Uint8Array.from(signature));
   const uri = await readCachedImage('file-id', reader.read);

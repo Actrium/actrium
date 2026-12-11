@@ -9,6 +9,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AppRegistry,
+  BackHandler,
   NativeEventEmitter,
   NativeModules,
   Platform,
@@ -338,6 +339,16 @@ function ActriumGuestHost({ tabId, frontRevision }) {
   useEffect(() => () => engineBundle?.cleanup(), [engineBundle]);
 
   useEffect(() => {
+    if (!preview) return undefined;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      previewRequests.invalidate();
+      setPreview(null);
+      return true;
+    });
+    return () => subscription.remove();
+  }, [preview, previewRequests]);
+
+  useEffect(() => {
     let mounted = true;
     let attempts = 0;
     const pull = () => {
@@ -398,7 +409,7 @@ function ActriumGuestHost({ tabId, frontRevision }) {
             </View>
           )}
         />
-        {preview ? <CachedImagePreview key={preview.uri} uri={preview.uri} close={() => {
+        {preview ? <CachedImagePreview key={preview.fileId} uri={preview.uri} close={() => {
           previewRequests.invalidate();
           setPreview(null);
         }} /> : null}

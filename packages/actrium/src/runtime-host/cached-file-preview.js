@@ -14,6 +14,16 @@ function cachedImageMediaType(bytes) {
   if (hasBytes(bytes, [0x52, 0x49, 0x46, 0x46]) && hasBytes(bytes, [0x57, 0x45, 0x42, 0x50], 8)) {
     return 'image/webp';
   }
+  if (hasBytes(bytes, [0x42, 0x4d])) return 'image/bmp';
+  if (hasBytes(bytes, [0x49, 0x49, 0x2a, 0x00]) || hasBytes(bytes, [0x4d, 0x4d, 0x00, 0x2a])) {
+    return 'image/tiff';
+  }
+  if (hasBytes(bytes, [0x66, 0x74, 0x79, 0x70], 4)) {
+    const brand = String.fromCharCode(...bytes.subarray(8, 12));
+    if (['heic', 'heix', 'hevc', 'hevx'].includes(brand)) return 'image/heic';
+    if (['heim', 'heis', 'hevm', 'hevs', 'mif1', 'msf1'].includes(brand)) return 'image/heif';
+    if (['avif', 'avis'].includes(brand)) return 'image/avif';
+  }
   return null;
 }
 
