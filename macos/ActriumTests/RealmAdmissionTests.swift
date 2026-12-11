@@ -16,6 +16,48 @@ final class RealmAdmissionTests: XCTestCase {
     }
 
 
+    func testMembershipErrorsSelectTheRealmErrorPage() {
+        let cases: [(RealmMembershipError, String)] = [
+            (.Uncertain, "ACTR_REALM_ADMISSION_FAILED"),
+            (.InvalidInput(reason: "invalid"), "ACTR_REALM_ADMISSION_FAILED"),
+            (.KeyUnavailable, "ACTR_REALM_ADMISSION_FAILED"),
+            (.Rejected(status: 403, code: "forbidden"), "ACTR_REALM_ADMISSION_FAILED"),
+            (.Rejected(status: 410, code: "invite_used"), "ACTR_INVITE_USED"),
+            (.Rejected(status: 410, code: "invite_revoked"), "ACTR_INVITE_REVOKED"),
+            (.Rejected(status: 410, code: "invite_expired"), "ACTR_INVITE_EXPIRED"),
+            (.Rejected(status: 409, code: "invite_realm_mismatch"), "ACTR_INVITE_REALM_MISMATCH")
+        ]
+        for (error, expected) in cases {
+            XCTAssertEqual(ActrOpenFailure(error).rawValue, expected)
+        }
+    }
+
+    @MainActor
+    func testInvalidInvitesKeepTheirLocalFailureCode() async throws {
+        let preferences = try makePreferences()
+        let (body, keys) = try profile(membership: "invite-only")
+        let admission = try RealmJoinService.VerifiedProfile(
+            body: body, realmName: realmName, signingKeysJSON: keys, preferences: preferences
+        )
+        let cases = [
+            ("malformed", "ACTR_LINK_INVALID"),
+            (try inviteCode(for: "other@realm.example"), "ACTR_INVITE_REALM_MISMATCH")
+        ]
+        for (code, expected) in cases {
+            do {
+                _ = try await RealmJoinService.joinWithInvite(
+                    admission, invite: .explicit(code), label: "Test", preferences: preferences,
+                    exchange: { _, _, _, _ in throw CancellationError() },
+                    checkMembership: { _ in false }, checkCurrent: {}, validateProfile: { _ in },
+                    beforeExchange: { XCTFail("Unexpected exchange") }
+                )
+                XCTFail("Unexpected admission")
+            } catch {
+                XCTAssertEqual(ActrOpenFailure(error).rawValue, expected)
+            }
+        }
+    }
+
     @MainActor
     func testSignedOpenPolicyAllowsInviteFreeAdmission() throws {
         let (body, keys) = try profile(membership: "open")
@@ -37,7 +79,7 @@ final class RealmAdmissionTests: XCTestCase {
             try await RealmJoinService.joinOpen(verified, label: "Test")
             XCTFail("An invite-only Realm accepted an open join.")
         } catch {
-            XCTAssertEqual((error as NSError).domain, "ActrJoin")
+            XCTAssertEqual(ActrOpenFailure(error).rawValue, "ACTR_INVITE_REQUIRED")
         }
     }
 
@@ -708,7 +750,7 @@ final class RealmAdmissionTests: XCTestCase {
         return preferences
     }
 
-    private func inviteCode() throws -> String {
+    private func inviteCode(for realm: String? = nil) throws -> String {
         func base64URL(_ bytes: Data) -> String {
             bytes.base64EncodedString()
                 .replacingOccurrences(of: "+", with: "-")
@@ -716,7 +758,7 @@ final class RealmAdmissionTests: XCTestCase {
                 .replacingOccurrences(of: "=", with: "")
         }
         let invite = try JSONSerialization.data(withJSONObject: [
-            "schema": "actr.realm-invite/v1", "realm": realmName,
+            "schema": "actr.realm-invite/v1", "realm": realm ?? realmName,
             "secret": base64URL(Data(repeating: 1, count: 32))
         ])
         return "ri_" + base64URL(invite)
