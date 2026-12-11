@@ -101,7 +101,10 @@ internal sealed partial class MainForm
     private BrowserLibrarySnapshot ReadLibrary(BrowserTab tab)
     {
         if (tab.Address == NavigationPolicy.BookmarksAddress)
-            return BrowserLibrarySnapshot.Bookmarks(bookmarkStore.Load().Items);
+        {
+            bookmarkSnapshot = bookmarkStore.Load();
+            return BrowserLibrarySnapshot.Bookmarks(bookmarkSnapshot.Items);
+        }
 
         var snapshot = BrowserLibrarySnapshot.History(historyStore.LoadVisits(), tab.HistoryPageIndex);
         tab.HistoryPageIndex = snapshot.Page!.Index;

@@ -99,6 +99,10 @@ internal static partial class Program
             "A bookmark should open the local file in a new browser tab.");
         CheckLibrary(!ReferenceEquals(ActiveLibraryProbeTab(form), bookmarks), "Opening a bookmark should use a new tab.");
 
+#if ACTRIUM_CORE_BINDINGS
+        await VerifyBookmarkRefreshFromAnotherStoreAsync(form, bookmarks, bookmarksSession);
+#endif
+
         form.GetType().GetMethod("ActivateTab", PrivateInstance)!.Invoke(form, [Value(history, "Id")]);
         form.GetType().GetMethod("ClearLocalHistory", PrivateInstance)!.Invoke(form, null);
         await WaitForAsync(() => LibraryItems(historySession).Length == 0,
@@ -109,6 +113,29 @@ internal static partial class Program
         await CloseLibraryProbeTabAsync(form, history);
         await WaitForAsync(() => helper.HasExited, "The shared Helper should exit after both system tabs close.");
     }
+
+#if ACTRIUM_CORE_BINDINGS
+    private static async Task VerifyBookmarkRefreshFromAnotherStoreAsync(Form form, object bookmarks, object session)
+    {
+        const string address = "actr://realm.example/k7m2q9xh";
+        var formType = form.GetType();
+        var storeType = formType.Assembly.GetType("Actrium.Windows.BrowserBookmarkStore", throwOnError: true)!;
+        // A second window writes through its own store for the same profile.
+        var otherStore = storeType.GetMethod("CreateDefault")!.Invoke(null, null)!;
+        var added = storeType.GetMethod("AddOrUpdate")!.Invoke(otherStore,
+            ["ACTR bookmark from another window", address, DateTimeOffset.UtcNow]);
+        CheckLibrary(added is true, "The other store should save the ACTR bookmark.");
+
+        var tabId = Value(bookmarks, "Id");
+        formType.GetMethod("ActivateTab", PrivateInstance)!.Invoke(form, [tabId]);
+        await WaitForAsync(() => LibraryItems(session).Any(item => (string?)Value(item, "AppUrl") == address),
+            "The window should show the new bookmark after switching back to the RN page.");
+        var normalized = formType.GetMethod("NormalizeOptionalHostAddress", PrivateInstance)!
+            .Invoke(form, [tabId, address]);
+        CheckLibrary((string?)normalized == address, "The refreshed ACTR bookmark should pass local navigation checks.");
+        Console.WriteLine("[ok] RN bookmark refresh picks up ACTR bookmarks saved by another store for the same profile");
+    }
+#endif
 
     private static object? ActiveLibraryProbeTab(Form form) => form.GetType().GetField("activeTab", PrivateInstance)!.GetValue(form);
 
