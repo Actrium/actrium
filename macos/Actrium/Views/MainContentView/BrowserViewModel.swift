@@ -432,6 +432,11 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
         persistBrowserPageSession()
     }
 
+    func releaseRuntimeForWindowClose() {
+        invalidateRealmNavigationForWindowClose()
+        for tab in tabs { releaseTabRuntime(tab.id) }
+    }
+
     private func releaseTabRuntime(_ id: UUID, preserveRealmLoad: Bool = false) {
         cancelPackageDownload(for: id)
         pendingInstanceCreations.removeValue(forKey: id)
