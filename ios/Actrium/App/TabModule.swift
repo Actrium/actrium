@@ -272,14 +272,19 @@ class TabModule: NSObject {
                 return
             }
             
-            // Find and update tab
-            if let index = viewModel.tabs.firstIndex(where: { $0.id == uuid }) {
-                viewModel.tabs[index].isBookmarked = payloadMarked
-                viewModel.scheduleSaveTabs()
-                resolve(true)
-            } else {
+            // Persist by URL so the bookmark survives the tab closing.
+            guard viewModel.tabs.contains(where: { $0.id == uuid }) else {
                 reject("TAB_NOT_FOUND", "Tab with ID \(payloadTabId) not found", nil)
+                return
             }
+            // Propagate a rejected write: a tab with a non-http(s) address has
+            // no URL-keyed bookmark, so resolve only when the write succeeded
+            // (the ViewModel raises the changed event on success only).
+            guard viewModel.setBookmark(payloadMarked, for: uuid) else {
+                reject("BOOKMARK_UNAVAILABLE", "This tab's address cannot be bookmarked", nil)
+                return
+            }
+            resolve(true)
         }
     }
     
@@ -324,6 +329,12 @@ class TabModule: NSObject {
                     updatedTab.status = status
                 }
                 viewModel.tabs[index] = updatedTab
+                // An RN-driven URL change must update the star too, otherwise a
+                // tab that lands on a bookmarked page keeps showing an empty
+                // star (and vice versa) until the next full reload.
+                if updateAppUrl != nil {
+                    viewModel.reconcileBookmarkFlag(forTabAt: index)
+                }
                 resolve(true)
             } else {
                 reject("TAB_NOT_FOUND", "Tab with ID \(updateTabId) not found", nil)
@@ -336,7 +347,11 @@ class TabModule: NSObject {
         guard let payload = RuntimeTabMutationContract.viewState(from: options),
               !payload.scrollOffsets.isEmpty else { return }
         DispatchQueue.main.async {
-            BrowserViewModel.active?.updateScrollOffsets(
+            BrowserViewModel.instance(
+                windowId: payload.windowId,
+                containingTabId: payload.tabId,
+                reloadNonce: payload.reloadNonce
+            )?.updateScrollOffsets(
                 payload.scrollOffsets,
                 for: payload.tabId
             )

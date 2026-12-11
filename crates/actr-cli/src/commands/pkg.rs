@@ -709,6 +709,9 @@ fn print_verified_actr_package(manifest: &actr_pack::ActrPackageManifest) {
     println!("  type:        {}", manifest.actr_type());
     println!("  workload_entry: {}", manifest.workload.entry);
     println!("  profile:     {}", manifest.workload.profile);
+    if let Some(wasm) = &manifest.workload.wasm {
+        println!("  wasm_fuel:   {}", wasm.fuel_per_invocation);
+    }
     println!("  signing_key: {}", manifest.signature.key_id);
     println!("  files:       {}", manifest.files.len());
 }

@@ -2,6 +2,7 @@
 
 use actr_protocol::parse_authority_member;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
 pub struct AuthorityConfig {
@@ -19,6 +20,10 @@ pub struct AuthorityConfig {
     /// for example `["/i/"]`. Empty publishes no `links`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<String>,
+
+    /// Optional signed Publisher Profile served inline for this authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher_profile: Option<PathBuf>,
 }
 
 impl AuthorityConfig {

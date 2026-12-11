@@ -25,9 +25,14 @@ extension FocusedValues {
 
 struct BrowserWindowView: View {
     @StateObject private var themeManager = ThemeManager.shared
-    @StateObject private var viewModel = BrowserViewModel()
+    @StateObject private var viewModel: BrowserViewModel
     @ObservedObject var historyVM: HistoryViewModel
-    
+
+    init(historyVM: HistoryViewModel) {
+        self.historyVM = historyVM
+        _viewModel = StateObject(wrappedValue: BrowserViewModel(historyVM: historyVM))
+    }
+
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -67,15 +72,17 @@ struct BrowserWindowView: View {
                 guard let userInfo = notification.userInfo,
                       let url = userInfo["url"] as? URL else { return }
 
-                // Check if it's a directory or .actr file
-                var isDirectory: ObjCBool = false
-                if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) {
-                    if isDirectory.boolValue {
-                        viewModel.loadFromDevDirectory(url)
-                    } else {
-                        viewModel.importACTRPackage(from: url)
-                    }
+                // When the bridge carried the originating window, only that
+                // window handles the tap; otherwise every mounted window would
+                // open its own copy of the page.
+                if let windowIdString = userInfo[RuntimeBridgeContract.windowId] as? String,
+                   let originatingWindowId = UUID(uuidString: windowIdString),
+                   originatingWindowId != viewModel.windowId {
+                    return
                 }
+
+                viewModel.openHistoryEntry(url, inNewTab: true)
+
             }
             // Handle history item delete from RN
             .onReceive(NotificationCenter.default.publisher(for: .deleteHistoryItemFromRN)) { notification in
@@ -365,10 +372,13 @@ struct ActriumApp: App {
 
     private func openHistoryItem(_ item: HistoryItem) {
         guard let vm = focusedViewModel else { return }
-        if let url = item.appURL {
-            vm.importACTRPackage(from: url)
+        guard let url = item.appURL else { return }
+
+        guard let route = vm.openHistoryEntry(url, inNewTab: true) else { return }
+        if case .web = route {
             historyVM.recordVisit(item: item)
         }
+        // Guest imports and Realm activation record successful visits themselves.
     }
 }
 

@@ -209,6 +209,39 @@ pub enum MembershipOp {
     UpdateRealm,
     UpdateFront,
     SwitchService,
+    AuthorizeManagedServices,
+    RedeemManagedServiceInvite,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ManagedApplicationPlan {
+    pub operation_id: String,
+    pub dispatch_sha256: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub service_invites: std::collections::BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for ManagedApplicationPlan {
+    fn fmt(&self, format: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        format
+            .debug_struct("ManagedApplicationPlan")
+            .field("operation_id", &self.operation_id)
+            .field("dispatch_sha256", &self.dispatch_sha256)
+            .field(
+                "service_ids",
+                &self.service_invites.keys().collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManagedServiceTask {
+    pub operation_id: String,
+    pub service_id: String,
+    pub pool_id: String,
+    pub revision: u64,
+    pub package_ref: String,
 }
 
 /// A membership request (section 4).
@@ -258,6 +291,10 @@ pub struct MembershipRequest {
     pub front_update: Option<crate::app_profile::FrontUpdate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_update: Option<crate::app_profile::FrontUpdate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_plan: Option<ManagedApplicationPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_task: Option<ManagedServiceTask>,
     /// `update_realm`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
@@ -369,6 +406,8 @@ impl MembershipRequest {
             selection: None,
             front_update: None,
             service_update: None,
+            managed_plan: None,
+            managed_task: None,
             display_name: None,
             status: None,
             nonce: nonce.to_string(),
@@ -412,6 +451,12 @@ impl MembershipRequest {
             (MembershipOp::SwitchService, None) => return Err(invalid("missing service_update")),
             (_, Some(_)) => return Err(invalid("service_update requires switch_service")),
             _ => {}
+        }
+        if request.managed_plan.is_some() != (request.op == MembershipOp::AuthorizeManagedServices)
+            || request.managed_task.is_some()
+                != (request.op == MembershipOp::RedeemManagedServiceInvite)
+        {
+            return Err(invalid("managed scope must match the operation"));
         }
         Ok(Self {
             signed_payload,

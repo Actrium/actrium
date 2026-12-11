@@ -429,16 +429,7 @@ struct ChromeTabCardView: View {
     @EnvironmentObject private var theme: ThemeManager
 
     private func toggleBookmark() {
-        let newBookmarkStatus = !tab.isBookmarked
-        if let index = viewModel.tabs.firstIndex(where: { $0.id == tab.id }) {
-            viewModel.tabs[index].isBookmarked = newBookmarkStatus
-            viewModel.scheduleSaveTabs()
-        }
-        NotificationCenter.default.post(
-            name: .tabBookmarkChangedFromNative,
-            object: nil,
-            userInfo: tab.runtimeBookmarkChangedUserInfo(isBookmarked: newBookmarkStatus)
-        )
+        viewModel.toggleBookmark(for: tab.id)
     }
 
     private func closeOtherTabs() {
@@ -487,7 +478,7 @@ struct ChromeTabCardView: View {
             viewModel.loadSnapshotIfNeeded(for: tab.id)
         }
         .contextMenu {
-            if tab.title != TM.active.blackTab() {
+            if tab.title != TM.active.blackTab(), tab.supportsBookmark {
                 Button {
                     toggleBookmark()
                 } label: {

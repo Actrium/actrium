@@ -1,0 +1,627 @@
+package io.actrium.app.renderer
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.view.SurfaceControlViewHost
+import android.view.SurfaceView
+import androidx.core.os.BundleCompat
+import io.actrium.app.core.log.AppLog
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Host-side renderer process pool, mirroring the macOS RendererProcessPool:
+ *
+ *  - a tab is assigned to a process by fingerprint (publisher domain);
+ *    tabs of the same fingerprint share a process, different fingerprints
+ *    are process-isolated;
+ *  - fixed slots (`:renderer0..3`); a free slot is used first, otherwise an
+ *    idle slot (no tabs) is evicted;
+ *  - process death is surfaced through the ServiceConnection and reported to
+ *    [onRendererCrashed] so the shell can offer a reload.
+ */
+data class RendererTabAttachment(
+    val tabId: String,
+    val frontRevision: String,
+    val attachmentId: String,
+)
+
+enum class RendererAttachResult {
+    ATTACHED,
+    SUPERSEDED,
+    FAILED,
+}
+
+class RendererProcessPool(
+    private val context: Context,
+    private val onRendererCrashed: (fingerprint: String, attachments: Set<RendererTabAttachment>) -> Unit,
+    private val capabilityHandler: KeelCapabilityHandler,
+    private val onTabClosed: (tabId: String) -> Unit = {},
+) {
+
+    private val appContext = context.applicationContext
+    private val executor = Executors.newSingleThreadExecutor()
+    /** Dedicated lane for the only blocking binder call (captureTab): a
+     *  wedged renderer main thread must never freeze the pool executor, or
+     *  every attach/close/viewport behind it would stall. A stuck capture
+     *  only occupies this sacrificial thread. */
+    private val snapshotExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val closed = AtomicBoolean(false)
+
+    private data class PendingAttachment(val tabId: String, val frontRevision: String)
+
+    private class Slot(val serviceClass: Class<out RendererService>) {
+        @Volatile
+        var service: IRendererService? = null
+        var connection: ServiceConnection? = null
+
+        @Volatile
+        var fingerprint: String? = null
+        val tabIds = ConcurrentHashMap.newKeySet<String>()
+        val tabProfiles = ConcurrentHashMap<String, String>()
+        val tabPackages = ConcurrentHashMap<String, ByteArray>()
+        val tabRevisions = ConcurrentHashMap<String, String>()
+        val tabAttachments = ConcurrentHashMap<String, String>()
+        val pendingAttachments = ConcurrentHashMap<String, PendingAttachment>()
+    }
+
+    private data class PreviousTabState(
+        val slot: Slot,
+        val profileJson: String?,
+        val packageBytes: ByteArray?,
+        val frontRevision: String,
+        val attachmentId: String,
+    )
+
+    private val slots = listOf(
+        Slot(RendererService0::class.java),
+        Slot(RendererService1::class.java),
+        Slot(RendererService2::class.java),
+        Slot(RendererService3::class.java),
+    )
+
+    /**
+     * Attaches [tabId] to its fingerprint's process, feeds the verified
+     * package, then embeds the renderer's SurfacePackage into [surfaceView].
+     * Blocking work happens on the pool executor; SurfaceView mutation happens
+     * on the main thread after [shouldEmbed] confirms the selection is current.
+     *
+     * With [reuseLoaded] the feed is skipped when the slot still holds this
+     * tab's package — the renderer keeps the guest's live state, so switching
+     * back to a tab restores it instantly instead of reloading.
+     */
+    fun attach(
+        tabId: String,
+        fingerprint: String,
+        surfaceView: SurfaceView,
+        packageBytes: ByteArray? = null,
+        profileJson: String,
+        frontRevision: String,
+        attachmentId: String,
+        reuseLoaded: Boolean = false,
+        shouldEmbed: () -> Boolean = { true },
+        beforeCommit: () -> Unit = {},
+        afterCommit: () -> Unit = {},
+        onComplete: (result: RendererAttachResult, errorMessage: String?) -> Unit = { _, _ -> },
+    ) {
+        val accepted = execute {
+            val previous = slots.firstOrNull { tabId in it.tabIds }?.let { slot ->
+                slot.tabRevisions[tabId]?.let { revision ->
+                    slot.tabAttachments[tabId]?.let { attachment ->
+                        PreviousTabState(
+                            slot,
+                            slot.tabProfiles[tabId],
+                            slot.tabPackages[tabId],
+                            revision,
+                            attachment,
+                        )
+                    }
+                }
+            }
+            try {
+                // The check runs on the pool executor, so the slot maps are
+                // stable while deciding whether a re-feed is needed.
+                val alreadyLoaded = reuseLoaded &&
+                    slots.any {
+                        tabId in it.tabIds && it.tabPackages.containsKey(tabId) &&
+                            it.tabRevisions[tabId] == frontRevision
+                    }
+                val slot = acquireSlot(tabId, fingerprint)
+                slot.pendingAttachments[attachmentId] = PendingAttachment(tabId, frontRevision)
+                val service = slot.service ?: error("renderer slot unavailable")
+                val width = surfaceView.width.takeIf { it > 0 } ?: surfaceView.holder.surfaceFrame.width()
+                val height = surfaceView.height.takeIf { it > 0 } ?: surfaceView.holder.surfaceFrame.height()
+                val config = Bundle().apply {
+                    putString("fingerprint", fingerprint)
+                    putString("frontRevision", frontRevision)
+                }
+                val result = service.attachTab(
+                    tabId,
+                    surfaceView.hostToken,
+                    width,
+                    height,
+                    config,
+                )
+                val surfacePackage = BundleCompat.getParcelable(
+                    result,
+                    RendererService.KEY_SURFACE_PACKAGE,
+                    SurfaceControlViewHost.SurfacePackage::class.java,
+                ) ?: error("renderer returned no SurfacePackage")
+                val packageReplaced = packageBytes != null && !alreadyLoaded
+                if (packageReplaced) {
+                    feedPackage(service, tabId, packageBytes!!, profileJson, frontRevision, attachmentId)?.let { message ->
+                        error(message)
+                    }
+                }
+                mainHandler.post embedCheck@{
+                    // Keep the previous surface visible until its replacement
+                    // is ready, and never let a stale attach replace a newer
+                    // selection while this completion waits on the main queue.
+                    if (!shouldEmbed()) {
+                        restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+                            onComplete(RendererAttachResult.SUPERSEDED, null)
+                        }
+                        return@embedCheck
+                    }
+                    // commitPackage blocks until the renderer finishes mounting
+                    // the guest (its runOnMainAndWait can take seconds), so it
+                    // must not run on Home's main thread: a slow mount would
+                    // freeze host input and the surface swap would never happen.
+                    // The binder call stays synchronous on the pool executor;
+                    // only the surface swap needs the main thread.
+                    val committed = execute {
+                        val commitError = try {
+                            // A dead renderer or missing stage must still enter
+                            // the normal attach failure path.
+                            if (packageReplaced) service.commitPackage(tabId, attachmentId) else null
+                        } catch (e: Exception) {
+                            AppLog.e(TAG, e) { "failed to commit tab $tabId ($fingerprint)" }
+                            e.message ?: "The Guest could not be committed"
+                        }
+                        mainHandler.post swap@{
+                            when {
+                                commitError != null -> {
+                                    // A renderer rejection must not publish the
+                                    // replacement surface.
+                                    restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+                                        onComplete(RendererAttachResult.FAILED, commitError)
+                                    }
+                                }
+                                !shouldEmbed() -> {
+                                    restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+                                        onComplete(RendererAttachResult.SUPERSEDED, null)
+                                    }
+                                }
+                                else -> try {
+                                    slot.tabProfiles[tabId] = profileJson
+                                    slot.tabRevisions[tabId] = frontRevision
+                                    slot.tabAttachments[tabId] = attachmentId
+                                    if (packageBytes != null) slot.tabPackages[tabId] = packageBytes
+                                    beforeCommit()
+                                    surfaceView.setChildSurfacePackage(surfacePackage)
+                                    afterCommit()
+                                    slot.pendingAttachments.remove(attachmentId)
+                                    AppLog.i(TAG) { "embedded tab $tabId ($fingerprint) into host surface" }
+                                    onComplete(RendererAttachResult.ATTACHED, null)
+                                } catch (e: Exception) {
+                                    AppLog.e(TAG, e) { "failed to embed tab $tabId ($fingerprint)" }
+                                    val message = e.message ?: "The Guest could not be committed"
+                                    restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+                                        onComplete(RendererAttachResult.FAILED, message)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (!committed) {
+                        restoreSupersededAttachment(tabId, frontRevision, attachmentId, previous) {
+                            onComplete(RendererAttachResult.FAILED, "The renderer process pool is closed")
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                restorePreviousTab(tabId, frontRevision, attachmentId, previous)
+                AppLog.e(TAG, e) { "failed to attach tab $tabId ($fingerprint)" }
+                val message = e.message ?: "The Guest could not be attached"
+                mainHandler.post { onComplete(RendererAttachResult.FAILED, message) }
+            }
+        }
+        if (!accepted) {
+            mainHandler.post {
+                onComplete(RendererAttachResult.FAILED, "The renderer process pool is closed")
+            }
+        }
+    }
+
+    /** A superseded replacement was only staged, so the mounted Guest and its
+     *  in-memory state are untouched. Discard that attachment's stage and put
+     *  the previous slot metadata back before Home cleans up its registration. */
+    private fun restoreSupersededAttachment(
+        tabId: String,
+        frontRevision: String,
+        attachmentId: String,
+        previous: PreviousTabState?,
+        completion: () -> Unit,
+    ) {
+        val accepted = execute {
+            try {
+                val slot = previous?.slot ?: slots.firstOrNull { tabId in it.tabIds }
+                runCatching { slot?.service?.discardPackage(tabId, attachmentId) }
+                    .onFailure { AppLog.w(TAG, it) { "failed to discard superseded package $tabId" } }
+                restorePreviousTab(tabId, frontRevision, attachmentId, previous)
+            } finally {
+                mainHandler.post { completion() }
+            }
+        }
+        if (!accepted) mainHandler.post { completion() }
+    }
+
+    /** Restores the previous revision when replacing an existing tab fails.
+     *  Home can then clean up the failed revision without closing the Guest
+     *  whose surface and renderer state are still visible. */
+    private fun restorePreviousTab(
+        tabId: String,
+        failedRevision: String,
+        failedAttachmentId: String,
+        previous: PreviousTabState?,
+    ) {
+        previous ?: return
+        if (previous.slot.tabRevisions[tabId] != failedRevision ||
+            previous.slot.tabAttachments[tabId] != failedAttachmentId
+        ) {
+            return
+        }
+        if (previous.profileJson == null) {
+            previous.slot.tabProfiles.remove(tabId)
+        } else {
+            previous.slot.tabProfiles[tabId] = previous.profileJson
+        }
+        previous.slot.tabRevisions[tabId] = previous.frontRevision
+        previous.slot.tabAttachments[tabId] = previous.attachmentId
+        if (previous.packageBytes == null) {
+            previous.slot.tabPackages.remove(tabId)
+        } else {
+            previous.slot.tabPackages[tabId] = previous.packageBytes
+        }
+    }
+
+    /** Ships verified bytes over an fd; the renderer closes its dup after
+     *  reading. The local descriptor is closed here — the binder transfer
+     *  gives the renderer its own copy. */
+    private fun feedPackage(
+        service: IRendererService,
+        tabId: String,
+        packageBytes: ByteArray,
+        profileJson: String?,
+        frontRevision: String,
+        attachmentId: String,
+    ): String? {
+        val temp = File.createTempFile("guest-feed", ".actr", appContext.cacheDir)
+        try {
+            temp.writeBytes(packageBytes)
+            ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                return service.loadPackage(tabId, fd, profileJson, frontRevision, attachmentId)
+            }
+        } finally {
+            temp.delete()
+        }
+    }
+
+    fun setViewport(tabId: String, width: Int, height: Int) {
+        execute {
+            val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
+            runCatching { slot.service?.setViewport(tabId, width, height) }
+        }
+    }
+
+    /** Has the renderer draw the tab's view into a PNG thumbnail. The
+     *  blocking binder transaction runs on a dedicated thread (never the pool
+     *  executor), and the callback fires on the main thread with the PNG
+     *  bytes, or null when the tab is gone or the capture failed. The caller
+     *  decides how long to wait; a late result is discarded by its guard. */
+    fun captureSnapshot(tabId: String, maxWidth: Int, callback: (ByteArray?) -> Unit) {
+        execute {
+            val service = slots.firstOrNull { tabId in it.tabIds }?.service
+            if (service == null) {
+                mainHandler.post { callback(null) }
+                return@execute
+            }
+            snapshotExecutor.execute {
+                val bytes = runCatching {
+                    service.captureTab(tabId, maxWidth)?.use { fd ->
+                        ParcelFileDescriptor.AutoCloseInputStream(fd).use { stream -> stream.readBytes() }
+                    }
+                }.onFailure { e -> AppLog.w(TAG, e) { "failed to capture tab $tabId" } }.getOrNull()
+                mainHandler.post { callback(bytes) }
+            }
+        }
+    }
+
+    /** Releases only this attempt's staged or committed ownership. Another
+     *  pending attempt for the same tab keeps the renderer and its stages alive. */
+    fun closeTabIfAttachment(tabId: String, frontRevision: String, attachmentId: String) {
+        execute {
+            val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
+            slot.pendingAttachments.remove(attachmentId)
+            runCatching { slot.service?.discardPackage(tabId, attachmentId) }
+                .onFailure { AppLog.w(TAG, it) { "failed to discard attachment $attachmentId" } }
+
+            val hasPendingReplacement = slot.pendingAttachments.values.any { it.tabId == tabId }
+            val activeMatches = slot.tabRevisions[tabId] == frontRevision &&
+                slot.tabAttachments[tabId] == attachmentId
+            val hasCommittedOwner = slot.tabAttachments.containsKey(tabId)
+            if (hasPendingReplacement) {
+                if (activeMatches) clearCommittedTab(slot, tabId, keepMembership = true)
+                return@execute
+            }
+            if (!activeMatches && hasCommittedOwner) return@execute
+
+            runCatching { slot.service?.closeTab(tabId) }
+                .onFailure { AppLog.w(TAG, it) { "failed to release superseded tab $tabId" } }
+            clearCommittedTab(slot, tabId, keepMembership = false)
+        }
+    }
+
+    private fun clearCommittedTab(slot: Slot, tabId: String, keepMembership: Boolean) {
+        if (!keepMembership) slot.tabIds.remove(tabId)
+        slot.tabProfiles.remove(tabId)
+        slot.tabPackages.remove(tabId)
+        slot.tabRevisions.remove(tabId)
+        slot.tabAttachments.remove(tabId)
+    }
+
+    fun closeTab(tabId: String) {
+        execute {
+            val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
+            runCatching { slot.service?.closeTab(tabId) }
+            slot.tabIds.remove(tabId)
+            slot.tabProfiles.remove(tabId)
+            slot.tabPackages.remove(tabId)
+            slot.tabRevisions.remove(tabId)
+            slot.tabAttachments.remove(tabId)
+            slot.pendingAttachments.entries.removeIf { it.value.tabId == tabId }
+            onTabClosed(tabId)
+        }
+    }
+
+    fun emitGuestEvent(tabId: String, eventName: String, payloadJson: String) {
+        execute {
+            val slot = slots.firstOrNull { tabId in it.tabIds } ?: return@execute
+            val service = slot.service ?: return@execute
+            runCatching {
+                CapabilityPayloadIO.write(appContext.cacheDir, payloadJson).use { fd ->
+                    service.emitGuestEvent(tabId, eventName, fd)
+                }
+            }.onFailure { AppLog.e(TAG, it) { "failed to emit $eventName for $tabId" } }
+        }
+    }
+
+    fun shutdown() {
+        if (!closed.compareAndSet(false, true)) return
+        execute {
+            slots.forEach { slot ->
+                slot.connection?.let { runCatching { appContext.unbindService(it) } }
+                slot.connection = null
+                slot.service = null
+                slot.fingerprint = null
+                slot.tabIds.clear()
+                slot.tabProfiles.clear()
+                slot.tabPackages.clear()
+                slot.tabRevisions.clear()
+                slot.tabAttachments.clear()
+                slot.pendingAttachments.clear()
+            }
+        }
+        executor.shutdown()
+        snapshotExecutor.shutdown()
+    }
+
+    private fun execute(block: () -> Unit): Boolean {
+        return try {
+            executor.execute(block)
+            true
+        } catch (_: RejectedExecutionException) {
+            // The renderer process is being torn down and cannot accept more work.
+            false
+        }
+    }
+
+    // ---- slot management (pool executor only, except binding callbacks) ----
+
+    private fun acquireSlot(tabId: String, fingerprint: String): Slot {
+        slots.firstOrNull { tabId in it.tabIds }?.let { slot ->
+            require(slot.fingerprint == fingerprint) { "The tab identity does not match its renderer origin" }
+            return slot
+        }
+        slots.firstOrNull { it.fingerprint == fingerprint && it.service != null }?.let { slot ->
+            slot.tabIds += tabId
+            return slot
+        }
+        val slot = slots.firstOrNull { it.service == null && it.tabIds.isEmpty() }
+            ?: evictIdleSlot(fingerprint)
+        bindSlot(slot, fingerprint)
+        slot.tabIds += tabId
+        return slot
+    }
+
+    private fun evictIdleSlot(fingerprint: String): Slot {
+        val idle = slots.firstOrNull { it.tabIds.isEmpty() && it.service != null }
+            ?: throw IllegalStateException("Renderer process pool is full (all slots host tabs)")
+        AppLog.i(TAG) { "evicting idle renderer ${idle.fingerprint} for $fingerprint" }
+        idle.connection?.let { runCatching { appContext.unbindService(it) } }
+        idle.connection = null
+        idle.service = null
+        idle.fingerprint = null
+        idle.tabProfiles.clear()
+        idle.tabPackages.clear()
+        idle.tabRevisions.clear()
+        idle.tabAttachments.clear()
+        idle.pendingAttachments.clear()
+        return idle
+    }
+
+    private fun bindSlot(slot: Slot, fingerprint: String) {
+        if (slot.service != null) {
+            slot.fingerprint = fingerprint
+            return
+        }
+        slot.connection?.let { runCatching { appContext.unbindService(it) } }
+        slot.connection = null
+        val latch = CountDownLatch(1)
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                try {
+                    if (slot.connection !== this) return
+                    val service = IRendererService.Stub.asInterface(binder)
+                    service.registerHost(hostCallback(slot, service))
+                    slot.service = service
+                    slot.fingerprint = fingerprint
+                } catch (e: Exception) {
+                    AppLog.e(TAG, e) { "failed to initialize renderer callback ${slot.serviceClass.simpleName}" }
+                    slot.service = null
+                } finally {
+                    latch.countDown()
+                }
+            }
+
+            override fun onServiceDisconnected(name: ComponentName) {
+                handleProcessDeath(slot, this)
+            }
+
+            override fun onBindingDied(name: ComponentName) {
+                handleProcessDeath(slot, this)
+            }
+
+            override fun onNullBinding(name: ComponentName) {
+                latch.countDown()
+            }
+        }
+        val intent = Intent(appContext, slot.serviceClass)
+        slot.connection = connection
+        try {
+            check(appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)) {
+                "bindService failed for ${slot.serviceClass.simpleName}"
+            }
+            check(latch.await(BIND_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                "renderer process did not become ready in time"
+            }
+            check(slot.service != null) { "renderer returned a null binding" }
+        } catch (e: Exception) {
+            if (slot.connection === connection) slot.connection = null
+            slot.service = null
+            slot.fingerprint = null
+            runCatching { appContext.unbindService(connection) }
+            throw e
+        }
+    }
+
+    private fun hostCallback(slot: Slot, targetService: IRendererService) = object : IRendererHost.Stub() {
+        override fun onGuestReady(tabId: String) {
+            AppLog.i(TAG) { "guest ready: $tabId (${slot.fingerprint})" }
+        }
+
+        override fun onGuestError(tabId: String, message: String) {
+            AppLog.e(TAG) { "guest error: $tabId (${slot.fingerprint}): $message" }
+        }
+
+        override fun onCapabilityRequest(
+            tabId: String,
+            frontRevision: String?,
+            requestId: String,
+            moduleId: String,
+            method: String,
+            payloadFd: ParcelFileDescriptor?,
+        ) {
+            val requestRevision = frontRevision.orEmpty()
+            val responded = AtomicBoolean(false)
+            val completion: (KeelCapabilityResult) -> Unit = { result ->
+                if (responded.compareAndSet(false, true)) {
+                    completeCapability(targetService, requestId, result)
+                }
+            }
+            val accepted = execute request@{
+                val fingerprint = slot.fingerprint
+                if (payloadFd == null || fingerprint == null || tabId !in slot.tabIds ||
+                    requestRevision.isEmpty() || slot.tabRevisions[tabId] != requestRevision
+                ) {
+                    payloadFd?.close()
+                    completion(KeelCapabilityResult.failure("The renderer origin is unavailable"))
+                    return@request
+                }
+                try {
+                    val request = KeelCapabilityRequest(
+                        tabId = tabId,
+                        frontRevision = requestRevision,
+                        fingerprint = fingerprint,
+                        profileJson = slot.tabProfiles[tabId],
+                        packageBytes = slot.tabPackages[tabId],
+                        moduleId = moduleId,
+                        method = method,
+                        payloadJson = CapabilityPayloadIO.read(payloadFd),
+                    )
+                    capabilityHandler.handle(request, completion)
+                } catch (e: Exception) {
+                    AppLog.e(TAG, e) { "capability dispatch failed: $moduleId.$method" }
+                    completion(KeelCapabilityResult.failure(e.message ?: "Capability dispatch failed"))
+                }
+            }
+            if (!accepted) payloadFd?.close()
+        }
+    }
+
+    private fun completeCapability(
+        targetService: IRendererService,
+        requestId: String,
+        result: KeelCapabilityResult,
+    ) {
+        execute {
+            runCatching {
+                CapabilityPayloadIO.write(appContext.cacheDir, result.payload).use { fd ->
+                    targetService.resolveCapability(requestId, result.success, fd)
+                }
+            }.onFailure { AppLog.e(TAG, it) { "failed to return capability result $requestId" } }
+        }
+    }
+
+    private fun handleProcessDeath(slot: Slot, connection: ServiceConnection) {
+        execute {
+            if (slot.connection !== connection) return@execute
+            val fingerprint = slot.fingerprint ?: return@execute
+            val affectedTabs = slot.tabIds.mapNotNull { tabId ->
+                val revision = slot.tabRevisions[tabId] ?: return@mapNotNull null
+                val attachment = slot.tabAttachments[tabId] ?: return@mapNotNull null
+                RendererTabAttachment(tabId, revision, attachment)
+            }.toSet()
+            AppLog.e(TAG) { "renderer process died: $fingerprint, tabs=${affectedTabs.map { it.tabId }}" }
+            slot.connection = null
+            slot.service = null
+            slot.fingerprint = null
+            slot.tabIds.clear()
+            slot.tabProfiles.clear()
+            slot.tabPackages.clear()
+            slot.tabRevisions.clear()
+            slot.tabAttachments.clear()
+            slot.pendingAttachments.clear()
+            runCatching { appContext.unbindService(connection) }
+            mainHandler.post { onRendererCrashed(fingerprint, affectedTabs) }
+        }
+    }
+
+    companion object {
+        private const val TAG = "RendererProcessPool"
+        private const val BIND_TIMEOUT_SECONDS = 15L
+    }
+}

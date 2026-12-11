@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "actr"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "actr-config",
  "actr-framework",
@@ -16,7 +16,7 @@ dependencies = [
 
 [[package]]
 name = "actr-cabi"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "actr-config",
  "actr-framework",
@@ -34,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "actr-cli"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "actr",
  "actr-cli",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "actr-config"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "actr-protocol",
  "chrono",
@@ -143,7 +143,7 @@ dependencies = [
 
 [[package]]
 name = "actr-framework"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "actr-protocol",
  "actr-web-abi",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "actr-framework-protoc-codegen"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "actr-framework",
  "actr-protocol",
@@ -197,11 +197,11 @@ dependencies = [
 
 [[package]]
 name = "actr-hlc"
-version = "0.11.0"
+version = "0.13.0"
 
 [[package]]
 name = "actr-hyper"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "actr-config",
  "actr-framework",
@@ -291,7 +291,7 @@ dependencies = [
 
 [[package]]
 name = "actr-mock-loran"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "actr-protocol",
  "actr-relay-security",
@@ -324,7 +324,7 @@ dependencies = [
 
 [[package]]
 name = "actr-pack"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "actr-config",
  "actr-framework",
@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "actr-platform-native"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "actr-hyper",
  "actr-platform-traits",
@@ -371,7 +371,7 @@ dependencies = [
 
 [[package]]
 name = "actr-platform-traits"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "async-trait",
  "hex",
@@ -380,7 +380,7 @@ dependencies = [
 
 [[package]]
 name = "actr-protocol"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -409,7 +409,7 @@ dependencies = [
 
 [[package]]
 name = "actr-relay-security"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "chacha20poly1305",
  "curve25519-dalek",
@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "actr-runtime"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "actr-framework",
  "actr-protocol",
@@ -438,7 +438,7 @@ dependencies = [
 
 [[package]]
 name = "actr-runtime-mailbox"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "actr-protocol",
  "anyhow",
@@ -457,7 +457,7 @@ dependencies = [
 
 [[package]]
 name = "actr-service-compat"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "actr-protocol",
  "anyhow",
@@ -476,7 +476,7 @@ dependencies = [
 
 [[package]]
 name = "actr-web-abi"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "async-trait",
  "js-sys",
@@ -488,7 +488,7 @@ dependencies = [
 
 [[package]]
 name = "actr-web-protoc-codegen"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -522,7 +522,7 @@ dependencies = [
 
 [[package]]
 name = "actrium-core"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "actr-config",
  "actr-pack",
@@ -547,7 +547,7 @@ dependencies = [
 
 [[package]]
 name = "actrium-runtime"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "actr-relay-security",
  "actrium-core",
@@ -960,6 +960,55 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "asp-agent"
+version = "0.13.0"
+dependencies = [
+ "actr-config",
+ "actr-pack",
+ "actr-protocol",
+ "anyhow",
+ "asp-protocol",
+ "base64 0.22.1",
+ "clap",
+ "ed25519-dalek",
+ "hex",
+ "libc",
+ "rcgen",
+ "reqwest 0.12.28",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "toml 1.2.1+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "x509-parser 0.18.1",
+]
+
+[[package]]
+name = "asp-protocol"
+version = "0.13.0"
+dependencies = [
+ "actr-pack",
+ "actr-protocol",
+ "anyhow",
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "uuid",
 ]
 
 [[package]]
@@ -3550,6 +3599,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215"
 dependencies = [
  "cc",
+ "openssl-sys",
  "pkg-config",
  "sqlcipher-src",
  "vcpkg",
@@ -3596,7 +3646,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "loran-admin"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "actr-protocol",
  "chrono",
@@ -3618,8 +3668,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "loran-asp"
+version = "0.13.0"
+dependencies = [
+ "actr-hyper",
+ "actr-pack",
+ "actr-protocol",
+ "anyhow",
+ "argon2",
+ "asp-protocol",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "clap",
+ "ed25519-dalek",
+ "hex",
+ "hyper",
+ "hyper-util",
+ "rcgen",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tower",
+ "tracing",
+ "url",
+ "uuid",
+ "x509-parser 0.18.1",
+]
+
+[[package]]
 name = "loran-issuer"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "actr-hyper",
  "actr-mock-loran",
@@ -3665,9 +3754,10 @@ dependencies = [
 
 [[package]]
 name = "loran-packages"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "actr-pack",
+ "actr-protocol",
  "axum",
  "base64 0.22.1",
  "ed25519-dalek",
@@ -3686,7 +3776,7 @@ dependencies = [
 
 [[package]]
 name = "loran-platform"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "actr-protocol",
  "anyhow",
@@ -3738,7 +3828,7 @@ dependencies = [
 
 [[package]]
 name = "loran-proto"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "prost",
  "prost-types",
@@ -3749,7 +3839,7 @@ dependencies = [
 
 [[package]]
 name = "loran-publisher-registry"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "actr-protocol",
  "axum",
@@ -3773,7 +3863,7 @@ dependencies = [
 
 [[package]]
 name = "loran-relay"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -3791,7 +3881,7 @@ dependencies = [
 
 [[package]]
 name = "loran-relay-protocol"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "bytes",
  "serde",
@@ -3801,15 +3891,18 @@ dependencies = [
 
 [[package]]
 name = "loran-sdk"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "loran-admin",
 ]
 
 [[package]]
 name = "loran-server"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
+ "actr-config",
+ "actr-framework",
+ "actr-hyper",
  "actr-pack",
  "actr-protocol",
  "actr-relay-security",
@@ -3833,6 +3926,7 @@ dependencies = [
  "jsonwebtoken",
  "lazy_static",
  "libc",
+ "loran-asp",
  "loran-issuer",
  "loran-packages",
  "loran-platform",
@@ -3862,6 +3956,7 @@ dependencies = [
  "rcgen",
  "reqwest 0.12.28",
  "rustls",
+ "semver",
  "serde",
  "serde_json",
  "serial_test",
@@ -3897,7 +3992,7 @@ dependencies = [
 
 [[package]]
 name = "loran-signaling"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "actr-protocol",
  "anyhow",
@@ -3929,7 +4024,7 @@ dependencies = [
 
 [[package]]
 name = "loran-signer"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3966,7 +4061,7 @@ dependencies = [
 
 [[package]]
 name = "loran-stun"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3979,7 +4074,7 @@ dependencies = [
 
 [[package]]
 name = "loran-turn"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "actr-protocol",
  "anyhow",
@@ -4575,6 +4670,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
+name = "openssl-src"
+version = "300.6.1+3.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46eb8fb9fb3b61ce1c0f8a026c4c1a0714d3a9e138e7fbde78753ce2babc3846"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "openssl-sys"
 version = "0.9.118"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4582,6 +4686,7 @@ checksum = "19c413d6ec9ebaf5e1c829d355cb3e9f783778d700f135be0921d52fce3c60ae"
 dependencies = [
  "cc",
  "libc",
+ "openssl-src",
  "pkg-config",
  "vcpkg",
 ]
@@ -6261,9 +6366,9 @@ dependencies = [
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -6282,18 +6387,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",

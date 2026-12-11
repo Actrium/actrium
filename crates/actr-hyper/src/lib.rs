@@ -164,6 +164,8 @@ pub mod dispatch;
 #[cfg(not(target_arch = "wasm32"))]
 mod package_runtime;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod verifier;
+#[cfg(not(target_arch = "wasm32"))]
 pub use package_runtime::{
     read_v2_lock as verified_package_lock, read_v2_lock_with as verified_package_lock_with,
     validate_realm_front_dependency,
@@ -225,7 +227,7 @@ pub use issuer_client::{
 pub mod realm_membership;
 // Conflict-key dispatch scheduling (B2).
 #[cfg(not(target_arch = "wasm32"))]
-pub use config::DispatchConcurrency;
+pub use config::{DispatchConcurrency, WasmFuelPolicy};
 #[cfg(not(target_arch = "wasm32"))]
 pub use dispatch::{
     ConflictKeyError, ConflictKeySpec, ConflictKeySpecBuilder, KeySource, PayloadFieldKind,
@@ -482,6 +484,7 @@ struct Attachment {
     /// registration inputs.
     verified: Option<VerifiedRuntimePackage>,
     v2_service_spec: Option<ServiceSpec>,
+    precheck: Option<verifier::Snapshot>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -657,6 +660,8 @@ pub(crate) struct LoadedWorkload {
     pub v2_service_spec: Option<ServiceSpec>,
     /// Backend selected from the signed workload profile or legacy target.
     pub binary_kind: BinaryKind,
+    /// Whether the loaded WASM component runs with scoped egress active.
+    pub scoped_egress: bool,
     /// Ready-to-attach runtime workload.
     pub workload: crate::workload::Workload,
 }
@@ -987,6 +992,20 @@ impl Node<Init> {
             .link(FrontWorkload { events })
             .await?;
         let attachment = attached.attachment.as_mut().expect("attached Front");
+        if attachment.node.config.verifier.is_some() {
+            let components = verifier::keel_components(front_manifest, front.bytes());
+            let verified_components = components.is_some();
+            let mut snapshot = verifier::Snapshot::package(
+                front_manifest,
+                actr_protocol::verifier::hash_bytes(front.bytes()),
+                components,
+                false,
+            );
+            if !verified_components {
+                snapshot.capabilities.catalog_digest = None;
+            }
+            attachment.precheck = Some(snapshot);
+        }
         attachment.verified = Some(front_identity);
         Ok(attached)
     }
@@ -1094,7 +1113,16 @@ impl Node<Init> {
             runtime_config.wasi_data_access,
         );
         let loaded = load_workload_package_inner(&self.hyper, package, wasi_data_dir).await?;
-        self.finish_package_attach(loaded).await
+        let precheck = runtime_config.verifier.as_ref().map(|_| {
+            let RuntimePackageManifest::V2(manifest) = &loaded.verified.manifest;
+            verifier::Snapshot::package(
+                manifest,
+                actr_protocol::verifier::hash_bytes(package.bytes()),
+                None,
+                loaded.scoped_egress,
+            )
+        });
+        self.finish_package_attach(loaded, precheck).await
     }
 
     /// Verify a local OCI package and attach it to this Node.
@@ -1136,7 +1164,7 @@ impl Node<Init> {
         ))]
         {
             let loaded = load_oci_workload(&self.hyper, config, verified.package).await?;
-            self.finish_package_attach(loaded).await
+            self.finish_package_attach(loaded, None).await
         }
         #[cfg(not(all(
             feature = "oci-engine",
@@ -1170,7 +1198,11 @@ impl Node<Init> {
             .ok_or_else(|| HyperError::Config("OCI requires [hyper.oci] host configuration".into()))
     }
 
-    async fn finish_package_attach(self, loaded: LoadedWorkload) -> HyperResult<Node<Attached>> {
+    async fn finish_package_attach(
+        self,
+        loaded: LoadedWorkload,
+        precheck: Option<verifier::Snapshot>,
+    ) -> HyperResult<Node<Attached>> {
         let mut runtime_config = self
             .pending_runtime_config
             .expect("Node<Init> without pending runtime config");
@@ -1215,6 +1247,7 @@ impl Node<Init> {
                 node: node_inner,
                 verified: Some(loaded.verified),
                 v2_service_spec: loaded.v2_service_spec,
+                precheck,
             }),
             pending_runtime_config: None,
             pending_linked_manifest: None,
@@ -1283,6 +1316,7 @@ impl Node<Init> {
                 node: node_inner,
                 verified: None,
                 v2_service_spec: None,
+                precheck: None,
             }),
             pending_runtime_config: None,
             pending_linked_manifest: None,
@@ -1617,7 +1651,7 @@ impl Node<Attached> {
     /// identity. No Publisher private key is involved.
     pub async fn register(self, issuer_endpoint: &str) -> HyperResult<Node<Registered>> {
         let service_spec = self.derived_service_spec()?;
-        self.register_with_inner(issuer_endpoint, service_spec, false)
+        self.register_with_inner(issuer_endpoint, service_spec, false, false)
             .await
     }
 
@@ -1627,7 +1661,27 @@ impl Node<Attached> {
         issuer_endpoint: &str,
     ) -> HyperResult<Node<Registered>> {
         let service_spec = self.derived_service_spec()?;
-        self.register_with_inner(issuer_endpoint, service_spec, true)
+        self.register_with_inner(issuer_endpoint, service_spec, true, false)
+            .await
+    }
+
+    /// Register a packaged workload and reuse its Actr ID after a transport
+    /// failure or restart with the same Actr and Realm client keys.
+    pub async fn register_managed(
+        self,
+        issuer_endpoint: &str,
+        open_service: bool,
+    ) -> HyperResult<Node<Registered>> {
+        let mut service_spec = self.derived_service_spec()?;
+        if let Some(spec) = service_spec.as_mut()
+            && let Some(published_at) = spec.published_at
+        {
+            spec.published_at = Some(managed_service_published_at(
+                &self.hyper.config.data_dir,
+                published_at,
+            )?);
+        }
+        self.register_with_inner(issuer_endpoint, service_spec, open_service, true)
             .await
     }
 
@@ -1650,7 +1704,7 @@ impl Node<Attached> {
         register_ok: actr_protocol::register_response::RegisterOk,
     ) -> HyperResult<Node<Registered>> {
         let service_spec = self.derived_service_spec()?;
-        let context = self.registration_context(service_spec)?;
+        let context = self.registration_context(service_spec, false)?;
         Ok(self.finish_registration(register_ok, context))
     }
 
@@ -1665,6 +1719,7 @@ impl Node<Attached> {
     fn registration_context(
         &self,
         service_spec: Option<ServiceSpec>,
+        open_service: bool,
     ) -> HyperResult<crate::lifecycle::credential_manager::RegistrationContext> {
         use crate::lifecycle::credential_manager::RegistrationContext;
         let attachment = self
@@ -1690,10 +1745,20 @@ impl Node<Attached> {
                     &config.realm,
                     service_spec,
                     config.acl.clone(),
+                    if open_service {
+                        RegisterAuthMode::OpenService
+                    } else {
+                        RegisterAuthMode::Package
+                    },
                     signer.as_ref(),
                 )?,
                 signer,
             },
+            None if open_service => {
+                return Err(HyperError::InvalidManifest(
+                    "Open Service requires a signed package".into(),
+                ));
+            }
             None => RegistrationContext::Linked {
                 request: build_linked_register_request(config, service_spec, signer.as_ref())?,
                 signer,
@@ -1743,7 +1808,7 @@ impl Node<Attached> {
                 "v2 ServiceSpec must come from the signed package contract".into(),
             ));
         }
-        self.register_with_inner(issuer_endpoint, service_spec, false)
+        self.register_with_inner(issuer_endpoint, service_spec, false, false)
             .await
     }
 
@@ -1752,17 +1817,9 @@ impl Node<Attached> {
         issuer_endpoint: &str,
         service_spec: Option<ServiceSpec>,
         open_service: bool,
+        managed_registration: bool,
     ) -> HyperResult<Node<Registered>> {
-        use crate::lifecycle::credential_manager::RegistrationContext;
-        let mut context = self.registration_context(service_spec.clone())?;
-        if open_service {
-            let RegistrationContext::Package { request, .. } = &mut context else {
-                return Err(HyperError::InvalidManifest(
-                    "Open Service requires a signed package".into(),
-                ));
-            };
-            request.auth_mode = Some(RegisterAuthMode::OpenService as i32);
-        }
+        let context = self.registration_context(service_spec.clone(), open_service)?;
         let attachment = self
             .attachment
             .as_ref()
@@ -1780,10 +1837,16 @@ impl Node<Attached> {
                     client_key: attachment.node.resolved_realm_client_key()?,
                     actr_key_namespace: attachment.node.actr_key_namespace.clone(),
                     open_service,
+                    managed_registration,
                 },
             )
             .await?
         } else {
+            if managed_registration {
+                return Err(HyperError::InvalidManifest(
+                    "managed registration requires a package".into(),
+                ));
+            }
             bootstrap_linked_credential_inner(
                 config,
                 issuer_endpoint,
@@ -1964,10 +2027,31 @@ impl Node<Registered> {
 
     /// Start the attached, registered node and return the live [`ActrRef`].
     pub async fn start(self) -> actr_protocol::ActrResult<crate::actr_ref::ActrRef> {
-        let Attachment { node, .. } = self
+        let Attachment {
+            node,
+            precheck,
+            verified,
+            ..
+        } = self
             .attachment
             .expect("Node<Registered> without attachment");
-        node.start().await
+        let binding = node.config.verifier.clone();
+        let facts = precheck.or_else(|| {
+            if binding.is_some() && verified.is_none() {
+                return verifier::Snapshot::linked(&node.config.actr_type().version).ok();
+            }
+            None
+        });
+        let reference = node.start().await?;
+        if let Some(binding) = binding {
+            verifier::start(
+                &reference,
+                binding,
+                facts,
+                self.hyper.config.storage_root.clone(),
+            );
+        }
+        Ok(reference)
     }
 
     /// Create a network event handle for platform callbacks. Must be called
@@ -2053,6 +2137,7 @@ impl Hyper {
                 client_key,
                 actr_key_namespace: None,
                 open_service: false,
+                managed_registration: false,
             },
         )
         .await
@@ -2176,6 +2261,7 @@ async fn load_oci_workload(
     Ok(LoadedWorkload {
         verified: verified.verification().clone(),
         binary_kind: BinaryKind::Oci,
+        scoped_egress: false,
         workload: crate::workload::Workload::Oci(workload),
         packaged_lock: lock,
         v2_service_spec,
@@ -2192,7 +2278,7 @@ pub(crate) async fn load_workload_package_inner(
     let verified = verify_package_for_hyper(inner, bytes).await?;
     let max_bytes = inner.config.resolved_wasm_limits().max_component_bytes;
     let RuntimePackageManifest::V2(manifest) = &verified.manifest;
-    let (binary_kind, workload, packaged_lock, v2_service_spec) = {
+    let (binary_kind, has_scoped_egress, workload, packaged_lock, v2_service_spec) = {
         let privacy_contract = manifest
             .read_privacy_contract(bytes, max_bytes)
             .map_err(|error| HyperError::InvalidManifest(error.to_string()))?;
@@ -2217,6 +2303,7 @@ pub(crate) async fn load_workload_package_inner(
             ));
         }
         let native = manifest.workload.profile == "actr.native/1";
+        let has_scoped_egress = !native && scoped_egress.is_some();
         let grants = if native {
             package_runtime::validate_native_host(manifest)?;
             None
@@ -2252,25 +2339,42 @@ pub(crate) async fn load_workload_package_inner(
                         packaged_lock.as_ref(),
                     ))
                 });
+            #[cfg(feature = "wasm-engine")]
+            let limits = inner.config.wasm_limits_for_package(
+                &actr_type,
+                manifest
+                    .workload
+                    .wasm
+                    .as_ref()
+                    .map(|wasm| wasm.fuel_per_invocation),
+            );
             (
                 BinaryKind::Wasm,
                 instantiate_wasm_component(
-                    inner,
                     binary,
                     &manifest.workload.entry,
                     actr_type,
                     grants,
+                    #[cfg(feature = "wasm-engine")]
+                    limits,
                     #[cfg(feature = "wasm-engine")]
                     egress,
                 )
                 .await?,
             )
         };
-        (binary_kind, workload, packaged_lock, service_spec)
+        (
+            binary_kind,
+            has_scoped_egress,
+            workload,
+            packaged_lock,
+            service_spec,
+        )
     };
     Ok(LoadedWorkload {
         verified,
         binary_kind,
+        scoped_egress: has_scoped_egress,
         workload,
         packaged_lock,
         v2_service_spec,
@@ -2324,16 +2428,15 @@ fn instantiate_dynclib_workload(
 
 #[cfg(not(target_arch = "wasm32"))]
 async fn instantiate_wasm_component(
-    inner: &HyperInner,
     wasm_bytes: Vec<u8>,
     entry: &str,
     actr_type: String,
     wasi_data: Option<config::WasiDataGrant<'_>>,
+    #[cfg(feature = "wasm-engine")] limits: config::WasmRuntimeLimits,
     #[cfg(feature = "wasm-engine")] egress: Option<Arc<egress::EgressBroker>>,
 ) -> HyperResult<crate::workload::Workload> {
     #[cfg(feature = "wasm-engine")]
     {
-        let limits = inner.config.resolved_wasm_limits();
         limits.validate()?;
         // issue #346: resource limits (fuel/epoch/memory/aggregate) drive the
         // engine config + per-store limiter + per-entry re-seed; the byte cap
@@ -2372,7 +2475,7 @@ async fn instantiate_wasm_component(
 
     #[cfg(not(feature = "wasm-engine"))]
     {
-        let _ = (inner, wasm_bytes, entry, actr_type, wasi_data);
+        let _ = (wasm_bytes, entry, actr_type, wasi_data);
         Err(HyperError::Runtime(
             "package target requires the `wasm-engine` feature, but it is not enabled".to_string(),
         ))
@@ -2388,6 +2491,7 @@ struct CredentialBootstrapRequest<'a> {
     client_key: Option<RealmClientKey>,
     actr_key_namespace: Option<String>,
     open_service: bool,
+    managed_registration: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2404,6 +2508,7 @@ async fn bootstrap_credential_inner(
         client_key,
         actr_key_namespace,
         open_service,
+        managed_registration,
     } = request;
     let manifest = &verified.manifest;
     let actr_type = manifest.actr_type();
@@ -2425,6 +2530,9 @@ async fn bootstrap_credential_inner(
     // (Legacy PSK renewal path removed — credential renewal now goes through
     // the Credential Manager via POST /issuer/renew.)
     let mut issuer = IssuerClient::new(issuer_endpoint);
+    if managed_registration {
+        issuer = issuer.managed_registration();
+    }
     if let Some(key) = client_key {
         issuer = issuer.with_client_key(key);
     }
@@ -2440,11 +2548,19 @@ async fn bootstrap_credential_inner(
         &actr_type,
         actr_key_namespace.as_deref(),
     )?;
-    let mut req =
-        build_package_register_request(verified, realm, service_spec, acl, signer.as_ref())?;
-    if open_service {
-        req.auth_mode = Some(RegisterAuthMode::OpenService as i32);
-    }
+    let auth_mode = if open_service {
+        RegisterAuthMode::OpenService
+    } else {
+        RegisterAuthMode::Package
+    };
+    let req = build_package_register_request(
+        verified,
+        realm,
+        service_spec,
+        acl,
+        auth_mode,
+        signer.as_ref(),
+    )?;
     let response = issuer.register_with_manifest(req).await?;
 
     // 3. Process Issuer response
@@ -2565,6 +2681,7 @@ fn build_package_register_request(
     realm: &str,
     service_spec: Option<ServiceSpec>,
     acl: Option<Acl>,
+    auth_mode: RegisterAuthMode,
     signer: &dyn crate::issuer_client::ActrKeySigner,
 ) -> HyperResult<RegisterRequest> {
     let request = RegisterRequest {
@@ -2576,7 +2693,7 @@ fn build_package_register_request(
         ws_address: None,
         manifest_raw: Some(verified.manifest_raw.clone().into()),
         publisher_signature: Some(verified.sig_raw.clone().into()),
-        auth_mode: Some(RegisterAuthMode::Package as i32),
+        auth_mode: Some(auth_mode as i32),
         signing_public_key: Some(verified.signing_public_key.to_vec().into()),
         ..Default::default()
     };
@@ -2764,6 +2881,41 @@ fn ensure_v2_dynclib_cache_file(path: &Path, binary: &[u8]) -> HyperResult<()> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn managed_service_published_at(data_dir: &std::path::Path, initial: i64) -> HyperResult<i64> {
+    use std::io::Write;
+
+    // The Issuer's managed receipt binds the registration body, including
+    // ServiceSpec. Reuse the first publication time on transport retries and
+    // across process restarts.
+    let path = data_dir.join("managed-service-published-at");
+    let resolve = || -> std::io::Result<i64> {
+        if !path.try_exists()? {
+            let mut staged = tempfile::NamedTempFile::new_in(data_dir)?;
+            writeln!(staged, "{initial}")?;
+            staged.as_file().sync_all()?;
+            match staged.persist_noclobber(&path) {
+                Ok(_) => {
+                    #[cfg(unix)]
+                    std::fs::File::open(data_dir)?.sync_all()?;
+                }
+                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.error),
+            }
+        }
+        std::fs::read_to_string(&path)?
+            .trim()
+            .parse()
+            .map_err(std::io::Error::other)
+    };
+    resolve().map_err(|error| {
+        HyperError::Storage(format!(
+            "invalid managed Service publication time at {}: {error}",
+            path.display()
+        ))
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 /// Load an existing `instance_uid` or generate and persist a new one.
 ///
 /// Used only when no `PlatformProvider` is injected; otherwise the provider's
@@ -2861,7 +3013,7 @@ realm = "test7@example.com"
                 .link_handle(Arc::new(StorageTestWorkload))
                 .await
                 .unwrap();
-            let recovery = node.registration_context(None).unwrap();
+            let recovery = node.registration_context(None, false).unwrap();
             let config = &node.attachment.as_ref().unwrap().node.config;
             let initial_signer = crate::issuer_client::actr_signer_for_scoped(
                 config.storage_root.as_deref().unwrap(),

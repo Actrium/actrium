@@ -625,6 +625,36 @@ pub struct ActrRefWrapper {
     front_event_router: Option<actr_hyper::FrontEventRouter>,
 }
 
+/// Verified data or a stable status code from a trusted Verifier request.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct VerifierResponse {
+    pub value_json: Option<String>,
+    pub unavailable_code: Option<String>,
+}
+
+impl VerifierResponse {
+    fn from_result(
+        value: Result<impl serde::Serialize, actr_hyper::verifier::VerifierError>,
+    ) -> Self {
+        match value {
+            Ok(value) => match serde_json::to_string(&value) {
+                Ok(json) => Self {
+                    value_json: Some(json),
+                    unavailable_code: None,
+                },
+                Err(_) => Self {
+                    value_json: None,
+                    unavailable_code: Some("ASSURANCE_INVALID".into()),
+                },
+            },
+            Err(error) => Self {
+                value_json: None,
+                unavailable_code: Some(error.code().into()),
+            },
+        }
+    }
+}
+
 /// Listener for per-peer WebRTC state updates.
 #[uniffi::export(callback_interface)]
 #[async_trait::async_trait]
@@ -652,6 +682,34 @@ impl ActrRefWrapper {
     /// Get the actr's ID.
     pub fn actr_id(&self) -> ActrId {
         self.inner.actr_id().clone().into()
+    }
+
+    /// Query and verify Application Assurance for the system discovery view.
+    pub async fn get_application_assurance(
+        &self,
+        front_id: String,
+        service_id: Option<String>,
+        dependency_ids: Vec<String>,
+    ) -> VerifierResponse {
+        VerifierResponse::from_result(
+            self.inner
+                .application_assurance(&front_id, service_id, dependency_ids)
+                .await,
+        )
+    }
+
+    /// Query the signed current state that matches a previously verified digest.
+    pub async fn get_actr_assurance_detail(
+        &self,
+        front_id: String,
+        actr_id: String,
+        expected_state_digest: String,
+    ) -> VerifierResponse {
+        VerifierResponse::from_result(
+            self.inner
+                .actr_assurance_detail(&front_id, &actr_id, &expected_state_digest)
+                .await,
+        )
     }
 
     /// Resolve a dependency alias to its declared `ActrType`.
@@ -712,6 +770,22 @@ impl ActrRefWrapper {
             .discover_service(&proto_type)
             .await
             .map(Into::into)
+            .map_err(ActrError::from)
+    }
+
+    /// Discover Service instances with one signaling request, including an empty result.
+    pub async fn discover_service_candidates(
+        &self,
+        service_type: ActrType,
+        count: u32,
+    ) -> ActrResult<Vec<ActrId>> {
+        let proto_type: actr_protocol::ActrType = service_type.into();
+        self.inner
+            .app_context()
+            .await
+            .discover_service_candidates(&proto_type, count)
+            .await
+            .map(|ids| ids.into_iter().map(Into::into).collect())
             .map_err(ActrError::from)
     }
 
@@ -1004,23 +1078,23 @@ async fn new_from_front_inner(
     event_router: Option<actr_hyper::FrontEventRouter>,
 ) -> ActrResult<Arc<ActrNode>> {
     run_on_tokio_runtime("Front membership bootstrap", async move {
-        let init = Node::from_config_file(&config_path)
+        // Keep the spawned task small enough to transfer from Swift's executor.
+        let init = Box::pin(Node::from_config_file(&config_path))
             .await
             .map_err(|e| ActrError::Config { msg: e.to_string() })?;
         crate::logger::init_observability(init.runtime_config().observability.clone());
-        let attached = init
-            .attach_front_with_events(
-                &WorkloadPackage::new(front_archive),
-                &service_type.into(),
-                event_router.clone(),
-            )
-            .await
-            .map_err(|e| ActrError::Config { msg: e.to_string() })?;
-        register_linked_node_with_router(
+        let attached = Box::pin(init.attach_front_with_events(
+            &WorkloadPackage::new(front_archive),
+            &service_type.into(),
+            event_router.clone(),
+        ))
+        .await
+        .map_err(|e| ActrError::Config { msg: e.to_string() })?;
+        Box::pin(register_linked_node_with_router(
             membership.bind(attached)?,
             actr_key_namespace,
             event_router,
-        )
+        ))
         .await
     })
     .await
@@ -1221,6 +1295,11 @@ echo = { actr_type = "acme/EchoService@1.0.0" }
                 version: "1.0.0".to_string(),
             }
         );
+        let candidates = actr_ref
+            .discover_service_candidates(resolved, 64)
+            .await
+            .expect("a Service with no live instances returns an empty candidate list");
+        assert!(candidates.is_empty());
 
         let wrong_type = actr_protocol::ActrType::from_string_repr("other/Override@9.9.9").unwrap();
         let error = match load_linked_init(manifest_path.to_str().unwrap(), &wrong_type).await {

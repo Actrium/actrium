@@ -7,29 +7,49 @@ private let logger = AppLogger.reactNative
 @objc(HistoryModule)
 class HistoryModule: NSObject {
 
+    /// React Native passes `(tabId, itemId)`; the tab id is only context, so the
+    /// item's real URL is resolved from the history stores by id. Reading the
+    /// second argument as a URL (the old behaviour) never matched the item.
+    /// Legacy entry point without window context. Kept for callers that do not
+    /// supply one; the receiving window falls back to its own handling.
     @objc
-    func openHistoryItem(_ itemId: String, _ appURL: String?) {
-        guard let urlString = appURL else {
-            logger.warning("[HistoryModule] URL is nil")
+    func openHistoryItem(_ tabId: String, _ itemId: String?) {
+        openHistoryItem(tabId, windowId: nil, itemId: itemId)
+    }
+
+    /// Window-scoped entry point. The originating window's id is carried through
+    /// so only that window opens the item instead of every mounted window.
+    @objc(openHistoryItemInWindow:windowId:itemId:)
+    func openHistoryItemInWindow(_ tabId: String, windowId: String, itemId: String?) {
+        openHistoryItem(tabId, windowId: windowId, itemId: itemId)
+    }
+
+    private func openHistoryItem(_ tabId: String, windowId: String?, itemId: String?) {
+        guard let itemId, let id = UUID(uuidString: itemId) else {
+            logger.warning("[HistoryModule] Invalid history item id: \(itemId ?? "nil")")
             return
         }
 
-        // Try parsing as URL first, then as file path
-        let url: URL
-        if let parsed = URL(string: urlString) {
-            url = parsed
-        } else {
-            // Assume it's a file path without file:// prefix
-            url = URL(fileURLWithPath: urlString)
-        }
-
-        logger.info("[HistoryModule] Opening history item: \(itemId), url: \(url.absoluteString)")
-
         DispatchQueue.main.async {
+            // Match the merge order HistoryViewModel uses: legacy SQLite rows
+            // first, then the shared browser history keyed by address.
+            let item = HistoryRepository().getAll().first(where: { $0.id == id })
+                ?? BrowserDataRepository.shared.loadRecentHistory().first(where: { $0.id == id })
+            guard let item, let url = item.appURL else {
+                logger.warning("[HistoryModule] History item not found: \(itemId)")
+                return
+            }
+
+            logger.info("[HistoryModule] Opening history item: \(itemId), url: \(url.absoluteString)")
+
+            var userInfo: [String: Any] = ["itemId": itemId, "url": url]
+            if let windowId {
+                userInfo[RuntimeBridgeContract.windowId] = windowId
+            }
             NotificationCenter.default.post(
                 name: .openHistoryItemFromRN,
                 object: nil,
-                userInfo: ["itemId": itemId, "url": url]
+                userInfo: userInfo
             )
         }
     }

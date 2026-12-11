@@ -1,15 +1,21 @@
 import React, { useEffect, useRef } from 'react';
-import { NativeModules, Pressable, Text, View, useColorScheme, type ViewStyle } from 'react-native';
+import { NativeModules, Text, View, useColorScheme, type ViewStyle } from 'react-native';
 import type { MenuOption, MenuProps, SelectProps } from 'keel/guest';
 import { Svg } from './guest-svg-renderer';
 import { guestMenuEntries, isGuestMenuOption } from './guest-menu-options';
 import { completeGuestMenu } from './guest-menu-selection';
+import { GuestPressable } from './GuestPressable';
 
 export const guestMenuNames = ['Select', 'Menu'] as const;
 type Component = typeof guestMenuNames[number];
 type Anchor = { x: number; y: number; width: number; height: number };
 type MenuContent = { component: Component; anchor: Anchor; items: readonly MenuOption[]; selectedValue?: string };
-type NativeGuestMenu = { show(tabId: string, reloadKey: number, contentJSON: string): Promise<string | null> };
+type NativeGuestMenu = {
+  show(tabId: string, reloadKey: number, contentJSON: string): Promise<string | null>;
+  // Window-scoped variant (iOS): restored tabs can share their UUID and reload
+  // key across iPad windows, so the originating window must route the request.
+  showInWindow?(tabId: string, reloadKey: number, contentJSON: string, windowId: string): Promise<string | null>;
+};
 type ShowMenu = (content: MenuContent) => Promise<string | null>;
 
 type TriggerProps = {
@@ -28,7 +34,7 @@ type TriggerProps = {
 };
 
 function useMenuTrigger(props: TriggerProps) {
-  const trigger = useRef<React.ElementRef<typeof Pressable>>(null);
+  const trigger = useRef<React.ElementRef<typeof GuestPressable>>(null);
   const pending = useRef(false);
   const mounted = useRef(false);
   const current = useRef(props);
@@ -73,7 +79,7 @@ function MenuTrigger(props: TriggerProps) {
   const select = component === 'Select';
   const color = dark ? '#f5f5f5' : '#0f1115';
   return (
-    <Pressable ref={trigger} collapsable={false} accessibilityRole={select ? 'combobox' : 'button'}
+    <GuestPressable ref={trigger} collapsable={false} accessibilityRole={select ? 'combobox' : 'button'}
       accessibilityLabel={accessibilityLabel ?? title} accessibilityValue={select ? { text: title } : undefined}
       disabled={unavailable} testID={testID} onPress={open}
       style={[{
@@ -87,7 +93,7 @@ function MenuTrigger(props: TriggerProps) {
         {title}
       </Text>}
       {select ? <SelectChevron color={dark ? '#b3b7bd' : '#62666b'} /> : null}
-    </Pressable>
+    </GuestPressable>
   );
 }
 
@@ -105,11 +111,17 @@ function SelectChevron({ color }: { color: string }) {
 }
 
 export function createGuestMenuComponents(tabId: string, reloadKey: number, onError: (error: unknown) => void,
-  bridge: NativeGuestMenu | undefined = NativeModules.GuestMenu) {
+  bridge: NativeGuestMenu | undefined = NativeModules.GuestMenu, windowId?: string) {
   if (typeof bridge?.show !== 'function') return undefined;
   const show: ShowMenu = async ({ component, anchor, items, selectedValue }) => {
     const entries = guestMenuEntries(items);
-    return bridge.show(tabId, reloadKey, JSON.stringify({ component, anchor, items: entries, selectedValue }));
+    const contentJSON = JSON.stringify({ component, anchor, items: entries, selectedValue });
+    // Prefer the window-scoped bridge when the shell provides both the window
+    // ID and the method; older shells (macOS) only implement `show`.
+    if (windowId && typeof bridge.showInWindow === 'function') {
+      return bridge.showInWindow(tabId, reloadKey, contentJSON, windowId);
+    }
+    return bridge.show(tabId, reloadKey, contentJSON);
   };
 
   return {

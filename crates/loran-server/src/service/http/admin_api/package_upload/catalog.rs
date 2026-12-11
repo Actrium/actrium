@@ -15,13 +15,19 @@ use serde::{Deserialize, Serialize};
 pub(super) struct Entry {
     pub(super) actr_type: String,
     pub(super) runtime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) signing_key_id: Option<String>,
 }
 
-impl From<&ActrPackageManifest> for Entry {
-    fn from(manifest: &ActrPackageManifest) -> Self {
+impl Entry {
+    pub(super) fn from_manifest(manifest: &ActrPackageManifest, size: u64) -> Self {
         Self {
             actr_type: manifest.actr_type(),
             runtime: manifest.workload.profile.clone(),
+            size: Some(size),
+            signing_key_id: Some(manifest.signature.key_id.clone()),
         }
     }
 }
@@ -72,20 +78,25 @@ pub(super) fn list(directory: &Path, store: &Store) -> io::Result<Vec<(String, E
 fn read_entry(directory: &Path, store: &Store, digest: &str) -> Result<Entry, PackError> {
     let path = directory.join("catalog").join(format!("{digest}.json"));
     match File::open(path) {
-        Ok(file) => return Ok(serde_json::from_reader(file).map_err(io::Error::from)?),
+        Ok(file) => {
+            let entry: Entry = serde_json::from_reader(file).map_err(io::Error::from)?;
+            if entry.size.is_some() && entry.signing_key_id.is_some() {
+                return Ok(entry);
+            }
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
 
     // Packages already in a Store have verified transport indexes but may
-    // predate the catalog. Read their metadata once, using the existing blob
-    // directly when it holds the entire archive.
+    // predate the catalog or lack size/key metadata. Read their metadata once,
+    // using the existing blob directly when it holds the entire archive.
     let index = store.index(digest)?;
     let file = match index.segments.as_slice() {
         [segment] if segment.sha256 == digest => store.open_blob(segment)?,
         _ => store.assemble_file(&index)?,
     };
-    let entry = Entry::from(&read_actr_package_file_manifest(&file)?);
+    let entry = Entry::from_manifest(&read_actr_package_file_manifest(&file)?, index.archive_size);
     if let Err(error) = register(directory, digest, &entry) {
         tracing::warn!(%digest, %error, "Could not cache published package metadata");
     }

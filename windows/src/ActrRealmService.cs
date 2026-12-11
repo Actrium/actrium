@@ -16,9 +16,11 @@ internal sealed record ActrRealmServicePlan(
 {
     private static readonly JsonSerializerOptions LiteralOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
+    internal static bool IsValidCallTimeout(long timeoutMs) => timeoutMs is >= 1 and <= 300_000;
+
     public void ValidateCall(string route, long timeoutMs, int payloadBytes)
     {
-        if (!Routes.Contains(route) || timeoutMs is < 1 or > 300_000 || payloadBytes > 1_048_576)
+        if (!Routes.Contains(route) || !IsValidCallTimeout(timeoutMs) || payloadBytes > 1_048_576)
             throw new InvalidDataException("The Service call is outside the verified Front's declared capabilities or limits.");
     }
 
@@ -85,6 +87,9 @@ internal sealed partial class ActrRealmService(
 {
     private readonly object stopGate = new();
     private readonly CancellationTokenSource lifetime = new();
+    private readonly ActrRealmReplyStreams replyStreams = new(target,
+        reference.RegisterServiceStream, reference.UnregisterServiceStream,
+        count => reference.DiscoverServiceCandidates(plan.Front.ServiceType, count));
     private Task? stopTask;
 
     public ChannelReader<ServiceEventBridge> Events { get; } = events.Reader;
@@ -122,7 +127,8 @@ internal sealed partial class ActrRealmService(
     }
 
     public static async Task<ActrRealmService> StartAsync(
-        string root, ActrRealmServicePlan plan, CancellationToken cancellation = default)
+        string root, ActrRealmServicePlan plan, CancellationToken cancellation = default,
+        Action<ActrException?>? observeConnectionFailure = null)
     {
         cancellation.ThrowIfCancellationRequested();
         var loader = new ActrRealmFrontLoader(root);
@@ -149,7 +155,10 @@ internal sealed partial class ActrRealmService(
                 config, plan.Archive, plan.Front.ServiceType, membership, plan.Events, new EventRelay(events.Writer))
                 .ConfigureAwait(false);
             reference = await node.Start().ConfigureAwait(false);
-            var target = await ConnectAsync(reference, plan.Front.ServiceType, cancellation).ConfigureAwait(false);
+            var target = await ConnectAsync(
+                () => reference.DiscoverService(plan.Front.ServiceType),
+                peer => reference.PreparePeerRpc(peer, 5_000),
+                TimeSpan.FromSeconds(30), cancellation, observeConnectionFailure).ConfigureAwait(false);
             reference.SetServiceEventPeer(target);
             cancellation.ThrowIfCancellationRequested();
             if (!loader.IsCurrent(plan.Realm, plan.Front))
@@ -163,31 +172,76 @@ internal sealed partial class ActrRealmService(
         }
     }
 
-    private static async Task<ActrId> ConnectAsync(ActrRefWrapper reference, ActrType serviceType, CancellationToken cancellation)
+    internal static async Task<ActrId> ConnectAsync(Func<Task<ActrId>> discover,
+        Func<ActrId, Task> prepare, TimeSpan timeout, CancellationToken cancellation,
+        Action<ActrException?>? observeConnectionFailure = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        deadline.CancelAfter(timeout);
+        ActrException? lastFailure = null;
+        void Remember(ActrException? error)
+        {
+            lastFailure = error;
+            observeConnectionFailure?.Invoke(error);
+        }
         try
         {
-            while (true)
+            var peer = await DiscoverAsync(discover, Remember, deadline.Token).ConfigureAwait(false);
+            Remember(null);
+            await PrepareAsync(peer, prepare, Remember, deadline.Token).ConfigureAwait(false);
+            Remember(null);
+            return peer;
+        }
+        catch (OperationCanceledException error) when (deadline.IsCancellationRequested && !cancellation.IsCancellationRequested)
+        {
+            const string message = "The Realm's selected Service did not become ready.";
+            throw lastFailure is null
+                ? new TimeoutException(message, error)
+                : new TimeoutException($"{message} {lastFailure.Message}", lastFailure);
+        }
+    }
+
+    private static async Task<ActrId> DiscoverAsync(Func<Task<ActrId>> discover,
+        Action<ActrException> remember, CancellationToken cancellation)
+    {
+        while (true)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            try
             {
-                deadline.Token.ThrowIfCancellationRequested();
-                try
-                {
-                    var peer = await reference.DiscoverService(serviceType).WaitAsync(deadline.Token).ConfigureAwait(false);
-                    await reference.PreparePeerRpc(peer, 5_000).WaitAsync(deadline.Token).ConfigureAwait(false);
-                    return peer;
-                }
-                catch (ActrException error) when (error is ActrException.NotFound or ActrException.Unavailable
-                    or ActrException.ConnectionNotReady or ActrException.TimedOut)
-                {
-                    await Task.Delay(500, deadline.Token).ConfigureAwait(false);
-                }
+                return await discover().WaitAsync(cancellation).ConfigureAwait(false);
+            }
+            catch (ActrException error)
+            {
+                remember(error);
+                if (error is not (ActrException.NotFound or ActrException.Unavailable
+                    or ActrException.ConnectionNotReady or ActrException.TimedOut))
+                    throw;
+                await Task.Delay(500, cancellation).ConfigureAwait(false);
             }
         }
-        catch (OperationCanceledException error) when (!cancellation.IsCancellationRequested)
+    }
+
+    private static async Task PrepareAsync(ActrId peer, Func<ActrId, Task> prepare,
+        Action<ActrException> remember, CancellationToken cancellation)
+    {
+        // PreparePeerRpc already tries the available transports. Give a
+        // transient readiness failure one more attempt on the discovered peer.
+        for (var attempt = 0; ; attempt++)
         {
-            throw new TimeoutException("The Realm's selected Service did not become ready.", error);
+            cancellation.ThrowIfCancellationRequested();
+            try
+            {
+                await prepare(peer).WaitAsync(cancellation).ConfigureAwait(false);
+                return;
+            }
+            catch (ActrException error)
+            {
+                remember(error);
+                if (attempt > 0 || error is not (ActrException.ConnectionNotReady or ActrException.TimedOut))
+                    throw;
+                await Task.Delay(500, cancellation).ConfigureAwait(false);
+            }
         }
     }
 
@@ -224,11 +278,11 @@ internal sealed partial class ActrRealmService(
         events.Writer.TryComplete();
         try
         {
+            await replyStreams.DisposeAsync().ConfigureAwait(false);
             await StopAsync(reference, membership, signer, directory).ConfigureAwait(false);
         }
         finally
         {
-            await CompleteReplyStreamsAsync().ConfigureAwait(false);
             lifetime.Dispose();
         }
     }

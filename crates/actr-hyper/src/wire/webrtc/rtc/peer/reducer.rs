@@ -4284,7 +4284,14 @@ fn reduce_build_session(
                 Role::Undetermined => {}
             }
         }
-        Err(_) => {
+        Err(err) => {
+            tracing::warn!(
+                peer = %state.peer_id.to_string_repr(),
+                generation,
+                ever_connected = state.ever_connected,
+                error = %err,
+                "PeerConnection build failed"
+            );
             // S5-3/S5-4: a build failure after an established connection must
             // stay in Recovering, not Idle. If this was a make-before-break
             // replacement (old active still alive), retire the old session —

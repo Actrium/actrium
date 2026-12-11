@@ -188,6 +188,13 @@ scripts/actrium/build-actrium-rust-bindings.sh windows
 Generated DLLs live under `windows/native/` locally and are ignored by
 git.
 
+The Windows Core build bundles SQLCipher and statically links OpenSSL. Building
+from source requires MSVC and a native Windows Perl (such as Strawberry Perl)
+on `PATH`. Each Windows profile gets a randomly generated database key protected
+with DPAPI for the current user. Upgrading starts a fresh encrypted Guest store.
+The existing `actr/guest-storage.db` remains on disk for Publisher trust records
+and may still contain old plaintext Guest values.
+
 The Windows process runs through `BrowserApplicationContext` rather than a
 single `MainForm`. The first normal window restores and persists the browser
 session plus the last-known window bounds/maximized state; windows opened with

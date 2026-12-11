@@ -8,6 +8,7 @@ use crate::error::{ActrCliError, Result};
 use async_trait::async_trait;
 use chrono::Utc;
 use clap::Args;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as StdCommand, Stdio};
 use std::sync::Arc;
@@ -46,6 +47,18 @@ pub struct RunCommand {
     /// Join an open Realm and register a Service declared by its App Profile.
     #[arg(long, conflicts_with = "web")]
     pub open_join: bool,
+
+    /// Use stable managed registration and publish the ready Actr ID to FILE.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["web", "detach"])]
+    pub managed_ready_file: Option<PathBuf>,
+
+    /// Maximum WASM fuel for each managed workload invocation.
+    #[arg(long, requires = "managed_ready_file")]
+    pub wasm_fuel_per_invocation: Option<NonZeroU64>,
+
+    /// Load operator-provided egress bindings for the managed Service.
+    #[arg(long, requires = "managed_ready_file")]
+    pub managed_egress_file: Option<PathBuf>,
 
     /// Internal flag used when the detached child re-executes this command.
     #[arg(long = "internal-detached-child", hide = true)]
@@ -174,6 +187,10 @@ impl RunCommand {
 
         // 4. Load runtime configuration
         let authorization = raw_config.service_authorization.take();
+        let wasm_max_fuel = raw_config
+            .hyper
+            .as_ref()
+            .and_then(|hyper| hyper.wasm_max_fuel_per_invocation);
         let mut config =
             actr_config::ConfigParser::parse_runtime(raw_config, &config_path, package_info)?;
         if authorization.is_some() && config.actrium.is_some() {
@@ -190,7 +207,9 @@ impl RunCommand {
             ActrCliError::command_error(format!("Failed to initialize observability: {}", e))
         })?;
         let trust = self.build_trust_provider(&config, &package_path).await?;
-        let hyper = self.init_hyper(&config, &hyper_dir, trust.clone()).await?;
+        let hyper = self
+            .init_hyper(&config, &hyper_dir, trust.clone(), wasm_max_fuel)
+            .await?;
         let verified_oci = if oci {
             let settings = config.oci.as_ref().ok_or_else(|| {
                 ActrCliError::command_error("OCI requires [hyper.oci] host configuration")
@@ -231,6 +250,13 @@ impl RunCommand {
                 &hyper_dir,
             )
             .await?;
+            config.verifier =
+                profile
+                    .verifier
+                    .map(|config| actr_protocol::verifier::VerifierBinding {
+                        config,
+                        profile_sequence: profile.sequence,
+                    });
             config.issuer_endpoint = profile.issuer.url;
             config.realm_client_key = Some(key_path);
         }
@@ -261,7 +287,13 @@ impl RunCommand {
         .map_err(|e| ActrCliError::command_error(format!("Failed to attach package: {}", e)))?;
         info!("✅ Package attached");
 
-        let registration = if self.open_join {
+        let registration = if self.managed_ready_file.is_some() {
+            attached
+                .with_actr_key_namespace("managed-runtime")
+                .map_err(anyhow::Error::from)?
+                .register_managed(&issuer_endpoint, self.open_join)
+                .await
+        } else if self.open_join {
             attached.register_open_service(&issuer_endpoint).await
         } else {
             attached.register(&issuer_endpoint).await
@@ -278,6 +310,40 @@ impl RunCommand {
             ))
         })?;
         info!("✅ Issuer registration successful");
+        if self.managed_ready_file.is_some() {
+            let path = hyper_dir.join("managed-actr-id");
+            let id = registered.actr_id().to_string_repr();
+            match tokio::fs::read_to_string(&path).await {
+                Ok(previous) if previous.trim() != id => {
+                    return Err(ActrCliError::command_error(
+                        "Issuer returned a different managed Actr ID",
+                    ));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    use std::io::Write;
+                    let mut staged = tempfile::NamedTempFile::new_in(&hyper_dir)?;
+                    staged.write_all(id.as_bytes())?;
+                    staged.as_file().sync_all()?;
+                    match staged.persist_noclobber(&path) {
+                        Ok(_) => {
+                            #[cfg(unix)]
+                            std::fs::File::open(&hyper_dir)?.sync_all()?;
+                        }
+                        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                            let previous = tokio::fs::read_to_string(&path).await?;
+                            if previous.trim() != id {
+                                return Err(ActrCliError::command_error(
+                                    "Issuer returned a different managed Actr ID",
+                                ));
+                            }
+                        }
+                        Err(error) => return Err(error.error.into()),
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
 
         let registered = if let Some(policy) = ordinary_policy {
             registered.with_ordinary_service_authorization(policy)
@@ -297,6 +363,17 @@ impl RunCommand {
             .await
             .map_err(|e| ActrCliError::command_error(format!("Failed to start ActrNode: {}", e)))?;
         info!("✅ ActrNode started");
+
+        if let Some(path) = &self.managed_ready_file {
+            use std::io::Write;
+            let parent = path.parent().unwrap_or_else(|| Path::new("."));
+            let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+            staged.write_all(actr_ref.actr_id().to_string_repr().as_bytes())?;
+            staged.as_file().sync_all()?;
+            staged.persist(path).map_err(|error| error.error)?;
+            #[cfg(unix)]
+            std::fs::File::open(parent)?.sync_all()?;
+        }
 
         if let Some(runtime) = detached_runtime.as_ref() {
             self.write_runtime_record(runtime, &actr_ref).await?;
@@ -379,13 +456,51 @@ impl RunCommand {
         config: &actr_config::RuntimeConfig,
         hyper_dir: &Path,
         trust: Arc<dyn actr_hyper::TrustProvider>,
+        wasm_max_fuel: Option<NonZeroU64>,
     ) -> Result<actr_hyper::Hyper> {
         use actr_hyper::{Hyper, HyperConfig};
 
         // Honour `[hyper].storage_root` from the runtime config (already resolved
         // to an absolute path by the parser); otherwise HyperConfig defaults to
         // `<hyper_dir>/storage`.
+        let egress = self
+            .managed_egress_file
+            .as_ref()
+            .map(|path| {
+                let bytes = std::fs::read(path)?;
+                serde_json::from_slice::<actr_protocol::managed_egress::ManagedActrEgress>(&bytes)
+                    .map_err(std::io::Error::other)
+            })
+            .transpose()
+            .map_err(|error| {
+                ActrCliError::command_error(format!("Invalid managed egress grants: {error}"))
+            })?;
+        #[cfg(not(any(
+            feature = "wasm-engine",
+            all(
+                feature = "oci-engine",
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
+        )))]
+        if egress.is_some() {
+            return Err(ActrCliError::command_error(
+                "Managed Actr egress requires the WASM or Linux OCI engine",
+            ));
+        }
         let configure_hyper = |mut cfg: HyperConfig| {
+            cfg = configure_wasm_fuel(cfg, self.wasm_fuel_per_invocation, wasm_max_fuel);
+            #[cfg(any(
+                feature = "wasm-engine",
+                all(
+                    feature = "oci-engine",
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )
+            ))]
+            if let Some(policy) = egress {
+                cfg.egress_policy = Some(Arc::new(policy));
+            }
             if let Some(root) = &config.storage_root {
                 cfg = cfg.with_storage_root(root);
             }
@@ -561,6 +676,20 @@ impl RunCommand {
         })?;
         parse_pubkey_json(path).await
     }
+}
+
+fn configure_wasm_fuel(
+    cfg: actr_hyper::HyperConfig,
+    fuel_override: Option<NonZeroU64>,
+    fuel_ceiling: Option<NonZeroU64>,
+) -> actr_hyper::HyperConfig {
+    use actr_hyper::WasmFuelPolicy;
+
+    cfg.with_wasm_fuel_policy(
+        fuel_override
+            .map(WasmFuelPolicy::Fixed)
+            .or_else(|| fuel_ceiling.map(WasmFuelPolicy::PackageCapped)),
+    )
 }
 
 async fn parse_pubkey_json(path: &Path) -> Result<Vec<u8>> {

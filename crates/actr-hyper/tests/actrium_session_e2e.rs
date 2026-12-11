@@ -116,6 +116,7 @@ fn runtime_config(
         signaling_url: url::Url::parse(&server.url()).unwrap(),
         realm: REALM.to_string(),
         issuer_endpoint: format!("http://127.0.0.1:{}/issuer", server.port()),
+        verifier: None,
         realm_client_key: None,
         visible_in_discovery: true,
         acl: None,
@@ -663,6 +664,95 @@ async fn attach_and_session_signed_business_call_over_verified_relay() {
     server.shutdown().await;
 }
 
+/// Attach while only the Relay is authenticated, then let direct WebRTC become
+/// sendable. Session traffic must stay on the verified channel the Attach proof
+/// was built for instead of moving to the newer route. Ported from #528.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn session_traffic_stays_on_verified_relay_with_sendable_direct_rtc() {
+    let mut server = TestSignalingServer::start_with_relay().await.unwrap();
+    // Hold trickled candidates rather than pausing signaling: SDP still
+    // completes, so Attach can only use the Relay while the WebRTC attempt is
+    // still in progress instead of failing terminally. The hold is released
+    // explicitly once the lease exists, so no timer can expire before Attach on
+    // a slow runner.
+    server.hold_ice_candidates();
+    let service_dir = TempDir::new().unwrap();
+    let front_dir = TempDir::new().unwrap();
+    let (service, service_id, registry) = start_service_node(
+        &server,
+        &service_dir,
+        Default::default(),
+        Duration::from_secs(30),
+        Arc::new(tokio::sync::Notify::new()),
+    )
+    .await;
+    let front = start_front_node(&server, &front_dir, Default::default()).await;
+    let front_id = front.actr_id();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while server.relay_connection_count() != 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("both nodes authenticate their relay sockets");
+
+    let session = front
+        .attach_actrium(&service_id, attach_params())
+        .await
+        .expect("Attach over the verified Relay channel");
+    let session_id = session.session_id().await;
+    let attached = registry.session(&session_id).await.unwrap();
+
+    // Only now may direct WebRTC connect: the lease already exists, so the newer
+    // route cannot have been the one the Attach proof was built for.
+    server.release_ice_candidates().await;
+
+    let front_rtc = TestRtcControl::from_actr(&front).unwrap();
+    let service_rtc = TestRtcControl::from_actr(&service).unwrap();
+    for (rtc, peer) in [(&front_rtc, &service_id), (&service_rtc, &front_id)] {
+        rtc.wait_state(peer, Duration::from_secs(30), |state| {
+            state.sendable && state.network_path == WebRtcNetworkPath::Direct
+        })
+        .await
+        .expect("direct WebRTC is sendable after Attach");
+    }
+    let rtc_channel = front_rtc.verified_channel(&service_id).await.unwrap();
+    assert_ne!(
+        attached.channel_id, rtc_channel.channel_id,
+        "this scenario requires the lease to sit on the Relay channel"
+    );
+    assert_eq!(
+        registry.session(&session_id).await.unwrap().channel_id,
+        attached.channel_id,
+        "a ready direct route must not move the lease to another channel"
+    );
+
+    let before = server.relay_frame_count();
+    let payload = b"session traffic over the verified relay".to_vec();
+    let response = session
+        .call("echo", READ, payload.clone(), Duration::from_secs(15))
+        .await
+        .expect("session-signed business call");
+    assert_eq!(response, payload);
+    assert!(
+        server.relay_frame_count() >= before + 2,
+        "the signed request and its reply both stayed on the Relay"
+    );
+
+    let before = server.relay_frame_count();
+    session.detach().await.expect("detach succeeds");
+    assert!(
+        server.relay_frame_count() > before,
+        "detach stayed on the session's Relay channel"
+    );
+
+    service.shutdown();
+    service.wait_for_shutdown().await;
+    front.shutdown();
+    front.wait_for_shutdown().await;
+    server.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn actrium_session_over_direct_ice_and_replacement() {
     webrtc_session_lifecycle(false, false).await;
@@ -720,22 +810,21 @@ async fn certificate_rollover(heartbeat: Duration) {
     let front_channel = front_rtc.verified_channel(&service_id).await.unwrap();
     let initial_expiry = front_channel.peer_credential_expires_at_epoch_secs;
 
-    tokio::time::timeout(Duration::from_secs(15), async {
+    let rotated = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            if registry
-                .session(&session_id)
-                .await
-                .is_some_and(|current| current.channel_id != initial.channel_id)
+            // The registry switches channels before the Front receives the Resume reply.
+            if let Some(current) = registry.session(&session_id).await
+                && current.channel_id != initial.channel_id
+                && session.lease_epoch().await == current.lease_epoch
             {
-                break;
+                break current;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
     .await
-    .expect("heartbeat resumes the lease on the replacement before credential expiry");
+    .expect("both peers complete the lease migration before credential expiry");
 
-    let rotated = registry.session(&session_id).await.unwrap();
     let replacement = front_rtc.verified_channel(&service_id).await.unwrap();
     let service_replacement = service_rtc.verified_channel(&front_id).await.unwrap();
     assert!(replacement.channel_generation > front_channel.channel_generation);

@@ -1,0 +1,6 @@
+[Unit]
+Description=Clear state for stopped ASP workload %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --system --no-ask-password clean --what=state asp-workload@%i.service

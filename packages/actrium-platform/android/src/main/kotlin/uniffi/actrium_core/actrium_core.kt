@@ -1309,6 +1309,8 @@ internal open class UniffiVTableCallbackInterfaceGuestLocalStorageDeadline(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is
 // rather `InterfaceTooLargeException`, caused by too many methods
@@ -1345,6 +1347,8 @@ fun uniffi_actrium_core_checksum_func_active_tab_rows_from_tabs(
 fun uniffi_actrium_core_checksum_func_active_tab_to_row(
 ): Short
 fun uniffi_actrium_core_checksum_func_actr_bridge_contract(
+): Short
+fun uniffi_actrium_core_checksum_func_actr_package_optional_capabilities(
 ): Short
 fun uniffi_actrium_core_checksum_func_app_source_type_downloaded(
 ): Short
@@ -2009,6 +2013,8 @@ fun uniffi_actrium_core_fn_func_active_tab_rows_from_tabs(`tabs`: RustBuffer.ByV
 fun uniffi_actrium_core_fn_func_active_tab_to_row(`tab`: RustBuffer.ByValue,`sortOrder`: Int,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_func_actr_bridge_contract(uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
+fun uniffi_actrium_core_fn_func_actr_package_optional_capabilities(`source`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_actrium_core_fn_func_app_source_type_downloaded(uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
@@ -2687,6 +2693,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actrium_core_checksum_func_actr_bridge_contract() != 21854.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_actrium_core_checksum_func_actr_package_optional_capabilities() != 55402.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_actrium_core_checksum_func_app_source_type_downloaded() != 5826.toShort()) {
@@ -5033,7 +5042,8 @@ data class AppProfileInfo (
     /**
      * Actr Facility Provider ID; a membership client binds to it.
      */
-    var `providerId`: kotlin.String
+    var `providerId`: kotlin.String,
+    var `verifier`: RealmVerifierInfo?
 ) {
 
     companion object
@@ -5061,6 +5071,7 @@ public object FfiConverterTypeAppProfileInfo: FfiConverterRustBuffer<AppProfileI
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterOptionalTypeRealmVerifierInfo.read(buf),
         )
     }
 
@@ -5080,7 +5091,8 @@ public object FfiConverterTypeAppProfileInfo: FfiConverterRustBuffer<AppProfileI
             FfiConverterString.allocationSize(value.`serviceSha256`) +
             FfiConverterString.allocationSize(value.`serviceType`) +
             FfiConverterString.allocationSize(value.`issuerUrl`) +
-            FfiConverterString.allocationSize(value.`providerId`)
+            FfiConverterString.allocationSize(value.`providerId`) +
+            FfiConverterOptionalTypeRealmVerifierInfo.allocationSize(value.`verifier`)
     )
 
     override fun write(value: AppProfileInfo, buf: ByteBuffer) {
@@ -5100,6 +5112,7 @@ public object FfiConverterTypeAppProfileInfo: FfiConverterRustBuffer<AppProfileI
             FfiConverterString.write(value.`serviceType`, buf)
             FfiConverterString.write(value.`issuerUrl`, buf)
             FfiConverterString.write(value.`providerId`, buf)
+            FfiConverterOptionalTypeRealmVerifierInfo.write(value.`verifier`, buf)
     }
 }
 
@@ -7024,6 +7037,42 @@ public object FfiConverterTypeRealmSigningKeyInfo: FfiConverterRustBuffer<RealmS
 
 
 
+data class RealmVerifierInfo (
+    var `url`: kotlin.String,
+    var `publicKey`: kotlin.String,
+    var `policyDigest`: kotlin.String
+) {
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRealmVerifierInfo: FfiConverterRustBuffer<RealmVerifierInfo> {
+    override fun read(buf: ByteBuffer): RealmVerifierInfo {
+        return RealmVerifierInfo(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: RealmVerifierInfo) = (
+            FfiConverterString.allocationSize(value.`url`) +
+            FfiConverterString.allocationSize(value.`publicKey`) +
+            FfiConverterString.allocationSize(value.`policyDigest`)
+    )
+
+    override fun write(value: RealmVerifierInfo, buf: ByteBuffer) {
+            FfiConverterString.write(value.`url`, buf)
+            FfiConverterString.write(value.`publicKey`, buf)
+            FfiConverterString.write(value.`policyDigest`, buf)
+    }
+}
+
+
+
 data class RuntimeContainerSizeChangeEventInfo (
     var `containerWidth`: kotlin.Int,
     var `containerHeight`: kotlin.Int
@@ -8520,6 +8569,38 @@ public object FfiConverterOptionalTypePackageIntegrityPlanInfo: FfiConverterRust
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeRealmVerifierInfo: FfiConverterRustBuffer<RealmVerifierInfo?> {
+    override fun read(buf: ByteBuffer): RealmVerifierInfo? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeRealmVerifierInfo.read(buf)
+    }
+
+    override fun allocationSize(value: RealmVerifierInfo?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeRealmVerifierInfo.allocationSize(value)
+        }
+    }
+
+    override fun write(value: RealmVerifierInfo?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeRealmVerifierInfo.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeRuntimeTabBookmarkStatusInfo: FfiConverterRustBuffer<RuntimeTabBookmarkStatusInfo?> {
     override fun read(buf: ByteBuffer): RuntimeTabBookmarkStatusInfo? {
         if (buf.get().toInt() == 0) {
@@ -9190,6 +9271,19 @@ public object FfiConverterSequenceTypeRuntimeTabInfo: FfiConverterRustBuffer<Lis
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_actr_bridge_contract(
         _status)
+}
+    )
+    }
+
+
+        /**
+         * Return the optional Host capabilities from a validated TOML manifest.
+         */
+    @Throws(CoreException::class) fun `actrPackageOptionalCapabilities`(`source`: kotlin.String): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.INSTANCE.uniffi_actrium_core_fn_func_actr_package_optional_capabilities(
+        FfiConverterString.lower(`source`),_status)
 }
     )
     }

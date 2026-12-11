@@ -1,0 +1,12 @@
+asp_url = "https://asp.example.test:8443/"
+ca_certificate = "/etc/asp/asp-ca.pem"
+state = "/var/lib/asp-agent"
+invitation_file = "/etc/asp/invitation"
+
+[capacity]
+backend = "vm"
+architecture = "aarch64"
+cpu_millis = 2000
+memory_bytes = 4294967296
+storage_bytes = 10737418240
+profiles = ["actr.component/1"]

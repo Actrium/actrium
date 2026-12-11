@@ -3891,22 +3891,19 @@ impl Inner {
                     .with_rtcp_mux_policy(webrtc::peer_connection::RTCRtcpMuxPolicy::Require)
                     .with_ice_candidate_pool_size(0)
                     .build();
-                let setting_engine = webrtc::peer_connection::SettingEngineBuilder::new()
-                    .with_host_acceptance_min_wait(Some(std::time::Duration::from_millis(
-                        self.config.webrtc.advanced.ice_host_acceptance_min_wait,
-                    )))
-                    .with_srflx_acceptance_min_wait(Some(std::time::Duration::from_millis(
-                        self.config.webrtc.advanced.ice_srflx_acceptance_min_wait,
-                    )))
-                    .with_prflx_acceptance_min_wait(Some(std::time::Duration::from_millis(
-                        self.config.webrtc.advanced.ice_prflx_acceptance_min_wait,
-                    )))
-                    .with_relay_acceptance_min_wait(Some(std::time::Duration::from_millis(
-                        self.config.webrtc.advanced.ice_relay_acceptance_min_wait,
-                    )))
-                    .with_discard_local_candidates_during_ice_restart(true)
-                    .with_sctp_max_receive_buffer_size(runtime_config.sctp_receive_buffer_size())
-                    .build();
+                let host_wait = std::time::Duration::from_millis(
+                    self.config.webrtc.advanced.ice_host_acceptance_min_wait,
+                );
+                let srflx_wait = std::time::Duration::from_millis(
+                    self.config.webrtc.advanced.ice_srflx_acceptance_min_wait,
+                );
+                let prflx_wait = std::time::Duration::from_millis(
+                    self.config.webrtc.advanced.ice_prflx_acceptance_min_wait,
+                );
+                let relay_wait = std::time::Duration::from_millis(
+                    self.config.webrtc.advanced.ice_relay_acceptance_min_wait,
+                );
+                let sctp_receive_buffer_size = runtime_config.sctp_receive_buffer_size();
                 // Inventory marker: the four acceptance waits above are
                 // protocol-selection timers executed inside RTC's ICE agent.
                 let _ = crate::timer::ids::EXTERNAL_ICE_CANDIDATE_SELECTION;
@@ -3916,7 +3913,17 @@ impl Inner {
                         rtc_configuration,
                     )
                     .with_turn_credential_provider(Arc::new(credential_state.clone()))
-                    .with_setting_engine(setting_engine);
+                    .with_setting_engine_builder(move |mdns_mode| {
+                        webrtc::peer_connection::SettingEngineBuilder::new()
+                            .with_host_acceptance_min_wait(Some(host_wait))
+                            .with_srflx_acceptance_min_wait(Some(srflx_wait))
+                            .with_prflx_acceptance_min_wait(Some(prflx_wait))
+                            .with_relay_acceptance_min_wait(Some(relay_wait))
+                            .with_discard_local_candidates_during_ice_restart(true)
+                            .with_sctp_max_receive_buffer_size(sctp_receive_buffer_size)
+                            .with_multicast_dns_mode(mdns_mode)
+                            .build()
+                    });
                 // Test-only seam: every generation built by this real Node
                 // consults the same directed RTC registry as the harness.
                 #[cfg(feature = "test-utils")]
@@ -5569,6 +5576,7 @@ impl Inner {
             task_handles: Mutex::new(task_handles),
             rtc_manager: rtc_manager.clone(),
             actr_signer,
+            verifier: std::sync::OnceLock::new(),
             peer_runtime,
         });
 

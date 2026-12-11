@@ -1077,23 +1077,11 @@ private struct TabCardView: View {
             Spacer()
 
             // Collection Star (titled "Step-In-Sight")
-            if tab.title != TM.active.blackTab() {
+            if tab.title != TM.active.blackTab(), tab.supportsBookmark {
                 Button(action: {
-                    // Switch collection status and send notification to RN
-                    let newBookmarkStatus = !tab.isBookmarked
-
-                    // Update local status immediately (UI Response
-                    if let index = viewModel.tabs.firstIndex(where: { $0.id == tab.id }) {
-                        viewModel.tabs[index].isBookmarked = newBookmarkStatus
-                        viewModel.scheduleSaveTabs() // Enduring change
-                    }
-
-                    // Send Notification to RN Side-processing actual collection logic
-                    NotificationCenter.default.post(
-                        name: .tabBookmarkChangedFromNative,
-                        object: nil,
-                        userInfo: tab.runtimeBookmarkChangedUserInfo(isBookmarked: newBookmarkStatus)
-                    )
+                    // Persist the bookmark by URL (survives the tab closing) and
+                    // notify RN side-processing.
+                    viewModel.toggleBookmark(for: tab.id)
                 }) {
                     Image(systemName: "star.circle.fill")
                         .font(.system(size: 20))

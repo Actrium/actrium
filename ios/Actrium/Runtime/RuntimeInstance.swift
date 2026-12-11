@@ -6,6 +6,16 @@ import ReactAppDependencyProvider
 
 private let logger = AppLogger.reactNative
 
+extension Notification.Name {
+    /// Posted after a `RuntimeInstance` invalidates its bridge and drops every
+    /// cached root view. The pool rebuilds the bridge on the next `loadContent`
+    /// while the tab metadata stays intact, so observers that hold per-session
+    /// state must treat this as the Guest session ending.
+    static let actriumRuntimeInstanceDidInvalidate = Notification.Name(
+        "ActriumRuntimeInstanceDidInvalidate"
+    )
+}
+
 // Easy Log Functions - Output to os.Logger(and optional remote servers)
 /// Convenience logging helpers.
 ///
@@ -100,7 +110,7 @@ final class RuntimeInstance {
     private let factory: RCTReactNativeFactory
     private var bridge: RCTBridge?
     private var javaScriptDidFailObserver: NSObjectProtocol?
-    private var viewCache: [UUID: RCTRootView] = [:]
+    private var viewCache: [RuntimeTabCacheKey: UIView] = [:]
     private(set) var isDestroyed = false
 
     /// Native modules receive the internal RCTCxxBridge, while RCTRootView
@@ -141,25 +151,31 @@ final class RuntimeInstance {
     }
 
     /// load_content: returns the tab's cached root view, creating it on first
-    /// use with `config` as the initial properties.
-    func loadContent(tabId: UUID, config: [String: Any]) -> UIView {
-        if let cachedView = viewCache[tabId] {
+    /// use with `config` as the initial properties. The optional provider keeps
+    /// cache isolation tests independent from a live RN bridge.
+    func loadContent(
+        tabId: UUID,
+        windowId: UUID? = nil,
+        config: [String: Any],
+        rootViewProvider: (([String: Any]) -> UIView)? = nil
+    ) -> UIView {
+        let cacheKey = RuntimeTabCacheKey(tabId: tabId, windowId: windowId)
+        if let cachedView = viewCache[cacheKey] {
             nlog("♻️ [Native] Use Cache RootView: \(tabId)")
             return cachedView
         }
 
         nnotice("📱 [Native] Yes Tab \(tabId) Create New RootView (\(fingerprint))")
-        let rootView = createRootView(initialProperties: config)
-        if let rctRootView = rootView as? RCTRootView {
-            viewCache[tabId] = rctRootView
-        }
+        let rootView = rootViewProvider?(config) ?? createRootView(initialProperties: config)
+        viewCache[cacheKey] = rootView
         return rootView
     }
 
     /// update_viewport: resize the tab's root view and re-run Yoga layout.
-    func updateViewport(tabId: UUID, size: CGSize) {
+    func updateViewport(tabId: UUID, windowId: UUID? = nil, size: CGSize) {
+        let cacheKey = RuntimeTabCacheKey(tabId: tabId, windowId: windowId)
         guard !isDestroyed,
-              let rootView = viewCache[tabId],
+              let rootView = viewCache[cacheKey],
               size.width > 0, size.height > 0 else { return }
 
         let newFrame = CGRect(origin: .zero, size: size)
@@ -169,16 +185,18 @@ final class RuntimeInstance {
         rootView.bounds = newFrame
         CATransaction.commit()
 
-        if let uiManager = (rootView.bridge as RCTBridge?)?.uiManager {
-            uiManager.setSize(size, for: rootView)
+        if let rctRootView = rootView as? RCTRootView,
+           let uiManager = (rctRootView.bridge as RCTBridge?)?.uiManager {
+            uiManager.setSize(size, for: rctRootView)
         }
         rootView.setNeedsLayout()
         rootView.layoutIfNeeded()
     }
 
-    /// destroy_tab: drop the cached root view for the tab.
-    func destroyTab(tabId: UUID) {
-        if viewCache.removeValue(forKey: tabId) != nil {
+    /// destroy_tab: drop the cached root view for the tab in this window.
+    func destroyTab(tabId: UUID, windowId: UUID? = nil) {
+        let cacheKey = RuntimeTabCacheKey(tabId: tabId, windowId: windowId)
+        if viewCache.removeValue(forKey: cacheKey) != nil {
             nlog("🗑️ [Native] Remove Tab Cache View: \(tabId)")
             // I can do extra cleaning here.
         }
@@ -209,6 +227,9 @@ final class RuntimeInstance {
         let bridge = self.bridge
         self.bridge = nil
         bridge?.invalidate()
+        // The pool keeps the tab bindings, so this is the only signal that the
+        // Guest bridge behind those tabs is gone until the next rebuild.
+        NotificationCenter.default.post(name: .actriumRuntimeInstanceDidInvalidate, object: self)
     }
 
     deinit {
@@ -220,8 +241,8 @@ final class RuntimeInstance {
     /// The root view already created for a tab, if any.
     /// Snapshotting reads through this so it can never instantiate a view as a
     /// side effect.
-    func cachedView(tabId: UUID) -> UIView? {
-        viewCache[tabId]
+    func cachedView(tabId: UUID, windowId: UUID? = nil) -> UIView? {
+        viewCache[RuntimeTabCacheKey(tabId: tabId, windowId: windowId)]
     }
 
     /// execute_js: forward to RuntimeApp's DEVTOOLS_EVAL handler on this

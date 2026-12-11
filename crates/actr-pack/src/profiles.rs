@@ -7,7 +7,10 @@ use wasmparser::{
     component_types::{ComponentAnyTypeId, ComponentEntityType},
 };
 
-use crate::{ActrPackageManifest, KEEL_GUEST_PROFILE_V1, KeelGuestDescriptor, PackError};
+use crate::{
+    ActrPackageManifest, COMPONENT_PROFILE_V1, KEEL_GUEST_PROFILE_V1, KeelGuestDescriptor,
+    PackError,
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,7 +27,7 @@ pub(crate) fn validate_workload(
 ) -> Result<(), PackError> {
     let workload = &manifest.workload;
     match workload.profile.as_str() {
-        "actr.component/1" => {
+        COMPONENT_PROFILE_V1 => {
             if let Some(path) = manifest.component_rpc_contract()? {
                 validate_rpc_proto(path, &read(path)?)?;
             }

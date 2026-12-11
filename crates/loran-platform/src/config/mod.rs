@@ -3,6 +3,7 @@
 //! This module is the "single source of truth" for Loran auxiliary service configuration.
 //! All configuration item definitions, documentation, and default values are managed here uniformly.
 
+pub mod asp;
 pub mod authority;
 pub mod bind;
 pub mod config_store;
@@ -18,6 +19,7 @@ pub mod signaling;
 pub mod signer;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub mod turn;
+pub mod verifier;
 
 pub use crate::config::authority::AuthorityConfig;
 pub use crate::config::bind::BindConfig;
@@ -916,6 +918,16 @@ impl LoranConfig {
             errors.push("Enabled HTTP services or control endpoints require bind.http".to_string());
         }
 
+        if let Some(asp) = &self.services.asp {
+            asp.validate(&mut errors);
+            if !self.is_issuer_enabled() || !self.admin_ui_enabled() || self.bind.http.is_none() {
+                errors.push("services.asp requires Issuer, Admin UI and bind.http".into());
+            }
+            if !self.authority.enabled || self.authority.provider_id().is_err() {
+                errors.push("services.asp requires an enabled authority with a valid URI".into());
+            }
+        }
+
         if let Err(error) = self
             .relay
             .validate(self.is_relay_enabled(), self.env == "prod")
@@ -992,6 +1004,31 @@ impl LoranConfig {
             &mut errors,
         );
 
+        if self
+            .services
+            .verifier
+            .as_ref()
+            .is_some_and(|v| !v.realms.is_empty())
+        {
+            if !self.bind.http.as_ref().is_some_and(|http| http.is_tls()) {
+                errors.push("Verifier requires a TLS bind.http listener".to_string());
+            }
+            if !self.authority.enabled || !self.is_issuer_enabled() {
+                errors.push("Verifier requires Authority and Issuer".to_string());
+            }
+            for realm in self.services.verifier.iter().flat_map(|v| v.realms.keys()) {
+                if actr_protocol::uri::parse_realm_name(realm)
+                    .ok()
+                    .and_then(|uri| uri.realm_name())
+                    .as_deref()
+                    != Some(realm.as_str())
+                {
+                    errors.push(format!(
+                        "Verifier Realm is not a canonical Realm name: {realm}"
+                    ));
+                }
+            }
+        }
         if self.requires_database() {
             validate_secret_hygiene("loran_shared_key", &self.loran_shared_key, 32, &mut errors);
             if self

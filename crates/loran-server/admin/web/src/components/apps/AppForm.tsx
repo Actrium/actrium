@@ -4,7 +4,7 @@ import { X, Copy, Download, CheckCircle, AlertTriangle } from "lucide-react";
 
 import { copyText } from "../../lib/utils";
 import { PackageCheck } from "./PackageCheck";
-import { emptyPackageSelection, PackageSelectionFields, parseSelection, validLocalFrontPath } from "./PackageSelectionFields";
+import { emptyPackageSelection, PackageSelectionFields, parseSelection, selectionComplete, validLocalFrontPath } from "./PackageSelectionFields";
 import { RealmAdmissionFields } from "./AppAdmission";
 import { AppConnectionFields, connectionDraft, connectionOverrides } from "./AppConnectionFields";
 
@@ -77,6 +77,8 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, connectionDefa
     } else if (jsonSelection?.selection) {
       setSelection(jsonSelection.selection);
       setAdvanced(false);
+    } else if (!selectionText.trim()) {
+      setAdvanced(false);
     }
   }
 
@@ -97,7 +99,12 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, connectionDefa
     setLoading(true);
 
     try {
+      const trimmedDisplayName = displayName.trim();
+      if (!trimmedDisplayName) throw Error("Display Name is required.");
       if (!activeSelection) throw Error(jsonSelection?.error ?? "Invalid package selection.");
+      if (!advanced && selectingPackages && !selectionComplete(activeSelection)) {
+        throw Error("Please select all required .actr packages.");
+      }
       if (!advanced && front.local_path && !validLocalFrontPath(front.href)) {
         throw Error("Enter a safe absolute .actr path or a file name.");
       }
@@ -111,7 +118,7 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, connectionDefa
       const resp = await onSubmit({
         policy,
         enabled: false,
-        ...(displayName ? { display_name: displayName } : {}),
+        display_name: trimmedDisplayName,
         ...(selectedTemplateId ? { template_id: selectedTemplateId } : {}),
         ...(overrides ? { connection_overrides: overrides } : {}),
         ...((advanced || selectingPackages) ? activeSelection : {}),
@@ -273,12 +280,13 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, connectionDefa
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">
-              Display Name <span className="font-normal text-gray-400">(optional)</span>
+              Display Name <span className="text-red-600" aria-hidden="true">*</span>
             </label>
             <input
               type="text"
               aria-label="Display name"
               value={displayName}
+              required
               onChange={(e) => setDisplayName(e.target.value)}
               autoFocus
               className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
@@ -344,7 +352,7 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, connectionDefa
               />
             )}
             <p className="text-xs text-gray-500">
-              Choose one main Service package and one Front package for the App Profile.
+              Choose one main actr package and one Front package for the App Profile.
             </p>
             {provider && !templateId && (
               <label className="grid gap-1 text-sm">
@@ -362,12 +370,12 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, connectionDefa
               disabled={loading}
             />
           )}
-          {connections && (
+          {connections && connectionDefaults && (
             <AppConnectionFields
               value={connections}
               onChange={setConnections}
+              defaults={connectionDefaults}
               relayUrl={relayUrl}
-              customized={Boolean(overrides)}
               disabled={loading}
             />
           )}

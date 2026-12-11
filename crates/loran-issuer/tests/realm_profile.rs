@@ -248,6 +248,95 @@ async fn signs_verifiable_profiles_for_the_provider_domain() {
     ));
 }
 
+#[tokio::test]
+#[serial]
+async fn managed_creation_signs_frozen_connections_and_snapshots_first_bytes() {
+    use issuer::app_profile::ConnectionOverrides;
+
+    let (profiles, _dir) = setup().await;
+    let keys = profiles.signing_keys().unwrap().clone();
+    let db = platform::storage::db::get_database().get_pool();
+    let name = format!("managed-network@{PROVIDER}");
+    let operation = uuid::Uuid::new_v4().to_string();
+    insert(&name, RealmStatus::Pending).await;
+    sqlx::query("INSERT INTO asp_application_dispatch(operation_id, fingerprint, realm) VALUES (?1,'original fingerprint',?2)")
+        .bind(&operation).bind(&name).execute(db).await.unwrap();
+    let mut frozen = profiles.provider_endpoints();
+    frozen.issuer_url = format!("https://{PROVIDER}/original-issuer");
+    frozen.signaling[0].url = format!("wss://{PROVIDER}/original-signal");
+    frozen.ice.push(IceEndpoint {
+        urls: vec!["stun:original.example:3478".into()],
+        credential_audience: None,
+    });
+    let frozen_json = serde_json::to_string(&frozen).unwrap();
+    sqlx::query("INSERT INTO asp_application_plan(operation_id, selection, creation_endpoints) VALUES (?1,?2,?3)")
+        .bind(&operation).bind(serde_json::to_string(&selection()).unwrap()).bind(&frozen_json)
+        .execute(db).await.unwrap();
+    profiles
+        .issue(
+            &name,
+            ProfileChange {
+                selection: Some(selection()),
+                application_template_id: Some("original-template".into()),
+                creation_endpoints: Some(serde_json::from_str(&frozen_json).unwrap()),
+                connection_overrides: ConnectionOverrides {
+                    // Empty signaling inherits the frozen original, not current defaults.
+                    signaling_urls: Some(vec![]),
+                    stun_urls: Some(vec![]),
+                    turn_urls: Some(vec!["turns:custom.example:5349?transport=tcp".into()]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let first = AppProfileRecord::get(&name).await.unwrap().unwrap();
+    let profile = AppProfile::verify(first.document.as_bytes(), &name, &keys).unwrap();
+    assert_eq!(profile.issuer.url, frozen.issuer_url);
+    assert_eq!(profile.provider.signaling, frozen.signaling);
+    assert_eq!(
+        profile.provider.ice,
+        vec![IceEndpoint {
+            urls: vec!["turns:custom.example:5349?transport=tcp".into()],
+            credential_audience: Some("actr.turn".into()),
+        }]
+    );
+    assert_eq!(profile.app.application_template_id, "original-template");
+    let snapshot: String =
+        sqlx::query_scalar("SELECT signed_profile FROM asp_application_plan WHERE operation_id=?1")
+            .bind(&operation)
+            .fetch_one(db)
+            .await
+            .unwrap();
+    assert_eq!(snapshot, first.document);
+    // A later revision must not replace the first dispatch's signed bytes.
+    profiles
+        .issue(&name, ProfileChange::default())
+        .await
+        .unwrap();
+    let later = AppProfileRecord::get(&name).await.unwrap().unwrap();
+    assert_ne!(later.document, snapshot);
+    let preserved: (String, String, String) = sqlx::query_as("SELECT p.signed_profile, p.creation_endpoints, d.fingerprint FROM asp_application_plan p JOIN asp_application_dispatch d USING(operation_id) WHERE operation_id=?1")
+        .bind(&operation).fetch_one(db).await.unwrap();
+    assert_eq!(
+        preserved,
+        (snapshot, frozen_json, "original fingerprint".into())
+    );
+    assert!(matches!(
+        profiles
+            .issue(
+                &name,
+                ProfileChange {
+                    creation_endpoints: Some(frozen),
+                    ..Default::default()
+                }
+            )
+            .await,
+        Err(ProfileError::Invalid(_))
+    ));
+}
+
 /// Join `realm` with the key of `seed` through `invite`.
 async fn redeem(realm: &str, invite: &membership::IssuedInvite, seed: u8) -> Signer {
     let secret = RealmInvite::decode(&invite.invite).unwrap().secret;

@@ -176,6 +176,51 @@ final class RealmService: RCTEventEmitter {
         )
     }
 
+    @objc(getApplicationAssurance:resolver:rejecter:)
+    func getApplicationAssurance(
+        _ input: NSDictionary,
+        resolver resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        guard let source = Self.assuranceScope(input) else {
+            reject("invalid_discovery_source", "The Discovery scope is invalid.", nil)
+            return
+        }
+        requestDiscovery(source.tabId.uuidString, operation: .getApplicationAssurance(scope: source),
+                         resolve: resolve, reject: reject)
+    }
+
+    @objc(queryActrAssuranceDetail:resolver:rejecter:)
+    func queryActrAssuranceDetail(
+        _ input: NSDictionary,
+        resolver resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        guard let source = Self.assuranceScope(input),
+              let review = input["reviewId"] as? String, let reviewId = UUID(uuidString: review),
+              let actrId = input["actrId"] as? String, let digest = input["expectedStateDigestHex"] as? String else {
+            reject("invalid_discovery_source", "The selected Actr assurance is invalid.", nil)
+            return
+        }
+        requestDiscovery(
+            source.tabId.uuidString,
+            operation: .queryActrAssuranceDetail(
+                scope: source, reviewId: reviewId, actrId: actrId, expectedStateDigestHex: digest
+            ),
+            resolve: resolve, reject: reject
+        )
+    }
+
+    private static func assuranceScope(_ input: NSDictionary) -> RealmDiscoveryAssuranceScope? {
+        guard let data = try? JSONSerialization.data(withJSONObject: input) else { return nil }
+        return try? JSONDecoder().decode(RealmDiscoveryAssuranceScope.self, from: data)
+    }
+
+    private static func assuranceObject(_ value: some Encodable) -> Any? {
+        guard let data = try? JSONEncoder().encode(value) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data)
+    }
+
     private func requestDiscovery(
         _ tabId: String, operation: RealmDiscoveryRequest.Operation,
         progressId: NSNumber? = nil,
@@ -199,6 +244,10 @@ final class RealmService: RCTEventEmitter {
                     })
                 case .snapshot(let snapshot):
                     resolve(Self.discoveryResult(snapshot))
+                case .assurance(let review):
+                    resolve(Self.assuranceObject(review))
+                case .assuranceDetail(let detail):
+                    resolve(Self.assuranceObject(detail))
                 case .progress(let update):
                     guard let self, let progressId, self.hasListeners else { return }
                     self.sendEvent(withName: "realmDiscoveryProgress", body: [
@@ -220,6 +269,7 @@ final class RealmService: RCTEventEmitter {
         ]
         result["frontId"] = snapshot.frontId
         result["serviceId"] = snapshot.serviceId
+        result["discoveryId"] = snapshot.discoveryId?.uuidString
         return result
     }
 
@@ -336,6 +386,7 @@ final class RealmDiscoveryClient {
             let timeout = switch operation {
             case .listTabs: RealmDiscoveryRequest.timeout
             case .discover: RealmDiscoveryRequest.graphTimeout
+            case .getApplicationAssurance, .queryActrAssuranceDetail: RealmDiscoveryRequest.assuranceTimeout
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
                 let failure = RealmServiceFailure(code: "discovery_timeout", message: "The ACTR discovery request timed out.")

@@ -20,9 +20,12 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod actr_publishers;
 mod app_members;
 mod app_profiles;
 mod application_templates;
+mod asp;
+pub(super) use asp::start_dispatch_retry;
 mod login_admission;
 mod package_release;
 pub(super) mod package_upload;
@@ -47,7 +50,9 @@ pub struct AdminApiState {
     pub(super) access: Value,
     pub(super) provider: Option<String>,
     pub(super) connection_defaults: Option<ConnectionDefaults>,
+    pub(super) creation_endpoints: Option<issuer::app_profile::ProviderEndpoints>,
     pub(super) app_domain: String,
+    pub(super) asp: Option<loran_asp::server::Server>,
     pub(super) package_verifier: tokio::sync::OnceCell<Option<std::ffi::OsString>>,
     pub(super) package_uploads: Option<Arc<package_upload::PackageUploads>>,
     pub(super) package_catalog: Option<Arc<packages::PackageCatalog>>,
@@ -253,9 +258,15 @@ async fn get_admin_capabilities(State(state): State<Arc<AdminApiState>>) -> impl
             "superv_managed": !state.realm_writes_enabled,
             "provider_id":state.provider,
             "connection_defaults":state.connection_defaults,
+            "managed_application_connection_overrides": state.realm_writes_enabled
+                && state.asp.is_some() && state.creation_endpoints.is_some(),
             "wss_relay_url":state.relay["config"]["public_url"],
             "owner_device_registration":state.app_management.is_some(),
             "package_verifier_available":package_verifier_available,
+            "managed_application_invite_only_multi_service": state.realm_writes_enabled
+                && state.asp.is_some() && state.app_management.is_some(),
+            "managed_owner_generated_invites": state.realm_writes_enabled
+                && state.asp.is_some() && state.app_management.is_some(),
         })),
     )
         .into_response()
@@ -1171,6 +1182,10 @@ fn app_routes() -> Router<Arc<AdminApiState>> {
             "/admin/api/apps/{app_id}/owner-invite",
             post(issue_app_owner_invite),
         )
+        .route(
+            "/admin/api/apps/{app_id}/managed-service-client",
+            post(app_members::enroll_managed_service).delete(app_members::revoke_managed_service),
+        )
         .route("/admin/api/apps/{app_id}/members", get(list_app_members))
         .route(
             "/admin/api/apps/{app_id}/management-client",
@@ -1215,6 +1230,7 @@ pub fn build_admin_api_router(
     let authed_api = Router::new()
         .merge(app_routes())
         .merge(application_templates::routes())
+        .merge(actr_publishers::routes())
         .merge(package_upload::routes())
         .merge(packages::routes())
         .merge(api_fallback)
@@ -1259,6 +1275,47 @@ pub fn build_admin_api_router(
             put(set_override).delete(delete_override),
         )
         // Service detail routes — specific routes before parameterized
+        .route("/admin/api/services/asp", get(asp::status))
+        .route("/admin/api/services/asp/inventory", get(asp::inventory))
+        .route("/admin/api/services/asp/deployments", post(asp::deploy))
+        .route("/admin/api/services/asp/prepared", post(asp::prepare))
+        .route(
+            "/admin/api/services/asp/applications",
+            post(asp::create_application),
+        )
+        .route(
+            "/admin/api/services/asp/applications/{id}/cancel",
+            post(asp::cancel_application),
+        )
+        .route(
+            "/admin/api/services/asp/applications/{id}/authorize",
+            post(asp::authorize_application),
+        )
+        .route(
+            "/admin/api/services/asp/expired-invites",
+            get(asp::expired_service_invites),
+        )
+        .route(
+            "/admin/api/services/asp/services/{id}/retry",
+            post(asp::retry_managed_service),
+        )
+        .route(
+            "/admin/api/services/asp/services/{id}/restart",
+            post(asp::restart_managed_service),
+        )
+        .route(
+            "/admin/api/services/asp/services/{id}/cancel",
+            post(asp::cancel_managed_service),
+        )
+        .route(
+            "/admin/api/services/asp/deployments/{id}/owner-invite",
+            get(asp::owner_invite),
+        )
+        .route("/admin/api/services/asp/published", get(asp::published))
+        .route(
+            "/admin/api/services/asp/published/{digest}",
+            get(asp::release),
+        )
         .route("/admin/api/services/signer/keys", get(get_signer_keys))
         .route("/admin/api/services/{name}", get(get_service_detail))
         .route("/admin/api/network/probe/{port}", get(probe_port))
@@ -1292,12 +1349,51 @@ pub fn build_admin_api_router(
         .route("/admin", get(serve_spa))
         .layer(middleware::from_fn(admin_security_headers));
 
+    let asp_management = state
+        .asp
+        .as_ref()
+        .filter(|asp| state.provider.as_deref() == Some(asp.provider()))
+        .map(|asp| {
+            Router::new()
+                .nest("/admin/api/asp-management", asp.management_router())
+                .layer(middleware::from_fn_with_state(
+                    state.clone(),
+                    asp_management_writes,
+                ))
+                .layer(middleware::from_fn_with_state(
+                    state.clone(),
+                    auth_middleware,
+                ))
+        });
     let combined = public.merge(authed_api).merge(spa);
+    let combined = if let Some(asp) = asp_management {
+        combined.merge(asp)
+    } else {
+        combined
+    };
     if let Some(publisher) = authed_publisher_registry {
         combined.merge(publisher)
     } else {
         combined
     }
+}
+
+async fn asp_management_writes(
+    State(state): State<Arc<AdminApiState>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let writes_required = request.method() != axum::http::Method::GET
+        || request.uri().path().ends_with("/owner-invite");
+    if writes_required && !state.realm_writes_enabled {
+        return realm_writes_disabled_response();
+    }
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
 }
 
 // ── Helpers ────────────────────────────────────────────────────

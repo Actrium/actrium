@@ -83,6 +83,18 @@ struct Tab: Identifiable {
     /// `guestExtractedPath`.
     var capabilityManifestJSON: String?
 
+    /// Storage origin for this tab's guest (`signed:...` or `dev:...`).
+    /// Not persisted; repopulated on (re)import.
+    var localStorageOrigin: String?
+
+    /// Verified Publisher storage identity authenticating `localStorageOrigin`.
+    /// Not persisted; repopulated on (re)import.
+    var localStoragePublisherIdentity: String?
+
+    /// Native-only storage preparation resolved before the front was activated.
+    /// Not persisted.
+    var preparedLocalStorage: PreparedLocalStorage?
+
     /// Manifest entry file name relative to `guestExtractedPath`.
     var guestEntry: String?
 
@@ -120,6 +132,14 @@ struct Tab: Identifiable {
     /// Tab bookmark status (managed by RN side)
     var isBookmarked: Bool
 
+    /// Bookmarks are URL-keyed http(s) entries. Tabs with another scheme
+    /// (`actr://`, `about:blank`, no address) have nothing to bookmark, so the
+    /// star affordance is hidden and writes are rejected.
+    var supportsBookmark: Bool {
+        guard let scheme = url?.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https"
+    }
+
     /// Tab status: alive or dead
     var status: TabStatus
 
@@ -141,6 +161,9 @@ struct Tab: Identifiable {
         unifiedScript: String? = nil,
         guestExtractedPath: String? = nil,
         capabilityManifestJSON: String? = nil,
+        localStorageOrigin: String? = nil,
+        localStoragePublisherIdentity: String? = nil,
+        preparedLocalStorage: PreparedLocalStorage? = nil,
         guestEntry: String? = nil,
         contractName: String? = nil,
         contractVersion: Int? = nil,
@@ -170,6 +193,9 @@ struct Tab: Identifiable {
         self.unifiedScript = unifiedScript
         self.guestExtractedPath = guestExtractedPath
         self.capabilityManifestJSON = capabilityManifestJSON
+        self.localStorageOrigin = localStorageOrigin
+        self.localStoragePublisherIdentity = localStoragePublisherIdentity
+        self.preparedLocalStorage = preparedLocalStorage
         self.guestEntry = guestEntry
         self.contractName = contractName
         self.contractVersion = contractVersion

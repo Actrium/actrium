@@ -1,11 +1,14 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace Actrium.Windows;
 
 internal sealed class ActrWindowsHost(
     Form owner, Control surface, VerifiedActrLaunch package, string profile, Func<bool> isActive,
-    Action<string> setTitle) : IDisposable
+    Action<string> setTitle, ActrGuestPermissions permissions) : IDisposable
 {
     private static readonly Dictionary<string, string> PermissionLabels = new()
     {
@@ -15,13 +18,23 @@ internal sealed class ActrWindowsHost(
     };
     private readonly SynchronizationContext ui = SynchronizationContext.Current
         ?? throw new InvalidOperationException("The Windows Host requires the browser UI thread.");
-    private readonly Dictionary<string, string> grants = new();
     private readonly ActrWindowsFiles files = new(owner, profile);
-    private ContextMenuStrip? menu;
+    private GuestMenuHandle? menu;
     private bool prompting;
     private bool disposed;
-    private int revision = 1;
     public ActrFileReferences FileReferences => files.References;
+
+    public static ActrGuestPermissions CreatePermissions(
+        VerifiedActrLaunch package, string? root, string? publisherIdentity, string? realmName)
+    {
+        var publisher = publisherIdentity is null ? $"signed:{package.SigningPublicKey}" : $"publisher:{publisherIdentity}";
+        var subject = new ActrGuestPermissionSubject(publisher, package.ActorType, package.Digest, realmName ?? "");
+        var database = root is not null && PermissionLabels.Keys.Any(capability => Declares(package, capability))
+            ? Path.Combine(root, "actr", "capability-grants.db")
+            : null;
+        return new ActrGuestPermissions(database, subject,
+            capability => PermissionLabels.ContainsKey(capability) && Declares(package, capability));
+    }
 
     public bool Handles(string? method) => method is "permission.request" or "clipboard.write" or "menu.show"
         or "file.pick" or "file.cached" or "file.access" or "file.save" or "asset.image" or "tab.title";
@@ -48,22 +61,22 @@ internal sealed class ActrWindowsHost(
         RequireActive();
         switch (method)
         {
-            case "permission.request": return RequestGrant(input);
-            case "menu.show": return await ShowMenuAsync(input, cancellation);
+            case "permission.request": return RequestGrant(input, cancellation);
+            case "menu.show": return ShowMenu(input, cancellation);
             case "clipboard.write":
-                RequireGrant("host:clipboard.write");
+                RequireGrant("host:clipboard.write", cancellation);
                 var text = ReadString(input, "text", 64 * 1024, allowEmpty: true);
                 if (text.Length == 0) Clipboard.Clear();
                 else Clipboard.SetText(text);
                 return null;
             case "file.pick":
-                RequireGrant("host:file-import.pick");
-                return await files.PickAsync(input, RequireActive, cancellation);
+                RequireGrant("host:file-import.pick", cancellation);
+                return await files.PickAsync(input, () => RequireActiveGrant("host:file-import.pick"), cancellation);
             case "file.cached":
                 return CachedFile(input);
             case "file.save":
-                RequireGrant("host:file-export.save");
-                return files.Save(input, RequireActive);
+                RequireGrant("host:file-export.save", cancellation);
+                return files.Save(input, () => RequireActiveGrant("host:file-export.save"));
             default: throw new InvalidDataException("Unknown Windows Host operation.");
         }
     }
@@ -88,27 +101,70 @@ internal sealed class ActrWindowsHost(
         return $"data:image/{type};base64,{Convert.ToBase64String(bytes)}";
     }
 
-    private object RequestGrant(JsonElement input)
+    private ActrGuestPermissionSnapshot RequestGrant(JsonElement input, CancellationToken cancellation)
     {
         var capability = ReadString(input, "capability", 80);
         RequireCapability(capability);
         if (!PermissionLabels.TryGetValue(capability, out var label))
             throw new InvalidDataException("The Windows Host cannot grant this capability.");
-        if (!grants.ContainsKey(capability))
+        var access = permissions.ReadForAccess();
+        if (access.Snapshot.Grants.ContainsKey(capability))
+            return access.Snapshot;
+        return PromptForGrant(capability, label, access.DatabaseError is not null, cancellation);
+    }
+
+    private ActrGuestPermissionSnapshot PromptForGrant(
+        string capability, string label, bool databaseUnavailable, CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        if (prompting)
+            throw new InvalidOperationException("Another ACTR permission prompt is open.");
+        prompting = true;
+        try
         {
-            if (prompting) throw new InvalidOperationException("Another ACTR permission prompt is open.");
-            prompting = true;
-            try
-            {
-                var answer = MessageBox.Show(owner, $"Allow {package.Title} to {label} in this tab?",
-                    "ACTR permission", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
-                RequireActive();
-                grants.Add(capability, answer == DialogResult.Yes ? "granted" : "denied");
-                revision++;
-            }
-            finally { prompting = false; }
+            var choice = PromptForPermission(label, databaseUnavailable);
+            RequireActive();
+            cancellation.ThrowIfCancellationRequested();
+            return permissions.Decide(capability, choice);
         }
-        return new { revision, grants = new Dictionary<string, string>(grants) };
+        catch (IOException)
+        {
+            MessageBox.Show(owner, "The permission decision could not be saved.", "ACTR permission",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            throw;
+        }
+        finally { prompting = false; }
+    }
+
+    private ActrGuestPermissionChoice PromptForPermission(string label, bool databaseUnavailable)
+    {
+        var canPersist = permissions.CanPersist && !databaseUnavailable;
+        var allowForSession = new TaskDialogButton("Allow for This Session");
+        var alwaysAllow = new TaskDialogButton("Always Allow");
+        var deny = new TaskDialogButton("Deny");
+        var dialog = new TaskDialogPage
+        {
+            Caption = "ACTR permission",
+            Heading = $"Allow {package.Title} to {label}?",
+            Text = databaseUnavailable
+                ? "Saved Guest permissions are unavailable. Your decision applies to this Guest session."
+                : canPersist
+                    ? "Always Allow and Deny will be remembered when you reopen this Guest."
+                    : "Your decision applies to this Guest session.",
+            AllowCancel = true,
+            DefaultButton = deny,
+        };
+        dialog.Buttons.Add(allowForSession);
+        if (canPersist)
+            dialog.Buttons.Add(alwaysAllow);
+        dialog.Buttons.Add(deny);
+
+        var selected = TaskDialog.ShowDialog(owner, dialog);
+        if (selected == allowForSession) return ActrGuestPermissionChoice.AllowForSession;
+        if (selected == alwaysAllow) return ActrGuestPermissionChoice.AlwaysAllow;
+        if (selected == deny)
+            return canPersist ? ActrGuestPermissionChoice.Deny : ActrGuestPermissionChoice.DenyForSession;
+        throw new InvalidOperationException("The ACTR permission prompt was dismissed.");
     }
 
     private void RequireActive()
@@ -119,16 +175,34 @@ internal sealed class ActrWindowsHost(
 
     private void RequireCapability(string capability)
     {
-        var separator = capability.LastIndexOf('.');
-        if (!package.Declares(capability) && (separator < 0 || !package.Declares(capability[..separator])))
+        if (!Declares(package, capability))
             throw new InvalidOperationException("This Windows Host capability was not declared by the signed Front.");
     }
 
-    private void RequireGrant(string capability)
+    private static bool Declares(VerifiedActrLaunch package, string capability)
+    {
+        var separator = capability.LastIndexOf('.');
+        return package.Declares(capability) || (separator >= 0 && package.Declares(capability[..separator]));
+    }
+
+    private void RequireGrant(string capability, CancellationToken? fallbackPromptCancellation = null)
     {
         RequireCapability(capability);
-        if (grants.GetValueOrDefault(capability) != "granted")
-            throw new InvalidOperationException("This Windows Host capability was not granted for this tab.");
+        var access = permissions.ReadForAccess();
+        var grant = access.Snapshot.Grants.GetValueOrDefault(capability);
+        if (grant is null && access.DatabaseError is not null && fallbackPromptCancellation is { } cancellation)
+        {
+            grant = PromptForGrant(capability, PermissionLabels[capability], databaseUnavailable: true, cancellation)
+                .Grants.GetValueOrDefault(capability);
+        }
+        if (grant != "granted")
+            throw new InvalidOperationException("This Windows Host capability was not granted for this tab.", access.DatabaseError);
+    }
+
+    private void RequireActiveGrant(string capability)
+    {
+        RequireActive();
+        RequireGrant(capability);
     }
 
     private object? CachedFile(JsonElement input)
@@ -187,34 +261,47 @@ internal sealed class ActrWindowsHost(
         return await file.ReadAsync(offset, ActrFileReferences.ReadChunkBytes, cancellation).ConfigureAwait(false);
     }
 
-    private async Task<object?> ShowMenuAsync(JsonElement input, CancellationToken cancellation)
+    private string? ShowMenu(JsonElement input, CancellationToken cancellation)
     {
         if (menu is not null) throw new InvalidOperationException("An ACTR menu is already open.");
-        using var popup = new ContextMenuStrip();
-        var choice = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var items = input.GetProperty("items");
         if (items.ValueKind != JsonValueKind.Array || items.GetArrayLength() is < 1 or > 128)
             throw new InvalidDataException("Invalid ACTR menu items.");
         var selected = input.TryGetProperty("selectedValue", out var selection) ? selection.GetString() : null;
+        using var popup = CreatePopupMenu();
+        if (popup.IsInvalid) throw new Win32Exception(Marshal.GetLastPInvokeError(), "Could not create the ACTR menu.");
+        var values = new List<string>(items.GetArrayLength());
         foreach (var item in items.EnumerateArray())
         {
             var value = ReadString(item, "value", 1024, allowEmpty: true);
             var label = ReadString(item, "label", 1024, allowEmpty: true).Replace("&", "&&");
-            var entry = new ToolStripMenuItem(label) { Enabled = !ReadOptionalBool(item, "disabled"), Checked = value == selected };
-            entry.Click += (_, _) => choice.TrySetResult(value);
-            popup.Items.Add(entry);
+            var flags = (ReadOptionalBool(item, "disabled") ? MenuGrayed : 0) | (value == selected ? MenuChecked : 0);
+            values.Add(value);
+            if (!AppendMenuW(popup, flags, (nuint)values.Count, label))
+                throw new Win32Exception(Marshal.GetLastPInvokeError(), "Could not add an ACTR menu item.");
         }
         var anchor = input.GetProperty("anchor");
         var scale = surface.DeviceDpi / 96.0;
         var x = ReadCoordinate(anchor, "x", surface.Width / scale);
         var y = ReadCoordinate(anchor, "y", surface.Height / scale);
         var height = ReadCoordinate(anchor, "height", surface.Height / scale);
-        popup.Closed += (_, _) => ui.Post(_ => choice.TrySetResult(null), null);
+        var point = surface.PointToScreen(new Point((int)(x * scale), Math.Min(surface.Height, (int)((y + height) * scale))));
+        var ownerWindow = owner.Handle;
+        if (GetForegroundWindow() != ownerWindow) return null;
         menu = popup;
         try
         {
-            popup.Show(surface, new Point((int)(x * scale), Math.Min(surface.Height, (int)((y + height) * scale))));
-            return await choice.Task.WaitAsync(cancellation);
+            using var registration = cancellation.Register(() => ui.Post(_ =>
+            {
+                if (ReferenceEquals(menu, popup)) Deactivate();
+            }, null));
+            cancellation.ThrowIfCancellationRequested();
+            // Native menu tracking also sees clicks dispatched to the separate Guest process.
+            var command = TrackPopupMenuEx(popup, MenuReturnCommand | MenuNoNotify, point.X, point.Y, ownerWindow, IntPtr.Zero);
+            var error = Marshal.GetLastPInvokeError();
+            cancellation.ThrowIfCancellationRequested();
+            if (command == 0 && error != 0) throw new Win32Exception(error, "Could not track the ACTR menu.");
+            return command == 0 ? null : values[(int)command - 1];
         }
         finally { menu = null; }
     }
@@ -241,7 +328,10 @@ internal sealed class ActrWindowsHost(
         return await completion.Task.WaitAsync(cancellation).ConfigureAwait(false);
     }
 
-    public void Deactivate() => menu?.Close();
+    public void Deactivate()
+    {
+        if (menu is not null) EndMenu();
+    }
 
     public void Dispose()
     {
@@ -261,4 +351,32 @@ internal sealed class ActrWindowsHost(
 
     internal static bool ReadOptionalBool(JsonElement input, string name) =>
         input.TryGetProperty(name, out var field) && field.GetBoolean();
+
+    private const uint MenuGrayed = 1;
+    private const uint MenuChecked = 8;
+    private const uint MenuNoNotify = 0x80;
+    private const uint MenuReturnCommand = 0x100;
+
+    private sealed class GuestMenuHandle() : SafeHandleZeroOrMinusOneIsInvalid(ownsHandle: true)
+    {
+        protected override bool ReleaseHandle() => DestroyMenu(handle);
+    }
+
+    [DllImport("user32", SetLastError = true)]
+    private static extern GuestMenuHandle CreatePopupMenu();
+
+    [DllImport("user32", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern bool AppendMenuW(GuestMenuHandle menu, uint flags, nuint id, string label);
+
+    [DllImport("user32", SetLastError = true)]
+    private static extern uint TrackPopupMenuEx(GuestMenuHandle menu, uint flags, int x, int y, IntPtr window, IntPtr parameters);
+
+    [DllImport("user32")]
+    private static extern bool DestroyMenu(IntPtr menu);
+
+    [DllImport("user32")]
+    private static extern bool EndMenu();
+
+    [DllImport("user32")]
+    private static extern IntPtr GetForegroundWindow();
 }

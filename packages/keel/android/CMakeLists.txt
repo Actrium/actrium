@@ -78,10 +78,17 @@ target_include_directories(keelsandbox PRIVATE
 # Link with React Native's JSI and Hermes
 find_package(ReactAndroid REQUIRED CONFIG)
 find_package(hermes-engine REQUIRED CONFIG)
+# The Hermes prefab target was renamed across RN versions:
+# RN <= 0.79 exports hermes-engine::libhermes, newer RN exports hermes-engine::hermesvm.
+if(TARGET hermes-engine::hermesvm)
+    set(KEEL_HERMES_TARGET hermes-engine::hermesvm)
+else()
+    set(KEEL_HERMES_TARGET hermes-engine::libhermes)
+endif()
 target_link_libraries(keelsandbox
     ReactAndroid::jsi
     ReactAndroid::hermestooling
-    hermes-engine::hermesvm
+    ${KEEL_HERMES_TARGET}
     android
     log
 )

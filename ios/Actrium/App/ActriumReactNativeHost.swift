@@ -15,21 +15,30 @@ final class ActriumReactNativeHost {
 
     /// Returns the root view for a tab, routed to the runtime instance that
     /// owns `fingerprint` (creating the instance on first use).
-    func viewForTab(tabId: UUID, fingerprint: String, initialProperties: [String: Any]) -> UIView {
+    func viewForTab(
+        tabId: UUID,
+        windowId: UUID,
+        fingerprint: String,
+        initialProperties: [String: Any]
+    ) -> UIView {
         RuntimeInstancePool.shared
-            .instance(for: tabId, fingerprint: fingerprint)
-            .loadContent(tabId: tabId, config: initialProperties)
+            .instance(for: tabId, windowId: windowId, fingerprint: fingerprint)
+            .loadContent(tabId: tabId, windowId: windowId, config: initialProperties)
     }
 
-    func removeViewForTab(tabId: UUID) {
-        RuntimeInstancePool.shared.destroyTab(tabId: tabId)
+    func removeViewForTab(tabId: UUID, windowId: UUID) {
+        RuntimeInstancePool.shared.destroyTab(tabId: tabId, windowId: windowId)
+    }
+
+    func removeViewsForWindow(windowId: UUID) {
+        RuntimeInstancePool.shared.destroyWindow(windowId: windowId)
     }
 
     /// The root view already created for a tab, if any.
     /// Snapshotting reads through this so it can never instantiate a view as a
     /// side effect.
-    func cachedViewForTab(tabId: UUID) -> UIView? {
-        RuntimeInstancePool.shared.cachedView(tabId: tabId)
+    func cachedViewForTab(tabId: UUID, windowId: UUID) -> UIView? {
+        RuntimeInstancePool.shared.cachedView(tabId: tabId, windowId: windowId)
     }
 
     /// Legacy multi-tab host (`ReactNativeTabHostView`): one uncached root
@@ -44,7 +53,7 @@ final class ActriumReactNativeHost {
             .createRootView(initialProperties: initialProperties)
     }
 
-    func evaluateScript(_ code: String, tabId: UUID) {
-        RuntimeInstancePool.shared.executeJS(tabId: tabId, code: code)
+    func evaluateScript(_ code: String, tabId: UUID, windowId: UUID? = nil) {
+        RuntimeInstancePool.shared.executeJS(tabId: tabId, windowId: windowId, code: code)
     }
 }

@@ -86,10 +86,42 @@ enum SystemTabType: String, Codable {
     }
 }
 
+// MARK: - Tab Security State
+
+/// What the current tab's address says about the page's transport security.
+/// Drives the shield badge drawn ahead of the tab icon.
+enum TabSecurityState {
+    /// HTTPS carrying only secure content.
+    case trusted
+    /// HTTPS that still pulls in insecure content.
+    case fair
+    /// Plain HTTP.
+    case warning
+    /// Nothing settled yet, or the address carries no verdict.
+    case unknown
+
+    /// Verdict from the address scheme plus WebKit's mixed-content answer.
+    /// `hasOnlySecureContent` is nil while no web view has reported yet.
+    static func resolve(url: URL?, hasOnlySecureContent: Bool?) -> TabSecurityState {
+        switch url?.scheme?.lowercased() {
+        case "https":
+            guard let hasOnlySecureContent else { return .unknown }
+            return hasOnlySecureContent ? .trusted : .fair
+        case "http":
+            return .warning
+        default:
+            return .unknown
+        }
+    }
+}
+
 struct Tab: Identifiable {
     let id: UUID
     var title: String
     var url: URL?
+    /// Address verdict behind the security badge; `.unknown` until a web view
+    /// reports, and refreshed on navigation and on tab switches.
+    var securityState: TabSecurityState = .unknown
     var appId: String?
     /// The signed App Profile authorizing the installed runtime.
     var realmProfileSigner: (realmName: String, keyId: String)?

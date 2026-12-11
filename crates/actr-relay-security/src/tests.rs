@@ -390,3 +390,21 @@ fn actr_enrollment_wire_format_still_carries_the_actr_field() {
     let parsed: IdentityRequest = serde_json::from_slice(&with_null).unwrap();
     assert!(parsed.actr.is_none());
 }
+
+#[test]
+fn initial_handshake_record_validation_rejects_non_initial_and_oversized_frames() {
+    assert!(validate_initial_handshake_record(&wrap(1, 0, &[0xaa; 32])).is_ok());
+    assert!(validate_initial_handshake_record(&[]).is_err());
+    assert!(validate_initial_handshake_record(&[0; HEADER]).is_err());
+
+    let mut bad_magic = wrap(1, 0, &[0xaa; 32]);
+    bad_magic[0] ^= 0xff;
+    assert!(validate_initial_handshake_record(&bad_magic).is_err());
+
+    let oversized = wrap(1, 0, &vec![0xaa; MAX_RECORD_BYTES - HEADER + 1]);
+    assert_eq!(oversized.len(), MAX_RECORD_BYTES + 1);
+    assert!(validate_initial_handshake_record(&oversized).is_err());
+
+    assert!(validate_initial_handshake_record(&wrap(2, 0, &[0xaa; 32])).is_err());
+    assert!(validate_initial_handshake_record(&wrap(1, 1, &[0xaa; 32])).is_err());
+}

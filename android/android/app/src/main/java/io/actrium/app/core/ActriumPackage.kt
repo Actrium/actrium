@@ -8,7 +8,8 @@ import com.facebook.react.uimanager.ViewManager
 class ActriumPackage : ReactPackage {
     override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> {
         return listOf(
-            ActrBridge(reactContext),
+            // ActrBridge temporarily removed: old io.actor_rtc SDK is gone,
+            // communication layer will be rebuilt on the new io.actrium.actr SDK.
             TabModule(reactContext),
             BrowserDataModule(reactContext),
             UserInfoModule(reactContext),

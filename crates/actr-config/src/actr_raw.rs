@@ -10,6 +10,7 @@ use crate::raw::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 use std::path::Path;
 use std::str::FromStr;
 
@@ -40,6 +41,10 @@ pub struct RuntimeRawConfig {
     /// Issuer endpoint
     #[serde(default)]
     pub issuer_endpoint: RawIssuerEndpointConfig,
+
+    /// Verifier from the accepted, signature-checked Realm Profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verifier: Option<actr_protocol::verifier::VerifierBinding>,
 
     /// Deployment parameters (realm, etc.)
     #[serde(default)]
@@ -251,6 +256,10 @@ pub struct RawHyperConfig {
     /// Maximum guest access to that directory. Defaults to read-write.
     #[serde(default)]
     pub wasi_data_access: crate::config::WasiDataAccess,
+
+    /// Host ceiling for fuel per packaged Component invocation.
+    #[serde(default)]
+    pub wasm_max_fuel_per_invocation: Option<NonZeroU64>,
 
     /// OCI execution settings supplied by the deployment.
     #[serde(default)]

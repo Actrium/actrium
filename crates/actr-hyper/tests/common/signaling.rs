@@ -143,6 +143,14 @@ impl TestSignalingServer {
         self.controlled().delay_ice_candidates_for(duration);
     }
 
+    pub fn hold_ice_candidates(&self) {
+        self.controlled().hold_ice_candidates();
+    }
+
+    pub async fn release_ice_candidates(&self) -> usize {
+        self.controlled().release_ice_candidates().await
+    }
+
     pub fn delayed_ice_candidate_count(&self) -> u32 {
         self.controlled().delayed_ice_candidate_count()
     }

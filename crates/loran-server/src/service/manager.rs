@@ -8,7 +8,7 @@ use crate::service::container::ServiceContainer;
 use crate::service::grpc::build_signer_grpc_router;
 use crate::service::http::{IssuerService, PublisherRegistryService, SignalingService};
 use crate::service::ice::{StunService, TurnService};
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use axum::Router;
 use axum::extract::connect_info::ConnectInfo;
 use axum_server::tls_rustls::RustlsConfig;
@@ -141,6 +141,8 @@ pub struct ServiceManager {
     /// live for the lifetime of the listener (which is not hot-reloaded) and
     /// are cancelled only on shutdown.
     signer_bg_cancel: Option<tokio_util::sync::CancellationToken>,
+    asp: Option<loran_asp::server::Server>,
+    asp_cancel: Option<tokio_util::sync::CancellationToken>,
     /// Material actually loaded by the dedicated listener, including same-path
     /// certificate/CA/KEK replacements that config comparisons cannot detect.
     signer_material_fingerprint: Option<String>,
@@ -172,6 +174,8 @@ impl ServiceManager {
             config_store: None,
             bg_cancel: None,
             signer_bg_cancel: None,
+            asp: None,
+            asp_cancel: None,
             signer_material_fingerprint: None,
             metrics_store: MetricsStore::new(),
             service_counters: Arc::new(HashMap::new()),
@@ -421,7 +425,9 @@ impl ServiceManager {
 
         // As Actr Facility Provider for its own domain, Loran signs App Profiles and
         // refreshes those of other domains in the background.
-        let realm_profiles = crate::service::http::build_realm_profiles(&self.config).await?;
+        let realm_profiles =
+            crate::service::http::build_realm_profiles(&self.config, Some(&self.config_path))
+                .await?;
         if let Some(profiles) = &realm_profiles {
             profiles.spawn(
                 Duration::from_secs(self.config.realm.profile_refresh_secs()),
@@ -444,6 +450,7 @@ impl ServiceManager {
                 self.metrics_store.clone(),
                 issuer_state.as_ref().map(|state| state.issuer.clone()),
                 realm_profiles.clone(),
+                self.asp.clone(),
             )
             .await?;
             self.jwt_secret = Some(jwt_secret);
@@ -620,6 +627,9 @@ impl ServiceManager {
                 .join(", ")
         );
 
+        let asp = self.bind_asp().await?;
+        self.asp = asp.as_ref().map(|(server, _)| server.clone());
+
         // Build service counters (once) and start the background sampler.
         self.service_counters = Self::build_service_counters();
         self.metrics_store
@@ -671,6 +681,18 @@ impl ServiceManager {
             handle_futs.push(handle);
             notify.notified().await;
         }
+        if let Some((server, listener)) = asp {
+            let cancel = tokio_util::sync::CancellationToken::new();
+            self.asp_cancel = Some(cancel.clone());
+            let shutdown = self.shutdown_tx.clone();
+            platform::recording::info!("Starting ASP listener at {}", server.public_url());
+            handle_futs.push(tokio::spawn(async move {
+                if let Err(error) = server.serve(listener, cancel).await {
+                    platform::recording::error!("ASP listener failed: {error:#}");
+                    let _ = shutdown.send(());
+                }
+            }));
+        }
         let notify_clone = notify.clone();
 
         // Create ICE shutdown channel
@@ -690,6 +712,49 @@ impl ServiceManager {
         self.register_services(services).await?;
 
         Ok(handle_futs)
+    }
+
+    async fn bind_asp(
+        &self,
+    ) -> Result<Option<(loran_asp::server::Server, loran_asp::tls::Listener)>> {
+        use loran_asp::server::{Config, Server};
+
+        let Some(asp) = &self.config.services.asp else {
+            return Ok(None);
+        };
+        let realm_domain = self
+            .config
+            .authority
+            .provider_id()
+            .map_err(anyhow::Error::msg)?;
+        let config = Config {
+            listen: asp.listen,
+            public_url: Url::parse(&asp.public_url)?,
+            database: asp.database.clone(),
+            catalog: asp.catalog.clone(),
+            tls_certificate: asp.tls_certificate.clone(),
+            tls_private_key: asp.tls_private_key.clone(),
+            agent_ca: asp.agent_ca.clone(),
+            agent_ca_key: asp.agent_ca_key.clone(),
+            loran_url: Url::parse(&asp.loran_url)?,
+            loran_password_file: asp.loran_password_file.clone(),
+            loran_ca: asp.loran_ca.clone(),
+            realm_signing_keys: asp.realm_signing_keys.clone(),
+            public_https: asp.public_https.clone(),
+            realm_domain: realm_domain.clone(),
+        };
+        let trust = Arc::new(super::publisher_trust::LoranPublisherTrust::new(
+            platform::storage::db::get_database().get_pool().clone(),
+            self.config.realm.max_publishers(),
+        ));
+        let admission = Arc::new(super::managed_invites::ManagedInvites::new(
+            &self.config,
+            realm_domain,
+        )?);
+        Server::bind(config, trust, admission)
+            .await
+            .map(Some)
+            .context("initialize embedded ASP")
     }
 
     /// Start the HTTP server, merging all HTTP routing services
@@ -1208,6 +1273,12 @@ impl ServiceManager {
         }
 
         let old_config = self.config.clone();
+        if old_config.services.asp != new_config.services.asp
+            || (old_config.services.asp.is_some()
+                && old_config.authority.provider_id() != new_config.authority.provider_id())
+        {
+            anyhow::bail!("ASP listener configuration requires a process restart");
+        }
         // The dedicated Signer listener is not rebuilt by router hot swapping.
         // Reject the reload before adopting any config or cancelling any task.
         if Self::signer_restart_required(&old_config, &new_config)
@@ -1362,6 +1433,9 @@ impl ServiceManager {
 
         // Cancel the dedicated Signer listener's background cleanup tasks.
         if let Some(cancel) = self.signer_bg_cancel.take() {
+            cancel.cancel();
+        }
+        if let Some(cancel) = self.asp_cancel.take() {
             cancel.cancel();
         }
 

@@ -2,6 +2,7 @@
 
 use actr_protocol::{Acl, ActrType};
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use url::Url;
 
@@ -33,6 +34,9 @@ pub struct ManifestConfig {
     /// Final packaged binary configuration
     pub binary: Option<BinaryConfig>,
 
+    /// Requested fuel budget for each Component guest entry.
+    pub wasm_fuel_per_invocation: Option<NonZeroU64>,
+
     /// Source build configuration
     pub build: Option<BuildConfig>,
 
@@ -59,6 +63,9 @@ pub struct RuntimeConfig {
 
     /// Issuer HTTP endpoint
     pub issuer_endpoint: String,
+
+    /// Trusted Host projection of the Realm Verifier and Profile sequence.
+    pub verifier: Option<actr_protocol::verifier::VerifierBinding>,
 
     // ── Optional runtime fields ──
     /// Realm client key file (`actr app join`) that signs the Issuer
@@ -641,6 +648,7 @@ mod tests {
             tags: vec![],
             scripts: HashMap::new(),
             binary: None,
+            wasm_fuel_per_invocation: None,
             build: None,
             config_dir: PathBuf::from("."),
         };
@@ -676,6 +684,7 @@ mod tests {
             signaling_url: Url::parse("ws://localhost:8081").unwrap(),
             realm: "k7m2q9xh@example.com".to_string(),
             issuer_endpoint: "http://localhost:8081/issuer".to_string(),
+            verifier: None,
             realm_client_key: None,
             visible_in_discovery: true,
             acl: None,

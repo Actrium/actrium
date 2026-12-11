@@ -746,16 +746,16 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 // For large crates we prevent `MethodTooLargeException` (see #2340)
-// N.B. the name of the extension is very misleading, since it is
-// rather `InterfaceTooLargeException`, caused by too many methods
+// N.B. the name of the extension is very misleading, since it is 
+// rather `InterfaceTooLargeException`, caused by too many methods 
 // in the interface for large crates.
 //
 // By splitting the otherwise huge interface into two parts
-// * UniffiLib
+// * UniffiLib 
 // * IntegrityCheckingUniffiLib (this)
 // we allow for ~2x as many methods in the UniffiLib interface.
-//
-// The `ffi_uniffi_contract_version` method and all checksum methods are put
+// 
+// The `ffi_uniffi_contract_version` method and all checksum methods are put 
 // into `IntegrityCheckingUniffiLib` and these methods are called only once,
 // when the library is loaded.
 internal interface IntegrityCheckingUniffiLib : Library {
@@ -806,8 +806,8 @@ internal interface UniffiLib : Library {
         internal val INSTANCE: UniffiLib by lazy {
             val componentName = "actrium_vault"
             // For large crates we prevent `MethodTooLargeException` (see #2340)
-            // N.B. the name of the extension is very misleading, since it is
-            // rather `InterfaceTooLargeException`, caused by too many methods
+            // N.B. the name of the extension is very misleading, since it is 
+            // rather `InterfaceTooLargeException`, caused by too many methods 
             // in the interface for large crates.
             //
             // By splitting the otherwise huge interface into two parts
@@ -815,7 +815,7 @@ internal interface UniffiLib : Library {
             // * IntegrityCheckingUniffiLib
             // And all checksum methods are put into `IntegrityCheckingUniffiLib`
             // we allow for ~2x as many methods in the UniffiLib interface.
-            //
+            // 
             // Thus we first load the library with `loadIndirect` as `IntegrityCheckingUniffiLib`
             // so that we can (optionally!) call `uniffiCheckApiChecksums`...
             loadIndirect<IntegrityCheckingUniffiLib>(componentName)
@@ -830,56 +830,56 @@ internal interface UniffiLib : Library {
             // to trigger this issue, the performance impact is negligible, running on
             // a macOS M1 machine the `loadIndirect` call takes ~50ms.
             val lib = loadIndirect<UniffiLib>(componentName)
-            // No need to check the contract version and checksums, since
+            // No need to check the contract version and checksums, since 
             // we already did that with `IntegrityCheckingUniffiLib` above.
             // Loading of library with integrity check done.
             lib
         }
-
+        
     }
 
     // FFI functions
-    fun uniffi_actrium_vault_fn_func_create_vault_verification_hash(`password`: RustBuffer.ByValue,`saltBase64`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+    fun uniffi_actrium_vault_fn_func_create_vault_verification_hash(`password`: RustBuffer.ByValue,`saltBase64`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_actrium_vault_fn_func_decrypt_vault_fields(`keyBase64`: RustBuffer.ByValue,`ciphertextBase64`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+fun uniffi_actrium_vault_fn_func_decrypt_vault_fields(`keyBase64`: RustBuffer.ByValue,`ciphertextBase64`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_actrium_vault_fn_func_decrypt_vault_string(`keyBase64`: RustBuffer.ByValue,`ciphertextBase64`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+fun uniffi_actrium_vault_fn_func_decrypt_vault_string(`keyBase64`: RustBuffer.ByValue,`ciphertextBase64`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_actrium_vault_fn_func_derive_vault_key_base64(`password`: RustBuffer.ByValue,`saltBase64`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+fun uniffi_actrium_vault_fn_func_derive_vault_key_base64(`password`: RustBuffer.ByValue,`saltBase64`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_actrium_vault_fn_func_encrypt_vault_fields(`keyBase64`: RustBuffer.ByValue,`fields`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+fun uniffi_actrium_vault_fn_func_encrypt_vault_fields(`keyBase64`: RustBuffer.ByValue,`fields`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_actrium_vault_fn_func_encrypt_vault_string(`keyBase64`: RustBuffer.ByValue,`plaintext`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+fun uniffi_actrium_vault_fn_func_encrypt_vault_string(`keyBase64`: RustBuffer.ByValue,`plaintext`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_actrium_vault_fn_func_generate_vault_salt_base64(uniffi_out_err: UniffiRustCallStatus,
+fun uniffi_actrium_vault_fn_func_generate_vault_salt_base64(uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_actrium_vault_fn_func_parse_vault_category(`raw`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+fun uniffi_actrium_vault_fn_func_parse_vault_category(`raw`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_actrium_vault_fn_func_vault_category_info(`raw`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+fun uniffi_actrium_vault_fn_func_vault_category_info(`raw`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_actrium_vault_fn_func_vault_category_templates(uniffi_out_err: UniffiRustCallStatus,
+fun uniffi_actrium_vault_fn_func_vault_category_templates(uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_actrium_vault_fn_func_vault_key_byte_length(uniffi_out_err: UniffiRustCallStatus,
+fun uniffi_actrium_vault_fn_func_vault_key_byte_length(uniffi_out_err: UniffiRustCallStatus, 
 ): Int
-fun uniffi_actrium_vault_fn_func_vault_nonce_byte_length(uniffi_out_err: UniffiRustCallStatus,
+fun uniffi_actrium_vault_fn_func_vault_nonce_byte_length(uniffi_out_err: UniffiRustCallStatus, 
 ): Int
-fun uniffi_actrium_vault_fn_func_vault_password_strength(`password`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+fun uniffi_actrium_vault_fn_func_vault_password_strength(`password`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_actrium_vault_fn_func_vault_pbkdf2_iterations(uniffi_out_err: UniffiRustCallStatus,
+fun uniffi_actrium_vault_fn_func_vault_pbkdf2_iterations(uniffi_out_err: UniffiRustCallStatus, 
 ): Int
-fun uniffi_actrium_vault_fn_func_vault_salt_byte_length(uniffi_out_err: UniffiRustCallStatus,
+fun uniffi_actrium_vault_fn_func_vault_salt_byte_length(uniffi_out_err: UniffiRustCallStatus, 
 ): Int
-fun uniffi_actrium_vault_fn_func_vault_verification_token(uniffi_out_err: UniffiRustCallStatus,
+fun uniffi_actrium_vault_fn_func_vault_verification_token(uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_actrium_vault_fn_func_verify_vault_password(`password`: RustBuffer.ByValue,`saltBase64`: RustBuffer.ByValue,`verificationHashBase64`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+fun uniffi_actrium_vault_fn_func_verify_vault_password(`password`: RustBuffer.ByValue,`saltBase64`: RustBuffer.ByValue,`verificationHashBase64`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
-fun ffi_actrium_vault_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus,
+fun ffi_actrium_vault_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun ffi_actrium_vault_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: UniffiRustCallStatus,
+fun ffi_actrium_vault_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun ffi_actrium_vault_rustbuffer_free(`buf`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+fun ffi_actrium_vault_rustbuffer_free(`buf`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
-fun ffi_actrium_vault_rustbuffer_reserve(`buf`: RustBuffer.ByValue,`additional`: Long,uniffi_out_err: UniffiRustCallStatus,
+fun ffi_actrium_vault_rustbuffer_reserve(`buf`: RustBuffer.ByValue,`additional`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun ffi_actrium_vault_rust_future_poll_u8(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -887,7 +887,7 @@ fun ffi_actrium_vault_rust_future_cancel_u8(`handle`: Long,
 ): Unit
 fun ffi_actrium_vault_rust_future_free_u8(`handle`: Long,
 ): Unit
-fun ffi_actrium_vault_rust_future_complete_u8(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+fun ffi_actrium_vault_rust_future_complete_u8(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
 fun ffi_actrium_vault_rust_future_poll_i8(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -895,7 +895,7 @@ fun ffi_actrium_vault_rust_future_cancel_i8(`handle`: Long,
 ): Unit
 fun ffi_actrium_vault_rust_future_free_i8(`handle`: Long,
 ): Unit
-fun ffi_actrium_vault_rust_future_complete_i8(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+fun ffi_actrium_vault_rust_future_complete_i8(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
 fun ffi_actrium_vault_rust_future_poll_u16(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -903,7 +903,7 @@ fun ffi_actrium_vault_rust_future_cancel_u16(`handle`: Long,
 ): Unit
 fun ffi_actrium_vault_rust_future_free_u16(`handle`: Long,
 ): Unit
-fun ffi_actrium_vault_rust_future_complete_u16(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+fun ffi_actrium_vault_rust_future_complete_u16(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Short
 fun ffi_actrium_vault_rust_future_poll_i16(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -911,7 +911,7 @@ fun ffi_actrium_vault_rust_future_cancel_i16(`handle`: Long,
 ): Unit
 fun ffi_actrium_vault_rust_future_free_i16(`handle`: Long,
 ): Unit
-fun ffi_actrium_vault_rust_future_complete_i16(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+fun ffi_actrium_vault_rust_future_complete_i16(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Short
 fun ffi_actrium_vault_rust_future_poll_u32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -919,7 +919,7 @@ fun ffi_actrium_vault_rust_future_cancel_u32(`handle`: Long,
 ): Unit
 fun ffi_actrium_vault_rust_future_free_u32(`handle`: Long,
 ): Unit
-fun ffi_actrium_vault_rust_future_complete_u32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+fun ffi_actrium_vault_rust_future_complete_u32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Int
 fun ffi_actrium_vault_rust_future_poll_i32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -927,7 +927,7 @@ fun ffi_actrium_vault_rust_future_cancel_i32(`handle`: Long,
 ): Unit
 fun ffi_actrium_vault_rust_future_free_i32(`handle`: Long,
 ): Unit
-fun ffi_actrium_vault_rust_future_complete_i32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+fun ffi_actrium_vault_rust_future_complete_i32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Int
 fun ffi_actrium_vault_rust_future_poll_u64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -935,7 +935,7 @@ fun ffi_actrium_vault_rust_future_cancel_u64(`handle`: Long,
 ): Unit
 fun ffi_actrium_vault_rust_future_free_u64(`handle`: Long,
 ): Unit
-fun ffi_actrium_vault_rust_future_complete_u64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+fun ffi_actrium_vault_rust_future_complete_u64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Long
 fun ffi_actrium_vault_rust_future_poll_i64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -943,7 +943,7 @@ fun ffi_actrium_vault_rust_future_cancel_i64(`handle`: Long,
 ): Unit
 fun ffi_actrium_vault_rust_future_free_i64(`handle`: Long,
 ): Unit
-fun ffi_actrium_vault_rust_future_complete_i64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+fun ffi_actrium_vault_rust_future_complete_i64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Long
 fun ffi_actrium_vault_rust_future_poll_f32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -951,7 +951,7 @@ fun ffi_actrium_vault_rust_future_cancel_f32(`handle`: Long,
 ): Unit
 fun ffi_actrium_vault_rust_future_free_f32(`handle`: Long,
 ): Unit
-fun ffi_actrium_vault_rust_future_complete_f32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+fun ffi_actrium_vault_rust_future_complete_f32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Float
 fun ffi_actrium_vault_rust_future_poll_f64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -959,7 +959,7 @@ fun ffi_actrium_vault_rust_future_cancel_f64(`handle`: Long,
 ): Unit
 fun ffi_actrium_vault_rust_future_free_f64(`handle`: Long,
 ): Unit
-fun ffi_actrium_vault_rust_future_complete_f64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+fun ffi_actrium_vault_rust_future_complete_f64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Double
 fun ffi_actrium_vault_rust_future_poll_pointer(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -967,7 +967,7 @@ fun ffi_actrium_vault_rust_future_cancel_pointer(`handle`: Long,
 ): Unit
 fun ffi_actrium_vault_rust_future_free_pointer(`handle`: Long,
 ): Unit
-fun ffi_actrium_vault_rust_future_complete_pointer(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+fun ffi_actrium_vault_rust_future_complete_pointer(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Pointer
 fun ffi_actrium_vault_rust_future_poll_rust_buffer(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -975,7 +975,7 @@ fun ffi_actrium_vault_rust_future_cancel_rust_buffer(`handle`: Long,
 ): Unit
 fun ffi_actrium_vault_rust_future_free_rust_buffer(`handle`: Long,
 ): Unit
-fun ffi_actrium_vault_rust_future_complete_rust_buffer(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+fun ffi_actrium_vault_rust_future_complete_rust_buffer(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun ffi_actrium_vault_rust_future_poll_void(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
 ): Unit
@@ -983,7 +983,7 @@ fun ffi_actrium_vault_rust_future_cancel_void(`handle`: Long,
 ): Unit
 fun ffi_actrium_vault_rust_future_free_void(`handle`: Long,
 ): Unit
-fun ffi_actrium_vault_rust_future_complete_void(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
+fun ffi_actrium_vault_rust_future_complete_void(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 
 }
@@ -1122,7 +1122,7 @@ inline fun <T : Disposable?, R> T.use(block: (T) -> R) =
         }
     }
 
-/**
+/** 
  * Used to instantiate an interface without an actual pointer, for fakes in tests, mostly.
  *
  * @suppress
@@ -1235,12 +1235,12 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
 
 
 data class PasswordStrengthInfo (
-    var `level`: PasswordStrengthLevel,
-    var `meterLevel`: kotlin.UInt,
-    var `score`: kotlin.UInt,
+    var `level`: PasswordStrengthLevel, 
+    var `meterLevel`: kotlin.UInt, 
+    var `score`: kotlin.UInt, 
     var `label`: kotlin.String
 ) {
-
+    
     companion object
 }
 
@@ -1275,11 +1275,11 @@ public object FfiConverterTypePasswordStrengthInfo: FfiConverterRustBuffer<Passw
 
 
 data class VaultCategoryInfo (
-    var `kind`: kotlin.String,
-    var `label`: kotlin.String,
+    var `kind`: kotlin.String, 
+    var `label`: kotlin.String, 
     var `template`: List<VaultFieldTemplateInfo>
 ) {
-
+    
     companion object
 }
 
@@ -1311,12 +1311,12 @@ public object FfiConverterTypeVaultCategoryInfo: FfiConverterRustBuffer<VaultCat
 
 
 data class VaultFieldInfo (
-    var `id`: kotlin.String,
-    var `label`: kotlin.String,
-    var `value`: kotlin.String,
+    var `id`: kotlin.String, 
+    var `label`: kotlin.String, 
+    var `value`: kotlin.String, 
     var `isSensitive`: kotlin.Boolean
 ) {
-
+    
     companion object
 }
 
@@ -1351,10 +1351,10 @@ public object FfiConverterTypeVaultFieldInfo: FfiConverterRustBuffer<VaultFieldI
 
 
 data class VaultFieldTemplateInfo (
-    var `label`: kotlin.String,
+    var `label`: kotlin.String, 
     var `isSensitive`: kotlin.Boolean
 ) {
-
+    
     companion object
 }
 
@@ -1384,7 +1384,7 @@ public object FfiConverterTypeVaultFieldTemplateInfo: FfiConverterRustBuffer<Vau
 
 
 enum class PasswordStrengthLevel {
-
+    
     WEAK,
     FAIR,
     GOOD,
@@ -1417,27 +1417,27 @@ public object FfiConverterTypePasswordStrengthLevel: FfiConverterRustBuffer<Pass
 
 
 sealed class VaultCoreException(message: String): kotlin.Exception(message) {
-
+        
         class InvalidBase64(message: String) : VaultCoreException(message)
-
+        
         class InvalidKey(message: String) : VaultCoreException(message)
-
+        
         class InvalidSalt(message: String) : VaultCoreException(message)
-
+        
         class InvalidNonce(message: String) : VaultCoreException(message)
-
+        
         class InvalidCiphertext(message: String) : VaultCoreException(message)
-
+        
         class EncryptionFailed(message: String) : VaultCoreException(message)
-
+        
         class DecryptionFailed(message: String) : VaultCoreException(message)
-
+        
         class InvalidUtf8(message: String) : VaultCoreException(message)
-
+        
         class InvalidJson(message: String) : VaultCoreException(message)
-
+        
         class UnknownCategory(message: String) : VaultCoreException(message)
-
+        
 
     companion object ErrorHandler : UniffiRustCallStatusErrorHandler<VaultCoreException> {
         override fun lift(error_buf: RustBuffer.ByValue): VaultCoreException = FfiConverterTypeVaultCoreError.lift(error_buf)
@@ -1449,7 +1449,7 @@ sealed class VaultCoreException(message: String): kotlin.Exception(message) {
  */
 public object FfiConverterTypeVaultCoreError : FfiConverterRustBuffer<VaultCoreException> {
     override fun read(buf: ByteBuffer): VaultCoreException {
-
+        
             return when(buf.getInt()) {
             1 -> VaultCoreException.InvalidBase64(FfiConverterString.read(buf))
             2 -> VaultCoreException.InvalidKey(FfiConverterString.read(buf))
@@ -1463,7 +1463,7 @@ public object FfiConverterTypeVaultCoreError : FfiConverterRustBuffer<VaultCoreE
             10 -> VaultCoreException.UnknownCategory(FfiConverterString.read(buf))
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
-
+        
     }
 
     override fun allocationSize(value: VaultCoreException): ULong {
@@ -1643,7 +1643,7 @@ public object FfiConverterSequenceTypeVaultFieldTemplateInfo: FfiConverterRustBu
 }
     )
     }
-
+    
 
         /**
          * Decrypt and JSON-decode vault fields using the current Swift-compatible shape.
@@ -1656,7 +1656,7 @@ public object FfiConverterSequenceTypeVaultFieldTemplateInfo: FfiConverterRustBu
 }
     )
     }
-
+    
 
         /**
          * Decrypt a UTF-8 string using an existing base64 vault key.
@@ -1669,7 +1669,7 @@ public object FfiConverterSequenceTypeVaultFieldTemplateInfo: FfiConverterRustBu
 }
     )
     }
-
+    
 
         /**
          * Derive the 32-byte vault key from a password and base64 salt.
@@ -1682,7 +1682,7 @@ public object FfiConverterSequenceTypeVaultFieldTemplateInfo: FfiConverterRustBu
 }
     )
     }
-
+    
 
         /**
          * JSON-encode and encrypt vault fields using the current Swift-compatible shape.
@@ -1695,7 +1695,7 @@ public object FfiConverterSequenceTypeVaultFieldTemplateInfo: FfiConverterRustBu
 }
     )
     }
-
+    
 
         /**
          * Encrypt a UTF-8 string using an existing base64 vault key.
@@ -1708,7 +1708,7 @@ public object FfiConverterSequenceTypeVaultFieldTemplateInfo: FfiConverterRustBu
 }
     )
     }
-
+    
 
         /**
          * Generate a 32-byte random salt encoded as base64.
@@ -1720,7 +1720,7 @@ public object FfiConverterSequenceTypeVaultFieldTemplateInfo: FfiConverterRustBu
 }
     )
     }
-
+    
 
         /**
          * Parse a vault category and return its canonical wire value, if known.
@@ -1732,7 +1732,7 @@ public object FfiConverterSequenceTypeVaultFieldTemplateInfo: FfiConverterRustBu
 }
     )
     }
-
+    
 
         /**
          * Return metadata and default fields for a vault category.
@@ -1745,7 +1745,7 @@ public object FfiConverterSequenceTypeVaultFieldTemplateInfo: FfiConverterRustBu
 }
     )
     }
-
+    
 
         /**
          * Return all canonical vault category templates.
@@ -1757,7 +1757,7 @@ public object FfiConverterSequenceTypeVaultFieldTemplateInfo: FfiConverterRustBu
 }
     )
     }
-
+    
 
         /**
          * Return the canonical vault key length in bytes.
@@ -1769,7 +1769,7 @@ public object FfiConverterSequenceTypeVaultFieldTemplateInfo: FfiConverterRustBu
 }
     )
     }
-
+    
 
         /**
          * Return the canonical AES-GCM nonce length in bytes.
@@ -1781,7 +1781,7 @@ public object FfiConverterSequenceTypeVaultFieldTemplateInfo: FfiConverterRustBu
 }
     )
     }
-
+    
 
         /**
          * Evaluate password strength with Actrium's current shared thresholds.
@@ -1793,7 +1793,7 @@ public object FfiConverterSequenceTypeVaultFieldTemplateInfo: FfiConverterRustBu
 }
     )
     }
-
+    
 
         /**
          * Return the canonical PBKDF2 iteration count.
@@ -1805,7 +1805,7 @@ public object FfiConverterSequenceTypeVaultFieldTemplateInfo: FfiConverterRustBu
 }
     )
     }
-
+    
 
         /**
          * Return the canonical vault salt length in bytes.
@@ -1817,7 +1817,7 @@ public object FfiConverterSequenceTypeVaultFieldTemplateInfo: FfiConverterRustBu
 }
     )
     }
-
+    
 
         /**
          * Return the fixed plaintext token used to verify a derived vault key.
@@ -1829,7 +1829,7 @@ public object FfiConverterSequenceTypeVaultFieldTemplateInfo: FfiConverterRustBu
 }
     )
     }
-
+    
 
         /**
          * Verify a password against the stored salt and verification hash.
@@ -1842,6 +1842,6 @@ public object FfiConverterSequenceTypeVaultFieldTemplateInfo: FfiConverterRustBu
 }
     )
     }
-
+    
 
 

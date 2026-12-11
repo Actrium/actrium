@@ -13,6 +13,7 @@ const input = { route: 'echo.EchoService.Echo', payloadBase64: 'AAEC' };
 
 function createTestHostModules(options?: {
   callActr?: ActrCall;
+  serviceCallReplyGraceMs?: number;
   hasServiceCapability?: boolean;
   hasServiceOnCapability?: boolean;
   serviceEventSource?: ReturnType<typeof createTestServiceEventSource>['source'];
@@ -31,6 +32,7 @@ function createTestHostModules(options?: {
     hasServiceCapability: options?.hasServiceCapability ?? true,
     hasServiceOnCapability: options?.hasServiceOnCapability ?? true,
     callActr: options?.callActr ?? (async () => ({ success: true, payloadBase64: 'AAEC' })),
+    serviceCallReplyGraceMs: options?.serviceCallReplyGraceMs,
     serviceEventSource: options?.serviceEventSource,
     serviceStreams: options?.serviceStreams,
     authorizeCapability: options?.authorizeCapability ?? (async () => {}),
@@ -67,6 +69,28 @@ test('keeps the JS timeout for ordinary Service RPCs', async () => {
     },
   });
   await expect(modules['host:service'].call({ ...input, timeoutMs: 1 })).rejects.toThrow('timed out');
+});
+
+test('lets a native Host return a Service setup error after the RPC budget', async () => {
+  const message = 'No usable RPC channel: WebRTC setup failed';
+  const modules = createTestHostModules({
+    serviceCallReplyGraceMs: 100,
+    callActr: async (request) => {
+      expect(request.timeoutMs).toBe(1);
+      await Bun.sleep(15);
+      return { success: false, message };
+    },
+  });
+  await expect(modules['host:service'].call({ ...input, timeoutMs: 1 })).rejects.toThrow(message);
+});
+
+test('keeps a watchdog for a native Host that never returns a Service reply', async () => {
+  const modules = createTestHostModules({
+    serviceCallReplyGraceMs: 5,
+    callActr: () => new Promise(() => {}),
+  });
+  await expect(modules['host:service'].call({ ...input, timeoutMs: 1 }))
+    .rejects.toThrow('The Host did not reply to the Service call.');
 });
 
 test('rejects stream subscription and cleanup when the native bridge is missing', async () => {

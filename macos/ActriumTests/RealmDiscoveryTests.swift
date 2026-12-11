@@ -344,7 +344,30 @@ struct RealmDiscoveryTests {
         #expect(requests.isEmpty)
     }
 
-    private func profile(dependencies: [RealmDependencyInfo], realm: String = "demo@example.test") -> AppProfileInfo {
+    @Test func profileRefreshRebindsTheVerifierWithUnchangedProviderEndpoints() throws {
+        let body = Data(#"{"provider":{"signaling":[{"url":"wss://example.test","priority":0}],"ice":[]}}"#.utf8)
+        let verifier = RealmVerifierInfo(
+            url: "https://example.test/verifier/v1", publicKey: String(repeating: "11", count: 32),
+            policyDigest: String(repeating: "22", count: 32)
+        )
+        func connection(sequence: UInt64, verifier: RealmVerifierInfo?) throws -> RealmServiceBinding.Connection {
+            try RealmServiceBinding.Connection(
+                profile: profile(dependencies: [], sequence: sequence, verifier: verifier), verifiedProfileBody: body
+            )
+        }
+        let disabled = try connection(sequence: 1, verifier: nil)
+        let stillDisabled = try connection(sequence: 2, verifier: nil)
+        let enabled = try connection(sequence: 2, verifier: verifier)
+        let refreshed = try connection(sequence: 3, verifier: verifier)
+        #expect(disabled == stillDisabled)
+        #expect(disabled != enabled)
+        #expect(enabled != refreshed)
+    }
+
+    private func profile(
+        dependencies: [RealmDependencyInfo], realm: String = "demo@example.test", sequence: UInt64 = 1,
+        verifier: RealmVerifierInfo? = nil
+    ) -> AppProfileInfo {
         let packages = [
             package("front", dependencies: [.init(alias: "service", targetPackage: "service")]),
             package("service", dependencies: dependencies),
@@ -354,11 +377,11 @@ struct RealmDiscoveryTests {
             package("nested"),
         ]
         return AppProfileInfo(
-            realmName: realm, applicationTemplateId: "demo", displayName: "Demo", status: "active", sequence: 1,
+            realmName: realm, applicationTemplateId: "demo", displayName: "Demo", status: "active", sequence: sequence,
             primaryPackage: "service", frontPackage: "front", packages: packages,
             packageHref: packages[0].href, packageSha256: "", packageType: packages[0].actrType,
             serviceHref: packages[1].href, serviceSha256: "", serviceType: packages[1].actrType,
-            issuerUrl: "https://example.test/issuer", providerId: "example.test"
+            issuerUrl: "https://example.test/issuer", providerId: "example.test", verifier: verifier
         )
     }
 
