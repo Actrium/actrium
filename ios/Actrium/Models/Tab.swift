@@ -36,6 +36,59 @@ enum SystemTabType: String, Codable {
         case .globalSearch: return "magnifyingglass"
         }
     }
+
+    var aboutURL: URL {
+        let path: String
+        switch self {
+        case .history: path = "history"
+        case .bookmarks: path = "bookmarks"
+        case .login: path = "login"
+        case .settings: path = "settings"
+        case .globalSearch: path = "globalSearch"
+        }
+        return URL(string: "about:\(path)")!
+    }
+
+    /// Tab-backed system pages live in `BrowserViewModel.tabs` with an `about:`
+    /// URL (like macOS). Settings and global search stay on the iPad overlay path.
+    var isTabBacked: Bool {
+        switch self {
+        case .history, .bookmarks, .login: return true
+        case .settings, .globalSearch: return false
+        }
+    }
+
+    static func from(url: URL) -> SystemTabType? {
+        guard url.scheme?.lowercased() == "about",
+              url.query == nil,
+              url.fragment == nil else { return nil }
+        let path: String
+        if let host = url.host {
+            guard url.user == nil, url.port == nil, url.path.isEmpty || url.path == "/" else { return nil }
+            path = host
+        } else {
+            guard !url.path.hasPrefix("/") else { return nil }
+            path = url.path
+        }
+        return from(path: path)
+    }
+
+    static func from(input: String) -> SystemTabType? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed) else { return nil }
+        return from(url: url)
+    }
+
+    private static func from(path: String) -> SystemTabType? {
+        switch path.lowercased() {
+        case "history": return .history
+        case "bookmarks": return .bookmarks
+        case "login": return .login
+        case "settings": return .settings
+        case "globalsearch": return .globalSearch
+        default: return nil
+        }
+    }
 }
 
 /// Last reported content offset for a stable guest scroll-container key.
@@ -141,6 +194,9 @@ struct Tab: Identifiable {
     /// Scroll-container snapshots keyed by React's stable recovery ID.
     var scrollOffsets: [String: TabScrollOffset]
 
+    /// Current page of the History system tab. Session-only; not persisted.
+    var historyPageIndex: Int = 0
+
     init(
         id: UUID = UUID(),
         title: String,
@@ -172,7 +228,8 @@ struct Tab: Identifiable {
         hasUnreadMessage: Bool = false,
         isBookmarked: Bool = false,
         status: TabStatus = .unknown,
-        scrollOffsets: [String: TabScrollOffset] = [:]
+        scrollOffsets: [String: TabScrollOffset] = [:],
+        historyPageIndex: Int = 0
     ) {
         self.id = id
         self.title = title
@@ -205,6 +262,7 @@ struct Tab: Identifiable {
         self.isBookmarked = isBookmarked
         self.status = status
         self.scrollOffsets = scrollOffsets
+        self.historyPageIndex = historyPageIndex
     }
 
     /// Generates a random dark hexadecimal color.

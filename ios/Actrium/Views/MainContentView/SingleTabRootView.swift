@@ -214,18 +214,15 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
 
             switch systemType {
             case .history:
+                tabDict.merge(
+                    LibraryTabData.configuration(
+                        for: .history,
+                        history: historyVM?.allItems ?? [],
+                        bookmarks: [],
+                        historyPage: tab.historyPageIndex
+                    )
+                ) { _, new in new }
                 if let historyVM = historyVM {
-                    tabDict["historyItems"] = historyVM.allItems.map { item in
-                        var itemDict: [String: Any] = [
-                            "id": item.id.uuidString,
-                            "title": item.title,
-                            "visitTime": item.visitTime.timeIntervalSince1970 * 1000
-                        ]
-                        if let url = item.appURL {
-                            itemDict["appURL"] = url.absoluteString
-                        }
-                        return itemDict
-                    }
                     tabDict["historyGroups"] = historyVM.closedGroups.map { group in
                         [
                             "id": group.id.uuidString,
@@ -243,15 +240,14 @@ struct SingleTabRootRepresentable: UIViewRepresentable {
                     }
                 }
             case .bookmarks:
-                break
-            case .login:
-                // Login tab currently doesn't need extra data from native
-                break
-            case .settings:
-                // Settings tab currently doesn't need extra data from native
-                break
-            case .globalSearch:
-                // Global search tab currently doesn't need extra data from native
+                tabDict.merge(
+                    LibraryTabData.configuration(
+                        for: .bookmarks,
+                        history: [],
+                        bookmarks: viewModel.bookmarks
+                    )
+                ) { _, new in new }
+            case .login, .settings, .globalSearch:
                 break
             }
         } else {
