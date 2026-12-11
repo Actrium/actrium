@@ -48,9 +48,12 @@ struct PhoneMainView: View {
                         historyVM.loadRecent(limit: 24)
                     }
                 } else {
+                    // Stay inside the safe area (which already includes
+                    // PhoneSafariToolbar via .safeAreaInset below) so guests
+                    // get the visible viewport instead of rendering under the
+                    // status bar and the floating bottom toolbar.
                     PhoneBrowserView(tab: tab, viewModel: viewModel, historyVM: historyVM)
                         .id(tab.id)
-                        .ignoresSafeArea()
                 }
             }
         }
