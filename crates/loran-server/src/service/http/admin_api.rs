@@ -50,8 +50,9 @@ pub struct AdminApiState {
     pub(super) access: Value,
     pub(super) provider: Option<String>,
     pub(super) connection_defaults: Option<ConnectionDefaults>,
+    pub(super) creation_endpoints: Option<issuer::app_profile::ProviderEndpoints>,
     pub(super) app_domain: String,
-    pub(super) asp: Option<actr_service_provider::server::Server>,
+    pub(super) asp: Option<loran_asp::server::Server>,
     pub(super) package_verifier: tokio::sync::OnceCell<Option<std::ffi::OsString>>,
     pub(super) package_uploads: Option<Arc<package_upload::PackageUploads>>,
     pub(super) package_catalog: Option<Arc<packages::PackageCatalog>>,
@@ -257,9 +258,15 @@ async fn get_admin_capabilities(State(state): State<Arc<AdminApiState>>) -> impl
             "superv_managed": !state.realm_writes_enabled,
             "provider_id":state.provider,
             "connection_defaults":state.connection_defaults,
+            "managed_application_connection_overrides": state.realm_writes_enabled
+                && state.asp.is_some() && state.creation_endpoints.is_some(),
             "wss_relay_url":state.relay["config"]["public_url"],
             "owner_device_registration":state.app_management.is_some(),
             "package_verifier_available":package_verifier_available,
+            "managed_application_invite_only_multi_service": state.realm_writes_enabled
+                && state.asp.is_some() && state.app_management.is_some(),
+            "managed_owner_generated_invites": state.realm_writes_enabled
+                && state.asp.is_some() && state.app_management.is_some(),
         })),
     )
         .into_response()
@@ -1177,7 +1184,7 @@ fn app_routes() -> Router<Arc<AdminApiState>> {
         )
         .route(
             "/admin/api/apps/{app_id}/managed-service-client",
-            post(app_members::enroll_managed_service),
+            post(app_members::enroll_managed_service).delete(app_members::revoke_managed_service),
         )
         .route("/admin/api/apps/{app_id}/members", get(list_app_members))
         .route(
@@ -1279,6 +1286,14 @@ pub fn build_admin_api_router(
         .route(
             "/admin/api/services/asp/applications/{id}/cancel",
             post(asp::cancel_application),
+        )
+        .route(
+            "/admin/api/services/asp/applications/{id}/authorize",
+            post(asp::authorize_application),
+        )
+        .route(
+            "/admin/api/services/asp/expired-invites",
+            get(asp::expired_service_invites),
         )
         .route(
             "/admin/api/services/asp/services/{id}/retry",

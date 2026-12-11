@@ -25,9 +25,14 @@ extension FocusedValues {
 
 struct BrowserWindowView: View {
     @StateObject private var themeManager = ThemeManager.shared
-    @StateObject private var viewModel = BrowserViewModel()
+    @StateObject private var viewModel: BrowserViewModel
     @ObservedObject var historyVM: HistoryViewModel
-    
+
+    init(historyVM: HistoryViewModel) {
+        self.historyVM = historyVM
+        _viewModel = StateObject(wrappedValue: BrowserViewModel(historyVM: historyVM))
+    }
+
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -76,23 +81,8 @@ struct BrowserWindowView: View {
                     return
                 }
 
-                // Ordinary http(s) pages reopen in a web tab; app links and
-                // package paths keep the ACTR import path below.
-                if isOrdinaryWebHistoryEntry(url) {
-                    let tab = viewModel.addNewTab()
-                    viewModel.navigateCurrentTabToWebURL(url, tabId: tab.id)
-                    return
-                }
+                viewModel.openHistoryEntry(url, inNewTab: true)
 
-                // Check if it's a directory or .actr file
-                var isDirectory: ObjCBool = false
-                if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) {
-                    if isDirectory.boolValue {
-                        viewModel.loadFromDevDirectory(url)
-                    } else {
-                        viewModel.importACTRPackage(from: url)
-                    }
-                }
             }
             // Handle history item delete from RN
             .onReceive(NotificationCenter.default.publisher(for: .deleteHistoryItemFromRN)) { notification in
@@ -384,24 +374,12 @@ struct ActriumApp: App {
         guard let vm = focusedViewModel else { return }
         guard let url = item.appURL else { return }
 
-        if isOrdinaryWebHistoryEntry(url) {
-            let tab = vm.addNewTab()
-            vm.navigateCurrentTabToWebURL(url, tabId: tab.id)
-        } else {
-            vm.importACTRPackage(from: url)
+        guard let route = vm.openHistoryEntry(url, inNewTab: true) else { return }
+        if case .web = route {
+            historyVM.recordVisit(item: item)
         }
-        historyVM.recordVisit(item: item)
+        // Guest imports and Realm activation record successful visits themselves.
     }
-}
-
-/// A history entry is an ordinary web page when it is an http(s) address.
-///
-/// iOS opens ACTR apps from `actr://` addresses or local package paths, which
-/// fail the browser-page check below. A `/with/<id>` path on an ordinary host
-/// is a normal web path, not an ACTR link, so it must render in the web view
-/// instead of being fed to the package importer.
-private func isOrdinaryWebHistoryEntry(_ url: URL) -> Bool {
-    BrowserDataRepository.isBrowserPageURL(url)
 }
 
 extension Notification.Name {

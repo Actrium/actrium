@@ -234,6 +234,7 @@ export interface AspManagedService {
   service_type: string;
   service_digest: string;
   application_managed: boolean;
+  agent_redeems_invite?: boolean;
   dependency_service_ids: string[];
   profile_sequence: number | null;
   detail: string | null;
@@ -257,6 +258,7 @@ export interface AspApplicationRequest {
   service_id: string;
   dependency_services?: Record<string, string>;
   open: boolean;
+  use_afp_owner?: boolean;
 }
 export interface AspDeployment {
   request_id: string;

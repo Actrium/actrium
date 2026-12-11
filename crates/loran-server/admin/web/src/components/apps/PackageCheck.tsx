@@ -18,7 +18,7 @@ export function PackageCheck({ selection, available, disabled = false }: {
         input: selection,
         message: Object.values(parsed.packages).some((pkg) => pkg.local_path)
           ? response.count + " package archives verified. The local Front signing key was checked. Actrium verifies the selected file."
-          : response.count + " package archives verified, including Publisher signatures and Service / Front compatibility.",
+          : response.count + " package archives verified, including Publisher signatures and actr and Front package compatibility.",
         ok: true,
       });
     } catch (err) {

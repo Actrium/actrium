@@ -18,16 +18,24 @@ import {
   View,
 } from 'react-native';
 import { Engine } from 'keel';
+import Clipboard from '@react-native-clipboard/clipboard';
 import { DefaultComponents, EngineView } from 'keel/host/preset';
 import { createHostModules } from './actrium-runtime/src/runtime-host/host-modules';
 import { bindV1HostModules, verifyV1RuntimeGuest } from './actrium-runtime/src/runtime-host/v1-guest';
 import { createNativeServiceEventSource } from './actrium-runtime/src/runtime-host/service-events';
+import { createGuestMenuComponents } from './actrium-runtime/src/runtime-host/guest-menu';
 import { NativeServiceStreams } from './actrium-runtime/src/runtime-host/service-streams';
 import { GuestTTS } from './actrium-runtime/src/runtime-host/guest-tts';
 import { Svg } from './actrium-runtime/src/runtime-host/guest-svg-renderer.rnsvg';
+import { Supramark } from './actrium-runtime/src/runtime-host/guest-markdown-renderer.supramark';
+import { GuestTextInput } from './actrium-runtime/src/runtime-host/GuestTextInput';
+import { DocumentSelectionSurface } from './actrium-runtime/src/runtime-host/DocumentSelectionSurface';
 
 const { RendererGuestModule, KeelSandboxNative } = NativeModules;
 const guestInitialProps = { platformOS: Platform.OS };
+// Selection copy is user-initiated Host UI, matching the macOS document menu;
+// it does not require the Guest to declare the programmatic clipboard module.
+const writeSelectedText = (text) => Clipboard.setString(text);
 
 // Android does not auto-install the sandbox JSI globals (unlike the iOS
 // constructor swizzle). Install QuickJS before constructing any Engine.
@@ -195,23 +203,6 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
   };
 }
 
-// Menu and Select still need an Android popup presenter. Keeping them separate
-// from the Host RPC adapter makes that UI dependency explicit.
-function SmokeTestMenu({ children, style }) {
-  return <View style={style}>{children}</View>;
-}
-
-function SmokeTestSelect({ options = [], value, style }) {
-  const selected = Array.isArray(options)
-    ? options.find((option) => option?.value === value)
-    : null;
-  return (
-    <View style={style}>
-      <Text>{selected?.label ?? String(value ?? '')}</Text>
-    </View>
-  );
-}
-
 // Mirrors the macOS GuestButton in StandaloneGuestApp.tsx: a Pressable that
 // renders children when provided (guests nest Svg icons inside Buttons),
 // falling back to the title text. The keel preset Button wraps RN Button and
@@ -247,18 +238,26 @@ function GuestButton({
   );
 }
 
-function registeredComponents(manifest) {
+function registeredComponents(manifest, tabId) {
+  // Android ties popup validity to the committed ReactRootView, not a numeric reload key.
+  const menus = createGuestMenuComponents(
+    tabId,
+    0,
+    (menuError) => console.error('[ActriumGuestHost] Guest menu failed', menuError),
+    NativeModules.GuestMenu,
+  );
   const available = {
     View: DefaultComponents.View,
     Text: DefaultComponents.Text,
     ScrollView: DefaultComponents.ScrollView,
-    TextInput: DefaultComponents.TextInput,
+    TextInput: GuestTextInput,
     Button: GuestButton,
     FlatList: DefaultComponents.FlatList,
     Switch: DefaultComponents.Switch,
-    Menu: SmokeTestMenu,
-    Select: SmokeTestSelect,
+    Menu: menus?.Menu,
+    Select: menus?.Select,
     Svg,
+    Supramark,
   };
   const selected = {};
   for (const name of manifest.components) {
@@ -308,7 +307,7 @@ function ActriumGuestHost({ tabId, frontRevision }) {
       restrictToRegisteredComponents: true,
       textNodeRenderer: DefaultComponents.Text,
     });
-    engine.register(registeredComponents(verification.manifest));
+    engine.register(registeredComponents(verification.manifest, tabId));
     return {
       engine,
       cleanup: () => {
@@ -365,27 +364,29 @@ function ActriumGuestHost({ tabId, frontRevision }) {
   }
   if (!source || !profile || !engineBundle) return <View style={styles.blank} />;
   return (
-    <View
-      style={styles.blank}
-      onLayout={(event) => {
-        const { x, y, width, height } = event.nativeEvent.layout;
-        console.log(`[ActriumGuestHost] root layout ${x},${y} ${width}x${height}`);
-      }}
-    >
-      <EngineView
-        engine={engineBundle.engine}
-        source={source}
-        initialProps={guestInitialProps}
+    <DocumentSelectionSurface tabId={tabId} writeText={writeSelectedText} toolbar>
+      <View
         style={styles.blank}
-        onLoad={() => console.log('[ActriumGuestHost] guest loaded')}
-        onError={(e) => setError(String(e))}
-        renderError={(e) => (
-          <View style={styles.center}>
-            <Text style={styles.errorText}>{String(e)}</Text>
-          </View>
-        )}
-      />
-    </View>
+        onLayout={(event) => {
+          const { x, y, width, height } = event.nativeEvent.layout;
+          console.log(`[ActriumGuestHost] root layout ${x},${y} ${width}x${height}`);
+        }}
+      >
+        <EngineView
+          engine={engineBundle.engine}
+          source={source}
+          initialProps={guestInitialProps}
+          style={styles.blank}
+          onLoad={() => console.log('[ActriumGuestHost] guest loaded')}
+          onError={(e) => setError(String(e))}
+          renderError={(e) => (
+            <View style={styles.center}>
+              <Text style={styles.errorText}>{String(e)}</Text>
+            </View>
+          )}
+        />
+      </View>
+    </DocumentSelectionSurface>
   );
 }
 

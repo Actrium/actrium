@@ -77,6 +77,8 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, connectionDefa
     } else if (jsonSelection?.selection) {
       setSelection(jsonSelection.selection);
       setAdvanced(false);
+    } else if (!selectionText.trim()) {
+      setAdvanced(false);
     }
   }
 
@@ -350,7 +352,7 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, connectionDefa
               />
             )}
             <p className="text-xs text-gray-500">
-              Choose one main Service package and one Front package for the App Profile.
+              Choose one main actr package and one Front package for the App Profile.
             </p>
             {provider && !templateId && (
               <label className="grid gap-1 text-sm">
@@ -368,12 +370,12 @@ export function AppForm({ onSubmit, onClose, onRefresh, provider, connectionDefa
               disabled={loading}
             />
           )}
-          {connections && (
+          {connections && connectionDefaults && (
             <AppConnectionFields
               value={connections}
               onChange={setConnections}
+              defaults={connectionDefaults}
               relayUrl={relayUrl}
-              customized={Boolean(overrides)}
               disabled={loading}
             />
           )}

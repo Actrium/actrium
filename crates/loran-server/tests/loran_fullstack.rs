@@ -2487,7 +2487,22 @@ async fn provider_domain_realm_profiles_are_signed_served_and_retired() {
             .await
             .expect("capabilities json")
     };
-    let defaults = capabilities().await["connection_defaults"].clone();
+    assert_eq!(
+        client
+            .get(format!("{base}/admin/api/capabilities"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+    let advertised = capabilities().await;
+    // This TLS fixture serves signed Profiles but has no ASP configured.
+    assert_eq!(
+        advertised["managed_application_invite_only_multi_service"],
+        false
+    );
+    let defaults = advertised["connection_defaults"].clone();
     assert!(
         defaults["issuer_url"]
             .as_str()
@@ -7267,7 +7282,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         client.get(&asp_release).send().await.unwrap().status(),
         StatusCode::UNAUTHORIZED
     );
-    let descriptor: actr_service_provider::protocol::PublishedRelease = client
+    let descriptor: loran_asp::protocol::PublishedRelease = client
         .get(&asp_release)
         .bearer_auth(token)
         .send()

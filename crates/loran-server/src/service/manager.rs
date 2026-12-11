@@ -141,7 +141,7 @@ pub struct ServiceManager {
     /// live for the lifetime of the listener (which is not hot-reloaded) and
     /// are cancelled only on shutdown.
     signer_bg_cancel: Option<tokio_util::sync::CancellationToken>,
-    asp: Option<actr_service_provider::server::Server>,
+    asp: Option<loran_asp::server::Server>,
     asp_cancel: Option<tokio_util::sync::CancellationToken>,
     /// Material actually loaded by the dedicated listener, including same-path
     /// certificate/CA/KEK replacements that config comparisons cannot detect.
@@ -716,13 +716,8 @@ impl ServiceManager {
 
     async fn bind_asp(
         &self,
-    ) -> Result<
-        Option<(
-            actr_service_provider::server::Server,
-            actr_service_provider::tls::Listener,
-        )>,
-    > {
-        use actr_service_provider::server::{Config, Server};
+    ) -> Result<Option<(loran_asp::server::Server, loran_asp::tls::Listener)>> {
+        use loran_asp::server::{Config, Server};
 
         let Some(asp) = &self.config.services.asp else {
             return Ok(None);
@@ -746,13 +741,17 @@ impl ServiceManager {
             loran_ca: asp.loran_ca.clone(),
             realm_signing_keys: asp.realm_signing_keys.clone(),
             public_https: asp.public_https.clone(),
-            realm_domain,
+            realm_domain: realm_domain.clone(),
         };
         let trust = Arc::new(super::publisher_trust::LoranPublisherTrust::new(
             platform::storage::db::get_database().get_pool().clone(),
             self.config.realm.max_publishers(),
         ));
-        Server::bind(config, trust)
+        let admission = Arc::new(super::managed_invites::ManagedInvites::new(
+            &self.config,
+            realm_domain,
+        )?);
+        Server::bind(config, trust, admission)
             .await
             .map(Some)
             .context("initialize embedded ASP")

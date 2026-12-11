@@ -12,6 +12,7 @@ const string LegacyBookmarksAddress = "actro://bookmarks";
 var tests = new (string Name, Func<Task> Run)[]
 {
     ("keeps large selected files scoped to their document and reads bounded chunks", ActrFileReferenceTests.RunAsync),
+    ("persists Guest permission decisions within the verified package and Realm scope", ActrGuestPermissionTests.RunAsync),
     ("compresses the top tab strip before overflowing it", () =>
     {
         AssertEqual(1166, BrowserToolbarLayoutPolicy.TabStripWidth(1296, 96));

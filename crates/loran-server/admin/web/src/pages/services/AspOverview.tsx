@@ -46,13 +46,13 @@ export function AspOverview({
         tab: "publishers",
       },
       {
-        label: "Prepared Services",
+        label: "Prepared actrs",
         value: inventory ? String(inventory.prepared_services.length) : "—",
         detail: "Available to Applications",
         tab: "prepared",
       },
       {
-        label: "Managed Services",
+        label: "Managed actrs",
         value: inventory ? String(inventory.services.length) : "—",
         detail: ready === undefined ? "Loading readiness" : `${ready} ready`,
         tab: "managed",
@@ -63,7 +63,7 @@ export function AspOverview({
       <div>
         <h2 className="font-semibold text-gray-900">Overview</h2>
         <p className="mt-1 text-sm text-gray-500">
-          Prepare Services here, then select them when creating an Application.
+          Prepare actrs here, then select them when creating an Application.
         </p>
       </div>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -104,7 +104,7 @@ export function AspOverview({
             className={managementButton.secondary}
             onClick={() => selectTab("managed")}
           >
-            View Services
+            View managed actrs
           </button>
         </div>
         {dashboard === null ? (

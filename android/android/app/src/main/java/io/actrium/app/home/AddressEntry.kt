@@ -21,7 +21,7 @@ sealed interface AddressEntry {
     /** A local .actr package file path. */
     data class LocalPackage(val path: String) : AddressEntry
 
-    /** An http(s) address; web loading is not implemented yet. */
+    /** An http(s) address, loaded by the content-area WebView. */
     data class Web(val url: String) : AddressEntry
 
     /** Input that cannot be routed anywhere (e.g. bare search keywords). */

@@ -77,6 +77,7 @@ open class RendererService : Service() {
             val frontRevision = config?.getString("frontRevision")?.takeIf { it.isNotEmpty() }
                 ?: error("The Front revision is missing")
             val existing = tabs[tabId]
+            if (existing != null) RendererGuestMenus.dismiss(tabId)
             if (existing != null && existing.hostToken == hostToken) {
                 existing.scvh.relayout(width, height)
                 return@runOnMainAndWait Bundle().apply {
@@ -205,7 +206,7 @@ open class RendererService : Service() {
 
         override fun closeTab(tabId: String) {
             mainHandler.post {
-                tabs.remove(tabId)?.let(::releaseTabSurface)
+                tabs.remove(tabId)?.let { releaseTabSurface(tabId, it) }
                 stagedPackages.keys.removeIf { it.tabId == tabId }
                 RendererGuestHolder.remove(tabId)
                 AppLog.i(TAG) { "closeTab $tabId (pid=${Process.myPid()})" }
@@ -252,7 +253,8 @@ open class RendererService : Service() {
     override fun onDestroy() {
         RendererCapabilityDispatcher.setTransport(null)
         mainHandler.post {
-            tabs.values.forEach(::releaseTabSurface)
+            tabs.forEach { (tabId, tab) -> releaseTabSurface(tabId, tab) }
+            RendererGuestMenus.dismissAll()
             tabs.clear()
             stagedPackages.clear()
         }
@@ -261,7 +263,8 @@ open class RendererService : Service() {
 
     /** Runs on the renderer main thread so React can execute JS cleanup before
      *  the embedded surface and its native resources are released. */
-    private fun releaseTabSurface(tab: TabSurface) {
+    private fun releaseTabSurface(tabId: String, tab: TabSurface) {
+        RendererGuestMenus.unregister(tabId, tab.view)
         tab.view.unmountReactApplication()
         tab.scvh.release()
     }
@@ -277,6 +280,7 @@ open class RendererService : Service() {
         // UIManager.createView fails with "Root node ... doesn't exist".
         reactRootView.setIsFabric(BuildConfig.IS_NEW_ARCHITECTURE_ENABLED)
         startGuestApplication(reactRootView, tabId, frontRevision)
+        RendererGuestMenus.register(tabId, reactRootView)
         return reactRootView
     }
 

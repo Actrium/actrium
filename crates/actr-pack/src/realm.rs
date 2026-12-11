@@ -15,7 +15,8 @@ use std::{
 };
 
 use crate::actr_package::{
-    ActrPackageManifest, InspectedActrPackage, KEEL_GUEST_PROFILE_V1, inspect_actr_package_bounded,
+    ActrPackageManifest, COMPONENT_PROFILE_V1, InspectedActrPackage, KEEL_GUEST_PROFILE_V1,
+    inspect_actr_package_bounded,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{
@@ -191,7 +192,7 @@ pub fn check_realm_pair(
     let invalid = |reason: &str| PackError::InvalidPackage(reason.into());
     if !matches!(
         service.workload.profile.as_str(),
-        "actr.component/1" | "actr.native/1" | "actr.linked/1" | CONTAINER_PROFILE
+        COMPONENT_PROFILE_V1 | "actr.native/1" | "actr.linked/1" | CONTAINER_PROFILE
     ) {
         return Err(invalid("unsupported Realm Service workload profile"));
     }
@@ -218,7 +219,7 @@ fn matches_rpc_export(
     missing_export: impl FnOnce() -> PackError,
 ) -> Result<bool, PackError> {
     let matches = match target.workload.profile.as_str() {
-        "actr.component/1" | CONTAINER_PROFILE => {
+        COMPONENT_PROFILE_V1 | CONTAINER_PROFILE => {
             let export = target.rpc_contract()?.ok_or_else(missing_export)?;
             target
                 .files

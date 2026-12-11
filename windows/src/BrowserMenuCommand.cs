@@ -52,4 +52,5 @@ internal enum BrowserMenuCommand
     SyncNow,
     SyncStatus,
     ClearBrowsingData,
+    ResetGuestPermissions,
 }

@@ -33,6 +33,10 @@ target 'Actrium' do
     app_path: actrium_runtime_path
   )
 
+  # Guest speech recognition. Autolinking is disabled above, so link the same
+  # native library used by the macOS shell explicitly.
+  pod 'ExpoSpeechRecognition', :path => 'ActriumRuntime/node_modules/@boomsi/rn-speech-recognition/ios'
+
   # keel native sandbox (JSI)
   pod 'KeelSandboxNative', :path => 'ActriumRuntime/node_modules/keel'
 

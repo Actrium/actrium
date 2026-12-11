@@ -1,6 +1,8 @@
 import { useEffect, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { api, type AppPackage, type LocalFront, type PackageSelection, type PublishedPackage } from "../../lib/api";
 import { PackageCombobox, PackageDetailsDisclosure } from "./PackageCombobox";
+import { ActrDependencyTree } from "./ActrDependencyTree";
+import { packageBindings, reaches } from "./dependencyGraph";
 
 const emptyPackage = (): AppPackage => ({ href: "", sha256: "", type: "" });
 export const emptyPackageSelection = (): PackageSelection => ({
@@ -73,7 +75,7 @@ export function parseSelection(text: string): ParsedSelection {
       if (ref !== front_package || !isObject(local) || typeof local.allow_rebuild !== "boolean" ||
           typeof local.signing_key_id !== "string" || !validPublisherKey.test(local.signing_key_id) ||
           !isObject(pkg.dependencies) || pkg.dependencies.service !== primary_package) {
-        return invalid("Local Front needs a Publisher signing key and a binding to the primary Service.");
+        return invalid("Local Front needs a Publisher signing key and a binding to the main actr.");
       }
       if (!validLocalFrontPath(pkg.href)) return invalid("Enter a safe absolute .actr path or a file name.");
       if (local.allow_rebuild) {
@@ -93,13 +95,20 @@ export function parseSelection(text: string): ParsedSelection {
       }
       if (ref === front_package && pkg.dependencies.service !== undefined &&
           pkg.dependencies.service !== primary_package) {
-        return invalid("The Front's service dependency must point to the primary Service.");
+        return invalid("The Front's service dependency must point to the main actr.");
       }
     }
   }
   // Every editable field was checked above. Keep each whole entry, including
   // dependency bindings and extensions that have no field in the simple form.
-  return { selection: { primary_package, front_package, packages: packages as Record<string, AppPackage> }, error: null };
+  const selection = { primary_package, front_package, packages: packages as Record<string, AppPackage> };
+  const bindings = packageBindings(selection);
+  for (const ref of Object.keys(packages)) {
+    if (Object.values(bindings(ref)).some((target) => reaches(target, ref, bindings))) {
+      return invalid("Package dependencies cannot contain a cycle.");
+    }
+  }
+  return { selection, error: null };
 }
 
 export function selectionComplete(selection: PackageSelection): boolean {
@@ -289,8 +298,8 @@ export function PackageSelectionFields({ selection, setSelection, required, disa
     <>
       <PackageSlot
         pkg={selection.packages[selection.primary_package]}
-        label="Main Service package"
-        prefix="service"
+        label="Main actr package"
+        prefix="main actr"
         detailsId={`pkg-details-${selection.primary_package}`}
         required={required}
         disabled={disabled}
@@ -305,8 +314,8 @@ export function PackageSelectionFields({ selection, setSelection, required, disa
           <PackageSlot
             key={ref}
             pkg={selection.packages[ref]}
-            label={`Service package · ${ref}`}
-            prefix={`service package ${ref}`}
+            label={`actr package · ${ref}`}
+            prefix={`actr package ${ref}`}
             detailsId={`pkg-details-${ref}`}
             required={required}
             disabled={disabled}
@@ -317,7 +326,7 @@ export function PackageSelectionFields({ selection, setSelection, required, disa
           >
             <button
               type="button"
-              aria-label={`Remove Service package ${ref}`}
+              aria-label={`Remove actr package ${ref}`}
               disabled={disabled || referenced}
               className="justify-self-start rounded border border-gray-300 bg-white px-2 py-1 text-xs disabled:opacity-50"
               onClick={() => removeService(ref)}
@@ -326,7 +335,9 @@ export function PackageSelectionFields({ selection, setSelection, required, disa
             </button>
             {referenced && (
               <p className="text-xs text-gray-500">
-                Remove references to this package in JSON before deleting it.
+                {Object.values(front.dependencies ?? {}).includes(ref)
+                  ? "Remove the Front binding in JSON before deleting this package."
+                  : "Remove its incoming bindings in the dependency tree first."}
               </p>
             )}
           </PackageSlot>
@@ -338,7 +349,7 @@ export function PackageSelectionFields({ selection, setSelection, required, disa
         className="justify-self-start rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50"
         onClick={addService}
       >
-        Add Service package
+        Add actr package
       </button>
       <PackageSlot
         pkg={front}
@@ -399,9 +410,10 @@ export function PackageSelectionFields({ selection, setSelection, required, disa
           </>
         )}
       </PackageSlot>
+      <ActrDependencyTree selection={selection} setSelection={setSelection} disabled={disabled} />
       {catalogError && (
         <p role="alert" className="text-xs text-red-700">
-          {catalogError} (JSON mode remains available.)
+          {catalogError} (You can still edit JSON.)
         </p>
       )}
       {!loading && !catalogError && published.length === 0 && (
