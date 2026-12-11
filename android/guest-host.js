@@ -9,6 +9,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AppRegistry,
+  BackHandler,
   NativeEventEmitter,
   NativeModules,
   Platform,
@@ -30,6 +31,8 @@ import { Svg } from './actrium-runtime/src/runtime-host/guest-svg-renderer.rnsvg
 import { Supramark } from './actrium-runtime/src/runtime-host/guest-markdown-renderer.supramark';
 import { GuestTextInput } from './actrium-runtime/src/runtime-host/GuestTextInput';
 import { DocumentSelectionSurface } from './actrium-runtime/src/runtime-host/DocumentSelectionSurface';
+import { CachedImagePreview } from './actrium-runtime/src/runtime-host/CachedImagePreview';
+import { createFilePreviewRequests } from './actrium-runtime/src/runtime-host/image-asset';
 
 const { RendererGuestModule, KeelSandboxNative } = NativeModules;
 const guestInitialProps = { platformOS: Platform.OS };
@@ -174,13 +177,13 @@ function createAndroidHostAdapters(tabId, frontRevision, profile) {
       },
       localStorage: (operation, input) => invoke('host:local-storage', operation, input),
       pickFiles: (input) => invoke('host:file-import', 'pick', input),
+      readFile: (input) => invoke('host:file-import', 'read', input),
+      fileThumbnail: (fileId) => invoke('host:file-import', 'thumbnail', { fileId }),
       saveFile: (input) => invoke('host:file-export', 'save', input),
       openFilePreview: async (fileId, reference) =>
         invoke('host:file-import', 'openPreview', reference === undefined ? { fileId } : { fileId, reference }),
       releaseCachedFile: async (fileId, reference) =>
         invoke('host:file-import', 'release', reference === undefined ? { fileId } : { fileId, reference }),
-      readFile: (input) => invoke('host:file-import', 'read', input),
-      fileThumbnail: (fileId) => invoke('host:file-import', 'thumbnail', { fileId }),
       recognizeSpeech: (input, onInterim, onState) => {
         speechSessionSequence += 1;
         const sessionId = `android-speech-${speechSessionSequence}`;
@@ -275,6 +278,8 @@ function ActriumGuestHost({ tabId, frontRevision }) {
   const [source, setSource] = useState(null);
   const [profile, setProfile] = useState(null);
   const [error, setError] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const [previewRequests] = useState(createFilePreviewRequests);
 
   const verification = useMemo(() => {
     if (!source || !profile) return null;
@@ -290,6 +295,24 @@ function ActriumGuestHost({ tabId, frontRevision }) {
     const subscriptions = new Set();
     const hostModules = createHostModules({
       ...native.adapters,
+      openFilePreview: async (fileId, reference) => {
+        await previewRequests.open(
+          fileId,
+          async () => {
+            const uri = await native.adapters.openFilePreview(fileId, reference);
+            if (typeof uri !== 'string' || !uri.startsWith('data:image/')) {
+              throw new Error('The attachment preview is unavailable.');
+            }
+            return uri;
+          },
+          (uri) => setPreview({ fileId, uri }),
+        );
+      },
+      releaseCachedFile: async (fileId, reference) => {
+        await native.adapters.releaseCachedFile(fileId, reference);
+        previewRequests.invalidate(fileId);
+        setPreview((current) => current?.fileId === fileId ? null : current);
+      },
       trackServiceEventSubscription: (cleanup) => {
         subscriptions.add(cleanup);
         return () => subscriptions.delete(cleanup);
@@ -311,14 +334,26 @@ function ActriumGuestHost({ tabId, frontRevision }) {
     return {
       engine,
       cleanup: () => {
+        previewRequests.invalidate();
+        setPreview(null);
         for (const cleanup of subscriptions) cleanup();
         subscriptions.clear();
         native.cleanup();
       },
     };
-  }, [source, profile, tabId, frontRevision, verification]);
+  }, [source, profile, tabId, frontRevision, verification, previewRequests]);
 
   useEffect(() => () => engineBundle?.cleanup(), [engineBundle]);
+
+  useEffect(() => {
+    if (!preview) return undefined;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      previewRequests.invalidate();
+      setPreview(null);
+      return true;
+    });
+    return () => subscription.remove();
+  }, [preview, previewRequests]);
 
   useEffect(() => {
     let mounted = true;
@@ -367,10 +402,6 @@ function ActriumGuestHost({ tabId, frontRevision }) {
     <DocumentSelectionSurface tabId={tabId} writeText={writeSelectedText} toolbar>
       <View
         style={styles.blank}
-        onLayout={(event) => {
-          const { x, y, width, height } = event.nativeEvent.layout;
-          console.log(`[ActriumGuestHost] root layout ${x},${y} ${width}x${height}`);
-        }}
       >
         <EngineView
           engine={engineBundle.engine}
@@ -385,6 +416,10 @@ function ActriumGuestHost({ tabId, frontRevision }) {
             </View>
           )}
         />
+        {preview ? <CachedImagePreview key={preview.fileId} uri={preview.uri} close={() => {
+          previewRequests.invalidate();
+          setPreview(null);
+        }} /> : null}
       </View>
     </DocumentSelectionSurface>
   );

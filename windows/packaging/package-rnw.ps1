@@ -59,8 +59,16 @@ try {
         if ($entry.Extension -eq '.pdb' -or $entry.Name -eq 'sourcemaps') { continue }
         Copy-Item -LiteralPath $entry.FullName -Destination $helperDestination -Recurse
     }
-    foreach ($file in 'Actrium.exe', 'actrium_core.dll', 'actr.dll', 'rnw/ActriumRnwHelper.exe',
-        'rnw/Microsoft.ReactNative.dll', 'rnw/hermes.dll', 'rnw/Bundle/actrium.windows.bundle') {
+    $supramarkModules = (Import-PowerShellDataFile (Join-Path $repo 'windows/rnw/SupramarkNative.psd1')).Modules
+    foreach ($module in $supramarkModules) {
+        $package = Join-Path $repo "packages/actrium/node_modules/@goaskaway/$($module.Package)"
+        $notices = (New-Item -Path (Join-Path $helperDestination "licenses/$($module.Package)") -ItemType Directory).FullName
+        Copy-Item -LiteralPath (Join-Path $package 'LICENSE'), (Join-Path $package 'LICENSES') -Destination $notices -Recurse
+    }
+    $supramarkLibraries = $supramarkModules | ForEach-Object { "rnw/$($_.Provider).dll"; "rnw/$($_.Runtime)" }
+    $required = @('Actrium.exe', 'actrium_core.dll', 'actr.dll', 'rnw/ActriumRnwHelper.exe',
+        'rnw/Microsoft.ReactNative.dll', 'rnw/hermes.dll', 'rnw/RNSVG.dll', 'rnw/Bundle/actrium.windows.bundle') + $supramarkLibraries
+    foreach ($file in $required) {
         if (-not (Test-Path -LiteralPath (Join-Path $destination $file))) {
             throw "Missing portable application file: $file"
         }

@@ -1706,16 +1706,31 @@ test_release_prepare_refreshes_and_stages_e2e_lockfile() {
   fi
 }
 
-test_notify_wechat_includes_nuget_packages() {
+test_notify_wechat_summarizes_and_checks_delivery() (
   reset_release_train_state
 
   local temp_dir old_path
   temp_dir=$(mktemp -d)
   mkdir -p "$temp_dir/bin" "$temp_dir/release/reports"
 
-  cat >"$temp_dir/release/reports/release-train-v1.2.3.json" <<'EOF'
-{"overall_status":"success","components":[{"name":"ActrSharp","kind":"nuget","status":"success","registry_url":"https://github.com/orgs/Actrium/packages/nuget/package/ActrSharp"}]}
-EOF
+  python3 - "$temp_dir/release/reports/release-train-v1.2.3.json" <<'PY'
+import json
+import sys
+
+components = [
+    {"name": f"crate-{i}", "kind": "crate", "status": "success"} for i in range(35)
+] + [
+    {"name": f"npm-{i}", "kind": "npm", "status": "success"} for i in range(10)
+] + [
+    {"name": "ActrSharp", "kind": "nuget", "status": "success"},
+    {"name": "actr-cli-release", "kind": "cli_binary", "status": "success", "mode": "uploaded_12_assets_for_6_targets"},
+    {"name": "Actrium macOS DMG", "kind": "macos_dmg", "status": "failure", "mode": "build_failed"},
+    {"name": "Actrium Windows Installer", "kind": "windows_installer", "status": "success"},
+    {"name": "ASP Agent", "kind": "agent", "status": "success"},
+]
+with open(sys.argv[1], "w") as report:
+    json.dump({"overall_status": "failure", "components": components}, report)
+PY
   cat >"$temp_dir/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 while (($#)); do
@@ -1725,7 +1740,8 @@ while (($#)); do
   fi
   shift
 done
-printf '{"errcode":0}'
+printf '%s' "$FAKE_CURL_RESPONSE"
+exit "${FAKE_CURL_EXIT:-0}"
 EOF
   chmod +x "$temp_dir/bin/curl"
 
@@ -1735,12 +1751,17 @@ EOF
   PRE_RELEASE=false
   RELEASE_WEBHOOK_URL="https://example.invalid/wechat"
   CURL_PAYLOAD_FILE="$temp_dir/payload.json"
-  export CURL_PAYLOAD_FILE
+  FAKE_CURL_RESPONSE='{"errcode":0}'
+  GITHUB_REPOSITORY="Actrium/actrium"
+  GITHUB_SERVER_URL="https://github.com"
+  RELEASE_REPORT_URL="https://github.com/Actrium/actrium/actions/runs/123/artifacts/456"
+  RELEASE_CREATE_JOB_RESULT=success
+  export CURL_PAYLOAD_FILE FAKE_CURL_RESPONSE GITHUB_REPOSITORY GITHUB_SERVER_URL
+  export RELEASE_REPORT_URL RELEASE_CREATE_JOB_RESULT
   old_path="$PATH"
   PATH="$temp_dir/bin:$PATH"
 
   stage_notify_wechat
-  PATH="$old_path"
 
   python3 - "$temp_dir/payload.json" <<'PY'
 import json
@@ -1748,12 +1769,101 @@ import sys
 
 payload = json.load(open(sys.argv[1]))
 content = payload["markdown"]["content"]
-assert "**NuGet Packages**" in content
-assert "[ActrSharp](https://github.com/orgs/Actrium/packages/nuget/package/ActrSharp)" in content
+assert len(content.encode("utf-8")) <= 4096
+assert "Rust Crates: 35/35 succeeded" in content
+assert "npm: 10/10 succeeded" in content
+assert "NuGet: 1/1 succeeded" in content
+assert "CLI: 6 platform targets · 12 assets" in content
+assert 'Published: <font color="info">49</font> / 50' in content
+assert "Actrium macOS DMG: 0/1 succeeded" in content
+assert "Actrium Windows Installer: 1/1 succeeded" in content
+assert "ASP Agent: 1/1 succeeded" in content
+assert "Actrium macOS DMG: <font color=\"warning\">build_failed</font>" in content
+assert "crate-0" not in content and "npm-0" not in content
+assert "https://github.com/Actrium/actrium/releases/tag/v1.2.3" in content
+assert "[Release report](https://github.com/Actrium/actrium/actions/runs/123/artifacts/456)" in content
 PY
 
+  cp "$temp_dir/payload.json" "$temp_dir/staged-payload.json"
+  python3 - "$REPORT_DIR/release-train-v1.2.3.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+report = json.loads(path.read_text())
+report["components"][:0] = [
+    {"name": f"actr-cli-target-{i}", "kind": "cli_binary", "status": "success", "mode": "packaged"}
+    for i in range(6)
+]
+path.write_text(json.dumps(report))
+PY
+  stage_notify_wechat
+  cmp "$temp_dir/staged-payload.json" "$temp_dir/payload.json"
+
+  python3 - "$REPORT_DIR/release-train-v1.2.3.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], "w") as report:
+    json.dump({"overall_status": "failure", "components": [
+        {"name": chr(0x6545) * 1000, "kind": "crate", "status": "failure", "mode": chr(0x9519) * 1000}
+        for _ in range(15)
+    ]}, report)
+PY
+  RELEASE_CREATE_JOB_RESULT=failure
+  stage_notify_wechat
+  python3 - "$temp_dir/payload.json" <<'PY'
+import json
+import sys
+
+content = json.load(open(sys.argv[1]))["markdown"]["content"]
+assert len(content.encode("utf-8")) <= 4096
+assert "5 more failures" in content
+assert "[Release report](https://github.com/Actrium/actrium/actions/runs/123/artifacts/456)" in content
+assert "[Release details]" not in content
+PY
+
+  RELEASE_CREATE_JOB_RESULT=success
+  DRY_RUN=true
+  stage_notify_wechat
+  python3 - "$temp_dir/payload.json" <<'PY'
+import json
+import sys
+
+content = json.load(open(sys.argv[1]))["markdown"]["content"]
+assert "Dry Run" in content
+assert "[Release report]" in content
+assert "[Release details]" not in content
+PY
+
+  FAKE_CURL_RESPONSE='{"errcode":40058,"errmsg":"too long"}'
+  if stage_notify_wechat >"$temp_dir/output" 2>&1; then
+    printf 'nonzero WeChat error must fail the notification stage\n' >&2
+    exit 1
+  fi
+  FAKE_CURL_RESPONSE='not-json'
+  if stage_notify_wechat >"$temp_dir/output" 2>&1; then
+    printf 'invalid WeChat response must fail the notification stage\n' >&2
+    exit 1
+  fi
+  FAKE_CURL_RESPONSE='{"errcode":0}'
+  FAKE_CURL_EXIT=22
+  export FAKE_CURL_EXIT
+  if stage_notify_wechat >"$temp_dir/output" 2>&1; then
+    printf 'HTTP or transport failure must fail the notification stage\n' >&2
+    exit 1
+  fi
+  unset FAKE_CURL_EXIT
+  rm "$REPORT_DIR/release-train-v1.2.3.json"
+  if stage_notify_wechat >"$temp_dir/output" 2>&1; then
+    printf 'missing report must fail the notification stage\n' >&2
+    exit 1
+  fi
+
+  PATH="$old_path"
   rm -rf "$temp_dir"
-}
+)
 
 test_update_versions_syncs_optional_dependencies() {
   reset_release_train_state
@@ -2369,14 +2479,15 @@ test_cli_release_upload_asset_deletes_existing_asset_before_retry() {
   # shellcheck source=/dev/null
   source scripts/actr/release-actr-cli.sh
 
-  local temp_dir asset_path curl_log upload_attempts
+  local temp_dir duplicate_archive curl_log duplicate_rejected
   temp_dir=$(mktemp -d)
-  asset_path="$temp_dir/actr-v1.2.3-x86_64-unknown-linux-gnu.tar.gz"
+  duplicate_archive="$temp_dir/actr-v1.2.3-x86_64-unknown-linux-gnu.tar.gz"
   curl_log="$temp_dir/curl.log"
-  upload_attempts="$temp_dir/upload-attempts"
-  printf 'archive\n' >"$asset_path"
+  duplicate_rejected="$temp_dir/duplicate-rejected"
+  printf 'archive\n' >"$duplicate_archive"
+  printf 'checksum\n' >"$duplicate_archive.sha256"
+  printf 'archive\n' >"$temp_dir/actr-v1.2.3-x86_64-pc-windows-msvc.zip"
   printf 'stale archive\n' >"$temp_dir/actr-v9.9.9-x86_64-unknown-linux-gnu.tar.gz"
-  printf '0\n' >"$upload_attempts"
 
   curl() {
     local method="GET"
@@ -2405,11 +2516,8 @@ test_cli_release_upload_asset_deletes_existing_asset_before_retry() {
     fi
 
     if [[ "$url" == https://uploads.github.test/* ]]; then
-      local count
-      count=$(cat "$upload_attempts")
-      count=$((count + 1))
-      printf '%s\n' "$count" >"$upload_attempts"
-      if [[ "$count" -eq 1 ]]; then
+      if [[ "$url" == *"?name=${duplicate_archive##*/}" && ! -f "$duplicate_rejected" ]]; then
+        touch "$duplicate_rejected"
         printf '422'
       else
         printf '201'
@@ -2452,7 +2560,8 @@ test_cli_release_upload_asset_deletes_existing_asset_before_retry() {
 
   local upload_count
   upload_count=$(grep -c '^POST https://uploads.github.test/' "$curl_log")
-  assert_eq "2" "$upload_count" "upload retry count"
+  assert_eq "4" "$upload_count" "upload requests including retry"
+  assert_eq "uploaded_3_assets_for_2_targets" "$(cut -f6 "$temp_dir/state.tsv")" "uploaded CLI assets and targets"
 
   rm -rf "$temp_dir"
 }
@@ -2956,7 +3065,7 @@ test_report_keeps_required_desktop_failures "Actrium Windows Installer" publish-
 test_report_keeps_registry_failures
 test_release_prepare_stages_workload_lockfile
 test_release_prepare_stages_actr_facade_manifest
-test_notify_wechat_includes_nuget_packages
+test_notify_wechat_summarizes_and_checks_delivery
 test_release_prepare_refreshes_and_stages_e2e_lockfile
 test_update_versions_syncs_optional_dependencies
 test_update_versions_rewrites_prerelease_embedded_versions

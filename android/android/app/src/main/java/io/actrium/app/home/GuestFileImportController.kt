@@ -7,9 +7,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.webkit.MimeTypeMap
-import android.widget.ImageView
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import io.actrium.app.renderer.KeelCapabilityRequest
 import io.actrium.app.renderer.KeelCapabilityResult
@@ -41,6 +39,7 @@ class GuestFileImportController(
         val tabId: String,
         val file: File,
         val name: String,
+        val thumbnail: ByteArray?,
         val canPreview: Boolean,
     )
 
@@ -59,12 +58,11 @@ class GuestFileImportController(
     }
 
     // Guards cachedFiles and references. Never perform disk IO inside this lock;
-    // readers borrow a duplicated descriptor and do their reads outside it.
+    // readers open an independent descriptor and do their reads outside it.
     private val registryLock = Any()
     private val cachedFiles = mutableMapOf<String, CachedFile>()
     private val references = mutableMapOf<String, MutableMap<UUID, GuestSelectedFile>>()
     private var pending: Pending? = null
-    private var previewDialog: AlertDialog? = null
     private var closed = false
 
     private val documentsLauncher = activity.registerForActivityResult(
@@ -123,82 +121,6 @@ class GuestFileImportController(
         }
     }
 
-    override fun openPreview(
-        request: KeelCapabilityRequest,
-        fileId: String,
-        reference: Boolean,
-        completion: (KeelCapabilityResult) -> Unit,
-    ) {
-        scope.launch {
-            try {
-                val loaded = withContext(Dispatchers.IO) {
-                    if (reference) {
-                        val id = UUID.fromString(fileId)
-                        openSource(request, id).use { source ->
-                            buildPreview(source)?.let { source.name to it }
-                        }
-                    } else {
-                        val cached = ownedCachedFile(request, fileId)
-                        require(cached.canPreview) { "The attachment cannot be previewed" }
-                        openSource(request, UUID.fromString(fileId)).use { source ->
-                            buildPreview(source)?.let { source.name to it }
-                        }
-                    }
-                } ?: error("The attachment preview is unavailable")
-                val (name, bitmap) = loaded
-                activity.runOnUiThread { showPreview(name, bitmap, completion) }
-            } catch (e: Exception) {
-                completion(KeelCapabilityResult.failure(e.message ?: "Could not preview the attachment"))
-            }
-        }
-    }
-
-    private fun showPreview(name: String, bitmap: Bitmap, completion: (KeelCapabilityResult) -> Unit) {
-        previewDialog?.dismiss()
-        val image = ImageView(activity).apply {
-            setImageBitmap(bitmap)
-            adjustViewBounds = true
-            scaleType = ImageView.ScaleType.FIT_CENTER
-        }
-        previewDialog = AlertDialog.Builder(activity)
-            .setTitle(name)
-            .setView(image)
-            .setPositiveButton("Close", null)
-            .show()
-        completion(KeelCapabilityResult.success())
-    }
-
-    override fun release(
-        request: KeelCapabilityRequest,
-        fileId: String,
-        reference: Boolean,
-        completion: (KeelCapabilityResult) -> Unit,
-    ) {
-        activity.runOnUiThread {
-            try {
-                if (reference) {
-                    val id = runCatching { UUID.fromString(fileId) }.getOrNull()
-                        ?: return@runOnUiThread completion(KeelCapabilityResult.success())
-                    val owned = synchronized(registryLock) {
-                        references[request.tabId]?.remove(id)?.also {
-                            if (references[request.tabId]?.isEmpty() == true) references.remove(request.tabId)
-                        }
-                    }
-                    owned?.close()
-                    return@runOnUiThread completion(KeelCapabilityResult.success())
-                }
-                // Releasing an already absent file is idempotent (shared
-                // contract, macOS acks it too) — only an owned file deletes.
-                val cached = synchronized(registryLock) { cachedFiles.remove(fileId) }
-                    ?: return@runOnUiThread completion(KeelCapabilityResult.success())
-                cached.file.delete()
-                completion(KeelCapabilityResult.success())
-            } catch (e: Exception) {
-                completion(KeelCapabilityResult.failure(e.message ?: "Could not release the attachment"))
-            }
-        }
-    }
-
     override fun read(
         request: KeelCapabilityRequest,
         fileId: String,
@@ -229,7 +151,10 @@ class GuestFileImportController(
             try {
                 val id = UUID.fromString(fileId)
                 val bytes = withContext(Dispatchers.IO) {
-                    openSource(request, id).use { source -> buildThumbnail(source) }
+                    val cachedThumbnail = synchronized(registryLock) {
+                        cachedFiles[fileId.toString()]?.takeIf { it.tabId == request.tabId }?.thumbnail
+                    }
+                    cachedThumbnail ?: openSource(request, id).use { source -> buildThumbnail(source) }
                 }
                 val payload = bytes?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
                 completion(KeelCapabilityResult.success(
@@ -237,6 +162,58 @@ class GuestFileImportController(
                 ))
             } catch (e: Exception) {
                 completion(KeelCapabilityResult.failure(e.message ?: "Could not build the selected file thumbnail"))
+            }
+        }
+    }
+
+    override fun openPreview(
+        request: KeelCapabilityRequest,
+        fileId: String,
+        reference: Boolean,
+        completion: (KeelCapabilityResult) -> Unit,
+    ) {
+        scope.launch {
+            try {
+                if (!reference) {
+                    require(ownedCachedFile(request, fileId).canPreview) { "The attachment cannot be previewed" }
+                }
+                val dataUri = withContext(Dispatchers.IO) {
+                    openSource(request, UUID.fromString(fileId)).use { source -> buildPreviewDataUri(source) }
+                } ?: error("The attachment preview is unavailable")
+                completion(KeelCapabilityResult.success(JSONObject.quote(dataUri)))
+            } catch (e: Exception) {
+                completion(KeelCapabilityResult.failure(e.message ?: "Could not preview the attachment"))
+            }
+        }
+    }
+
+    override fun release(
+        request: KeelCapabilityRequest,
+        fileId: String,
+        reference: Boolean,
+        completion: (KeelCapabilityResult) -> Unit,
+    ) {
+        activity.runOnUiThread {
+            try {
+                if (reference) {
+                    val id = runCatching { UUID.fromString(fileId) }.getOrNull()
+                        ?: return@runOnUiThread completion(KeelCapabilityResult.success())
+                    val owned = synchronized(registryLock) {
+                        references[request.tabId]?.remove(id)?.also {
+                            if (references[request.tabId]?.isEmpty() == true) references.remove(request.tabId)
+                        }
+                    }
+                    owned?.close()
+                    return@runOnUiThread completion(KeelCapabilityResult.success())
+                }
+                // Releasing an already absent file is idempotent (shared
+                // contract, macOS acks it too) — only an owned file deletes.
+                val cached = synchronized(registryLock) { cachedFiles.remove(fileId) }
+                    ?: return@runOnUiThread completion(KeelCapabilityResult.success())
+                cached.file.delete()
+                completion(KeelCapabilityResult.success())
+            } catch (e: Exception) {
+                completion(KeelCapabilityResult.failure(e.message ?: "Could not release the attachment"))
             }
         }
     }
@@ -309,8 +286,6 @@ class GuestFileImportController(
             references.clear()
         }
         currentPending?.completion?.invoke(KeelCapabilityResult.failure("The browser closed"))
-        previewDialog?.dismiss()
-        previewDialog = null
         scope.cancel()
         retiredCached.forEach { it.delete() }
         retiredRefs.forEach { it.close() }
@@ -393,7 +368,13 @@ class GuestFileImportController(
                 file.writeBytes(selected.bytes)
                 synchronized(registryLock) {
                     check(!closed) { "The browser closed" }
-                    cachedFiles[id] = CachedFile(request.tabId, file, selected.name, selected.canPreview)
+                    cachedFiles[id] = CachedFile(
+                        request.tabId,
+                        file,
+                        selected.name,
+                        selected.thumbnail,
+                        selected.canPreview,
+                    )
                 }
                 result.put(JSONObject()
                     .put("fileId", id)
@@ -488,7 +469,7 @@ class GuestFileImportController(
         }
     }
 
-    private fun buildPreview(source: KeelCapabilityBroker.FileImporter.UploadSource): Bitmap? {
+    private fun buildPreviewDataUri(source: KeelCapabilityBroker.FileImporter.UploadSource): String? {
         if (source.size > MAX_IMAGE_BYTES || source.size > Int.MAX_VALUE) return null
         val extension = source.name.substringAfterLast('.', "").lowercase()
         if (extension !in RASTER_EXTENSIONS) return null
@@ -496,23 +477,24 @@ class GuestFileImportController(
         for (maxDimension in PREVIEW_DIMENSIONS) {
             val options = sampleOptions(bounds, maxDimension)
             val bitmap = source.openStream().use { BitmapFactory.decodeStream(it, null, options) } ?: return null
-            val fits = try {
+            try {
                 val formats = buildList {
                     if (bitmap.hasAlpha()) add(Bitmap.CompressFormat.PNG to 100)
                     add(Bitmap.CompressFormat.JPEG to 85)
                     add(Bitmap.CompressFormat.JPEG to 42)
                 }
-                formats.any { (format, quality) ->
+                for ((format, quality) in formats) {
                     val output = ByteArrayOutputStream()
                     bitmap.compress(format, quality, output)
-                    output.size() <= MAX_PREVIEW_BYTES
+                    if (output.size() <= MAX_PREVIEW_BYTES) {
+                        val mediaType = if (format == Bitmap.CompressFormat.PNG) "image/png" else "image/jpeg"
+                        val base64 = Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
+                        return "data:$mediaType;base64,$base64"
+                    }
                 }
-            } catch (e: Exception) {
+            } finally {
                 bitmap.recycle()
-                throw e
             }
-            if (fits) return bitmap
-            bitmap.recycle()
         }
         return null
     }
@@ -527,45 +509,6 @@ class GuestFileImportController(
     }
 
     private fun sampleOptions(bounds: BitmapFactory.Options, maxDimension: Int): BitmapFactory.Options {
-        return BitmapFactory.Options().apply {
-            inSampleSize = 1
-            while (bounds.outWidth / inSampleSize > maxDimension || bounds.outHeight / inSampleSize > maxDimension) {
-                inSampleSize *= 2
-            }
-        }
-    }
-
-    private fun buildBoundedImage(bytes: ByteArray, maxDimension: Int, maxBytes: Int): ByteArray? {
-        val options = decodeOptions(bytes, maxDimension) ?: return null
-        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
-        val scale = minOf(maxDimension.toFloat() / decoded.width, maxDimension.toFloat() / decoded.height, 1f)
-        val bitmap = if (scale < 1f) {
-            Bitmap.createScaledBitmap(
-                decoded,
-                (decoded.width * scale).toInt().coerceAtLeast(1),
-                (decoded.height * scale).toInt().coerceAtLeast(1),
-                true,
-            )
-        } else decoded
-        try {
-            for (quality in listOf(70, 42)) {
-                val output = ByteArrayOutputStream()
-                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)
-                if (output.size() <= maxBytes) return output.toByteArray()
-            }
-            return null
-        } finally {
-            if (bitmap !== decoded) bitmap.recycle()
-            decoded.recycle()
-        }
-    }
-
-    private fun decodeOptions(bytes: ByteArray, maxDimension: Int): BitmapFactory.Options? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth !in 1..MAX_IMAGE_DIMENSION || bounds.outHeight !in 1..MAX_IMAGE_DIMENSION) {
-            return null
-        }
         return BitmapFactory.Options().apply {
             inSampleSize = 1
             while (bounds.outWidth / inSampleSize > maxDimension || bounds.outHeight / inSampleSize > maxDimension) {
@@ -601,8 +544,36 @@ class GuestFileImportController(
     private fun imagePreview(bytes: ByteArray, name: String): ImagePreview {
         val extension = name.substringAfterLast('.', "").lowercase()
         if (extension !in RASTER_EXTENSIONS) return ImagePreview(false, null)
-        val thumbnail = buildBoundedImage(bytes, 256, MAX_THUMBNAIL_BYTES)
-        return ImagePreview(true, thumbnail)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth !in 1..MAX_IMAGE_DIMENSION || bounds.outHeight !in 1..MAX_IMAGE_DIMENSION) {
+            return ImagePreview(false, null)
+        }
+        val options = sampleOptions(bounds, 256)
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            ?: return ImagePreview(false, null)
+        val scale = minOf(128f / decoded.width, 128f / decoded.height, 1f)
+        val bitmap = if (scale < 1f) {
+            Bitmap.createScaledBitmap(
+                decoded,
+                (decoded.width * scale).toInt().coerceAtLeast(1),
+                (decoded.height * scale).toInt().coerceAtLeast(1),
+                true,
+            )
+        } else decoded
+        try {
+            for (quality in listOf(70, 42)) {
+                val output = ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)
+                if (output.size() <= MAX_THUMBNAIL_BYTES) {
+                    return ImagePreview(true, output.toByteArray())
+                }
+            }
+            return ImagePreview(true, null)
+        } finally {
+            if (bitmap !== decoded) bitmap.recycle()
+            decoded.recycle()
+        }
     }
 
     private fun finish(current: Pending, result: KeelCapabilityResult) {
@@ -628,14 +599,14 @@ class GuestFileImportController(
     companion object {
         private const val MAX_FILES = 10
         private const val MAX_TOTAL_BYTES = 7 * 1024 * 1024
+        private const val READ_CHUNK_BYTES = 256 * 1024
         private const val MAX_THUMBNAIL_BYTES = 12 * 1024
+        private const val MAX_PREVIEW_BYTES = 2 * 1024 * 1024
+        private const val MAX_IMAGE_DIMENSION = 8192
         private const val MAX_ACCEPT_FILTERS = 32
         private const val MAX_REFERENCES_PER_TAB = 64
         private const val MAX_IMAGE_BYTES = 32 * 1024 * 1024
-        private const val MAX_PREVIEW_BYTES = 2 * 1024 * 1024
-        private const val MAX_IMAGE_DIMENSION = 8192
         private val PREVIEW_DIMENSIONS = listOf(2048, 1024, 512)
-        private const val READ_CHUNK_BYTES = 256 * 1024
         private val MIME_TYPE = Regex("[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+*-]+")
         private val UUID_REGEX = Regex("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
         private val RASTER_EXTENSIONS = setOf("png", "jpg", "jpeg", "jpe", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif", "avif")
