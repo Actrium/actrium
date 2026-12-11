@@ -49,18 +49,20 @@ class KeelCapabilityBroker(
         fun read(request: KeelCapabilityRequest, fileId: String, offset: Long, completion: (KeelCapabilityResult) -> Unit)
         fun thumbnail(request: KeelCapabilityRequest, fileId: String, completion: (KeelCapabilityResult) -> Unit)
 
-        /** Open a referenced attachment for host-driven upload streaming. */
+        /** Open an attachment for host-driven upload streaming. Caller must close. */
         fun openUpload(request: KeelCapabilityRequest, fileId: String): UploadSource
 
         class UploadSource(
             val size: Long,
-            private val file: GuestSelectedFile,
+            val name: String,
+            private val descriptor: android.os.ParcelFileDescriptor,
         ) : java.io.Closeable {
             @Throws(java.io.IOException::class)
-            fun read(offset: Long, count: Int): ByteArray = file.read(offset, count)
+            fun read(offset: Long, count: Int): ByteArray =
+                GuestSelectedFile.readAt(descriptor.fileDescriptor, offset, size, count)
+
             override fun close() {
-                // References are owned by the FileImporter tab registry, so
-                // the upload borrow does not close the underlying descriptor.
+                descriptor.close()
             }
         }
     }
