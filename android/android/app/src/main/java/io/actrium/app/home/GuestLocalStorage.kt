@@ -70,7 +70,11 @@ class GuestLocalStorage(
                 val principal = "signed:$signingKey:$program:$templateId"
                 val store = guestStore()
                 val binding = bindings[request.tabId]
-                    ?.takeIf { it.frontRevision == request.frontRevision && it.principal == principal }
+                    ?.takeIf {
+                        it.frontRevision == request.frontRevision &&
+                            it.principal == principal &&
+                            it.publisherIdentity == publisherIdentity
+                    }
                     ?: Binding(
                         frontRevision = request.frontRevision,
                         origin = store.resolveSignedOrigin(principal, publisherIdentity, null),

@@ -89,15 +89,20 @@ class GuestLocalStorageInstrumentedTest {
         local.close()
         storage = null
         val guestPath = File(directory, "guest-storage.sqlite").absolutePath
+        val wrongKeyPublisher = CoreGuestStorage.openForTesting(
+            File(directory, "wrong-key").also { it.mkdirs() },
+        ).publisher
         val unencrypted = try {
             io.actrium.app.rust.GuestLocalStorage.newEncryptedSplit(
                 guestPath,
-                CoreGuestStorage.openForTesting(File(directory, "wrong-key").also { it.mkdirs() }).publisher,
+                wrongKeyPublisher,
                 ByteArray(32) { 7 },
             )
             false
         } catch (_: DatabaseUnlockFailed) {
             true
+        } finally {
+            wrongKeyPublisher.close()
         }
         assertTrue("Expected DatabaseUnlockFailed with a wrong key", unencrypted)
     }

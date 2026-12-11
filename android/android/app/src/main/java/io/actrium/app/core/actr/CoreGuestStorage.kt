@@ -22,42 +22,47 @@ import javax.crypto.spec.GCMParameterSpec
  */
 object CoreGuestStorage {
     private val lock = Any()
-    @Volatile private var instance: Stores? = null
+    @Volatile private var sharedPublisher: GuestLocalStorage? = null
+    @Volatile private var sharedGuest: GuestLocalStorage? = null
 
     class Stores internal constructor(
         val publisher: GuestLocalStorage,
         val guest: GuestLocalStorage,
     )
 
-    fun publisherStore(context: Context): GuestLocalStorage = stores(context).publisher
-    fun guestStore(context: Context): GuestLocalStorage = stores(context).guest
+    /** Publisher trust opens on its own so Guest key/DB failures never block front resolution. */
+    fun publisherStore(context: Context): GuestLocalStorage =
+        sharedPublisher ?: synchronized(lock) {
+            sharedPublisher ?: openPublisher(defaultDirectory(context)).also { sharedPublisher = it }
+        }
 
-    private fun stores(context: Context): Stores =
-        instance ?: synchronized(lock) {
-            instance ?: open(defaultDirectory(context)).also { instance = it }
+    fun guestStore(context: Context): GuestLocalStorage =
+        sharedGuest ?: synchronized(lock) {
+            sharedGuest ?: openGuest(defaultDirectory(context), publisherStore(context))
+                .also { sharedGuest = it }
         }
 
     private fun defaultDirectory(context: Context): File =
         File(context.noBackupFilesDir, DIRECTORY_NAME)
 
-    private fun open(directory: File): Stores {
+    private fun openPublisher(directory: File): GuestLocalStorage {
         check(directory.mkdirs() || directory.isDirectory) {
             "Could not create the Guest storage directory"
         }
-        val publisher = GuestLocalStorage(File(directory, PUBLISHER_DB_NAME).absolutePath)
+        return GuestLocalStorage(File(directory, PUBLISHER_DB_NAME).absolutePath)
+    }
+
+    private fun openGuest(directory: File, publisher: GuestLocalStorage): GuestLocalStorage {
         val keyFile = AtomicFile(File(directory, KEY_FILE_NAME))
-        val guestPath = File(directory, GUEST_DB_NAME).absolutePath
+        val key = loadOrCreateKey(keyFile)
         return try {
-            val key = loadOrCreateKey(keyFile)
-            try {
-                val guest = GuestLocalStorage.newEncryptedSplit(guestPath, publisher, key)
-                Stores(publisher, guest)
-            } finally {
-                key.fill(0)
-            }
-        } catch (error: Throwable) {
-            publisher.close()
-            throw error
+            GuestLocalStorage.newEncryptedSplit(
+                File(directory, GUEST_DB_NAME).absolutePath,
+                publisher,
+                key,
+            )
+        } finally {
+            key.fill(0)
         }
     }
 
@@ -128,16 +133,18 @@ object CoreGuestStorage {
     }
 
     @VisibleForTesting
-    internal fun openForTesting(directory: File): Stores = open(directory)
+    internal fun openForTesting(directory: File): Stores {
+        val publisher = openPublisher(directory)
+        return Stores(publisher, openGuest(directory, publisher))
+    }
 
     @VisibleForTesting
     internal fun resetForTesting() {
         synchronized(lock) {
-            instance?.let {
-                runCatching { it.guest.close() }
-                runCatching { it.publisher.close() }
-            }
-            instance = null
+            sharedGuest?.let { runCatching { it.close() } }
+            sharedPublisher?.let { runCatching { it.close() } }
+            sharedGuest = null
+            sharedPublisher = null
         }
     }
 
