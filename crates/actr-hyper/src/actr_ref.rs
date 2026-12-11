@@ -223,6 +223,20 @@ impl ActrRef {
         Ok(results)
     }
 
+    /// Look up candidates for an exact type from the system's accepted App
+    /// Profile in one signaling request. The signaling ACL applies even
+    /// when the Front workload has no direct dependency on this type.
+    pub async fn discover_profile_candidates(
+        &self,
+        target_type: &ActrType,
+        count: u32,
+    ) -> ActrResult<Vec<ActrId>> {
+        self.app_context()
+            .await
+            .discover_candidates(target_type, count, false)
+            .await
+    }
+
     /// Find the Service for `package_type` in this Realm.
     ///
     /// See [`RuntimeContext::discover_service`].

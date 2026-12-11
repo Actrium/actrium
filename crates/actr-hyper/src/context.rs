@@ -733,7 +733,7 @@ impl RuntimeContext {
     ///
     /// With `require_dependency`, a loaded manifest.lock.toml must declare
     /// `target_type`; otherwise its fingerprint is only used when present.
-    async fn discover_candidates(
+    pub(crate) async fn discover_candidates(
         &self,
         target_type: &ActrType,
         candidate_count: u32,

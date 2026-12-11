@@ -3,6 +3,7 @@ import { afterEach, expect, jest, mock, test } from 'bun:test';
 import type {
   AssuranceBridge, AssuranceReview, AssuranceScope, AssuranceStatus,
 } from './discovery-assurance';
+import type { DiscoverySnapshot } from './discovery-graph';
 
 type TestNode = {
   children: (string | TestNode)[];
@@ -22,16 +23,25 @@ const sources = [
 let query: AssuranceBridge['getApplicationAssurance'];
 let detail: AssuranceBridge['queryActrAssuranceDetail'];
 let queryCount = 0;
+let downstream: string[] | undefined;
 const bridge = {
   listDiscoveryTabs: async () => sources,
-  discover: async (_tab: string, sourceTabId: string, _binding: string, request: number) => ({
+  discover: async (_tab: string, sourceTabId: string, _binding: string, request: number): Promise<DiscoverySnapshot> => ({
     discoveryId: 'discovery-' + request,
-    realm: sources.find(source => source.tabId === sourceTabId)?.realm,
-    frontType: 'Front',
-    frontId: 'front-' + sourceTabId,
-    serviceType: 'Echo',
-    serviceId: 'service-' + sourceTabId,
-    dependencies: [],
+    realm: sources.find(source => source.tabId === sourceTabId)!.realm,
+    frontPackage: 'a',
+    primaryPackage: 'b',
+    connection: { frontId: 'front-' + sourceTabId, serviceId: 'service-' + sourceTabId, kind: 'attach' },
+    packages: [
+      { reference: 'a', actrType: 'Front', dependencies: [{ alias: 'service', targetPackage: 'b' }] },
+      { reference: 'b', actrType: 'Echo', dependencies: downstream ? [{ alias: 'worker', targetPackage: 'c' }] : [] },
+      ...(downstream ? [{ reference: 'c', actrType: 'Worker', dependencies: [] }] : []),
+    ],
+    instances: [
+      { actrType: 'Front', actrIds: [], limitReached: false },
+      { actrType: 'Echo', actrIds: [], limitReached: false },
+      ...(downstream ? [{ actrType: 'Worker', actrIds: downstream, limitReached: false }] : []),
+    ],
   }),
   getApplicationAssurance: (scope: AssuranceScope) => {
     queryCount += 1;
@@ -55,7 +65,7 @@ mock.module('react-native', () => ({
   ScrollView: 'ScrollView',
   Pressable: 'Pressable',
 }));
-const { summarizeLocalAttach } = await import('./discovery-assurance');
+const { discoveredPackages, summarizeDiscovery } = await import('./discovery-graph');
 const { ActrDiscoveryPage } = await import('./ActrDiscoveryPage');
 
 let screen: TestScreen | undefined;
@@ -82,6 +92,7 @@ afterEach(async () => {
     if (screen) await act(async () => screen?.unmount());
   } finally {
     screen = undefined;
+    downstream = undefined;
     jest.useRealTimers();
   }
 });
@@ -109,7 +120,7 @@ test('an independent macOS renderer can discover a Realm without a Verifier', as
     application: { status: 'UNVERIFIED', unavailableCode: 'VERIFIER_NOT_CONFIGURED' },
   }));
   await press('First app');
-  expect(texts()).toContain('Front Actr');
+  expect(texts()).toContain('a · Front Actr');
   expect(texts()).toContain('Echo');
   expect(texts()).toContain('This Realm does not configure a Verifier');
   expect(queryCount).toBe(1);
@@ -209,41 +220,7 @@ test('distinguishes verified green from package precheck green and explains unve
   expect(texts()).toContain('Package declarations passed precheck; Host runtime was not independently verified');
 });
 
-test('summarizeLocalAttach computes weakest status, red override, and expiry across live nodes', () => {
-  const now = 10_000;
-  const green = (validUntilMs = 20_000) => ({ status: 'VERIFIED_GREEN' as const, validUntilMs });
-  const precheck = (validUntilMs = 15_000) => ({ status: 'PRECHECK_GREEN' as const, validUntilMs });
-  const yellow = (validUntilMs = 12_000) => ({ status: 'PRECHECK_YELLOW' as const, validUntilMs });
-  const red = (validUntilMs = 18_000) => ({ status: 'PRECHECK_RED' as const, validUntilMs });
-  const unverified = { status: 'UNVERIFIED' as const, unavailableCode: 'ASSURANCE_PENDING', validUntilMs: null };
-
-  expect(summarizeLocalAttach(green(20_000), precheck(15_000), now)).toEqual({
-    status: 'PRECHECK_GREEN',
-    validUntilMs: 15_000,
-  });
-  expect(summarizeLocalAttach(precheck(15_000), yellow(12_000), now)).toEqual({
-    status: 'PRECHECK_YELLOW',
-    validUntilMs: 12_000,
-  });
-  expect(summarizeLocalAttach(green(), unverified, now)).toEqual({
-    status: 'UNVERIFIED',
-    unavailableCode: 'ASSURANCE_PENDING',
-    validUntilMs: null,
-  });
-  // Red overrides unverified on the other node.
-  expect(summarizeLocalAttach(unverified, red(18_000), now)).toEqual({
-    status: 'PRECHECK_RED',
-    validUntilMs: 18_000,
-  });
-  // Expired node flips summary to UNVERIFIED (ASSURANCE_EXPIRED).
-  expect(summarizeLocalAttach(green(20_000), precheck(10_000), now)).toEqual({
-    status: 'UNVERIFIED',
-    unavailableCode: 'ASSURANCE_EXPIRED',
-    validUntilMs: null,
-  });
-});
-
-test('renders Local Attach summary when server returns MEMBERS_UNCONFIRMED and retracts on reconnect', async () => {
+test('renders a complete local precheck while the Verifier leaves membership unconfirmed', async () => {
   let round = 0;
   await show(async scope => {
     round += 1;
@@ -275,13 +252,89 @@ test('renders Local Attach summary when server returns MEMBERS_UNCONFIRMED and r
   });
   await press('First app');
   expect(texts()).toContain('Members unconfirmed');
-  expect(texts()).toContain('Application members are unconfirmed');
-  expect(texts()).toContain('Local Attach summary');
+  expect(texts()).toContain('2/2 packages covered · 2/2 instances with signed conclusions');
   expect(texts()).toContain('Package precheck passed (Host unverified)');
 
-  // Switching to another source tab invalidates the previous Local Attach summary.
+  // Switching to another source tab invalidates the previous coverage.
   await press('Realm Tabs');
   await press('Second app');
-  expect(texts()).not.toContain('Local Attach summary');
+  expect(texts()).not.toContain('2/2 packages covered · 2/2 instances with signed conclusions');
   expect(texts()).toContain('The Service connection changed. Refresh the graph.');
+});
+
+function graphReview(scope: AssuranceScope, nodes: [string, AssuranceStatus][]): AssuranceReview {
+  const result = review(scope, 'PRECHECK_GREEN');
+  return {
+    ...result,
+    application: { status: 'UNVERIFIED', unavailableCode: 'MEMBERS_UNCONFIRMED' },
+    rows: [
+      ['front-' + scope.sourceTabId, 'PRECHECK_GREEN'],
+      ['service-' + scope.sourceTabId, 'PRECHECK_GREEN'],
+      ...nodes,
+    ].map(([actrId, status]) => ({
+      actrId,
+      status: status as AssuranceStatus,
+      stateDigestHex: 'digest-' + actrId,
+      validUntilMs: Date.now() + 5_000,
+      findings: status === 'PRECHECK_RED'
+        ? [{ code: 'POSSIBLE_EGRESS', capabilityId: 'net.https', result: 'UNCONTROLLED' }]
+        : [],
+    })),
+  };
+}
+
+test('a red transitive node colors the application and links to its signed finding', async () => {
+  downstream = ['worker-one'];
+  await show(async scope => graphReview(scope, [['worker-one', 'PRECHECK_RED']]));
+  await press('First app');
+  expect(texts()).toContain('service → b');
+  expect(texts()).toContain('worker → c');
+  expect(texts()).toContain('Front → Service Attach');
+  expect(texts()).toContain('Discovered by type');
+  expect(texts()).toContain('3/3 packages covered · 3/3 instances with signed conclusions');
+  expect(texts().filter(text => text === 'Permission precheck failed')).toHaveLength(2);
+  await press('View finding · c · worker-one');
+  expect(texts()).toContain('Capability may send data outside the Actr system · net.https');
+});
+
+test('an undiscovered package stays in the graph and leaves the application pending', async () => {
+  downstream = [];
+  await show(async scope => graphReview(scope, []));
+  await press('First app');
+  expect(texts()).toContain('Worker');
+  expect(texts()).toContain('No instances discovered');
+  expect(texts()).toContain('2/3 packages covered · 2/2 instances with signed conclusions');
+  expect(texts()).toContain('Pending verification');
+  expect(texts().filter(text => text === 'Package precheck passed (Host unverified)')).toHaveLength(2);
+});
+
+test('two instances of the same package have distinct IDs and either can color the application', async () => {
+  downstream = ['worker-one', 'worker-two', 'worker-two'];
+  await show(async scope => graphReview(scope, [['worker-one', 'PRECHECK_GREEN'], ['worker-two', 'PRECHECK_RED']]));
+  await press('First app');
+  expect(texts()).toContain('worker-one');
+  expect(texts().filter(text => text === 'worker-two')).toHaveLength(1);
+  expect(texts()).toContain('3/3 packages covered · 4/4 instances with signed conclusions');
+  expect(texts().filter(text => text === 'Permission precheck failed')).toHaveLength(2);
+  await press('View finding · c · worker-two');
+  expect(texts()).toContain('Capability may send data outside the Actr system · net.https');
+});
+
+test('a red unpinned candidate, expired claim, or limited lookup cannot count as complete', async () => {
+  downstream = ['worker-one'];
+  const scope = { tabId: 'system', sourceTabId: 'app-tab-a', sourceBindingId: 'binding-a', discoveryId: 'discovery-1' };
+  const snapshot = await bridge.discover('system', 'app-tab-a', 'binding-a', 1);
+  const packages = discoveredPackages(snapshot);
+  const result = graphReview(scope, [['worker-one', 'PRECHECK_RED']]);
+  const now = Date.now();
+  expect(summarizeDiscovery(packages, result.rows, now).health.status).toBe('PRECHECK_RED');
+  result.rows[2].findings.push({ code: 'UNVERIFIED_PACKAGE_ARTIFACT', result: 'UNKNOWN' });
+  expect(summarizeDiscovery(packages, result.rows, now).health.status).toBe('UNVERIFIED');
+  result.rows[2].findings.length = 0;
+  result.rows[2].status = 'PRECHECK_GREEN';
+  expect(summarizeDiscovery(packages, result.rows, now).health.status).toBe('PRECHECK_GREEN');
+  snapshot.instances[2].limitReached = true;
+  expect(summarizeDiscovery(discoveredPackages(snapshot), result.rows, now).health.status).toBe('UNVERIFIED');
+  snapshot.instances[2].limitReached = false;
+  expect(summarizeDiscovery(packages, result.rows, now + 5_000).health.status).toBe('UNVERIFIED');
 });

@@ -191,6 +191,17 @@ impl Reporter {
         publisher: &SigningKey,
         label: &str,
     ) -> Self {
+        Self::register_with_access(harness, realm, archive, publisher, label, None).await
+    }
+
+    async fn register_with_access(
+        harness: &LoranHarness,
+        realm: &str,
+        archive: &[u8],
+        publisher: &SigningKey,
+        label: &str,
+        allowed_from: Option<&str>,
+    ) -> Self {
         let package = actr_pack::inspect_actr_package(archive).unwrap();
         let kind = ActrType::from_program_identity(&package.manifest.actr_type()).unwrap();
         let key = actr_key(&format!("{}/{}", kind.publisher, kind.name));
@@ -201,6 +212,16 @@ impl Reporter {
             publisher_signature: Some(package.signature_raw.into()),
             signing_public_key: Some(publisher.verifying_key().to_bytes().to_vec().into()),
             auth_mode: Some(RegisterAuthMode::Package as i32),
+            acl: allowed_from.map(|from| Acl {
+                rules: vec![AclRule {
+                    from_type: ActrType::from_program_identity(&format!(
+                        "{PUBLISHER}/{from}@1.0.0"
+                    ))
+                    .unwrap(),
+                    permission: actr_protocol::acl_rule::Permission::Allow as i32,
+                    source_realm: Some(actr_protocol::acl_rule::SourceRealm::Realm(realm.into())),
+                }],
+            }),
             ..Default::default()
         };
         sign_actr_key_proof(&mut request, ActrKeyProofOperation::Register, &key);
@@ -602,9 +623,14 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
         json!({ "href": format!("{base}/actr/packages/artifact?sha256={digest}"),
             "sha256": digest, "type": format!("{PUBLISHER}/{program}@1.0.0") })
     };
+    let mut front_package = selected(FRONT, &front_archive);
+    front_package["dependencies"] = json!({ "service": "service" });
+    let mut service_package = selected(SERVICE, &service_archive);
+    service_package["dependencies"] = json!({ "worker": "worker" });
     let created = create_provider_realm_with(&client, &base, token, json!({
         "app_id": REALM, "application_template_id": "precheck", "front_package":"front", "primary_package":"service", "packages": {
-            "front": selected(FRONT, &front_archive), "service": selected(SERVICE, &service_archive),
+            "front": front_package, "service": service_package,
+            "worker": selected(HTTPS_SERVICE, &https_service_archive),
         }
     })).await;
     let label = "verifier-owner";
@@ -617,7 +643,9 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     .await;
     assert_eq!(status, StatusCode::OK);
     let front = Reporter::register(&harness, REALM, &front_archive, &key, label).await;
-    let service = Reporter::register(&harness, REALM, &service_archive, &key, label).await;
+    let service =
+        Reporter::register_with_access(&harness, REALM, &service_archive, &key, label, Some(FRONT))
+            .await;
     let descriptor: Value = client
         .get(format!("{base}/.well-known/actr"))
         .send()
@@ -737,8 +765,15 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     );
     // The unlisted, unscoped WASM package must report all three implicit Host
     // capabilities, each of which remains unclassified.
-    let unscoped_service =
-        Reporter::register(&harness, REALM, &unscoped_service_archive, &key, label).await;
+    let unscoped_service = Reporter::register_with_access(
+        &harness,
+        REALM,
+        &unscoped_service_archive,
+        &key,
+        label,
+        Some(FRONT),
+    )
+    .await;
     let fake_scoped = unscoped_service.evidence(
         1,
         &unscoped_service_archive,
@@ -815,6 +850,93 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     );
     assert_eq!(batch_front, front_ok);
     assert_eq!(batch_service, service_ok);
+
+    // Both instances of the transitively selected worker have independent
+    // signed conclusions. The unlisted instance has a discovery grant but
+    // cannot enter the Verifier batch.
+    let worker = Reporter::register_with_access(
+        &harness,
+        REALM,
+        &https_service_archive,
+        &key,
+        label,
+        Some(FRONT),
+    )
+    .await;
+    let replica = Reporter::register_with_access(
+        &harness,
+        REALM,
+        &https_service_archive,
+        &key,
+        label,
+        Some(FRONT),
+    )
+    .await;
+    assert_ne!(worker.id(), replica.id());
+    for peer in [&worker, &replica] {
+        peer.submit(&peer.evidence(
+            1,
+            &https_service_archive,
+            &wasm,
+            &rules,
+            &["actr.receive", "net.https", WASM_DATA_STREAM_CAPABILITY],
+            &[],
+        ))
+        .await;
+    }
+    let graph_query = GetApplicationAssuranceRequest {
+        dependency_actr_ids: vec![
+            worker.id(),
+            replica.id(),
+            worker.id(),
+            unscoped_service.id(),
+        ],
+        ..request.clone()
+    };
+    let graph_reply = batch(&front, &graph_query).await;
+    assert_eq!(graph_reply.actrs.len(), 5);
+    assert!(matches!(&graph_reply.application_outcome,
+        Some(ApplicationUnavailableCode(code)) if code == "MEMBERS_UNCONFIRMED"));
+    for peer in [&worker, &replica] {
+        let assurance = node_assurance(&graph_reply, &peer.id());
+        assert_eq!(
+            verify_actr_assurance(&config, &assurance, &peer.id(), now_ms())
+                .unwrap()
+                .result,
+            AssuranceResult::Uncontrolled as i32,
+        );
+    }
+    let denied = |reply: &GetApplicationAssuranceResponse, id: &str| {
+        assert!(reply.actrs.iter().any(|row| row.actr_id == id && matches!(&row.outcome,
+            Some(actr_assurance_item::Outcome::UnavailableCode(code)) if code == "PERMISSION_DENIED")));
+    };
+    denied(&graph_reply, &unscoped_service.id());
+    let db = platform::storage::db::Database::new(&harness.data_dir)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO actr_instance_acl (realm, serial_number, acl) VALUES (?, ?, ?)")
+        .bind(REALM)
+        .bind(replica.identity.actr_id.serial_number as i64)
+        .bind(Acl::default().encode_to_vec())
+        .execute(db.get_pool())
+        .await
+        .unwrap();
+    let graph_reply = batch(&front, &graph_query).await;
+    denied(&graph_reply, &replica.id());
+    node_assurance(&graph_reply, &worker.id());
+    let denied_query = GetActrAssuranceRequest {
+        actr_id: replica.id(),
+        policy_digest: graph_query.policy_digest.clone(),
+        ..Default::default()
+    };
+    rejected(
+        front
+            .post(ASSURANCE_PATH, front.wrap(ASSURANCE_PATH, denied_query))
+            .await,
+        StatusCode::FORBIDDEN,
+        "PERMISSION_DENIED",
+    )
+    .await;
 
     let original = service_evidence.clone();
     let replay = service.wrap(STATE_PATH, original.clone());
@@ -944,8 +1066,15 @@ async fn verifier_checks_identity_revisions_members_and_signatures_over_https() 
     assert_eq!(status, StatusCode::OK);
     let red_front =
         Reporter::register(&harness, RED_REALM, &ui_front_archive, &key, red_label).await;
-    let red_service =
-        Reporter::register(&harness, RED_REALM, &https_service_archive, &key, red_label).await;
+    let red_service = Reporter::register_with_access(
+        &harness,
+        RED_REALM,
+        &https_service_archive,
+        &key,
+        red_label,
+        Some(UI_FRONT),
+    )
+    .await;
     let red_raw = client
         .get(format!("{base}/actr/apps/localhost/red-check"))
         .send()

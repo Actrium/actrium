@@ -107,7 +107,7 @@ struct RealmDiscoveryTests {
             if case .progress(.profile(let graph)) = payload {
                 receivedProfile = true
                 #expect(graph.realm == "demo@example.test")
-                #expect(graph.frontId == nil)
+                #expect(graph.connection == nil)
             }
             // Stop before the request would start a real Realm connection.
             throw RealmServiceError(message: "Stopped after profile")
@@ -160,7 +160,7 @@ struct RealmDiscoveryTests {
         )
     }
 
-    @Test func resolvesOnlyThePrimaryServiceDependenciesUsingTheFrontLookup() async throws {
+    @Test func keepsEveryProfilePackageAndLooksUpEachExactTypeOnce() async throws {
         let realm = "demo@example.test"
         let lookup = FrontLookup(realm: realm)
         let updates = DiscoveryUpdates()
@@ -171,33 +171,32 @@ struct RealmDiscoveryTests {
             .init(alias: "warm-worker", targetPackage: "worker"),
         ])
 
-        let results = try await RealmServiceBinding.discoverDependencies(in: profile, publish: { update, _ in
+        let result = try await RealmServiceBinding.discoverySnapshot(in: profile, publish: { update, _ in
             await updates.record(update)
-        }) { type in
-            try await lookup.discover(type)
+        }) {
+            RealmServiceBinding.DiscoveryConnection(
+                front: ActrId(realm: realm, serialNumber: 1), service: ActrId(realm: realm, serialNumber: 2),
+                kind: .attach, prepareService: { _ in }, lookup: { try await lookup.discover($0) }, validate: {}
+            )
         }
-
-        #expect(results.map(\.alias) == ["blocked", "cache", "warm-worker", "worker"])
-        #expect(results.map(\.actrType) == [
-            "example.test/blocked@1.0.0", "example.test/cache@1.0.0",
-            "example.test/worker@1.0.0", "example.test/worker@1.0.0",
+        let snapshot = result.snapshot
+        let results = Dictionary(uniqueKeysWithValues: snapshot.instances.map { ($0.actrType, $0) })
+        #expect(snapshot.packages.count == 6)
+        #expect(snapshot.packages.first { $0.reference == "worker" }?.dependencies == [
+            .init(alias: "nested", targetPackage: "nested"),
         ])
-        #expect(results.map(\.actrId) == [nil, nil, "2a.\(realm)", "2a.\(realm)"])
-        #expect(results[0].errorMessage != nil)
-        #expect(results[1...].allSatisfy { $0.errorMessage == nil })
+        #expect(results["example.test/worker@1.0.0"]?.actrIds == ["2a.\(realm)", "2b.\(realm)"])
+        #expect(results["example.test/nested@1.0.0"]?.actrIds == ["2c.\(realm)"])
+        #expect(results["example.test/cache@1.0.0"]?.actrIds == [])
+        #expect(results["example.test/blocked@1.0.0"]?.errorMessage != nil)
         let requests = await lookup.requests
-        #expect(requests.sorted() == ["blocked", "cache", "worker"])
-        let batches = await updates.values.compactMap { update -> [RealmDiscoveryDependency]? in
-            guard case .dependencies(let dependencies) = update else { return nil }
-            return dependencies
+        #expect(requests.sorted() == ["blocked", "cache", "front", "nested", "service", "worker"])
+        let batches = await updates.values.compactMap { update -> RealmDiscoveryInstances? in
+            guard case .instances(let instances) = update else { return nil }
+            return instances
         }
-        #expect(batches.count == 3)
-        #expect(batches.flatMap { $0 }.sorted { $0.alias < $1.alias } == results)
+        #expect(batches.sorted { $0.actrType < $1.actrType } == snapshot.instances)
 
-        let snapshot = RealmDiscoverySnapshot(
-            realm: realm, frontType: profile.packageType, frontId: "1.\(realm)",
-            serviceType: profile.serviceType, serviceId: "2.\(realm)", dependencies: results
-        )
         let encoded = try JSONEncoder().encode(snapshot)
         #expect(try JSONDecoder().decode(RealmDiscoverySnapshot.self, from: encoded) == snapshot)
     }
@@ -213,19 +212,18 @@ struct RealmDiscoveryTests {
             RealmServiceBinding.DiscoveryConnection(
                 front: ActrId(realm: realm, serialNumber: 1),
                 service: ActrId(realm: realm, serialNumber: 2),
+                kind: .rpc,
                 prepareService: { target in #expect(target == ActrId(realm: realm, serialNumber: 2)) },
                 lookup: { try await lookup.discover($0) },
                 validate: {}
             )
         }
 
-        #expect(result.snapshot.serviceId == "2.\(realm)")
-        #expect(result.snapshot.dependencies.map(\.actrId) == ["2a.\(realm)"])
-        let requests = await lookup.requests
-        #expect(requests == ["worker"])
+        #expect(result.snapshot.connection?.serviceId == "2.\(realm)")
+        #expect(result.snapshot.instances.first { $0.actrType == profile.serviceType }?.actrIds == ["3.\(realm)"])
         let progress = await updates.values
-        #expect(progress.count == 3)
-        #expect(progress.dropFirst().first == .connected(frontId: "1.\(realm)", serviceId: "2.\(realm)"))
+        #expect(progress.count == 8)
+        #expect(progress.dropFirst().first == .connected(.init(frontId: "1.\(realm)", serviceId: "2.\(realm)", kind: .rpc)))
     }
 
     @Test func keepsTheProfileWithoutReportingADisconnectedCachedService() async throws {
@@ -234,16 +232,14 @@ struct RealmDiscoveryTests {
         let peer = DiscoveryPeer()
         let connection = RealmServiceBinding.DiscoveryConnection(
             front: ActrId(realm: realm, serialNumber: 1), service: service,
+            kind: .rpc,
             prepareService: { try await peer.prepare($0) },
-            lookup: { _ in
-                Issue.record("This Profile has no dependency lookups")
-                return nil
-            },
+            lookup: { _ in [] },
             validate: {}
         )
         let profile = profile(dependencies: [])
         let first = try await RealmServiceBinding.discoverySnapshot(in: profile, publish: { _, _ in }) { connection }
-        #expect(first.snapshot.serviceId == "2.\(realm)")
+        #expect(first.snapshot.connection?.serviceId == "2.\(realm)")
 
         await peer.disconnect()
         let updates = DiscoveryUpdates()
@@ -265,8 +261,8 @@ struct RealmDiscoveryTests {
             Issue.record("Expected to keep the declared Profile graph")
             return
         }
-        #expect(graph.serviceType == profile.serviceType)
-        #expect(graph.serviceId == nil)
+        #expect(graph.primaryPackage == profile.primaryPackage)
+        #expect(graph.connection == nil)
     }
 
     @Test func invalidatesTheGraphWhenServiceChangesDuringDependencyLookup() async throws {
@@ -283,10 +279,11 @@ struct RealmDiscoveryTests {
             }) {
                 RealmServiceBinding.DiscoveryConnection(
                     front: ActrId(realm: realm, serialNumber: 1), service: serviceA,
+                    kind: .attach,
                     prepareService: { _ in },
                     lookup: { _ in
                         currentService.withLock { $0 = serviceB }
-                        return ActrId(realm: realm, serialNumber: 42)
+                        return [ActrId(realm: realm, serialNumber: 42)]
                     },
                     validate: {
                         guard currentService.withLock({ $0 }) == serviceA else {
@@ -299,7 +296,7 @@ struct RealmDiscoveryTests {
         } catch is RealmDiscoveryConnectionChanged {
             let progress = await updates.values
             #expect(progress.count == 2)
-            #expect(progress.last == .connected(frontId: "1.\(realm)", serviceId: "2.\(realm)"))
+            #expect(progress.last == .connected(.init(frontId: "1.\(realm)", serviceId: "2.\(realm)", kind: .attach)))
         }
     }
 
@@ -325,23 +322,12 @@ struct RealmDiscoveryTests {
             Issue.record("Expected a declared graph even though the primary Service is offline")
             return
         }
-        #expect(graph.frontType == profile.packageType)
-        #expect(graph.serviceType == profile.serviceType)
-        #expect(graph.frontId == nil)
-        #expect(graph.serviceId == nil)
-        #expect(graph.dependencies.map(\.alias) == ["worker"])
-        #expect(graph.dependencies.map(\.actrType) == ["example.test/worker@1.0.0"])
-    }
-
-    @Test func doesNotQueryWhenThePrimaryServiceHasNoMappings() async throws {
-        let lookup = FrontLookup(realm: "demo@example.test")
-        let results = try await RealmServiceBinding.discoverDependencies(in: profile(dependencies: [])) { type in
-            try await lookup.discover(type)
-        }
-
-        #expect(results.isEmpty)
-        let requests = await lookup.requests
-        #expect(requests.isEmpty)
+        #expect(graph.frontPackage == profile.frontPackage)
+        #expect(graph.primaryPackage == profile.primaryPackage)
+        #expect(graph.connection == nil)
+        #expect(graph.packages.first { $0.reference == "service" }?.dependencies == [
+            .init(alias: "worker", targetPackage: "worker"),
+        ])
     }
 
     @Test func profileRefreshRebindsTheVerifierWithUnchangedProviderEndpoints() throws {
@@ -423,17 +409,21 @@ private actor FrontLookup {
         self.realm = realm
     }
 
-    func discover(_ type: ActrType) throws -> ActrId? {
+    func discover(_ type: ActrType) throws -> [ActrId] {
         requests.append(type.name)
         switch type.name {
         case "service":
-            return ActrId(realm: realm, serialNumber: 3)
+            return [ActrId(realm: realm, serialNumber: 3)]
         case "worker":
-            return ActrId(realm: realm, serialNumber: 42)
+            return [43, 42, 43].map { ActrId(realm: realm, serialNumber: $0) }
+        case "nested":
+            return [ActrId(realm: realm, serialNumber: 44)]
         case "cache":
             throw ActrError.NotFound(msg: "No route candidates")
+        case "blocked":
+            throw ActrError.PermissionDenied(msg: "Lookup denied")
         default:
-            throw ActrError.DependencyNotFound(serviceName: type.name, detail: "Not in the Front lock")
+            return []
         }
     }
 }
