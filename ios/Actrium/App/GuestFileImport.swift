@@ -112,9 +112,31 @@ final class GuestFileImportModule: NSObject {
                   cache: true, resolve: resolve, reject: reject)
     }
 
+    /// Reference picks keep the bytes in the attachment cache and return only
+    /// `fileId` handles; the Guest reads them back through
+    /// `accessFile`.
+    @objc(pickReferenced:reloadKey:source:accept:multiple:resolver:rejecter:)
+    func pickReferenced(
+        _ tabId: String, reloadKey: NSNumber, source: String, accept: [String], multiple: Bool,
+        resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        pickFiles(tabId, reloadKey: reloadKey, windowId: nil, source: source, accept: accept, multiple: multiple,
+                  cache: false, reference: true, resolve: resolve, reject: reject)
+    }
+
+    @objc(pickReferencedInWindow:reloadKey:windowId:source:accept:multiple:resolver:rejecter:)
+    func pickReferencedInWindow(
+        _ tabId: String, reloadKey: NSNumber, windowId: String,
+        source: String, accept: [String], multiple: Bool,
+        resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        pickFiles(tabId, reloadKey: reloadKey, windowId: windowId, source: source, accept: accept, multiple: multiple,
+                  cache: false, reference: true, resolve: resolve, reject: reject)
+    }
+
     private func pickFiles(
         _ tabId: String, reloadKey: NSNumber, windowId: String?,
-        source: String, accept: [String], multiple: Bool, cache: Bool,
+        source: String, accept: [String], multiple: Bool, cache: Bool, reference: Bool = false,
         resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
     ) {
         guard !tabId.isEmpty, reloadKey.intValue >= 0,
@@ -133,12 +155,15 @@ final class GuestFileImportModule: NSObject {
         }
 
         DispatchQueue.main.async {
-            guard let window = Self.owningWindow(tabId: tabId, windowId: windowId, reloadKey: reloadKey.intValue),
+            guard let owner = Self.owningWindow(tabId: tabId, windowId: windowId, reloadKey: reloadKey.intValue),
                   Self.activePicker == nil,
-                  let presenter = Self.presenter(in: window) else {
+                  let presenter = Self.presenter(in: owner.window) else {
                 reject("file_import_failed", "A selection dialog is already open or the tab is unavailable.", nil)
                 return
             }
+            // Reference handles are scoped to the window that actually owns the
+            // tab, even when the caller did not pass a window id.
+            let ownerWindowId = owner.windowId.uuidString
             let picker = GuestFileImportPicker(
                 source: pickerSource, contentTypes: contentTypes, multiple: multiple, presenter: presenter
             ) { result in
@@ -153,11 +178,13 @@ final class GuestFileImportModule: NSObject {
                         reject("file_import_failed", GuestFileImportFailure.unavailable.localizedDescription, nil)
                         return
                     }
-                    if cache {
+                    if reference || cache {
                         do {
-                            resolve(["files": try Self.cache(
-                                files, tabId: tabId, reloadKey: reloadKey.intValue, windowId: windowId
-                            )])
+                            let stored = try Self.cache(
+                                files, tabId: tabId, reloadKey: reloadKey.intValue,
+                                windowId: reference ? ownerWindowId : windowId
+                            )
+                            resolve(["files": reference ? stored.map(Self.referenceItem) : stored])
                         } catch {
                             reject("file_import_failed", error.localizedDescription, error as NSError)
                         }
@@ -347,8 +374,13 @@ final class GuestFileImportModule: NSObject {
         }
     }
 
+    private struct OwnerWindow {
+        let window: UIWindow
+        let windowId: UUID
+    }
+
     @MainActor
-    private static func owningWindow(tabId: String, windowId: String?, reloadKey: Int) -> UIWindow? {
+    private static func owningWindow(tabId: String, windowId: String?, reloadKey: Int) -> OwnerWindow? {
         let parsedWindowId: UUID?
         if let windowId {
             guard let id = UUID(uuidString: windowId) else { return nil }
@@ -361,12 +393,12 @@ final class GuestFileImportModule: NSObject {
                 windowId: parsedWindowId,
                 containingTabId: id,
                 reloadNonce: reloadKey
-              )
+              ),
+              let window = ActriumReactNativeHost.shared.cachedViewForTab(
+                  tabId: id, windowId: viewModel.windowId
+              )?.window
         else { return nil }
-        return ActriumReactNativeHost.shared.cachedViewForTab(
-            tabId: id,
-            windowId: viewModel.windowId
-        )?.window
+        return OwnerWindow(window: window, windowId: viewModel.windowId)
     }
 
     @MainActor
@@ -480,6 +512,22 @@ final class GuestFileImportModule: NSObject {
     private static func discard(_ id: UUID) {
         guard let file = cachedFiles.removeValue(forKey: id) else { return }
         if let url = file.previewURL { try? FileManager.default.removeItem(at: url) }
+    }
+
+    /// Shapes cached-attachment metadata as the reference reply consumed by
+    /// `pickReferenced`: `fileId`, `name`, `size`, and an optional MIME `type`.
+    static func referenceItem(_ item: [String: Any]) -> [String: Any] {
+        var output: [String: Any] = [:]
+        if let fileId = item["fileId"] { output["fileId"] = fileId }
+        if let name = item["name"] {
+            output["name"] = name
+            if let name = name as? String,
+               let type = UTType(filenameExtension: (name as NSString).pathExtension)?.preferredMIMEType {
+                output["type"] = type
+            }
+        }
+        if let size = item["size"] { output["size"] = size }
+        return output
     }
 
     private static func withThumbnail(_ item: [String: Any], _ thumbnail: Data?) -> [String: Any] {

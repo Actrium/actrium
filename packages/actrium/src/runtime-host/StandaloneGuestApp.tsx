@@ -231,6 +231,7 @@ type FileImportBridge = {
   pickInWindow?: WindowedNativePick;
   pickCachedInWindow?: WindowedNativePick;
   pickReferenced?: NativePick;
+  pickReferencedInWindow?: WindowedNativePick;
   accessFile?(
     tabId: string, reloadKey: number, operation: 'read' | 'release' | 'image' | 'thumbnail',
     fileId: string, offset: number
@@ -476,7 +477,9 @@ export const StandaloneGuestApp: React.FC<Props> = ({
     const nativePickCached = tab.windowId && fileImport?.pickCachedInWindow
       ? fileImport.pickCachedInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
       : fileImport?.pickCached?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
-    const nativePickReferenced = fileImport?.pickReferenced?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
+    const nativePickReferenced = tab.windowId && fileImport?.pickReferencedInWindow
+      ? fileImport.pickReferencedInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
+      : fileImport?.pickReferenced?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
     const accessReferencedFile = tab.windowId && fileImport?.accessFileInWindow
       ? fileImport.accessFileInWindow.bind(fileImport, tab.id, tab.reloadKey ?? 0, tab.windowId)
       : fileImport?.accessFile?.bind(fileImport, tab.id, tab.reloadKey ?? 0);
