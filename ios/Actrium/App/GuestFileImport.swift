@@ -6,6 +6,9 @@ import UIKit
 import UniformTypeIdentifiers
 
 private let guestFileImportMaxBytes = 7 * 1024 * 1024
+/// Reference picks keep bytes in the native cache and read them back in
+/// chunks, so they are not bound by the inline base64 transfer limit.
+private let guestFileImportMaxReferenceBytes = 64 * 1024 * 1024
 private let guestFileImportMaxThumbnailBytes = 12 * 1024
 private let guestFileImportMaxCount = 10
 
@@ -22,7 +25,7 @@ private enum GuestFileImportFailure: LocalizedError {
     case invalidArguments
     case unavailable
     case tooManyFiles
-    case tooLarge
+    case tooLarge(Int)
     case unsupportedFilter
     case unreadableItem
     case cacheFull
@@ -34,7 +37,7 @@ private enum GuestFileImportFailure: LocalizedError {
         case .invalidArguments: "Invalid picker arguments."
         case .unavailable: "This attachment is unavailable in the current document."
         case .tooManyFiles: "Select at most 10 attachments at a time."
-        case .tooLarge: "Selected attachments exceed the 7 MiB limit."
+        case .tooLarge(let limit): "Selected attachments exceed the \(limit / (1024 * 1024)) MiB limit."
         case .unsupportedFilter: "The requested file type filter is invalid."
         case .unreadableItem: "Could not read a selected item."
         case .cacheFull: "The attachment cache is full. Remove an attachment or close an unused tab."
@@ -112,9 +115,31 @@ final class GuestFileImportModule: NSObject {
                   cache: true, resolve: resolve, reject: reject)
     }
 
+    /// Reference picks keep the bytes in the attachment cache and return only
+    /// `fileId` handles; the Guest reads them back through
+    /// `accessFile`.
+    @objc(pickReferenced:reloadKey:source:accept:multiple:resolver:rejecter:)
+    func pickReferenced(
+        _ tabId: String, reloadKey: NSNumber, source: String, accept: [String], multiple: Bool,
+        resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        pickFiles(tabId, reloadKey: reloadKey, windowId: nil, source: source, accept: accept, multiple: multiple,
+                  cache: false, reference: true, resolve: resolve, reject: reject)
+    }
+
+    @objc(pickReferencedInWindow:reloadKey:windowId:source:accept:multiple:resolver:rejecter:)
+    func pickReferencedInWindow(
+        _ tabId: String, reloadKey: NSNumber, windowId: String,
+        source: String, accept: [String], multiple: Bool,
+        resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        pickFiles(tabId, reloadKey: reloadKey, windowId: windowId, source: source, accept: accept, multiple: multiple,
+                  cache: false, reference: true, resolve: resolve, reject: reject)
+    }
+
     private func pickFiles(
         _ tabId: String, reloadKey: NSNumber, windowId: String?,
-        source: String, accept: [String], multiple: Bool, cache: Bool,
+        source: String, accept: [String], multiple: Bool, cache: Bool, reference: Bool = false,
         resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
     ) {
         guard !tabId.isEmpty, reloadKey.intValue >= 0,
@@ -140,7 +165,8 @@ final class GuestFileImportModule: NSObject {
                 return
             }
             let picker = GuestFileImportPicker(
-                source: pickerSource, contentTypes: contentTypes, multiple: multiple, presenter: presenter
+                source: pickerSource, contentTypes: contentTypes, multiple: multiple, presenter: presenter,
+                maxBytes: reference ? guestFileImportMaxReferenceBytes : guestFileImportMaxBytes
             ) { result in
                 Self.activePicker = nil
                 switch result {
@@ -153,11 +179,16 @@ final class GuestFileImportModule: NSObject {
                         reject("file_import_failed", GuestFileImportFailure.unavailable.localizedDescription, nil)
                         return
                     }
-                    if cache {
+                    if reference || cache {
+                        // Keep the caller's window scope: unscoped picks cache
+                        // with a nil window id so the unscoped `accessFile`
+                        // lookup can find them, and windowed picks stay scoped
+                        // to that window for `accessFileInWindow`.
                         do {
-                            resolve(["files": try Self.cache(
+                            let stored = try Self.cache(
                                 files, tabId: tabId, reloadKey: reloadKey.intValue, windowId: windowId
-                            )])
+                            )
+                            resolve(["files": reference ? stored.map(Self.referenceItem) : stored])
                         } catch {
                             reject("file_import_failed", error.localizedDescription, error as NSError)
                         }
@@ -361,12 +392,12 @@ final class GuestFileImportModule: NSObject {
                 windowId: parsedWindowId,
                 containingTabId: id,
                 reloadNonce: reloadKey
-              )
+              ),
+              let window = ActriumReactNativeHost.shared.cachedViewForTab(
+                  tabId: id, windowId: viewModel.windowId
+              )?.window
         else { return nil }
-        return ActriumReactNativeHost.shared.cachedViewForTab(
-            tabId: id,
-            windowId: viewModel.windowId
-        )?.window
+        return window
     }
 
     @MainActor
@@ -400,7 +431,8 @@ final class GuestFileImportModule: NSObject {
         stale.forEach(discard)
         let used = cachedFiles.values.reduce(0) { $0 + $1.data.count }
         let added = files.reduce(0) { $0 + $1.data.count }
-        guard files.count <= 64 - cachedFiles.count, added <= 64 * 1024 * 1024 - used else {
+        guard files.count <= 64 - cachedFiles.count,
+              added <= guestFileImportMaxReferenceBytes - used else {
             throw GuestFileImportFailure.cacheFull
         }
 
@@ -482,6 +514,23 @@ final class GuestFileImportModule: NSObject {
         if let url = file.previewURL { try? FileManager.default.removeItem(at: url) }
     }
 
+    /// Shapes cached-attachment metadata as the reference reply consumed by
+    /// `pickReferenced`: `fileId`, `name`, `size`, and a non-optional MIME
+    /// `type` (empty when the extension has no known type, matching macOS).
+    static func referenceItem(_ item: [String: Any]) -> [String: Any] {
+        var output: [String: Any] = [:]
+        if let fileId = item["fileId"] { output["fileId"] = fileId }
+        if let name = item["name"] {
+            output["name"] = name
+            if let name = name as? String {
+                output["type"] =
+                    UTType(filenameExtension: (name as NSString).pathExtension)?.preferredMIMEType ?? ""
+            }
+        }
+        if let size = item["size"] { output["size"] = size }
+        return output
+    }
+
     private static func withThumbnail(_ item: [String: Any], _ thumbnail: Data?) -> [String: Any] {
         var output = item
         if let thumbnail { output["thumbnailBase64"] = thumbnail.base64EncodedString() }
@@ -526,16 +575,19 @@ private final class GuestFileImportPicker: NSObject {
     private let source: Source
     private let contentTypes: [UTType]
     private let multiple: Bool
+    private let maxBytes: Int
     private weak var presenter: UIViewController?
     private var completion: ((Result<[GuestImportedFile], Error>) -> Void)?
 
     init(
         source: Source, contentTypes: [UTType], multiple: Bool, presenter: UIViewController,
+        maxBytes: Int,
         completion: @escaping (Result<[GuestImportedFile], Error>) -> Void
     ) {
         self.source = source
         self.contentTypes = contentTypes
         self.multiple = multiple
+        self.maxBytes = maxBytes
         self.presenter = presenter
         self.completion = completion
     }
@@ -576,7 +628,7 @@ private final class GuestFileImportPicker: NSObject {
         }
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                var remaining = guestFileImportMaxBytes
+                var remaining = self.maxBytes
                 let files = try urls.map { url -> GuestImportedFile in
                     let file = try Self.readFile(url, limit: remaining)
                     remaining -= file.data.count
@@ -594,7 +646,7 @@ private final class GuestFileImportPicker: NSObject {
             finish(.failure(GuestFileImportFailure.tooManyFiles))
             return
         }
-        readPhoto(results, at: 0, remaining: guestFileImportMaxBytes, files: [])
+        readPhoto(results, at: 0, remaining: maxBytes, files: [])
     }
 
     private func readPhoto(
@@ -630,10 +682,10 @@ private final class GuestFileImportPicker: NSObject {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard values.isRegularFile == true, let size = values.fileSize, size <= limit else {
-            throw GuestFileImportFailure.tooLarge
+            throw GuestFileImportFailure.tooLarge(limit)
         }
         let data = try Data(contentsOf: url)
-        guard data.count <= limit else { throw GuestFileImportFailure.tooLarge }
+        guard data.count <= limit else { throw GuestFileImportFailure.tooLarge(limit) }
         let image = Self.inspectImage(data: data, fileExtension: url.pathExtension)
         return GuestImportedFile(
             name: url.lastPathComponent, data: data,

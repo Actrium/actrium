@@ -36,6 +36,23 @@ RCT_EXTERN_METHOD(pickCachedInWindow:(NSString *)tabId
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
+RCT_EXTERN_METHOD(pickReferenced:(NSString *)tabId
+                  reloadKey:(NSNumber *)reloadKey
+                  source:(NSString *)source
+                  accept:(NSArray *)accept
+                  multiple:(BOOL)multiple
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(pickReferencedInWindow:(NSString *)tabId
+                  reloadKey:(NSNumber *)reloadKey
+                  windowId:(NSString *)windowId
+                  source:(NSString *)source
+                  accept:(NSArray *)accept
+                  multiple:(BOOL)multiple
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
 RCT_EXTERN_METHOD(accessFile:(NSString *)tabId
                   reloadKey:(NSNumber *)reloadKey
                   operation:(NSString *)operation
