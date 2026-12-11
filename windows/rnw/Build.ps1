@@ -16,6 +16,8 @@ $work = (New-Item -Path $Workspace -ItemType Directory -Force).FullName
 $name = 'ActriumRnwHelper'
 $out = Join-Path $work 'windows/x64/Release'
 $helper = Join-Path $out "$name.exe"
+$supramarkModules = (Import-PowerShellDataFile (Join-Path $PSScriptRoot 'SupramarkNative.psd1')).Modules
+$nativeLibraries = @('RNSVG.dll') + @($supramarkModules | ForEach-Object { "$($_.Provider).dll"; $_.Runtime })
 $bundle = Join-Path $out 'Bundle/actrium.windows.bundle'
 $nativeStamp = Join-Path $work 'actrium-native-inputs.txt'
 $bundleStamp = Join-Path $work 'actrium-bundle-inputs.txt'
@@ -43,14 +45,15 @@ function Test-CurrentOutput([string] $output, [string] $stamp, [string] $fingerp
 $buildNative = $true
 $buildBundle = $true
 if ($Incremental) {
-    $nativeInputs = @('windows/rnw/Build.ps1', 'windows/rnw/native', 'packages/keel/native',
+    $nativeInputs = @('windows/rnw/Build.ps1', 'windows/rnw/SupramarkNative.psd1', 'windows/rnw/native', 'windows/rnw/patches', 'packages/actrium/package.json', 'packages/keel/native',
         'examples/keel/windows-demo/windows/KeelSandboxNative')
     $bundleInputs = @('windows/rnw', 'windows/tests/rnw/metro.config.cjs', 'package.json', 'pnpm-lock.yaml',
         'pnpm-workspace.yaml', 'packages/actrium', 'packages/actrium-app-sdk', 'packages/actrium-runtime-host',
         'packages/actrium-browser-model', 'packages/actrium-platform', 'packages/keel')
     $nativeFingerprint = "${WindowsSdkVersion}:$(Get-SourceFingerprint $nativeInputs)"
     $bundleFingerprint = Get-SourceFingerprint $bundleInputs
-    $buildNative = $Force -or -not (Test-CurrentOutput $helper $nativeStamp $nativeFingerprint)
+    $missingNative = $nativeLibraries | Where-Object { -not (Test-Path -LiteralPath (Join-Path $out $_) -PathType Leaf) }
+    $buildNative = $Force -or -not (Test-CurrentOutput $helper $nativeStamp $nativeFingerprint) -or $missingNative
     $buildBundle = $Force -or -not (Test-CurrentOutput $bundle $bundleStamp $bundleFingerprint)
 }
 if (-not $buildNative -and -not $buildBundle) {
@@ -79,6 +82,44 @@ if ($buildNative) {
 function Invoke-Checked([string] $command, [string[]] $arguments) {
     & $command @arguments | ForEach-Object { Write-Host $_ }
     if ($LASTEXITCODE -ne 0) { throw "$command failed with exit code $LASTEXITCODE." }
+}
+
+function Copy-RendererLibrarySource([string] $source, [string] $destination) {
+    if (-not (Test-Path -LiteralPath $source -PathType Container)) {
+        throw "Native renderer sources are missing at '$source'. Install the Actrium runtime dependencies."
+    }
+    New-Item -Path $destination -ItemType Directory -Force | Out-Null
+    foreach ($entry in Get-ChildItem -LiteralPath $source -Force) {
+        Copy-Item -LiteralPath $entry.FullName -Destination $destination -Recurse -Force
+    }
+}
+
+function Build-RendererLibrary([string] $project, [string] $library) {
+    $projectName = [IO.Path]::GetFileNameWithoutExtension($project)
+    $props = Join-Path $PSScriptRoot 'native/RendererLibrary.props'
+    $arguments = $buildArgs | Select-Object -Skip 1 | Where-Object { $_ -ne "-t:$name" }
+    Invoke-Checked $msbuild (@($project) + $arguments + @(
+        '-p:UseFabric=true', '-p:BuildProjectReferences=false', '-p:RunCodegenWindows=false',
+        "-p:ReactNativeWindowsDir=$($rnwSource.Replace('\','/'))/",
+        "-p:SolutionDir=$($work.Replace('\','/'))/windows/",
+        "-p:SolutionFileName=$name.sln",
+        "-p:SolutionPath=$($work.Replace('\','/'))/windows/$name.sln",
+        "-p:ActriumRendererLibraryProject=$projectName",
+        "-p:ForceImportAfterCppProps=$($props.Replace('\','/'))"))
+    $built = Join-Path (Split-Path -Parent $project) "x64/Release/$library"
+    if (-not (Test-Path -LiteralPath $built -PathType Leaf)) { throw "Renderer build did not produce '$built'." }
+    Copy-Item -LiteralPath $built -Destination (Join-Path $out $library) -Force
+}
+
+function Update-TextSelection([string] $workspace) {
+    # The caller can put the Helper workspace outside the repository.
+    $arguments = @('-C', $repo, '-c', 'core.autocrlf=false', 'apply', '--unsafe-paths', '--ignore-space-change',
+        "--directory=$($workspace.Replace('\','/'))")
+    foreach ($file in 'react-native-windows-selection.patch', 'react-native-windows-pointer-events.patch', 'react-native-windows-selection-drag.patch') {
+        $patch = Join-Path $PSScriptRoot "patches/$file"
+        & git @arguments --reverse --check $patch 2>$null
+        if ($LASTEXITCODE -ne 0) { Invoke-Checked git ($arguments + @($patch)) }
+    }
 }
 
 function Update-TextInputCoordinates([string] $sourceRoot) {
@@ -319,7 +360,7 @@ Push-Location -LiteralPath $work
 $previousCl = $env:CL
 $previousLink = $env:LINK
 try {
-    if (-not (Test-Path 'node_modules/react-native-windows') -or -not (Test-Path 'node_modules/markdown-it')) {
+    if (-not (Test-Path 'node_modules/react-native-windows')) {
         if (-not (Test-Path 'package.json')) {
             @{ name = 'actrium-rnw-helper'; private = $true; version = '1.0.0' } |
                 ConvertTo-Json | Set-Content -LiteralPath 'package.json'
@@ -327,7 +368,7 @@ try {
         Invoke-Checked npm @('--prefix', $work, 'install', '--ignore-scripts', '--no-audit', '--no-fund', '--save-exact',
             'react@19.1.0', "react-native@$reactNativeVersion", "react-native-windows@$rnwVersion",
             "@react-native/metro-config@$reactNativeVersion", "@react-native/babel-preset@$reactNativeVersion",
-            '@babel/core', '@react-native-community/cli@20.0.0', 'markdown-it@14.1.0')
+            '@babel/core', '@react-native-community/cli@20.0.0')
     }
     $installedRnw = Get-Content -LiteralPath 'node_modules/react-native-windows/package.json' -Raw | ConvertFrom-Json
     if ($installedRnw.version -ne $rnwVersion) {
@@ -353,6 +394,7 @@ try {
         Update-ScrollViewCoordinates $rnwSource
         Update-TextInputSubmit $rnwSource
         Update-IslandFocus $rnwSource
+        Update-TextSelection $work
         $rnw = Join-Path $rnwSource 'Microsoft.ReactNative.Cxx'
         # RNW's source project references must inherit the Helper's x64 platform.
         $solution = "windows/$name.sln"
@@ -409,6 +451,20 @@ try {
 '@ | Set-Content -LiteralPath "windows/$name/Actrium.Native.props"
         Invoke-Checked $msbuild ($buildArgs + @("-p:ActriumRepo=$repo", "-p:ActriumQuickJs=$quick"))
         if (-not (Test-Path -LiteralPath $helper -PathType Leaf)) { throw "Renderer build did not produce '$helper'." }
+
+        $modules = Join-Path $repo 'packages/actrium/node_modules'
+        $svgProject = Join-Path $work 'rnsvg'
+        Copy-RendererLibrarySource (Join-Path $modules 'react-native-svg/windows/RNSVG') $svgProject
+        Build-RendererLibrary (Join-Path $svgProject 'RNSVG.vcxproj') 'RNSVG.dll'
+        foreach ($module in $supramarkModules) {
+            $source = Join-Path $modules "@goaskaway/$($module.Package)/windows"
+            $destination = Join-Path $work "supramark/$($module.Package)"
+            $projectName = "$($module.Provider)WinRT"
+            Copy-RendererLibrarySource $source $destination
+            Build-RendererLibrary (Join-Path $destination "$projectName/$projectName.vcxproj") "$($module.Provider).dll"
+            $runtime = Join-Path $destination "Frameworks/x64/bin/$($module.Runtime)"
+            Copy-Item -LiteralPath $runtime -Destination (Join-Path $out $module.Runtime) -Force
+        }
         if ($Incremental) { Set-Content -LiteralPath $nativeStamp -Value $nativeFingerprint -Encoding ascii -NoNewline }
     }
 
@@ -419,6 +475,14 @@ try {
             '--entry-file', (Join-Path $PSScriptRoot 'Host.tsx'), '--platform', 'windows', '--dev', 'false',
             '--bundle-output', $bundle, '--assets-dest', $bundles, '--max-workers', '4')
         if (-not (Test-Path -LiteralPath $bundle -PathType Leaf)) { throw "Renderer build did not produce '$bundle'." }
+        $oldDiagramAssets = Get-Item -LiteralPath (Join-Path $bundles 'GuestDiagrams') -ErrorAction SilentlyContinue
+        if ($oldDiagramAssets) {
+            if ($oldDiagramAssets.Parent.FullName -ne $bundles -or
+                ($oldDiagramAssets.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw "Unexpected legacy diagram assets path '$($oldDiagramAssets.FullName)'."
+            }
+            Remove-Item -LiteralPath $oldDiagramAssets.FullName -Recurse -Force
+        }
         if ($Incremental) { Set-Content -LiteralPath $bundleStamp -Value $bundleFingerprint -Encoding ascii -NoNewline }
     }
     Write-Output $helper

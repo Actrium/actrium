@@ -322,7 +322,7 @@ command_publish() {
   release_id=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' <<<"$response")
   upload_url=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["upload_url"].split("{",1)[0])' <<<"$response")
 
-  local asset_count=0 asset status
+  local asset_count=0 target_count=0 asset status
   while IFS= read -r asset; do
     [[ -n "$asset" ]] || continue
     status=$(upload_asset_once "$upload_url" "$asset" "$token")
@@ -333,12 +333,15 @@ command_publish() {
     [[ "$status" == 200 || "$status" == 201 ]] ||
       fail "GitHub release upload failed for $(basename "$asset") (HTTP $status)"
     asset_count=$((asset_count + 1))
+    case "$asset" in
+      *.tar.gz|*.zip) target_count=$((target_count + 1)) ;;
+    esac
   done < <(find "$ASSETS_DIR" -maxdepth 1 -type f \( \
     -name "actr-v${VERSION}-*.tar.gz" -o -name "actr-v${VERSION}-*.tar.gz.sha256" \
     -o -name "actr-v${VERSION}-*.zip" -o -name "actr-v${VERSION}-*.zip.sha256" \) | sort)
 
   ((asset_count > 0)) || fail "No actr CLI assets found in $ASSETS_DIR"
-  append_state actr-cli-release success "uploaded_${asset_count}_assets" "$url"
+  append_state actr-cli-release success "uploaded_${asset_count}_assets_for_${target_count}_targets" "$url"
 }
 
 main() {

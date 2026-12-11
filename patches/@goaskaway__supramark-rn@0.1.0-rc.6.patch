@@ -1,0 +1,67 @@
+diff --git a/src/Supramark.tsx b/src/Supramark.tsx
+index a74691a0f73efa1e965d9a3f0bc06c77c3deb5c7..aea7b0f2f8360fe232190da083cb8629cfda3a41 100644
+--- a/src/Supramark.tsx
++++ b/src/Supramark.tsx
+@@ -336,6 +336,8 @@ export interface SupramarkProps {
+   config?: SupramarkConfig;
+   /** Whether the Markdown source may still receive appended streaming content. */
+   sourceState?: SupramarkSourceState;
++  /** Schedule the component's own document build. Return undefined when superseded. */
++  scheduleDocumentParse?: <T>(build: () => Promise<T>, signal: AbortSignal) => Promise<T | undefined>;
+   /** Error callback (optional) */
+   onError?: (error: Error, errorInfo?: React.ErrorInfo) => void;
+   /** Custom error display component (optional) */
+@@ -426,6 +428,7 @@ export const Supramark: React.FC<SupramarkProps> = ({
+   theme,
+   config,
+   sourceState = 'complete',
++  scheduleDocumentParse,
+   onError,
+   errorFallback,
+   onOpenHtmlPage,
+@@ -499,6 +502,7 @@ export const Supramark: React.FC<SupramarkProps> = ({
+     // Capture one configuration for this entire asynchronous document build.
+     const config = parseConfigRef.current;
+     let cancelled = false;
++    const cancellation = scheduleDocumentParse ? new AbortController() : undefined;
+     void (async () => {
+       try {
+         const cached =
+@@ -547,6 +551,6 @@ export const Supramark: React.FC<SupramarkProps> = ({
+-        const nextDocument =
++        const loadDocument = () =>
+           !ast && sourceState === 'complete' && documentCache
+-            ? await documentCache.getOrCreate(
++            ? documentCache.getOrCreate(
+                 documentCacheKey,
+                 buildParsedDocument,
+                 // diagram.defaultCache alone retains only diagram-bearing documents;
+@@ -559,8 +563,11 @@ export const Supramark: React.FC<SupramarkProps> = ({
+                     config?.options?.cache
+                   )
+               )
+-            : await buildParsedDocument();
+-        if (!cancelled) {
++            : buildParsedDocument();
++        const nextDocument = scheduleDocumentParse && cancellation
++          ? await scheduleDocumentParse(loadDocument, cancellation.signal)
++          : await loadDocument();
++        if (!cancelled && nextDocument) {
+           // The shared snapshot was frozen inside buildParsedDocument (dev) so
+           // every consumer — first mount, virtual-list remount, or a concurrent
+           // cache hit — sees the same read-only AST from the start.
+@@ -590,5 +597,6 @@ export const Supramark: React.FC<SupramarkProps> = ({
+     return () => {
+       cancelled = true;
++      cancellation?.abort();
+     };
+   }, [
+     markdown,
+@@ -598,6 +606,7 @@ export const Supramark: React.FC<SupramarkProps> = ({
+     codeHighlighter,
+     codeHighlightTheme,
+     sourceState,
++    scheduleDocumentParse,
+     documentCache,
+     documentCacheKey,
+   ]);

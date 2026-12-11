@@ -31,5 +31,10 @@
     "verify:ios": "scripts/actrium/filter-xcodebuild-output.sh xcodebuild -workspace ios/Actrium.xcworkspace -scheme Actrium -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build",
     "verify:macos": "macos/scripts/build-app.sh --unsigned",
     "verify:windows": "bash scripts/actrium/verify-windows.sh"
+  },
+  "pnpm": {
+    "patchedDependencies": {
+      "@goaskaway/supramark-rn@0.1.0-rc.6": "patches/@goaskaway__supramark-rn@0.1.0-rc.6.patch"
+    }
   }
 }
