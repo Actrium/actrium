@@ -1,5 +1,5 @@
 #![cfg(all(
-    any(target_os = "macos", target_os = "ios", windows),
+    any(target_os = "macos", target_os = "ios", windows, target_os = "android"),
     feature = "guest-storage-sqlcipher"
 ))]
 

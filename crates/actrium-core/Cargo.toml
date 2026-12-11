@@ -36,14 +36,14 @@ url = "2"
 [build-dependencies]
 uniffi = { version = "0.29.2", features = ["build"] }
 
-[target.'cfg(any(target_os = "macos", target_os = "ios", windows))'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "ios", windows, target_os = "android"))'.dependencies]
 hex = { workspace = true, optional = true }
 zeroize = { version = "1", optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 libsqlite3-sys = { version = "0.40", features = ["bundled-sqlcipher"], optional = true }
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(any(target_os = "windows", target_os = "android"))'.dependencies]
 libsqlite3-sys = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl"], optional = true }
 
 [dev-dependencies]
