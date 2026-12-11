@@ -922,6 +922,14 @@ impl Server {
                     .loran
                     .prepare_published(&release, &state.catalog)
                     .await?;
+                // This endpoint does not accept workload configuration. Validate
+                // the empty input before reserving a Service or provisioning a Realm.
+                Self::validate_configuration(
+                    &state,
+                    &package,
+                    release.pool_id,
+                    Default::default(),
+                )?;
                 store_blocking(move || {
                     state.store.deploy_published(
                         package,

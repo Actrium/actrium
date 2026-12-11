@@ -19,6 +19,11 @@ credential parameters by name. The host broker uses those fields. Other
 fields reach the workload through `Context::workload_config()`
 as a JSON object. Use `Context::http_request()` to call a terminal alias.
 
+Set `sensitive = true` on a string field when the workload needs a masked
+input for its own credential. The workload can still read that field in its
+instance configuration. For TypeScript Components, use `workloadConfig(ctx)`
+and `httpRequest(alias, body, ctx)` from `@actrium/actr-workload`.
+
 Native packages use the same form and signed parameter declarations. Build the
 dynamic library with an SDK that exports `actr_init_with_config_v1` when
 delivering instance values. Managed HTTP terminal bindings require a Component

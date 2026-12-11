@@ -359,6 +359,7 @@ async fn signed_native_package_validates_and_delivers_instance_config() {
             ConfigField {
                 kind: ConfigType::Boolean,
                 required: true,
+                sensitive: false,
                 description: None,
             },
         ),
@@ -367,6 +368,7 @@ async fn signed_native_package_validates_and_delivers_instance_config() {
             ConfigField {
                 kind: ConfigType::Integer,
                 required: true,
+                sensitive: false,
                 description: None,
             },
         ),

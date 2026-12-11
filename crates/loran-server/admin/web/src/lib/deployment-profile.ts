@@ -78,7 +78,7 @@ export function readWorkloadConfig(
       if (raw !== "true" && raw !== "false") throw new Error(`Enter a boolean for ${field.name}.`);
       return [[field.name, raw === "true"]];
     }
-    if (field.input === "url") {
+    if (field.input === "url" || field.constraints?.allowed_schemes.length) {
       const parsed = URL.canParse(raw) ? new URL(raw) : null;
       const schemes = field.constraints?.allowed_schemes ?? [];
       if (!parsed || !schemes.some((scheme) => parsed.protocol === `${scheme}:`)) {

@@ -22,6 +22,9 @@ pub struct ConfigField {
     pub kind: ConfigType,
     #[serde(default)]
     pub required: bool,
+    /// Render this string as a masked deployment input.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sensitive: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
@@ -84,7 +87,7 @@ pub(crate) fn validate_fields(workload: &WorkloadDescriptor) -> Result<(), PackE
     if workload.config.len() > 128 {
         return Err(invalid("too many workload configuration fields"));
     }
-    for name in workload.config.keys() {
+    for (name, field) in &workload.config {
         if name.is_empty()
             || name.len() > 64
             || !name
@@ -92,6 +95,11 @@ pub(crate) fn validate_fields(workload: &WorkloadDescriptor) -> Result<(), PackE
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
         {
             return Err(invalid("invalid workload configuration field name"));
+        }
+        if field.sensitive && field.kind != ConfigType::String {
+            return Err(invalid(format!(
+                "sensitive workload field `{name}` must be a string"
+            )));
         }
     }
     let mut urls = BTreeSet::new();
@@ -174,13 +182,16 @@ pub fn profile_fields(
         .map(|(name, field)| {
             let mut constraints = None;
             let mut input = match field.kind {
+                ConfigType::String if field.sensitive => "password",
                 ConfigType::String => "text",
                 ConfigType::Integer => "number",
                 ConfigType::Boolean => "checkbox",
             };
             for (alias, binding) in &manifest.workload.http {
                 if binding.url_param == *name {
-                    input = "url";
+                    if !field.sensitive {
+                        input = "url";
+                    }
                     constraints = egress.and_then(|rules| rules.https.get(alias)).map(|rule| {
                         UrlConstraints {
                             allowed_schemes: vec![rule.http_scheme()],
@@ -393,10 +404,24 @@ enabled = false
         assert!(error.to_string().contains("managed HTTP terminal bindings"));
 
         manifest.workload.http.clear();
+        manifest.workload.config.insert(
+            "model_key".into(),
+            toml::from_str("type = \"string\"\nrequired = true\nsensitive = true").unwrap(),
+        );
         validate_fields(&manifest.workload).unwrap();
+        let fields = profile_fields(&manifest, None);
+        assert_eq!(
+            fields
+                .iter()
+                .find(|field| field.name == "model_key")
+                .unwrap()
+                .input,
+            "password",
+        );
         let resolved = resolve(&manifest, None, values()).unwrap();
         assert_eq!(resolved.guest["enabled"].as_bool(), Some(false));
         assert!(resolved.http.is_empty());
+        assert_eq!(resolved.guest["model_key"].as_str(), Some("dummy-key"));
     }
 
     #[test]

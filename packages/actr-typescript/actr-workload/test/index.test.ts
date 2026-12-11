@@ -93,6 +93,27 @@ describe('@actrium/actr-workload', () => {
     expect(host.hostCalls.ctxTokens).toEqual([37n]);
   });
 
+  it('reads workload configuration and sends HTTP requests through the host', async () => {
+    const { host, runtime } = await loadRuntime();
+    const ctx = testInvocationCtx(45n);
+
+    expect(
+      JSON.parse(new TextDecoder().decode(runtime.workloadConfig(ctx))),
+    ).toEqual({
+      max_tokens: 1024,
+      enabled: false,
+    });
+    const reply = await runtime.httpRequest('model', [4, 2], ctx);
+
+    expect(reply).toEqual(new Uint8Array([4, 2]));
+    expect(host.hostCalls.ctxTokens).toEqual([45n, 45n]);
+    expect(host.hostCalls.httpRequests).toEqual([
+      { alias: 'model', body: new Uint8Array([4, 2]) },
+    ]);
+    expect(() => runtime.workloadConfig()).toThrow();
+    await expect(runtime.httpRequest('model', [])).rejects.toThrow();
+  });
+
   it('resolves every host import token from AsyncLocalStorage', async () => {
     const { host, runtime } = await loadRuntime();
     const ctx = testInvocationCtx(91n);
@@ -105,6 +126,8 @@ describe('@actrium/actr-workload', () => {
 
     await runtime.withInvocationCtx(ctx, async () => {
       expect(runtime.getCurrentInvocationCtx()).toBe(ctx);
+      runtime.workloadConfig();
+      await runtime.httpRequest('search', payload);
       await runtime.call('host', 'echo', payload, 30_000);
       await runtime.tell('workload', 'notify', payload);
       await runtime.callRaw(testActrId(), 'raw', payload, 30_000);
@@ -120,8 +143,10 @@ describe('@actrium/actr-workload', () => {
       await runtime.logMessage('info', 'from active invocation');
     });
 
-    expect(host.hostCalls.ctxTokens).toEqual(Array(9).fill(91n));
+    expect(host.hostCalls.ctxTokens).toEqual(Array(11).fill(91n));
     expect(host.hostCalls.operations).toEqual([
+      'workloadConfig',
+      'httpRequest',
       'call',
       'tell',
       'callRaw',
