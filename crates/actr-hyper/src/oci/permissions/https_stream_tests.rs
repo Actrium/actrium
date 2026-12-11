@@ -38,6 +38,29 @@ fn open(streams: &HttpsStreams, invocation: &InvocationContext) -> ActrResult<St
     streams.open(invocation, rule(), HeaderMap::new(), permit(), Vec::new())
 }
 
+#[test]
+fn bearer_header_is_host_owned_and_matches_the_signed_terminal() {
+    let mut signed = rule();
+    assert!(headers_with(&signed, Some("MODEL_TOKEN"), |_| Ok("fixture".into())).is_err());
+    signed.bearer = true;
+    assert!(headers_with(&signed, None, |_| unreachable!()).is_err());
+    assert!(
+        headers_with(&signed, Some("MODEL_TOKEN"), |_| Err(
+            std::env::VarError::NotPresent
+        ))
+        .is_err()
+    );
+    assert!(headers_with(&signed, Some("MODEL_TOKEN"), |_| Ok("bad token".into())).is_err());
+    let headers = headers_with(&signed, Some("MODEL_TOKEN"), |name| {
+        assert_eq!(name, "MODEL_TOKEN");
+        Ok("fixture".into())
+    })
+    .unwrap();
+    let authorization = headers.get(AUTHORIZATION).unwrap();
+    assert_eq!(authorization, "Bearer fixture");
+    assert!(authorization.is_sensitive());
+}
+
 #[tokio::test(start_paused = true)]
 async fn first_valid_read_starts_the_request_and_unread_handles_expire() {
     let invocation = invocation();
@@ -230,6 +253,11 @@ async fn revoking_a_post_acknowledged_by_the_upstream_preserves_its_id() {
     streams.close(&caller, &handle).unwrap();
 }
 
+#[cfg(all(
+    feature = "oci-engine",
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 #[tokio::test]
 async fn cancelled_rpc_can_close_an_active_upstream_and_release_its_slot() {
     use crate::oci::workload::prepare_host_request;
@@ -292,6 +320,11 @@ async fn cancelled_rpc_can_close_an_active_upstream_and_release_its_slot() {
     );
 }
 
+#[cfg(all(
+    feature = "oci-engine",
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 #[test]
 fn cancelled_rpc_only_allows_owned_close_with_the_current_token() {
     use crate::oci::workload::prepare_host_request;
@@ -467,6 +500,11 @@ async fn expired_delivery_result_is_owner_bound_and_bounded() {
     }
 }
 
+#[cfg(all(
+    feature = "oci-engine",
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 #[tokio::test]
 async fn read_replay_and_queued_reply_preserve_ownership_and_revocation() {
     use tokio::io::AsyncReadExt;

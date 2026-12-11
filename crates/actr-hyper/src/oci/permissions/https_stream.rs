@@ -1,12 +1,11 @@
-//! Host-owned SSE connections, scoped to an OCI Actr and its authenticated caller.
+//! Host-owned SSE connections, scoped to a Service and its authenticated caller.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use actr_config::OciHttpsGrant;
+use actr_framework::HttpsStreamBatch;
 use actr_pack::egress::HttpsPermission;
-use actr_protocol::oci::HttpsStreamBatch;
 use actr_protocol::{ActrError, ActrId, ActrResult};
 use bytes::Bytes;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
@@ -22,9 +21,9 @@ use crate::egress::{EgressPermit, send_https};
 use crate::timer;
 use crate::workload::InvocationContext;
 
-use super::denied;
+use crate::egress::deny as denied;
 
-pub(super) const STREAM_LIFETIME: Duration = Duration::from_secs(300);
+pub(crate) const STREAM_LIFETIME: Duration = Duration::from_secs(300);
 const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(15);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -35,7 +34,7 @@ const MAX_HANDLES: usize = 32;
 const CHUNK_BYTES: usize = 32 * 1024;
 const MAX_STREAM_BYTES: usize = 16 * 1024 * 1024;
 
-pub(in crate::oci) struct HttpsStreams {
+pub(crate) struct HttpsStreams {
     entries: Arc<Mutex<HashMap<String, Stream>>>,
     slots: Arc<Semaphore>,
     #[cfg(test)]
@@ -58,7 +57,7 @@ struct StreamReader {
     next_cursor: u64,
 }
 
-pub(in crate::oci) struct StreamAccess {
+pub(crate) struct StreamAccess {
     abort: CancellationToken,
     disconnect: CancellationToken,
     revocation: CancellationToken,
@@ -82,7 +81,7 @@ impl StreamAccess {
         Ok(operation_id)
     }
 
-    pub(in crate::oci) fn check(&self) -> ActrResult<()> {
+    pub(crate) fn check(&self) -> ActrResult<()> {
         self.check_locked(&mut self.progress.lock().unwrap())
     }
 
@@ -136,7 +135,7 @@ impl Drop for Stream {
 }
 
 impl HttpsStreams {
-    pub(in crate::oci) fn new(disconnect: CancellationToken) -> Self {
+    pub(crate) fn new(disconnect: CancellationToken) -> Self {
         Self {
             entries: Arc::default(),
             slots: Arc::new(Semaphore::new(MAX_STREAMS)),
@@ -146,7 +145,14 @@ impl HttpsStreams {
         }
     }
 
-    pub(super) fn open(
+    #[cfg(all(test, feature = "wasm-engine"))]
+    pub(crate) fn with_fixture(fixture: crate::egress::HttpsFixture) -> Self {
+        let mut streams = Self::new(CancellationToken::new());
+        streams.fixture = Some(Arc::new(fixture));
+        streams
+    }
+
+    pub(crate) fn open(
         &self,
         invocation: &InvocationContext,
         rule: HttpsPermission,
@@ -258,7 +264,7 @@ impl HttpsStreams {
         Ok(handle)
     }
 
-    pub(super) fn read(
+    pub(crate) fn read(
         &self,
         invocation: &InvocationContext,
         handle: &str,
@@ -283,11 +289,7 @@ impl HttpsStreams {
         Ok((batch, Arc::clone(&stream.access)))
     }
 
-    pub(in crate::oci) fn close(
-        &self,
-        invocation: &InvocationContext,
-        handle: &str,
-    ) -> ActrResult<()> {
+    pub(crate) fn close(&self, invocation: &InvocationContext, handle: &str) -> ActrResult<()> {
         let mut entries = self.entries.lock().unwrap();
         if let Some(stream) = entries.get(handle) {
             if !stream.owned_by(invocation) {
@@ -380,8 +382,19 @@ impl StreamReader {
     }
 }
 
-pub(super) fn headers(rule: &HttpsPermission, grant: &OciHttpsGrant) -> ActrResult<HeaderMap> {
-    if rule.bearer != grant.bearer_token_env.is_some() {
+pub(crate) fn headers(
+    rule: &HttpsPermission,
+    bearer_token_env: Option<&str>,
+) -> ActrResult<HeaderMap> {
+    headers_with(rule, bearer_token_env, |name| std::env::var(name))
+}
+
+fn headers_with(
+    rule: &HttpsPermission,
+    bearer_token_env: Option<&str>,
+    read_env: impl FnOnce(&str) -> Result<String, std::env::VarError>,
+) -> ActrResult<HeaderMap> {
+    if rule.bearer != bearer_token_env.is_some() {
         return Err(denied(
             "HTTPS credential binding does not match the signed terminal",
         ));
@@ -389,9 +402,8 @@ pub(super) fn headers(rule: &HttpsPermission, grant: &OciHttpsGrant) -> ActrResu
     let mut headers = HeaderMap::new();
     headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    if let Some(name) = &grant.bearer_token_env {
-        let token =
-            std::env::var(name).map_err(|_| denied("HTTPS bearer credential is unavailable"))?;
+    if let Some(name) = bearer_token_env {
+        let token = read_env(name).map_err(|_| denied("HTTPS bearer credential is unavailable"))?;
         if token.is_empty() || token.bytes().any(|byte| byte.is_ascii_whitespace()) {
             return Err(denied("HTTPS bearer credential is invalid"));
         }

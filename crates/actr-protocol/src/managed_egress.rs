@@ -12,6 +12,17 @@ pub struct ManagedActrBinding {
     pub actr_type: String,
 }
 
+/// Operator-approved streaming HTTPS endpoint for a scoped Service.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedHttpsStream {
+    pub url: String,
+    pub method: String,
+    pub data_classes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bearer_token_env: Option<String>,
+}
+
 /// Host grants supplied by the deployment operator for one Service instance.
 /// The broker also checks the signed package's routes and locked dependencies.
 #[derive(Deserialize, Serialize)]
@@ -22,4 +33,7 @@ pub struct ManagedActrEgress {
     /// Operator-approved public HTTPS GET terminals, keyed by signed alias.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub public_https: BTreeMap<String, String>,
+    /// Streaming terminals keyed by their signed package alias.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub streaming_https: BTreeMap<String, ManagedHttpsStream>,
 }

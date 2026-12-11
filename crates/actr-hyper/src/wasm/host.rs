@@ -126,6 +126,7 @@ fn build_engine(limits: &WasmRuntimeLimits) -> WasmResult<Engine> {
 pub(crate) struct HostState {
     wasi: WasiCtx,
     pub(super) egress: Option<Arc<crate::egress::EgressBroker>>,
+    pub(super) https_streams: Arc<crate::https_stream::HttpsStreams>,
     egress_token: Option<u64>,
     isolate_wasi_runtime: bool,
     table: ResourceTable,
@@ -364,6 +365,9 @@ impl HostState {
         Self {
             wasi: WasiCtxBuilder::new().inherit_stdio().build(),
             egress: None,
+            https_streams: Arc::new(crate::https_stream::HttpsStreams::new(
+                tokio_util::sync::CancellationToken::new(),
+            )),
             egress_token: None,
             isolate_wasi_runtime: false,
             table: ResourceTable::new(),
@@ -376,6 +380,10 @@ impl HostState {
     }
 
     pub(super) fn install_egress(&mut self, egress: Option<Arc<crate::egress::EgressBroker>>) {
+        #[cfg(test)]
+        if let Some(fixture) = egress.as_ref().and_then(|broker| broker.https_fixture()) {
+            self.https_streams = Arc::new(crate::https_stream::HttpsStreams::with_fixture(fixture));
+        }
         if egress.is_some() {
             self.wasi = WasiCtxBuilder::new()
                 .allow_tcp(false)

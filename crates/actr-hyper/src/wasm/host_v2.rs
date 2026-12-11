@@ -209,6 +209,92 @@ impl Drop for EgressInFlight {
     }
 }
 
+// This reserved namespace is not a valid signed HTTPS alias. Reusing the
+// existing WIT import keeps 0.13 Components able to call the extended Host.
+const HTTPS_STREAM_PREFIX: &str = "!actr-stream/v1/";
+
+fn https_stream_request(
+    accessor: &Accessor<HostState, HostState>,
+    ctx_token: u64,
+    command: &str,
+    body: Vec<u8>,
+) -> ActrResult<Vec<u8>> {
+    let (broker, invocation, scope, runtime, streams, uncertain) = accessor
+        .with(|mut access| {
+            let state = access.get();
+            let (broker, entry) = state.egress_invocation(ctx_token)?;
+            Some((
+                broker.clone(),
+                entry.ctx.clone(),
+                entry.request_scope.clone(),
+                entry.caller_runtime.clone(),
+                state.https_streams.clone(),
+                entry.uncertain_egress.clone(),
+            ))
+        })
+        .ok_or_else(|| {
+            ActrError::PermissionDenied("no scoped egress for this invocation".into())
+        })?;
+    let _runtime = runtime.as_ref().map(Handle::enter);
+    let result = (|| {
+        if scope.as_ref().is_some_and(|scope| !scope.is_active()) {
+            return Err(ActrError::TimedOut);
+        }
+        if let Some(alias) = command.strip_prefix("open/") {
+            if alias.len() > 128 || body.len() > 3 * 1024 * 1024 {
+                return Err(ActrError::PermissionDenied(
+                    "HTTPS stream request exceeds its limit".into(),
+                ));
+            }
+            let rule = broker.streaming_rule(alias)?;
+            let permit = broker.authorize_https(&invocation, alias, rule, true)?;
+            let headers = broker.stream_headers(&invocation, alias, rule)?;
+            let handle = streams.open(&invocation, rule.clone(), headers, permit, body)?;
+            if scope.as_ref().is_some_and(|scope| !scope.is_active()) {
+                let _ = streams.close(&invocation, &handle);
+                return Err(ActrError::TimedOut);
+            }
+            return Ok(handle.into_bytes());
+        }
+        if let Some(handle) = command.strip_prefix("read/") {
+            let cursor =
+                u64::from_le_bytes(body.as_slice().try_into().map_err(|_| {
+                    ActrError::InvalidArgument("invalid HTTPS stream cursor".into())
+                })?);
+            let (batch, access) = streams.read(&invocation, handle, cursor)?;
+            access.check()?;
+            if scope.as_ref().is_some_and(|scope| !scope.is_active()) {
+                return Err(ActrError::TimedOut);
+            }
+            let mut result = Vec::with_capacity(9 + batch.data.len());
+            result.extend_from_slice(&batch.next_cursor.to_le_bytes());
+            result.push(u8::from(batch.finished));
+            result.extend_from_slice(&batch.data);
+            return Ok(result);
+        }
+        if let Some(handle) = command.strip_prefix("close/") {
+            if !body.is_empty() {
+                return Err(ActrError::InvalidArgument(
+                    "invalid HTTPS stream close".into(),
+                ));
+            }
+            streams.close(&invocation, handle)?;
+            return Ok(Vec::new());
+        }
+        Err(ActrError::InvalidArgument(
+            "unknown HTTPS stream operation".into(),
+        ))
+    })();
+    // Only Host-originated uncertainty may cross the scoped Guest boundary.
+    if let Err(ActrError::DeliveryUncertain { operation_id, .. }) = &result {
+        uncertain
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(operation_id.clone());
+    }
+    result
+}
+
 impl HostWithStore<HostState> for HostState {
     async fn call_dependency(
         accessor: &Accessor<HostState, Self>,
@@ -271,6 +357,11 @@ impl HostWithStore<HostState> for HostState {
         alias: String,
         body: Vec<u8>,
     ) -> wasmtime::Result<Result<Vec<u8>, WitActrError>> {
+        if let Some(command) = alias.strip_prefix(HTTPS_STREAM_PREFIX) {
+            return Ok(
+                https_stream_request(accessor, ctx_token, command, body).map_err(actr_error_to_wit)
+            );
+        }
         let Some((broker, invocation, scope, caller_runtime, guard)) = accessor.with(|mut a| {
             let (broker, entry) = a.get().egress_invocation(ctx_token)?;
             Some((

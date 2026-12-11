@@ -2256,6 +2256,7 @@ async fn workload(
             source_sha256: deployment.package.service.sha256,
             dependencies: deployment.dependencies,
             public_https: deployment.public_https,
+            streaming_https: BTreeMap::new(),
         };
         let path = state.join("managed-egress.json");
         private_write(&path, &serde_json::to_vec(&egress)?)?;

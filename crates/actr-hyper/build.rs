@@ -65,6 +65,12 @@ fn main() {
         guest_dir.join("Cargo.lock").display()
     );
     println!("cargo:rerun-if-changed={}", wit.display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        manifest_dir
+            .join("../actr-framework/src/guest/wasm/context.rs")
+            .display()
+    );
 
     let ld = match find_wasm_component_ld() {
         Some(path) => path,

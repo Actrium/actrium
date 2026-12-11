@@ -367,6 +367,43 @@ impl Context for WasmContext {
             .map_err(wit_actr_error_to_proto)
     }
 
+    async fn https_stream_open(&self, alias: &str, body: Bytes) -> ActrResult<String> {
+        let handle = self
+            .https_request(&format!("!actr-stream/v1/open/{alias}"), body)
+            .await?;
+        String::from_utf8(handle.to_vec())
+            .map_err(|error| ActrError::DecodeFailure(error.to_string()))
+    }
+
+    async fn https_stream_read(
+        &self,
+        handle: &str,
+        cursor: u64,
+    ) -> ActrResult<crate::HttpsStreamBatch> {
+        let batch = self
+            .https_request(
+                &format!("!actr-stream/v1/read/{handle}"),
+                Bytes::copy_from_slice(&cursor.to_le_bytes()),
+            )
+            .await?;
+        if batch.len() < 9 || batch[8] > 1 {
+            return Err(ActrError::DecodeFailure(
+                "invalid HTTPS stream batch".into(),
+            ));
+        }
+        Ok(crate::HttpsStreamBatch {
+            next_cursor: u64::from_le_bytes(batch[..8].try_into().expect("checked batch length")),
+            finished: batch[8] == 1,
+            data: batch.slice(9..),
+        })
+    }
+
+    async fn https_stream_close(&self, handle: &str) -> ActrResult<()> {
+        self.https_request(&format!("!actr-stream/v1/close/{handle}"), Bytes::new())
+            .await?;
+        Ok(())
+    }
+
     async fn call_raw(
         &self,
         target: &ActrId,
