@@ -15,10 +15,31 @@ internal sealed partial class ActrRealmService
         return new ActrDiscoveryConnection(RenderDiscoveryId(reference.ActrId()), RenderDiscoveryId(target), "rpc");
     }
 
-    internal async Task<ActrDiscoveryConnection> ConfirmDiscoveryConnectionAsync(CancellationToken cancellation)
+    internal Task<ActrDiscoveryConnection> ConfirmDiscoveryConnectionAsync(
+        CancellationToken cancellation, ActrDiscoveryConnection? expected = null) =>
+        ConfirmDiscoveryConnectionAsync(DiscoveryConnection, () => reference.PreparePeerRpc(target, 5_000), expected, cancellation);
+
+    internal static async Task<ActrDiscoveryConnection> ConfirmDiscoveryConnectionAsync(
+        Func<ActrDiscoveryConnection> readConnection, Func<Task> prepareRpc,
+        ActrDiscoveryConnection? expected, CancellationToken cancellation)
     {
-        await reference.PreparePeerRpc(target, 5_000).WaitAsync(cancellation).ConfigureAwait(false);
-        return DiscoveryConnection();
+        cancellation.ThrowIfCancellationRequested();
+        var connection = readConnection();
+        if (expected is not null && connection != expected)
+            throw DiscoveryConnectionChanged();
+        try
+        {
+            await prepareRpc().WaitAsync(cancellation).ConfigureAwait(false);
+        }
+        catch (ActrException error)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            throw DiscoveryConnectionChanged(error);
+        }
+        cancellation.ThrowIfCancellationRequested();
+        if (readConnection() != connection)
+            throw DiscoveryConnectionChanged();
+        return connection;
     }
 
     internal async Task<ActrDiscoveryInstances> DiscoverProfileInstancesAsync(string actrType, CancellationToken cancellation)
@@ -47,30 +68,28 @@ internal sealed partial class ActrRealmService
 
     internal async Task<ActrDiscoveryAssurance> ReviewDiscoveryAsync(ActrDiscoverySnapshot snapshot, CancellationToken cancellation)
     {
-        var connection = RequireDiscoveryConnection(snapshot.Connection);
+        var connection = snapshot.Connection ?? throw DiscoveryConnectionChanged();
+        await ConfirmDiscoveryConnectionAsync(cancellation, connection).ConfigureAwait(false);
         var candidates = snapshot.Instances.SelectMany(instances => instances.ActrIds).Distinct(StringComparer.Ordinal).ToArray();
         var result = await reference.GetApplicationAssurance(connection.FrontId, connection.ServiceId, candidates)
             .WaitAsync(cancellation).ConfigureAwait(false);
-        RequireDiscoveryConnection(connection);
+        await ConfirmDiscoveryConnectionAsync(cancellation, connection).ConfigureAwait(false);
         return new ActrDiscoveryAssurance(result.ValueJson, result.UnavailableCode);
     }
 
     internal async Task<ActrDiscoveryAssurance> DiscoverEvidenceAsync(
         ActrDiscoverySnapshot snapshot, string actrId, string digest, CancellationToken cancellation)
     {
-        var connection = RequireDiscoveryConnection(snapshot.Connection);
+        var connection = snapshot.Connection ?? throw DiscoveryConnectionChanged();
+        await ConfirmDiscoveryConnectionAsync(cancellation, connection).ConfigureAwait(false);
         var result = await reference.GetActrAssuranceDetail(connection.FrontId, actrId, digest)
             .WaitAsync(cancellation).ConfigureAwait(false);
-        RequireDiscoveryConnection(connection);
+        await ConfirmDiscoveryConnectionAsync(cancellation, connection).ConfigureAwait(false);
         return new ActrDiscoveryAssurance(result.ValueJson, result.UnavailableCode);
     }
 
-    internal ActrDiscoveryConnection RequireDiscoveryConnection(ActrDiscoveryConnection? expected)
-    {
-        if (expected is null || DiscoveryConnection() != expected)
-            throw new ActrDiscoveryException("discovery_service_changed", "The selected Service connection changed. Refresh the graph.");
-        return expected;
-    }
+    private static ActrDiscoveryException DiscoveryConnectionChanged(Exception? cause = null) =>
+        new("discovery_service_changed", "The selected Service connection is no longer current. Refresh the graph.", cause);
 
     private static string RenderDiscoveryId(ActrId id) => $"{id.SerialNumber:x}.{id.Realm}";
 }

@@ -44,7 +44,7 @@ internal interface IActrDiscoverySource
         ActrDiscoverySnapshot snapshot, string actrId, string digest, CancellationToken cancellation);
 }
 
-internal sealed class ActrDiscoveryException(string code, string message) : Exception(message)
+internal sealed class ActrDiscoveryException(string code, string message, Exception? inner = null) : Exception(message, inner)
 {
     public string Code { get; } = code;
 }

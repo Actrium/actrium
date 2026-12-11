@@ -68,10 +68,12 @@ try {
         $notices = (New-Item -Path (Join-Path $helperDestination "licenses/$($module.Package)") -ItemType Directory).FullName
         Copy-Item -LiteralPath (Join-Path $package 'LICENSE'), (Join-Path $package 'LICENSES') -Destination $notices -Recurse
     }
-    $supramarkLibraries = $supramarkModules | ForEach-Object { "rnw/$($_.Provider).dll"; "rnw/$($_.Runtime)" }
-    $required = @('Actrium.exe', 'actrium_core.dll', 'actr.dll', 'host-capability-catalog.json', 'rnw/ActriumRnwHelper.exe',
-        'rnw/Microsoft.ReactNative.dll', 'rnw/hermes.dll', 'rnw/RNSVG.dll', 'rnw/Bundle/actrium.windows.bundle') + $supramarkLibraries
-    foreach ($file in $required) {
+    $hostArtifacts = Get-Content -LiteralPath (Join-Path $repo 'crates/actr-hyper/src/verifier/windows-host-artifacts.txt')
+    $rendererLibraries = @('rnw/RNSVG.dll') + @($supramarkModules | ForEach-Object { "rnw/$($_.Provider).dll"; "rnw/$($_.Runtime)" })
+    foreach ($library in $rendererLibraries) {
+        if ($library -cnotin $hostArtifacts) { throw "Renderer library is missing from the Windows Host artifact list: $library" }
+    }
+    foreach ($file in @($hostArtifacts) + 'host-capability-catalog.json') {
         if (-not (Test-Path -LiteralPath (Join-Path $destination $file))) {
             throw "Missing portable application file: $file"
         }

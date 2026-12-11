@@ -18,6 +18,8 @@ internal static class ServiceConnectionProbe
         await RpcPreservesUncertainDeliveryAfterDeadlineAsync();
         await TransientDiscoveryFailuresRecoverAsync();
         await ReadyConnectionCanUseOneMillisecondAsync();
+        await DiscoveryConnectionExpiresAfterPeerLossAsync();
+        await DiscoveryRejectsRebindDuringAuthenticationAsync();
         Console.WriteLine("[ok] Windows Service discovery, transport errors, and RPC deadlines");
     }
 
@@ -172,6 +174,39 @@ internal static class ServiceConnectionProbe
             }
         }
         CoreProbe.Equal(true, sent > 0);
+    }
+
+    private static async Task DiscoveryConnectionExpiresAfterPeerLossAsync()
+    {
+        var connection = new ActrDiscoveryConnection("front", "service", "rpc");
+        var offline = false;
+        var cause = new ActrException.Unavailable("Peer RPC transport is unavailable.");
+        Task Prepare() => offline ? Task.FromException(cause) : Task.CompletedTask;
+
+        var confirmed = await ActrRealmService.ConfirmDiscoveryConnectionAsync(
+            () => connection, Prepare, null, CancellationToken.None);
+        CoreProbe.Equal(connection, confirmed);
+
+        offline = true;
+        var error = await FailsAsync<ActrDiscoveryException>(ActrRealmService.ConfirmDiscoveryConnectionAsync(
+            () => connection, Prepare, confirmed, CancellationToken.None));
+        CoreProbe.Equal("discovery_service_changed", error.Code);
+        CoreProbe.Equal<Exception?>(cause, error.InnerException);
+        Console.WriteLine("[ok] Discovery invalidates the connection after peer loss even when both Actr IDs stay the same");
+    }
+
+    private static async Task DiscoveryRejectsRebindDuringAuthenticationAsync()
+    {
+        var connection = new ActrDiscoveryConnection("front", "service", "rpc");
+        var error = await FailsAsync<ActrDiscoveryException>(ActrRealmService.ConfirmDiscoveryConnectionAsync(
+            () => connection,
+            () =>
+            {
+                connection = connection with { FrontId = "replacement-front" };
+                return Task.CompletedTask;
+            },
+            null, CancellationToken.None));
+        CoreProbe.Equal("discovery_service_changed", error.Code);
     }
 
     private static async Task<T> FailsAsync<T>(Task action) where T : Exception

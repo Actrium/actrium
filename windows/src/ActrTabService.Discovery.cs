@@ -27,7 +27,7 @@ internal sealed partial class ActrTabService
             var results = await ActrDiscoveryGraph.DiscoverInstancesAsync(packages, service.DiscoverProfileInstancesAsync,
                 instances => publish(new { kind = "instances", instances }), token).ConfigureAwait(false);
             RequireCurrentTrust();
-            service.RequireDiscoveryConnection(connection);
+            await service.ConfirmDiscoveryConnectionAsync(token, connection).ConfigureAwait(false);
             return snapshot with { Connection = connection, Instances = results };
         }
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && !lifetime.IsCancellationRequested)
@@ -39,8 +39,6 @@ internal sealed partial class ActrTabService
     public async Task<ActrDiscoveryAssurance> ReviewAsync(ActrDiscoverySnapshot snapshot, CancellationToken cancellation)
     {
         RequireCurrentTrust();
-        if (realm.Profile.verifier is null)
-            return new ActrDiscoveryAssurance(null, "VERIFIER_NOT_CONFIGURED");
         var service = await ConnectAsync(cancellation).ConfigureAwait(false);
         var result = await service.ReviewDiscoveryAsync(snapshot, cancellation).ConfigureAwait(false);
         RequireCurrentTrust();
