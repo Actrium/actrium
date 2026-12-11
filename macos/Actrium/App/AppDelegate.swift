@@ -86,6 +86,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         _ = TabProcessManager.shared
 
         // Prewarm the browser-style homogeneous Renderer pool.
+        RendererProcessPool.shared.isTabFocused = { [weak self] tabId in
+            self?.windowControllers.contains { $0.viewModel.actriumMode == .focus(tabId: tabId) } == true
+        }
         RendererProcessPool.shared.reloadableBackgroundTabLastUse = { [weak self] tabId in
             guard let self, self.pendingCapabilityPrompts[tabId] == nil else { return nil }
             return BrowserViewModel.backgroundLastUse(of: tabId, in: self.windowControllers.map(\.viewModel))

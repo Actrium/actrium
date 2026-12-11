@@ -122,7 +122,7 @@ final class RendererProcessPool: ObservableObject {
 
     enum ReloadState: Equatable {
         case preparing(UUID)
-        case reloadable
+        case finished
     }
 
     final class Worker {
@@ -180,6 +180,7 @@ final class RendererProcessPool: ObservableObject {
     let residencyPolicy: RendererResidencyPolicy
     var pressure: RendererResidencyPolicy.Pressure = .warning
     var unloadedTabs: Set<UUID> = []
+    var isTabFocused: (UUID) -> Bool = { _ in false }
     var reloadableBackgroundTabLastUse: ((UUID) -> Date?)?
     var memoryPressureSource: DispatchSourceMemoryPressure?
     var consecutivePrewarmFailures = 0
@@ -301,7 +302,8 @@ final class RendererProcessPool: ObservableObject {
         let preparation = ReloadState.preparing(UUID())
         worker.reloadStates[tabId] = preparation
         defer {
-            if worker.reloadStates[tabId] == preparation { worker.reloadStates.removeValue(forKey: tabId) }
+            // A failed or cancelled load also stops owning capacity once its tab is idle.
+            if worker.reloadStates[tabId] == preparation { worker.reloadStates[tabId] = .finished }
         }
         try await waitUntilReady(worker)
         try Task.checkCancellation()
@@ -337,7 +339,6 @@ final class RendererProcessPool: ObservableObject {
             throw RendererProcessPoolError.rendererExited("Tab changed during configuration")
         }
         worker.surfaces[tabId] = surface
-        worker.reloadStates[tabId] = .reloadable
         return surface
     }
 
@@ -1135,6 +1136,7 @@ final class RendererProcessPool: ObservableObject {
     }
 
     func bind(tabId: UUID, to worker: Worker) {
+        unloadedTabs.remove(tabId)
         worker.tabs.insert(tabId)
         worker.lastUsedAt = Date()
         tabWorkerMap[tabId] = worker.id

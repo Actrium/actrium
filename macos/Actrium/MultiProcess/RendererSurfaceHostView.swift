@@ -54,6 +54,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         "This page could not start. Reload the tab to try again.",
         comment: "Tab renderer failure"
     )
+    private let rendererPool: RendererProcessPool
     weak var coordinator: ViewBridgeCoordinator?
     var tabId: UUID? {
         didSet { if tabId != oldValue { documentInteraction.reset() } }
@@ -80,8 +81,9 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         didSet {
             if !isFocusedTab { hideLoadingIndicator() }
             guard isFocusedTab, !oldValue else { return }
-            // Becoming focused: flush any coalesced size immediately so the
-            // newly visible tab is already at the right size.
+            if let tabId, rendererPool.isTabUnloaded(tabId) {
+                lastConfiguredFingerprint = nil
+            }
             viewportDebounceTimer?.invalidate()
             viewportDebounceTimer = nil
             if pendingViewportSize != nil {
@@ -155,12 +157,14 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
 
     private static let layerHostClass: AnyClass? = NSClassFromString("CALayerHost")
 
-    override init(frame frameRect: NSRect) {
+    init(frame frameRect: NSRect, rendererPool: RendererProcessPool = .shared) {
+        self.rendererPool = rendererPool
         super.init(frame: frameRect)
         setup()
     }
 
     required init?(coder: NSCoder) {
+        rendererPool = .shared
         super.init(coder: coder)
         setup()
     }
@@ -309,21 +313,10 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
 
     func apply(config: [String: Any]) {
         guard let tabId, !fingerprint.isEmpty,
-              !RendererProcessPool.shared.isTabUnloaded(tabId) else { return }
+              isFocusedTab || !self.rendererPool.isTabUnloaded(tabId) else { return }
 
-        // Size changes travel through apply(size:) → updateViewport and are
-        // excluded from the change-detection identity. Embedding the size in
-        // the identity made every resize frame restart the
-        // prepareTab/loadContent sequence (one storm per tab per frame when
-        // many tabs are open) and opened a race: a loadContent carrying a
-        // stale size — already in flight from a configureTask that
-        // updateNSView cancelled on the next frame — could land AFTER the
-        // final viewport update and snap the surface back to the old width,
-        // leaving right-aligned guest content rendered past the visible edge.
-        //
-        // Only the identity is serialized: a size-only update must not pay a
-        // sorted serialization of the full config (inline unifiedScript
-        // included) on the main thread for every resize frame.
+        // Viewport updates already carry live geometry. A size-only change must
+        // neither reload the Guest nor override a newer viewport during a resize.
         var identity = config
         identity["containerWidth"] = nil
         identity["containerHeight"] = nil
@@ -361,12 +354,9 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
             guard let self, !Task.isCancelled,
                   self.tabId == tabId, self.fingerprint == requestedFingerprint else { return }
             do {
-                // A Tab can navigate from a built-in page to an ordinary app
-                // without SwiftUI recreating this NSView. Always reconcile the
-                // allocation before loading so an identity change cannot retain
-                // the previous process.
+                // An existing NSView can navigate to a different Renderer identity.
                 let previousRendererId = self.coordinator?.allocatedServiceId
-                let rendererId = try RendererProcessPool.shared.allocateRenderer(
+                let rendererId = try self.rendererPool.allocateRenderer(
                     for: tabId,
                     fingerprint: requestedFingerprint
                 )
@@ -378,7 +368,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
                 }
                 self.coordinator?.allocatedServiceId = rendererId
 
-                let contextId = try await RendererProcessPool.shared.prepareTab(
+                let contextId = try await self.rendererPool.prepareTab(
                     tabId: tabId,
                     config: config
                 )
@@ -388,7 +378,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
                     return
                 }
                 self.installContext(contextId)
-                RendererProcessPool.shared.requestAccessibilityTree(for: tabId)
+                self.rendererPool.requestAccessibilityTree(for: tabId)
                 self.sendViewport(size: self.bounds.size)
                 self.coordinator?.xpcServiceReady = true
                 self.coordinator?.hasConnection = true
@@ -396,6 +386,9 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
                 // every successful config apply, and its persistent closure
                 // captures the tab from the first SwiftUI render, so it would
                 // resend stale unifiedScript/reloadKey over the new config.
+            } catch RendererProcessPoolError.tabUnloaded {
+                self.lastConfigIdentityData = nil
+                self.hideLoadingIndicator()
             } catch is CancellationError {
                 return
             } catch {
@@ -523,7 +516,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
 
     private func sendViewport(size: CGSize) {
         guard let tabId, size.width > 0, size.height > 0 else { return }
-        let sent = RendererProcessPool.shared.updateViewport(
+        let sent = self.rendererPool.updateViewport(
             tabId: tabId,
             size: size,
             isOverviewMode: coordinator?.isOverviewMode ?? false
@@ -672,7 +665,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
             guard !Task.isCancelled, self.tabId == tabId, let config = self.lastConfig else { return }
 
             do {
-                let rendererId = try RendererProcessPool.shared.allocateRenderer(
+                let rendererId = try self.rendererPool.allocateRenderer(
                     for: tabId,
                     fingerprint: self.fingerprint
                 )
@@ -781,7 +774,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
 
     private func sendKeyboardFocus(_ focused: Bool) {
         guard let tabId else { return }
-        RendererProcessPool.shared.setKeyboardFocus(focused, for: tabId)
+        self.rendererPool.setKeyboardFocus(focused, for: tabId)
     }
 
     private func scheduleKeyboardFocusRestore() {
@@ -840,7 +833,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
 
     func performRemoteAccessibilityAction(_ action: String, nodeId: UInt64) -> Bool {
         guard let tabId else { return false }
-        return RendererProcessPool.shared.performAccessibilityAction(
+        return self.rendererPool.performAccessibilityAction(
             tabId: tabId,
             nodeId: nodeId,
             action: action
@@ -987,7 +980,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         input.scrollDeltaX = event.scrollingDeltaX
         input.scrollDeltaY = event.scrollingDeltaY
         input.modifiers = encodedModifiers(event.modifierFlags)
-        RendererProcessPool.shared.sendInput(input, to: tabId)
+        self.rendererPool.sendInput(input, to: tabId)
     }
 
     override func keyDown(with event: NSEvent) {
@@ -1016,7 +1009,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
             input.clickCount = UInt32(clamping: event.clickCount)
             input.eventNumber = Int64(event.eventNumber)
         }
-        RendererProcessPool.shared.sendInput(input, to: tabId)
+        self.rendererPool.sendInput(input, to: tabId)
     }
 
     /// IMECompositionView forwards its own key events here once it
@@ -1035,7 +1028,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         input.keyCode = UInt32(event.keyCode)
         input.characters = event.characters ?? ""
         input.modifiers = encodedModifiers(event.modifierFlags)
-        RendererProcessPool.shared.sendInput(input, to: tabId)
+        self.rendererPool.sendInput(input, to: tabId)
     }
 
     // MARK: - Host-side IME composition
@@ -1084,7 +1077,7 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
               let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8)
         else { return }
-        try? RendererProcessPool.shared.sendHostEvent(name: name, userInfoJSON: json, to: tabId)
+        try? self.rendererPool.sendHostEvent(name: name, userInfoJSON: json, to: tabId)
     }
 
     func sendMarkedText(_ text: String, selectedRange: NSRange) {
@@ -1131,10 +1124,10 @@ final class RendererSurfaceHostView: NSView, NSMenuItemValidation {
         if let chars = characters[keyCode] {
             down.characters = chars
         }
-        RendererProcessPool.shared.sendInput(down, to: tabId)
+        self.rendererPool.sendInput(down, to: tabId)
         var up = down
         up.type = .keyUp
-        RendererProcessPool.shared.sendInput(up, to: tabId)
+        self.rendererPool.sendInput(up, to: tabId)
     }
 
     /// Forwards a standard editing action (copy/paste/select-all/undo/redo)

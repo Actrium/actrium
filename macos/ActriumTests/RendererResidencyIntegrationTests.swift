@@ -42,12 +42,64 @@ struct RendererResidencyIntegrationTests {
         #expect(pool.isTabUnloaded(sibling))
         #expect(pool.rendererIdentifier(for: tabs[3]) == workers[3])
 
-        background.removeValue(forKey: tabs[2])
-        pool.resumeUnloadedTab(tabs[2])
-        let restored = try await open(2, tab: tabs[2], pool: pool)
-        #expect(restored != workers[2])
+        try await verifyRestoreAfterRapidSwitch(pool: pool, tabs: tabs, workers: workers, sibling: sibling,
+                                              setVictimActive: { active in
+                                                  background[tabs[3]] = active ? nil : Date(timeIntervalSince1970: 3)
+                                              })
+    }
+
+    private func verifyRestoreAfterRapidSwitch(
+        pool: RendererProcessPool, tabs: [UUID], workers: [String], sibling: UUID, setVictimActive: (Bool) -> Void
+    ) async throws {
+        let window = BrowserViewModel(saveBrowserSession: { _, _ in })
+        window.tabs = [Tab(title: "A", id: tabs[2]), Tab(title: "B", id: sibling)]
+        pool.isTabFocused = { window.actriumMode == .focus(tabId: $0) }
+        window.switchToTab(id: tabs[2])
+        let queuedRestore = Task { @MainActor in
+            try pool.allocateRenderer(for: tabs[2], fingerprint: "probe-2")
+        }
+        window.switchToTab(id: sibling)
+        do {
+            _ = try await queuedRestore.value
+            Issue.record("A stale restore evicted another Renderer")
+        } catch RendererProcessPoolError.tabUnloaded {}
+        #expect(pool.isTabUnloaded(tabs[2]))
+        #expect(pool.rendererIdentifier(for: tabs[3]) == workers[3])
+
+        setVictimActive(true)
+        let surface = RendererSurfaceHostView(frame: .zero, rendererPool: pool)
+        let coordinator = ViewBridgeCoordinator()
+        defer { surface.prepareForReuse() }
+        surface.coordinator = coordinator
+        surface.tabId = sibling
+        surface.fingerprint = "probe-2"
+        surface.isFocusedTab = true
+        let config: [String: Any] = ["title": "B", "reloadKey": 0, "containerWidth": 320, "containerHeight": 240]
+        surface.apply(config: config)
+        try await waitForSurface { surface.accessibilityChildren()?.first is NSTextField }
         #expect(pool.isTabUnloaded(sibling))
+        setVictimActive(false)
+        surface.apply(config: config)
+        #expect(surface.accessibilityChildren()?.first is NSTextField)
+
+        window.switchToTab(id: tabs[2])
+        surface.isFocusedTab = false
+        window.switchToTab(id: sibling)
+        surface.isFocusedTab = true
+        surface.apply(config: config)
+        try await waitForSurface { coordinator.xpcServiceReady && coordinator.hasConnection }
+        let restored = try #require(pool.worker(for: sibling))
+        #expect(restored.id != workers[2])
+        #expect((restored.surfaces[sibling] ?? 0) != 0)
+        #expect(!pool.isTabUnloaded(sibling))
+        #expect(pool.isTabUnloaded(tabs[2]))
         #expect(pool.isTabUnloaded(tabs[3]))
+    }
+
+    private func waitForSurface(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition(), .now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(condition())
     }
 
     private func verifyRendererActivityProtectsSharedRenderer(tab: UUID, pool: RendererProcessPool) throws {

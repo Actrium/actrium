@@ -15,13 +15,13 @@ struct TabWindowTransferFocusTests {
         pool.unloadedTabs.insert(first.id)
         #expect(TabWindowTransfer.moveGroup(group, from: source, to: destination))
         let moved = try #require(destination.tabs.first { $0.title == first.title })
-        defer { pool.resumeUnloadedTab(moved.id) }
+        defer { pool.releaseRenderer(for: moved.id) }
         #expect(!pool.isTabUnloaded(first.id))
         #expect(pool.isTabUnloaded(moved.id))
         #expect(moved.lastForegroundUse == first.lastForegroundUse)
         destination.currentTabId = moved.id
         destination.actriumMode = .focus(tabId: moved.id)
-        #expect(!pool.isTabUnloaded(moved.id))
+        #expect(pool.isTabUnloaded(moved.id))
     }
 
     @Test func movingAFocusedGroupRetargetsBothRealViewModels() throws {

@@ -5,7 +5,8 @@ extension RendererProcessPool {
     // MARK: - Allocation
 
     func allocateRenderer(for tabId: UUID, fingerprint: String) throws -> String {
-        guard !isTabUnloaded(tabId) else { throw RendererProcessPoolError.tabUnloaded }
+        // SwiftUI may have queued this allocation for a tab that has since lost focus.
+        guard !isTabUnloaded(tabId) || isTabFocused(tabId) else { throw RendererProcessPoolError.tabUnloaded }
         if let currentId = tabWorkerMap[tabId],
            let current = workers[currentId] {
             if Self.canShareRenderer(currentFingerprint: current.fingerprint, requestedFingerprint: fingerprint) {
@@ -44,8 +45,6 @@ extension RendererProcessPool {
     }
 
     func isTabUnloaded(_ tabId: UUID) -> Bool { unloadedTabs.contains(tabId) }
-
-    func resumeUnloadedTab(_ tabId: UUID) { unloadedTabs.remove(tabId) }
 
     func releaseRenderer(for tabId: UUID) {
         unloadedTabs.remove(tabId)
@@ -190,8 +189,8 @@ extension RendererProcessPool {
         }
         if residencyPolicy.canGrow(ordinaryCount: ordinaryWorkerCount, pressure: pressure) { return .launch }
         let ranked = ordinary.compactMap { worker -> (Worker, Date)? in
-            guard worker.isReady, let lastUse = RendererResidencyPolicy.lastUse(of: worker.tabs, lookup: { tabId in
-                guard worker.reloadStates[tabId] == .reloadable, !hasOutstandingWork(for: tabId, in: worker) else { return nil }
+            guard let lastUse = RendererResidencyPolicy.lastUse(of: worker.tabs, lookup: { tabId in
+                guard worker.reloadStates[tabId] == .finished, !hasOutstandingWork(for: tabId, in: worker) else { return nil }
                 return reloadableBackgroundTabLastUse?(tabId)
             }) else { return nil }
             return (worker, lastUse)

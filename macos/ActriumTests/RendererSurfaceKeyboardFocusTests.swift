@@ -1,8 +1,42 @@
+import ActriumCore
 import AppKit
 import Testing
 @testable import Actrium
 
 struct RendererSurfaceKeyboardFocusTests {
+    @Test @MainActor func losingFocusBeforeTheSurfaceTaskRunsKeepsTheTabDormant() async throws {
+        let window = BrowserViewModel(saveBrowserSession: { _, _ in })
+        let first = window.addNewTab(focusAddressBar: false)
+        let second = window.addNewTab(focusAddressBar: false)
+        let storage = GuestStorageDatabase(database: GuestLocalStorage(path: ":memory:"))
+        let pool = RendererProcessPool(localStorage: RendererLocalStorage(access: storage))
+        pool.isTabFocused = { window.actriumMode == .focus(tabId: $0) }
+        pool.unloadedTabs.insert(first.id)
+        let surface = RendererSurfaceHostView(frame: .zero, rendererPool: pool)
+        defer {
+            surface.prepareForReuse()
+            pool.shutdown()
+        }
+
+        window.switchToTab(id: first.id)
+        #expect(pool.isTabFocused(first.id))
+        surface.tabId = first.id
+        surface.fingerprint = "dormant-test"
+        surface.isFocusedTab = true
+        surface.apply(config: ["reloadKey": 0])
+        #expect(surface.accessibilityChildren()?.first is NSProgressIndicator)
+        window.switchToTab(id: second.id)
+        #expect(!pool.isTabFocused(first.id))
+        // The representable still has stale focus until SwiftUI delivers its next update.
+        let deadline = ContinuousClock.now + .seconds(2)
+        while surface.accessibilityChildren()?.first is NSProgressIndicator, .now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(surface.accessibilityChildren()?.isEmpty == true)
+        #expect(pool.isTabUnloaded(first.id))
+        #expect(pool.rendererIdentifier(for: first.id) == nil)
+    }
+
     @Test @MainActor func focusedFrontShowsProgressUntilFailureOrUnload() {
         let surface = RendererSurfaceHostView(frame: NSRect(x: 0, y: 0, width: 320, height: 200))
         let tab = UUID()

@@ -2267,15 +2267,24 @@ struct UnifiedReactNativeLayer: View {
                       currentPosition.x, currentPosition.y)
 
         ZStack(alignment: .topLeading) {
-            PersistentRendererProcessView(
-                tabId: tab.id,
-                fingerprint: fingerprint,
-                coordinator: coordinator,
-                size: currentSize,
-                allowsHitTesting: isFocused && !isTransitioning,
-                isFocusedTab: isFocused && !isOverviewMode,
-                config: currentRendererConfig
-            )
+            Group {
+                if let preview = UnloadedFrontPreview(
+                    tabId: tab.id, title: tab.title, isOverview: isOverviewMode,
+                    isUnloaded: RendererProcessPool.shared.isTabUnloaded(tab.id)
+                ) {
+                    preview
+                } else {
+                    PersistentRendererProcessView(
+                        tabId: tab.id,
+                        fingerprint: fingerprint,
+                        coordinator: coordinator,
+                        size: currentSize,
+                        allowsHitTesting: isFocused && !isTransitioning,
+                        isFocusedTab: isFocused && !isOverviewMode,
+                        config: currentRendererConfig
+                    )
+                }
+            }
             .frame(width: currentSize.width, height: currentSize.height, alignment: .topLeading)
 
             // Nine-gauge debugging overlay(only) Focus (Model and non-transitional)

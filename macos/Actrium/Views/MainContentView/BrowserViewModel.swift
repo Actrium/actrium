@@ -78,9 +78,6 @@ class BrowserViewModel: ObservableObject, ActriumModePublisher {
                let index = tabs.firstIndex(where: { $0.id == previous }) {
                 tabs[index].lastForegroundUse = Date()
             }
-            if case .focus(let selected) = actriumMode {
-                RendererProcessPool.shared.resumeUnloadedTab(selected)
-            }
         }
     }
 

@@ -120,9 +120,9 @@ Complete NSView semantics; this is the least available AX Proxy, not complete re
 
 ### Background Front lifetime
 
-Ordinary Fronts in existing and new packages are eligible by default after they have loaded. A visible tab or an outstanding Host operation protects the entire Renderer. The Host tracks actual work such as Service requests, subscriptions and uploads. An upload stays protected between chunks until it closes or expires, and other concurrent operations keep their own protection.
+Ordinary Fronts in existing and new packages are eligible by default once their load attempt has ended, including failure or cancellation. A visible tab or an outstanding Host operation protects the entire Renderer. The Host tracks actual work such as Service requests, subscriptions and uploads. An upload stays protected between chunks until it closes or expires, and other concurrent operations keep their own protection.
 
-Switching back to an unloaded tab starts its Front again with the original tab identity and navigation history. Guest-only state has the same lifetime as on a manual refresh. A Front that needs to restore a draft should persist it during editing.
+Overview shows an unloaded tab’s cached thumbnail when available, or a reload hint. The pool checks that the tab is still selected when allocating its replacement Renderer. The tab keeps its identity and navigation history. Guest-only state has the same lifetime as on a manual refresh. A Front that needs to restore a draft should persist it during editing.
 
 Renderer Status:
 
