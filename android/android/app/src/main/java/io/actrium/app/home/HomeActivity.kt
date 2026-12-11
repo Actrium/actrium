@@ -107,7 +107,7 @@ class HomeActivity : AppCompatActivity() {
                 runOnUiThread {
                     GuestTabStore.updateScrollOffsets(
                         tabId,
-                        offsets.mapValues { GuestTabStore.ScrollOffset(it.value.first, it.value.second) },
+                        offsets.mapValues { ScrollOffset(it.value.first, it.value.second) },
                     )
                     completion(KeelCapabilityResult.success())
                 }
@@ -189,9 +189,7 @@ class HomeActivity : AppCompatActivity() {
 
     /** Feeds the latest saved offsets when a fresh renderer root mounts. */
     private fun profileWithScrollOffsets(tab: GuestTabStore.GuestTab): String =
-        JSONObject(tab.profileJson!!)
-            .put("scrollOffsets", GuestTabStore.scrollOffsetsJson(tab.tabId))
-            .toString()
+        GuestTabRestore.profileWithOffsets(tab.profileJson!!, tab.scrollOffsets)
 
     private val viewModel: HomeViewModel by viewModels {
         HomeViewModelFactory(
@@ -358,6 +356,13 @@ class HomeActivity : AppCompatActivity() {
         val previousActive = GuestTabStore.activeTab()
         val previousRegistration = previousActive?.let { frontRevisionRegistry.registration(it.tabId) }
         val previousWebTabId = currentWebTabId
+        val existingTab = GuestTabStore.tabs().firstOrNull { it.tabId == resolved.realmName }
+        val restoredScrollOffsets = GuestTabRestore.offsetsForLoad(
+            existingAddress = existingTab?.address,
+            existingIsLoaded = existingTab?.isLoaded ?: true,
+            existingOffsets = existingTab?.scrollOffsets,
+            targetAddress = resolved.address,
+        )
         val frontRevision = UUID.randomUUID().toString()
         val attachmentId = UUID.randomUUID().toString()
         // Commit the tab only after its renderer attaches. A full process pool
@@ -370,6 +375,7 @@ class HomeActivity : AppCompatActivity() {
             packageBytes = resolved.archiveBytes,
             profileJson = profileJson,
             frontRevision = frontRevision,
+            scrollOffsets = restoredScrollOffsets ?: ScrollOffsetBook(),
         )
         latestGuestAttachRevision = frontRevision
         hideWebContent()
@@ -377,7 +383,7 @@ class HomeActivity : AppCompatActivity() {
             tabId = tab.tabId,
             fingerprint = tab.fingerprint!!,
             packageBytes = tab.packageBytes!!,
-            profileJson = tab.profileJson!!,
+            profileJson = GuestTabRestore.profileWithOffsets(profileJson, tab.scrollOffsets),
             frontRevision = frontRevision,
             attachmentId = attachmentId,
             shouldEmbed = {
