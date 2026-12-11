@@ -5,6 +5,13 @@
     ".github/scripts/verify_macos_dmg.sh": {
       "io.actrium.actro": 1
     },
+    ".github/scripts/verify_ios_ipa.sh": {
+      "io.actrium.actro.ios": 4,
+      "io.actrium.actro.ios\\": 1
+    },
+    ".github/workflows/_actrium-ios-release.yml": {
+      "io.actrium.actro.ios": 2
+    },
     "macos/scripts/macos_distribution_profile.py": {
       "group.io.actrium.actro": 1
     },

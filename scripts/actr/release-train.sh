@@ -98,6 +98,7 @@ readonly REPORT_STAGES=(
   "publish-actrsharp"
   "publish-actrium-macos"
   "publish-actrium-windows"
+  "publish-actrium-ios"
 )
 
 readonly OPTIONAL_SKIPPED_COMPONENTS=(
@@ -237,6 +238,8 @@ generate_report() {
         merge_desktop_report_state "$stage_state" "$MACOS_RELEASE_JOB_RESULT" "Actrium macOS DMG" "$stage_name" macos_dmg
       elif [[ "$stage_name" == publish-actrium-windows && -n "${WINDOWS_RELEASE_JOB_RESULT:-}" ]]; then
         merge_desktop_report_state "$stage_state" "$WINDOWS_RELEASE_JOB_RESULT" "Actrium Windows Installer" "$stage_name" windows_installer
+      elif [[ "$stage_name" == publish-actrium-ios && -n "${IOS_RELEASE_JOB_RESULT:-}" ]]; then
+        merge_desktop_report_state "$stage_state" "$IOS_RELEASE_JOB_RESULT" "Actrium iOS IPA" "$stage_name" ios_ipa
       elif [[ -f "$stage_state" ]]; then
         cat "$stage_state" >>"$STATE_FILE"
       fi
@@ -299,7 +302,7 @@ if failed_registry_jobs:
     overall_status = "failure"
     failure_reason = failure_reason or "Registry release jobs failed: " + ", ".join(failed_registry_jobs)
 
-if any(row["kind"] in {"macos_dmg", "windows_installer", "agent", "crate", "npm"} and row["status"] == "failure" for row in rows):
+if any(row["kind"] in {"macos_dmg", "windows_installer", "ios_ipa", "agent", "crate", "npm"} and row["status"] == "failure" for row in rows):
     overall_status = "failure"
 
 payload = {
@@ -2472,6 +2475,7 @@ kind_order = [
     ("cli_binary", "CLI"),
     ("macos_dmg", "Actrium macOS DMG"),
     ("windows_installer", "Actrium Windows Installer"),
+    ("ios_ipa", "Actrium iOS"),
     ("agent", "ASP Agent"),
 ]
 known_kinds = {kind for kind, _ in kind_order}
