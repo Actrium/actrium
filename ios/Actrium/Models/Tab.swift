@@ -1,4 +1,5 @@
 import Foundation
+import ActriumShellUI
 
 private let logger = AppLogger.app
 
@@ -49,6 +50,10 @@ struct Tab: Identifiable {
     var title: String
     var icon: String?  // Tab icon (SF Symbol name or URL string)
     var url: URL?
+    /// Address verdict behind the security badge, resolved from the address
+    /// scheme (the web surface renders in the RN runtime, so the host has no
+    /// mixed-content signal to fold in).
+    var securityState: ShellSecurityState = .unknown
     var htmlContent: String?
 
     /// System tab type (nil for regular tabs, set for built-in pages like History/Bookmarks)
