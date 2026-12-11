@@ -952,6 +952,7 @@ jobs:
           released_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
           test "$released_sha" = "$SOURCE_SHA"
           (cd assets && sha256sum --check asp-agent-linux-*.sha256)
+          (cd assets && sha256sum --check asp-agent-macos-*.sha256)
 
           image="ghcr.io/${GITHUB_REPOSITORY,,}/asp-agent"
           printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
@@ -962,6 +963,7 @@ jobs:
           done
           docker buildx imagetools create --tag "$image:$TAG" "$image:$TAG-amd64" "$image:$TAG-arm64"
           gh release upload "$TAG" assets/asp-agent-linux-* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" assets/asp-agent-macos-* --repo "$GITHUB_REPOSITORY" --clobber
           printf 'ASP Agent image: %s:%s\n' "$image" "$TAG" >> "$GITHUB_STEP_SUMMARY"
 
   # ── Publish Protoc Plugin Assets ─────────────────────────────────────────

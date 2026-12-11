@@ -23,6 +23,9 @@ use serde_json::{Value, json};
 use tokio::{io::AsyncWriteExt, process::Command, sync::watch};
 use uuid::Uuid;
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(180);
 const VM_STATE_DIR: &str = "/var/lib/asp-agent";
 const VM_WORKLOAD_CONTROL: &str = "/usr/local/libexec/asp-vm-workload-control";
@@ -59,6 +62,8 @@ enum Mode {
         fuel: WorkloadFuelArgs,
         #[arg(long)]
         systemd_notify: bool,
+        #[arg(long)]
+        monitor_resources: bool,
     },
     Ready {
         #[arg(long, conflicts_with = "ready_file")]
@@ -99,6 +104,9 @@ struct Config {
     workload_host_aliases: Vec<HostAlias>,
     #[serde(default = "systemctl")]
     systemctl: PathBuf,
+    #[cfg(target_os = "macos")]
+    #[serde(default = "actr_path")]
+    macos_actr: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -117,6 +125,11 @@ struct HostAlias {
 
 fn systemctl() -> PathBuf {
     "/usr/bin/systemctl".into()
+}
+
+#[cfg(target_os = "macos")]
+fn actr_path() -> PathBuf {
+    "/usr/local/bin/actr".into()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -154,7 +167,7 @@ struct Deletion {
 
 async fn capacity(config: &Config) -> Result<Capacity> {
     let mut capacity = config.capacity.clone();
-    if capacity.backend == Backend::Vm {
+    if matches!(capacity.backend, Backend::Vm | Backend::Macos) {
         if let Ok(cpus) = std::thread::available_parallelism() {
             capacity.cpu_millis = capacity.cpu_millis.min(cpus.get() as u64 * 1000);
         }
@@ -168,6 +181,12 @@ async fn capacity(config: &Config) -> Result<Capacity> {
             }) {
                 capacity.memory_bytes = capacity.memory_bytes.min(kib.saturating_mul(1024));
             }
+        }
+        #[cfg(target_os = "macos")]
+        if capacity.backend == Backend::Macos {
+            let bytes = command(Path::new("/usr/sbin/sysctl"), &["-n", "hw.memsize"], None).await?;
+            let total: u64 = String::from_utf8(bytes)?.trim().parse()?;
+            capacity.memory_bytes = capacity.memory_bytes.min(total);
         }
         return Ok(capacity);
     }
@@ -319,12 +338,21 @@ async fn main() -> Result<()> {
             actr,
             fuel,
             systemd_notify,
+            monitor_resources,
         } => {
             let source = deployment
                 .parent()
                 .context("missing deployment directory")?;
-            workload(
-                serde_json::from_slice(&fs::read(&deployment)?)?,
+            let document: RuntimeDeployment<Deployment> =
+                serde_json::from_slice(&fs::read(&deployment)?)?;
+            #[cfg(target_os = "macos")]
+            let limits = (
+                document.deployment.cpu_millis,
+                document.deployment.memory_bytes,
+                document.deployment.storage_bytes,
+            );
+            let work = workload(
+                document,
                 &state,
                 &actr,
                 source,
@@ -333,8 +361,18 @@ async fn main() -> Result<()> {
                     .map(PathBuf::from)
                     .unwrap_or_else(|| state.join("ready-actor")),
                 fuel,
-            )
-            .await
+            );
+            #[cfg(target_os = "macos")]
+            if monitor_resources {
+                fs::create_dir_all(&state)?;
+                return tokio::select! {
+                    result = work => result,
+                    result = macos::monitor(std::process::id(), state.clone(), limits) => result,
+                };
+            }
+            #[cfg(not(target_os = "macos"))]
+            ensure!(!monitor_resources, "resource monitoring requires macOS");
+            work.await
         }
         Mode::Ready { state, ready_file } => {
             let path = ready_file
@@ -544,6 +582,32 @@ async fn run(config: Config) -> Result<()> {
             && config.asp_url.fragment().is_none(),
         "ASP URL must be an HTTPS origin"
     );
+    if config.capacity.backend == Backend::Macos {
+        ensure!(cfg!(target_os = "macos"), "macos backend requires macOS");
+        ensure!(
+            config
+                .capacity
+                .profiles
+                .iter()
+                .all(|profile| profile == "actr.component/1"),
+            "macos backend supports only actr.component/1"
+        );
+        ensure!(
+            config.capacity.architecture == std::env::consts::ARCH,
+            "macos backend architecture must match the host"
+        );
+        ensure!(
+            config.capacity.cpu_millis > 0
+                && config.capacity.memory_bytes > 0
+                && config.capacity.storage_bytes > 0,
+            "macos capacity budgets must be positive"
+        );
+        #[cfg(target_os = "macos")]
+        {
+            macos::validate_state(&config.state)?;
+            macos::validate_domain().await?;
+        }
+    }
     if config.capacity.backend == Backend::Vm {
         use std::os::unix::fs::PermissionsExt;
 
@@ -568,6 +632,10 @@ async fn run(config: Config) -> Result<()> {
     lock.try_lock()
         .context("another Agent already owns this state directory")?;
     fs::create_dir_all(config.state.join("journal"))?;
+    #[cfg(target_os = "macos")]
+    if config.capacity.backend == Backend::Macos {
+        macos::restore(&config).await?;
+    }
     if config.capacity.backend == Backend::Kubernetes {
         config
             .namespace
@@ -946,6 +1014,7 @@ async fn observe_workloads(config: Arc<Config>, samples: watch::Sender<Observati
                         .filter_map(|unit| observe_vm_unit(unit, &config.state))
                         .collect())
                 }
+                Backend::Macos => observe_macos(&config).await,
             }
         };
         match tokio::time::timeout(Duration::from_secs(10), observe).await {
@@ -960,6 +1029,26 @@ async fn observe_workloads(config: Arc<Config>, samples: watch::Sender<Observati
             Ok(Err(error)) => tracing::warn!(%error, "could not observe managed Workloads"),
             Err(_) => tracing::warn!("managed Workload observation timed out"),
         }
+    }
+}
+
+async fn observe_macos(config: &Config) -> Result<Vec<WorkloadObservation>> {
+    #[cfg(target_os = "macos")]
+    return macos::observe(config).await;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = config;
+        Err(anyhow!("macos backend requires macOS"))
+    }
+}
+
+async fn macos_task(config: &Config, task: &Task) -> Result<Option<String>> {
+    #[cfg(target_os = "macos")]
+    return macos::execute(config, task).await;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (config, task);
+        Err(anyhow!("macos backend requires macOS"))
     }
 }
 
@@ -1147,6 +1236,7 @@ async fn execute(config: &Config, task: &Task) -> Result<Report> {
     let result = match config.capacity.backend {
         Backend::Vm => vm(config, task).await,
         Backend::Kubernetes => kubernetes(config, task).await,
+        Backend::Macos => macos_task(config, task).await,
     };
     let (phase, actr_id, detail) = match result {
         Ok(actr_id) => (
@@ -2803,6 +2893,8 @@ mod tests {
             kubectl: None,
             workload_host_aliases: vec![],
             systemctl: "/bin/true".into(),
+            #[cfg(target_os = "macos")]
+            macos_actr: "/bin/true".into(),
         };
         let stale = Task {
             operation_id: op_new,

@@ -33,7 +33,7 @@ function poolSummary(pool: Pool) {
   if (!cluster)
     return pool.capacity.backend === "kubernetes"
       ? "Awaiting inventory"
-      : "Linux VM";
+      : pool.capacity.backend === "macos" ? "macOS" : "Linux VM";
   const groups = Object.values(cluster.architectures);
   const total = groups.reduce((sum, group) => sum + group.nodes, 0);
   const ready = groups.reduce((sum, group) => sum + group.ready.nodes, 0);
