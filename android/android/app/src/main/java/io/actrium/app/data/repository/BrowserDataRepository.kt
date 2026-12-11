@@ -95,6 +95,22 @@ class BrowserDataRepository(
         if (succeeded) onLocalMutation()
     }
 
+    /** Refreshes only the history page title once the document title arrives
+     *  (WebChromeClient.onReceivedTitle). Unlike [recordVisit] this upserts
+     *  the page without inserting another browser_history_visits event, so a
+     *  navigation still produces exactly one visit. */
+    suspend fun updateHistoryTitle(title: String, address: String) = withContext(Dispatchers.IO) {
+        val browserAddress = browserAddress(address) ?: return@withContext
+        val succeeded = database.upsertHistoryItem(
+            BrowserHistoryItem(
+                title = normalizedTitle(title, browserAddress),
+                address = browserAddress,
+                visitedAtUnixSeconds = currentUnixSeconds()
+            )
+        )
+        if (succeeded) onLocalMutation()
+    }
+
     /** Mirrors macOS BrowserDataRepository.upsertBookmark: one user-owned row
      *  per http(s) address (SQLite keeps the original id/created_at on address
      *  conflict), scheduling a sync round on success. */
