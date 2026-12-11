@@ -29,7 +29,9 @@ Generate the WASM capability catalog next to the deployed executable. Use the de
 /path/to/actr verifier policy-digest rules.json
 ```
 
-Add the policy and Host manifests to the HTTPS Loran configuration. Relative paths resolve from the directory containing `loran.toml`.
+On an HTTPS Loran with the Authority and Issuer enabled and a reachable Signer, add an empty `[services.verifier]` table to start the Verifier with zero enabled Realms. The admin Verifier page reports the HTTPS routes, readiness and the signed App Profile publication status for configured Realms.
+
+To enable a Realm, add its policy and Host manifests to the same configuration and restart Loran. Relative paths resolve from the directory containing `loran.toml`.
 
 ```toml
 [services.verifier.realms."echo@loran.example"]

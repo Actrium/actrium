@@ -139,10 +139,10 @@ async fn build_admin_ui_router(
             .map(|uri| uri.domain().to_owned())
             .unwrap_or_else(|| "localhost".into())
     });
-    if let Some(issuer) = aid_issuer {
+    if let Some(issuer) = aid_issuer.clone() {
         service = service.with_aid_issuer(issuer);
     }
-    if let Some(profiles) = realm_profiles {
+    if let Some(profiles) = realm_profiles.clone() {
         service = service.with_app_profiles(profiles);
     }
 
@@ -210,6 +210,11 @@ async fn build_admin_ui_router(
             .await?
             .map(Arc::new),
         access: super::admin_api::service_access(config, relay_endpoint.as_deref()),
+        verifier: super::admin_api::verifier_status::VerifierAdmin::new(
+            config.services.verifier.is_some(),
+            realm_profiles,
+            aid_issuer,
+        ),
         relay: json!({"enabled":config.is_relay_enabled(),"config":{
             "public_url":relay_endpoint, "path":"/relay/ws", "auth":config.relay.auth,
             "limits":config.relay.limits, "http_port":config.bind.http.as_ref().map(|http| http.port)

@@ -10,6 +10,7 @@ use std::{
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerifierConfig {
+    #[serde(default)]
     pub realms: BTreeMap<String, VerifierRealmConfig>,
 }
 

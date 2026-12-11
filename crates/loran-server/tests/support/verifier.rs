@@ -482,6 +482,264 @@ impl Drop for SignerLink {
 
 #[tokio::test]
 #[serial]
+async fn verifier_admin_reports_zero_realms_and_on_demand_enablement() {
+    const UNCONFIGURED: &str = "unconfigured@localhost";
+
+    let key = SigningKey::from_bytes(&[87; 32]);
+    let front_archive = signed_front_archive(FRONT, SERVICE, &["service.call"], &[], &key);
+    let service_archive = signed_service_archive(SERVICE, &["actr.receive"], true, &key);
+    let keel = host(KEEL_PROFILE, &[("service.call", true)]);
+    let rules = PrecheckPolicy {
+        assurance_ttl_ms: "30000".into(),
+        host_catalogs: vec![HostPolicy {
+            workload_profile: KEEL_PROFILE.into(),
+            host_build_digest: hex::encode(keel.build_digest()),
+            catalog_digest: hex::encode(keel.catalog_digest()),
+            capability_classes: [("service.call".into(), CapabilityClass::NoEgress)].into(),
+        }],
+    };
+    let mut harness = LoranHarness::start_configured(
+        DEFAULT_TOKEN_TTL,
+        None,
+        false,
+        true,
+        false,
+        None,
+        |dir, config, _| {
+            fs::write(dir.join("rules.json"), serde_json::to_vec(&rules).unwrap()).unwrap();
+            fs::write(dir.join("keel.json"), serde_json::to_vec(&keel).unwrap()).unwrap();
+            let mut file = fs::OpenOptions::new().append(true).open(config).unwrap();
+            for (name, archive) in [(FRONT, &front_archive), (SERVICE, &service_archive)] {
+                let path = dir.join(format!("{name}.actr"));
+                fs::write(&path, archive).unwrap();
+                writeln!(
+                    file,
+                    "\n[[services.packages.artifacts]]\npath = {:?}\npublisher_public_key = {:?}",
+                    path,
+                    base64::engine::general_purpose::STANDARD
+                        .encode(key.verifying_key().as_bytes())
+                )
+                .unwrap();
+            }
+            writeln!(file, "\n[services.verifier]").unwrap();
+        },
+    )
+    .await;
+    let client = test_http_client();
+    let base = harness.base_url();
+    let endpoint = format!("https://localhost:{}{VERIFIER_PATH}", harness.port);
+    let admin_url = format!("{base}/admin/api/services/verifier");
+    let login = || async {
+        let result: Value = client
+            .post(format!("{base}/admin/api/auth/login"))
+            .json(&json!({"password":"testpassword123"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        result["token"].as_str().unwrap().to_owned()
+    };
+    let read_status = |token: String| {
+        let request = client.get(&admin_url).bearer_auth(token);
+        async move {
+            let response = request.send().await.unwrap().error_for_status().unwrap();
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            response.json::<Value>().await.unwrap()
+        }
+    };
+    assert_eq!(
+        client.get(&admin_url).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    for path in [STATE_PATH, ASSURANCE_PATH, APPLICATION_PATH] {
+        let response = client
+            .post(format!("{base}{VERIFIER_PATH}{path}"))
+            .header("content-type", CONTENT_TYPE)
+            .send()
+            .await
+            .unwrap();
+        rejected(response, StatusCode::UNAUTHORIZED, "UNAUTHENTICATED").await;
+    }
+
+    let token = login().await;
+    let mut status = read_status(token.clone()).await;
+    let deadline = Instant::now() + START_TIMEOUT;
+    while status["ready"] != true && Instant::now() < deadline {
+        sleep(Duration::from_millis(100)).await;
+        status = read_status(token.clone()).await;
+    }
+    assert_eq!(status["configured"], true);
+    assert_eq!(status["ready"], true, "{status}");
+    assert_eq!(status["url"], endpoint);
+    assert_eq!(status["content_type"], CONTENT_TYPE);
+    assert_eq!(status["enabled_realm_count"], 0);
+    assert_eq!(status["realms"], json!([]));
+    let routes = status["endpoints"].as_array().unwrap();
+    assert_eq!(routes.len(), 3);
+    for path in [STATE_PATH, ASSURANCE_PATH, APPLICATION_PATH] {
+        assert!(routes.iter().any(|route| {
+            route["method"] == "POST" && route["url"] == format!("{endpoint}{path}")
+        }));
+    }
+
+    let selected = |program: &str, archive: &[u8]| {
+        let digest = hex::encode(hash_bytes(archive));
+        json!({ "href": format!("{base}/actr/packages/artifact?sha256={digest}"),
+            "sha256": digest, "type": format!("{PUBLISHER}/{program}@1.0.0") })
+    };
+    let mut front_package = selected(FRONT, &front_archive);
+    front_package["dependencies"] = json!({ "service": "service" });
+    for (realm, label) in [
+        (REALM, "verifier-on-demand"),
+        (UNCONFIGURED, "verifier-unconfigured"),
+    ] {
+        let created = create_provider_realm_with(
+            &client,
+            &base,
+            &token,
+            json!({
+                "app_id": realm, "application_template_id": "precheck", "front_package": "front",
+                "primary_package": "service", "packages": {
+                    "front": front_package, "service": selected(SERVICE, &service_archive)
+                }
+            }),
+        )
+        .await;
+        let (status, _) = join(
+            &base,
+            realm,
+            created["owner_invite"].as_str().unwrap(),
+            label,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let front =
+        Reporter::register(&harness, REALM, &front_archive, &key, "verifier-on-demand").await;
+    let other = Reporter::register(
+        &harness,
+        UNCONFIGURED,
+        &front_archive,
+        &key,
+        "verifier-unconfigured",
+    )
+    .await;
+    let query = |reporter: &Reporter| GetActrAssuranceRequest {
+        actr_id: reporter.id(),
+        policy_digest: rules.digest().to_vec().into(),
+        ..Default::default()
+    };
+    rejected(
+        front
+            .post(ASSURANCE_PATH, front.wrap(ASSURANCE_PATH, query(&front)))
+            .await,
+        StatusCode::CONFLICT,
+        "VERIFIER_NOT_CONFIGURED",
+    )
+    .await;
+
+    async fn read_profile(client: &reqwest::Client, base: &str, realm: &str) -> Vec<u8> {
+        let app = realm.split_once('@').unwrap().0;
+        client
+            .get(format!("{base}/actr/apps/localhost/{app}"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap()
+            .to_vec()
+    }
+    let old = read_profile(&client, &base, REALM).await;
+    let other_profile = read_profile(&client, &base, UNCONFIGURED).await;
+    let descriptor: Value = client
+        .get(format!("{base}/.well-known/actr"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let (keys, _) =
+        actr_protocol::RealmSigningKeys::accept(&descriptor["app_signing_keys"], None).unwrap();
+    let old = AppProfile::verify(&old, REALM, &keys).unwrap();
+    assert!(old.verifier.is_none());
+
+    let config = harness.tmp.path().join("config.toml");
+    writeln!(fs::OpenOptions::new().append(true).open(&config).unwrap(),
+        "\n[services.verifier.realms.\"{REALM}\"]\nrules_file = \"rules.json\"\nhost_manifest_files = [\"keel.json\"]"
+    ).unwrap();
+    harness.child.kill().unwrap();
+    harness.child.wait().unwrap();
+    harness.child = spawn_loran(&config, &harness.log_path);
+    wait_for_signer_ready(
+        &format!("http://127.0.0.1:{}", harness.signer_port),
+        &mut harness.child,
+        &harness.log_path,
+    )
+    .await;
+    wait_for_health(
+        &format!("{base}/issuer/health"),
+        &mut harness.child,
+        &harness.log_path,
+    )
+    .await;
+
+    let token = login().await;
+    let deadline = Instant::now() + START_TIMEOUT;
+    let mut status = read_status(token.clone()).await;
+    while (status["ready"] != true || status["realms"][0]["profile_status"] != "published")
+        && Instant::now() < deadline
+    {
+        sleep(Duration::from_millis(100)).await;
+        status = read_status(token.clone()).await;
+    }
+    assert_eq!(status["ready"], true, "{status}");
+    assert_eq!(status["enabled_realm_count"], 1);
+    let published = read_profile(&client, &base, REALM).await;
+    let published = AppProfile::verify(&published, REALM, &keys).unwrap();
+    assert!(published.sequence > old.sequence);
+    assert_eq!(
+        status["realms"],
+        json!([{
+            "realm": REALM, "policy_loaded": true, "profile_status": "published",
+            "profile_sequence": published.sequence
+        }])
+    );
+    let config = published.verifier.unwrap();
+    assert_eq!(config.url, endpoint);
+    assert_eq!(config.policy_bytes().unwrap(), rules.digest());
+    let assurance = front
+        .submit(&front.evidence(1, &front_archive, &keel, &rules, &["service.call"], &[]))
+        .await;
+    verify_actr_assurance(&config, &assurance, &front.id(), now_ms()).unwrap();
+
+    assert_eq!(
+        read_profile(&client, &base, UNCONFIGURED).await,
+        other_profile
+    );
+    rejected(
+        other
+            .post(ASSURANCE_PATH, other.wrap(ASSURANCE_PATH, query(&other)))
+            .await,
+        StatusCode::CONFLICT,
+        "VERIFIER_NOT_CONFIGURED",
+    )
+    .await;
+    harness.shutdown();
+}
+
+#[tokio::test]
+#[serial]
 async fn verifier_checks_identity_revisions_members_and_signatures_over_https() {
     let key = SigningKey::from_bytes(&[86; 32]);
     let keel = host(
