@@ -16,8 +16,13 @@ background. ASP verifies the selected archive before accepting instance values.
 The signed manifest declares scalar configuration fields under
 `[workload.config]`. A `[workload.http.<alias>]` table identifies URL and
 credential parameters by name. The host broker uses those fields. Other
-fields reach the Component or OCI Guest through `Context::workload_config()`
+fields reach the workload through `Context::workload_config()`
 as a JSON object. Use `Context::http_request()` to call a terminal alias.
+
+Native packages use the same form and signed parameter declarations. Build the
+dynamic library with an SDK that exports `actr_init_with_config_v1` when
+delivering instance values. Managed HTTP terminal bindings require a Component
+or OCI workload.
 
 Add `net.http` or `net.https` to the required capabilities according to the
 terminal schemes. Include `contracts/privacy.toml` as a signed contract.

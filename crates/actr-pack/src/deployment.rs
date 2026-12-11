@@ -70,10 +70,15 @@ pub(crate) fn validate_fields(workload: &WorkloadDescriptor) -> Result<(), PackE
     }
     if !matches!(
         workload.profile.as_str(),
-        COMPONENT_PROFILE_V1 | crate::oci::CONTAINER_PROFILE
+        COMPONENT_PROFILE_V1 | crate::oci::CONTAINER_PROFILE | "actr.native/1"
     ) {
         return Err(invalid(
-            "workload configuration requires a Component or OCI workload",
+            "workload configuration requires a Component, OCI, or Native workload",
+        ));
+    }
+    if workload.profile == "actr.native/1" && !workload.http.is_empty() {
+        return Err(invalid(
+            "Native workloads do not support managed HTTP terminal bindings",
         ));
     }
     if workload.config.len() > 128 {
@@ -377,6 +382,21 @@ enabled = false
 "#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn native_supports_configuration_without_managed_http_bindings() {
+        let (mut manifest, _) = fixture();
+        manifest.workload.profile = "actr.native/1".into();
+
+        let error = validate_fields(&manifest.workload).unwrap_err();
+        assert!(error.to_string().contains("managed HTTP terminal bindings"));
+
+        manifest.workload.http.clear();
+        validate_fields(&manifest.workload).unwrap();
+        let resolved = resolve(&manifest, None, values()).unwrap();
+        assert_eq!(resolved.guest["enabled"].as_bool(), Some(false));
+        assert!(resolved.http.is_empty());
     }
 
     #[test]

@@ -92,6 +92,7 @@ fn test_config() -> InitPayloadV1 {
         credential: Vec::new(),
         actr_id: Vec::new(),
         realm: "test@example.com".to_string(),
+        workload_config: Vec::new(),
     }
 }
 

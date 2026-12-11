@@ -2345,7 +2345,7 @@ pub(crate) async fn load_workload_package_inner(
         let (binary_kind, workload) = if native {
             (
                 BinaryKind::DynClib,
-                load_v2_dynclib(inner, &binary, actr_type)?,
+                load_v2_dynclib(inner, &binary, actr_type, configured.guest)?,
             )
         } else {
             #[cfg(feature = "wasm-engine")]
@@ -2412,6 +2412,7 @@ fn load_v2_dynclib(
     _inner: &HyperInner,
     binary: &[u8],
     actr_type: String,
+    guest_config: std::collections::BTreeMap<String, toml::Value>,
 ) -> HyperResult<crate::workload::Workload> {
     #[cfg(feature = "dynclib-engine")]
     {
@@ -2419,13 +2420,19 @@ fn load_v2_dynclib(
         let hash: [u8; 32] = Sha256::digest(binary).into();
         let path = v2_dynclib_cache_path(&_inner.config.data_dir, &hash);
         ensure_v2_dynclib_cache_file(&path, binary)?;
+        let workload_config = if guest_config.is_empty() {
+            Vec::new()
+        } else {
+            serde_json::to_vec(&guest_config)
+                .map_err(|_| HyperError::Config("serialize workload configuration".into()))?
+        };
         let host = crate::dynclib::DynclibHost::load(&path)
             .map_err(|e| HyperError::Runtime(format!("failed to load native package: {e}")))?;
-        instantiate_dynclib_workload(host, actr_type, "native package")
+        instantiate_dynclib_workload(host, actr_type, workload_config)
     }
     #[cfg(not(feature = "dynclib-engine"))]
     {
-        let _ = (binary, actr_type);
+        let _ = (binary, actr_type, guest_config);
         Err(HyperError::Runtime(
             "native package requires the `dynclib-engine` feature".into(),
         ))
@@ -2436,7 +2443,7 @@ fn load_v2_dynclib(
 fn instantiate_dynclib_workload(
     host: crate::dynclib::DynclibHost,
     actr_type: String,
-    context: impl std::fmt::Display,
+    workload_config: Vec<u8>,
 ) -> HyperResult<crate::workload::Workload> {
     let instance = host
         .instantiate(&actr_framework::guest::dynclib_abi::InitPayloadV1 {
@@ -2445,8 +2452,9 @@ fn instantiate_dynclib_workload(
             credential: Vec::new(),
             actr_id: Vec::new(),
             realm: String::new(),
+            workload_config,
         })
-        .map_err(|e| HyperError::Runtime(format!("failed to initialize {context}: {e}")))?;
+        .map_err(|e| HyperError::Runtime(format!("failed to initialize native package: {e}")))?;
     Ok(crate::workload::Workload::DynClib(
         crate::dynclib::DynClibWorkload::new(host, instance),
     ))
@@ -2493,6 +2501,7 @@ async fn instantiate_wasm_component(
                 credential: Vec::new(),
                 actr_id: Vec::new(),
                 realm: String::new(),
+                workload_config: Vec::new(),
             })
             .map_err(|e| {
                 HyperError::Runtime(format!(
