@@ -41,6 +41,11 @@ object FavoriteStore {
     @Volatile
     private var initialized = false
 
+    // Addresses un-starred while the initial database read is in flight;
+    // consulted on the main thread when merging the startup snapshot.
+    private var initialLoadComplete = false
+    private val removedDuringInitialLoad = mutableSetOf<String>()
+
     /** Starts the shared repository load (and legacy JSON migration) once per
      *  process. Later calls are no-ops. */
     @Synchronized
@@ -57,10 +62,15 @@ object FavoriteStore {
                 Favorite(id = item.id, title = item.title, address = item.address)
             }
             mainHandler.post {
-                // Keep any star toggled while the initial read was in flight.
-                val merged = (favorites + loaded).distinctBy { it.address }
+                // Keep stars toggled while the initial read was in flight,
+                // and never resurrect addresses removed during that window.
+                val merged = (
+                    favorites + loaded.filterNot { removedDuringInitialLoad.contains(it.address) }
+                    ).distinctBy { it.address }
                 favorites.clear()
                 favorites.addAll(merged)
+                initialLoadComplete = true
+                removedDuringInitialLoad.clear()
                 notifyListeners()
             }
         }
@@ -94,6 +104,7 @@ object FavoriteStore {
     }
 
     fun remove(address: String) {
+        if (!initialLoadComplete) removedDuringInitialLoad.add(address)
         if (favorites.removeAll { it.address == address }) {
             notifyListeners()
         }
@@ -114,7 +125,13 @@ object FavoriteStore {
             file.renameTo(File(file.parentFile, "$LEGACY_FAVORITES_FILE_NAME.corrupt"))
             return
         }
-        if (entries.all { (title, address) -> repo.upsertBookmark(title, address) }) {
+        // Evaluate every entry: non-http(s) rows (e.g. legacy actr:// stars)
+        // are skipped, and one failed row must not skip the rest. Rename only
+        // when all bookmarkable rows succeeded so failures retry next launch.
+        val succeeded = entries.map { (title, address) ->
+            !isBookmarkable(address) || repo.upsertBookmark(title, address)
+        }.all { it }
+        if (succeeded) {
             file.renameTo(File(file.parentFile, "$LEGACY_FAVORITES_FILE_NAME.migrated"))
         }
     }

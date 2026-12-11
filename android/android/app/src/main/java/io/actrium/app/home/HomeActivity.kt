@@ -598,11 +598,18 @@ class HomeActivity : AppCompatActivity() {
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                 updateWebAddress(url, isReload)
             }
+
+            override fun onPageFinished(view: WebView, url: String?) {
+                recordWebVisit(url)
+            }
         }
         webView.webChromeClient = object : WebChromeClient() {
             override fun onReceivedTitle(view: WebView, title: String?) {
                 val tabId = currentWebTabId ?: return
                 if (!title.isNullOrBlank()) GuestTabStore.updateTitle(tabId, title)
+                // Titles arrive after doUpdateVisitedHistory; this upsert
+                // replaces the placeholder title written by onPageFinished.
+                recordWebVisit(view.url)
             }
         }
     }
@@ -852,15 +859,11 @@ class HomeActivity : AppCompatActivity() {
     }
 
     /** Tracks redirects and in-page history (including SPA pushState) so the
-     *  bar and the tab always name the page actually on screen. */
+     *  bar and the tab always name the page actually on screen. History rows
+     *  are written later by [recordWebVisit], once the page title is known. */
     private fun updateWebAddress(url: String?, isReload: Boolean) {
         val tabId = currentWebTabId ?: return
         if (url.isNullOrEmpty()) return
-        if (!isReload) {
-            val title = GuestTabStore.tabs().firstOrNull { it.tabId == tabId }?.title
-                ?.takeIf { it.isNotBlank() } ?: webTabTitle(url)
-            lifecycleScope.launch { browserDataRepository.recordVisit(title, url) }
-        }
         if (!webHistoryTraversal && !isReload) {
             // A new in-page branch (link, redirect, SPA pushState) discards
             // the shell's forward entries; history traversals, reloads, and
@@ -886,6 +889,17 @@ class HomeActivity : AppCompatActivity() {
                 profileJson = null,
             ),
         )
+    }
+
+    /** Records a web visit once the page has loaded. onPageFinished may run
+     *  before the title arrives, so onReceivedTitle upserts the same address
+     *  again with the final title (iOS didFinish parity). */
+    private fun recordWebVisit(url: String?) {
+        val tabId = currentWebTabId ?: return
+        if (url.isNullOrEmpty()) return
+        val title = GuestTabStore.tabs().firstOrNull { it.tabId == tabId }?.title
+            ?.takeIf { it.isNotBlank() } ?: webTabTitle(url)
+        lifecycleScope.launch { browserDataRepository.recordVisit(title, url) }
     }
 
     /** Puts a previously shown web tab back on screen after a guest
