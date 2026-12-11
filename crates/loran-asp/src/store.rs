@@ -46,7 +46,11 @@ pub fn is_transient_error(error: &anyhow::Error) -> bool {
         || error.downcast_ref::<std::io::Error>().is_some()
 }
 
-pub struct Store(Mutex<Connection>);
+pub struct Store(
+    Mutex<Connection>,
+    Option<crate::workload_config::ConfigKey>,
+    actr_protocol::managed_egress::ManagedHttpGrants,
+);
 
 #[derive(Serialize)]
 pub struct Pool {
@@ -73,6 +77,10 @@ pub struct Service {
     pub realm: Option<String>,
     pub revision: u64,
     pub deployment: Option<Deployment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) workload_config: Option<crate::workload_config::SealedConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) http_terminals: BTreeMap<String, actr_protocol::managed_egress::ManagedHttpTerminal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dependency_detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -237,7 +245,7 @@ impl Store {
                 std::fs::set_permissions(&sidecar_path, std::fs::Permissions::from_mode(0o600))?;
             }
         }
-        Ok(Self(Mutex::new(connection)))
+        Ok(Self(Mutex::new(connection), None, Default::default()))
     }
 
     fn tx<T>(&self, run: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
@@ -498,6 +506,24 @@ impl Store {
         })
     }
 
+    pub(crate) fn with_workload_config(
+        mut self,
+        path: Option<&Path>,
+        grants: actr_protocol::managed_egress::ManagedHttpGrants,
+    ) -> Result<Self> {
+        self.1 = path
+            .map(crate::workload_config::ConfigKey::read)
+            .transpose()?;
+        self.2 = grants;
+        Ok(self)
+    }
+
+    pub(crate) fn workload_key(&self) -> Result<&crate::workload_config::ConfigKey> {
+        self.1
+            .as_ref()
+            .context("ASP workload configuration encryption is not configured")
+    }
+
     pub fn prepared(&self, key: &str, fingerprint: &str) -> Result<Option<Service>> {
         self.tx(|tx| {
             request(tx, key, fingerprint)?
@@ -506,6 +532,7 @@ impl Store {
         })
     }
 
+    #[cfg(test)]
     pub fn prepare(
         &self,
         package: Package,
@@ -515,12 +542,40 @@ impl Store {
         key: &str,
         fingerprint: &str,
     ) -> Result<Service> {
+        self.prepare_configured(
+            package,
+            name,
+            pool,
+            resources,
+            (key, fingerprint),
+            Default::default(),
+        )
+    }
+
+    pub(crate) fn prepare_configured(
+        &self,
+        package: Package,
+        name: String,
+        pool: Uuid,
+        resources: Resources,
+        (key, fingerprint): (&str, &str),
+        configuration: crate::workload_config::PreparedConfig,
+    ) -> Result<Service> {
         self.placement_tx(|tx| {
             if let Some(id) = request(tx, key, fingerprint)? {
                 return load_service(tx, id.parse()?);
             }
             validate_resources(resources)?;
             let mut service = insert_service(tx, package, name)?;
+            let crate::workload_config::PreparedConfig { values, terminals } = configuration;
+            if !values.is_empty() {
+                service.workload_config = Some(self.workload_key()?.seal(
+                    service.id,
+                    &service.package.service.sha256,
+                    &values,
+                )?);
+            }
+            service.http_terminals = terminals;
             service.prepared_resources = Some(resources);
             check_pool(tx, pool, &service)?;
             service.pool_id = Some(pool);
@@ -542,6 +597,7 @@ impl Store {
             validate_resources(resources)?;
             service.prepared_resources = Some(resources);
             check_pool(tx, pool, &service)?;
+            self.check_http_grants(pool, &service)?;
             service.pool_id = Some(pool);
             save_service(tx, &service)?;
             Ok(service)
@@ -560,6 +616,8 @@ impl Store {
                     && service.deployment.is_none(),
                 "only an available prepared Service can be deleted"
             );
+            service.workload_config = None;
+            service.http_terminals.clear();
             service.state = "deleted".into();
             service.pool_id = None;
             save_service(tx, &service)
@@ -978,6 +1036,8 @@ impl Store {
                         operation.phase = Phase::Running;
                         operation.detail = "Retiring Realm".into();
                     } else {
+                        service.workload_config = None;
+                        service.http_terminals.clear();
                         service.state = "deleted".into();
                         operation.phase = Phase::Succeeded;
                         operation.detail = "Deleted failed unprovisioned Service".into();
@@ -1172,8 +1232,37 @@ impl Store {
                 )
                 .optional()?
                 .context("Agent certificate is not registered for this resource pool")?;
-            claim_next_task(tx, pool, enabled, invite_capable, offer_invite)
+            claim_next_task(tx, pool, enabled, invite_capable, offer_invite, |service| {
+                self.prepare_task_config(pool, service)
+            })
         })
+    }
+
+    fn prepare_task_config(
+        &self,
+        pool: Uuid,
+        service: &Service,
+    ) -> Result<crate::protocol::WorkloadConfig> {
+        self.check_http_grants(pool, service)?;
+        let Some(config) = &service.workload_config else {
+            return Ok(Default::default());
+        };
+        self.workload_key()?
+            .open(service.id, &service.package.service.sha256, config)
+    }
+
+    fn check_http_grants(&self, pool: Uuid, service: &Service) -> Result<()> {
+        let grants = self
+            .2
+            .get(&pool)
+            .and_then(|packages| packages.get(&service.package.service.sha256));
+        ensure!(
+            service.http_terminals.iter().all(|(alias, grant)| {
+                grants.and_then(|grants| grants.get(alias)) == Some(grant)
+            }),
+            "resource pool HTTP grant does not match the prepared Service"
+        );
+        Ok(())
     }
 
     /// Hold the same ASP store lock used to change task revisions throughout
@@ -1256,6 +1345,8 @@ impl Store {
             if operation.cancel_deployment {
                 finish_service_cancellation(tx, &mut service)?;
             } else {
+                service.workload_config = None;
+                service.http_terminals.clear();
                 service.state = "deleted".into();
             }
             tx.execute(
@@ -1488,6 +1579,8 @@ fn insert_service(tx: &Transaction<'_>, package: Package, name: String) -> Resul
         id: Uuid::new_v4(),
         name,
         prepared_resources: Some(Resources::for_profile(&package.profile)),
+        workload_config: None,
+        http_terminals: Default::default(),
         package,
         state: "available".into(),
         pool_id: None,
@@ -1570,6 +1663,7 @@ fn claim_next_task(
     enabled: bool,
     invite_capable: bool,
     mut offer_invite: impl FnMut(&Task) -> Result<ServiceAdmission>,
+    prepare_config: impl Fn(&Service) -> Result<crate::protocol::WorkloadConfig>,
 ) -> Result<Option<DeliveredTask>> {
     let mut query = tx.prepare(
         "SELECT document,task FROM operations
@@ -1582,11 +1676,12 @@ fn claim_next_task(
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
     let mut waiting = Vec::new();
+    let mut failed = Vec::new();
     let mut delivery = None;
     for row in rows {
         let (document, task) = row?;
         let mut operation: Operation = serde_json::from_str(&document)?;
-        let task: Task = serde_json::from_str(&task)?;
+        let mut task: Task = serde_json::from_str(&task)?;
         if task.pool_id != pool || (task.agent_redeems_invite && !invite_capable) {
             continue;
         }
@@ -1607,6 +1702,18 @@ fn claim_next_task(
         if starts_workload && check_dependencies(tx, &mut service)?.is_none() {
             continue;
         }
+
+        let workload_config = if starts_workload {
+            match prepare_config(&service) {
+                Ok(config) => Some(config),
+                Err(error) => {
+                    failed.push((service, operation, error.to_string()));
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
 
         // Check the current invitation under the lock that protects this task
         // revision. A parked task becomes claimable once the Owner's new code
@@ -1631,13 +1738,20 @@ fn claim_next_task(
         operation.phase = Phase::Running;
         operation.claimed = true;
         save_operation(tx, &operation)?;
+        if let Some(config) = workload_config {
+            task.deployment.workload_config = config;
+            task.deployment.http_terminals = service.http_terminals;
+        }
         delivery = Some(DeliveredTask {
             task,
             service_admission,
         });
         break;
     }
-    // Persist the parks once the cursor has stopped reading operations.
+    // Persist the rejected and parked tasks once the cursor has stopped reading operations.
+    for (mut service, mut operation, reason) in failed {
+        fail_agent_task(tx, &mut service, &mut operation, &reason)?;
+    }
     for operation in waiting {
         save_operation(tx, &operation)?;
     }
@@ -1908,9 +2022,8 @@ fn finish_service_cancellation(tx: &Transaction<'_>, service: &mut Service) -> R
     Ok(())
 }
 
-// Acknowledge invalid reports only after verifying the pool and claimed task.
-// Otherwise one bad report would prevent the Agent from receiving later tasks.
-fn reject_claimed_report(
+// Clear a failed task so it cannot prevent the Agent from receiving later tasks.
+fn fail_agent_task(
     tx: &Transaction<'_>,
     service: &mut Service,
     operation: &mut Operation,
@@ -1969,7 +2082,7 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
         report.phase,
         Phase::Succeeded | Phase::Failed | Phase::Running
     ) {
-        return reject_claimed_report(
+        return fail_agent_task(
             tx,
             &mut service,
             &mut operation,
@@ -1977,7 +2090,7 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
         );
     }
     if report.detail.len() > 4096 {
-        return reject_claimed_report(
+        return fail_agent_task(
             tx,
             &mut service,
             &mut operation,
@@ -1988,7 +2101,7 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
         && matches!(operation.action, Action::Start | Action::Restart)
         && report.actr_id.is_none()
     {
-        return reject_claimed_report(
+        return fail_agent_task(
             tx,
             &mut service,
             &mut operation,
@@ -1997,7 +2110,7 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
     }
     if let Some(actr_id) = &report.actr_id {
         let Ok(reported) = actr_protocol::ActrId::from_string_repr(actr_id) else {
-            return reject_claimed_report(
+            return fail_agent_task(
                 tx,
                 &mut service,
                 &mut operation,
@@ -2005,7 +2118,7 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
             );
         };
         if service.realm.as_deref() != Some(reported.realm.as_str()) {
-            return reject_claimed_report(
+            return fail_agent_task(
                 tx,
                 &mut service,
                 &mut operation,
@@ -2017,7 +2130,7 @@ fn apply_report(tx: &Transaction<'_>, pool: Uuid, report: &Report) -> Result<()>
             .as_ref()
             .is_some_and(|existing| existing != actr_id)
         {
-            return reject_claimed_report(
+            return fail_agent_task(
                 tx,
                 &mut service,
                 &mut operation,
@@ -2704,6 +2817,8 @@ mod tests {
             service_href: String::new(),
             dependencies: BTreeMap::new(),
             public_https: BTreeMap::new(),
+            http_terminals: Default::default(),
+            workload_config: Default::default(),
             generate_peer_acl: false,
             open_join: true,
             profile_sequence: 1,
@@ -2767,6 +2882,70 @@ mod tests {
             actr_id,
             detail: "completed".into(),
         }
+    }
+
+    #[test]
+    fn moving_prepared_service_requires_matching_http_grants() -> Result<()> {
+        use actr_protocol::managed_egress::ManagedHttpTerminal;
+
+        let (_dir, mut store, original_pool, [service_id, _]) = application_fixture()?;
+        let capacity = store.pools()?.remove(0).capacity;
+        let target_pool = Uuid::new_v4();
+        store.tx(|tx| {
+            tx.execute(
+                "INSERT INTO pools VALUES (?1,'Other pool','other-certificate',1,?2,?3)",
+                params![
+                    target_pool.to_string(),
+                    serde_json::to_string(&capacity)?,
+                    now()
+                ],
+            )?;
+            let mut service = load_service(tx, service_id)?;
+            service.http_terminals.insert(
+                "search".into(),
+                ManagedHttpTerminal {
+                    url: "http://search.example.com/".into(),
+                    method: "GET".into(),
+                    data_classes: vec!["public".into()],
+                    bearer: false,
+                },
+            );
+            save_service(tx, &service)
+        })?;
+
+        let original = store.service(service_id)?;
+        let resources = original.prepared_resources();
+        assert!(
+            store
+                .place_prepared(service_id, target_pool, resources)
+                .is_err()
+        );
+        assert_eq!(store.service(service_id)?.pool_id, Some(original_pool));
+
+        let mut different = original.http_terminals.clone();
+        different.get_mut("search").unwrap().method = "POST".into();
+        store.2.insert(
+            target_pool,
+            BTreeMap::from([(original.package.service.sha256.clone(), different)]),
+        );
+        assert!(
+            store
+                .place_prepared(service_id, target_pool, resources)
+                .is_err()
+        );
+        assert_eq!(store.service(service_id)?.pool_id, Some(original_pool));
+
+        store.2.insert(
+            target_pool,
+            BTreeMap::from([(
+                original.package.service.sha256.clone(),
+                original.http_terminals.clone(),
+            )]),
+        );
+        let moved = store.place_prepared(service_id, target_pool, resources)?;
+        assert_eq!(moved.pool_id, Some(target_pool));
+        assert_eq!(moved.http_terminals, original.http_terminals);
+        Ok(())
     }
 
     #[test]
@@ -3097,6 +3276,90 @@ mod tests {
         // An Agent retry after the acknowledgement must be harmless.
         store.poll(pool, "certificate", &capacity, &[bad], &[], true)?;
         assert_eq!(store.operation(restart.id)?.phase, Phase::Failed);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_workload_config_does_not_block_other_tasks() -> Result<()> {
+        use crate::protocol::DispatchApplication;
+
+        for revoked_grant in [true, false] {
+            let (dir, mut store, pool, [invalid, healthy]) = application_fixture()?;
+            let original_key_path = dir.path().join("original-workload-key");
+            let replacement_key_path = dir.path().join("replacement-workload-key");
+            std::fs::write(&original_key_path, "ab".repeat(32))?;
+            std::fs::write(&replacement_key_path, "cd".repeat(32))?;
+            store.1 = Some(crate::workload_config::ConfigKey::read(
+                &replacement_key_path,
+            )?);
+            let original_key = crate::workload_config::ConfigKey::read(&original_key_path)?;
+
+            store.tx(|tx| {
+                let mut service = load_service(tx, invalid)?;
+                if revoked_grant {
+                    service.http_terminals.insert(
+                        "search".into(),
+                        actr_protocol::managed_egress::ManagedHttpTerminal {
+                            url: "http://search.example.com/".into(),
+                            method: "GET".into(),
+                            data_classes: vec!["public".into()],
+                            bearer: false,
+                        },
+                    );
+                } else {
+                    let value = crate::protocol::WorkloadConfig(BTreeMap::from([(
+                        "token".into(),
+                        serde_json::json!("test-token"),
+                    )]));
+                    service.workload_config = Some(original_key.seal(
+                        service.id,
+                        &service.package.service.sha256,
+                        &value,
+                    )?);
+                }
+                save_service(tx, &service)
+            })?;
+
+            let provision = |service_id, realm: &str| -> Result<Operation> {
+                let request = DispatchApplication {
+                    operation_id: Uuid::new_v4(),
+                    service_id,
+                    dependency_services: BTreeMap::new(),
+                    placements: BTreeMap::from([(service_id, pool)]),
+                    realm_profile: "signed profile".into(),
+                    agent_redeems_invite: false,
+                };
+                let operation = store.launch_application(
+                    &request,
+                    vec![placement(&store, service_id)?],
+                    realm,
+                    realm,
+                    true,
+                )?;
+                let mut deployment = deployment_fixture(&store.service(service_id)?);
+                deployment.realm = realm.into();
+                store.provisioned(operation.clone(), deployment, None)?;
+                Ok(operation)
+            };
+            let rejected = provision(invalid, "invalid@example.com")?;
+            let next = provision(healthy, "healthy@example.com")?;
+
+            let delivered = store
+                .poll_next_task(pool, "certificate", false, |_| unreachable!())?
+                .context("unrelated Service must still be dispatched in the same poll")?;
+            assert_eq!(delivered.task.operation_id, next.id);
+            assert!(delivered.task.deployment.workload_config.is_empty());
+            let operation = store.operation(rejected.id)?;
+            assert_eq!(operation.phase, Phase::Failed);
+            assert!(!operation.claimed);
+            let reason = if revoked_grant {
+                "resource pool HTTP grant does not match the prepared Service"
+            } else {
+                "could not decrypt workload configuration"
+            };
+            assert!(operation.detail.contains(reason));
+            assert_eq!(store.service(invalid)?.state, "failed");
+        }
         Ok(())
     }
 
@@ -3671,6 +3934,8 @@ mod tests {
                 publisher_id: None,
             },
             prepared_resources: None,
+            workload_config: None,
+            http_terminals: Default::default(),
             state: state.into(),
             pool_id,
             lease_id: None,
@@ -3701,6 +3966,8 @@ mod tests {
                 generate_peer_acl: false,
                 dependencies: BTreeMap::new(),
                 public_https: BTreeMap::new(),
+                http_terminals: Default::default(),
+                workload_config: Default::default(),
                 cpu_millis: 500,
                 memory_bytes: 512 * 1024 * 1024,
                 storage_bytes: 1024 * 1024 * 1024,
@@ -3783,6 +4050,8 @@ mod tests {
                 publisher_id: None,
             },
             prepared_resources: None,
+            workload_config: None,
+            http_terminals: Default::default(),
             state: "failed".into(),
             pool_id: Some(pool),
             lease_id: None,

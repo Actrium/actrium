@@ -50,6 +50,8 @@ pub struct Config {
     pub loran_ca: Option<PathBuf>,
     pub realm_signing_keys: PathBuf,
     pub public_https: BTreeMap<String, BTreeMap<String, String>>,
+    pub workload_config_key_file: Option<PathBuf>,
+    pub http_terminals: actr_protocol::managed_egress::ManagedHttpGrants,
     pub realm_domain: String,
 }
 
@@ -134,6 +136,7 @@ struct App {
     dispatch_cert_fingerprint: String,
     enroll_permits: Arc<tokio::sync::Semaphore>,
     public_https: BTreeMap<String, BTreeMap<String, String>>,
+    http_terminals: actr_protocol::managed_egress::ManagedHttpGrants,
     admission: Arc<dyn ServiceInviteAuthority>,
 }
 
@@ -218,8 +221,13 @@ impl Server {
             .map_err(anyhow::Error::msg)?;
         let (dispatch_identity_pem, dispatch_cert_fingerprint) =
             crate::tls::new_internal_client_identity(&config.agent_ca, &config.agent_ca_key)?;
+        let mut http_terminals = config.http_terminals;
+        crate::workload_config::normalize_grants(&mut http_terminals)?;
         let state = Arc::new(App {
-            store: Store::open(&config.database)?,
+            store: Store::open(&config.database)?.with_workload_config(
+                config.workload_config_key_file.as_deref(),
+                http_terminals.clone(),
+            )?,
             catalog: config
                 .catalog
                 .map(Catalog::load)
@@ -242,6 +250,7 @@ impl Server {
             dispatch_cert_fingerprint,
             enroll_permits: Arc::new(tokio::sync::Semaphore::new(4)),
             public_https: config.public_https,
+            http_terminals,
             admission,
         });
         let listener = Listener::bind(
@@ -418,21 +427,34 @@ async fn reconcile(state: Shared) {
                             continue;
                         }
                     };
-                    let result = state
-                        .loran
-                        .provision(
-                            &service,
-                            operation.detail == "open",
-                            &state.store,
-                            &state.catalog,
-                            bindings,
-                            state
-                                .public_https
-                                .get(&service.package.service.sha256)
-                                .cloned()
-                                .unwrap_or_default(),
-                        )
-                        .await;
+                    let allowed = service
+                        .pool_id
+                        .and_then(|pool| state.http_terminals.get(&pool))
+                        .and_then(|grants| grants.get(&service.package.service.sha256));
+                    let grants_match = service.http_terminals.iter().all(|(alias, grant)| {
+                        allowed.and_then(|grants| grants.get(alias)) == Some(grant)
+                    });
+                    let result = if !grants_match {
+                        Err(anyhow::anyhow!(
+                            "resource pool HTTP grant changed before provisioning"
+                        ))
+                    } else {
+                        state
+                            .loran
+                            .provision(
+                                &service,
+                                operation.detail == "open",
+                                &state.store,
+                                &state.catalog,
+                                bindings,
+                                state
+                                    .public_https
+                                    .get(&service.package.service.sha256)
+                                    .cloned()
+                                    .unwrap_or_default(),
+                            )
+                            .await
+                    };
                     let saved = {
                         let state = state.clone();
                         tokio::task::spawn_blocking(move || match result {
@@ -548,6 +570,8 @@ fn admin_service(service: Service) -> Result<Value> {
         .as_object_mut()
         .context("Service must serialize as a JSON object")?;
     let app_id = fields.remove("realm").unwrap_or(Value::Null);
+    let configured = fields.remove("workload_config").is_some();
+    fields.insert("workload_configured".into(), Value::Bool(configured));
     fields.insert("app_id".into(), app_id);
     Ok(view)
 }
@@ -655,11 +679,59 @@ impl Server {
         })
     }
 
+    pub async fn verified_service_archive(
+        &self,
+        service_digest: &str,
+        publisher_id: Option<Uuid>,
+    ) -> Api<std::path::PathBuf> {
+        let state = self.state.clone();
+        let package = if let Some(id) = publisher_id {
+            let state = state.clone();
+            let publisher = store_blocking({
+                let state = state.clone();
+                move || state.store.publisher(id)
+            })
+            .await?;
+            state
+                .publishers
+                .prepare(&publisher, service_digest, None, &state.catalog)
+                .await?
+        } else {
+            state
+                .loran
+                .prepare_package(service_digest, None, &state.catalog)
+                .await?
+        };
+        Ok(state.catalog.path(&package.service.sha256)?)
+    }
+
+    // Prepare verifies the package independently of the UI's signed form projection.
+    fn validate_configuration(
+        state: &App,
+        package: &crate::protocol::Package,
+        pool: Uuid,
+        values: crate::protocol::WorkloadConfig,
+    ) -> Api<crate::workload_config::PreparedConfig> {
+        let file = std::fs::File::open(state.catalog.path(&package.service.sha256)?)
+            .map_err(anyhow::Error::from)?;
+        let grants = state
+            .http_terminals
+            .get(&pool)
+            .and_then(|rules| rules.get(&package.service.sha256));
+        let terminals = crate::workload_config::validate(&file, &values, grants)
+            .map_err(|error| ApiError(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
+        Ok(crate::workload_config::PreparedConfig { values, terminals })
+    }
+
     pub async fn prepare_published(&self, input: PreparePublished) -> Api<PreparedService> {
         let state = self.state.clone();
         check_name(&input.name)?;
         let key = format!("loran-prepare:{}", input.request_id);
-        let fingerprint = serde_json::to_string(&input).map_err(anyhow::Error::from)?;
+        let fingerprint = if input.workload_config.is_empty() {
+            serde_json::to_string(&input).map_err(anyhow::Error::from)?
+        } else {
+            state.store.workload_key()?.fingerprint(&input)?
+        };
         let existing = {
             let state = state.clone();
             let key = key.clone();
@@ -676,10 +748,17 @@ impl Server {
                 let name = input.name;
                 let pool = input.pool_id;
                 let resources = input.resources;
+                let configuration =
+                    Self::validate_configuration(&state, &package, pool, input.workload_config)?;
                 store_blocking(move || {
-                    state
-                        .store
-                        .prepare(package, name, pool, resources, &key, &fingerprint)
+                    state.store.prepare_configured(
+                        package,
+                        name,
+                        pool,
+                        resources,
+                        (&key, &fingerprint),
+                        configuration,
+                    )
                 })
                 .await?
             }
@@ -843,6 +922,14 @@ impl Server {
                     .loran
                     .prepare_published(&release, &state.catalog)
                     .await?;
+                // This endpoint does not accept workload configuration. Validate
+                // the empty input before reserving a Service or provisioning a Realm.
+                Self::validate_configuration(
+                    &state,
+                    &package,
+                    release.pool_id,
+                    Default::default(),
+                )?;
                 store_blocking(move || {
                     state.store.deploy_published(
                         package,
@@ -1165,12 +1252,14 @@ struct Prepare {
     front: Option<String>,
     pool_id: Uuid,
     resources: crate::protocol::Resources,
+    #[serde(default)]
+    workload_config: crate::protocol::WorkloadConfig,
 }
 
 async fn prepare(State(state): State<Shared>, Json(input): Json<Prepare>) -> Api<Json<Value>> {
     check_name(&input.name)?;
     let key = input.request_id.to_string();
-    let fingerprint = serde_json::to_string(&(
+    let fields = (
         "prepare",
         &input.name,
         &input.package,
@@ -1178,8 +1267,15 @@ async fn prepare(State(state): State<Shared>, Json(input): Json<Prepare>) -> Api
         &input.front,
         input.pool_id,
         input.resources,
-    ))
-    .map_err(anyhow::Error::from)?;
+    );
+    let fingerprint = if input.workload_config.is_empty() {
+        serde_json::to_string(&fields).map_err(anyhow::Error::from)?
+    } else {
+        state
+            .store
+            .workload_key()?
+            .fingerprint(&(fields, &input.workload_config))?
+    };
     let existing = {
         let state = state.clone();
         let key = key.clone();
@@ -1226,10 +1322,17 @@ async fn prepare(State(state): State<Shared>, Json(input): Json<Prepare>) -> Api
     let name = input.name;
     let pool = input.pool_id;
     let resources = input.resources;
+    let configuration =
+        Server::validate_configuration(&state, &package, pool, input.workload_config)?;
     let service = store_blocking(move || {
-        state
-            .store
-            .prepare(package, name, pool, resources, &key, &fingerprint)
+        state.store.prepare_configured(
+            package,
+            name,
+            pool,
+            resources,
+            (&key, &fingerprint),
+            configuration,
+        )
     })
     .await?;
     Ok(Json(admin_service(service)?))

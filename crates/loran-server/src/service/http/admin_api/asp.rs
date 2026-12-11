@@ -147,6 +147,41 @@ pub(super) async fn deploy(
     Ok((StatusCode::ACCEPTED, Json(receipt)))
 }
 
+#[derive(serde::Deserialize)]
+pub(super) struct ProfileQuery {
+    service_digest: String,
+    publisher_id: Option<Uuid>,
+}
+
+pub(super) async fn profile_keys(State(state): State<Arc<AdminApiState>>) -> Json<Value> {
+    Json(
+        state
+            .package_uploads
+            .as_ref()
+            .map_or_else(|| json!({ "keys": [] }), |store| store.profile_keys()),
+    )
+}
+
+pub(super) async fn package_profile(
+    State(state): State<Arc<AdminApiState>>,
+    axum::extract::Query(query): axum::extract::Query<ProfileQuery>,
+) -> Result<Response, ApiError> {
+    let uploads = package_store(&state)?;
+    let asp = hosted_asp(&state)?.clone();
+    match uploads
+        .package_profile(asp, query.service_digest, query.publisher_id)
+        .await?
+    {
+        Some(profile) => Ok(Json(profile).into_response()),
+        None => Ok((
+            StatusCode::ACCEPTED,
+            [(header::RETRY_AFTER, "1")],
+            Json(json!({"status":"preparing"})),
+        )
+            .into_response()),
+    }
+}
+
 pub(super) async fn prepare(
     State(state): State<Arc<AdminApiState>>,
     Json(input): Json<PreparePublished>,

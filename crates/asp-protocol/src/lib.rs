@@ -120,6 +120,23 @@ pub struct PublishedRelease {
     pub size: u64,
 }
 
+/// Submitted instance values can contain credentials.
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct WorkloadConfig(pub BTreeMap<String, serde_json::Value>);
+
+impl WorkloadConfig {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl std::fmt::Debug for WorkloadConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("WorkloadConfig(<redacted>)")
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct PreparePublished {
     pub request_id: Uuid,
@@ -127,6 +144,8 @@ pub struct PreparePublished {
     pub service_digest: String,
     pub pool_id: Uuid,
     pub resources: Resources,
+    #[serde(default, skip_serializing_if = "WorkloadConfig::is_empty")]
+    pub workload_config: WorkloadConfig,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -305,6 +324,10 @@ pub struct Deployment {
     pub dependencies: BTreeMap<String, actr_protocol::managed_egress::ManagedActrBinding>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub public_https: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub http_terminals: BTreeMap<String, actr_protocol::managed_egress::ManagedHttpTerminal>,
+    #[serde(default, skip_serializing_if = "WorkloadConfig::is_empty")]
+    pub workload_config: WorkloadConfig,
     #[serde(default)]
     pub generate_peer_acl: bool,
     pub open_join: bool,

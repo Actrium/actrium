@@ -360,6 +360,19 @@ impl Context for WasmContext {
         .map_err(wit_actr_error_to_proto)
     }
 
+    async fn workload_config(&self) -> ActrResult<Bytes> {
+        wit_host::workload_config(self.ctx_token)
+            .map(Bytes::from)
+            .map_err(wit_actr_error_to_proto)
+    }
+
+    async fn http_request(&self, alias: &str, body: Bytes) -> ActrResult<Bytes> {
+        wit_host::http_request(self.ctx_token, alias.to_owned(), body.to_vec())
+            .await
+            .map(Bytes::from)
+            .map_err(wit_actr_error_to_proto)
+    }
+
     async fn https_request(&self, alias: &str, body: Bytes) -> ActrResult<Bytes> {
         wit_host::https_request(self.ctx_token, alias.to_owned(), body.to_vec())
             .await

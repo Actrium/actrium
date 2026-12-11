@@ -122,6 +122,7 @@ pub(crate) fn validate_oci_manifest(manifest: &ActrPackageManifest) -> Result<()
                 | STREAM_SEND
                 | egress::ACTR_CALL_CAPABILITY
                 | egress::HTTPS_CAPABILITY
+                | egress::HTTP_CAPABILITY
         ) || !capabilities.insert(capability.as_str())
         {
             return Err(invalid(format!(

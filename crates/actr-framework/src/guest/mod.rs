@@ -491,19 +491,14 @@ macro_rules! entry {
                     unsafe { std::slice::from_raw_parts(init_ptr, init_len) }
                 };
 
-                // TODO: `actr_init` currently only validates that `InitPayloadV1`
-                // is decodable. The payload fields themselves are not yet
-                // consumed by the guest runtime on the dynclib path. This is a
-                // legacy gap carried forward from the previous init model.
-                if $crate::guest::dynclib_abi::decode_message::<$crate::guest::dynclib_abi::InitPayloadV1>(
-                    init_bytes,
-                )
-                .is_err()
-                {
-                    return $crate::guest::dynclib_abi::code::PROTOCOL_ERROR;
-                }
+                let init = match $crate::guest::dynclib_abi::decode_message::<
+                    $crate::guest::dynclib_abi::InitPayloadV1
+                >(init_bytes) {
+                    Ok(init) => init,
+                    Err(_) => return $crate::guest::dynclib_abi::code::PROTOCOL_ERROR,
+                };
 
-                if $crate::guest::dynclib::initialize().is_err() {
+                if $crate::guest::dynclib::initialize(init.workload_config).is_err() {
                     return $crate::guest::dynclib_abi::code::INIT_FAILED;
                 }
 
@@ -516,6 +511,19 @@ macro_rules! entry {
                     __ACTR_WORKLOAD = Some(workload);
                 }
                 $crate::guest::dynclib_abi::code::SUCCESS
+            }
+
+            /// Initialize a guest that accepts workload configuration in its init payload.
+            ///
+            /// # Safety
+            /// The arguments must meet the same requirements as `actr_init`.
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn actr_init_with_config_v1(
+                vtable: *const $crate::guest::vtable::HostVTable,
+                init_ptr: *const u8,
+                init_len: usize,
+            ) -> i32 {
+                unsafe { actr_init(vtable, init_ptr, init_len) }
             }
 
             /// Look up the generated reply mode without accessing an actr instance.

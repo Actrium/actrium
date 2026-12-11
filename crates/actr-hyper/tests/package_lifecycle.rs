@@ -65,6 +65,7 @@ fn test_runtime_config(
         package_path: None,
         web: None,
         storage_root: None,
+        workload_config: Default::default(),
         wasi_data_dir: None,
         wasi_data_access: actr_config::WasiDataAccess::default(),
         oci: None,
@@ -83,6 +84,7 @@ fn build_package(
     path: String,
     signing_key: &SigningKey,
     requested_fuel: Option<u64>,
+    config: std::collections::BTreeMap<String, actr_pack::deployment::ConfigField>,
 ) -> WorkloadPackage {
     let mut manifest = actr_pack::ActrPackageManifest::from_toml(include_str!(
         "../../actr-pack/tests/fixtures/registration-v2.toml"
@@ -97,6 +99,7 @@ fn build_package(
     }
     .into();
     manifest.workload.entry = path.clone();
+    manifest.workload.config = config;
     manifest.workload.wasm = requested_fuel.map(|fuel| actr_pack::WasmWorkloadDescriptor {
         fuel_per_invocation: std::num::NonZeroU64::new(fuel).unwrap(),
     });
@@ -166,6 +169,7 @@ async fn attach_wasm_package_invokes_on_start_and_aborts_on_error() {
         "bin/actr.wasm".to_string(),
         &signing_key,
         None,
+        Default::default(),
     );
 
     assert_package_on_start_failure(package, signing_key.verifying_key(), "LifecycleWasm").await;
@@ -197,6 +201,7 @@ async fn signed_wasm_fuel_controls_workload_instantiation() {
             "bin/actr.wasm".into(),
             &signing_key,
             Some(requested_fuel),
+            Default::default(),
         );
         let config =
             dev_config_with_key(&dir, &signing_key.verifying_key()).with_wasm_fuel_policy(policy);
@@ -236,6 +241,7 @@ async fn signed_wasm_start_exceeds_default_ceiling_but_succeeds_with_higher_ceil
         "bin/actr.wasm".into(),
         &signing_key,
         Some(requested_fuel.get()),
+        Default::default(),
     );
     let mut server = TestSignalingServer::start().await.unwrap();
 
@@ -333,7 +339,85 @@ async fn attach_dynclib_package_invokes_on_start_and_aborts_on_error() {
         format!("bin/actr{}", dynclib_suffix()),
         &signing_key,
         None,
+        Default::default(),
     );
 
     assert_package_on_start_failure(package, signing_key.verifying_key(), "LifecycleDynClib").await;
+}
+
+#[cfg(feature = "dynclib-engine")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signed_native_package_validates_and_delivers_instance_config() {
+    use actr_pack::deployment::{ConfigField, ConfigType};
+    use std::collections::BTreeMap;
+
+    let signing_key = SigningKey::from_bytes(&rand::Rng::r#gen(&mut OsRng));
+    let binary = std::fs::read(fixture_so_path()).unwrap();
+    let config = BTreeMap::from([
+        (
+            "enabled".into(),
+            ConfigField {
+                kind: ConfigType::Boolean,
+                required: true,
+                sensitive: false,
+                description: None,
+            },
+        ),
+        (
+            "max_tokens".into(),
+            ConfigField {
+                kind: ConfigType::Integer,
+                required: true,
+                sensitive: false,
+                description: None,
+            },
+        ),
+    ]);
+    let name = "ConfiguredDynClib";
+    let package = build_package(
+        &binary,
+        name,
+        &current_native_target(),
+        format!("bin/actr{}", dynclib_suffix()),
+        &signing_key,
+        None,
+        config,
+    );
+    let mut server = TestSignalingServer::start().await.unwrap();
+    let dir = TempDir::new().unwrap();
+    let hyper = Hyper::new(dev_config_with_key(&dir, &signing_key.verifying_key()))
+        .await
+        .unwrap();
+
+    let missing = test_runtime_config(&dir, &server, name);
+    let error = Node::from_hyper(hyper, missing)
+        .attach(&package)
+        .await
+        .err()
+        .expect("missing instance configuration must reject the signed Native package");
+    assert!(
+        error
+            .to_string()
+            .contains("missing required workload field")
+    );
+
+    let dir = TempDir::new().unwrap();
+    let hyper = Hyper::new(dev_config_with_key(&dir, &signing_key.verifying_key()))
+        .await
+        .unwrap();
+    let mut configured = test_runtime_config(&dir, &server, name);
+    configured.workload_config =
+        actr_config::WorkloadValues(toml::from_str("enabled = false\nmax_tokens = 1024").unwrap());
+    let attached = Node::from_hyper(hyper, configured)
+        .attach(&package)
+        .await
+        .unwrap();
+    let registered = attached.register(&issuer_endpoint(&server)).await.unwrap();
+    let reference = registered
+        .start()
+        .await
+        .expect("Native on_start must see the instance configuration");
+    reference.shutdown();
+    reference.wait_for_shutdown().await;
+    server.shutdown().await;
 }

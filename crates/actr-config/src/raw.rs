@@ -54,11 +54,17 @@ pub struct ManifestRawConfig {
     pub build: Option<RawBuildConfig>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RawWorkloadConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wasm: Option<RawWasmWorkloadConfig>,
+
+    #[serde(default, skip_serializing_if = "toml::Table::is_empty")]
+    pub config: toml::Table,
+
+    #[serde(default, skip_serializing_if = "toml::Table::is_empty")]
+    pub http: toml::Table,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

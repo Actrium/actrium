@@ -2228,6 +2228,9 @@ async fn workload(
     if let Some(ceiling) = fuel.wasm_max_fuel_per_invocation {
         config["hyper"]["wasm_max_fuel_per_invocation"] = json!(ceiling);
     }
+    if !deployment.workload_config.is_empty() {
+        config["hyper"]["workload_config"] = serde_json::to_value(&deployment.workload_config)?;
+    }
     let config_path = state.join("actr.toml");
     private_write(&config_path, toml::to_string(&config)?.as_bytes())?;
     let mut runtime = Command::new(actr);
@@ -2256,6 +2259,7 @@ async fn workload(
             source_sha256: deployment.package.service.sha256,
             dependencies: deployment.dependencies,
             public_https: deployment.public_https,
+            http_terminals: deployment.http_terminals,
         };
         let path = state.join("managed-egress.json");
         private_write(&path, &serde_json::to_vec(&egress)?)?;
@@ -2836,6 +2840,8 @@ mod tests {
                 generate_peer_acl: false,
                 dependencies: BTreeMap::new(),
                 public_https: BTreeMap::new(),
+                http_terminals: Default::default(),
+                workload_config: Default::default(),
                 cpu_millis: 500,
                 memory_bytes: 512 * 1024 * 1024,
                 storage_bytes: 1024 * 1024 * 1024,

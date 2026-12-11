@@ -22,4 +22,21 @@ pub struct ManagedActrEgress {
     /// Operator-approved public HTTPS GET terminals, keyed by signed alias.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub public_https: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub http_terminals: BTreeMap<String, ManagedHttpTerminal>,
 }
+
+/// An exact, operator-approved HTTP or HTTPS terminal for this instance.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedHttpTerminal {
+    pub url: String,
+    pub method: String,
+    pub data_classes: Vec<String>,
+    #[serde(default)]
+    pub bearer: bool,
+}
+
+/// Resource pool, package digest and alias in that order.
+pub type ManagedHttpGrants =
+    BTreeMap<uuid::Uuid, BTreeMap<String, BTreeMap<String, ManagedHttpTerminal>>>;

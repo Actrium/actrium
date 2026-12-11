@@ -269,6 +269,13 @@ fn default_package_file_name(config_path: &Path, target: &str) -> Result<String>
     }
 }
 
+pub(super) fn project_privacy_contract_path(manifest: &Path) -> PathBuf {
+    manifest
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(actr_pack::egress::PRIVACY_CONTRACT_PATH)
+}
+
 pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActrPackOptions> {
     let (signing_key, keychain_publisher) = load_signing_key_with_publisher(&input.key_path)?;
     let config = ConfigParser::from_manifest_file(&input.config_path).with_context(|| {
@@ -287,6 +294,13 @@ pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActrPackOptio
         config.wasm_fuel_per_invocation.is_none() || profile == COMPONENT_PROFILE_V1,
         "[workload.wasm] requires an actr.component/1 target (wasm32-wasip2)"
     );
+    let workload_config = toml::Value::Table(config.workload_config)
+        .try_into()
+        .context("Invalid [workload.config]")?;
+    let workload_http: BTreeMap<String, actr_pack::deployment::HttpBinding> =
+        toml::Value::Table(config.workload_http)
+            .try_into()
+            .context("Invalid [workload.http]")?;
     let mut files = Vec::new();
     let mut payloads = BTreeMap::new();
     let mut add_file = |path: &str, role: &str, media_type: &str, bytes: Vec<u8>| -> Result<()> {
@@ -327,6 +341,27 @@ pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActrPackOptio
             proto.content.as_bytes().to_vec(),
         )?;
     }
+
+    let required_capabilities = if workload_http.is_empty() {
+        Vec::new()
+    } else {
+        let path = project_privacy_contract_path(&input.config_path);
+        anyhow::ensure!(
+            !super::pkg::same_output(&input.output_path, &path)?,
+            "package output must differ from the Privacy Contract"
+        );
+        let contents = std::fs::read(&path)
+            .with_context(|| format!("Failed to read Privacy Contract {}", path.display()))?;
+        let capabilities =
+            actr_pack::egress::privacy_contract_capabilities(&contents, &actr.to_string_repr())?;
+        add_file(
+            actr_pack::egress::PRIVACY_CONTRACT_PATH,
+            "contract",
+            "application/toml",
+            contents,
+        )?;
+        capabilities
+    };
 
     let mut dependencies = BTreeMap::new();
     if let Some(lock) = lock {
@@ -377,6 +412,8 @@ pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActrPackOptio
             version: actr.version.clone(),
         },
         workload: WorkloadDescriptor {
+            config: workload_config,
+            http: workload_http,
             profile: profile.into(),
             entry: entry.into(),
             rpc_contract,
@@ -391,7 +428,7 @@ pub(crate) fn prepare_package(input: &PackageBuildInput) -> Result<ActrPackOptio
         host: HostRequirements {
             profile: "actr.host/1".into(),
             api: "^1.0.0".into(),
-            required_capabilities: Vec::new(),
+            required_capabilities,
             optional_capabilities: Vec::new(),
         },
         dependencies,
@@ -653,6 +690,126 @@ mod tests {
         fs::write(&input.config_path, source.replace("100_000_000", "0")).unwrap();
         input.target = "wasm32-wasip2".into();
         assert!(prepare_package(&input).is_err());
+    }
+
+    #[test]
+    fn project_deployment_configuration_is_preserved_in_the_signed_package() {
+        use actr_pack::deployment::ConfigType;
+        use actr_pack::egress::{HTTP_CAPABILITY, HTTPS_CAPABILITY, PRIVACY_CONTRACT_PATH};
+
+        let dir = TempDir::new().unwrap();
+        let config_path = write_manifest(&dir, "1.0.0");
+        let source = fs::read_to_string(&config_path).unwrap();
+        fs::write(
+            dir.path().join("base.toml"),
+            format!(
+                "{source}{}",
+                r#"
+[workload.config]
+model_url = { type = "string", required = true }
+model_key = { type = "string", required = true }
+
+[workload.http.model]
+url_param = "model_url"
+credential_param = "model_key"
+"#
+            ),
+        )
+        .unwrap();
+        let source = source.replace("edition = 1", "edition = 1\ninherit = \"base.toml\"");
+        fs::write(
+            &config_path,
+            format!(
+                "{source}{}",
+                r#"
+[workload.config]
+search_url = { type = "string", required = true }
+enable_search = { type = "boolean", required = true }
+
+[workload.http.search]
+url_param = "search_url"
+"#
+            ),
+        )
+        .unwrap();
+        let privacy_path = dir.path().join(PRIVACY_CONTRACT_PATH);
+        fs::create_dir_all(privacy_path.parent().unwrap()).unwrap();
+        fs::write(
+            &privacy_path,
+            r#"
+[privacy_contract]
+schema_version = 2
+release_id = "acme/Echo@1.0.0"
+
+[[privacy_contract.actr_role]]
+role = "service"
+actr_type = "acme/Echo@1.0.0"
+
+[[privacy_contract.terminal]]
+alias = "model"
+source = "service"
+destination = "deployment"
+scheme = "https"
+method = "POST"
+required = true
+data_classes = ["model_input"]
+bearer = true
+
+[[privacy_contract.terminal]]
+alias = "search"
+source = "service"
+destination = "deployment"
+scheme = "http"
+method = "POST"
+required = true
+data_classes = ["search_query"]
+"#,
+        )
+        .unwrap();
+        let binary_path = dir.path().join("actr.wasm");
+        fs::write(&binary_path, b"component").unwrap();
+        let key_path = dir.path().join("key.json");
+        let signing_key = write_keychain(&key_path, Some("acme"));
+
+        let options = prepare_package(&PackageBuildInput {
+            config_path,
+            binary_path,
+            key_path,
+            output_path: dir.path().join("component.actr"),
+            target: "wasm32-wasip2".into(),
+            resources: vec![],
+        })
+        .unwrap();
+        let package = actr_pack::pack_actr_package(&options).unwrap();
+        let verified =
+            actr_pack::verify_actr_package(&package, &signing_key.verifying_key()).unwrap();
+        assert_eq!(verified.manifest.workload.config.len(), 4);
+        assert!(verified.manifest.workload.config["model_key"].required);
+        assert_eq!(
+            verified.manifest.workload.config["enable_search"].kind,
+            ConfigType::Boolean
+        );
+        assert_eq!(
+            verified.manifest.workload.http["model"]
+                .credential_param
+                .as_deref(),
+            Some("model_key")
+        );
+        assert_eq!(
+            verified.manifest.workload.http["search"].url_param,
+            "search_url"
+        );
+        assert_eq!(
+            verified.manifest.host.required_capabilities,
+            [HTTP_CAPABILITY, HTTPS_CAPABILITY]
+        );
+        assert_eq!(
+            verified
+                .manifest
+                .read_declared_file(&package, PRIVACY_CONTRACT_PATH, 4096)
+                .unwrap(),
+            fs::read(&privacy_path).unwrap()
+        );
     }
 
     #[test]

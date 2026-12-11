@@ -46,6 +46,7 @@ use super::AdminApiState;
 
 mod catalog;
 mod pending;
+mod profile;
 use pending::PendingSegments;
 
 #[derive(Clone, Serialize)]
@@ -66,6 +67,8 @@ pub(in crate::service::http) struct PackageUploads {
     pending: Arc<PendingSegments>,
     artifact_url: Url,
     transfers: Arc<Semaphore>,
+    profile_signer: Option<profile::ProfileSigner>,
+    profile_jobs: profile::ProfileJobs,
 }
 
 impl PackageUploads {
@@ -82,7 +85,7 @@ impl PackageUploads {
             );
             return Ok(Some(directory.clone()));
         }
-        if packages.release_signers.is_empty() {
+        if packages.release_signers.is_empty() && packages.package_profile_signer.is_none() {
             return Ok(None);
         }
         Ok(Some(std::path::absolute(
@@ -90,7 +93,7 @@ impl PackageUploads {
         )?))
     }
 
-    pub(in crate::service::http) fn configured(
+    pub(in crate::service::http) async fn configured(
         config: &LoranConfig,
     ) -> anyhow::Result<Option<Arc<Self>>> {
         let Some(directory) = Self::store_directory(config)? else {
@@ -105,6 +108,8 @@ impl PackageUploads {
             directory,
             artifact_url: Url::parse(&format!("{origin}/actr/packages/artifact"))?,
             transfers: Arc::new(Semaphore::new(2)),
+            profile_signer: profile::ProfileSigner::configured(config).await?,
+            profile_jobs: Default::default(),
         })))
     }
 
@@ -571,12 +576,31 @@ async fn publish(
     permit: Option<OwnedSemaphorePermit>,
 ) -> Result<Json<Value>, ApiError> {
     let manifest = read_actr_package_file_manifest(&file).map_err(invalid_package)?;
-    let key = publisher_key(&manifest, &headers).await?;
+    let key = if uploads.profile_signer.is_some() {
+        publisher_key(&manifest, &HeaderMap::new()).await?
+    } else {
+        publisher_key(&manifest, &headers).await?
+    };
+    let build_profile = uploads.profile_signer.is_some() || !manifest.workload.config.is_empty();
+    let validated = Arc::clone(&uploads);
+    let (mut file, index, manifest) = spawn_blocking(move || {
+        verify(&mut file, &manifest, &key, &index, &validated.directory)?;
+        Ok::<_, PackError>((file, index, manifest))
+    })
+    .await
+    .map_err(internal)?
+    .map_err(invalid_package)?;
+    if build_profile {
+        uploads
+            .sign_profile(
+                file.try_clone().map_err(internal)?,
+                index.archive_sha256.clone(),
+            )
+            .await?;
+    }
+
     spawn_blocking(move || {
         let _permit = permit;
-        verify(&mut file, &manifest, &key, &index, &uploads.directory)?;
-        // A listing becomes visible when the Store publishes the archive's
-        // index. Record metadata first so that no commit can omit the entry.
         catalog::register(
             &uploads.directory,
             &index.archive_sha256,
@@ -678,6 +702,8 @@ mod tests {
             pending: Arc::new(PendingSegments::new(directory.path())),
             artifact_url: Url::parse("https://packages.example/actr/packages/artifact").unwrap(),
             transfers: Arc::new(Semaphore::new(1)),
+            profile_signer: None,
+            profile_jobs: Default::default(),
         };
         (directory, uploads)
     }

@@ -25,6 +25,7 @@ pub struct DynclibContext {
     vtable: *const HostVTable,
     bridge_token: u64,
     retained: bool,
+    workload_config: Bytes,
     self_id: ActrId,
     caller_id: Option<ActrId>,
     request_id: String,
@@ -115,6 +116,7 @@ impl DynclibContext {
             return Err(ActrError::Internal("HostVTable pointer is null".into()));
         }
 
+        let workload_config = super::runtime::workload_config()?;
         let retain_code = unsafe { ((*vtable).retain_context)(bridge_token) };
         if retain_code != abi::code::SUCCESS {
             return Err(ActrError::Internal(format!(
@@ -126,6 +128,7 @@ impl DynclibContext {
             vtable,
             bridge_token,
             retained: true,
+            workload_config,
             self_id: ctx.self_id,
             caller_id: ctx.caller_id,
             request_id: ctx.request_id,
@@ -224,6 +227,7 @@ impl Clone for DynclibContext {
             vtable: self.vtable,
             bridge_token: self.bridge_token,
             retained: code == abi::code::SUCCESS,
+            workload_config: self.workload_config.clone(),
             self_id: self.self_id.clone(),
             caller_id: self.caller_id.clone(),
             request_id: self.request_id.clone(),
@@ -242,6 +246,10 @@ impl Drop for DynclibContext {
 
 #[async_trait]
 impl Context for DynclibContext {
+    async fn workload_config(&self) -> ActrResult<Bytes> {
+        Ok(self.workload_config.clone())
+    }
+
     fn self_id(&self) -> &ActrId {
         &self.self_id
     }

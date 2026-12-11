@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { Plus, RefreshCw } from "lucide-react";
 import { api, type AspInventory, type AspResources, type PublishedPackage } from "../../lib/api";
+import { readWorkloadConfig, verifyPackageProfile, type PackageProfileField } from "../../lib/package-profile";
 import { formatAspResources } from "../../lib/asp-resources";
 import { operationId } from "../../lib/utils";
 import { ManagementDialog } from "../../components/ui/ManagementDialog";
@@ -78,6 +79,11 @@ export function PublishedServices({
   const [page, setPage] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [releaseRefresh, setReleaseRefresh] = useState(0);
+  const [formProfile, setFormProfile] = useState<{ selection: string; fields: PackageProfileField[] } | null>(null);
+  const [profileError, setProfileError] = useState("");
+  const [profileRetry, setProfileRetry] = useState(0);
+  const selection = `${source}/${release}`;
+  const fields = formProfile?.selection === selection ? formProfile.fields : null;
   const attempt = useRef<{ fingerprint: string; id: string } | null>(null);
   const selectedProfile = source === "local"
     ? localReleases.find((item) => item.sha256 === release)?.runtime
@@ -120,14 +126,60 @@ export function PublishedServices({
     return () => controller.abort();
   }, [dialog, source, releaseRefresh]);
 
+  useEffect(() => {
+    if (!dialog || !release) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    setFormProfile(null);
+    setProfileError("");
+    attempt.current = null;
+
+    async function load() {
+      const { keys } = await api.aspProfileKeys(controller.signal);
+      if (!keys.length) {
+        if (!controller.signal.aborted) setFormProfile({ selection, fields: [] });
+        return;
+      }
+      async function fetchProfile() {
+        const document = await api.aspPackageProfile(release, source, controller.signal);
+        if (controller.signal.aborted) return;
+        if (!document) {
+          timer = setTimeout(() => void fetchProfile().catch(failed), 1000);
+          return;
+        }
+        const fields = await verifyPackageProfile(document, release, keys);
+        if (!controller.signal.aborted) setFormProfile({ selection, fields });
+      }
+      await fetchProfile();
+    }
+
+    function failed(error: unknown) {
+      if (!controller.signal.aborted) setProfileError(
+        error instanceof Error ? error.message : "Could not load the Package Profile.",
+      );
+    }
+    void load().catch(failed);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [dialog, release, source, selection, profileRetry]);
+
   async function prepare(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !release || !poolId) return;
+    if (busy || !release || !poolId || fields === null) return;
     const form = event.currentTarget;
     const name = String(new FormData(form).get("name")).trim();
     if (!name) return;
     const resources = asResources(budget);
     if (!resources) { setError("Enter positive CPU, memory and storage budgets."); return; }
+    let workloadConfig;
+    try {
+      workloadConfig = readWorkloadConfig(fields, new FormData(form));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Invalid workload parameters.");
+      return;
+    }
     const fingerprint = JSON.stringify([source, name, release, poolId, resources]);
     const requestId =
       attempt.current?.fingerprint === fingerprint
@@ -145,6 +197,7 @@ export function PublishedServices({
           request_id: requestId,
           pool_id: poolId,
           resources,
+          workload_config: workloadConfig,
         });
       } else {
         await api.aspManagement("/services", {
@@ -155,6 +208,7 @@ export function PublishedServices({
           request_id: requestId,
           pool_id: poolId,
           resources,
+          workload_config: workloadConfig,
         });
       }
       attempt.current = null;
@@ -427,6 +481,36 @@ export function PublishedServices({
             </label>
             {selectedProfile && availablePools.length === 0 && <p className="text-amber-800">No online, enabled resource pool supports this workload profile.</p>}
             {selectedPool && <p className="text-gray-500">Available ASP budget · {formatAspResources(selectedPool.available)}</p>}
+            {release && fields === null && (
+              <div aria-live="polite">
+                {profileError ? (
+                  <p>{profileError} <button type="button" className={managementButton.secondary} onClick={() => setProfileRetry((value) => value + 1)}>Retry Profile</button></p>
+                ) : <p>Preparing workload parameter form…</p>}
+              </div>
+            )}
+            {fields !== null && fields.length > 0 && (
+              <fieldset key={selection} className="space-y-3" disabled={busy} onChange={() => { attempt.current = null; }}>
+                <legend className="font-medium">Workload parameters</legend>
+                {fields.map((parameter) => (
+                  <label className="block" key={parameter.name}>
+                    {parameter.name}
+                    {parameter.description && <span className="block text-gray-600">{parameter.description}</span>}
+                    {parameter.type === "boolean" ? (
+                      <select className={field} name={`workload:${parameter.name}`} required={parameter.required} defaultValue="">
+                        <option value="">Select a value</option>
+                        <option value="true">True</option>
+                        <option value="false">False</option>
+                      </select>
+                    ) : (
+                      <input className={field} name={`workload:${parameter.name}`} required={parameter.required}
+                        type={parameter.input} step={parameter.type === "integer" ? 1 : undefined}
+                        placeholder={parameter.constraints?.allowed_schemes.map((scheme) => `${scheme}://`).join(" or ")}
+                        autoComplete={parameter.input === "password" ? "new-password" : undefined} />
+                    )}
+                  </label>
+                ))}
+              </fieldset>
+            )}
             <BudgetFields value={budget} onChange={setBudget} disabled={busy} />
             <p className="text-xs text-gray-500">This is an ASP budget, not a reservation of physical cluster or VM resources.</p>
             {error && (
@@ -445,7 +529,7 @@ export function PublishedServices({
               </button>
               <button
                 className={managementButton.primary}
-                disabled={busy || loadingReleases || !release || !poolId || !asResources(budget)}
+                disabled={busy || loadingReleases || fields === null || !release || !poolId || !asResources(budget)}
               >
                 {busy ? "Verifying package…" : "Prepare actr"}
               </button>

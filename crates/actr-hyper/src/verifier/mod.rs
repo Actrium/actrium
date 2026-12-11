@@ -485,6 +485,7 @@ mod tests {
     fn wasm_catalog_and_snapshots_include_effective_implicit_capabilities() {
         let catalog = wasm_catalog();
         for name in [
+            actr_pack::egress::HTTP_CAPABILITY,
             WASM_DATA_STREAM_CAPABILITY,
             WASM_LEGACY_RPC_CAPABILITY,
             WASM_GUEST_LOG_CAPABILITY,

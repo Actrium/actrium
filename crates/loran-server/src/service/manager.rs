@@ -741,6 +741,8 @@ impl ServiceManager {
             loran_ca: asp.loran_ca.clone(),
             realm_signing_keys: asp.realm_signing_keys.clone(),
             public_https: asp.public_https.clone(),
+            workload_config_key_file: asp.workload_config_key_file.clone(),
+            http_terminals: asp.http_terminals.clone(),
             realm_domain: realm_domain.clone(),
         };
         let trust = Arc::new(super::publisher_trust::LoranPublisherTrust::new(

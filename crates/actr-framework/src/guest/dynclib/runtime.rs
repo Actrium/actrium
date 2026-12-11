@@ -11,6 +11,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use actr_protocol::{ActrError, ActrResult};
+use bytes::Bytes;
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
 
@@ -34,6 +35,7 @@ enum RuntimeState {
         handle: Handle,
         owner: Runtime,
         tasks: ManagedTasks,
+        workload_config: Bytes,
     },
     ShuttingDown,
     ShutdownTimedOut,
@@ -103,7 +105,7 @@ fn configured_worker_threads() -> ActrResult<usize> {
 }
 
 /// Initialize the runtime for this shared-library image.
-pub fn initialize() -> ActrResult<()> {
+pub fn initialize(workload_config: Vec<u8>) -> ActrResult<()> {
     let _entry_guard = lock_entry()?;
     {
         let state = lock_state()?;
@@ -147,12 +149,28 @@ pub fn initialize() -> ActrResult<()> {
     *state = RuntimeState::Running {
         handle: runtime.handle().clone(),
         owner: runtime,
+        workload_config: if workload_config.is_empty() {
+            Bytes::from_static(b"{}")
+        } else {
+            Bytes::from(workload_config)
+        },
         tasks: ManagedTasks {
             accepting: true,
             handles: Vec::new(),
         },
     };
     Ok(())
+}
+
+pub(super) fn workload_config() -> ActrResult<Bytes> {
+    match &*lock_state()? {
+        RuntimeState::Running {
+            workload_config, ..
+        } => Ok(workload_config.clone()),
+        _ => Err(ActrError::Unavailable(
+            "dynclib runtime is not active".into(),
+        )),
+    }
 }
 
 /// Drive a guest future to completion with the invocation's bridge token.
@@ -360,14 +378,14 @@ mod tests {
         let _guard = RUNTIME_SERIAL.lock().expect("lock runtime test");
         shutdown().expect("reset runtime before test");
 
-        initialize().expect("first initialize");
+        initialize(Vec::new()).expect("first initialize");
         assert!(
-            initialize().is_err(),
+            initialize(Vec::new()).is_err(),
             "initialize should fail while a runtime is active"
         );
         shutdown().expect("first shutdown");
 
-        initialize().expect("reinitialize after shutdown");
+        initialize(Vec::new()).expect("reinitialize after shutdown");
         shutdown().expect("second shutdown");
     }
 
