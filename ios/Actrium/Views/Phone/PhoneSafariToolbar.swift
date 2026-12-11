@@ -17,6 +17,8 @@ struct PhoneSafariToolbar: View {
     /// The page menu is a hand-placed card above the bar, not a system menu:
     /// the system presentation covered the address field it belongs to.
     @State private var isMenuPresented = false
+    /// The add-bookmark form, presented as a system sheet from the bottom.
+    @State private var isAddBookmarkPresented = false
     @State private var draftAddress = ""
     @FocusState private var isAddressFocused: Bool
     @Namespace private var navigationGlass
@@ -45,7 +47,11 @@ struct PhoneSafariToolbar: View {
                 if !isEditingAddress {
                     navigationControl
                 }
+                // The capsule keeps its place in the bar while the menu is
+                // open (invisible), so the navigation pair and the view
+                // switcher never move; the menu grows upward from the capsule.
                 addressCapsule
+                    .opacity(isMenuPresented ? 0 : 1)
                 if isEditingAddress {
                     closeEditingButton
                 } else {
@@ -57,15 +63,31 @@ struct PhoneSafariToolbar: View {
         }
         .overlay(alignment: .bottomLeading) {
             if isMenuPresented {
-                // Sits above the bar so the address field stays visible while
-                // the menu is open.
-                pageMenuCard
-                    .padding(.leading, 14)
-                    .padding(.bottom, controlHeight + ActriumTheme.Metrics.iosControlBottomPadding + 8)
+                // Width first, padding outside it: leading padding inside the
+                // frame was eating the capsule's width and wrapping the rows.
+                pageMenuCapsule
+                    .frame(width: menuWidth, alignment: .leading)
+                    .padding(.leading, 14 + controlHeight + ActriumTheme.Metrics.iosControlSpacing)
+                    .padding(.bottom, ActriumTheme.Metrics.iosControlBottomPadding)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .zIndex(10)
             }
         }
         .animation(.easeOut(duration: 0.15), value: isMenuPresented)
+        .sheet(isPresented: $isAddBookmarkPresented) {
+            PhoneAddBookmarkSheet(
+                initialTitle: tab?.title ?? "",
+                initialAddress: tab?.url?.absoluteString ?? ""
+            ) { title, address in
+                _ = BrowserDataRepository.shared.setBookmark(
+                    title: title,
+                    address: address,
+                    favicon: nil,
+                    bookmarked: true
+                )
+                viewModel.refreshBookmarks()
+            }
+        }
     }
 
     // MARK: - Navigation control
@@ -212,7 +234,9 @@ struct PhoneSafariToolbar: View {
     /// menu card above the bar.
     private var menuButton: some View {
         Button {
-            isMenuPresented.toggle()
+            withAnimation(.easeOut(duration: 0.16)) {
+                isMenuPresented.toggle()
+            }
         } label: {
             Image(systemName: "line.3.horizontal")
                 .font(ActriumTheme.Typography.iosControlGlyph)
@@ -234,46 +258,96 @@ struct PhoneSafariToolbar: View {
             .accessibilityHidden(true)
     }
 
-    /// The page actions, in a card drawn above the bar. It holds the bookmark
-    /// action and nothing else.
-    private var pageMenuCard: some View {
+    /// The menu's width matches the capsule it grows out of.
+    private var menuWidth: CGFloat {
+        max(
+            200,
+            UIScreen.main.bounds.width
+                - 14 * 2
+                - controlHeight * 2
+                - ActriumTheme.Metrics.iosControlSpacing * 2
+        )
+    }
+
+    /// The page's actions, drawn upward from the capsule's position — bookmark,
+    /// open in a new tab, copy the URL.
+    private var pageMenuCapsule: some View {
         let isBookmarked = tab?.isBookmarked ?? false
-        return VStack(alignment: .leading, spacing: 0) {
-            Button {
-                if tab?.supportsBookmark == true {
+        let hasPage = tab?.url != nil
+        return VStack(spacing: 0) {
+            menuRow(
+                title: isBookmarked ? TM.tabContextMenu.unbookmark() : TM.tabContextMenu.bookmark(),
+                systemImage: isBookmarked ? "star.slash" : "star",
+                enabled: tab?.supportsBookmark == true
+            ) {
+                if isBookmarked {
                     toggleBookmark()
+                } else {
+                    isAddBookmarkPresented = true
                 }
                 isMenuPresented = false
-            } label: {
-                Label(
-                    isBookmarked ? TM.tabContextMenu.unbookmark() : TM.tabContextMenu.bookmark(),
-                    systemImage: isBookmarked ? "star.slash" : "star"
-                )
-                .font(.system(size: 15))
-                .foregroundStyle(
-                    tab?.supportsBookmark == true
-                        ? ActriumTheme.label
-                        : ActriumTheme.secondaryLabel.opacity(0.6)
-                )
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .frame(alignment: .leading)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+
+            Divider()
+
+            menuRow(
+                title: "Open in New Tab",
+                systemImage: "plus.square.on.square",
+                enabled: hasPage
+            ) {
+                if let url = tab?.url {
+                    viewModel.openHistoryEntry(url, inNewTab: true)
+                }
+                isMenuPresented = false
+            }
+
+            Divider()
+
+            menuRow(
+                title: "Copy URL",
+                systemImage: "doc.on.doc",
+                enabled: hasPage
+            ) {
+                if let url = tab?.url {
+                    UIPasteboard.general.string = url.absoluteString
+                }
+                isMenuPresented = false
+            }
         }
-        // Sized to its one item: the overlay inherits the bar's width as its
-        // proposal, and accepting it stretched the card across the screen.
-        .fixedSize(horizontal: true, vertical: false)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(ActriumTheme.workspaceBackground)
-                .shadow(color: .black.opacity(0.18), radius: 12, x: 0, y: 4)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(.ultraThinMaterial)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(ActriumTheme.separator, lineWidth: 0.5)
         )
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func menuRow(
+        title: String,
+        systemImage: String,
+        enabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: systemImage)
+                    .font(ActriumTheme.Typography.iosControlGlyph)
+                    .frame(width: 22)
+                Text(title)
+                    .font(.system(size: 15))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(enabled ? ActriumTheme.label : ActriumTheme.secondaryLabel)
+            .padding(.horizontal, 14)
+            .frame(height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
     }
 
     /// The capsule's trailing control at rest: reload the current page.
@@ -355,5 +429,121 @@ struct PhoneSafariToolbar: View {
     private func toggleBookmark() {
         guard let tab else { return }
         viewModel.toggleBookmark(for: tab.id)
+    }
+}
+
+// MARK: - Add bookmark sheet
+
+/// The bookmark form, presented as a system sheet from the bottom: a close
+/// button, the title, and Save across the top; the site's icon and its name
+/// underneath. It focuses the address field as it appears, so the keyboard is
+/// already up and waiting for a URL.
+private struct PhoneAddBookmarkSheet: View {
+    let initialTitle: String
+    let initialAddress: String
+    let onSave: (String, String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var title: String
+    @State private var address: String
+    @State private var icon: UIImage?
+    @FocusState private var isAddressFocused: Bool
+
+    init(
+        initialTitle: String,
+        initialAddress: String,
+        onSave: @escaping (String, String) -> Void
+    ) {
+        self.initialTitle = initialTitle
+        self.initialAddress = initialAddress
+        self.onSave = onSave
+        _title = State(initialValue: initialTitle)
+        _address = State(initialValue: initialAddress)
+    }
+
+    private var pageURL: URL? { URL(string: initialAddress) }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 18) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color(uiColor: .systemGray5))
+
+                    if let icon {
+                        Image(uiImage: icon)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 34, height: 34)
+                    } else {
+                        Image(systemName: "globe")
+                            .font(.system(size: 28))
+                            .foregroundStyle(ActriumTheme.secondaryLabel)
+                    }
+                }
+                .frame(width: 64, height: 64)
+                .padding(.top, 8)
+
+                VStack(spacing: 10) {
+                    TextField("Name", text: $title)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 16))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color(uiColor: .systemGray6))
+                        )
+
+                    TextField("Address", text: $address)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 16))
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($isAddressFocused)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color(uiColor: .systemGray6))
+                        )
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .navigationTitle("Add Bookmark")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel("Close")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        onSave(title.trimmingCharacters(in: .whitespacesAndNewlines), address)
+                        dismiss()
+                    }
+                    .disabled(address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        // Active on arrival: the address field takes focus and the keyboard
+        // comes up without an extra tap.
+        .onAppear {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                isAddressFocused = true
+            }
+        }
+        .task {
+            guard let pageURL else { return }
+            icon = await PhoneFaviconCache.shared.image(for: pageURL)
+        }
     }
 }
