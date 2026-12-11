@@ -118,8 +118,7 @@ struct PhoneStartPageView: View {
                             ForEach(bookmarks.prefix(24), id: \.id) { bookmark in
                                 PhoneStartPageTile(
                                     pageURL: URL(string: bookmark.address),
-                                    name: bookmark.title,
-                                    fallbackColors: Self.tintColors(for: bookmark.title)
+                                    name: bookmark.title
                                 ) { url in
                                     onOpen(url)
                                 }
@@ -128,8 +127,7 @@ struct PhoneStartPageView: View {
                             ForEach(historyItems.prefix(24)) { item in
                                 PhoneStartPageTile(
                                     pageURL: item.appURL,
-                                    name: Self.hostName(of: item.appURL) ?? item.title,
-                                    fallbackColors: Self.tintColors(for: item.title)
+                                    name: Self.hostName(of: item.appURL) ?? item.title
                                 ) { url in
                                     onOpen(url)
                                 }
@@ -181,18 +179,6 @@ struct PhoneStartPageView: View {
         .padding(.top, 12)
     }
 
-    // MARK: Tile fallback styling
-
-    /// Deterministic tint pair for the first-letter fallback, so a site keeps
-    /// one colour across appearances of the grid.
-    private static func tintColors(for name: String) -> (background: Color, text: Color) {
-        var hash: UInt64 = 5381
-        for scalar in name.unicodeScalars { hash = (hash << 5) &+ hash &+ UInt64(scalar.value) }
-        let hue = Double(hash % 360) / 360
-        let background = Color(hue: hue, saturation: 0.35, brightness: 0.9)
-        return (background, .primary)
-    }
-
     private static func hostName(of url: URL?) -> String? {
         guard let host = url?.host, !host.isEmpty else { return nil }
         // Strip the www. prefix like the macOS grid's extractDomain so both
@@ -232,7 +218,6 @@ private struct PhoneStartPageEmptyState: View {
 private struct PhoneStartPageTile: View {
     let pageURL: URL?
     let name: String
-    let fallbackColors: (background: Color, text: Color)
     let onOpen: (URL) -> Void
 
     @State private var icon: UIImage?
@@ -248,9 +233,9 @@ private struct PhoneStartPageTile: View {
     var body: some View {
         VStack(spacing: 6) {
             ZStack {
-                RoundedRectangle(cornerRadius: plateRadius)
-                    .fill(fallbackColors.background)
-
+                // No tinted plate behind the icon: the grid sits on the page's
+                // own background, so a site shows just its icon (or the plain
+                // first letter) with nothing coloured underneath.
                 if let icon {
                     Image(uiImage: icon)
                         .resizable()
@@ -260,7 +245,7 @@ private struct PhoneStartPageTile: View {
                 } else {
                     Text(String(name.prefix(1)).uppercased())
                         .font(.system(size: 22, weight: .medium))
-                        .foregroundStyle(fallbackColors.text)
+                        .foregroundStyle(ActriumTheme.label)
                 }
             }
             .frame(width: plateSide, height: plateSide)

@@ -35,8 +35,6 @@ struct FavoritesGrid: View {
 private struct StartPageSiteIcon: View {
     let url: URL?
     let fallbackText: String
-    let fallbackBackground: Color
-    let fallbackForeground: Color
     let size: CGFloat
     let cornerRadius: CGFloat
 
@@ -49,9 +47,8 @@ private struct StartPageSiteIcon: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: cornerRadius)
-                .fill(fallbackBackground)
-
+            // No tinted plate behind the icon: the icon (or the plain first
+            // letter) sits directly on the page, matching the phone start page.
             if let icon {
                 Image(nsImage: icon)
                     .resizable()
@@ -61,7 +58,7 @@ private struct StartPageSiteIcon: View {
             } else {
                 Text(fallbackText)
                     .font(.system(size: size * 0.42, weight: .medium))
-                    .foregroundColor(fallbackForeground)
+                    .foregroundColor(.primary)
             }
         }
         .frame(width: size, height: size)
@@ -86,14 +83,11 @@ private struct FavoriteItem: View {
 
     var body: some View {
         let firstChar = String(bookmark.title.prefix(1)).uppercased()
-        let colors = StartPageColors.colors(for: bookmark.title)
 
         VStack(spacing: 8) {
             StartPageSiteIcon(
                 url: bookmark.appURL,
                 fallbackText: firstChar,
-                fallbackBackground: colors.background,
-                fallbackForeground: colors.text,
                 size: iconSize,
                 cornerRadius: 16
             )
@@ -155,8 +149,6 @@ private struct HistoryGridItem: View {
             StartPageSiteIcon(
                 url: item.appURL,
                 fallbackText: firstChar,
-                fallbackBackground: StartPageColors.historyIconBackground,
-                fallbackForeground: StartPageColors.historyIconText,
                 size: iconSize,
                 cornerRadius: 14
             )
