@@ -14,6 +14,9 @@ struct PhoneSafariToolbar: View {
 
     @State private var isNavigationExpanded = false
     @State private var isEditingAddress = false
+    /// The page menu is a hand-placed card above the bar, not a system menu:
+    /// the system presentation covered the address field it belongs to.
+    @State private var isMenuPresented = false
     @State private var draftAddress = ""
     @FocusState private var isAddressFocused: Bool
     @Namespace private var navigationGlass
@@ -26,21 +29,43 @@ struct PhoneSafariToolbar: View {
     }
 
     var body: some View {
-        HStack(spacing: ActriumTheme.Metrics.iosControlSpacing) {
-            // While the address field is being edited the keyboard is up and
-            // the navigation pair steps aside, leaving the editor the room.
-            if !isEditingAddress {
-                navigationControl
+        ZStack(alignment: .bottomLeading) {
+            // A tap anywhere outside the card dismisses it.
+            if isMenuPresented {
+                Color.black.opacity(0.001)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .ignoresSafeArea()
+                    .onTapGesture { isMenuPresented = false }
             }
-            addressCapsule
-            if isEditingAddress {
-                closeEditingButton
-            } else {
-                viewSwitchingButton
+
+            HStack(spacing: ActriumTheme.Metrics.iosControlSpacing) {
+                // While the address field is being edited the keyboard is up
+                // and the navigation pair steps aside, leaving the editor the
+                // room.
+                if !isEditingAddress {
+                    navigationControl
+                }
+                addressCapsule
+                if isEditingAddress {
+                    closeEditingButton
+                } else {
+                    viewSwitchingButton
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, ActriumTheme.Metrics.iosControlBottomPadding)
+        }
+        .overlay(alignment: .bottomLeading) {
+            if isMenuPresented {
+                // Sits above the bar so the address field stays visible while
+                // the menu is open.
+                pageMenuCard
+                    .padding(.leading, 14)
+                    .padding(.bottom, controlHeight + ActriumTheme.Metrics.iosControlBottomPadding + 8)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.bottom, ActriumTheme.Metrics.iosControlBottomPadding)
+        .animation(.easeOut(duration: 0.15), value: isMenuPresented)
     }
 
     // MARK: - Navigation control
@@ -116,8 +141,14 @@ struct PhoneSafariToolbar: View {
     private var addressCapsule: some View {
         HStack(spacing: 8) {
             // The menu stays hidden while editing; closing the editor is the
-            // trailing control's job then.
-            if !isEditingAddress {
+            // trailing control's job then. Before an address exists there is
+            // nothing to act on either, so the slot shows a plain magnifier
+            // that only signals "type here".
+            if isEditingAddress {
+                EmptyView()
+            } else if tab?.url == nil {
+                searchGlyph
+            } else {
                 menuButton
             }
 
@@ -165,7 +196,7 @@ struct PhoneSafariToolbar: View {
                     }
                     .accessibilityLabel("Clear address")
                 }
-            } else {
+            } else if tab?.url != nil {
                 refreshButton
             }
         }
@@ -177,20 +208,11 @@ struct PhoneSafariToolbar: View {
         .onTapGesture(perform: beginEditingAddress)
     }
 
-    /// The capsule's leading control: a three-line menu that holds the page's
-    /// bookmark action and nothing else.
+    /// The capsule's leading control: a three-line button that opens the page
+    /// menu card above the bar.
     private var menuButton: some View {
-        Menu {
-            let isBookmarked = tab?.isBookmarked ?? false
-            Button {
-                toggleBookmark()
-            } label: {
-                Label(
-                    isBookmarked ? TM.tabContextMenu.unbookmark() : TM.tabContextMenu.bookmark(),
-                    systemImage: isBookmarked ? "star.slash" : "star"
-                )
-            }
-            .disabled(tab?.supportsBookmark != true)
+        Button {
+            isMenuPresented.toggle()
         } label: {
             Image(systemName: "line.3.horizontal")
                 .font(ActriumTheme.Typography.iosControlGlyph)
@@ -200,6 +222,58 @@ struct PhoneSafariToolbar: View {
         }
         .disabled(tab == nil)
         .accessibilityLabel("Page menu")
+    }
+
+    /// A static magnifier for the resting cursor-less state: it carries no
+    /// action, it only tells the user the capsule is where typing goes.
+    private var searchGlyph: some View {
+        Image(systemName: "magnifyingglass")
+            .font(ActriumTheme.Typography.iosControlGlyph)
+            .foregroundStyle(ActriumTheme.secondaryLabel)
+            .frame(width: 30, height: 30)
+            .accessibilityHidden(true)
+    }
+
+    /// The page actions, in a card drawn above the bar. It holds the bookmark
+    /// action and nothing else.
+    private var pageMenuCard: some View {
+        let isBookmarked = tab?.isBookmarked ?? false
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                if tab?.supportsBookmark == true {
+                    toggleBookmark()
+                }
+                isMenuPresented = false
+            } label: {
+                Label(
+                    isBookmarked ? TM.tabContextMenu.unbookmark() : TM.tabContextMenu.bookmark(),
+                    systemImage: isBookmarked ? "star.slash" : "star"
+                )
+                .font(.system(size: 15))
+                .foregroundStyle(
+                    tab?.supportsBookmark == true
+                        ? ActriumTheme.label
+                        : ActriumTheme.secondaryLabel.opacity(0.6)
+                )
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .frame(alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        // Sized to its one item: the overlay inherits the bar's width as its
+        // proposal, and accepting it stretched the card across the screen.
+        .fixedSize(horizontal: true, vertical: false)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(ActriumTheme.workspaceBackground)
+                .shadow(color: .black.opacity(0.18), radius: 12, x: 0, y: 4)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(ActriumTheme.separator, lineWidth: 0.5)
+        )
     }
 
     /// The capsule's trailing control at rest: reload the current page.
@@ -256,6 +330,7 @@ struct PhoneSafariToolbar: View {
     }
 
     private func beginEditingAddress() {
+        isMenuPresented = false
         guard !isEditingAddress, let tab else { return }
         // A page with no address starts from an empty field so the placeholder shows.
         draftAddress = tab.url?.absoluteString ?? ""
