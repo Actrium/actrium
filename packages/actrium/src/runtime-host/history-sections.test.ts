@@ -21,6 +21,14 @@ describe('historySections', () => {
     expect(historySections([])).toEqual([]);
   });
 
+  test('uses the day grouping and label already formatted by the host', () => {
+    const day = { key: '2026-11-17', title: 'Today – Tuesday, November 17, 2026' };
+    const first = { ...visit('first', 17, 1), visitDay: day };
+    const second = { ...visit('second', 18, 3), visitDay: day };
+
+    expect(historySections([first, second])).toEqual([{ ...day, data: [first, second] }]);
+  });
+
   test('includes relative labels for today and yesterday only', () => {
     const now = new Date(2026, 10, 17, 12);
     const format = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });

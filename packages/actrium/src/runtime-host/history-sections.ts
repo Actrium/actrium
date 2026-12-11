@@ -10,14 +10,15 @@ export function historySections(items: readonly HistoryItemData[], now = new Dat
     ? new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' })
     : undefined;
   for (const item of items) {
-    const date = new Date(item.visitTime);
-    const day = date.setHours(0, 0, 0, 0);
-    const key = String(day);
+    const key = item.visitDay?.key ?? String(new Date(item.visitTime).setHours(0, 0, 0, 0));
     const existing = sections.get(key);
     if (existing) {
       existing.data.push(item);
+    } else if (item.visitDay) {
+      sections.set(key, { key, title: item.visitDay.title, data: [item] });
     } else {
-      const fullDate = date.toLocaleDateString(undefined, { dateStyle: 'full' });
+      const day = Number(key);
+      const fullDate = new Date(day).toLocaleDateString(undefined, { dateStyle: 'full' });
       const label = day === today.getTime() ? relative?.format(0, 'day') ?? 'Today'
         : day === yesterday.getTime() ? relative?.format(-1, 'day') ?? 'Yesterday'
         : '';

@@ -3,6 +3,7 @@ import { AppRegistry, DeviceEventEmitter, NativeModules, Text, TurboModuleRegist
 import { ActrErrorPage } from '../../packages/actrium/src/runtime-host/ActrErrorPage';
 import { StandaloneGuestApp } from '../../packages/actrium/src/runtime-host/StandaloneGuestApp';
 import type { TabConfig } from '../../packages/actrium/src/runtime-host/types';
+import { LibraryTab, type LibraryTabConfig } from './LibraryTab';
 import { GuestSelectionSurface } from './GuestSelection';
 import './supramark-runtime';
 
@@ -15,6 +16,11 @@ type Props = { view: string; tab: TabConfig };
 type GuestPermissions = { revision: number; grants: Record<string, string> };
 
 const renderer = TurboModuleRegistry.get<RendererModule>('ActriumRenderer');
+
+function requestLibrary(message: string) {
+  if (!renderer) throw new Error('The Windows renderer transport is unavailable.');
+  return renderer.request(message);
+}
 
 function copySelectedText(text: string) {
   NativeModules.Clipboard.setString(text);
@@ -38,7 +44,13 @@ class GuestErrorBoundary extends React.Component<
   }
 }
 
-function RuntimeApp({ view, tab }: Props) {
+function RuntimeApp(props: Props | { view: string; library: LibraryTabConfig }) {
+  return 'library' in props
+    ? <LibraryTab {...props} request={requestLibrary} />
+    : <GuestRuntimeApp {...props} />;
+}
+
+function GuestRuntimeApp({ view, tab }: Props) {
   const [bounds, setBounds] = React.useState<{ width: number; height: number }>();
   const [installed] = React.useState(() => renderer?.installSandbox() === true);
   const [bridgeError, setBridgeError] = React.useState(false);

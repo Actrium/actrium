@@ -1,0 +1,149 @@
+using System.Collections;
+using System.Diagnostics;
+using System.Reflection;
+using System.Text.Json;
+using Microsoft.Web.WebView2.WinForms;
+
+internal static partial class Program
+{
+    private const string HistoryAddress = "about:history";
+    private const string BookmarksAddress = "about:bookmarks";
+
+    private static int RunLibraryPagesProbe(Assembly assembly, string profileVariable, string profile, string helper)
+    {
+        Directory.CreateDirectory(profile);
+        Environment.SetEnvironmentVariable(profileVariable, profile);
+        Environment.SetEnvironmentVariable("ACTRIUM_WINDOWS_RNW_HELPER", helper);
+        ApplicationConfiguration.Initialize();
+        using var trace = new ConsoleTraceListener(useErrorStream: true);
+        Trace.Listeners.Add(trace);
+        var page = WritePage(profile, "rnw-library-bookmark.html");
+        var optionsType = assembly.GetType("Actrium.Windows.WindowsStartupOptions", throwOnError: true)!;
+        var options = optionsType.GetMethod("FromArgs")!.Invoke(null, [new[] { "--url", HistoryAddress }]);
+        var formType = assembly.GetType("Actrium.Windows.MainForm", throwOnError: true)!;
+        using var form = (Form)Activator.CreateInstance(formType, options)!;
+        var result = 1;
+        form.Shown += async (_, _) =>
+        {
+            try
+            {
+                await VerifyLibraryPagesAsync(form, assembly, page);
+                Console.WriteLine("[ok] RN history and bookmarks render in one Helper, route actions and release it after the last tab closes");
+                result = 0;
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(error);
+            }
+            finally
+            {
+                form.Close();
+            }
+        };
+        Application.Run(form);
+        return result;
+    }
+
+    private static void SeedLibrary(Assembly assembly, string page)
+    {
+        var history = assembly.GetType("Actrium.Windows.BrowserHistoryStore", throwOnError: true)!;
+        var historyStore = history.GetMethod("CreateDefault")!.Invoke(null, null)!;
+        var time = DateTimeOffset.UtcNow.AddDays(-1);
+        var itemType = assembly.GetType("Actrium.Windows.BrowserHistoryItemSnapshot", throwOnError: true)!;
+        var fillers = Array.CreateInstance(itemType, 199);
+        for (var index = 0; index < fillers.Length; index++)
+        {
+            var visit = index + 2;
+            fillers.SetValue(Activator.CreateInstance(itemType, $"Visit {visit}", $"https://history.example/{visit}",
+                time.AddMinutes(visit).ToUnixTimeSeconds(), 1), index);
+        }
+        var snapshot = history.GetMethod("CreateSnapshot")!.Invoke(historyStore, [fillers]);
+        history.GetMethod("Save")!.Invoke(historyStore, [snapshot]);
+        for (var visit = 0; visit < 2; visit++)
+            history.GetMethod("AddVisit")!.Invoke(historyStore,
+                [$"Visit {visit}", "https://history.example/", time.AddMinutes(visit)]);
+
+        var bookmarks = assembly.GetType("Actrium.Windows.BrowserBookmarkStore", throwOnError: true)!;
+        var bookmarkStore = bookmarks.GetMethod("CreateDefault")!.Invoke(null, null)!;
+        bookmarks.GetMethod("AddOrUpdate")!.Invoke(bookmarkStore, ["Local bookmark", page, time]);
+        bookmarks.GetMethod("AddOrUpdate")!.Invoke(bookmarkStore, ["Other bookmark", "https://bookmark.example/", time]);
+    }
+
+    private static async Task VerifyLibraryPagesAsync(Form form, Assembly assembly, string page)
+    {
+        var history = await WaitForLibraryAsync(form, HistoryAddress);
+        var historySession = Value(history, "LibraryContent")!;
+        using var helper = Process.GetProcessById(LibraryProcessId(historySession));
+        CheckLibrary(LibraryItems(historySession).Length == 0, "The history tab should start with an empty list.");
+        SeedLibrary(assembly, page);
+        await (Task)form.GetType().GetMethod("RefreshLibraryAsync", PrivateInstance)!.Invoke(form, [history, historySession])!;
+        CheckLibrary(LibraryItems(historySession).Length == 200, "History should have 200 visits on its first page.");
+        await LibraryRequestAsync(form, history, "library.page", new { index = 1 });
+        var older = LibraryItems(historySession).Single();
+        CheckLibrary((string?)Value(older, "Title") == "Visit 0", "The second page should contain the oldest visit.");
+        await LibraryRequestAsync(form, history, "library.remove", new { id = Value(older, "Id") });
+        var remaining = LibraryItems(historySession);
+        CheckLibrary(remaining.Length == 200 && remaining.Any(item => (string?)Value(item, "Title") == "Visit 1")
+            && (int)Value(history, "HistoryPageIndex")! == 0,
+            "Removing the last visit on a page should preserve the other visits and return to a valid page.");
+
+        await (Task)form.GetType().GetMethod("OpenLibraryTabAsync", PrivateInstance)!.Invoke(form, [BookmarksAddress])!;
+        var bookmarks = await WaitForLibraryAsync(form, BookmarksAddress);
+        var bookmarksSession = Value(bookmarks, "LibraryContent")!;
+        CheckLibrary(helper.Id == LibraryProcessId(bookmarksSession), "The two system pages should share one RNW process.");
+        await LibraryRequestAsync(form, bookmarks, "library.remove", new { id = "https://bookmark.example/" });
+        var bookmark = LibraryItems(bookmarksSession).Single();
+        CheckLibrary((string?)Value(bookmark, "AppUrl") == page, "Bookmark removal should preserve other bookmarks.");
+        await LibraryRequestAsync(form, bookmarks, "library.open", new { id = Value(bookmark, "Id") });
+        await WaitForAsync(() => ((WebView2?)Value(ActiveLibraryProbeTab(form), "WebView"))?.Source?.AbsoluteUri == page,
+            "A bookmark should open the local file in a new browser tab.");
+        CheckLibrary(!ReferenceEquals(ActiveLibraryProbeTab(form), bookmarks), "Opening a bookmark should use a new tab.");
+
+        form.GetType().GetMethod("ActivateTab", PrivateInstance)!.Invoke(form, [Value(history, "Id")]);
+        form.GetType().GetMethod("ClearLocalHistory", PrivateInstance)!.Invoke(form, null);
+        await WaitForAsync(() => LibraryItems(historySession).Length == 0,
+            "Clearing browser history should refresh the open RN page.");
+
+        await CloseLibraryProbeTabAsync(form, bookmarks);
+        CheckLibrary(!helper.HasExited, "The shared Helper should remain available to the history tab.");
+        await CloseLibraryProbeTabAsync(form, history);
+        await WaitForAsync(() => helper.HasExited, "The shared Helper should exit after both system tabs close.");
+    }
+
+    private static object? ActiveLibraryProbeTab(Form form) => form.GetType().GetField("activeTab", PrivateInstance)!.GetValue(form);
+
+    private static async Task<object> WaitForLibraryAsync(Form form, string address)
+    {
+        await WaitForAsync(() =>
+        {
+            var tab = ActiveLibraryProbeTab(form);
+            if ((string?)Value(tab, "Address") != address)
+                return false;
+            CheckLibrary(Value(tab, "IsShowingErrorPage") is not true, $"Could not render {address}.");
+            return Value(Value(tab, "LibraryContent"), "IsReady") is true;
+        }, $"{address} did not produce its RN first frame.");
+        return ActiveLibraryProbeTab(form)!;
+    }
+
+    private static int LibraryProcessId(object session) =>
+        (int)Value(session.GetType().GetField("renderer", PrivateInstance)!.GetValue(session), "ProcessId")!;
+
+    private static object[] LibraryItems(object session) => ((IEnumerable)Value(Value(session, "Snapshot"), "Items")!).Cast<object>().ToArray();
+
+    private static async Task LibraryRequestAsync(Form form, object tab, string method, object payload)
+    {
+        var request = JsonSerializer.SerializeToElement(new { method, payload });
+        var session = Value(tab, "LibraryContent") ?? throw new InvalidOperationException("The RN library session closed before the action.");
+        await (Task)form.GetType().GetMethod("DispatchLibraryRequestAsync", PrivateInstance)!
+            .Invoke(form, [tab, session, request, CancellationToken.None])!;
+    }
+
+    private static Task CloseLibraryProbeTabAsync(Form form, object tab) =>
+        (Task)form.GetType().GetMethod("CloseTabAsync", PrivateInstance)!.Invoke(form, [Value(tab, "Id")])!;
+
+    private static void CheckLibrary(bool condition, string error)
+    {
+        if (!condition)
+            throw new InvalidOperationException(error);
+    }
+}

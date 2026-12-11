@@ -8,8 +8,8 @@ internal sealed partial class MainForm
 
     private void FocusActiveContent()
     {
-        if (activeTab?.ActrContent is { } renderer)
-            renderer.Presentation.RequestFocus();
+        if (activeTab?.RendererPresentation is { } presentation)
+            presentation.RequestFocus();
         else if (activeTab?.IsShowingStartPage == true)
             startPage.Focus();
         else
@@ -27,6 +27,7 @@ internal sealed partial class MainForm
 
     private void ShowWebContent(BrowserTab tab)
     {
+        tab.CloseLibrary();
         CloseActrContent(tab);
         tab.IsShowingStartPage = false;
         if (activeTab == tab)
@@ -94,6 +95,7 @@ internal sealed partial class MainForm
             commitVerifiedFront?.Invoke();
 
             var previous = tab.ActrContent;
+            tab.CloseLibrary();
             var wasLoading = tab.IsLoading;
             tab.ActrContent = session;
             tab.IsShowingStartPage = false;
