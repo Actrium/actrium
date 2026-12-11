@@ -6,7 +6,7 @@ use crate::{
         register_ok_response_expiry,
     },
     issuer::{AIdIssuer, ReissuePreparation},
-    ratelimit::ip_rate_limiter,
+    ratelimit::issuer_rate_limiter,
 };
 use actr_protocol::realm_membership::{CLIENT_PROOF_HEADER, ClientProof, ProofOp, Role};
 use actr_protocol::{
@@ -25,6 +25,7 @@ use axum::{
     routing::post,
 };
 use platform::aid::AidError;
+use platform::config::issuer::IssuerRateLimitConfig;
 use platform::monitoring::ServiceCounters;
 use platform::realm::membership::{self, Limits, Signer};
 use platform::realm::{AppProfileRecord, Realm as RealmEntity, acl::ActrAcl};
@@ -40,6 +41,7 @@ pub struct IssuerState {
     idempotency: Arc<ControlAttemptStore>,
     /// Service-level counters for metrics collection.
     pub counters: Option<Arc<ServiceCounters>>,
+    pub(crate) rate_limit: IssuerRateLimitConfig,
     /// Membership limits (`[realm]`).
     pub(crate) limits: Limits,
     pub(crate) invite_mode: platform::config::realm::DevJoinMode,
@@ -63,6 +65,7 @@ impl IssuerState {
             issuer,
             idempotency,
             counters: None,
+            rate_limit: IssuerRateLimitConfig::default(),
             limits: Limits::from(&platform::config::RealmConfig::default()),
             invite_mode: Default::default(),
             profiles: None,
@@ -93,10 +96,7 @@ impl IssuerState {
     }
 }
 
-/// Create the Issuer service router
-///
-/// Applies rate limiting middleware:
-/// - IP level: 100 req/min (prevents DoS attacks from a single IP)
+/// Create the Issuer service router with per-client IP rate limiting.
 pub fn create_router(state: IssuerState) -> Router {
     Router::new()
         .route("/register", post(register_actr))
@@ -113,7 +113,7 @@ pub fn create_router(state: IssuerState) -> Router {
         .route("/reissue", post(reissue_credential))
         .route("/membership", post(crate::membership::post_membership))
         .route("/health", axum::routing::get(health_check))
-        .layer(ip_rate_limiter())
+        .layer(issuer_rate_limiter(&state.rate_limit))
         // These public APIs authenticate signed client proofs, not cookies.
         // Browser clients may be hosted on any origin; keep CORS scoped to
         // this router so it never exposes the admin/control plane.

@@ -216,6 +216,13 @@ worker_id = 0
 # REQUIRED. Generate: openssl rand -base64 48
 renewal_token_secret = "<generate-distinct-renewal-token-secret-openssl-rand-base64-48>"
 
+# Per-client limits for the public Issuer routes. Defaults are 30/minute and a burst of 100.
+# [services.issuer.server.rate_limit]
+# requests_per_minute = 600
+# burst_size = 200
+# Trust only proxies that overwrite X-Real-IP with the client's address.
+# trusted_proxies = ["127.0.0.1"]
+
 # Issuer automatically uses the local Signer if enabled, or configure one explicitly:
 # [services.issuer.dependencies.signer]
 # endpoint = "https://signer.internal.example:8443"

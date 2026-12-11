@@ -191,11 +191,9 @@ pub async fn create_issuer_state(
     publisher_profiles.spawn(cancel);
     let issuer = issuer.with_publisher_profiles(publisher_profiles);
 
-    let state = if let Some(ctr) = counters {
-        IssuerState::new(issuer).with_counters(ctr)
-    } else {
-        IssuerState::new(issuer)
-    };
+    let mut state = IssuerState::new(issuer);
+    state.counters = counters;
+    state.rate_limit = config.server.rate_limit.clone();
 
     platform::recording::info!("Issuer state created successfully");
     Ok(state)
