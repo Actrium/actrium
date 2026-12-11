@@ -23,6 +23,9 @@ struct PhoneTabListView: View {
     var onDone: () -> Void
 
     @State private var segment: Segment = .recentlyVisited
+    /// The tab group the grid is filtered to; nil is the default "Tabs"
+    /// entry, which shows every open tab.
+    @State private var selectedGroupId: UUID?
     /// The new-group alert's draft name.
     @State private var isNewGroupAlertPresented = false
     @State private var groupNameDraft = ""
@@ -45,7 +48,13 @@ struct PhoneTabListView: View {
     }
 
     private var visibleTabs: [Tab] {
-        PhoneTabListFilter.tabs(viewModel.tabs, query: searchText, displayTitle: viewModel.displayTitle(for:))
+        let tabs = PhoneTabListFilter.tabs(
+            viewModel.tabs,
+            query: searchText,
+            displayTitle: viewModel.displayTitle(for:)
+        )
+        guard let selectedGroupId else { return tabs }
+        return tabs.filter { $0.groupId == selectedGroupId }
     }
 
     private var visibleBookmarks: [AppleBrowserBookmarkItem] {
@@ -59,15 +68,8 @@ struct PhoneTabListView: View {
             VStack(spacing: 0) {
                 topBar
 
-                Group {
-                    switch segment {
-                    case .recentlyVisited:
-                        activeGrid
-                    case .favorites:
-                        bookmarksList
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                activeGrid
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 bottomBar
             }
@@ -271,9 +273,10 @@ struct PhoneTabListView: View {
         HStack(spacing: 8) {
             circleControl("plus", accessibility: "New Tab", action: addTab)
 
-            // The segment shares the middle so its longer English label fits
-            // between the two round buttons.
-            segmentedControl
+            // The middle is the tab-group switcher: "Tabs" plus one entry per
+            // group. Entries cap at the old segment's width and scroll
+            // sideways once there are more than fit.
+            groupSwitcher
                 .frame(maxWidth: .infinity)
 
             Button(action: onDone) {
@@ -290,21 +293,30 @@ struct PhoneTabListView: View {
         .padding(.bottom, 6)
     }
 
-    private var segmentedControl: some View {
-        HStack(spacing: 0) {
-            // English wording shared with the macOS start page sections.
-            segmentButton(.recentlyVisited, title: "Recently Visited")
-            segmentButton(.favorites, title: "Favorites")
+    /// The tab-group switcher: the default "Tabs" entry plus every group.
+    /// Entries share the old segment's maximum width, and the row scrolls
+    /// horizontally once the groups no longer fit.
+    private var groupSwitcher: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                groupOption(id: nil, title: "Tabs")
+                ForEach(viewModel.tabGroups) { group in
+                    groupOption(
+                        id: group.id,
+                        title: group.name.isEmpty ? "Tab Group" : group.name
+                    )
+                }
+            }
+            .padding(3)
         }
-        .padding(3)
         .background(Capsule().fill(Color.primary.opacity(0.06)))
     }
 
-    private func segmentButton(_ value: Segment, title: String) -> some View {
-        let isSelected = segment == value
+    private func groupOption(id: UUID?, title: String) -> some View {
+        let isSelected = selectedGroupId == id
         return Button {
             withAnimation(.snappy(duration: 0.22)) {
-                segment = value
+                selectedGroupId = id
             }
         } label: {
             Text(title)
@@ -312,16 +324,14 @@ struct PhoneTabListView: View {
                 .foregroundStyle(isSelected ? ActriumTheme.label : ActriumTheme.secondaryLabel)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
-                .padding(.horizontal, 8)
-                // Fills the control so it stands as tall as the round buttons
-                // beside it (54pt minus the 3pt padding on each side).
-                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 14)
+                // Capped at the old segment's width: longer group names scale
+                // down instead of widening the switcher.
+                .frame(maxWidth: 130)
                 .frame(height: controlSize - 6)
                 .background {
                     if isSelected {
-                        Capsule()
-                            .fill(ActriumTheme.activeTabPlate)
-                            .matchedGeometryEffect(id: "segmentHighlight", in: segmentNamespace)
+                        Capsule().fill(ActriumTheme.activeTabPlate)
                     }
                 }
                 .contentShape(Capsule())
@@ -512,6 +522,18 @@ struct PhoneTabCardView: View {
             viewModel.loadSnapshotIfNeeded(for: tab.id)
         }
         .contextMenu {
+            if tab.supportsBookmark {
+                Button {
+                    toggleBookmark()
+                } label: {
+                    Label(
+                        tab.isBookmarked ? TM.tabContextMenu.unbookmark() : TM.tabContextMenu.bookmark(),
+                        systemImage: tab.isBookmarked ? "star.slash" : "star"
+                    )
+                }
+                Divider()
+            }
+
             Button {
                 if let url = tab.url {
                     UIPasteboard.general.string = url.absoluteString
